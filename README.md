@@ -2,6 +2,10 @@
 
 > **Fast, DAG-parallel, autonomous macOS update orchestrator with a unified Bubble Tea terminal shell.**
 
+<p align="center">
+  <img src="docs/preview.jpg" alt="macup interactive 7-tab terminal report showing KPI strip, attention triage, Bento changes & health cards, 5-lane DAG waterfall timeline, and slowest steps" width="100%" />
+</p>
+
 `macup` keeps an entire macOS developer workstation up to date in one fast, safe, inspectable pass — orchestrating Homebrew formulae & casks, language toolchains, editor extensions, Mac App Store apps, unmanaged `/Applications` Sparkle feeds, local services, and disk housekeeping in parallel.
 
 ---
