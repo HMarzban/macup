@@ -34,3 +34,10 @@ jobs:
           GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/macup-amd64 ./cmd/macup
           /tmp/macup-arm64 --version
           /tmp/macup-arm64 --help --plain > /dev/null
+
+      - name: Validate GoReleaser configuration
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: check
