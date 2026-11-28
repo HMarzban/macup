@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/harvey/macup/internal/state"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 type ReportOptions struct {

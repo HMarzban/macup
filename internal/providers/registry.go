@@ -5,14 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/harvey/macup/internal/config"
-	"github.com/harvey/macup/internal/engine"
-	"github.com/harvey/macup/internal/runner"
-	"github.com/harvey/macup/internal/state"
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/engine"
+	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 // ProviderInfo describes a step for `macup providers` / `macup --list`.
@@ -28,31 +29,102 @@ type ProviderInfo struct {
 }
 
 // BuildSteps constructs the full DAG of active built-in, auto-discovered, and custom steps.
+// Optional ecosystems only activate when detected on the user's Mac so every machine gets
+// a clean, tailored step list with zero "not installed" clutter.
 func BuildSteps(ctx context.Context, cfg *config.Config, r runner.Runner, brew *BrewEnv) ([]*engine.Step, []ProviderInfo) {
+	withDetect := func(st *engine.Step, fn func(context.Context, runner.Runner, *config.Config) bool) *engine.Step {
+		st.Detect = fn
+		return st
+	}
 	var core []*engine.Step
 	if brew != nil {
 		core = append(core,
 			brewUpdateStep(brew),
 			brewUpgradeStep(brew),
 			brewCleanupStep(brew),
-			brewNPMStep(brew),
-			claudeStep(brew),
-			supabaseCLIStep(brew),
+			withDetect(brewNPMStep(brew), func(_ context.Context, _ runner.Runner, _ *config.Config) bool {
+				_, err := os.Stat(brew.NPM)
+				return err == nil
+			}),
+			withDetect(claudeStep(brew), func(_ context.Context, _ runner.Runner, _ *config.Config) bool {
+				if _, err := os.Stat(brew.Claude); err == nil {
+					return true
+				}
+				for _, cask := range []string{"claude-code@latest", "claude-code"} {
+					if _, err := os.Stat(filepath.Join(brew.Prefix, "Caskroom", cask)); err == nil {
+						return true
+					}
+				}
+				return false
+			}),
+			withDetect(supabaseCLIStep(brew), func(_ context.Context, rr runner.Runner, _ *config.Config) bool {
+				_, err := rr.LookPath("supabase")
+				return err == nil
+			}),
 		)
 	}
 	core = append(core,
-		nvmStep(),
-		rustStep(),
-		uvStep(),
-		pipxStep(),
-		bunStep(brew),
-		goToolsStep(),
-		shellPluginsStep(),
-		editorExtensionsStep(),
+		withDetect(nvmStep(), func(_ context.Context, _ runner.Runner, c *config.Config) bool {
+			_, err := os.Stat(filepath.Join(c.NVMDir, "nvm.sh"))
+			return err == nil
+		}),
+		withDetect(rustStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
+			if !c.UpdateRust {
+				return false
+			}
+			_, err := rr.LookPath("rustup")
+			return err == nil
+		}),
+		withDetect(uvStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
+			if !c.UpdateUVTools {
+				return false
+			}
+			_, err := rr.LookPath("uv")
+			return err == nil
+		}),
+		withDetect(pipxStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
+			if !c.UpdatePipx {
+				return false
+			}
+			_, err := rr.LookPath("pipx")
+			return err == nil
+		}),
+		withDetect(bunStep(brew), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
+			if !c.UpdateBun {
+				return false
+			}
+			_, err := rr.LookPath("bun")
+			return err == nil
+		}),
+		withDetect(goToolsStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
+			if !c.UpdateGoTools {
+				return false
+			}
+			_, err := rr.LookPath("go")
+			return err == nil
+		}),
+		withDetect(shellPluginsStep(), func(_ context.Context, _ runner.Runner, c *config.Config) bool {
+			if !c.UpdateOMZ {
+				return false
+			}
+			_, err := os.Stat(filepath.Join(c.ZSHDir, ".git"))
+			return err == nil
+		}),
+		withDetect(editorExtensionsStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
+			if !c.UpdateEditorExtensions {
+				return false
+			}
+			for _, ed := range knownEditors {
+				if _, err := rr.LookPath(ed.Bin); err == nil {
+					return true
+				}
+			}
+			return false
+		}),
 		macOSStep(),
 		masStep(),
 		appsAuditStep(brew),
-		orbstackStep(),
+		dockerEngineStep(r),
 		containersStep(),
 		raycastStep(),
 	)
@@ -62,11 +134,12 @@ func BuildSteps(ctx context.Context, cfg *config.Config, r runner.Runner, brew *
 
 	for _, st := range core {
 		disabled := cfg.IsStepDisabled(st.ID)
+		detected := !disabled && (st.Detect == nil || st.Detect(ctx, r, cfg))
 		catalog = append(catalog, ProviderInfo{
 			ID: st.ID, Name: st.Name, ShortName: st.ShortName,
-			Lane: st.Lane, Active: !disabled, NeedsSudo: st.NeedsSudo,
+			Lane: st.Lane, Active: detected, NeedsSudo: st.NeedsSudo,
 		})
-		if !disabled {
+		if detected {
 			active = append(active, st)
 		}
 	}

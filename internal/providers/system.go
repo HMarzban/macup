@@ -9,9 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/harvey/macup/internal/engine"
-	"github.com/harvey/macup/internal/runner"
-	"github.com/harvey/macup/internal/state"
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/engine"
+	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 var (
@@ -157,6 +158,13 @@ func masStep() *engine.Step {
 		ShortName: "App Store",
 		Lane:      state.LaneSystem,
 		NeedsSudo: true,
+		Detect: func(_ context.Context, r runner.Runner, cfg *config.Config) bool {
+			if !cfg.UpdateMAS {
+				return false
+			}
+			_, err := r.LookPath("mas")
+			return err == nil
+		},
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateMAS {
 				sc.Note("Skipped (update_mas = false)")
@@ -262,17 +270,74 @@ func masStep() *engine.Step {
 	}
 }
 
-func dockerUp(ctx context.Context, r runner.Runner) bool {
-	return r.Run(ctx, runner.CmdSpec{Name: "docker", Args: []string{"info"}, Timeout: 10 * time.Second}).ExitCode == 0
+// DockerRuntime describes whichever container engine is installed on this Mac.
+type DockerRuntime struct {
+	Name      string
+	CLI       string // "docker" | "podman"
+	Cask      string
+	StartCmd  string
+	StartArgs []string
+	FixHint   string
 }
 
-func orbstackStep() *engine.Step {
+// DetectDockerRuntime discovers OrbStack, Docker Desktop, Colima, Rancher Desktop, Podman, or generic Docker CLI.
+func DetectDockerRuntime(r runner.Runner) DockerRuntime {
+	has := func(bin string) bool {
+		_, err := r.LookPath(bin)
+		return err == nil
+	}
+	hasApp := func(path string) bool {
+		_, err := os.Stat(path)
+		return err == nil
+	}
+	switch {
+	case has("orb") || hasApp("/Applications/OrbStack.app"):
+		return DockerRuntime{Name: "OrbStack", CLI: "docker", Cask: "orbstack", StartCmd: "orb", StartArgs: []string{"start"}, FixHint: "orb start"}
+	case hasApp("/Applications/Docker.app"):
+		return DockerRuntime{Name: "Docker Desktop", CLI: "docker", Cask: "docker-desktop", StartCmd: "open", StartArgs: []string{"-ga", "Docker"}, FixHint: "open -a Docker"}
+	case has("colima"):
+		return DockerRuntime{Name: "Colima", CLI: "docker", StartCmd: "colima", StartArgs: []string{"start"}, FixHint: "colima start"}
+	case hasApp("/Applications/Rancher Desktop.app"):
+		return DockerRuntime{Name: "Rancher Desktop", CLI: "docker", Cask: "rancher", StartCmd: "open", StartArgs: []string{"-ga", "Rancher Desktop"}, FixHint: `open -a "Rancher Desktop"`}
+	case has("docker"):
+		return DockerRuntime{Name: "Docker", CLI: "docker", FixHint: "Start your Docker runtime"}
+	case has("podman"):
+		return DockerRuntime{Name: "Podman", CLI: "podman", StartCmd: "podman", StartArgs: []string{"machine", "start"}, FixHint: "podman machine start"}
+	default:
+		return DockerRuntime{}
+	}
+}
+
+func dockerUp(ctx context.Context, r runner.Runner) bool {
+	if _, err := r.LookPath("docker"); err == nil {
+		return r.Run(ctx, runner.CmdSpec{Name: "docker", Args: []string{"info"}, Timeout: 10 * time.Second}).ExitCode == 0
+	}
+	if _, err := r.LookPath("podman"); err == nil {
+		return r.Run(ctx, runner.CmdSpec{Name: "podman", Args: []string{"info"}, Timeout: 10 * time.Second}).ExitCode == 0
+	}
+	return false
+}
+
+func dockerEngineStep(r runner.Runner) *engine.Step {
+	rt := DetectDockerRuntime(r)
+	short := "Docker"
+	fullName := "Container engine (Docker / OrbStack / Colima)"
+	if rt.Name != "" {
+		short = rt.Name
+		fullName = rt.Name + " engine"
+	}
 	return &engine.Step{
-		ID:          "orbstack",
-		Name:        "OrbStack / Docker engine",
-		ShortName:   "OrbStack",
+		ID:          "docker",
+		Name:        fullName,
+		ShortName:   short,
 		Lane:        state.LaneServices,
-		WaitForCask: "orbstack",
+		WaitForCask: rt.Cask,
+		Detect: func(_ context.Context, rr runner.Runner, cfg *config.Config) bool {
+			if cfg.SkipDocker || cfg.IsStepDisabled("orbstack") {
+				return false
+			}
+			return DetectDockerRuntime(rr).Name != ""
+		},
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if sc.Config.SkipDocker {
 				sc.Note("Skipped (skip_docker = true)")
@@ -280,49 +345,54 @@ func orbstackStep() *engine.Step {
 				sc.SetHeadline("skipped")
 				return
 			}
-			if _, err := sc.Runner.LookPath("docker"); err != nil {
-				sc.Note("Docker CLI not installed")
+			curRT := DetectDockerRuntime(sc.Runner)
+			if curRT.Name == "" {
+				sc.Note("No container runtime installed")
 				sc.SetHeadline("not installed")
 				return
 			}
 			if dockerUp(ctx, sc.Runner) {
 				sc.Shared.SetDockerUp(true)
-				sc.OK("Docker engine is up")
-				sc.AddHealth("Docker", "OrbStack engine up")
+				sc.OK(curRT.Name + " engine is up")
+				sc.AddHealth("Docker", curRT.Name+" engine up")
 				sc.SetHeadline("engine up")
 				return
 			}
 			if sc.DryRun {
-				sc.Warn("Docker engine is not running (dry-run)")
+				sc.Warn(curRT.Name + " engine is not running (dry-run)")
 				sc.AddHealth("Docker", "not running")
 				sc.SetHeadline("not running")
 				return
 			}
-			if _, err := sc.Runner.LookPath("orb"); err != nil {
-				sc.Fail("Docker engine is not running and 'orb' CLI is not installed")
-				sc.AddFix("Start OrbStack or Docker Desktop")
+			if curRT.StartCmd == "" {
+				sc.Warn(curRT.Name + " engine is not running")
+				if curRT.FixHint != "" {
+					sc.AddFix(curRT.FixHint)
+				}
 				sc.AddHealth("Docker", "engine not running")
 				sc.SetHeadline("engine not running")
 				return
 			}
-			sc.SetActivity("starting OrbStack engine…")
-			sc.RunCmd(ctx, runner.CmdSpec{Name: "orb", Args: []string{"start"}, Timeout: 60 * time.Second})
+			sc.SetActivity("starting " + curRT.Name + " engine…")
+			sc.RunCmd(ctx, runner.CmdSpec{Name: curRT.StartCmd, Args: curRT.StartArgs, Timeout: 60 * time.Second})
 			for i := 0; i < 30; i++ {
 				if ctx.Err() != nil {
 					return
 				}
 				if dockerUp(ctx, sc.Runner) {
 					sc.Shared.SetDockerUp(true)
-					sc.OK("Started OrbStack engine")
-					sc.AddHealth("Docker", "OrbStack engine started")
+					sc.OK("Started " + curRT.Name + " engine")
+					sc.AddHealth("Docker", curRT.Name+" engine started")
 					sc.SetHeadline("engine started")
 					return
 				}
 				time.Sleep(3 * time.Second)
 			}
-			sc.Fail("OrbStack engine didn't start within 90s (skip_docker = true skips this)")
-			sc.AddFix("orb start")
-			sc.AddHealth("Docker", "OrbStack engine not running")
+			sc.Fail(curRT.Name + " engine didn't start within 90s (skip_docker = true skips this)")
+			if curRT.FixHint != "" {
+				sc.AddFix(curRT.FixHint)
+			}
+			sc.AddHealth("Docker", curRT.Name+" engine not running")
 			sc.SetHeadline("engine not running")
 		},
 	}
@@ -330,25 +400,37 @@ func orbstackStep() *engine.Step {
 
 func containersStep() *engine.Step {
 	return &engine.Step{
-		ID:        "supabase-containers",
-		Name:      "Supabase containers",
-		ShortName: "Supabase containers",
+		ID:        "containers",
+		Name:      "Managed Docker containers",
+		ShortName: "Containers",
 		Lane:      state.LaneServices,
-		DependsOn: []string{"orbstack"},
+		DependsOn: []string{"docker"},
+		Detect: func(_ context.Context, r runner.Runner, cfg *config.Config) bool {
+			if cfg.SkipDocker || cfg.IsStepDisabled("supabase-containers") || cfg.EffectiveContainerFilter() == "" {
+				return false
+			}
+			_, err := r.LookPath("docker")
+			return err == nil
+		},
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if sc.Config.SkipDocker {
 				sc.Note("Skipped (skip_docker = true)")
 				sc.SetHeadline("skipped")
 				return
 			}
-			// Always check live Docker status so `macup --only supabase-containers` works (fixes v3.1 bug!).
+			filter := sc.Config.EffectiveContainerFilter()
+			if filter == "" {
+				sc.Note("No container_filter configured")
+				sc.SetHeadline("not configured")
+				return
+			}
+			// Always check live Docker status so `macup --only containers` works standalone.
 			if !sc.Shared.IsDockerUp() && !dockerUp(ctx, sc.Runner) {
 				sc.Note("Skipped (Docker engine not running)")
 				sc.SetHeadline("skipped (Docker not running)")
 				return
 			}
 			sc.Shared.SetDockerUp(true)
-			filter := sc.Config.SupabaseFilter
 			listAll := func(extra ...string) []string {
 				args := []string{"ps", "-a", "--filter", "name=" + filter}
 				args = append(args, extra...)
@@ -373,9 +455,9 @@ func containersStep() *engine.Step {
 			settle()
 			all := listAll()
 			if len(all) == 0 {
-				sc.Fail("No Supabase containers matching '" + filter + "' — run 'supabase start' in the project")
-				sc.AddFix("supabase start")
-				sc.AddHealth("Supabase", "no containers")
+				sc.Fail("No Docker containers matching '" + filter + "'")
+				sc.AddFix("docker ps -a")
+				sc.AddHealth("Containers", "no matching containers")
 				sc.SetHeadline("no containers")
 				return
 			}
@@ -397,7 +479,7 @@ func containersStep() *engine.Step {
 						}
 					}
 				}
-				// Ensure edge-runtime etc. auto-restart.
+				// Ensure matched containers auto-restart.
 				for _, c := range all {
 					pol := firstLine(sc.Runner.Run(ctx, runner.CmdSpec{
 						Name: "docker", Args: []string{"inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", c}, Timeout: 5 * time.Second,
@@ -420,11 +502,11 @@ func containersStep() *engine.Step {
 			}
 			if len(running) >= want {
 				sc.OK(fmt.Sprintf("%d/%d containers running", len(running), want))
-				sc.AddHealth("Supabase", fmt.Sprintf("%d/%d containers running", len(running), want))
+				sc.AddHealth("Containers", fmt.Sprintf("%d/%d containers running", len(running), want))
 			} else {
-				sc.Fail(fmt.Sprintf("Only %d/%d Supabase containers running", len(running), want))
-				sc.AddFix("supabase start")
-				sc.AddHealth("Supabase", fmt.Sprintf("only %d/%d containers running", len(running), want))
+				sc.Fail(fmt.Sprintf("Only %d/%d containers running (filter: %s)", len(running), want, filter))
+				sc.AddFix("docker ps -a --filter name=" + filter)
+				sc.AddHealth("Containers", fmt.Sprintf("only %d/%d containers running", len(running), want))
 			}
 			hl := fmt.Sprintf("%d/%d running", len(running), want)
 			if started > 0 {
@@ -442,6 +524,10 @@ func raycastStep() *engine.Step {
 		ShortName:   "Raycast",
 		Lane:        state.LaneServices,
 		WaitForCask: "raycast",
+		Detect: func(_ context.Context, _ runner.Runner, _ *config.Config) bool {
+			_, err := os.Stat("/Applications/Raycast.app")
+			return err == nil
+		},
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if _, err := os.Stat("/Applications/Raycast.app"); err != nil {
 				sc.Note("Raycast not installed")

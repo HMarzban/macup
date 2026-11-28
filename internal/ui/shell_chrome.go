@@ -4,7 +4,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/harvey/macup/internal/config"
+	"github.com/HMarzban/macup/internal/config"
 )
 
 // ShellWidth computes the responsive full-terminal layout width with symmetric 1-col outer

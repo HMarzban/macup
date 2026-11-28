@@ -20,12 +20,12 @@ import (
 
 	"github.com/BurntSushi/toml"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/harvey/macup/internal/config"
-	"github.com/harvey/macup/internal/engine"
-	"github.com/harvey/macup/internal/providers"
-	"github.com/harvey/macup/internal/runner"
-	"github.com/harvey/macup/internal/state"
-	"github.com/harvey/macup/internal/ui"
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/engine"
+	"github.com/HMarzban/macup/internal/providers"
+	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/ui"
 	"golang.org/x/term"
 )
 
@@ -73,7 +73,7 @@ func runMain(args []string) int {
 		return 0
 	}
 	if fl.version {
-		fmt.Printf("macup %s\n", config.Version)
+		fmt.Printf("macup %s\n", config.BuildVersionString())
 		return 0
 	}
 	if fl.subcmd == "completion" {

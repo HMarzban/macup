@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/harvey/macup/internal/config"
-	"github.com/harvey/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/runner"
 )
 
 // GuardResult reports whether macOS power, network, and active-call conditions

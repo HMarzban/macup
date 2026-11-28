@@ -10,7 +10,22 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-const Version = "5.0.0"
+var (
+	Version   = "5.1.0"
+	Commit    = "dev"
+	BuildDate = ""
+)
+
+// BuildVersionString formats version with optional ldflags commit & date provenance.
+func BuildVersionString() string {
+	if Commit != "" && Commit != "dev" && BuildDate != "" {
+		return fmt.Sprintf("%s (%s, %s)", Version, Commit, BuildDate)
+	}
+	if Commit != "" && Commit != "dev" {
+		return fmt.Sprintf("%s (%s)", Version, Commit)
+	}
+	return Version
+}
 
 // ScheduleConfig governs the autonomous macOS launchd background agent.
 type ScheduleConfig struct {
@@ -68,7 +83,8 @@ type Config struct {
 	CheckSparkleUpdates    bool   `toml:"check_sparkle_updates"`
 	AutoDiscoverEcosystems bool   `toml:"auto_discover_ecosystems"`
 	SkipDocker             bool   `toml:"skip_docker"`
-	SupabaseFilter         string `toml:"supabase_filter"`
+	ContainerFilter        string `toml:"container_filter"` // optional Docker container name filter to verify running
+	SupabaseFilter         string `toml:"supabase_filter"`  // legacy alias for container_filter
 	ExpectedContainers     int    `toml:"expected_containers"`
 
 	// Performance & Concurrency
@@ -135,7 +151,8 @@ func Default() *Config {
 		CheckSparkleUpdates:    true,
 		AutoDiscoverEcosystems: true,
 		SkipDocker:             false,
-		SupabaseFilter:         "_docsplus_supabase",
+		ContainerFilter:        "",
+		SupabaseFilter:         "",
 		ExpectedContainers:     0,
 
 		FetchJobs:         6,
@@ -234,6 +251,7 @@ func (c *Config) applyEnv() {
 	envBool("MACUP_MAS_XCODE", &c.UpdateMASXcode)
 	envBool("REPORT_MACOS", &c.ReportMacOS)
 	envBool("MACUP_SKIP_DOCKER", &c.SkipDocker)
+	envStr("CONTAINER_FILTER", &c.ContainerFilter)
 	envStr("SUPABASE_FILTER", &c.SupabaseFilter)
 	envInt("EXPECTED_CONTAINERS", &c.ExpectedContainers, 0)
 
@@ -366,6 +384,14 @@ func ToggleIgnoreCask(cfgPath, cask string, add bool) error {
 	return os.Rename(tmp, cfgPath)
 }
 
+// EffectiveContainerFilter returns container_filter or the legacy supabase_filter alias.
+func (c *Config) EffectiveContainerFilter() string {
+	if s := strings.TrimSpace(c.ContainerFilter); s != "" {
+		return s
+	}
+	return strings.TrimSpace(c.SupabaseFilter)
+}
+
 func (c *Config) IsStepDisabled(id string) bool {
 	for _, d := range c.DisableSteps {
 		if strings.EqualFold(strings.TrimSpace(d), id) {
@@ -418,7 +444,7 @@ audit_unmanaged_apps = true        # scan /Applications for apps outside Brew/MA
 check_sparkle_updates = true       # query Sparkle SUFeedURL appcasts for unmanaged apps
 auto_discover_ecosystems = true    # auto-activates pnpm, yarn, composer, gh ext, mise, deno, flutter, gcloud, lazy.nvim
 skip_docker = false
-supabase_filter = "_docsplus_supabase"
+container_filter = ""              # optional Docker container name filter to ensure running (e.g. "myproj_")
 expected_containers = 0            # 0 = require every existing matching container to be running
 
 # ---- Performance & Concurrency ----

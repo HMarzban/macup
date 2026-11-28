@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/harvey/macup/internal/state"
-	"github.com/harvey/macup/internal/ui"
+	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/ui"
 )
 
 func cmdDiff(store *state.Store, fl cliFlags) int {

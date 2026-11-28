@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/harvey/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/runner"
 )
 
 var fastHTTPClient = &http.Client{Timeout: 6 * time.Second}

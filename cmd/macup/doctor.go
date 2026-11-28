@@ -12,12 +12,12 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
-	"github.com/harvey/macup/internal/automate"
-	"github.com/harvey/macup/internal/config"
-	"github.com/harvey/macup/internal/providers"
-	"github.com/harvey/macup/internal/runner"
-	"github.com/harvey/macup/internal/state"
-	"github.com/harvey/macup/internal/ui"
+	"github.com/HMarzban/macup/internal/automate"
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/providers"
+	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/ui"
 )
 
 func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, brew *providers.BrewEnv) ui.DoctorReport {
@@ -36,7 +36,7 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 		checks[0] = ui.DoctorCheck{
 			Name:   "Binary & version",
 			Status: state.StatusOK,
-			Detail: fmt.Sprintf("v%s · %s", config.Version, state.ShortPath(exe)),
+			Detail: fmt.Sprintf("v%s · %s", config.BuildVersionString(), state.ShortPath(exe)),
 		}
 	}()
 
@@ -166,40 +166,41 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 		}
 	}()
 
-	// 5. Docker / OrbStack & Containers
+	// 5. Container runtime (OrbStack / Docker Desktop / Colima / Podman)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		if cfg.SkipDocker {
 			checks[5] = ui.DoctorCheck{
-				Name:   "Docker / OrbStack",
+				Name:   "Container engine",
 				Status: state.StatusOK,
 				Detail: "Skipped (skip_docker = true)",
 			}
 			return
 		}
-		if _, err := exec.LookPath("docker"); err != nil {
+		rt := providers.DetectDockerRuntime(r)
+		if rt.Name == "" {
 			checks[5] = ui.DoctorCheck{
-				Name:   "Docker / OrbStack",
+				Name:   "Container engine",
 				Status: state.StatusOK,
-				Detail: "Docker CLI not installed (optional)",
+				Detail: "No container runtime installed (optional)",
 			}
 			return
 		}
 		cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
-		if err := exec.CommandContext(cctx, "docker", "info", "--format", "{{.Name}}").Run(); err != nil {
+		if err := exec.CommandContext(cctx, rt.CLI, "info").Run(); err != nil {
 			checks[5] = ui.DoctorCheck{
-				Name:   "Docker / OrbStack",
+				Name:   "Container engine",
 				Status: state.StatusWarn,
-				Detail: "Docker daemon is not running",
-				Fix:    "open -a OrbStack",
+				Detail: rt.Name + " daemon is not running",
+				Fix:    rt.FixHint,
 			}
 			return
 		}
-		det := "Engine up"
-		if cfg.SupabaseFilter != "" {
-			if out, err := exec.CommandContext(cctx, "docker", "ps", "-a", "--filter", "name="+cfg.SupabaseFilter, "--format", "{{.State}}").Output(); err == nil {
+		det := rt.Name + " up"
+		if filter := cfg.EffectiveContainerFilter(); filter != "" && rt.CLI == "docker" {
+			if out, err := exec.CommandContext(cctx, "docker", "ps", "-a", "--filter", "name="+filter, "--format", "{{.State}}").Output(); err == nil {
 				lines := nonEmptyLines(string(out))
 				running := 0
 				for _, l := range lines {
@@ -208,12 +209,12 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 					}
 				}
 				if len(lines) > 0 {
-					det = fmt.Sprintf("Engine up · %d/%d %s containers running", running, len(lines), cfg.SupabaseFilter)
+					det = fmt.Sprintf("%s up · %d/%d %s containers running", rt.Name, running, len(lines), filter)
 				}
 			}
 		}
 		checks[5] = ui.DoctorCheck{
-			Name:   "Docker / OrbStack",
+			Name:   "Container engine",
 			Status: state.StatusOK,
 			Detail: det,
 		}

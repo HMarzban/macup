@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/harvey/macup/internal/config"
-	"github.com/harvey/macup/internal/engine"
-	"github.com/harvey/macup/internal/runner"
-	"github.com/harvey/macup/internal/state"
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/engine"
+	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 func shellPluginsStep() *engine.Step {

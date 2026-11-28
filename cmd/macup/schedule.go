@@ -10,13 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/harvey/macup/internal/automate"
-	"github.com/harvey/macup/internal/config"
-	"github.com/harvey/macup/internal/engine"
-	"github.com/harvey/macup/internal/providers"
-	"github.com/harvey/macup/internal/runner"
-	"github.com/harvey/macup/internal/state"
-	"github.com/harvey/macup/internal/ui"
+	"github.com/HMarzban/macup/internal/automate"
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/engine"
+	"github.com/HMarzban/macup/internal/providers"
+	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/ui"
 )
 
 // cmdStatus reads ~/.local/share/macup/pending.json in <1ms (zero network, zero subprocesses!).

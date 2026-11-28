@@ -11,7 +11,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/harvey/macup/internal/state"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 type reportTab int

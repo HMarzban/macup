@@ -10,8 +10,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/harvey/macup/internal/engine"
-	"github.com/harvey/macup/internal/state"
+	"github.com/HMarzban/macup/internal/engine"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 func sampleRunRecord() *state.RunRecord {

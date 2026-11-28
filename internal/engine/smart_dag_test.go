@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/harvey/macup/internal/config"
-	"github.com/harvey/macup/internal/runner"
-	"github.com/harvey/macup/internal/state"
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 type stubRunner struct {

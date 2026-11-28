@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/harvey/macup/internal/state"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 func TestMajorBumpAndDeferredCaskRendering(t *testing.T) {

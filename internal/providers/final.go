@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/harvey/macup/internal/engine"
-	"github.com/harvey/macup/internal/runner"
-	"github.com/harvey/macup/internal/state"
+	"github.com/HMarzban/macup/internal/engine"
+	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 func finalCheckStep(brew *BrewEnv) *engine.Step {
@@ -61,17 +61,22 @@ func finalCheckStep(brew *BrewEnv) *engine.Step {
 					hbNpmVer = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: brew.NPM, Args: []string{"-v"}, Timeout: 5 * time.Second}).Output)
 				}
 			}
+			var rtParts []string
 			if nvmVer != "" {
 				sc.AddHealth("Node (nvm)", nvmVer)
+				rtParts = append(rtParts, "Node (nvm) "+nvmVer)
 			}
 			if hbNodeVer != "" {
 				sc.AddHealth("Node (brew)", hbNodeVer)
+				rtParts = append(rtParts, "Homebrew node "+hbNodeVer)
 			}
 			if hbNpmVer != "" {
 				sc.AddHealth("npm (brew)", hbNpmVer)
+				rtParts = append(rtParts, "npm "+hbNpmVer)
 			}
-			sc.OK(fmt.Sprintf("Node (nvm) %s, Homebrew node %s, npm %s",
-				fallbackStr(nvmVer, "n/a"), fallbackStr(hbNodeVer, "n/a"), fallbackStr(hbNpmVer, "n/a")))
+			if len(rtParts) > 0 {
+				sc.OK(strings.Join(rtParts, ", "))
+			}
 
 			// Always perform a FRESH Homebrew outdated check (excluding safely deferred running apps).
 			nl := 0
@@ -114,7 +119,11 @@ func finalCheckStep(brew *BrewEnv) *engine.Step {
 					hlParts = append(hlParts, "Claude Code broken")
 				}
 			}
-			hlParts = append(hlParts, fmt.Sprintf("Homebrew: %d outdated", nl))
+			if brew != nil {
+				hlParts = append(hlParts, fmt.Sprintf("Homebrew: %d outdated", nl))
+			} else if len(hlParts) == 0 {
+				hlParts = append(hlParts, "system verified")
+			}
 			sc.SetHeadline(strings.Join(hlParts, " · "))
 		},
 	}

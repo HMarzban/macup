@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/harvey/macup/internal/state"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 type appsFilterMode int

@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/harvey/macup/internal/config"
-	"github.com/harvey/macup/internal/runner"
-	"github.com/harvey/macup/internal/state"
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 // RunPrefetchScan performs a zero-disruption background check and pre-warms Homebrew's

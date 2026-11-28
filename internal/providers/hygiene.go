@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/harvey/macup/internal/config"
-	"github.com/harvey/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/runner"
 )
 
 // DeprecatedBrewItem identifies an installed Homebrew formula or cask marked deprecated/disabled.

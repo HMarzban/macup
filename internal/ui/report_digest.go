@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/harvey/macup/internal/state"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 // AttentionKind classifies unified actionable items in the Attention triage queue.
@@ -279,7 +279,7 @@ func DigestRun(rec *state.RunRecord) RunDigest {
 		d.HealthRows = append(d.HealthRows, HealthRow{Label: "Homebrew", Val: v, Kind: k})
 	}
 	var dk []string
-	for _, k := range []string{"Docker", "Supabase"} {
+	for _, k := range []string{"Docker", "Containers", "Supabase"} {
 		if v := d.HealthMap[k]; v != "" {
 			dk = append(dk, v)
 		}
@@ -320,7 +320,7 @@ func DigestRun(rec *state.RunRecord) RunDigest {
 		d.CurrentFiltered = append(d.CurrentFiltered, c)
 	}
 
-	doneH := map[string]bool{"freed": true, "brewfreed": true, "Homebrew": true, "Docker": true, "Supabase": true}
+	doneH := map[string]bool{"freed": true, "brewfreed": true, "Homebrew": true, "Docker": true, "Containers": true, "Supabase": true}
 	for _, k := range verKeys {
 		doneH[k] = true
 	}

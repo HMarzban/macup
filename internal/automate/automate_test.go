@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/harvey/macup/internal/config"
+	"github.com/HMarzban/macup/internal/config"
 )
 
 func TestBuildLaunchdPlistInterval(t *testing.T) {

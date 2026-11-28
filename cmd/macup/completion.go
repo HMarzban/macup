@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/harvey/macup/internal/state"
-	"github.com/harvey/macup/internal/ui"
+	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/ui"
 )
 
 const zshCompletionScript = `#compdef macup

@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/harvey/macup/internal/config"
-	"github.com/harvey/macup/internal/state"
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 func TestExecuteParallelDAGAndDynamicCaskDeps(t *testing.T) {
