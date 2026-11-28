@@ -68,7 +68,9 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	bodyH := m.bodyHeight()
 
 	if m.showArcade {
-		if relX < w/2 {
+		if relX >= w/2-4 && relX <= w/2+4 {
+			m.arcade.Fire()
+		} else if relX < w/2 {
 			m.arcade.moveShip(-4)
 		} else {
 			m.arcade.moveShip(4)

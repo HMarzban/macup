@@ -608,4 +608,124 @@ func TestSettingsStudioAndFiveClickBrandArcade(t *testing.T) {
 	if rm.showArcade {
 		t.Fatal("expected Esc to exit NEON DAG arcade back to report")
 	}
+
+	// 6. Arcade 2.0: Plasma blasters blast hazards & boss spawns on Wave 3!
+	g := NewArcadeGame()
+	g.savePath = t.TempDir() + "/arcade2.json"
+	g.items = []arcadeItem{{x: g.shipX, y: g.arenaH - 5, kind: itemBroken}}
+	g.Fire()
+	if len(g.lasers) != 1 {
+		t.Fatalf("expected 1 plasma laser after Fire(), got %d", len(g.lasers))
+	}
+	g.Step()
+	g.Step()
+	if g.score <= 0 || len(g.items) != 0 {
+		t.Fatalf("expected plasma beam to blast broken dep and score points (score=%d items=%d)", g.score, len(g.items))
+	}
+	// Reach Wave 3 -> Boss spawns!
+	g.score = 320
+	g.Step()
+	if !g.boss.active || g.boss.hp <= 0 {
+		t.Fatalf("expected Boss Wave to spawn on wave 3 (wave=%d boss=%+v)", g.wave(), g.boss)
+	}
+	renderedBoss := stripANSI(g.Render(110, 26, theme))
+	if !strings.Contains(renderedBoss, "BOSS:") {
+		t.Fatalf("expected BOSS HP header in Arcade 2.0 render, got:\n%s", renderedBoss)
+	}
+
+	// 7. Standalone Settings & Autopilot 5x brand emblem click unlocks Arcade 2.0 too!
+	sm := NewSettingsModel(initial, theme, true, nil)
+	sm.width, sm.height = 118, 36
+	var smMod tea.Model = sm
+	smClick := tea.MouseMsg{X: ShellMarginCols(118) + 2, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft}
+	for i := 0; i < 5; i++ {
+		smMod, _ = smMod.Update(smClick)
+	}
+	sm = smMod.(SettingsModel)
+	if !sm.showArcade {
+		t.Fatal("expected 5x brand emblem click in standalone SettingsModel to unlock Arcade 2.0")
+	}
+
+	am := NewAutopilotModel(AutopilotSnapshot{Mode: "smart-apply", Installed: true}, theme, true, AutopilotActions{})
+	am.width, am.height = 118, 36
+	var amMod tea.Model = am
+	for i := 0; i < 5; i++ {
+		amMod, _ = amMod.Update(smClick)
+	}
+	am = amMod.(AutopilotModel)
+	if !am.showArcade {
+		t.Fatal("expected 5x brand emblem click in standalone AutopilotModel to unlock Arcade 2.0")
+	}
+}
+
+func TestSmartContextAwareFooters(t *testing.T) {
+	theme := NewThemeWithIcons(ModeColor, IconNerd)
+
+	// 1. Tab 2 Changes with 0 updates must NOT show dead pin/policy/filter/toggle hints!
+	cleanRec := &state.RunRecord{
+		Version: "6.0.0",
+		Result:  "ok",
+		Steps: []state.StepRecord{
+			{ID: "brew-update", ShortName: "Homebrew", Status: state.StatusOK, Current: []state.CurrentItem{{Name: "Homebrew", Version: "7.0.17"}}},
+		},
+	}
+	rmClean := NewReportModel(cleanRec, theme, 122, 36, ReportActions{Standalone: true})
+	rmClean.activeTab = tabChanges
+	footCleanChg := stripANSI(rmClean.renderBottomBar(118))
+	for _, dead := range []string{"pin", "policy", "filter", "toggle", "logs"} {
+		if strings.Contains(footCleanChg, dead) {
+			t.Errorf("Tab 2 (0 updates) footer should NOT advertise dead key %q: %s", dead, footCleanChg)
+		}
+	}
+
+	// 2. Tab 3 Attention with 0 items must NOT advertise upgrade/adopt/snooze/pin!
+	rmClean.activeTab = tabAttention
+	footEmptyAttn := stripANSI(rmClean.renderBottomBar(118))
+	for _, dead := range []string{"upgrade", "adopt", "snooze", "pin", "policy"} {
+		if strings.Contains(footEmptyAttn, dead) {
+			t.Errorf("Tab 3 (empty) footer should NOT advertise dead key %q: %s", dead, footEmptyAttn)
+		}
+	}
+
+	// 3. Tab 6 Apps: non-adoptable focused row with 0 selected must NOT show Space select or approve!
+	apps := []state.UnmanagedApp{
+		{Name: "Google Docs", Path: "/Applications/Google Docs.app", Version: "134.0"},
+		{Name: "AppCleaner", Path: "/Applications/AppCleaner.app", Version: "3.6.8", Latest: "3.7.0", Outdated: true, HomebrewCask: "appcleaner"},
+	}
+	rmApps := NewReportModel(cleanRec, theme, 122, 36, ReportActions{PreloadedApps: apps})
+	rmApps.activeTab = tabApps
+	rmApps.appsCursor = 0 // focused on non-adoptable "Google Docs"
+	footNonAdopt := stripANSI(rmApps.renderBottomBar(118))
+	if strings.Contains(footNonAdopt, "select") || strings.Contains(footNonAdopt, "approve") {
+		t.Errorf("Tab 6 non-adoptable focused row (0 selected) should NOT show select/approve: %s", footNonAdopt)
+	}
+	if !strings.Contains(footNonAdopt, "reveal") || !strings.Contains(footNonAdopt, "rescan") {
+		t.Errorf("Tab 6 non-adoptable row should show reveal & rescan: %s", footNonAdopt)
+	}
+	// Focus adoptable row -> Space select & a approve appear; check it -> Enter/a approve 1 appears!
+	rmApps.appsCursor = 1
+	footAdopt := stripANSI(rmApps.renderBottomBar(118))
+	if !strings.Contains(footAdopt, "select") || !strings.Contains(footAdopt, "approve") {
+		t.Errorf("Tab 6 adoptable focused row should show select & approve: %s", footAdopt)
+	}
+	rmApps.appsSelected["appcleaner"] = true
+	footSelected := stripANSI(rmApps.renderBottomBar(118))
+	if !strings.Contains(footSelected, "approve 1") {
+		t.Errorf("Tab 6 with 1 selected app should show 'approve 1': %s", footSelected)
+	}
+
+	// 4. Tab 5 Logs with no search matches must NOT show n/N match!
+	rmClean.activeTab = tabLogs
+	footLogs := stripANSI(rmClean.renderBottomBar(118))
+	if strings.Contains(footLogs, "match") {
+		t.Errorf("Tab 5 Logs with no search matches should NOT show 'n/N match': %s", footLogs)
+	}
+
+	// 5. Tab 7 History in diff mode must NOT show 'load run'!
+	rmClean.activeTab = tabHistory
+	rmClean.histDiffMode = true
+	footHistDiff := stripANSI(rmClean.renderBottomBar(118))
+	if strings.Contains(footHistDiff, "load run") || !strings.Contains(footHistDiff, "runs list") {
+		t.Errorf("Tab 7 History diff mode should show 'runs list' and hide 'load run': %s", footHistDiff)
+	}
 }

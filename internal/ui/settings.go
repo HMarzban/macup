@@ -152,6 +152,9 @@ type SettingsModel struct {
 	height     int
 	statusMsg  string
 	saveFn     func(AppSettings) error
+	showArcade bool
+	arcade     ArcadeGame
+	brandTap   brandTapTracker
 }
 
 // NewSettingsModel constructs an interactive Settings Studio with live preview.
@@ -494,7 +497,31 @@ func (s SettingsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.height = msg.Height
 		s.syncScroll()
 		return s, nil
+	case arcadeTickMsg:
+		if s.showArcade && msg.seq == s.arcade.seq {
+			s.arcade.Step()
+			return s, s.arcade.tickCmd()
+		}
+		return s, nil
 	case tea.MouseMsg:
+		if s.showArcade {
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelUp {
+				s.arcade.moveShip(-3)
+			} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelDown {
+				s.arcade.moveShip(3)
+			} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+				relX := msg.X - ShellMarginCols(s.width)
+				w := ShellWidth(s.width)
+				if relX >= w/2-4 && relX <= w/2+4 {
+					s.arcade.Fire()
+				} else if relX < w/2 {
+					s.arcade.moveShip(-4)
+				} else {
+					s.arcade.moveShip(4)
+				}
+			}
+			return s, nil
+		}
 		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelUp {
 			if s.cursor > 0 {
 				s.cursor--
@@ -506,11 +533,34 @@ func (s SettingsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				s.syncScroll()
 			}
 		} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+			relX := msg.X - ShellMarginCols(s.width)
+			if msg.Y == 0 && relX >= 0 && relX < 15 {
+				unlock, hint := s.brandTap.tap(s.theme.Icons.Brand)
+				if unlock {
+					s.arcade = NewArcadeGame()
+					s.arcade.seq++
+					s.showArcade = true
+					s.statusMsg = ""
+					return s, s.arcade.tickCmd()
+				}
+				s.statusMsg = hint
+				return s, nil
+			}
 			// Standalone header: 1 masthead + 1 rule + 1 blank = bodyTopY 3
 			s.HandleMouse(msg.X, msg.Y, 3, ShellWidth(s.width), maxInt(10, s.height-7))
 		}
 		return s, nil
 	case tea.KeyMsg:
+		if s.showArcade {
+			closed, quitApp := s.arcade.HandleKey(msg)
+			if quitApp {
+				return s, tea.Quit
+			}
+			if closed {
+				s.showArcade = false
+			}
+			return s, nil
+		}
 		closed, _ := s.HandleKey(msg)
 		if closed {
 			return s, tea.Quit
@@ -729,11 +779,33 @@ func (s SettingsModel) View() string {
 	kh := func(k, l string) string { return t.RenderKeyHint(k, l, false) }
 	kha := func(k, l string) string { return t.RenderKeyHint(k, l, true) }
 
-	top := RenderShellMasthead(t, config.Version, IconPrefix(t.Icons.Brand, "SETTINGS"), t.PillInfo, "", fmt.Sprintf("bg %s · live preview", s.cur.BgHex), w)
 	bodyH := maxInt(10, s.height-7)
+	if s.showArcade {
+		top := RenderShellMasthead(t, config.Version, IconPrefix(t.Icons.Brand, "SECRET ARCADE"), t.PillPar, "", s.arcade.rankTitle(), w)
+		body := s.arcade.Render(w, bodyH, t)
+		right := kh("Esc", "back to settings")
+		pauseLbl := "pause"
+		if s.arcade.paused {
+			pauseLbl = "resume"
+		}
+		left := FitKeyHints([]string{kh("←/→ a/d", "steer"), kha("Space/↑", "fire"), kh("p", pauseLbl), kh("r", "restart")}, maxInt(16, w-lipgloss.Width(right)-3))
+		foot := RenderShellFooter(t, left, right, w)
+		return ShellMargin(top+"\n"+RenderRule(t, w)+"\n\n"+body+"\n\n"+foot, s.width)
+	}
+	top := RenderShellMasthead(t, config.Version, IconPrefix(t.Icons.Brand, "SETTINGS"), t.PillInfo, "", fmt.Sprintf("bg %s · live preview", s.cur.BgHex), w)
 	body := s.RenderOverlay(w, bodyH)
 	right := kh("Esc", "close")
-	left := FitKeyHints([]string{kh("↑/↓", "nav"), kh("←/→ Space", "change"), kha("s", "save to config.toml"), kh("r", "defaults")}, maxInt(16, w-lipgloss.Width(right)-3))
+	hints := []string{kh("↑/↓", "nav")}
+	if s.cursor >= 0 && s.cursor < len(s.rows) && s.rows[s.cursor].id != "font_info" {
+		hints = append(hints, kh("←/→ Space", "change"))
+	}
+	if s.dirty {
+		hints = append(hints, kha("s", "save config.toml"))
+	} else {
+		hints = append(hints, kh("s", "save"))
+	}
+	hints = append(hints, kh("r", "defaults"))
+	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
 	foot := RenderShellFooter(t, left, right, w)
 	return ShellMargin(top+"\n"+RenderRule(t, w)+"\n\n"+body+"\n\n"+foot, s.width)
 }

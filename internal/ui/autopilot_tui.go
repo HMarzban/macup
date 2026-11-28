@@ -78,6 +78,9 @@ type AutopilotModel struct {
 	statusMsg  string
 	statusWarn bool
 	quitting   bool
+	showArcade bool
+	arcade     ArcadeGame
+	brandTap   brandTapTracker
 }
 
 // NewAutopilotModel constructs the interactive Autopilot Control Plane.
@@ -272,6 +275,12 @@ func (a AutopilotModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.width = msg.Width
 		a.height = msg.Height
 		return a, nil
+	case arcadeTickMsg:
+		if a.showArcade && msg.seq == a.arcade.seq {
+			a.arcade.Step()
+			return a, a.arcade.tickCmd()
+		}
+		return a, nil
 	case autopilotFlushDoneMsg:
 		a.refresh()
 		if msg.res != nil && msg.res.Err != nil {
@@ -283,12 +292,54 @@ func (a AutopilotModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return a, nil
 	case tea.MouseMsg:
+		if a.showArcade {
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelUp {
+				a.arcade.moveShip(-3)
+			} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelDown {
+				a.arcade.moveShip(3)
+			} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+				relX := msg.X - ShellMarginCols(a.width)
+				w := ShellWidth(a.width)
+				if relX >= w/2-4 && relX <= w/2+4 {
+					a.arcade.Fire()
+				} else if relX < w/2 {
+					a.arcade.moveShip(-4)
+				} else {
+					a.arcade.moveShip(4)
+				}
+			}
+			return a, nil
+		}
 		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+			relX := msg.X - ShellMarginCols(a.width)
+			if msg.Y == 0 && relX >= 0 && relX < 15 {
+				unlock, hint := a.brandTap.tap(a.theme.Icons.Brand)
+				if unlock {
+					a.arcade = NewArcadeGame()
+					a.arcade.seq++
+					a.showArcade = true
+					a.statusMsg = ""
+					return a, a.arcade.tickCmd()
+				}
+				a.setStatus(hint, false)
+				return a, nil
+			}
 			bodyH := maxInt(12, a.height-7)
 			a.HandleMouse(msg.X, msg.Y, 3, ShellWidth(a.width), bodyH)
 		}
 		return a, nil
 	case tea.KeyMsg:
+		if a.showArcade {
+			closed, quitApp := a.arcade.HandleKey(msg)
+			if quitApp {
+				a.quitting = true
+				return a, tea.Quit
+			}
+			if closed {
+				a.showArcade = false
+			}
+			return a, nil
+		}
 		intent, _ := a.HandleKey(msg)
 		switch intent {
 		case AutopilotClose:
@@ -580,8 +631,20 @@ func (a AutopilotModel) View() string {
 	} else if a.snap.Paused {
 		pill, pillS = "PAUSED", t.PillWarn
 	}
-	top := RenderShellMasthead(t, config.Version, IconPrefix(t.Icons.Autopilot, "AUTOPILOT "+pill), pillS, "", a.snap.Cadence, w)
 	bodyH := maxInt(12, a.height-7)
+	if a.showArcade {
+		top := RenderShellMasthead(t, config.Version, IconPrefix(t.Icons.Brand, "SECRET ARCADE"), t.PillPar, "", a.arcade.rankTitle(), w)
+		body := a.arcade.Render(w, bodyH, t)
+		right := kh("Esc", "back to autopilot")
+		pauseLbl := "pause"
+		if a.arcade.paused {
+			pauseLbl = "resume"
+		}
+		left := FitKeyHints([]string{kh("←/→ a/d", "steer"), kha("Space/↑", "fire"), kh("p", pauseLbl), kh("r", "restart")}, maxInt(16, w-lipgloss.Width(right)-3))
+		foot := RenderShellFooter(t, left, right, w)
+		return ShellMargin(top+"\n"+RenderRule(t, w)+"\n\n"+body+"\n\n"+foot, a.width)
+	}
+	top := RenderShellMasthead(t, config.Version, IconPrefix(t.Icons.Autopilot, "AUTOPILOT "+pill), pillS, "", a.snap.Cadence, w)
 	body := a.RenderOverlay(w, bodyH)
 
 	right := kh("Esc", "close")
@@ -589,11 +652,14 @@ func (a AutopilotModel) View() string {
 	if a.snap.Paused {
 		pauseLbl = "resume"
 	}
-	hints := []string{kha("m/←→", "mode"), kh("p", pauseLbl), kh("r", "run now"), kh("g", "guards")}
+	hints := []string{kha("m/←→", "mode")}
+	if config.NormalizeScheduleMode(a.snap.Mode) != "off" {
+		hints = append(hints, kh("p", pauseLbl), kh("r", "run now"))
+	}
+	hints = append(hints, kh("g", "guards"))
 	if len(a.snap.Staged) > 0 {
 		hints = append(hints, kha("U", "flush"))
 	}
-	hints = append(hints, kh("b", "rollbacks"))
 	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
 	foot := RenderShellFooter(t, left, right, w)
 	return ShellMargin(top+"\n"+RenderRule(t, w)+"\n\n"+body+"\n\n"+foot, a.width)

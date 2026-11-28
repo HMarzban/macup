@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 type tabSpan struct {
@@ -303,31 +305,60 @@ func (m ReportModel) renderBottomBar(w int) string {
 	// Overlay-specific keycap footers so bottom bar NEVER shows stale tab hints!
 	if m.showArcade {
 		right := kh("Esc", "back to report")
-		left := FitKeyHints([]string{kh("←/→ or a/d", "steer"), kh("Space", "pause"), kh("r", "restart"), kh("click", "nudge")}, maxInt(16, w-lipgloss.Width(right)-3))
+		pauseLbl := "pause"
+		if m.arcade.paused {
+			pauseLbl = "resume"
+		}
+		left := FitKeyHints([]string{kh("←/→ a/d", "steer"), kha("Space/↑", "fire"), kh("p", pauseLbl), kh("r", "restart")}, maxInt(16, w-lipgloss.Width(right)-3))
 		return RenderShellFooter(m.theme, left, right, w)
 	}
 	if m.showSettings {
 		right := kh("Esc", "close")
-		left := FitKeyHints([]string{kh("↑/↓", "nav"), kh("←/→ Space", "change"), kha("s", "save config.toml"), kh("r", "defaults")}, maxInt(16, w-lipgloss.Width(right)-3))
+		hints := []string{kh("↑/↓", "nav")}
+		if m.settingsMod.cursor >= 0 && m.settingsMod.cursor < len(m.settingsMod.rows) && m.settingsMod.rows[m.settingsMod.cursor].id != "font_info" {
+			hints = append(hints, kh("←/→ Space", "change"))
+		}
+		if m.settingsMod.dirty {
+			hints = append(hints, kha("s", "save config.toml"))
+		} else {
+			hints = append(hints, kh("s", "save"))
+		}
+		hints = append(hints, kh("r", "defaults"))
+		left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
 		return RenderShellFooter(m.theme, left, right, w)
 	}
 	if m.showAutopilot {
 		right := kh("Esc", "close")
+		snap := m.autopilotMod.Snapshot()
 		pauseLbl := "pause"
-		if m.autopilotMod.Snapshot().Paused {
+		if snap.Paused {
 			pauseLbl = "resume"
 		}
-		hints := []string{kha("m/←→", "mode"), kh("p", pauseLbl), kh("r", "run now"), kh("g", "guards")}
-		if len(m.autopilotMod.Snapshot().Staged) > 0 || m.digest.CachedReadyCount > 0 {
+		hints := []string{kha("m/←→", "mode")}
+		if config.NormalizeScheduleMode(snap.Mode) != "off" {
+			hints = append(hints, kh("p", pauseLbl), kh("r", "run now"))
+		}
+		hints = append(hints, kh("g", "guards"))
+		if len(snap.Staged) > 0 || m.digest.CachedReadyCount > 0 {
 			hints = append(hints, kha("U", "flush"))
 		}
-		hints = append(hints, kh("S", "settings"), kh("b", "rollbacks"))
+		hints = append(hints, kh("S", "settings"))
+		if m.actions.LoadRollbacks != nil {
+			hints = append(hints, kh("b", "rollbacks"))
+		}
 		left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
 		return RenderShellFooter(m.theme, left, right, w)
 	}
 	if m.showRollback {
 		right := kh("Esc", "close")
-		hints := []string{kh("↑/↓", "select"), kha("Enter", "rollback"), kh("u", "un-quarantine")}
+		recs := m.filteredRollbacks()
+		var hints []string
+		if len(recs) > 0 {
+			hints = append(hints, kh("↑/↓", "select"), kha("Enter", "rollback"))
+			if len(m.rollbackQuar) > 0 {
+				hints = append(hints, kh("u", "un-quarantine"))
+			}
+		}
 		if m.rollbackFilter != "" {
 			hints = append(hints, kh("a", "show all"))
 		}
@@ -341,7 +372,17 @@ func (m ReportModel) renderBottomBar(w int) string {
 	}
 	if m.showDoctor {
 		right := kh("Esc", "return")
-		left := FitKeyHints([]string{kh("↑/↓", "scroll"), kh("r", "re-run"), kh("y", "copy fix")}, w-lipgloss.Width(right)-3)
+		hints := []string{kh("↑/↓", "scroll")}
+		if m.actions.RunDoctor != nil {
+			hints = append(hints, kh("r", "re-run"))
+		}
+		for _, c := range m.doctorRep.Checks {
+			if c.Fix != "" && c.Status != state.StatusOK {
+				hints = append(hints, kh("y", "copy fix"))
+				break
+			}
+		}
+		left := FitKeyHints(hints, w-lipgloss.Width(right)-3)
 		return RenderShellFooter(m.theme, left, right, w)
 	}
 	if m.showHelp {
@@ -373,7 +414,10 @@ func (m ReportModel) renderBottomBar(w int) string {
 	var hints []string
 	switch m.activeTab {
 	case tabOverview:
-		hints = []string{kh("↑/↓", "scroll"), kha("Enter", "inspect")}
+		if len(m.overviewLines(w, m.bodyHeight())) > m.bodyHeight() {
+			hints = append(hints, kh("↑/↓", "scroll"))
+		}
+		hints = append(hints, kha("Enter", "inspect"))
 		if m.digest.CachedReadyCount >= 2 {
 			hints = append(hints, kha("U", fmt.Sprintf("apply %d", m.digest.CachedReadyCount)))
 		}
@@ -383,26 +427,216 @@ func (m ReportModel) renderBottomBar(w int) string {
 				break
 			}
 		}
-		hints = append(hints, kh("P", "autopilot"), kh("c", "copy md"), kh("q", exitLbl))
+		if len(m.retryableStepIDs()) > 0 && m.actions.BuildRetryExec != nil {
+			hints = append(hints, kh("R", "retry"))
+		}
+		if m.autopilotSnap != nil || m.actions.LoadAutopilot != nil {
+			hints = append(hints, kh("P", "autopilot"))
+		}
+		hints = append(hints, kh("c", "copy md"), kh("q", exitLbl))
+
 	case tabChanges:
-		hints = []string{kh("↑/↓", "nav"), kh("Enter", "toggle"), kh("p", "pin"), kh("t", "policy"), kh("b", "rollback"), kh("/", "filter"), kh("l", "logs"), kh("q", exitLbl)}
+		if m.digest.TotalChanges == 0 {
+			if len(m.digest.AllCurrent) > 0 {
+				hints = append(hints, kh("↑/↓", "scroll"))
+			}
+			if m.actions.LoadRollbacks != nil {
+				hints = append(hints, kh("b", "rollback"))
+			}
+			hints = append(hints, kh("q", exitLbl))
+		} else {
+			hints = append(hints, kh("↑/↓", "nav"))
+			if m.chgCursor >= 0 && m.chgCursor < len(m.chgRows) {
+				r := m.chgRows[m.chgCursor]
+				if r.isGroup {
+					lbl := "collapse"
+					if m.chgCollapsed[r.group] {
+						lbl = "expand"
+					}
+					hints = append(hints, kh("Enter", lbl), kh("E", "all"))
+				} else {
+					if changeKindForGroup(r.group) != "" && r.change.Name != "" {
+						hints = append(hints, kh("p", "pin"), kh("t", "policy"))
+						if m.actions.LoadRollbacks != nil {
+							hints = append(hints, kh("b", "rollback"))
+						}
+					}
+					if r.stepID != "" {
+						hints = append(hints, kh("l", "logs"))
+					}
+					hints = append(hints, kh("y", "copy"))
+				}
+			}
+			hints = append(hints, kh("/", "filter"), kh("q", exitLbl))
+		}
+
 	case tabAttention:
-		hints = []string{kh("↑/↓", "nav"), kha("Enter", "act"), kh("u", "upgrade")}
-		if m.digest.CachedReadyCount >= 2 {
-			hints = append(hints, kha("U", fmt.Sprintf("apply %d", m.digest.CachedReadyCount)))
+		items := m.visibleAttentionItems()
+		if len(items) == 0 {
+			if m.digest.SnoozedAttn > 0 {
+				lbl := "show snoozed"
+				if m.showSnoozed {
+					lbl = "hide snoozed"
+				}
+				hints = append(hints, kh("Z", lbl))
+			}
+			hints = append(hints, kh("q", exitLbl))
+		} else {
+			hints = append(hints, kh("↑/↓", "nav"))
+			if m.attnCursor >= 0 && m.attnCursor < len(items) {
+				it := items[m.attnCursor]
+				pkg := fallbackStr(it.PackageName, it.HomebrewCask)
+				if !it.Resolved {
+					switch {
+					case it.Kind == AttnDeferred && it.Replacement != "":
+						hints = append(hints, kha("m", "migrate"))
+					case it.Kind == AttnDeferred && pkg != "":
+						hints = append(hints, kha("u", "upgrade"))
+					case it.Kind == AttnSparkle && it.HomebrewCask != "":
+						hints = append(hints, kha("a", "adopt"))
+					case it.Kind == AttnMacOS || (it.Kind == AttnSparkle && it.DownloadURL != ""):
+						hints = append(hints, kha("o", "open"))
+					case it.StepID != "" && m.actions.BuildRetryExec != nil:
+						hints = append(hints, kha("r", "retry"))
+					}
+				}
+				if m.digest.CachedReadyCount >= 2 {
+					hints = append(hints, kha("U", fmt.Sprintf("apply %d", m.digest.CachedReadyCount)))
+				}
+				if fallbackStr(pkg, it.AppName) != "" {
+					zLbl := "snooze"
+					if it.Snoozed {
+						zLbl = "unsnooze"
+					}
+					hints = append(hints, kh("z", zLbl), kh("t", "policy"), kh("p", "pin"))
+				}
+				if it.StepID != "" {
+					hints = append(hints, kh("l", "logs"))
+				}
+				if len(it.FixCommands) > 0 {
+					hints = append(hints, kh("y", "copy"))
+				}
+			}
+			if m.digest.SnoozedAttn > 0 {
+				hints = append(hints, kh("Z", "snoozed"))
+			}
 		}
-		hints = append(hints, kh("z", "snooze"), kh("t", "policy"), kh("p", "pin"), kh("a", "adopt"), kh("r", "retry"))
-		if m.digest.SnoozedAttn > 0 {
-			hints = append(hints, kh("Z", "snoozed"))
-		}
+
 	case tabSteps:
-		hints = []string{kh("↑/↓", "nav"), kh("Enter", "drawer"), kh("s", "sort"), kh("f", "filter"), kh("/", "search"), kh("r", "retry"), kh("l", "logs")}
+		steps := m.filteredSteps()
+		if len(steps) > 0 {
+			hints = append(hints, kh("↑/↓", "nav"))
+			if m.stepCursor >= 0 && m.stepCursor < len(steps) {
+				st := steps[m.stepCursor]
+				if len(st.Changes) > 0 || len(st.Problems) > 0 || len(st.Details) > 0 {
+					hints = append(hints, kh("Enter", "drawer"))
+				}
+			}
+			hints = append(hints, kh("s", "sort"), kh("f", "filter"), kh("/", "search"))
+			if m.actions.BuildRetryExec != nil {
+				hints = append(hints, kh("r", "retry"))
+			}
+			hints = append(hints, kh("l", "logs"))
+		} else {
+			hints = append(hints, kh("s", "sort"), kh("f", "filter"))
+			if m.query != "" {
+				hints = append(hints, kh("Esc", "clear"))
+			}
+			hints = append(hints, kh("q", exitLbl))
+		}
+
 	case tabLogs:
-		hints = []string{kh("[/]", "step"), kh("↑/↓", "scroll"), kh("/", "search"), kh("n/N", "match"), kh("w", "wrap"), kh("e", "pager")}
+		if len(m.logStepList) > 1 {
+			hints = append(hints, kh("[/]", "step"))
+		}
+		if len(m.currentLogLines()) > 0 {
+			hints = append(hints, kh("↑/↓", "scroll"))
+		}
+		hints = append(hints, kh("/", "search"))
+		if len(m.logMatchIdx) > 0 {
+			hints = append(hints, kh("n/N", "match"))
+		}
+		hints = append(hints, kh("w", "wrap"))
+		if m.rec.LogPath != "" {
+			hints = append(hints, kh("e", "pager"))
+		}
+
 	case tabApps:
-		hints = []string{kh("Space", "select"), kh("A", "all"), kha("Enter/a", "approve"), kh("t", "policy"), kh("z", "snooze"), kh("p", "ignore"), kh("o", "reveal"), kh("R", "rescan")}
+		apps := m.filteredApps()
+		if m.appsLoading || len(apps) == 0 {
+			if m.appsFilter != appsFilterAll {
+				hints = append(hints, kh("f", "filter"))
+			}
+			if m.query != "" {
+				hints = append(hints, kh("Esc", "clear"))
+			}
+			hints = append(hints, kh("R", "rescan"), kh("q", exitLbl))
+		} else {
+			selN := len(m.selectedAppTargets())
+			hasAdoptable := false
+			for _, a := range apps {
+				if a.HomebrewCask != "" && !m.appsAdopted[a.HomebrewCask] {
+					hasAdoptable = true
+					break
+				}
+			}
+			var curApp state.UnmanagedApp
+			hasCur := m.appsCursor >= 0 && m.appsCursor < len(apps)
+			if hasCur {
+				curApp = apps[m.appsCursor]
+			}
+			curAdoptable := hasCur && curApp.HomebrewCask != "" && !m.appsAdopted[curApp.HomebrewCask]
+			if selN > 0 {
+				hints = append(hints, kha("Enter/a", fmt.Sprintf("approve %d", selN)))
+				if curAdoptable {
+					hints = append(hints, kh("Space", "toggle"))
+				}
+				hints = append(hints, kh("Esc", "clear"))
+			} else {
+				if curAdoptable {
+					hints = append(hints, kh("Space", "select"), kha("a", "approve"))
+				}
+				if hasAdoptable {
+					hints = append(hints, kh("A", "all"))
+				}
+			}
+			if hasCur {
+				if curApp.Outdated {
+					hints = append(hints, kh("z", "snooze"))
+				}
+				if curAdoptable {
+					hints = append(hints, kh("t", "policy"))
+				}
+				hints = append(hints, kh("p", "ignore"))
+				if curApp.Path != "" {
+					hints = append(hints, kh("o", "reveal"))
+				}
+			}
+			hints = append(hints, kh("f", "filter"), kh("/", "search"), kh("R", "rescan"))
+		}
+
 	case tabHistory:
-		hints = []string{kh("↑/↓", "nav"), kha("Enter", "load run"), kh("d", "changelog diff"), kh("b", "rollback"), kh("q", exitLbl)}
+		if m.histDiffMode {
+			hints = append(hints, kh("↑/↓", "scroll"), kh("d", "runs list"))
+			if m.actions.LoadRollbacks != nil {
+				hints = append(hints, kh("b", "rollback"))
+			}
+			hints = append(hints, kh("q", exitLbl))
+		} else if len(m.histRuns) > 0 {
+			hints = append(hints, kh("↑/↓", "nav"), kha("Enter", "load run"))
+			if len(m.histRuns) >= 2 {
+				hints = append(hints, kh("d", "changelog diff"))
+			}
+			if m.actions.LoadRollbacks != nil {
+				hints = append(hints, kh("b", "rollback"))
+			}
+			hints = append(hints, kh("q", exitLbl))
+		} else {
+			if m.actions.LoadRollbacks != nil {
+				hints = append(hints, kh("b", "rollback"))
+			}
+			hints = append(hints, kh("q", exitLbl))
+		}
 	}
 	right := kha(":", "palette") + "   " + kh("?", "help")
 	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))

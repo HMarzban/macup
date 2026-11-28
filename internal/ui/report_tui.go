@@ -617,24 +617,13 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		if m.showArcade {
-			switch msg.String() {
-			case "esc", "q":
-				m.arcade.persistHighScore()
-				m.showArcade = false
-			case "ctrl+c":
-				m.arcade.persistHighScore()
+			closed, quitApp := m.arcade.HandleKey(msg)
+			if quitApp {
 				m.quitting = true
 				return m, tea.Quit
-			case "left", "a", "h":
-				m.arcade.moveShip(-3)
-			case "right", "d", "l":
-				m.arcade.moveShip(3)
-			case " ":
-				if !m.arcade.gameOver {
-					m.arcade.paused = !m.arcade.paused
-				}
-			case "r":
-				m.arcade.reset()
+			}
+			if closed {
+				m.showArcade = false
 			}
 			return m, nil
 		}
