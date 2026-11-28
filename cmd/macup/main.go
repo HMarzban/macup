@@ -530,11 +530,15 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 	apps := providers.ScanUnmanagedApps(ctx, r, cfg, brew, false)
 
 	wantAll := false
+	wantForce := false
 	wantTokens := make(map[string]bool)
 	for _, a := range fl.subArgs {
-		if a == "--all" {
+		switch {
+		case a == "--all":
 			wantAll = true
-		} else if !strings.HasPrefix(a, "-") {
+		case a == "--force":
+			wantForce = true
+		case !strings.HasPrefix(a, "-"):
 			wantTokens[strings.ToLower(a)] = true
 		}
 	}
@@ -560,31 +564,29 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 			fmt.Printf("   %-26s  ->  %s\n", a.Name, theme.Cyan.Render("brew install --cask --adopt "+a.HomebrewCask))
 		}
 		if !fl.dryRun {
-			fmt.Println("\n " + theme.Dim.Render("Run 'macup adopt <cask>...' to adopt specific apps, or 'macup adopt --all' to adopt all."))
+			fmt.Println("\n " + theme.Dim.Render("Run 'macup adopt <cask>...' to adopt specific apps, '--all' for all, or add '--force' to upgrade version-mismatched apps."))
 		}
 		return 0
 	}
 
-	tokens := make([]string, len(adoptable))
-	for i, a := range adoptable {
-		tokens[i] = a.HomebrewCask
-	}
-	sudoCasks := providers.DetectSudoCasks(ctx, r, brew.Bin, tokens)
-	needsSudo := false
-	for _, t := range tokens {
-		if sudoCasks[t] {
-			needsSudo = true
-			break
-		}
-	}
+	// Homebrew --adopt often runs `sudo chgrp`/`chmod` on existing /Applications/*.app bundles
+	// even for regular casks, so require either a valid sudo ticket or an interactive TTY upfront.
 	sudoMgr := runner.NewSudoManager(cfg.PAMDir, cfg.BrewSudoReset, theme.IsASCII())
-	if needsSudo {
-		sudoMgr.Prime(ctx, os.Stdout)
-		defer sudoMgr.Stop()
+	if !sudoMgr.Valid() && !sudoMgr.IsTTY() {
+		fmt.Fprintln(os.Stderr, "macup adopt needs sudo in an interactive terminal (Homebrew adjusts /Applications ownership during --adopt).")
+		fmt.Fprintln(os.Stderr, "Run 'macup adopt <cask>...' or 'macup adopt --all' directly in your terminal.")
+		return 1
 	}
+	sudoMgr.Prime(ctx, os.Stdout)
+	defer sudoMgr.Stop()
 
 	psOut, _ := exec.Command("ps", "-axo", "comm=").Output()
 	psText := string(psOut)
+
+	timeoutD := time.Duration(cfg.FetchTimeoutSec) * time.Second
+	if timeoutD < 600*time.Second {
+		timeoutD = 600 * time.Second
+	}
 
 	failed := 0
 	skipped := 0
@@ -592,49 +594,44 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		if ctx.Err() != nil {
 			break
 		}
-		// Avoid clobbering a currently running app bundle if it's open.
 		if strings.Contains(psText, "/"+a.Name+".app/") {
 			skipped++
 			fmt.Printf(" Skipping %s (%s) — %s\n", theme.Bold.Render(a.Name), a.HomebrewCask, theme.Yellow.Render("app is currently running (quit it first, then run: macup adopt "+a.HomebrewCask+")"))
 			continue
 		}
-		if sudoCasks[a.HomebrewCask] && !sudoMgr.Valid() && !sudoMgr.IsTTY() {
-			skipped++
-			fmt.Printf(" Skipping %s (%s) — %s\n", theme.Bold.Render(a.Name), a.HomebrewCask, theme.Yellow.Render("needs sudo in an interactive terminal (run: macup adopt "+a.HomebrewCask+")"))
-			continue
+		modeFlag := "--adopt"
+		if wantForce {
+			modeFlag = "--force"
 		}
 		fmt.Printf(" Adopting %s (%s)… ", theme.Bold.Render(a.Name), a.HomebrewCask)
 		spec := runner.CmdSpec{
 			Name:    brew.Bin,
-			Args:    []string{"install", "--cask", "--adopt", a.HomebrewCask},
-			Timeout: 180 * time.Second,
+			Args:    []string{"install", "--cask", modeFlag, a.HomebrewCask},
+			Timeout: timeoutD,
 		}
-		if sudoCasks[a.HomebrewCask] {
-			if sudoMgr.Valid() {
-				if !cfg.BrewSudoReset {
-					spec.Env = []string{"HOMEBREW_SUDO_CHECKED=1"}
-				}
-			} else if sudoMgr.IsTTY() {
-				if tty, err := os.Open("/dev/tty"); err == nil {
-					defer tty.Close()
-					spec.Stdin = tty
-					spec.AttachTTY = true
-					spec.RemoveEnv = []string{"SUDO_ASKPASS"}
-				}
+		if sudoMgr.Valid() && !cfg.BrewSudoReset {
+			spec.Env = []string{"HOMEBREW_SUDO_CHECKED=1"}
+		} else if sudoMgr.IsTTY() {
+			if tty, err := os.Open("/dev/tty"); err == nil {
+				defer tty.Close()
+				spec.Stdin = tty
+				spec.AttachTTY = true
+				spec.RemoveEnv = []string{"SUDO_ASKPASS"}
 			}
-		} else {
-			spec.Env = []string{"SUDO_ASKPASS=/usr/bin/false"}
 		}
 		res := r.Run(ctx, spec)
 		if res.ExitCode == 0 {
 			fmt.Println(theme.GreenBold.Render("✔ adopted"))
+		} else if !wantForce && strings.Contains(res.Output, "bundle short version") {
+			failed++
+			fmt.Printf("%s %s\n", theme.YellowB.Render("! version mismatch"), theme.Dim.Render("(older than Homebrew latest; run: macup adopt --force "+a.HomebrewCask+")"))
 		} else {
 			failed++
 			fmt.Printf("%s (%s)\n", theme.RedBold.Render("✘ failed"), theme.Dim.Render(firstErrSummary(res.Output, res.ExitCode)))
 		}
 	}
 	if skipped > 0 {
-		fmt.Printf("\n %s\n", theme.Dim.Render(fmt.Sprintf("%d skipped (running or needs interactive sudo); re-run 'macup adopt <cask>' in a terminal when ready.", skipped)))
+		fmt.Printf("\n %s\n", theme.Dim.Render(fmt.Sprintf("%d skipped because the app is currently open; quit and re-run 'macup adopt <cask>'.", skipped)))
 	}
 	if failed > 0 {
 		return 1
