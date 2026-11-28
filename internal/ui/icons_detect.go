@@ -363,10 +363,26 @@ func DetectTerminalIconSupport(probe *TerminalProbe) TerminalIconReport {
 		return rep
 	}
 
+	if lowTP == "iterm.app" || probe.getenv("ITERM_SESSION_ID") != "" || strings.EqualFold(probe.getenv("LC_TERMINAL"), "iTerm2") {
+		rep.Terminal = "iTerm2"
+		if src, fontName, ok := checkITerm2NerdFont(probe); ok {
+			rep.ConfiguredNerd = true
+			rep.ConfiguredFontSource = src
+			if rep.TotalNerdFonts > 0 && !rep.EastAsianAmbiguous {
+				rep.AutoMode = IconNerd
+				rep.AutoModeName = rep.AutoMode.String()
+				rep.Reason = "iTerm2 configured with Nerd Font (" + fontName + ")"
+				return rep
+			}
+		}
+		rep.AutoMode = IconUnicode
+		rep.AutoModeName = rep.AutoMode.String()
+		rep.Reason = "iTerm2 — using safe Unicode (run 'macup icons setup' for Nerd Font icons)"
+		return rep
+	}
+
 	// 3. Never-assume terminals (zero tofu guarantee).
 	switch {
-	case lowTP == "iterm.app" || probe.getenv("ITERM_SESSION_ID") != "" || strings.EqualFold(probe.getenv("LC_TERMINAL"), "iTerm2"):
-		rep.Terminal = "iTerm2"
 	case lowTP == "warpterminal" || strings.Contains(strings.ToLower(probe.getenv("__CFBundleIdentifier")), "warp"):
 		rep.Terminal = "Warp"
 	case lowTP == "apple_terminal":
@@ -782,4 +798,74 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// checkITerm2NerdFont reads ~/Library/Preferences/com.googlecode.iterm2.plist (read-only, pure Go)
+// and verifies that the active iTerm2 profile (ITERM_PROFILE or Default Bookmark Guid) uses a Nerd Font
+// for non-ASCII / PUA codepoints (honoring "Use Non-ASCII Font" so zero false positives occur).
+func checkITerm2NerdFont(probe *TerminalProbe) (src, fontName string, ok bool) {
+	home := probe.homeDir()
+	if home == "" {
+		return "", "", false
+	}
+	plistPath := filepath.Join(home, "Library", "Preferences", "com.googlecode.iterm2.plist")
+	data, err := probe.readFileCapped(plistPath, 4*1024*1024)
+	if err != nil || len(data) == 0 {
+		return "", "", false
+	}
+	rootAny, parsed := parseMiniPlist(data)
+	if !parsed {
+		return "", "", false
+	}
+	root, isMap := rootAny.(map[string]any)
+	if !isMap {
+		return "", "", false
+	}
+	rawBookmarks, isArr := root["New Bookmarks"].([]any)
+	if !isArr || len(rawBookmarks) == 0 {
+		return "", "", false
+	}
+	defGuid, _ := root["Default Bookmark Guid"].(string)
+	activeProfile := strings.TrimSpace(probe.getenv("ITERM_PROFILE"))
+
+	var chosen map[string]any
+	if activeProfile != "" {
+		for _, item := range rawBookmarks {
+			if bm, ok := item.(map[string]any); ok {
+				if nm, _ := bm["Name"].(string); nm == activeProfile {
+					chosen = bm
+					break
+				}
+			}
+		}
+	}
+	if chosen == nil && defGuid != "" {
+		for _, item := range rawBookmarks {
+			if bm, ok := item.(map[string]any); ok {
+				if g, _ := bm["Guid"].(string); g == defGuid {
+					chosen = bm
+					break
+				}
+			}
+		}
+	}
+	if chosen == nil && len(rawBookmarks) == 1 {
+		chosen, _ = rawBookmarks[0].(map[string]any)
+	}
+	if chosen == nil {
+		return "", "", false
+	}
+
+	useNonASCII, _ := chosen["Use Non-ASCII Font"].(bool)
+	var effectiveFont string
+	if useNonASCII {
+		effectiveFont, _ = chosen["Non Ascii Font"].(string)
+	} else {
+		effectiveFont, _ = chosen["Normal Font"].(string)
+	}
+	effectiveFont = strings.TrimSpace(effectiveFont)
+	if !ContainsNerdFontName(effectiveFont) {
+		return "", "", false
+	}
+	return plistPath, effectiveFont, true
 }

@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- **3-Tier Terminal Icon System & Guided Setup (`macup icons [status|preview|setup]`):** Added 1-cell BMP PUA Nerd Font Mono, macOS-safe Unicode, and pure 7-bit ASCII icon tiers (`icons = "auto" | "nerd" | "unicode" | "ascii"` in `config.toml`, `MACUP_ICONS`, and `--icons`), zero-false-positive read-only macOS terminal detection (Ghostty, WezTerm, Kitty, Alacritty, VS Code/Cursor/Windsurf/VSCodium/Antigravity, safe Unicode fallback on Terminal.app/iTerm2/Warp/tmux/SSH), guided opt-in `Symbols Nerd Font Mono` setup, and 11th `macup doctor` check (`Terminal & icons`).
+- **3-Tier Terminal Icon System & Guided Setup (`macup icons [status|preview|setup]`):** Added universal Nerd Font v2+v3 (1-cell BMP PUA, compatible with both Powerlevel10k `MesloLGS NF` and Nerd Font v3 Mono), macOS-safe Unicode, and pure 7-bit ASCII icon tiers (`icons = "auto" | "nerd" | "unicode" | "ascii"` in `config.toml`, `MACUP_ICONS`, and `--icons`), zero-false-positive read-only macOS terminal detection (Ghostty, WezTerm, Kitty, Alacritty, iTerm2 binary/XML plist + `Use Non-ASCII Font` check, VS Code/Cursor/Windsurf/VSCodium/Antigravity, safe Unicode fallback on Terminal.app/Warp/tmux/SSH), guided opt-in `Symbols Nerd Font Mono` setup, and 11th `macup doctor` check (`Terminal & icons`).
 - **UI/UX Shell Redesign & Unified Design System Across Picker, Live DAG, 7-Tab Report & CLI:**
   - Unified rounded-panel architecture (`RenderTitledCard` with `RoundedBorder`, 2-col inner padding, clean inner title/metadata row + quiet hairline divider, tight `0`-row vertical / `1`-col horizontal Bento card seams, and generous 1-row breathing gaps below top chrome & above footers) plus 7×3 half-block brand banner on entry screens (`--help`, `init`, `doctor`, `icons`), grouped `--help` with per-subcommand help (`macup schedule --help`, `adopt`, `audit`, `diff`, `icons`), and symmetric outer margins (`ShellMarginCols`).
   - Connected 3-line top shell chrome with bright cyan active underline rail (`━━━`), soft count pills (zero tab-number/count collision), responsive 4-tile / 2×2 rounded KPI grid with semantic health borders, two-tone styled keycap footers (`RenderKeyHint`), and `RenderHighlightRow` with left cyan focus bar across all 7 interactive lists; upgraded dark/light WCAG contrast tokens and separated `PillInfo`/`PillAction` from `TabActive`.
@@ -30,6 +30,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Removed hardcoded personal default for `supabase_filter` (defaults to `""`).
 - `final-check` now reports only runtimes actually installed on the machine and handles Homebrew-less Macs cleanly.
 - `macup touchid --enable` verifies macOS 14 Sonoma+ before modifying `/etc/pam.d/sudo_local`.
+
+### Fixed
+
+- Fixed Apple Silicon (`arm64`) `make install` overwriting `~/.local/bin/macup` in-place (which could invalidate macOS AMFI code-signature cache and cause exit 137 / `SIGKILL`) by installing atomically via `.tmp` + `mv -f`.
 
 ---
 

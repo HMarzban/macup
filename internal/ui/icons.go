@@ -160,7 +160,7 @@ func NerdIcons() IconSet {
 		StatusWarn:     "\uF421", // nf-oct-alert
 		StatusFail:     "\uF467", // nf-oct-x
 		StatusRunning:  "\uEA77", // nf-cod-sync
-		StatusPending:  "\uF4C3", // nf-oct-dot
+		StatusPending:  "\uF444", // nf-oct-primitive_dot (v2+v3 universal)
 		StatusSkip:     "\uF517", // nf-oct-skip
 		StatusDeferred: "\uF28C", // nf-fa-pause_circle_o
 		StatusParallel: "\uEB56", // nf-cod-split_horizontal
@@ -173,26 +173,26 @@ func NerdIcons() IconSet {
 		Arrow:     "\uF432", // nf-oct-arrow_right
 		Filter:    "\uF0B0", // nf-fa-filter
 		Search:    "\uF002", // nf-fa-search
-		Palette:   "\uF4B5", // nf-oct-command_palette
+		Palette:   "\uEA85", // nf-cod-terminal (v2+v3 universal)
 		Lock:      "\uF023", // nf-fa-lock
 		TouchID:   "\uE23F", // nf-fae-fingerprint
 		Disk:      "\uF0A0", // nf-fa-hdd_o
 		Docker:    "\uF308", // nf-linux-docker
 		Clock:     "\uF017", // nf-fa-clock_o
 		Shield:    "\uF132", // nf-fa-shield
-		Broom:     "\uEDE4", // nf-fa-broom
+		Broom:     "\uEA81", // nf-cod-trash (v2+v3 universal)
 		Apple:     "\uF179", // nf-fa-apple
 		Package:   "\uF487", // nf-oct-package
 		Terminal:  "\uE795", // nf-dev-terminal
 		FocusBar:  "▎",
 
 		steps: map[string]string{
-			"brew-update":       "\uE7FD", // nf-dev-homebrew
+			"brew-update":       "\uF0FC", // nf-fa-beer (v2+v3 universal)
 			"brew-upgrade":      "\uF487", // nf-oct-package
-			"brew-cleanup":      "\uEDE4", // nf-fa-broom
+			"brew-cleanup":      "\uEA81", // nf-cod-trash (v2+v3 universal)
 			"brew-npm":          "\uE71E", // nf-dev-npm
-			"claude-code":       "\uEC10", // nf-cod-sparkle
-			"supabase-cli":      "\uE8B6", // nf-dev-supabase
+			"claude-code":       "\uF0D0", // nf-fa-magic (v2+v3 universal)
+			"supabase-cli":      "\uF1C0", // nf-fa-database (v2+v3 universal)
 			"nvm":               "\uE718", // nf-dev-nodejs_small
 			"rust":              "\uE7A8", // nf-dev-rust
 			"uv":                "\uE73C", // nf-dev-python
@@ -200,21 +200,21 @@ func NerdIcons() IconSet {
 			"bun":               "\uE76F", // nf-dev-bun
 			"go-tools":          "\uE724", // nf-dev-go
 			"shell-plugins":     "\uE795", // nf-dev-terminal
-			"editor-extensions": "\uE8DA", // nf-dev-vscode
-			"nvim-lazy":         "\uE83A", // nf-dev-neovim
-			"pnpm-global":       "\uE865", // nf-dev-pnpm
+			"editor-extensions": "\uF121", // nf-fa-code (v2+v3 universal)
+			"nvim-lazy":         "\uE62B", // nf-custom-neovim (v2+v3 universal)
+			"pnpm-global":       "\uE71E", // nf-dev-npm (v2+v3 universal)
 			"gh-extensions":     "\uE709", // nf-dev-github_badge
 			"composer-global":   "\uE783", // nf-dev-composer
 			"mise":              "\uF1DE", // nf-fa-sliders
 			"deno-self":         "\uE7C0", // nf-dev-denojs
-			"flutter":           "\uE7DD", // nf-dev-flutter
+			"flutter":           "\uF10B", // nf-fa-mobile (v2+v3 universal)
 			"agy-cli":           "\uF427", // nf-oct-rocket
-			"gcloud":            "\uE7F1", // nf-dev-googlecloud
+			"gcloud":            "\uF0C2", // nf-fa-cloud (v2+v3 universal)
 			"macos-updates":     "\uF179", // nf-fa-apple
-			"mas":               "\uF0BD", // nf-fa-app_store
+			"mas":               "\uF290", // nf-fa-shopping_bag (v2+v3 universal)
 			"apps-audit":        "\uEAE6", // nf-cod-extensions
 			"docker":            "\uF308", // nf-linux-docker
-			"containers":        "\uF4B7", // nf-oct-container
+			"containers":        "\uF1B3", // nf-fa-cubes (v2+v3 universal)
 			"raycast":           "\uF0E7", // nf-fa-flash
 			"housekeeping":      "\uF48E", // nf-oct-trash
 			"final-check":       "\uF510", // nf-oct-shield_check

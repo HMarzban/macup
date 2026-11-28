@@ -383,3 +383,75 @@ func sampleTestRunRecord() *state.RunRecord {
 		},
 	}
 }
+
+func TestITerm2PlistNerdFontDetection(t *testing.T) {
+	tmp := t.TempDir()
+	fontDir := filepath.Join(tmp, "Library", "Fonts")
+	prefDir := filepath.Join(tmp, "Library", "Preferences")
+	if err := os.MkdirAll(fontDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(prefDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fontDir, "MesloLGS NF Regular.ttf"), []byte("fake"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	plistPath := filepath.Join(prefDir, "com.googlecode.iterm2.plist")
+	xmlPlist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>Default Bookmark Guid</key>
+	<string>GUID-NERD</string>
+	<key>New Bookmarks</key>
+	<array>
+		<dict>
+			<key>Name</key><string>Default</string>
+			<key>Guid</key><string>GUID-NERD</string>
+			<key>Normal Font</key><string>MesloLGS-NF-Regular 15</string>
+			<key>Use Non-ASCII Font</key><false/>
+			<key>Non Ascii Font</key><string>Monaco 12</string>
+		</dict>
+		<dict>
+			<key>Name</key><string>SplitNonASCII</string>
+			<key>Guid</key><string>GUID-SPLIT</string>
+			<key>Normal Font</key><string>MesloLGS-NF-Regular 15</string>
+			<key>Use Non-ASCII Font</key><true/>
+			<key>Non Ascii Font</key><string>Monaco 12</string>
+		</dict>
+	</array>
+</dict>
+</plist>`
+	if err := os.WriteFile(plistPath, []byte(xmlPlist), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default profile has MesloLGS-NF-Regular + Use Non-ASCII Font=false -> IconNerd!
+	rep := DetectTerminalIconSupport(&TerminalProbe{
+		Getenv:   func(k string) string { if k == "TERM_PROGRAM" { return "iTerm.app" }; return "" },
+		HomeDir:  func() (string, error) { return tmp, nil },
+		FontDirs: []string{fontDir},
+	})
+	if rep.AutoMode != IconNerd || !rep.ConfiguredNerd {
+		t.Fatalf("expected iTerm2 with MesloLGS-NF-Regular to auto-detect IconNerd, got %v (%s)", rep.AutoMode, rep.Reason)
+	}
+
+	// Profile with Use Non-ASCII Font=true & Monaco -> MUST safely fall back to IconUnicode (zero tofu)!
+	repSplit := DetectTerminalIconSupport(&TerminalProbe{
+		Getenv: func(k string) string {
+			switch k {
+			case "TERM_PROGRAM":
+				return "iTerm.app"
+			case "ITERM_PROFILE":
+				return "SplitNonASCII"
+			}
+			return ""
+		},
+		HomeDir:  func() (string, error) { return tmp, nil },
+		FontDirs: []string{fontDir},
+	})
+	if repSplit.AutoMode != IconUnicode || repSplit.ConfiguredNerd {
+		t.Fatalf("expected iTerm2 SplitNonASCII (Monaco Non-ASCII font) to fall back to IconUnicode, got %v (%s)", repSplit.AutoMode, repSplit.Reason)
+	}
+}
