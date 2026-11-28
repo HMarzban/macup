@@ -3,7 +3,11 @@
 > **Fast, DAG-parallel, autonomous macOS update orchestrator with a unified Bubble Tea terminal shell.**
 
 <p align="center">
-  <img src="docs/preview.png" alt="macup 5.0.0 interactive 7-tab terminal report showing KPI strip, attention triage, Bento changes & health cards, 5-lane DAG waterfall timeline, and slowest steps" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/preview.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/preview-light.png" />
+    <img src="docs/preview.png" alt="macup 5.1.0 interactive 7-tab terminal report with Nerd Font icons, KPI strip, attention triage, Bento changes & health cards, 5-lane DAG waterfall timeline, and slowest steps" width="100%" />
+  </picture>
 </p>
 
 `macup` keeps an entire macOS developer workstation up to date in one fast, safe, inspectable pass — orchestrating Homebrew formulae & casks, language toolchains, editor extensions, Mac App Store apps, unmanaged `/Applications` Sparkle feeds, local services, and disk housekeeping in parallel.
@@ -41,6 +45,23 @@
 - **Deep Hygiene Audit & Machine Drift Snapshots**
   - `macup audit --deep` checks unmanaged `/Applications` + Sparkle update feeds, deprecated/disabled Homebrew packages, **Rosetta `x86_64`-only apps** on Apple Silicon (pure-Go `debug/macho`), orphaned Homebrew leaves, and stale `nvm` versions.
   - `macup snapshot` exports declarative `snapshot.json` + `Brewfile` and maintains a timestamped archive for `macup snapshot diff [1] [2]` drift detection.
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/preview-dag.png" alt="macup 5.1.0 Live DAG execution with wide split-pane Step Inspector" width="100%" />
+      <br /><sub><b>Live DAG Execution</b> — Wide split-pane Step Log Inspector &amp; live fetch progress</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/preview-picker.png" alt="macup 5.1.0 interactive lane-grouped Step Picker (macup -i)" width="100%" />
+      <br /><sub><b>Interactive Step Picker (<code>macup -i</code>)</b> — 5-lane navigation, sudo badges &amp; ETA</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -263,7 +284,7 @@ internal/
   providers/             Update providers, HTTP/ETag & Brew 7 fast-paths, prefetch & deep hygiene audit
   runner/                Subprocess runner, Touch ID/sudo manager & shell/webhook lifecycle hooks
   state/                 Atomic state persistence, run history, diff, pending.json & snapshot archive
-  ui/                    Bubble Tea Step Picker, Live DAG TUI, 7-Tab Report, Bento cards & Command Palette
+  ui/                    Bubble Tea Step Picker, Live DAG TUI, 7-Tab Report, 3-tier Icon System, Bento cards & Command Palette
 ```
 
 ### Runtime Files

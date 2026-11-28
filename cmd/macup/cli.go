@@ -308,9 +308,9 @@ func parseFlags(args []string) (cliFlags, error) {
 			if fl.subcmd == "adopt" {
 				fl.subArgs = append(fl.subArgs, arg)
 			}
-		case arg == "--version":
+		case arg == "--version" || arg == "-V" || (arg == "version" && fl.subcmd == ""):
 			fl.version = true
-		case arg == "-h" || arg == "--help":
+		case arg == "-h" || arg == "--help" || (arg == "help" && fl.subcmd == ""):
 			fl.help = true
 		default:
 			if subcmdsAcceptingArgs[fl.subcmd] {

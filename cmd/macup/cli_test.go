@@ -31,6 +31,16 @@ func TestParseFlags(t *testing.T) {
 	if _, err := parseFlags([]string{"--unknown-flag"}); err == nil {
 		t.Fatal("expected error for unknown flag")
 	}
+
+	for _, args := range [][]string{{"version"}, {"--version"}, {"-V"}} {
+		fl, err := parseFlags(args)
+		if err != nil || !fl.version {
+			t.Fatalf("parseFlags(%v) = (%+v, %v), want version=true", args, fl, err)
+		}
+	}
+	if fl, err := parseFlags([]string{"help"}); err != nil || !fl.help {
+		t.Fatalf("parseFlags([help]) = (%+v, %v), want help=true", fl, err)
+	}
 }
 
 func TestParseEveryHoursAndClock(t *testing.T) {
