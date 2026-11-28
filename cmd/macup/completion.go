@@ -11,7 +11,7 @@ import (
 )
 
 const zshCompletionScript = `#compdef macup
-# Native Zsh completion for macup v5.1+
+# Native Zsh completion for macup v6.0+
 # Generated via: macup completion zsh
 
 _macup_steps() {
@@ -225,7 +225,7 @@ _macup() {
 compdef _macup macup
 `
 
-const bashCompletionScript = `# Native Bash completion for macup v5.1+
+const bashCompletionScript = `# Native Bash completion for macup v6.0+
 # Generated via: macup completion bash
 
 _macup_complete() {
@@ -324,7 +324,7 @@ _macup_complete() {
 complete -F _macup_complete macup
 `
 
-const fishCompletionScript = `# Native Fish completion for macup v5.1+
+const fishCompletionScript = `# Native Fish completion for macup v6.0+
 # Generated via: macup completion fish
 
 complete -c macup -f
