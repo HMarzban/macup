@@ -81,9 +81,9 @@ func firstErrSummary(out string, code int) string {
 	for _, l := range strings.Split(out, "\n") {
 		low := strings.ToLower(l)
 		if strings.Contains(low, "error:") || strings.Contains(low, "failed") {
-			c := runner.CleanActivityLine(l)
-			if len(c) > 100 {
-				c = c[:100]
+			c := runner.RedactSecrets(runner.CleanActivityLine(l))
+			if runes := []rune(c); len(runes) > 100 {
+				c = string(runes[:100])
 			}
 			if c != "" {
 				return c
@@ -181,7 +181,7 @@ func streamPlainEvents(events <-chan engine.Event, theme ui.Theme, verbose, sile
 			}
 			fmt.Printf(" %s %02d %-20s %-48s %8s\n",
 				gs.Render(g), r.Index,
-				ui.PadRightRunes(r.ShortName, 20, theme.IsASCII()),
+				ui.PadRightRunes(ui.SanitizeText(r.ShortName, theme.IsASCII()), 20, theme.IsASCII()),
 				ui.ClipRunes(ui.SanitizeText(r.Summary, theme.IsASCII()), 48, theme.IsASCII()),
 				dur)
 			for _, p := range r.Problems {
@@ -421,7 +421,7 @@ func detectRebootNotice(logPath string) string {
 }
 
 func readHostName() string {
-	if out, err := exec.Command("scutil", "--get", "ComputerName").Output(); err == nil {
+	if out, err := exec.Command("/usr/sbin/scutil", "--get", "ComputerName").Output(); err == nil {
 		if s := strings.TrimSpace(string(out)); s != "" {
 			return s
 		}
@@ -431,7 +431,7 @@ func readHostName() string {
 }
 
 func readMacOSVersion() string {
-	out, err := exec.Command("sw_vers", "-productVersion").Output()
+	out, err := exec.Command("/usr/bin/sw_vers", "-productVersion").Output()
 	if err != nil {
 		return ""
 	}

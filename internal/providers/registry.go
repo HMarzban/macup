@@ -33,6 +33,12 @@ type ProviderInfo struct {
 // Optional ecosystems only activate when detected on the user's Mac so every machine gets
 // a clean, tailored step list with zero "not installed" clutter.
 func BuildSteps(ctx context.Context, cfg *config.Config, r runner.Runner, brew *BrewEnv) ([]*engine.Step, []ProviderInfo) {
+	return BuildStepsForMode(ctx, cfg, r, brew, false)
+}
+
+// BuildStepsForMode constructs the DAG, skipping interactive-only custom step CheckCmd probes
+// when safeMode is true so unattended daemon ticks never execute arbitrary user shell checks.
+func BuildStepsForMode(ctx context.Context, cfg *config.Config, r runner.Runner, brew *BrewEnv, safeMode bool) ([]*engine.Step, []ProviderInfo) {
 	withDetect := func(st *engine.Step, fn func(context.Context, runner.Runner, *config.Config) bool) *engine.Step {
 		st.Detect = fn
 		return st
@@ -157,13 +163,25 @@ func BuildSteps(ctx context.Context, cfg *config.Config, r runner.Runner, brew *
 		}
 	}
 
+	// Track active/catalog step IDs so a custom step cannot shadow or collide with a built-in step.
+	seenIDs := make(map[string]bool, len(active)+4)
+	for _, st := range active {
+		seenIDs[st.ID] = true
+	}
+	seenIDs["housekeeping"] = true
+	seenIDs["final-check"] = true
+
 	// Declarative custom steps from ~/.config/macup/config.toml (fail-closed: AutonomyInteractiveOnly).
 	for _, cs := range cfg.CustomSteps {
-		if cs.ID == "" || cs.UpdateCmd == "" || cfg.IsStepDisabled(cs.ID) {
+		if cs.ID == "" || cs.UpdateCmd == "" || cfg.IsStepDisabled(cs.ID) || seenIDs[cs.ID] {
 			continue
 		}
+		seenIDs[cs.ID] = true
 		st := buildCustomStep(cs)
-		detected := st.Detect == nil || st.Detect(ctx, r, cfg)
+		detected := false
+		if !safeMode {
+			detected = st.Detect == nil || st.Detect(ctx, r, cfg)
+		}
 		catalog = append(catalog, ProviderInfo{
 			ID: st.ID, Name: st.Name, ShortName: st.ShortName,
 			Lane: st.Lane, Custom: true, Active: detected, Autonomy: st.Autonomy,

@@ -77,9 +77,12 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 				if brew == nil {
 					return "", errors.New("Homebrew not found")
 				}
+				if !providers.IsValidBrewToken(name) {
+					return "", fmt.Errorf("invalid formula name %q", name)
+				}
 				r := execRunner.Run(context.Background(), runner.CmdSpec{
 					Name:    brew.Bin,
-					Args:    []string{"pin", name},
+					Args:    []string{"pin", "--", name},
 					Timeout: 15 * time.Second,
 				})
 				if r.ExitCode != 0 {
@@ -146,15 +149,30 @@ func (e *execStreams) waitEnter(out io.Writer, prompt string) {
 	_, _ = bufio.NewReader(in).ReadString('\n')
 }
 
-func primeAndBuildBrewEnv(cfg *config.Config, sudoMgr *runner.SudoManager, out io.Writer) []string {
+func primeAndBuildBrewEnv(cfg *config.Config, execRunner *runner.ExecRunner, sudoMgr *runner.SudoManager, out io.Writer) []string {
 	if sudoMgr != nil && !sudoMgr.Valid() {
 		sudoMgr.Prime(context.Background(), out)
 	}
-	env := os.Environ()
+	var env []string
+	if execRunner != nil {
+		env = append(env, execRunner.BaseEnv()...)
+	} else {
+		env = os.Environ()
+	}
 	if sudoMgr != nil && sudoMgr.Valid() && !cfg.BrewSudoReset {
 		env = append(env, "HOMEBREW_SUDO_CHECKED=1")
 	}
 	return env
+}
+
+func reopenAppDetached(appName string) {
+	if strings.TrimSpace(appName) == "" {
+		return
+	}
+	cmd := exec.Command("/usr/bin/open", "-ga", appName)
+	if cmd.Start() == nil {
+		go func() { _ = cmd.Wait() }()
+	}
 }
 
 type batchAdoptExecCmd struct {
@@ -179,12 +197,15 @@ func (b *batchAdoptExecCmd) Run() error {
 	}
 	_, _ = fmt.Fprintf(out, "\n==> Approving %d apps into Homebrew Cask (%s)…\n    Once approved, future 'macup' runs will automatically update them.\n\n", len(b.targets), modeLbl)
 	runningApps := detectOpenAppSet()
-	env := primeAndBuildBrewEnv(b.cfg, b.sudoMgr, out)
+	env := primeAndBuildBrewEnv(b.cfg, nil, b.sudoMgr, out)
 
 	runBrewCask := func(flag, cask string) (string, error) {
+		if !providers.IsValidBrewToken(cask) {
+			return "", fmt.Errorf("invalid cask token %q", cask)
+		}
 		var buf bytes.Buffer
 		mw := io.MultiWriter(out, &buf)
-		cmd := exec.Command(b.brew.Bin, "install", "--cask", flag, cask)
+		cmd := exec.Command(b.brew.Bin, "install", "--cask", flag, "--", cask)
 		cmd.Stdin = b.stdin
 		cmd.Stdout = mw
 		cmd.Stderr = mw
@@ -260,11 +281,15 @@ func (a *adoptExecCmd) Run() error {
 		flag = "--force"
 	}
 	_, _ = fmt.Fprintf(out, "\n==> Adopting %s via: brew install --cask %s %s\n\n", a.appName, flag, a.cask)
-	env := primeAndBuildBrewEnv(a.cfg, a.sudoMgr, out)
+	if !providers.IsValidBrewToken(a.cask) {
+		a.res.Err = fmt.Errorf("invalid cask token %q", a.cask)
+		return a.res.Err
+	}
+	env := primeAndBuildBrewEnv(a.cfg, nil, a.sudoMgr, out)
 
 	var buf bytes.Buffer
 	mw := io.MultiWriter(out, &buf)
-	cmd := exec.Command(a.brew.Bin, "install", "--cask", flag, a.cask)
+	cmd := exec.Command(a.brew.Bin, "install", "--cask", flag, "--", a.cask)
 	cmd.Stdin = a.stdin
 	cmd.Stdout = mw
 	cmd.Stderr = mw
@@ -379,7 +404,11 @@ func (d *deferredUpgradeExecCmd) Run() error {
 		d.res.Err = errors.New("Homebrew not found")
 		return d.res.Err
 	}
-	env := primeAndBuildBrewEnv(d.cfg, d.sudoMgr, out)
+	if !providers.IsValidBrewToken(d.cask) {
+		d.res.Err = fmt.Errorf("invalid package token %q", d.cask)
+		return d.res.Err
+	}
+	env := primeAndBuildBrewEnv(d.cfg, nil, d.sudoMgr, out)
 	keepKegs := d.cfg != nil && d.cfg.Schedule.RollbackRetentionDays > 0
 	if keepKegs {
 		env = append(env, "HOMEBREW_NO_INSTALL_CLEANUP=1")
@@ -393,7 +422,7 @@ func (d *deferredUpgradeExecCmd) Run() error {
 			intent, _ = automate.CaptureFormulaIntent(d.store, d.brew.Prefix, d.cask, "", d.cfg.Schedule.RollbackRetentionDays, time.Now())
 		}
 		_, _ = fmt.Fprintf(out, "\n==> Upgrading formula: brew upgrade --formula %s\n\n", d.cask)
-		cmd := exec.Command(d.brew.Bin, "upgrade", "--formula", d.cask)
+		cmd := exec.Command(d.brew.Bin, "upgrade", "--formula", "--", d.cask)
 		cmd.Stdin = d.stdin
 		cmd.Stdout = out
 		cmd.Stderr = out
@@ -422,7 +451,7 @@ func (d *deferredUpgradeExecCmd) Run() error {
 	}
 	_, _ = fmt.Fprintf(out, "==> Upgrading cached cask: brew upgrade --cask --greedy %s\n\n", d.cask)
 
-	cmd := exec.Command(d.brew.Bin, "upgrade", "--cask", "--greedy", d.cask)
+	cmd := exec.Command(d.brew.Bin, "upgrade", "--cask", "--greedy", "--", d.cask)
 	cmd.Stdin = d.stdin
 	cmd.Stdout = out
 	cmd.Stderr = out
@@ -437,29 +466,29 @@ func (d *deferredUpgradeExecCmd) Run() error {
 	}
 	if reopen {
 		_, _ = fmt.Fprintf(out, "\n==> Reopening %s in background…\n", d.appName)
-		_ = exec.Command("open", "-ga", d.appName).Start()
+		reopenAppDetached(d.appName)
 	}
 	return nil
 }
 
-// quitAppGracefully asks a macOS app to quit via safe AppleScript argv passing with a 5s timeout
-// so special characters in app names never break AppleScript and unsaved-doc dialogs cannot hang macup.
+// quitAppGracefully asks a macOS app to quit via safe AppleScript argv passing with `--` option
+// terminator and a 5s timeout so special characters or leading `-` in app names cannot inject AppleScript.
 func quitAppGracefully(appName string) {
 	if strings.TrimSpace(appName) == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = exec.CommandContext(ctx, "osascript",
+	_ = exec.CommandContext(ctx, "/usr/bin/osascript",
 		"-e", "on run argv",
 		"-e", "tell application (item 1 of argv) to quit",
 		"-e", "end run",
-		appName,
+		"--", appName,
 	).Run()
 }
 
 func detectOpenAppSet() map[string]bool {
-	out, err := exec.Command("ps", "-axo", "comm=").Output()
+	out, err := exec.Command("/bin/ps", "-axo", "comm=").Output()
 	if err != nil {
 		return nil
 	}

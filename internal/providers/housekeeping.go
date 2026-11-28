@@ -88,10 +88,11 @@ func housekeepingStep(brew *BrewEnv, allUpDeps []string) *engine.Step {
 				run  func(ctx context.Context) (ok bool, reclaimedKiB int64, note string)
 			}
 
-			home, _ := os.UserHomeDir()
+			home, homeErr := os.UserHomeDir()
+			hasHome := homeErr == nil && filepath.IsAbs(home)
 			var jobs []cleanJob
 
-			if brew != nil {
+			if brew != nil && hasHome {
 				if _, err := os.Stat(brew.NPM); err == nil {
 					jobs = append(jobs, cleanJob{
 						name: "npm",
@@ -112,18 +113,23 @@ func housekeepingStep(brew *BrewEnv, allUpDeps []string) *engine.Step {
 				}
 			}
 
-			npxDir := filepath.Join(home, ".npm", "_npx")
-			if _, err := os.Stat(npxDir); err == nil {
-				jobs = append(jobs, cleanJob{
-					name: "npx",
-					run: func(ctx context.Context) (bool, int64, string) {
-						freed, removed := pruneAgedSubdirs(npxDir, time.Now().Add(-npxMaxAge))
-						if removed == 0 {
-							return false, 0, ""
-						}
-						return true, freed, ""
-					},
-				})
+			if hasHome {
+				npmRoot := filepath.Join(home, ".npm")
+				npxDir := filepath.Join(npmRoot, "_npx")
+				if npmInfo, err := os.Lstat(npmRoot); err == nil && npmInfo.Mode()&os.ModeSymlink == 0 && npmInfo.IsDir() {
+					if npxInfo, err := os.Lstat(npxDir); err == nil && npxInfo.Mode()&os.ModeSymlink == 0 && npxInfo.IsDir() {
+						jobs = append(jobs, cleanJob{
+							name: "npx",
+							run: func(ctx context.Context) (bool, int64, string) {
+								freed, removed := pruneAgedSubdirs(npxDir, time.Now().Add(-npxMaxAge))
+								if removed == 0 {
+									return false, 0, ""
+								}
+								return true, freed, ""
+							},
+						})
+					}
+				}
 			}
 
 			if _, err := sc.Runner.LookPath("uv"); err == nil {
@@ -173,8 +179,8 @@ func housekeepingStep(brew *BrewEnv, allUpDeps []string) *engine.Step {
 						cacheDir := filepath.Join(sc.Config.NVMDir, ".cache")
 						before := dirSizeKiB(cacheDir)
 						res := sc.RunCmd(ctx, runner.CmdSpec{
-							Name:    "bash",
-							Args:    []string{"-c", fmt.Sprintf("export NVM_DIR=%q; . %q --no-use; nvm cache clear", sc.Config.NVMDir, nvmSh)},
+							Name:    "/bin/bash",
+							Args:    []string{"-c", `export NVM_DIR="$1"; . "$2" --no-use; nvm cache clear`, "_", sc.Config.NVMDir, nvmSh},
 							Timeout: 30 * time.Second,
 						})
 						after := dirSizeKiB(cacheDir)
@@ -323,6 +329,9 @@ func pruneOldBackups(dir string, keep int) int64 {
 	if keep < 1 {
 		keep = 3
 	}
+	if rootInfo, err := os.Lstat(dir); err != nil || rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
+		return 0
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0
@@ -337,7 +346,7 @@ func pruneOldBackups(dir string, keep int) int64 {
 	cutoff := time.Now().Add(-60 * 24 * time.Hour)
 
 	for _, e := range entries {
-		if e.IsDir() {
+		if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		name := e.Name()
@@ -381,11 +390,17 @@ func dirSizeKiB(root string) int64 {
 }
 
 func pruneAgedSubdirs(root string, cutoff time.Time) (freedKiB int64, removed int) {
+	if rootInfo, err := os.Lstat(root); err != nil || rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
+		return 0, 0
+	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return 0, 0
 	}
 	for _, e := range entries {
+		if e.Type()&os.ModeSymlink != 0 {
+			continue
+		}
 		info, err := e.Info()
 		if err != nil || !info.ModTime().Before(cutoff) {
 			continue

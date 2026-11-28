@@ -94,10 +94,26 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 			mu.Unlock()
 		})
 		runAsync(func() {
-			// Export declarative Brewfile alongside snapshot.json.
+			// Export declarative Brewfile atomically alongside snapshot.json.
 			cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
-			_ = exec.CommandContext(cctx, brewBin, "bundle", "dump", "--force", "--file="+store.BrewfilePath()).Run()
+			if err := os.MkdirAll(store.StateDir, 0o700); err != nil {
+				return
+			}
+			tmpFile, err := os.CreateTemp(store.StateDir, ".Brewfile.tmp-*")
+			if err != nil {
+				return
+			}
+			tmpPath := tmpFile.Name()
+			_ = tmpFile.Close()
+			if exec.CommandContext(cctx, brewBin, "bundle", "dump", "--force", "--file="+tmpPath).Run() == nil {
+				_ = os.Chmod(tmpPath, 0o600)
+				if os.Rename(tmpPath, store.BrewfilePath()) != nil {
+					_ = os.Remove(tmpPath)
+				}
+			} else {
+				_ = os.Remove(tmpPath)
+			}
 		})
 	}
 

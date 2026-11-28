@@ -109,7 +109,7 @@ func TestFormulaOfflineRollbackLinkedAndKegOnly(t *testing.T) {
 		t.Errorf("expected quarantined keg in rollbacks dir: %v", err)
 	}
 	calls := strings.Join(mr.recordedCalls(), "\n")
-	for _, want := range []string{"unlink gh", "link --overwrite gh", "pin gh"} {
+	for _, want := range []string{"unlink -- gh", "link --overwrite -- gh", "pin -- gh"} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("missing expected brew command %q in:\n%s", want, calls)
 		}
@@ -193,7 +193,7 @@ func TestCaskAPFSCoWBackupRollbackAndAutoHeal(t *testing.T) {
 
 	// Refuse rollback while app is running.
 	runningRunner := &mockRunner{handler: func(spec runner.CmdSpec) runner.Result {
-		if spec.Name == "ps" {
+		if filepath.Base(spec.Name) == "ps" {
 			return runner.Result{Output: "/Applications/TestApp.app/Contents/MacOS/TestApp\n"}
 		}
 		return runner.Result{ExitCode: 0}
@@ -227,7 +227,7 @@ func TestCaskAPFSCoWBackupRollbackAndAutoHeal(t *testing.T) {
 		switch spec.Name {
 		case "/bin/cp":
 			return realRunner.Run(context.Background(), spec)
-		case "codesign":
+		case "/usr/bin/codesign", "codesign":
 			return runner.Result{ExitCode: 0}
 		case "/opt/homebrew/bin/brew":
 			// Simulate brew upgrade succeeding exit 0 but leaving broken Info.plist!

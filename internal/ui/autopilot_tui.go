@@ -667,10 +667,9 @@ func (a AutopilotModel) View() string {
 
 // RenderAutopilotCard renders a static Bento summary of Autopilot state (for --plain / non-TTY `macup autopilot`).
 func RenderAutopilotCard(snap AutopilotSnapshot, theme Theme, w int) string {
-	m := NewAutopilotModel(snap, theme, false, AutopilotActions{})
+	snap.Mode = config.NormalizeScheduleMode(snap.Mode)
 	ascii := theme.IsASCII()
 	ic := theme.Icons
-	iw := CardInnerWidth(w, theme)
 	stTxt := "active"
 	if snap.Mode == "off" || !snap.Installed {
 		stTxt = "off"
@@ -712,8 +711,6 @@ func RenderAutopilotCard(snap AutopilotSnapshot, theme Theme, w int) string {
 	if snap.NotifyPolicy != "" {
 		lines = append(lines, theme.Dim.Render("Notify      ")+SanitizeText(snap.NotifyPolicy+" (quiet "+fallbackStr(snap.QuietHours, "22:00-08:00")+")", ascii))
 	}
-	_ = m
-	_ = iw
 	return RenderTitledCard(IconPrefix(ic.Autopilot, "macup autopilot"), stTxt, lines, w, 0, theme.Border, theme.BorderFg, theme)
 }
 

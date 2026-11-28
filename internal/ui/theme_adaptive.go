@@ -229,10 +229,10 @@ func mustHexRGB(hex string) rgbColor {
 }
 
 func clamp01(v float64) float64 {
-	if v < 0 {
+	if math.IsNaN(v) || math.IsInf(v, -1) || v < 0 {
 		return 0
 	}
-	if v > 1 {
+	if math.IsInf(v, 1) || v > 1 {
 		return 1
 	}
 	return v
@@ -418,10 +418,10 @@ func detectITerm2BgRGB(probe *TerminalProbe) (rgbColor, bool) {
 	if !ok {
 		return rgbColor{}, false
 	}
-	r, okR := bgMap["Red Component"].(float64)
-	g, okG := bgMap["Green Component"].(float64)
-	b, okB := bgMap["Blue Component"].(float64)
-	if !okR || !okG || !okB {
+	r, okR := plist.Float64(bgMap, "Red Component")
+	g, okG := plist.Float64(bgMap, "Green Component")
+	b, okB := plist.Float64(bgMap, "Blue Component")
+	if !okR || !okG || !okB || math.IsNaN(r) || math.IsNaN(g) || math.IsNaN(b) || math.IsInf(r, 0) || math.IsInf(g, 0) || math.IsInf(b, 0) {
 		return rgbColor{}, false
 	}
 	return rgbColor{r: clamp01(r), g: clamp01(g), b: clamp01(b)}, true

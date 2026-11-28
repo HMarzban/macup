@@ -2,26 +2,39 @@ package runner
 
 import (
 	"regexp"
-	"strings"
 )
 
 var secretRedactors = []struct {
 	re   *regexp.Regexp
 	repl string
 }{
-	// HTTP Authorization headers (Bearer / Basic / token)
+	// HTTP Authorization headers (Bearer / Basic / token, optional quotes)
 	{
-		re:   regexp.MustCompile(`(?i)(authorization\s*[:=]\s*(?:bearer|basic|token)\s+)[^\s'",;]+`),
+		re:   regexp.MustCompile(`(?i)(authorization\s*[:=]\s*["']?(?:bearer|basic|token)\s+)[^\s'",;]+`),
 		repl: `${1}[REDACTED]`,
 	},
-	// URL embedded credentials: https://user:secret@host -> https://user:[REDACTED]@host
+	// Standalone Bearer / Basic credentials
 	{
-		re:   regexp.MustCompile(`(https?://[^/\s:@]+:)[^/\s@]+(@)`),
+		re:   regexp.MustCompile(`(?i)\b((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{16,}`),
+		repl: `${1}[REDACTED]`,
+	},
+	// URL embedded credentials: scheme://user:secret@host or scheme://token@host
+	{
+		re:   regexp.MustCompile(`((?:https?|git|ssh|socks5h?)://[^/\s:@]+:)[^/\s@]+(@)`),
 		repl: `${1}[REDACTED]${2}`,
 	},
-	// npm _authToken=...
 	{
-		re:   regexp.MustCompile(`(_authToken\s*=\s*)[^\s'"]+`),
+		re:   regexp.MustCompile(`((?:https?|git|socks5h?)://)[A-Za-z0-9._~-]{20,}(@)`),
+		repl: `${1}[REDACTED]${2}`,
+	},
+	// URL query string secrets (?token=..., &api_key=..., &X-Amz-Signature=..., etc.)
+	{
+		re:   regexp.MustCompile(`(?i)([?&](?:token|access_token|api_key|apikey|private_token|secret|sig|x-amz-signature|x-amz-security-token)=)[^&\s'"]+`),
+		repl: `${1}[REDACTED]`,
+	},
+	// Toolchain & CI secret env vars
+	{
+		re:   regexp.MustCompile(`(?i)\b((?:HOMEBREW_GITHUB_API_TOKEN|GITHUB_TOKEN|GH_TOKEN|NPM_TOKEN|CARGO_REGISTRY_TOKEN|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|PYPI_API_TOKEN|PRIVATE_TOKEN|_authToken)\s*=\s*["']?)[^\s'"]+`),
 		repl: `${1}[REDACTED]`,
 	},
 	// GitHub personal/OAuth/fine-grained tokens
@@ -33,6 +46,23 @@ var secretRedactors = []struct {
 		re:   regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}\b`),
 		repl: `[REDACTED_GH_TOKEN]`,
 	},
+	// GitLab, PyPI, Supabase, Slack tokens
+	{
+		re:   regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{20,}\b`),
+		repl: `[REDACTED_GL_TOKEN]`,
+	},
+	{
+		re:   regexp.MustCompile(`\bpypi-[A-Za-z0-9_-]{20,}\b`),
+		repl: `[REDACTED_PYPI_TOKEN]`,
+	},
+	{
+		re:   regexp.MustCompile(`\bsbp_[A-Za-z0-9]{20,}\b`),
+		repl: `[REDACTED_SUPABASE_TOKEN]`,
+	},
+	{
+		re:   regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`),
+		repl: `[REDACTED_SLACK_TOKEN]`,
+	},
 	// npm granular/classic tokens
 	{
 		re:   regexp.MustCompile(`\bnpm_[A-Za-z0-9]{20,}\b`),
@@ -43,27 +73,17 @@ var secretRedactors = []struct {
 		re:   regexp.MustCompile(`\bsk-(?:ant-)?[A-Za-z0-9_-]{20,}\b`),
 		repl: `[REDACTED_API_KEY]`,
 	},
-	// AWS access key IDs
+	// AWS access key IDs (long-term AKIA & STS ASIA)
 	{
-		re:   regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
+		re:   regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`),
 		repl: `[REDACTED_AWS_KEY]`,
 	},
 }
 
-// RedactSecrets scrubs common API keys, OAuth tokens, and URL credentials from log lines
-// before persisting to ~/Library/Logs/macup/ or showing in the TUI log viewer.
+// RedactSecrets scrubs common API keys, OAuth tokens, env secrets, and URL credentials
+// from log lines, error summaries, and webhook payloads before persistence or display.
 func RedactSecrets(line string) string {
 	if line == "" {
-		return line
-	}
-	// Fast skip when no common token prefixes or auth markers are present.
-	low := strings.ToLower(line)
-	if !strings.Contains(low, "auth") &&
-		!strings.Contains(line, "://") &&
-		!strings.Contains(line, "gh") &&
-		!strings.Contains(line, "npm_") &&
-		!strings.Contains(line, "sk-") &&
-		!strings.Contains(line, "AKIA") {
 		return line
 	}
 	out := line

@@ -509,13 +509,39 @@ func printOrWireTerminalFallback(det ui.TerminalIconReport, theme ui.Theme, rd *
 // terminal.integrated.fontFamily ONLY if settingsPath is strict valid JSON (zero JSONC comment stripping!).
 // Creates settings.json.macup.bak atomically before writing.
 func addSymbolsFontToVSCodeSettings(settingsPath string) (string, error) {
-	raw, err := os.ReadFile(settingsPath)
+	const maxSettingsBytes = 2 * 1024 * 1024
+	perm := os.FileMode(0o600)
+	existed := false
+	var raw []byte
+	f, err := os.Open(settingsPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			raw = []byte("{}\n")
 		} else {
 			return "", err
 		}
+	} else {
+		defer f.Close()
+		st, serr := f.Stat()
+		if serr != nil {
+			return "", serr
+		}
+		if !st.Mode().IsRegular() {
+			return "", errors.New("settings.json is not a regular file")
+		}
+		if st.Size() > maxSettingsBytes {
+			return "", errors.New("settings.json exceeds 2 MiB safety cap")
+		}
+		data, rerr := io.ReadAll(io.LimitReader(f, maxSettingsBytes+1))
+		if rerr != nil {
+			return "", rerr
+		}
+		if int64(len(data)) > maxSettingsBytes {
+			return "", errors.New("settings.json exceeds 2 MiB safety cap")
+		}
+		raw = data
+		perm = st.Mode().Perm()
+		existed = true
 	}
 	// Strict json.Unmarshal: refuses to mutate files with // or /* */ JSONC comments or trailing commas!
 	var doc map[string]any
@@ -527,7 +553,7 @@ func addSymbolsFontToVSCodeSettings(settingsPath string) (string, error) {
 	}
 	cur, _ := doc["terminal.integrated.fontFamily"].(string)
 	if ui.ContainsNerdFontName(cur) {
-		return "terminal.integrated.fontFamily already includes a Nerd Font (" + cur + ")", nil
+		return "terminal.integrated.fontFamily already includes a Nerd Font (" + ui.SanitizeText(cur, true) + ")", nil
 	}
 	var updated string
 	if strings.TrimSpace(cur) != "" {
@@ -538,8 +564,8 @@ func addSymbolsFontToVSCodeSettings(settingsPath string) (string, error) {
 		updated = "Menlo, 'Symbols Nerd Font Mono'"
 	}
 
-	if _, serr := os.Stat(settingsPath); serr == nil {
-		if berr := state.WriteAtomic(settingsPath+".macup.bak", raw, 0o644); berr != nil {
+	if existed {
+		if berr := state.WriteAtomic(settingsPath+".macup.bak", raw, perm); berr != nil {
 			return "", fmt.Errorf("backup settings.json: %w", berr)
 		}
 	}
@@ -554,7 +580,7 @@ func addSymbolsFontToVSCodeSettings(settingsPath string) (string, error) {
 	if err := json.Unmarshal(out, &verify); err != nil {
 		return "", err
 	}
-	if err := state.WriteAtomic(settingsPath, out, 0o644); err != nil {
+	if err := state.WriteAtomic(settingsPath, out, perm); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("Updated %s (backup saved as settings.json.macup.bak)", state.ShortPath(settingsPath)), nil

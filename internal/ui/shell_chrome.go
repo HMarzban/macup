@@ -199,9 +199,21 @@ func RenderHairline(theme Theme, w int) string {
 }
 
 // FitKeyHints joins keycap hints with comfortable spacing, dropping trailing hints if width is tight.
-func FitKeyHints(hints []string, maxW int) string {
+func FitKeyHints(hints []string, maxW int, asciiOpt ...bool) string {
 	if len(hints) == 0 || maxW <= 0 {
 		return ""
+	}
+	ascii := false
+	if len(asciiOpt) > 0 {
+		ascii = asciiOpt[0]
+	} else if !strings.Contains(hints[0], "\x1b[") {
+		ascii = true
+		for _, r := range hints[0] {
+			if r > 0x7e {
+				ascii = false
+				break
+			}
+		}
 	}
 	sep := "   "
 	if maxW < 70 {
@@ -217,7 +229,7 @@ func FitKeyHints(hints []string, maxW int) string {
 		}
 		if curW+need > maxW {
 			if i == 0 {
-				return TruncateStyled(h, maxW, false)
+				return TruncateStyled(h, maxW, ascii)
 			}
 			break
 		}

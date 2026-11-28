@@ -204,9 +204,32 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 	)
 
 	// 1. Opportunistic app-quit apply for staged pure-.app casks (5m hysteresis or immediate when screen-locked).
+	// Re-verify Smart Rules (snooze / manual-only), ignore_casks, and fresh Homebrew 7 catalog policy before apply!
 	if daemonMode == "smart-apply" && brew != nil && len(ds.StagedCasks) > 0 && (force || guard.ApplyAllowed) {
+		cat := providers.LoadBrew7Catalog()
 		readyCasks := automate.UpdateStagedCasks(now, ds, guard.Context.RunningApps, cfg.Schedule.AppQuitGraceMin, guard.ScreenLocked)
 		for _, sc := range readyCasks {
+			rk := state.RuleKey("cask", sc.Token)
+			if cfg.IsIgnored(cfg.IgnoreCasks, sc.Token) ||
+				(rules != nil && (rules.IsSnoozed(rk, sc.NewVer, now) || rules.PolicyFor(rk) == state.PolicyManualOnly)) {
+				delete(ds.StagedCasks, sc.Token)
+				continue
+			}
+			// Re-verify fresh Brew 7 metadata so a newly added pkg/sudo/major-bump never slips through.
+			if cat != nil {
+				if meta, ok := cat.Casks[strings.ToLower(sc.Token)]; ok {
+					dec := automate.EvaluatePolicy(automate.PolicyInput{
+						Name: sc.Token, Kind: "cask", OldVer: sc.OldVer, NewVer: meta.Version,
+						NeedsSudo: meta.NeedsSudo, RunningApp: false, PureAppSafe: meta.PureAppSafe,
+						Deprecated: meta.Deprecated, Disabled: meta.Disabled,
+						Schedule: cfg.Schedule, Rules: rules, Daemon: ds, Now: now,
+					})
+					if dec.Action != automate.ActionAutoApply {
+						delete(ds.StagedCasks, sc.Token)
+						continue
+					}
+				}
+			}
 			applied, rb, aerr := automate.ApplyStagedCask(ctx, execRunner, store, brew.Prefix, brew.Bin, "/Applications", sc, cfg.Schedule.RollbackRetentionDays, ds, now)
 			if applied {
 				stagedApplied = append(stagedApplied, state.Change{
@@ -336,7 +359,7 @@ func runDaemonSmartApply(
 	guard automate.GuardResult,
 	now time.Time,
 ) (*state.RunRecord, *state.PendingStatus, []string) {
-	steps, _ := providers.BuildSteps(ctx, cfg, execRunner, brew)
+	steps, _ := providers.BuildStepsForMode(ctx, cfg, execRunner, brew, true)
 	sel := make(map[string]bool, len(steps))
 	for _, st := range steps {
 		sel[st.ID] = true

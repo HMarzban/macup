@@ -14,10 +14,12 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
@@ -30,14 +32,14 @@ jobs:
 
       - name: Verify darwin/arm64 & darwin/amd64 builds
         run: |
-          GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o /tmp/macup-arm64 ./cmd/macup
-          GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/macup-amd64 ./cmd/macup
-          /tmp/macup-arm64 --version
-          /tmp/macup-arm64 --help --plain > /dev/null
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w -buildid=" -o "${RUNNER_TEMP}/macup-arm64" ./cmd/macup
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w -buildid=" -o "${RUNNER_TEMP}/macup-amd64" ./cmd/macup
+          "${RUNNER_TEMP}/macup-arm64" --version
+          "${RUNNER_TEMP}/macup-arm64" --help --plain > /dev/null
 
       - name: Validate GoReleaser configuration
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
         with:
           distribution: goreleaser
-          version: "~> v2"
+          version: "v2.20.3"
           args: check

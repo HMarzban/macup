@@ -38,7 +38,7 @@ func cmdConfig(cfg *config.Config, fl cliFlags) int {
 			fmt.Printf("Config already exists at %s\n", state.ShortPath(cfg.ConfigPath))
 			return 0
 		}
-		if err := state.WriteAtomic(cfg.ConfigPath, []byte(config.DefaultTOML()), 0o644); err != nil {
+		if err := state.WriteAtomic(cfg.ConfigPath, []byte(config.DefaultTOML()), 0o600); err != nil {
 			fmt.Fprintf(os.Stderr, "macup: couldn't write %s: %v\n", cfg.ConfigPath, err)
 			return 1
 		}
@@ -51,14 +51,14 @@ func cmdConfig(cfg *config.Config, fl cliFlags) int {
 		return 0
 	case "edit":
 		if _, err := os.Stat(cfg.ConfigPath); os.IsNotExist(err) {
-			if werr := state.WriteAtomic(cfg.ConfigPath, []byte(config.DefaultTOML()), 0o644); werr != nil {
+			if werr := state.WriteAtomic(cfg.ConfigPath, []byte(config.DefaultTOML()), 0o600); werr != nil {
 				fmt.Fprintf(os.Stderr, "macup: couldn't create %s: %v\n", cfg.ConfigPath, werr)
 				return 1
 			}
 		}
-		editor := os.Getenv("VISUAL")
+		editor := strings.TrimSpace(os.Getenv("VISUAL"))
 		if editor == "" {
-			editor = os.Getenv("EDITOR")
+			editor = strings.TrimSpace(os.Getenv("EDITOR"))
 		}
 		if editor == "" {
 			if _, err := exec.LookPath("nano"); err == nil {
@@ -69,6 +69,9 @@ func cmdConfig(cfg *config.Config, fl cliFlags) int {
 		}
 		for {
 			parts := strings.Fields(editor)
+			if len(parts) == 0 {
+				parts = []string{"vi"}
+			}
 			edCmd := exec.Command(parts[0], append(parts[1:], cfg.ConfigPath)...)
 			edCmd.Stdin = os.Stdin
 			edCmd.Stdout = os.Stdout
@@ -367,9 +370,12 @@ func cmdList(cfg *config.Config, steps []*engine.Step, fl cliFlags) int {
 	}
 	mode, _, theme := resolveUI(cfg, fl)
 	if mode == ui.ModeASCII {
-		// Exact machine-friendly tabular format used by scripts and shell completion!
+		// Exact machine-friendly tabular format used by scripts and shell completion (sanitized against injection).
 		for i, st := range steps {
-			fmt.Printf("%2d  %-20s  %s\n", i+1, st.ID, st.Name)
+			if !providers.IsValidBrewToken(st.ID) {
+				continue
+			}
+			fmt.Printf("%2d  %-20s  %s\n", i+1, st.ID, ui.SanitizeText(st.Name, true))
 		}
 		return 0
 	}

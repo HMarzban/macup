@@ -219,11 +219,13 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 	w := ui.StaticWidth(cols)
 	apps := providers.ScanUnmanagedApps(ctx, r, cfg, brew, false)
 
-	// Fast offline completion mode for Zsh `_macup_adoptable_casks`.
+	// Fast offline completion mode for Zsh/Bash/Fish completion (strictly sanitized against shell injection).
 	if fl.complete {
 		for _, a := range apps {
-			if a.HomebrewCask != "" {
-				fmt.Printf("%s\t%s %s\n", a.HomebrewCask, a.Name, a.Version)
+			if providers.IsValidBrewToken(a.HomebrewCask) {
+				safeName := ui.SanitizeText(a.Name, true)
+				safeVer := ui.SanitizeText(a.Version, true)
+				fmt.Printf("%s\t%s %s\n", a.HomebrewCask, safeName, safeVer)
 			}
 		}
 		return 0
@@ -306,19 +308,24 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		if ctx.Err() != nil {
 			break
 		}
+		if !providers.IsValidBrewToken(a.HomebrewCask) {
+			failed++
+			continue
+		}
+		safeName := ui.SanitizeText(a.Name, ascii)
 		if runningApps[strings.ToLower(a.Name+".app")] {
 			skipped++
-			fmt.Printf(" Skipping %s (%s) -- %s\n", theme.Bold.Render(a.Name), a.HomebrewCask, theme.Yellow.Render("app is currently running (quit it first, then run: macup adopt "+a.HomebrewCask+")"))
+			fmt.Printf(" Skipping %s (%s) -- %s\n", theme.Bold.Render(safeName), a.HomebrewCask, theme.Yellow.Render("app is currently running (quit it first, then run: macup adopt "+a.HomebrewCask+")"))
 			continue
 		}
 		modeFlag := "--adopt"
 		if wantForce {
 			modeFlag = "--force"
 		}
-		fmt.Printf(" Adopting %s (%s)... ", theme.Bold.Render(a.Name), a.HomebrewCask)
+		fmt.Printf(" Adopting %s (%s)... ", theme.Bold.Render(safeName), a.HomebrewCask)
 		spec := runner.CmdSpec{
 			Name:    brew.Bin,
-			Args:    []string{"install", "--cask", modeFlag, a.HomebrewCask},
+			Args:    []string{"install", "--cask", modeFlag, "--", a.HomebrewCask},
 			Timeout: timeoutD,
 		}
 		var ttyFile *os.File
@@ -511,6 +518,12 @@ func cmdPin(ctx context.Context, cfg *config.Config, r runner.Runner, brew *prov
 	failed := 0
 	for _, pkg := range fl.subArgs {
 		if strings.HasPrefix(pkg, "-") {
+			fmt.Fprintf(os.Stderr, "macup %s: unknown flag %q\n", verb, pkg)
+			return 2
+		}
+		if !providers.IsValidBrewToken(pkg) {
+			fmt.Fprintf(os.Stderr, "%s %s: invalid package name\n", failMark, ui.SanitizeText(pkg, true))
+			failed++
 			continue
 		}
 		if caskSet[strings.ToLower(pkg)] {
@@ -524,7 +537,7 @@ func cmdPin(ctx context.Context, cfg *config.Config, r runner.Runner, brew *prov
 			}
 			continue
 		}
-		res := r.Run(ctx, runner.CmdSpec{Name: brew.Bin, Args: []string{verb, pkg}, Timeout: 15 * time.Second})
+		res := r.Run(ctx, runner.CmdSpec{Name: brew.Bin, Args: []string{verb, "--", pkg}, Timeout: 15 * time.Second})
 		if res.ExitCode == 0 {
 			if unpin {
 				fmt.Printf("%s Unpinned formula %s (brew unpin)\n", okMark, pkg)

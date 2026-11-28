@@ -8,11 +8,14 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 // CmdSpec describes a command execution.
@@ -98,6 +101,7 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 	cmd := exec.Command(cmdPath, spec.Args...)
 	cmd.Dir = spec.Dir
 	cmd.Env = mergeEnv(r.BaseEnv(), spec.Env, spec.RemoveEnv)
+	cmd.WaitDelay = 2 * time.Second
 	if spec.Stdin != nil {
 		cmd.Stdin = spec.Stdin
 	} else {
@@ -139,7 +143,8 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 		}
 	}()
 
-	// Stream combined stdout+stderr line by line (splitting on \r or \n).
+	// Stream combined stdout+stderr line by line (splitting on \r or \n), capped at 4 MiB in memory.
+	const maxCapturedBytes = 4 * 1024 * 1024
 	var buf bytes.Buffer
 	readDone := make(chan struct{})
 	go func() {
@@ -149,8 +154,16 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 		sc.Split(scanCRorLF)
 		for sc.Scan() {
 			line := sc.Text()
-			buf.WriteString(line)
-			buf.WriteByte('\n')
+			if buf.Len() < maxCapturedBytes {
+				remain := maxCapturedBytes - buf.Len()
+				if len(line)+1 <= remain {
+					buf.WriteString(line)
+					buf.WriteByte('\n')
+				} else if remain > 1 {
+					buf.WriteString(line[:remain-1])
+					buf.WriteByte('\n')
+				}
+			}
 			if spec.OnLine != nil {
 				spec.OnLine(line)
 			}
@@ -260,10 +273,10 @@ func envGet(env []string, key string) string {
 
 func lookPathIn(file, pathVal string) (string, error) {
 	for _, dir := range strings.Split(pathVal, ":") {
-		if dir == "" {
-			dir = "."
+		if dir == "" || !filepath.IsAbs(dir) {
+			continue
 		}
-		full := dir + "/" + file
+		full := filepath.Join(dir, file)
 		if info, err := os.Stat(full); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
 			return full, nil
 		}
@@ -272,20 +285,17 @@ func lookPathIn(file, pathVal string) (string, error) {
 }
 
 var (
-	ansiCSIRegex = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
-	ansiOSCRegex = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
-	noiseLineRe  = regexp.MustCompile(`^[#=O\s-]*[0-9.]+%$|^#+$`)
+	noiseLineRe = regexp.MustCompile(`^[#=O\s-]*[0-9.]+%$|^#+$`)
 )
 
-// CleanActivityLine strips CSI/OSC escapes, control chars, and brew/check noise prefixes.
+// CleanActivityLine strips all ANSI/CSI/OSC/DCS/C0/C1 control sequences and brew/check noise prefixes.
 func CleanActivityLine(s string) string {
-	s = ansiOSCRegex.ReplaceAllString(s, "")
-	s = ansiCSIRegex.ReplaceAllString(s, "")
+	s = ansi.Strip(s)
 	s = strings.Map(func(r rune) rune {
 		if r == '\t' {
 			return ' '
 		}
-		if r < 0x20 || r == 0x7f {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
 			return -1
 		}
 		// Strip 4-byte emoji (supplementary plane) that break terminal cell width math.
@@ -301,8 +311,8 @@ func CleanActivityLine(s string) string {
 	s = strings.TrimPrefix(s, "==> ")
 	s = strings.TrimPrefix(s, "✔ ")
 	s = strings.TrimSpace(s)
-	if len(s) > 160 {
-		s = s[:160]
+	if runes := []rune(s); len(runes) > 160 {
+		s = string(runes[:160])
 	}
 	return s
 }

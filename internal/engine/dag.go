@@ -305,6 +305,7 @@ func (sc *StepContext) Logf(format string, args ...any) {
 }
 
 func (sc *StepContext) SetActivity(text string) {
+	text = runner.RedactSecrets(text)
 	if sc.emit != nil {
 		sc.emit(Event{Kind: EventStepActivity, StepID: sc.rec.ID, Activity: text})
 	}
@@ -331,6 +332,7 @@ func (sc *StepContext) OK(msg string) {
 }
 
 func (sc *StepContext) Note(msg string) {
+	msg = runner.RedactSecrets(msg)
 	sc.mu.Lock()
 	sc.rec.Notes = append(sc.rec.Notes, msg)
 	sc.mu.Unlock()
@@ -338,6 +340,7 @@ func (sc *StepContext) Note(msg string) {
 }
 
 func (sc *StepContext) Warn(msg string) {
+	msg = runner.RedactSecrets(msg)
 	sc.mu.Lock()
 	sc.bump(state.StatusWarn)
 	sc.rec.Problems = append(sc.rec.Problems, state.Problem{
@@ -351,6 +354,7 @@ func (sc *StepContext) Warn(msg string) {
 }
 
 func (sc *StepContext) Fail(msg string) {
+	msg = runner.RedactSecrets(msg)
 	sc.mu.Lock()
 	sc.bump(state.StatusFail)
 	sc.rec.Problems = append(sc.rec.Problems, state.Problem{
@@ -440,7 +444,7 @@ func (sc *StepContext) AddDeferredCask(dc state.DeferredCask) {
 }
 
 func (sc *StepContext) SetHeadline(text string) {
-	text = strings.TrimSpace(text)
+	text = strings.TrimSpace(runner.RedactSecrets(text))
 	if text == "" {
 		return
 	}
@@ -572,6 +576,19 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 	if opts.SafeMode && reqAutonomy == AutonomyInteractiveOnly {
 		reqAutonomy = AutonomySafe
 	}
+	enforceAutonomy := opts.SafeMode || reqAutonomy > AutonomyInteractiveOnly
+
+	// Deduplicate step IDs defensively so duplicate IDs can never race or stall termination.
+	uniqueSteps := make([]*Step, 0, len(opts.Steps))
+	seenStep := make(map[string]bool, len(opts.Steps))
+	for _, st := range opts.Steps {
+		if st == nil || st.ID == "" || seenStep[st.ID] {
+			continue
+		}
+		seenStep[st.ID] = true
+		uniqueSteps = append(uniqueSteps, st)
+	}
+	opts.Steps = uniqueSteps
 
 	stepByID := make(map[string]*Step, len(opts.Steps))
 	recByID := make(map[string]*state.StepRecord, len(opts.Steps))
@@ -593,22 +610,26 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 			Status:    state.StatusPending,
 			EstSec:    opts.Estimates[st.ID],
 		}
+		effAutonomy := st.Autonomy
+		if effAutonomy > AutonomySafe {
+			effAutonomy = AutonomyInteractiveOnly
+		}
 		if !sel {
 			r.Status = state.StatusSkip
 			r.Summary = "not selected"
-		} else if opts.SafeMode {
+		} else if enforceAutonomy {
 			switch {
-			case st.Autonomy < reqAutonomy:
+			case effAutonomy < reqAutonomy:
 				r.Status = state.StatusSkip
 				switch {
-				case st.Autonomy == AutonomyIdleOnly:
+				case effAutonomy == AutonomyIdleOnly:
 					r.Summary = "skipped (safe-apply: idle-only)"
 				case st.NeedsSudo:
 					r.Summary = "skipped (safe-apply: requires sudo)"
 				default:
 					r.Summary = "skipped (safe-apply: interactive-only)"
 				}
-			case st.NeedsSudo && st.ID != "brew-upgrade":
+			case opts.SafeMode && st.NeedsSudo && st.ID != "brew-upgrade":
 				r.Status = state.StatusSkip
 				r.Summary = "skipped (safe-apply: requires sudo)"
 			}
@@ -747,6 +768,9 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 			for _, st := range ready {
 				if running >= maxW {
 					break
+				}
+				if startedSet[st.ID] {
+					continue
 				}
 				startedSet[st.ID] = true
 				running++

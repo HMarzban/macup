@@ -213,7 +213,7 @@ func (m TUIModel) dagRowAtPoint(x, y int) (idx int, splitWide bool, ok bool) {
 	splitWide = w >= BPWide
 	cardW := w
 	if splitWide {
-		cardW = (w - BentoGap) * 58 / 100
+		cardW = (w - BentoGap) * 60 / 100
 	}
 	if relX < 0 || relX >= cardW {
 		return 0, splitWide, false

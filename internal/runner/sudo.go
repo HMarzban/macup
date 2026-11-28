@@ -17,9 +17,10 @@ import (
 	"golang.org/x/term"
 )
 
-// TouchIDCmd safely enables pam_tid.so in /etc/pam.d/sudo_local (using Apple's template when creating
-// the file, or appending without clobbering existing entries like pam_reattach.so).
-const TouchIDCmd = `sudo sh -c 'if [ ! -f /etc/pam.d/sudo_local ] && [ -f /etc/pam.d/sudo_local.template ]; then sed "s/^#auth/auth/" /etc/pam.d/sudo_local.template > /etc/pam.d/sudo_local; else grep -qs pam_tid.so /etc/pam.d/sudo_local || echo "auth       sufficient     pam_tid.so" >> /etc/pam.d/sudo_local; fi'`
+// TouchIDCmd safely enables pam_tid.so in /etc/pam.d/sudo_local atomically with 0444 root:wheel
+// permissions (using Apple's template when creating the file, or appending without clobbering
+// existing entries like pam_reattach.so).
+const TouchIDCmd = `/usr/bin/sudo /bin/sh -c 'set -e; dst=/etc/pam.d/sudo_local; [ ! -L "$dst" ]; tmp=$(/usr/bin/mktemp /etc/pam.d/.sudo_local.tmp.XXXXXX); trap "/bin/rm -f \"$tmp\"" EXIT; if [ ! -f "$dst" ] && [ -f /etc/pam.d/sudo_local.template ]; then /usr/bin/sed "s/^#auth/auth/" /etc/pam.d/sudo_local.template > "$tmp"; else if [ -f "$dst" ]; then /bin/cat "$dst" > "$tmp"; fi; if ! /usr/bin/grep -Eq "^[[:space:]]*auth[[:space:]]+.*pam_tid\.so" "$tmp"; then printf "\nauth       sufficient     pam_tid.so\n" >> "$tmp"; fi; fi; /bin/chmod 0444 "$tmp"; /usr/sbin/chown root:wheel "$tmp"; /bin/mv -f "$tmp" "$dst"; trap - EXIT'`
 
 var pamTidRe = regexp.MustCompile(`(?m)^\s*auth\s+.*pam_tid\.so`)
 
@@ -113,7 +114,7 @@ func MacOSMajorVersion(ver string) int {
 
 // SupportsSudoLocal returns true on macOS 14 Sonoma and newer where /etc/pam.d/sudo_local is supported.
 func SupportsSudoLocal() (bool, string) {
-	out, err := exec.Command("sw_vers", "-productVersion").Output()
+	out, err := exec.Command("/usr/bin/sw_vers", "-productVersion").Output()
 	if err != nil {
 		return true, ""
 	}
@@ -125,23 +126,87 @@ func SupportsSudoLocal() (bool, string) {
 	return true, ver
 }
 
-// EnableTouchID configures /etc/pam.d/sudo_local so macOS sudo uses Touch ID first
+var commentedPamTidRe = regexp.MustCompile(`(?m)^#\s*(auth\s+.*pam_tid\.so.*)$`)
+
+// BuildSudoLocalContent constructs the updated sudo_local PAM content without losing existing lines.
+func BuildSudoLocalContent(existing, template []byte) []byte {
+	var src string
+	if len(existing) > 0 {
+		src = string(existing)
+	} else if len(template) > 0 {
+		src = string(template)
+	}
+	if pamTidRe.MatchString(src) {
+		return []byte(src)
+	}
+	if commentedPamTidRe.MatchString(src) {
+		out := commentedPamTidRe.ReplaceAllString(src, "$1")
+		if !strings.HasSuffix(out, "\n") {
+			out += "\n"
+		}
+		return []byte(out)
+	}
+	if src != "" && !strings.HasSuffix(src, "\n") {
+		src += "\n"
+	}
+	return []byte(src + "auth       sufficient     pam_tid.so\n")
+}
+
+// EnableTouchID configures <pamDir>/sudo_local atomically so macOS sudo uses Touch ID first
 // and automatically falls back to password as the second option.
 func EnableTouchID(ctx context.Context, pamDir string, out io.Writer) error {
+	if pamDir == "" {
+		pamDir = "/etc/pam.d"
+	}
 	if TouchIDEnabled(pamDir) {
 		return nil
 	}
-	if pamDir == "" || pamDir == "/etc/pam.d" {
+	isSystem := filepath.Clean(pamDir) == "/etc/pam.d"
+	if isSystem {
 		if ok, ver := SupportsSudoLocal(); !ok {
 			return fmt.Errorf("/etc/pam.d/sudo_local requires macOS 14 Sonoma or later (detected macOS %s)", ver)
 		}
 	}
-	cmd := exec.CommandContext(ctx, "sh", "-c", TouchIDCmd)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = out
-	cmd.Stderr = out
-	if err := cmd.Run(); err != nil {
-		return err
+	dst := filepath.Join(pamDir, "sudo_local")
+	if info, err := os.Lstat(dst); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to modify symlink %s", dst)
+	}
+	existing, _ := os.ReadFile(dst)
+	tmpl, _ := os.ReadFile(filepath.Join(pamDir, "sudo_local.template"))
+	content := BuildSudoLocalContent(existing, tmpl)
+
+	if !isSystem {
+		// Custom test pamDir: write atomically without invoking host root sudo.
+		tmp, err := os.CreateTemp(pamDir, ".sudo_local.tmp-*")
+		if err != nil {
+			return err
+		}
+		tmpName := tmp.Name()
+		if _, err := tmp.Write(content); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			return err
+		}
+		_ = tmp.Chmod(0o444)
+		_ = tmp.Sync()
+		if err := tmp.Close(); err != nil {
+			_ = os.Remove(tmpName)
+			return err
+		}
+		if err := os.Rename(tmpName, dst); err != nil {
+			_ = os.Remove(tmpName)
+			return err
+		}
+	} else {
+		// Atomic root write via /usr/bin/sudo with 0444 root:wheel and symlink rejection.
+		const script = `set -e; dst="$1"; [ ! -L "$dst" ]; tmp=$(/usr/bin/mktemp /etc/pam.d/.sudo_local.tmp.XXXXXX); trap '/bin/rm -f "$tmp"' EXIT; /bin/cat > "$tmp"; /bin/chmod 0444 "$tmp"; /usr/sbin/chown root:wheel "$tmp"; /bin/mv -f "$tmp" "$dst"; trap - EXIT`
+		cmd := exec.CommandContext(ctx, "/usr/bin/sudo", "/bin/sh", "-c", script, "_", dst)
+		cmd.Stdin = strings.NewReader(string(content))
+		cmd.Stdout = out
+		cmd.Stderr = out
+		if err := cmd.Run(); err != nil {
+			return err
+		}
 	}
 	if !TouchIDEnabled(pamDir) {
 		return fmt.Errorf("pam_tid.so was not detected in %s/sudo_local after write", pamDir)
@@ -150,7 +215,7 @@ func EnableTouchID(ctx context.Context, pamDir string, out io.Writer) error {
 }
 
 func (s *SudoManager) Valid() bool {
-	return exec.Command("sudo", "-n", "true").Run() == nil
+	return exec.Command("/usr/bin/sudo", "-n", "true").Run() == nil
 }
 
 // Prime asks for sudo once before launching the DAG (when needed and on a TTY),
@@ -176,7 +241,7 @@ func (s *SudoManager) Prime(ctx context.Context, out io.Writer) {
 		} else {
 			_, _ = fmt.Fprintf(out, "%smacup needs your admin password once (for cask/App Store updates):\n", prefix)
 		}
-		cmd := exec.CommandContext(ctx, "sudo", "-v")
+		cmd := exec.CommandContext(ctx, "/usr/bin/sudo", "-v")
 		cmd.Stdin = os.Stdin
 		cmd.Stdout = out
 		cmd.Stderr = out
@@ -229,7 +294,7 @@ func (s *SudoManager) startKeepalive(parent context.Context) {
 			case <-kctx.Done():
 				return
 			case <-ticker.C:
-				_ = exec.CommandContext(kctx, "sudo", "-n", "true").Run()
+				_ = exec.CommandContext(kctx, "/usr/bin/sudo", "-n", "true").Run()
 			}
 		}
 	}()
@@ -289,7 +354,7 @@ func (s *SudoManager) RefreshIfNeeded(ctx context.Context, out io.Writer) bool {
 			prefix = "[sudo] "
 		}
 		_, _ = fmt.Fprintf(out, "\n%ssudo ticket expired; enter your admin %s:\n", prefix, s.Hint())
-		cmd := exec.CommandContext(ctx, "sudo", "-v")
+		cmd := exec.CommandContext(ctx, "/usr/bin/sudo", "-v")
 		cmd.Stdin = os.Stdin
 		cmd.Stdout = out
 		cmd.Stderr = out

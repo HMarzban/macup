@@ -323,7 +323,9 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.runRec.Steps[i].LogLines = r.LogLines
 			}
 		}
-		EmitOSCProgress(os.Stdout, 0, 0)
+		if m.theme.Mode == ModeColor {
+			EmitOSCProgress(os.Stdout, 0, 0)
+		}
 		if m.autoExit || (m.runRec != nil && m.runRec.Result == "interrupted") {
 			m.quitting = true
 			return m, tea.Quit
@@ -375,7 +377,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.clampCursor()
 			doneN, selN := m.counts()
-			if selN > 0 {
+			if selN > 0 && m.theme.Mode == ModeColor {
 				EmitOSCProgress(os.Stdout, 1, doneN*100/selN)
 			}
 		case engine.EventRunDone:
@@ -385,7 +387,9 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.finalizing = true
 				return m, nil
 			}
+			if m.theme.Mode == ModeColor {
 			EmitOSCProgress(os.Stdout, 0, 0)
+		}
 			if m.autoExit || (ev.Run != nil && ev.Run.Result == "interrupted") {
 				m.quitting = true
 				return m, tea.Quit
@@ -410,7 +414,9 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				m.quitting = true
-				EmitOSCProgress(os.Stdout, 0, 0)
+				if m.theme.Mode == ModeColor {
+			EmitOSCProgress(os.Stdout, 0, 0)
+		}
 				return m, tea.Quit
 			case "n", "N", "esc":
 				m.confirmCancel = false
@@ -427,7 +433,9 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.quitting = true
+			if m.theme.Mode == ModeColor {
 			EmitOSCProgress(os.Stdout, 0, 0)
+		}
 			return m, tea.Quit
 		case "esc":
 			if m.fullLog {
@@ -444,7 +452,9 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.quitting = true
+			if m.theme.Mode == ModeColor {
 			EmitOSCProgress(os.Stdout, 0, 0)
+		}
 			return m, tea.Quit
 		case "up", "k":
 			if m.fullLog {

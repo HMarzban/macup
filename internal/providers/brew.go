@@ -68,16 +68,22 @@ func FindBrew(cfg *config.Config, r runner.Runner) (*BrewEnv, []string, error) {
 		prefix = filepath.Dir(filepath.Dir(bin))
 	}
 
-	home, _ := os.UserHomeDir()
-	origPath := os.Getenv("PATH")
-	newPath := strings.Join([]string{
+	home, homeErr := os.UserHomeDir()
+	pathParts := []string{
 		filepath.Join(prefix, "bin"),
 		filepath.Join(prefix, "sbin"),
-		filepath.Join(home, ".cargo", "bin"),
-		filepath.Join(home, ".bun", "bin"),
-		filepath.Join(home, ".local", "bin"),
-		origPath,
-	}, ":")
+	}
+	if homeErr == nil && filepath.IsAbs(home) {
+		pathParts = append(pathParts,
+			filepath.Join(home, ".cargo", "bin"),
+			filepath.Join(home, ".bun", "bin"),
+			filepath.Join(home, ".local", "bin"),
+		)
+	}
+	if origPath := strings.TrimSpace(os.Getenv("PATH")); origPath != "" {
+		pathParts = append(pathParts, origPath)
+	}
+	newPath := strings.Join(pathParts, ":")
 
 	// Start from os.Environ(), strip HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK so linkage
 	// breakage is caught, and enforce non-interactive deterministic Homebrew flags.
@@ -391,6 +397,7 @@ func brewCleanupStep(brew *BrewEnv) *engine.Step {
 					sc.SetHeadline(fmt.Sprintf("kept %d rollback kegs", len(protected)))
 					return
 				}
+				args = append(args, "--")
 				args = append(args, unprotected...)
 				sc.Note(fmt.Sprintf("Preserved rollback kegs for %d active formulae", len(protected)))
 			}
@@ -425,7 +432,7 @@ func listUnprotectedCellarFormulae(brewPrefix string, protected map[string]bool)
 	}
 	var names []string
 	for _, e := range entries {
-		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+		if !e.IsDir() || !IsValidBrewToken(e.Name()) {
 			continue
 		}
 		if protected[strings.ToLower(e.Name())] {
@@ -566,11 +573,14 @@ func claudeStep(brew *BrewEnv) *engine.Step {
 			})
 			after := claudeVersion(ctx, sc.Runner, brew.Claude)
 			if after != latest {
-				root := firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: brew.NPM, Args: []string{"root", "-g"}, Timeout: 10 * time.Second}).Output)
-				cjs := filepath.Join(root, claudePkg, "install.cjs")
-				if _, err := os.Stat(cjs); err == nil {
-					sc.RunCmd(ctx, runner.CmdSpec{Name: brew.Node, Args: []string{cjs}, Timeout: 120 * time.Second})
-					after = claudeVersion(ctx, sc.Runner, brew.Claude)
+				rootRes := sc.Runner.Run(ctx, runner.CmdSpec{Name: brew.NPM, Args: []string{"root", "-g"}, Timeout: 10 * time.Second})
+				root := firstLine(rootRes.Output)
+				if rootRes.ExitCode == 0 && filepath.IsAbs(root) {
+					cjs := filepath.Join(root, claudePkg, "install.cjs")
+					if _, err := os.Stat(cjs); err == nil {
+						sc.RunCmd(ctx, runner.CmdSpec{Name: brew.Node, Args: []string{cjs}, Timeout: 120 * time.Second})
+						after = claudeVersion(ctx, sc.Runner, brew.Claude)
+					}
 				}
 			}
 
@@ -607,11 +617,12 @@ func supabaseCLIStep(brew *BrewEnv) *engine.Step {
 			}
 
 			alreadyUpgradedInBrew := sc.Shared.WasBrewUpgraded("supabase") || sc.Shared.WasBrewUpgraded("supabase/tap/supabase")
-			if !alreadyUpgradedInBrew && !sc.DryRun {
+			deferredInBrew := sc.Shared.IsDeferred("formula", "supabase") || sc.Shared.IsDeferred("formula", "supabase/tap/supabase")
+			if !alreadyUpgradedInBrew && !deferredInBrew && !sc.DryRun && !sc.SafeMode {
 				if out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, false); err == nil {
 					for _, f := range out.Formulae {
-						if f.Name == "supabase" || f.Name == "supabase/tap/supabase" {
-							r := sc.RunCmd(ctx, runner.CmdSpec{Name: brew.Bin, Args: []string{"upgrade", "supabase/tap/supabase"}, Timeout: 120 * time.Second})
+						if (f.Name == "supabase" || f.Name == "supabase/tap/supabase") && !f.Pinned {
+							r := sc.RunCmd(ctx, runner.CmdSpec{Name: brew.Bin, Args: []string{"upgrade", "--", "supabase/tap/supabase"}, Timeout: 120 * time.Second})
 							if r.ExitCode != 0 {
 								sc.Warn("Supabase CLI upgrade failed: " + firstErrorLine(r.Output, r.ExitCode))
 								sc.AddFix("brew upgrade supabase/tap/supabase")

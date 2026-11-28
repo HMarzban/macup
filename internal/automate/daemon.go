@@ -3,6 +3,7 @@ package automate
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -134,14 +135,17 @@ func SyncStagedFromDeferred(ds *state.DaemonState, deferred []state.DeferredCask
 			continue
 		}
 		tok := strings.TrimSpace(dc.Cask)
-		if tok == "" {
+		if !isSafePathComponent(tok) {
+			continue
+		}
+		if ds.IsQuarantined(state.RuleKey("cask", tok), dc.New) {
 			continue
 		}
 		appName := strings.TrimSpace(dc.AppName)
 		if appName != "" && !strings.HasSuffix(strings.ToLower(appName), ".app") {
 			appName += ".app"
 		}
-		if appName == "" {
+		if !isSafePathComponent(appName) || !strings.HasSuffix(strings.ToLower(appName), ".app") {
 			continue
 		}
 		existing, exists := ds.StagedCasks[tok]
@@ -184,7 +188,11 @@ func UpdateStagedCasks(now time.Time, ds *state.DaemonState, runningApps map[str
 	var ready []state.StagedCask
 	for _, tok := range tokens {
 		sc := ds.StagedCasks[tok]
-		if !sc.SafeAuto || sc.AppName == "" {
+		if !sc.SafeAuto || !isSafePathComponent(tok) || !isSafePathComponent(sc.AppName) {
+			continue
+		}
+		if ds.IsQuarantined(state.RuleKey("cask", tok), sc.NewVer) {
+			delete(ds.StagedCasks, tok)
 			continue
 		}
 		appKey := strings.ToLower(sc.AppName)
@@ -226,7 +234,17 @@ func ApplyStagedCask(
 	if now.IsZero() {
 		now = time.Now()
 	}
+	if !isSafePathComponent(sc.Token) || !isSafePathComponent(sc.AppName) || !strings.HasSuffix(strings.ToLower(sc.AppName), ".app") {
+		return false, false, fmt.Errorf("invalid staged cask %q / %q", sc.Token, sc.AppName)
+	}
+	if ds != nil && ds.IsQuarantined(state.RuleKey("cask", sc.Token), sc.NewVer) {
+		delete(ds.StagedCasks, sc.Token)
+		return false, false, fmt.Errorf("cask %s %s is quarantined", sc.Token, sc.NewVer)
+	}
 	appPath := filepath.Join(appDir, sc.AppName)
+	if !isPathInsideDir(appPath, appDir) {
+		return false, false, fmt.Errorf("staged app path %q escapes %q", sc.AppName, appDir)
+	}
 	hadValidSig := CheckCodesignValid(ctx, r, appPath)
 
 	rbRec, berr := BackupCaskCoW(ctx, r, store, brewPrefix, sc.Token, appPath, sc.OldVer, sc.NewVer, retentionDays, now)
@@ -236,14 +254,15 @@ func ApplyStagedCask(
 
 	res := r.Run(ctx, runner.CmdSpec{
 		Name:    brewBin,
-		Args:    []string{"upgrade", "--cask", "--greedy", sc.Token},
+		Args:    []string{"upgrade", "--cask", "--greedy", "--", sc.Token},
 		Env:     []string{"SUDO_ASKPASS=/usr/bin/false", "HOMEBREW_NO_INSTALL_CLEANUP=1"},
 		Timeout: 180 * time.Second,
 	})
 	if res.ExitCode != 0 {
 		failMsg := firstLineShort(res.Output)
+		var qEntry state.QuarantineEntry
 		if ds != nil {
-			ds.RecordStrike(state.RuleKey("cask", sc.Token), sc.NewVer, failMsg, false, now)
+			qEntry = ds.RecordStrike(state.RuleKey("cask", sc.Token), sc.NewVer, failMsg, false, now)
 		}
 		// If brew partially broke the app bundle, restore immediately from CoW backup.
 		v := VerifyCask(ctx, r, appPath, hadValidSig)
@@ -254,6 +273,16 @@ func ApplyStagedCask(
 				delete(ds.StagedCasks, sc.Token)
 			}
 			return false, true, fmt.Errorf("cask %s upgrade failed and rolled back: %s", sc.Token, failMsg)
+		}
+		// Clean failure without app corruption: remove unused backup & prune staged entry on quarantine.
+		if rbRec != nil {
+			if rbRec.BackupPath != "" && isPathInsideDir(rbRec.BackupPath, store.RollbacksDir()) {
+				_ = os.RemoveAll(rbRec.BackupPath)
+			}
+			_ = os.Remove(store.RollbackPath(rbRec.ID))
+		}
+		if ds != nil && qEntry.Quarantined {
+			delete(ds.StagedCasks, sc.Token)
 		}
 		return false, false, fmt.Errorf("cask %s upgrade failed: %s", sc.Token, failMsg)
 	}
@@ -319,8 +348,24 @@ func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.D
 		}
 	}
 	msg := "macup: " + strings.Join(parts, sep) + sep + "run macup"
-	if len(msg) > 90 {
-		msg = msg[:87] + "..."
+	if plain {
+		msg = toASCIIPlain(msg)
+	}
+	if runes := []rune(msg); len(runes) > 90 {
+		msg = string(runes[:87]) + "..."
 	}
 	return msg, hash
+}
+
+func toASCIIPlain(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r >= 0x20 && r <= 0x7e {
+			b.WriteRune(r)
+		} else if r == '\t' || r == '\n' || r == '\r' {
+			b.WriteByte(' ')
+		}
+	}
+	return b.String()
 }

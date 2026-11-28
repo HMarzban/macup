@@ -17,22 +17,37 @@ import (
 
 const lsRegisterBin = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
-// isSafePathComponent rejects path traversal or separator characters before joining into Cellar/ or appDir.
+// isSafePathComponent rejects path traversal, separator, leading-dash option, or control characters
+// before joining into Cellar/ or appDir or passing to brew/cp/codesign.
 func isSafePathComponent(s string) bool {
-	if s == "" || s == "." || s == ".." {
+	if s == "" || s == "." || s == ".." || strings.HasPrefix(s, "-") {
 		return false
 	}
-	return !strings.ContainsAny(s, "/\\\x00")
+	for _, r := range s {
+		if r == '/' || r == '\\' || r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
-// isPathInsideDir verifies that path is strictly nested inside baseDir using filepath.Rel,
-// rejecting sibling prefix collisions (e.g. "rollbacks-evil" vs "rollbacks").
+// isPathInsideDir verifies that path is strictly nested inside baseDir using real symlink-resolved
+// paths (rejecting intermediate symlinks, symlinked targets, and sibling prefix collisions).
 func isPathInsideDir(path, baseDir string) bool {
 	if strings.TrimSpace(path) == "" || strings.TrimSpace(baseDir) == "" {
 		return false
 	}
-	absBase, err1 := filepath.Abs(filepath.Clean(baseDir))
-	absPath, err2 := filepath.Abs(filepath.Clean(path))
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	realBase, err1 := filepath.EvalSymlinks(baseDir)
+	realPath, err2 := filepath.EvalSymlinks(path)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	absBase, err1 := filepath.Abs(realBase)
+	absPath, err2 := filepath.Abs(realPath)
 	if err1 != nil || err2 != nil {
 		return false
 	}
@@ -57,8 +72,8 @@ func CaptureFormulaIntent(store *state.Store, brewPrefix, name, newVer string, r
 	}
 
 	oldVer := DetectCurrentFormulaVersion(brewPrefix, name)
-	if oldVer == "" {
-		return nil, fmt.Errorf("could not detect installed Cellar version for %s", name)
+	if !isSafePathComponent(oldVer) {
+		return nil, fmt.Errorf("could not detect valid installed Cellar version for %s", name)
 	}
 	wasLinked := isFormulaLinked(brewPrefix, name)
 	rec := &state.RollbackRecord{
@@ -146,45 +161,54 @@ func RollbackFormula(ctx context.Context, r runner.Runner, store *state.Store, b
 		return fmt.Errorf("invalid rollback path component in manifest (%q, %q -> %q)", rec.Name, rec.OldVer, rec.NewVer)
 	}
 	oldKeg := filepath.Join(brewPrefix, "Cellar", rec.Name, rec.OldVer)
-	if _, err := os.Stat(oldKeg); err != nil {
+	if info, err := os.Lstat(oldKeg); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return fmt.Errorf("prior keg %s no longer exists in Cellar (may have been pruned)", oldKeg)
 	}
 
 	if r != nil && brewBin != "" && rec.WasLinked && !rec.KegOnly {
 		_ = r.Run(ctx, runner.CmdSpec{
 			Name:    brewBin,
-			Args:    []string{"unlink", rec.Name},
+			Args:    []string{"unlink", "--", rec.Name},
 			Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
 			Timeout: 30 * time.Second,
 		})
 	}
 
 	// Move broken new keg out of Cellar so oldVer becomes the sole/latest keg for `brew link`.
+	var movedNewKegSrc, movedNewKegDst string
 	if rec.NewVer != "" && rec.NewVer != rec.OldVer {
 		newKeg := filepath.Join(brewPrefix, "Cellar", rec.Name, rec.NewVer)
-		if _, err := os.Stat(newKeg); err == nil {
+		if info, err := os.Lstat(newKeg); err == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
 			qDst := filepath.Join(store.RollbacksDir(), "quarantined-kegs", rec.Name, rec.NewVer)
-			if err := os.MkdirAll(filepath.Dir(qDst), 0o755); err != nil {
+			if err := os.MkdirAll(filepath.Dir(qDst), 0o700); err != nil {
 				return fmt.Errorf("prepare quarantine keg dir: %w", err)
 			}
 			_ = os.RemoveAll(qDst)
 			if err := moveDirCrossFS(ctx, r, newKeg, qDst); err != nil {
 				return fmt.Errorf("quarantine broken keg %s: %w", newKeg, err)
 			}
+			movedNewKegSrc = newKeg
+			movedNewKegDst = qDst
 		}
 	}
 
 	if rec.WasLinked && !rec.KegOnly {
 		if r == nil || brewBin == "" {
+			if movedNewKegDst != "" {
+				_ = moveDirCrossFS(ctx, r, movedNewKegDst, movedNewKegSrc)
+			}
 			return fmt.Errorf("Homebrew runner required to relink %s", rec.Name)
 		}
 		res := r.Run(ctx, runner.CmdSpec{
 			Name:    brewBin,
-			Args:    []string{"link", "--overwrite", rec.Name},
+			Args:    []string{"link", "--overwrite", "--", rec.Name},
 			Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
 			Timeout: 30 * time.Second,
 		})
 		if res.ExitCode != 0 {
+			if movedNewKegDst != "" {
+				_ = moveDirCrossFS(ctx, r, movedNewKegDst, movedNewKegSrc)
+			}
 			rec.Status = "failed"
 			rec.Error = firstLineShort(res.Output)
 			_ = store.SaveRollback(rec)
@@ -193,6 +217,9 @@ func RollbackFormula(ctx context.Context, r runner.Runner, store *state.Store, b
 	} else {
 		// Keg-only formula: atomically update <brewPrefix>/opt/<name> -> ../Cellar/<name>/<oldVer>.
 		if err := atomicRelinkOpt(brewPrefix, rec.Name, rec.OldVer); err != nil {
+			if movedNewKegDst != "" {
+				_ = moveDirCrossFS(ctx, r, movedNewKegDst, movedNewKegSrc)
+			}
 			rec.Status = "failed"
 			rec.Error = err.Error()
 			_ = store.SaveRollback(rec)
@@ -203,7 +230,7 @@ func RollbackFormula(ctx context.Context, r runner.Runner, store *state.Store, b
 	if pinAfter && r != nil && brewBin != "" {
 		_ = r.Run(ctx, runner.CmdSpec{
 			Name:    brewBin,
-			Args:    []string{"pin", rec.Name},
+			Args:    []string{"pin", "--", rec.Name},
 			Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
 			Timeout: 15 * time.Second,
 		})
@@ -233,14 +260,20 @@ func atomicRelinkOpt(brewPrefix, name, ver string) error {
 	return nil
 }
 
-// IsCaskSafeForCoWBackup verifies that appPath is a user-writable .app bundle living on the
-// same filesystem (APFS volume) as rollbacksDir so `/bin/cp -cRp` clones with zero disk blocks.
+// IsCaskSafeForCoWBackup verifies that appPath is a real (non-symlink), user-writable .app bundle
+// living on the same filesystem (APFS volume) as rollbacksDir so `/bin/cp -cRp` clones with zero disk blocks.
 func IsCaskSafeForCoWBackup(appPath, rollbacksDir string) (bool, string) {
 	if !strings.HasSuffix(strings.ToLower(appPath), ".app") {
 		return false, "not an .app bundle"
 	}
-	info, err := os.Stat(appPath)
-	if err != nil || !info.IsDir() {
+	info, err := os.Lstat(appPath)
+	if err != nil {
+		return false, "app bundle not found"
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return false, "app bundle is a symlink (CoW unsafe)"
+	}
+	if !info.IsDir() {
 		return false, "app bundle not found"
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
@@ -250,7 +283,7 @@ func IsCaskSafeForCoWBackup(appPath, rollbacksDir string) (bool, string) {
 	if int(st.Uid) != os.Getuid() {
 		return false, fmt.Sprintf("app owned by uid %d (requires admin)", st.Uid)
 	}
-	if err := os.MkdirAll(rollbacksDir, 0o755); err != nil {
+	if err := os.MkdirAll(rollbacksDir, 0o700); err != nil {
 		return false, "cannot access rollbacks directory"
 	}
 	var appFS, rbFS syscall.Statfs_t
@@ -286,8 +319,8 @@ func BackupCaskCoW(ctx context.Context, r runner.Runner, store *state.Store, bre
 	}
 
 	id := fmt.Sprintf("%s-%s", now.UTC().Format("20060102-150405.000"), strings.ReplaceAll(strings.ToLower(token), "/", "_"))
-	backupDir := filepath.Join(store.RollbacksDir(), "cow-"+id)
-	if err := os.MkdirAll(backupDir, 0o755); err != nil {
+	backupDir, err := os.MkdirTemp(store.RollbacksDir(), "cow-"+id+"-*")
+	if err != nil {
 		return nil, err
 	}
 
@@ -295,7 +328,7 @@ func BackupCaskCoW(ctx context.Context, r runner.Runner, store *state.Store, bre
 	appDst := filepath.Join(backupDir, appBase)
 	res := r.Run(ctx, runner.CmdSpec{
 		Name:    "/bin/cp",
-		Args:    []string{"-cRp", appPath, appDst},
+		Args:    []string{"-cRp", "--", appPath, appDst},
 		Timeout: 30 * time.Second,
 	})
 	if res.ExitCode != 0 {
@@ -305,14 +338,17 @@ func BackupCaskCoW(ctx context.Context, r runner.Runner, store *state.Store, bre
 
 	// Clone Caskroom/<token> alongside the .app so Homebrew metadata stays consistent on restore.
 	caskroomSrc := filepath.Join(brewPrefix, "Caskroom", token)
-	if _, err := os.Stat(caskroomSrc); err == nil {
+	if info, err := os.Lstat(caskroomSrc); err == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
 		crParent := filepath.Join(backupDir, "Caskroom")
-		if err := os.MkdirAll(crParent, 0o755); err == nil {
-			_ = r.Run(ctx, runner.CmdSpec{
+		if err := os.MkdirAll(crParent, 0o700); err == nil {
+			crRes := r.Run(ctx, runner.CmdSpec{
 				Name:    "/bin/cp",
-				Args:    []string{"-cRp", caskroomSrc, filepath.Join(crParent, token)},
+				Args:    []string{"-cRp", "--", caskroomSrc, filepath.Join(crParent, token)},
 				Timeout: 15 * time.Second,
 			})
+			if crRes.ExitCode != 0 {
+				_ = os.RemoveAll(crParent)
+			}
 		}
 	}
 
@@ -345,19 +381,19 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 	if rec.Kind != "cask" {
 		return fmt.Errorf("expected cask rollback record, got %q", rec.Kind)
 	}
-	if !isSafePathComponent(rec.Name) || !isSafePathComponent(rec.AppName) {
+	if !isSafePathComponent(rec.Name) || !isSafePathComponent(rec.AppName) || !strings.HasSuffix(strings.ToLower(rec.AppName), ".app") {
 		return fmt.Errorf("invalid cask rollback path component (%q / %q)", rec.Name, rec.AppName)
 	}
 	if rec.BackupPath == "" || !isPathInsideDir(rec.BackupPath, store.RollbacksDir()) {
 		return fmt.Errorf("cask rollback %s has invalid or out-of-bounds backup path", rec.Name)
 	}
 	backupApp := filepath.Join(rec.BackupPath, rec.AppName)
-	if _, err := os.Stat(backupApp); err != nil {
-		return fmt.Errorf("CoW backup missing: %s", backupApp)
+	if info, err := os.Lstat(backupApp); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("CoW backup missing or invalid: %s", backupApp)
 	}
 
 	if !forceIfRunning && r != nil {
-		ps := r.Run(ctx, runner.CmdSpec{Name: "ps", Args: []string{"-axo", "comm="}, Timeout: 3 * time.Second})
+		ps := r.Run(ctx, runner.CmdSpec{Name: "/bin/ps", Args: []string{"-axo", "comm="}, Timeout: 3 * time.Second})
 		running := ParseRunningAppNames(ps.Output)
 		if running[strings.ToLower(rec.AppName)] {
 			return fmt.Errorf("%s is currently running; quit it before rolling back", rec.AppName)
@@ -367,11 +403,15 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 	if appDir == "" {
 		appDir = "/Applications"
 	}
-	targetApp := filepath.Join(appDir, rec.AppName)
-	stageBroken := filepath.Join(appDir, fmt.Sprintf(".%s.macup-broken-%d", rec.AppName, time.Now().UnixNano()))
+	absAppDir, err := filepath.Abs(appDir)
+	if err != nil {
+		return err
+	}
+	targetApp := filepath.Join(absAppDir, rec.AppName)
+	stageBroken := filepath.Join(absAppDir, fmt.Sprintf(".%s.macup-broken-%d", rec.AppName, time.Now().UnixNano()))
 
 	hadExisting := false
-	if _, err := os.Stat(targetApp); err == nil {
+	if _, err := os.Lstat(targetApp); err == nil {
 		if err := os.Rename(targetApp, stageBroken); err != nil {
 			return fmt.Errorf("stage existing %s: %w", targetApp, err)
 		}
@@ -383,7 +423,7 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 	if r != nil {
 		cpRes := r.Run(ctx, runner.CmdSpec{
 			Name:    "/bin/cp",
-			Args:    []string{"-cRp", backupApp, targetApp},
+			Args:    []string{"-cRp", "--", backupApp, targetApp},
 			Timeout: 30 * time.Second,
 		})
 		if cpRes.ExitCode != 0 {
@@ -408,33 +448,38 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 
 	// Restore Caskroom/<token> metadata if captured.
 	backupCR := filepath.Join(rec.BackupPath, "Caskroom", rec.Name)
-	if _, err := os.Stat(backupCR); err == nil && brewPrefix != "" {
+	if info, err := os.Lstat(backupCR); err == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() && brewPrefix != "" {
 		dstCR := filepath.Join(brewPrefix, "Caskroom", rec.Name)
 		stageCR := dstCR + fmt.Sprintf(".macup-broken-%d", time.Now().UnixNano())
 		hadCR := false
-		if _, err := os.Stat(dstCR); err == nil {
+		canRestoreCR := true
+		if _, err := os.Lstat(dstCR); err == nil {
 			if os.Rename(dstCR, stageCR) == nil {
 				hadCR = true
+			} else {
+				canRestoreCR = false
 			}
 		}
-		var crErr error
-		if r != nil {
-			res := r.Run(ctx, runner.CmdSpec{Name: "/bin/cp", Args: []string{"-cRp", backupCR, dstCR}, Timeout: 15 * time.Second})
-			if res.ExitCode != 0 {
-				crErr = errors.New(firstLineShort(res.Output))
+		if canRestoreCR {
+			var crErr error
+			if r != nil {
+				res := r.Run(ctx, runner.CmdSpec{Name: "/bin/cp", Args: []string{"-cRp", "--", backupCR, dstCR}, Timeout: 15 * time.Second})
+				if res.ExitCode != 0 {
+					crErr = errors.New(firstLineShort(res.Output))
+				}
+			} else {
+				crErr = os.Rename(backupCR, dstCR)
 			}
-		} else {
-			crErr = os.Rename(backupCR, dstCR)
-		}
-		if crErr != nil && hadCR {
-			_ = os.Rename(stageCR, dstCR)
-		} else if hadCR {
-			_ = os.RemoveAll(stageCR)
+			if crErr != nil && hadCR {
+				_ = os.Rename(stageCR, dstCR)
+			} else if hadCR {
+				_ = os.RemoveAll(stageCR)
+			}
 		}
 	}
 
 	// Best-effort LaunchServices registration refresh so Finder/Spotlight sees restored version cleanly.
-	if r != nil {
+	if r != nil && filepath.IsAbs(targetApp) {
 		if _, err := os.Stat(lsRegisterBin); err == nil {
 			_ = r.Run(ctx, runner.CmdSpec{
 				Name:    lsRegisterBin,
@@ -454,7 +499,7 @@ func moveDirCrossFS(ctx context.Context, r runner.Runner, src, dst string) error
 		return nil
 	}
 	if r != nil {
-		res := r.Run(ctx, runner.CmdSpec{Name: "/bin/cp", Args: []string{"-cRp", src, dst}, Timeout: 30 * time.Second})
+		res := r.Run(ctx, runner.CmdSpec{Name: "/bin/cp", Args: []string{"-cRp", "--", src, dst}, Timeout: 30 * time.Second})
 		if res.ExitCode != 0 {
 			return fmt.Errorf("cp fallback failed: %s", firstLineShort(res.Output))
 		}
@@ -465,7 +510,7 @@ func moveDirCrossFS(ctx context.Context, r runner.Runner, src, dst string) error
 
 // HealStaleBrewLocks safely removes orphan Homebrew lock files ONLY after probing kernel
 // flock(LOCK_EX|LOCK_NB) and verifying inode identity + minimum age (default 30m).
-// Never deletes a lock held by an active Homebrew process!
+// Never deletes a lock held by an active Homebrew process or follows symlinks!
 func HealStaleBrewLocks(brewPrefix string, minAge time.Duration, now time.Time) []string {
 	if brewPrefix == "" {
 		return nil
@@ -483,7 +528,7 @@ func HealStaleBrewLocks(brewPrefix string, minAge time.Duration, now time.Time) 
 	}
 	var healed []string
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".lock") {
+		if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".lock") {
 			continue
 		}
 		full := filepath.Join(locksDir, e.Name())
@@ -491,7 +536,7 @@ func HealStaleBrewLocks(brewPrefix string, minAge time.Duration, now time.Time) 
 		if err != nil || now.Sub(info.ModTime()) < minAge {
 			continue
 		}
-		f, err := os.OpenFile(full, os.O_RDWR, 0)
+		f, err := os.OpenFile(full, os.O_RDWR|syscall.O_NOFOLLOW, 0)
 		if err != nil {
 			continue
 		}
@@ -502,7 +547,7 @@ func HealStaleBrewLocks(brewPrefix string, minAge time.Duration, now time.Time) 
 		}
 		// Confirm inode still matches the directory entry before unlinking (prevents Homebrew's 9-step race).
 		if fdInfo, ferr := f.Stat(); ferr == nil {
-			if pathInfo, perr := os.Stat(full); perr == nil && os.SameFile(fdInfo, pathInfo) {
+			if pathInfo, perr := os.Lstat(full); perr == nil && os.SameFile(fdInfo, pathInfo) {
 				if os.Remove(full) == nil {
 					healed = append(healed, e.Name())
 				}

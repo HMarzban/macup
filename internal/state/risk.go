@@ -212,6 +212,7 @@ type RiskAssessment struct {
 // AssessRisk produces a deterministic RiskTier, explicit RiskTags, human-readable Reason,
 // and SafeForAuto verdict shared across providers, automate/policy, and UI views.
 func AssessRisk(in RiskInput) RiskAssessment {
+	kind := strings.ToLower(strings.TrimSpace(in.Kind))
 	var tags []RiskTag
 	addTag := func(t RiskTag) {
 		for _, ex := range tags {
@@ -223,6 +224,7 @@ func AssessRisk(in RiskInput) RiskAssessment {
 	}
 
 	bump := ClassifyVersionBump(in.OldVer, in.NewVer)
+	downgrade := bump == BumpUnknown && isVersionDowngrade(in.OldVer, in.NewVer)
 	switch bump {
 	case BumpPatch:
 		addTag(TagSafePatch)
@@ -266,7 +268,7 @@ func AssessRisk(in RiskInput) RiskAssessment {
 		tier = RiskHigh
 	case crit && in.DependentsCount >= 5 && (bump == BumpMinor || bump == BumpPre10Minor):
 		tier = RiskHigh
-	case bump == BumpPre10Minor || in.RunningApp || in.Deprecated || crit || in.DependentsCount >= 5:
+	case downgrade || bump == BumpPre10Minor || in.RunningApp || in.Deprecated || crit || in.DependentsCount >= 5:
 		tier = RiskMedium
 	}
 
@@ -282,16 +284,18 @@ func AssessRisk(in RiskInput) RiskAssessment {
 		return RiskAssessment{Tier: tier, Tags: tags, Reason: "manual-only rule configured", SafeForAuto: false}
 	case in.Deprecated:
 		return RiskAssessment{Tier: tier, Tags: tags, Reason: "deprecated package (review replacement)", SafeForAuto: false}
-	case in.Kind == "cask" && !in.SafeCask:
+	case kind == "cask" && !in.SafeCask:
 		return RiskAssessment{Tier: maxRisk(tier, RiskMedium), Tags: tags, Reason: "non-pure-app cask (pre-fetched only)", SafeForAuto: false}
-	case in.Kind == "cask" && in.RunningApp:
+	case kind == "cask" && in.RunningApp:
 		return RiskAssessment{Tier: maxRisk(tier, RiskMedium), Tags: tags, Reason: "app is running (staged until closed)", SafeForAuto: false}
 	case in.PolicyOverride == PolicyAlwaysAuto:
 		return RiskAssessment{Tier: tier, Tags: tags, Reason: "always-auto rule configured", SafeForAuto: true}
 	case bump == BumpMajor && !in.AutoApplyMajor:
 		return RiskAssessment{Tier: RiskHigh, Tags: tags, Reason: fmt.Sprintf("major version bump (%s -> %s)", in.OldVer, in.NewVer), SafeForAuto: false}
-	case crit && in.DependentsCount >= 5 && bump == BumpPre10Minor:
-		return RiskAssessment{Tier: RiskHigh, Tags: tags, Reason: fmt.Sprintf("pre-1.0 minor on critical runtime (%d dependents)", in.DependentsCount), SafeForAuto: false}
+	case crit && in.DependentsCount >= 5 && (bump == BumpMinor || bump == BumpPre10Minor):
+		return RiskAssessment{Tier: RiskHigh, Tags: tags, Reason: fmt.Sprintf("minor bump on critical runtime (%d dependents)", in.DependentsCount), SafeForAuto: false}
+	case downgrade:
+		return RiskAssessment{Tier: maxRisk(tier, RiskMedium), Tags: tags, Reason: fmt.Sprintf("version downgrade (%s -> %s) requires review", in.OldVer, in.NewVer), SafeForAuto: false}
 	default:
 		reason := "safe update"
 		switch bump {
@@ -308,6 +312,21 @@ func AssessRisk(in RiskInput) RiskAssessment {
 		}
 		return RiskAssessment{Tier: tier, Tags: tags, Reason: reason, SafeForAuto: true}
 	}
+}
+
+func isVersionDowngrade(oldV, newV string) bool {
+	op, ok1 := parseVersionParts(oldV)
+	np, ok2 := parseVersionParts(newV)
+	if !ok1 || !ok2 {
+		return false
+	}
+	if isCalVerMajor(op[0]) || isCalVerMajor(np[0]) {
+		return false
+	}
+	if np[0] != op[0] {
+		return np[0] < op[0]
+	}
+	return np[1] < op[1]
 }
 
 func maxRisk(a, b RiskTier) RiskTier {

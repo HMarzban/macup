@@ -111,6 +111,9 @@ func (d *DaemonState) ResetBackoff() {
 // RecordStrike increments the failure counter for (key, badVersion); on the 3rd strike
 // (or immediately when immediate == true, e.g. post-apply rollback), marks the entry quarantined.
 func (d *DaemonState) RecordStrike(key, badVersion, errMsg string, immediate bool, now time.Time) QuarantineEntry {
+	if d == nil {
+		return QuarantineEntry{}
+	}
 	if d.Quarantine == nil {
 		d.Quarantine = make(map[string]QuarantineEntry)
 	}
@@ -201,7 +204,7 @@ func (s *Store) SaveDaemonState(d *DaemonState) error {
 		return err
 	}
 	data = append(data, '\n')
-	return WriteAtomic(s.DaemonStatePath(), data, 0o644)
+	return WriteAtomic(s.DaemonStatePath(), data, 0o600)
 }
 
 // RollbackRecord is an atomic pre-apply intent & offline rollback manifest persisted in
@@ -220,6 +223,7 @@ type RollbackRecord struct {
 	Status     string    `json:"status"`                // "intent" | "active" | "rolled_back" | "failed" | "pruned"
 	Error      string    `json:"error,omitempty"`
 	ExpiresAt  time.Time `json:"expires_at"`
+	filePath   string    // actual on-disk manifest filename (for exact deletion in PruneExpiredRollbacks)
 }
 
 // RollbacksDir returns ~/.local/share/macup/rollbacks.
@@ -247,7 +251,7 @@ func (s *Store) SaveRollback(rec *RollbackRecord) error {
 	if rec.ID == "" {
 		rec.ID = fmt.Sprintf("%s-%s", rec.Timestamp.UTC().Format("20060102-150405.000"), sanitizeFilename(rec.Name))
 	}
-	if err := os.MkdirAll(s.RollbacksDir(), 0o755); err != nil {
+	if err := os.MkdirAll(s.RollbacksDir(), 0o700); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(rec, "", "  ")
@@ -255,7 +259,7 @@ func (s *Store) SaveRollback(rec *RollbackRecord) error {
 		return err
 	}
 	data = append(data, '\n')
-	return WriteAtomic(s.RollbackPath(rec.ID), data, 0o644)
+	return WriteAtomic(s.RollbackPath(rec.ID), data, 0o600)
 }
 
 // ListRollbacks returns all stored RollbackRecords sorted newest-first.
@@ -269,12 +273,14 @@ func (s *Store) ListRollbacks() []*RollbackRecord {
 		if e.IsDir() || !strings.HasPrefix(e.Name(), "rollback-") || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(s.RollbacksDir(), e.Name()))
+		fullPath := filepath.Join(s.RollbacksDir(), e.Name())
+		data, err := os.ReadFile(fullPath)
 		if err != nil {
 			continue
 		}
 		var rec RollbackRecord
 		if json.Unmarshal(data, &rec) == nil && rec.Name != "" {
+			rec.filePath = fullPath
 			out = append(out, &rec)
 		}
 	}
@@ -306,7 +312,8 @@ func (s *Store) ProtectedRollbackFormulae(now time.Time) map[string]bool {
 	return out
 }
 
-// PruneExpiredRollbacks removes expired or pruned rollback manifests and their CoW backup directories.
+// PruneExpiredRollbacks removes expired or pruned rollback manifests, their CoW backup directories,
+// and aged quarantined kegs (>14 days) safely without following symlinks.
 func (s *Store) PruneExpiredRollbacks(now time.Time) int {
 	pruned := 0
 	for _, rec := range s.ListRollbacks() {
@@ -317,8 +324,41 @@ func (s *Store) PruneExpiredRollbacks(now time.Time) int {
 		if rec.BackupPath != "" && isPathInsideDir(rec.BackupPath, s.RollbacksDir()) {
 			_ = os.RemoveAll(rec.BackupPath)
 		}
-		if os.Remove(s.RollbackPath(rec.ID)) == nil {
+		manifestPath := rec.filePath
+		if manifestPath == "" {
+			manifestPath = s.RollbackPath(rec.ID)
+		}
+		if os.Remove(manifestPath) == nil {
 			pruned++
+		}
+	}
+	// Prune aged quarantined kegs (>14 days) inside rollbacks/quarantined-kegs.
+	qRoot := filepath.Join(s.RollbacksDir(), "quarantined-kegs")
+	if isPathInsideDir(qRoot, s.RollbacksDir()) {
+		if pkgs, err := os.ReadDir(qRoot); err == nil {
+			cutoff := now.Add(-14 * 24 * time.Hour)
+			for _, p := range pkgs {
+				if p.Type()&os.ModeSymlink != 0 || !p.IsDir() {
+					continue
+				}
+				pkgDir := filepath.Join(qRoot, p.Name())
+				if vers, err := os.ReadDir(pkgDir); err == nil {
+					for _, v := range vers {
+						if v.Type()&os.ModeSymlink != 0 {
+							continue
+						}
+						if info, ierr := v.Info(); ierr == nil && info.ModTime().Before(cutoff) {
+							vp := filepath.Join(pkgDir, v.Name())
+							if isPathInsideDir(vp, qRoot) {
+								_ = os.RemoveAll(vp)
+							}
+						}
+					}
+					if rem, rerr := os.ReadDir(pkgDir); rerr == nil && len(rem) == 0 {
+						_ = os.Remove(pkgDir)
+					}
+				}
+			}
 		}
 	}
 	return pruned
@@ -328,9 +368,27 @@ func isPathInsideDir(target, baseDir string) bool {
 	if strings.TrimSpace(target) == "" || strings.TrimSpace(baseDir) == "" {
 		return false
 	}
-	cleanBase := filepath.Clean(baseDir)
-	cleanTarget := filepath.Clean(target)
-	rel, err := filepath.Rel(cleanBase, cleanTarget)
+	info, err := os.Lstat(target)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	realBase, err := filepath.EvalSymlinks(baseDir)
+	if err != nil {
+		return false
+	}
+	realTarget, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return false
+	}
+	realBase, err = filepath.Abs(realBase)
+	if err != nil {
+		return false
+	}
+	realTarget, err = filepath.Abs(realTarget)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(realBase, realTarget)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return false
 	}

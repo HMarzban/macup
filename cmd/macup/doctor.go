@@ -231,29 +231,34 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 		if info, err := os.Stat(store.SnapshotPath()); err == nil {
 			snapAge = fmt.Sprintf("updated %s ago", humanAge(time.Since(info.ModTime())))
 		}
-		if lockBytes, err := os.ReadFile(store.LockPath()); err == nil {
-			pid, perr := strconv.Atoi(strings.TrimSpace(string(lockBytes)))
-			alive := perr == nil && pid > 0 && syscall.Kill(pid, 0) == nil
-			if alive {
-				checks[6] = ui.DoctorCheck{
-					Name:   "State & snapshot",
-					Status: state.StatusWarn,
-					Detail: fmt.Sprintf("macup.lock active (PID %d running) · %d saved runs · snapshot %s", pid, len(runs), snapAge),
-				}
+		// Probe kernel flock directly (never recommend `rm macup.lock`, which would break inode-level flock exclusion).
+		if lf, err := os.OpenFile(store.LockPath(), os.O_RDONLY|syscall.O_NOFOLLOW, 0); err == nil {
+			locked := false
+			if ferr := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); ferr != nil {
+				locked = true
 			} else {
+				_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
+			}
+			_ = lf.Close()
+			if locked {
+				pidDetail := "active"
+				if lockBytes, rerr := os.ReadFile(store.LockPath()); rerr == nil {
+					if pid, perr := strconv.Atoi(strings.TrimSpace(string(lockBytes))); perr == nil && pid > 0 {
+						pidDetail = fmt.Sprintf("PID %d running", pid)
+					}
+				}
 				checks[6] = ui.DoctorCheck{
 					Name:   "State & snapshot",
 					Status: state.StatusWarn,
-					Detail: fmt.Sprintf("stale macup.lock (PID not running) · %d saved runs · snapshot %s", len(runs), snapAge),
-					Fix:    "rm " + state.ShortPath(store.LockPath()),
+					Detail: fmt.Sprintf("macup.lock active (%s) · %d saved runs · snapshot %s", pidDetail, len(runs), snapAge),
 				}
+				return
 			}
-			return
 		}
 		checks[6] = ui.DoctorCheck{
 			Name:   "State & snapshot",
 			Status: state.StatusOK,
-			Detail: fmt.Sprintf("%d saved runs · snapshot.json %s · no stale lock", len(runs), snapAge),
+			Detail: fmt.Sprintf("%d saved runs · snapshot.json %s · no active lock", len(runs), snapAge),
 		}
 	}()
 
@@ -428,7 +433,7 @@ func cmdDoctor(ctx context.Context, cfg *config.Config, store *state.Store, r ru
 		fmt.Fprintf(&b, "# macup doctor (%d/%d healthy)\n\n", rep.Healthy, len(rep.Checks))
 		b.WriteString("| Check | Status | Details |\n|---|---|---|\n")
 		for _, c := range rep.Checks {
-			fmt.Fprintf(&b, "| %s | %s | %s |\n", c.Name, c.Status, c.Detail)
+			fmt.Fprintf(&b, "| %s | %s | %s |\n", ui.EscapeMarkdownCell(c.Name), ui.EscapeMarkdownCell(string(c.Status)), ui.EscapeMarkdownCell(c.Detail))
 		}
 		fmt.Print(b.String())
 		if rep.Failures > 0 {

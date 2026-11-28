@@ -140,8 +140,8 @@ func ProbeContext(ctx context.Context, r runner.Runner, sc config.ScheduleConfig
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		batt := r.Run(pctx, runner.CmdSpec{Name: "pmset", Args: []string{"-g", "batt"}, Timeout: 2 * time.Second})
-		pm := r.Run(pctx, runner.CmdSpec{Name: "pmset", Args: []string{"-g"}, Timeout: 2 * time.Second})
+		batt := r.Run(pctx, runner.CmdSpec{Name: "/usr/bin/pmset", Args: []string{"-g", "batt"}, Timeout: 2 * time.Second})
+		pm := r.Run(pctx, runner.CmdSpec{Name: "/usr/bin/pmset", Args: []string{"-g"}, Timeout: 2 * time.Second})
 		mu.Lock()
 		if batt.ExitCode == 0 && strings.TrimSpace(batt.Output) != "" {
 			res.OnAC, res.BatteryPct = ParsePmsetBattery(batt.Output)
@@ -156,10 +156,10 @@ func ProbeContext(ctx context.Context, r runner.Runner, sc config.ScheduleConfig
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		sysload := r.Run(pctx, runner.CmdSpec{Name: "pmset", Args: []string{"-g", "sysload"}, Timeout: 2 * time.Second})
+		sysload := r.Run(pctx, runner.CmdSpec{Name: "/usr/bin/pmset", Args: []string{"-g", "sysload"}, Timeout: 2 * time.Second})
 		lvl, throttled := ParseSysloadThermal(sysload.Output)
 		if lvl == "" {
-			therm := r.Run(pctx, runner.CmdSpec{Name: "pmset", Args: []string{"-g", "therm"}, Timeout: 2 * time.Second})
+			therm := r.Run(pctx, runner.CmdSpec{Name: "/usr/bin/pmset", Args: []string{"-g", "therm"}, Timeout: 2 * time.Second})
 			if ParsePmsetThermFallback(therm.Output) {
 				lvl, throttled = "Throttled", true
 			}
@@ -176,7 +176,7 @@ func ProbeContext(ctx context.Context, r runner.Runner, sc config.ScheduleConfig
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		ass := r.Run(pctx, runner.CmdSpec{Name: "pmset", Args: []string{"-g", "assertions"}, Timeout: 2 * time.Second})
+		ass := r.Run(pctx, runner.CmdSpec{Name: "/usr/bin/pmset", Args: []string{"-g", "assertions"}, Timeout: 2 * time.Second})
 		if ass.ExitCode != 0 {
 			return
 		}
@@ -195,7 +195,7 @@ func ProbeContext(ctx context.Context, r runner.Runner, sc config.ScheduleConfig
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		ps := r.Run(pctx, runner.CmdSpec{Name: "ps", Args: []string{"-axo", "comm="}, Timeout: 2 * time.Second})
+		ps := r.Run(pctx, runner.CmdSpec{Name: "/bin/ps", Args: []string{"-axo", "comm="}, Timeout: 2 * time.Second})
 		if ps.ExitCode != 0 {
 			return
 		}
@@ -215,8 +215,8 @@ func ProbeContext(ctx context.Context, r runner.Runner, sc config.ScheduleConfig
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		hid := r.Run(pctx, runner.CmdSpec{Name: "ioreg", Args: []string{"-c", "IOHIDSystem", "-d", "4"}, Timeout: 2 * time.Second})
-		root := r.Run(pctx, runner.CmdSpec{Name: "ioreg", Args: []string{"-n", "Root", "-d", "1"}, Timeout: 2 * time.Second})
+		hid := r.Run(pctx, runner.CmdSpec{Name: "/usr/sbin/ioreg", Args: []string{"-c", "IOHIDSystem", "-d", "4"}, Timeout: 2 * time.Second})
+		root := r.Run(pctx, runner.CmdSpec{Name: "/usr/sbin/ioreg", Args: []string{"-n", "Root", "-d", "1"}, Timeout: 2 * time.Second})
 		idle := ParseHIDIdleSec(hid.Output)
 		locked := ParseScreenLocked(root.Output)
 		mu.Lock()
@@ -229,7 +229,7 @@ func ProbeContext(ctx context.Context, r runner.Runner, sc config.ScheduleConfig
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		nwi := r.Run(pctx, runner.CmdSpec{Name: "scutil", Args: []string{"--nwi"}, Timeout: 2 * time.Second})
+		nwi := r.Run(pctx, runner.CmdSpec{Name: "/usr/sbin/scutil", Args: []string{"--nwi"}, Timeout: 2 * time.Second})
 		online := true
 		detail := "online"
 		if nwi.ExitCode == 0 && strings.TrimSpace(nwi.Output) != "" {
@@ -239,7 +239,7 @@ func ProbeContext(ctx context.Context, r runner.Runner, sc config.ScheduleConfig
 			}
 		} else {
 			// Fallback if scutil --nwi unavailable (e.g. legacy mock runner).
-			reach := r.Run(pctx, runner.CmdSpec{Name: "scutil", Args: []string{"-r", "1.1.1.1"}, Timeout: 2 * time.Second})
+			reach := r.Run(pctx, runner.CmdSpec{Name: "/usr/sbin/scutil", Args: []string{"-r", "1.1.1.1"}, Timeout: 2 * time.Second})
 			if reach.ExitCode == 0 && strings.Contains(reach.Output, "Not Reachable") {
 				online = false
 				detail = "unreachable"
@@ -251,7 +251,7 @@ func ProbeContext(ctx context.Context, r runner.Runner, sc config.ScheduleConfig
 		if online && sc.SkipOnMetered {
 			iface := defaultRouteInterface(pctx, r)
 			if iface != "" {
-				sum := r.Run(pctx, runner.CmdSpec{Name: "ipconfig", Args: []string{"getsummary", iface}, Timeout: 2 * time.Second}).Output
+				sum := r.Run(pctx, runner.CmdSpec{Name: "/usr/sbin/ipconfig", Args: []string{"getsummary", iface}, Timeout: 2 * time.Second}).Output
 				if ParseExpensiveInterface(sum, "") {
 					metered = true
 					meteredIface = iface
@@ -600,7 +600,7 @@ func ParseScutilNWI(out string) bool {
 }
 
 func defaultRouteInterface(ctx context.Context, r runner.Runner) string {
-	res := r.Run(ctx, runner.CmdSpec{Name: "route", Args: []string{"-n", "get", "default"}, Timeout: 2 * time.Second})
+	res := r.Run(ctx, runner.CmdSpec{Name: "/sbin/route", Args: []string{"-n", "get", "default"}, Timeout: 2 * time.Second})
 	for _, line := range strings.Split(res.Output, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "interface:") {

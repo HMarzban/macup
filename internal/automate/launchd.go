@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/HMarzban/macup/internal/config"
@@ -53,10 +54,19 @@ type AgentInfo struct {
 // so `brew upgrade macup` or `make install` never breaks the LaunchAgent.
 // Never uses filepath.EvalSymlinks to dereference into a versioned /Cellar/ directory.
 func ResolveStableBinaryPath(exePath string) string {
-	if strings.TrimSpace(exePath) == "" {
+	exePath = strings.TrimSpace(exePath)
+	if exePath == "" {
 		exePath, _ = os.Executable()
 	}
-	exePath = filepath.Clean(strings.TrimSpace(exePath))
+	exePath = strings.TrimSpace(exePath)
+	if exePath == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(exePath); err == nil {
+		exePath = abs
+	} else {
+		exePath = filepath.Clean(exePath)
+	}
 
 	home, _ := os.UserHomeDir()
 	stableCandidates := []string{
@@ -170,22 +180,22 @@ func RotateDaemonLog(logPath string, maxBytes int64) (bool, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultDaemonLogMaxBytes
 	}
-	info, err := os.Stat(logPath)
+	src, err := os.OpenFile(logPath, os.O_RDWR|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
 		}
 		return false, err
 	}
-	if info.IsDir() || info.Size() <= maxBytes {
-		return false, nil
-	}
+	defer src.Close()
 
-	src, err := os.Open(logPath)
+	info, err := src.Stat()
 	if err != nil {
 		return false, err
 	}
-	defer src.Close()
+	if !info.Mode().IsRegular() || info.Size() <= maxBytes {
+		return false, nil
+	}
 
 	dir := filepath.Dir(logPath)
 	tmp, err := os.CreateTemp(dir, ".daemon.log.rot-*")
@@ -198,7 +208,12 @@ func RotateDaemonLog(logPath string, maxBytes int64) (bool, error) {
 		_ = os.Remove(tmpPath)
 		return false, err
 	}
-	if err := tmp.Chmod(0o644); err != nil {
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
 		return false, err
@@ -211,7 +226,7 @@ func RotateDaemonLog(logPath string, maxBytes int64) (bool, error) {
 		_ = os.Remove(tmpPath)
 		return false, err
 	}
-	if err := os.Truncate(logPath, 0); err != nil {
+	if err := src.Truncate(0); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -234,19 +249,22 @@ func serviceTarget() string {
 // InstallAgent writes the LaunchAgent plist and registers it with launchctl.
 func InstallAgent(ctx context.Context, r runner.Runner, binPath string, sc config.ScheduleConfig, logDir string) error {
 	plist := PlistPath()
-	if err := os.MkdirAll(logDir, 0o755); err != nil {
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return err
 	}
 	stableBin := ResolveStableBinaryPath(binPath)
+	if stableBin == "" || !filepath.IsAbs(stableBin) {
+		return fmt.Errorf("cannot resolve absolute binary path for LaunchAgent")
+	}
 	content := BuildLaunchdPlist(stableBin, sc, logDir)
 	if err := state.WriteAtomic(plist, []byte(content), 0o644); err != nil {
 		return err
 	}
 
 	// Cleanly replace any existing registration.
-	_ = r.Run(ctx, runner.CmdSpec{Name: "launchctl", Args: []string{"bootout", serviceTarget()}, Timeout: 5 * time.Second})
-	_ = r.Run(ctx, runner.CmdSpec{Name: "launchctl", Args: []string{"enable", serviceTarget()}, Timeout: 5 * time.Second})
-	res := r.Run(ctx, runner.CmdSpec{Name: "launchctl", Args: []string{"bootstrap", guiDomain(), plist}, Timeout: 10 * time.Second})
+	_ = r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"bootout", serviceTarget()}, Timeout: 5 * time.Second})
+	_ = r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"enable", serviceTarget()}, Timeout: 5 * time.Second})
+	res := r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"bootstrap", guiDomain(), plist}, Timeout: 10 * time.Second})
 	if res.ExitCode != 0 {
 		return fmt.Errorf("launchctl bootstrap failed: %s", strings.TrimSpace(res.Output))
 	}
@@ -255,7 +273,7 @@ func InstallAgent(ctx context.Context, r runner.Runner, binPath string, sc confi
 
 // UninstallAgent unloads and removes the LaunchAgent plist.
 func UninstallAgent(ctx context.Context, r runner.Runner) error {
-	_ = r.Run(ctx, runner.CmdSpec{Name: "launchctl", Args: []string{"bootout", serviceTarget()}, Timeout: 5 * time.Second})
+	_ = r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"bootout", serviceTarget()}, Timeout: 5 * time.Second})
 	err := os.Remove(PlistPath())
 	if err != nil && !os.IsNotExist(err) {
 		return err
@@ -268,8 +286,8 @@ func PauseAgent(ctx context.Context, r runner.Runner) error {
 	if _, err := os.Stat(PlistPath()); err != nil {
 		return fmt.Errorf("schedule not installed (run: macup schedule install)")
 	}
-	_ = r.Run(ctx, runner.CmdSpec{Name: "launchctl", Args: []string{"disable", serviceTarget()}, Timeout: 5 * time.Second})
-	_ = r.Run(ctx, runner.CmdSpec{Name: "launchctl", Args: []string{"bootout", serviceTarget()}, Timeout: 5 * time.Second})
+	_ = r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"disable", serviceTarget()}, Timeout: 5 * time.Second})
+	_ = r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"bootout", serviceTarget()}, Timeout: 5 * time.Second})
 	return nil
 }
 
@@ -279,8 +297,8 @@ func ResumeAgent(ctx context.Context, r runner.Runner) error {
 	if _, err := os.Stat(plist); err != nil {
 		return fmt.Errorf("schedule not installed (run: macup schedule install)")
 	}
-	_ = r.Run(ctx, runner.CmdSpec{Name: "launchctl", Args: []string{"enable", serviceTarget()}, Timeout: 5 * time.Second})
-	res := r.Run(ctx, runner.CmdSpec{Name: "launchctl", Args: []string{"bootstrap", guiDomain(), plist}, Timeout: 10 * time.Second})
+	_ = r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"enable", serviceTarget()}, Timeout: 5 * time.Second})
+	res := r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"bootstrap", guiDomain(), plist}, Timeout: 10 * time.Second})
 	if res.ExitCode != 0 && !strings.Contains(strings.ToLower(res.Output), "already") {
 		return fmt.Errorf("launchctl bootstrap failed: %s", strings.TrimSpace(res.Output))
 	}
@@ -289,7 +307,7 @@ func ResumeAgent(ctx context.Context, r runner.Runner) error {
 
 // KickstartAgent triggers an immediate LaunchAgent run.
 func KickstartAgent(ctx context.Context, r runner.Runner) error {
-	res := r.Run(ctx, runner.CmdSpec{Name: "launchctl", Args: []string{"kickstart", "-k", serviceTarget()}, Timeout: 10 * time.Second})
+	res := r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"kickstart", "-k", serviceTarget()}, Timeout: 10 * time.Second})
 	if res.ExitCode != 0 {
 		return fmt.Errorf("launchctl kickstart failed: %s", strings.TrimSpace(res.Output))
 	}
@@ -355,7 +373,7 @@ func InspectAgent(ctx context.Context, r runner.Runner, logDir string, scOpt ...
 	}
 
 	// Check runtime loaded state.
-	pr := r.Run(ctx, runner.CmdSpec{Name: "launchctl", Args: []string{"print", serviceTarget()}, Timeout: 4 * time.Second})
+	pr := r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"print", serviceTarget()}, Timeout: 4 * time.Second})
 	if pr.ExitCode == 0 {
 		info.Loaded = true
 		if m := reLaunchPID.FindStringSubmatch(pr.Output); len(m) == 2 {
@@ -367,7 +385,7 @@ func InspectAgent(ctx context.Context, r runner.Runner, logDir string, scOpt ...
 	}
 
 	// Check disabled state.
-	dis := r.Run(ctx, runner.CmdSpec{Name: "launchctl", Args: []string{"print-disabled", guiDomain()}, Timeout: 4 * time.Second})
+	dis := r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"print-disabled", guiDomain()}, Timeout: 4 * time.Second})
 	if dis.ExitCode == 0 {
 		needle := `"` + AgentLabel + `"`
 		for _, line := range strings.Split(dis.Output, "\n") {

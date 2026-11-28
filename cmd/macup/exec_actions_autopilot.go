@@ -75,9 +75,12 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 			if brew == nil {
 				return "", errors.New("Homebrew not found")
 			}
+			if !providers.IsValidBrewToken(name) {
+				return "", fmt.Errorf("invalid formula name %q", name)
+			}
 			r := execRunner.Run(context.Background(), runner.CmdSpec{
 				Name:    brew.Bin,
-				Args:    []string{"pin", name},
+				Args:    []string{"pin", "--", name},
 				Timeout: 15 * time.Second,
 			})
 			if r.ExitCode != 0 {
@@ -189,7 +192,7 @@ func (b *batchCachedExecCmd) Run() error {
 		return b.res.Err
 	}
 	_, _ = fmt.Fprintf(out, "\n==> Applying %d pre-fetched cached updates…\n\n", len(b.targets))
-	env := primeAndBuildBrewEnv(b.cfg, b.sudoMgr, out)
+	env := primeAndBuildBrewEnv(b.cfg, nil, b.sudoMgr, out)
 	keepKegs := b.cfg != nil && b.cfg.Schedule.RollbackRetentionDays > 0
 	if keepKegs {
 		env = append(env, "HOMEBREW_NO_INSTALL_CLEANUP=1")
@@ -197,6 +200,10 @@ func (b *batchCachedExecCmd) Run() error {
 	runningApps := detectOpenAppSet()
 
 	for _, t := range b.targets {
+		if !providers.IsValidBrewToken(t.Name) {
+			b.res.Failed = append(b.res.Failed, t.Name)
+			continue
+		}
 		kind := strings.ToLower(strings.TrimSpace(t.Kind))
 		if kind == "formula" {
 			var intent *state.RollbackRecord
@@ -204,7 +211,7 @@ func (b *batchCachedExecCmd) Run() error {
 				intent, _ = automate.CaptureFormulaIntent(b.store, b.brew.Prefix, t.Name, "", b.cfg.Schedule.RollbackRetentionDays, time.Now())
 			}
 			_, _ = fmt.Fprintf(out, "==> Upgrading formula %s\n", t.Name)
-			cmd := exec.Command(b.brew.Bin, "upgrade", "--formula", t.Name)
+			cmd := exec.Command(b.brew.Bin, "upgrade", "--formula", "--", t.Name)
 			cmd.Stdin = b.stdin
 			cmd.Stdout = out
 			cmd.Stderr = out
@@ -232,7 +239,7 @@ func (b *batchCachedExecCmd) Run() error {
 			reopen = true
 		}
 		_, _ = fmt.Fprintf(out, "==> Upgrading cached cask %s\n", t.Name)
-		cmd := exec.Command(b.brew.Bin, "upgrade", "--cask", "--greedy", t.Name)
+		cmd := exec.Command(b.brew.Bin, "upgrade", "--cask", "--greedy", "--", t.Name)
 		cmd.Stdin = b.stdin
 		cmd.Stdout = out
 		cmd.Stderr = out
@@ -244,7 +251,7 @@ func (b *batchCachedExecCmd) Run() error {
 			b.res.Upgraded = append(b.res.Upgraded, t.Name)
 			_, _ = fmt.Fprintf(out, "✔ %s upgraded\n\n", t.Name)
 			if reopen {
-				_ = exec.Command("open", "-ga", t.AppName).Start()
+				reopenAppDetached(t.AppName)
 			}
 		}
 	}
@@ -276,12 +283,16 @@ func (m *migrateExecCmd) Run() error {
 		m.res.Err = errors.New("Homebrew not found")
 		return m.res.Err
 	}
-	env := primeAndBuildBrewEnv(m.cfg, m.sudoMgr, out)
-	installArgs := []string{"install", m.replacement}
-	uninstallArgs := []string{"uninstall", m.oldPkg}
+	if !providers.IsValidBrewToken(m.replacement) || !providers.IsValidBrewToken(m.oldPkg) {
+		m.res.Err = fmt.Errorf("invalid migration package token (%q -> %q)", m.oldPkg, m.replacement)
+		return m.res.Err
+	}
+	env := primeAndBuildBrewEnv(m.cfg, nil, m.sudoMgr, out)
+	installArgs := []string{"install", "--", m.replacement}
+	uninstallArgs := []string{"uninstall", "--", m.oldPkg}
 	if m.pkgKind == "cask" {
-		installArgs = []string{"install", "--cask", m.replacement}
-		uninstallArgs = []string{"uninstall", "--cask", m.oldPkg}
+		installArgs = []string{"install", "--cask", "--", m.replacement}
+		uninstallArgs = []string{"uninstall", "--cask", "--", m.oldPkg}
 	}
 
 	// Safety invariant: ALWAYS install the replacement first before uninstalling the deprecated package!

@@ -48,6 +48,9 @@ func ComputeRunDiff(runsNewestFirst []*RunRecord, fromIdx, toIdx int) RunDiff {
 	if fromIdx < 1 {
 		fromIdx = 1
 	}
+	if toIdx < 1 {
+		toIdx = 1
+	}
 	if toIdx < fromIdx {
 		fromIdx, toIdx = toIdx, fromIdx
 	}
@@ -174,14 +177,14 @@ func ParseSinceDuration(raw string) (time.Duration, error) {
 	}
 	if strings.HasSuffix(s, "d") {
 		n, err := strconv.Atoi(strings.TrimSuffix(s, "d"))
-		if err != nil || n <= 0 {
+		if err != nil || n <= 0 || n > 100000 {
 			return 0, fmt.Errorf("invalid day duration %q", raw)
 		}
 		return time.Duration(n) * 24 * time.Hour, nil
 	}
 	if strings.HasSuffix(s, "w") {
 		n, err := strconv.Atoi(strings.TrimSuffix(s, "w"))
-		if err != nil || n <= 0 {
+		if err != nil || n <= 0 || n > 14000 {
 			return 0, fmt.Errorf("invalid week duration %q", raw)
 		}
 		return time.Duration(n) * 7 * 24 * time.Hour, nil

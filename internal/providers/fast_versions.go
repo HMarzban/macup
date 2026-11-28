@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -20,7 +19,15 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 )
 
-var fastHTTPClient = &http.Client{Timeout: 6 * time.Second}
+var fastHTTPClient = &http.Client{
+	Timeout: 6 * time.Second,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 || !strings.EqualFold(req.URL.Scheme, "https") {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	},
+}
 
 // ResolveNVMDefaultVersion resolves nvm's default Node version (e.g. "v26.13.1")
 // directly from $NVM_DIR/alias and $NVM_DIR/versions/node in <1ms without spawning bash.
@@ -199,12 +206,12 @@ func ParseNodeIndexVersion(data []byte, channel string) (string, bool) {
 	}
 	if channel == "current" {
 		v := strings.TrimSpace(releases[0].Version)
-		return v, v != ""
+		return v, IsValidNodeVersion(v)
 	}
 	for _, r := range releases {
 		if s, ok := r.LTS.(string); ok && s != "" {
 			v := strings.TrimSpace(r.Version)
-			return v, v != ""
+			return v, IsValidNodeVersion(v)
 		}
 	}
 	return "", false
@@ -238,7 +245,7 @@ func FetchLatestNPMPackageVersion(ctx context.Context, cacheDir, pkg string) (st
 // FetchGoLatestVersion checks proxy.golang.org/<escapedMod>/@latest in ~150ms,
 // returning ("", false) for private modules or network failures so callers safely fall back.
 func FetchGoLatestVersion(ctx context.Context, modPath, goPrivate string) (string, bool) {
-	if modPath == "" || isGoPrivate(modPath, goPrivate) {
+	if !IsValidGoModulePath(modPath) || isGoPrivate(modPath, goPrivate) {
 		return "", false
 	}
 	escaped := escapeGoModulePath(modPath)
@@ -283,22 +290,7 @@ func escapeGoModulePath(p string) string {
 }
 
 func isGoPrivate(modPath, goPrivate string) bool {
-	if strings.TrimSpace(goPrivate) == "" {
-		return false
-	}
-	for _, pat := range strings.Split(goPrivate, ",") {
-		pat = strings.TrimSpace(pat)
-		if pat == "" {
-			continue
-		}
-		if strings.HasPrefix(modPath, pat) {
-			return true
-		}
-		if ok, _ := path.Match(pat, modPath); ok {
-			return true
-		}
-	}
-	return false
+	return MatchGoPrivatePatterns(modPath, goPrivate)
 }
 
 // Brew7CaskMeta holds fast offline metadata parsed from Homebrew 7's local API payload.
@@ -506,25 +498,29 @@ func readBrew7Sections(payloadPath string) (casksBytes, formulaeBytes []byte) {
 		if json.Unmarshal(idxData, &idx) == nil {
 			if f, err := os.Open(payloadPath); err == nil {
 				defer f.Close()
+				st, serr := f.Stat()
 				hdr := make([]byte, 2048)
 				n, _ := f.Read(hdr)
-				if nl := strings.IndexByte(string(hdr[:n]), '\n'); nl >= 0 {
-					base := int64(nl + 1)
-					readSpan := func(key string) []byte {
-						span, ok := idx.TopLevel[key]
-						if !ok || span[1] <= 0 {
+				if serr == nil && st.Mode().IsRegular() {
+					if nl := strings.IndexByte(string(hdr[:n]), '\n'); nl >= 0 {
+						base := int64(nl + 1)
+						const maxSectionBytes = 128 * 1024 * 1024
+						readSpan := func(key string) []byte {
+							span, ok := idx.TopLevel[key]
+							if !ok || span[0] < 0 || span[1] <= 0 || span[1] > maxSectionBytes || base+span[0]+span[1] > st.Size() {
+								return nil
+							}
+							buf := make([]byte, span[1])
+							if rn, rerr := f.ReadAt(buf, base+span[0]); rerr == nil && int64(rn) == span[1] {
+								return buf
+							}
 							return nil
 						}
-						buf := make([]byte, span[1])
-						if rn, rerr := f.ReadAt(buf, base+span[0]); rerr == nil && int64(rn) == span[1] {
-							return buf
+						casksBytes = readSpan("casks")
+						formulaeBytes = readSpan("formulae")
+						if len(casksBytes) > 0 || len(formulaeBytes) > 0 {
+							return casksBytes, formulaeBytes
 						}
-						return nil
-					}
-					casksBytes = readSpan("casks")
-					formulaeBytes = readSpan("formulae")
-					if len(casksBytes) > 0 || len(formulaeBytes) > 0 {
-						return casksBytes, formulaeBytes
 					}
 				}
 			}
@@ -888,7 +884,7 @@ func ParseRunningAppsPS(out string) map[string]bool {
 
 // installedCaskAppsByToken resolves .app names for one installed cask token from local Caskroom metadata.
 func installedCaskAppsByToken(brew *BrewEnv, token string) []string {
-	if brew == nil || token == "" {
+	if brew == nil || !IsValidBrewToken(token) {
 		return nil
 	}
 	caskDir := filepath.Join(brew.Prefix, "Caskroom", token)

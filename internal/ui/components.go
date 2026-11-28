@@ -126,14 +126,14 @@ func RenderTitledCard(title, meta string, bodyLines []string, outerW, minInnerH 
 	if hasHeader {
 		var leftHdr string
 		if strings.Contains(title, "\x1b[") {
-			leftHdr = title
+			leftHdr = stripNonSGRControl(title)
 		} else {
 			leftHdr = theme.CardTitle.Render(SanitizeText(title, false))
 		}
 		var rightHdr string
 		if meta != "" {
 			if strings.Contains(meta, "\x1b[") {
-				rightHdr = meta
+				rightHdr = stripNonSGRControl(meta)
 			} else {
 				rightHdr = theme.Dim.Render(SanitizeText(meta, false))
 			}
@@ -251,9 +251,9 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 		spaceSub = formatGB(rec.DiskAfterKiB) + " free on disk"
 	case brewFreed != "" || hkFreed != "":
 		if hkFreed != "" {
-			spaceVal = theme.GreenBold.Render(hkFreed + " freed")
+			spaceVal = theme.GreenBold.Render(SanitizeText(hkFreed+" freed", ascii))
 		} else {
-			spaceVal = theme.GreenBold.Render("+" + brewFreed + " freed")
+			spaceVal = theme.GreenBold.Render(SanitizeText("+"+brewFreed+" freed", ascii))
 		}
 		if rec.DiskAfterKiB > 0 {
 			spaceSub = formatGB(rec.DiskAfterKiB) + " free on disk"
@@ -311,6 +311,12 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 
 // RenderHeroAndKPI draws the unified top Hero Masthead + 4-column (wide) or 2x2 (narrow) KPI strip.
 func RenderHeroAndKPI(rec *state.RunRecord, d RunDigest, outerW int, theme Theme) string {
+	if rec == nil {
+		rec = &state.RunRecord{}
+	}
+	if outerW < 20 {
+		outerW = 20
+	}
 	ascii := theme.IsASCII()
 	bdr := theme.Border
 	tl, tr, h, v := "╭", "╮", "─", "│"
@@ -323,7 +329,7 @@ func RenderHeroAndKPI(rec *state.RunRecord, d RunDigest, outerW int, theme Theme
 	lines = append(lines, bdr.Render(tl+strings.Repeat(h, outerW-2)+tr))
 
 	// Row 1: Brand mark + metadata (right-aligned)
-	brand := theme.Title.Render(IconPrefix(theme.Icons.Brand, "macup "+rec.Version))
+	brand := theme.Title.Render(IconPrefix(theme.Icons.Brand, "macup "+SanitizeText(rec.Version, ascii)))
 	if rec.DryRun {
 		brand += " " + theme.RenderPill("DRY RUN", theme.PillDryTag)
 	}
@@ -432,7 +438,49 @@ func RenderKPIStripOnly(rec *state.RunRecord, d RunDigest, outerW int, theme The
 	return topRow + "\n" + botRow
 }
 
+// stripNonSGRControl preserves SGR color sequences (\x1b[...m) emitted by Lipgloss while
+// removing OSC/DCS/APC escapes and C0/C1 control chars so pre-styled headers cannot be abused.
+func stripNonSGRControl(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b && i+1 < len(s) {
+			if s[i+1] == '[' {
+				j := i + 2
+				for j < len(s) && ((s[j] >= '0' && s[j] <= '9') || s[j] == ';' || s[j] == ':') {
+					j++
+				}
+				if j < len(s) && s[j] == 'm' {
+					b.WriteString(s[i : j+1])
+					i = j + 1
+					continue
+				}
+			}
+			i += 2
+			continue
+		}
+		if s[i] == '\t' || s[i] == '\r' || s[i] == '\n' {
+			b.WriteByte(' ')
+			i++
+			continue
+		}
+		if s[i] < 0x20 || s[i] == 0x7f {
+			i++
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
 func renderKPIGrid(rec *state.RunRecord, d RunDigest, outerW int, attachedToHero bool, theme Theme) string {
+	if rec == nil {
+		rec = &state.RunRecord{}
+	}
+	if outerW < 20 {
+		outerW = 20
+	}
 	ascii := theme.IsASCII()
 	bdr := theme.Border
 	tl, tr, bl, br, h, v, ml, mr, tm, bm, cx := "╭", "╮", "╰", "╯", "─", "│", "├", "┤", "┬", "┴", "┼"

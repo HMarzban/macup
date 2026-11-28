@@ -191,9 +191,12 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 							if ctx.Err() != nil {
 								return
 							}
+							if !IsValidBrewToken(t.name) {
+								continue
+							}
 							res := r.Run(ctx, runner.CmdSpec{
 								Name:    brew.Bin,
-								Args:    []string{"fetch", "--retry", t.flag, t.name},
+								Args:    []string{"fetch", "--retry", t.flag, "--", t.name},
 								Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
 								Timeout: timeoutD,
 							})

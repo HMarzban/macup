@@ -76,7 +76,7 @@ func cmdInit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pro
 
 	// Config file (~/.config/macup/config.toml) — never overwrites existing config.
 	if _, err := os.Stat(cfg.ConfigPath); os.IsNotExist(err) {
-		if err := state.WriteAtomic(cfg.ConfigPath, []byte(config.DefaultTOML()), 0o644); err != nil {
+		if err := state.WriteAtomic(cfg.ConfigPath, []byte(config.DefaultTOML()), 0o600); err != nil {
 			fmt.Fprintf(os.Stderr, "macup init: couldn't create %s: %v\n", cfg.ConfigPath, err)
 			return 1
 		}
@@ -143,7 +143,7 @@ func cmdInit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pro
 	// Step [3/4]: Touch ID for sudo (macOS 14+ local sessions only)
 	if runner.TouchIDEnabled(cfg.PAMDir) {
 		okLine("Touch ID for sudo is already active (/etc/pam.d/sudo_local)")
-	} else if os.Getenv("SSH_CONNECTION") != "" {
+	} else if os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_TTY") != "" {
 		skipLine("Touch ID skipped (SSH session)")
 	} else if ok14, ver := runner.SupportsSudoLocal(); !ok14 {
 		skipLine(fmt.Sprintf("Touch ID requires macOS 14+ (detected macOS %s)", ver))

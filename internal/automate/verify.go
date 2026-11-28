@@ -32,32 +32,68 @@ type VerifyResult struct {
 // System dyld shared cache libraries (/usr/lib/*, /System/Library/*) are skipped because macOS 11+
 // stores them only in the dyld shared cache, not as standalone files on disk.
 func VerifyMachOFile(path string) (missing []string, isMachO bool, err error) {
-	ok, err := hasMachOMagic(path)
-	if err != nil || !ok {
+	defer func() {
+		if r := recover(); r != nil {
+			missing = nil
+			isMachO = true
+			err = fmt.Errorf("corrupt Mach-O binary %s (parser panic: %v)", filepath.Base(path), r)
+		}
+	}()
+
+	const maxMachOBytes = 512 * 1024 * 1024
+	f, err := os.Open(path)
+	if err != nil {
 		return nil, false, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("not a regular file: %s", filepath.Base(path))
+	}
+	if st.Size() < 4 || st.Size() > maxMachOBytes {
+		return nil, false, nil
+	}
+	var hdr [4]byte
+	if n, rerr := f.ReadAt(hdr[:], 0); rerr != nil || n < 4 {
+		return nil, false, nil
+	}
+	be := binary.BigEndian.Uint32(hdr[:])
+	le := binary.LittleEndian.Uint32(hdr[:])
+	if be != macho.Magic32 && be != macho.Magic64 && be != macho.MagicFat &&
+		le != macho.Magic32 && le != macho.Magic64 && le != macho.MagicFat {
+		return nil, false, nil
 	}
 
 	var libs []string
-	if fat, ferr := macho.OpenFat(path); ferr == nil {
+	if fat, ferr := macho.NewFatFile(f); ferr == nil {
 		defer fat.Close()
 		for _, arch := range fat.Arches {
-			if al, lerr := arch.ImportedLibraries(); lerr == nil {
-				libs = append(libs, al...)
+			al, lerr := arch.ImportedLibraries()
+			if lerr != nil {
+				return nil, true, fmt.Errorf("corrupt universal Mach-O %s: %w", filepath.Base(path), lerr)
 			}
+			libs = append(libs, al...)
 		}
 	} else {
-		f, merr := macho.Open(path)
+		mf, merr := macho.NewFile(f)
 		if merr != nil {
 			return nil, true, fmt.Errorf("corrupt Mach-O binary %s: %w", filepath.Base(path), merr)
 		}
-		defer f.Close()
-		libs, err = f.ImportedLibraries()
+		defer mf.Close()
+		libs, err = mf.ImportedLibraries()
 		if err != nil {
 			return nil, true, fmt.Errorf("read Mach-O imports %s: %w", filepath.Base(path), err)
 		}
 	}
 
-	binDir := filepath.Dir(path)
+	realPath := path
+	if resolved, rerr := filepath.EvalSymlinks(path); rerr == nil && resolved != "" {
+		realPath = resolved
+	}
+	binDir := filepath.Dir(realPath)
 	seen := make(map[string]bool, len(libs))
 	for _, lib := range libs {
 		lib = strings.TrimSpace(lib)
@@ -90,29 +126,6 @@ func VerifyMachOFile(path string) (missing []string, isMachO bool, err error) {
 	return missing, true, nil
 }
 
-func hasMachOMagic(path string) (bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-	var hdr [4]byte
-	n, err := f.Read(hdr[:])
-	if err != nil || n < 4 {
-		return false, nil
-	}
-	be := binary.BigEndian.Uint32(hdr[:])
-	le := binary.LittleEndian.Uint32(hdr[:])
-	switch {
-	case be == macho.Magic32 || be == macho.Magic64 || be == macho.MagicFat:
-		return true, nil
-	case le == macho.Magic32 || le == macho.Magic64 || le == macho.MagicFat:
-		return true, nil
-	default:
-		return false, nil
-	}
-}
-
 var dyldCrashPatterns = []string{
 	"dyld:",
 	"library not loaded",
@@ -132,6 +145,8 @@ func SmokeTestCLI(ctx context.Context, r runner.Runner, binPath string) (hardFai
 	res := r.Run(ctx, runner.CmdSpec{
 		Name:    binPath,
 		Args:    []string{"--version"},
+		Dir:     os.TempDir(),
+		Env:     []string{"SUDO_ASKPASS=/usr/bin/false", "NO_COLOR=1"},
 		Timeout: 3 * time.Second,
 	})
 	if res.TimedOut {
@@ -181,8 +196,15 @@ func isFatalCrashSignal(sig syscall.Signal) bool {
 // 3. Targeted `brew linkage --test <name>` when the keg ships shared libraries in lib/
 func VerifyFormula(ctx context.Context, r runner.Runner, brewPrefix, brewBin, name, newVer string) VerifyResult {
 	res := VerifyResult{Passed: true}
+	if !isSafePathComponent(name) || !isSafePathComponent(newVer) {
+		res.Passed = false
+		res.HardFailure = true
+		res.FailureReason = fmt.Sprintf("invalid formula verification path (%q / %q)", name, newVer)
+		return res
+	}
 	kegDir := filepath.Join(brewPrefix, "Cellar", name, newVer)
-	if _, err := os.Stat(kegDir); err != nil {
+	realKegDir, err := filepath.EvalSymlinks(kegDir)
+	if err != nil {
 		res.Passed = false
 		res.HardFailure = true
 		res.FailureReason = fmt.Sprintf("upgraded keg missing: %s", kegDir)
@@ -197,7 +219,15 @@ func VerifyFormula(ctx context.Context, r runner.Runner, brewPrefix, brewBin, na
 				continue
 			}
 			full := filepath.Join(binDir, e.Name())
-			missing, isMachO, merr := VerifyMachOFile(full)
+			realBin, rerr := filepath.EvalSymlinks(full)
+			if rerr != nil || !isPathInsideDir(realBin, realKegDir) {
+				continue
+			}
+			st, serr := os.Stat(realBin)
+			if serr != nil || !st.Mode().IsRegular() {
+				continue
+			}
+			missing, isMachO, merr := VerifyMachOFile(realBin)
 			if merr != nil {
 				res.Passed = false
 				res.HardFailure = true
@@ -213,10 +243,13 @@ func VerifyFormula(ctx context.Context, r runner.Runner, brewPrefix, brewBin, na
 			if isMachO {
 				res.Checks = append(res.Checks, "macho:"+e.Name())
 			}
+			if st.Mode()&0o111 == 0 {
+				continue
+			}
 			if strings.EqualFold(e.Name(), name) {
-				smokeTargets = append([]string{full}, smokeTargets...)
+				smokeTargets = append([]string{realBin}, smokeTargets...)
 			} else if len(smokeTargets) < 3 {
-				smokeTargets = append(smokeTargets, full)
+				smokeTargets = append(smokeTargets, realBin)
 			}
 		}
 		if len(smokeTargets) > 3 {
@@ -237,7 +270,7 @@ func VerifyFormula(ctx context.Context, r runner.Runner, brewPrefix, brewBin, na
 	if hasSharedLibs(filepath.Join(kegDir, "lib")) && r != nil && brewBin != "" {
 		lr := r.Run(ctx, runner.CmdSpec{
 			Name:    brewBin,
-			Args:    []string{"linkage", "--test", name},
+			Args:    []string{"linkage", "--test", "--", name},
 			Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
 			Timeout: 15 * time.Second,
 		})
@@ -274,17 +307,18 @@ func CheckCodesignValid(ctx context.Context, r runner.Runner, appPath string) bo
 		return false
 	}
 	res := r.Run(ctx, runner.CmdSpec{
-		Name:    "codesign",
-		Args:    []string{"--verify", appPath},
+		Name:    "/usr/bin/codesign",
+		Args:    []string{"--verify", "--", appPath},
 		Timeout: 8 * time.Second,
 	})
-	return res.ExitCode == 0
+	// Fail-closed on timeout: treat pre-existing large signed bundles as signed rather than bypassing VerifyCask.
+	return res.ExitCode == 0 || res.TimedOut
 }
 
 // VerifyCask runs post-apply health gates on an upgraded pure-.app macOS cask:
 // 1. Info.plist parses cleanly via pure-Go internal/plist (zero plutil fork)
-// 2. Main bundle executable exists and passes Mach-O non-system dylib verification
-// 3. `codesign --verify` passes when pre-upgrade bundle had a valid signature
+// 2. Main bundle executable exists inside the bundle, is a regular file, and passes Mach-O dylib verification
+// 3. `/usr/bin/codesign --verify` passes when pre-upgrade bundle had a valid signature
 func VerifyCask(ctx context.Context, r runner.Runner, appPath string, hadValidSig bool) VerifyResult {
 	res := VerifyResult{Passed: true}
 	plistPath := filepath.Join(appPath, "Contents", "Info.plist")
@@ -298,21 +332,29 @@ func VerifyCask(ctx context.Context, r runner.Runner, appPath string, hadValidSi
 	res.Checks = append(res.Checks, "info-plist")
 
 	execName := plist.String(dict, "CFBundleExecutable")
-	if execName == "" {
+	if !isSafePathComponent(execName) {
 		res.Passed = false
 		res.HardFailure = true
-		res.FailureReason = fmt.Sprintf("CFBundleExecutable missing in %s", filepath.Base(appPath))
+		res.FailureReason = fmt.Sprintf("CFBundleExecutable invalid or missing in %s", filepath.Base(appPath))
 		return res
 	}
 	execPath := filepath.Join(appPath, "Contents", "MacOS", execName)
-	if _, err := os.Stat(execPath); err != nil {
+	realExec, err := filepath.EvalSymlinks(execPath)
+	if err != nil || !isPathInsideDir(realExec, appPath) {
 		res.Passed = false
 		res.HardFailure = true
-		res.FailureReason = fmt.Sprintf("bundle executable missing: %s", execName)
+		res.FailureReason = fmt.Sprintf("bundle executable missing or outside bundle: %s", execName)
+		return res
+	}
+	st, err := os.Stat(realExec)
+	if err != nil || !st.Mode().IsRegular() {
+		res.Passed = false
+		res.HardFailure = true
+		res.FailureReason = fmt.Sprintf("bundle executable is not a regular file: %s", execName)
 		return res
 	}
 
-	missing, _, merr := VerifyMachOFile(execPath)
+	missing, _, merr := VerifyMachOFile(realExec)
 	if merr != nil {
 		res.Passed = false
 		res.HardFailure = true
@@ -329,13 +371,13 @@ func VerifyCask(ctx context.Context, r runner.Runner, appPath string, hadValidSi
 
 	if r != nil {
 		cs := r.Run(ctx, runner.CmdSpec{
-			Name:    "codesign",
-			Args:    []string{"--verify", appPath},
+			Name:    "/usr/bin/codesign",
+			Args:    []string{"--verify", "--", appPath},
 			Timeout: 10 * time.Second,
 		})
 		res.Checks = append(res.Checks, "codesign")
 		if cs.ExitCode != 0 {
-			if hadValidSig {
+			if hadValidSig || cs.TimedOut {
 				res.Passed = false
 				res.HardFailure = true
 				res.FailureReason = fmt.Sprintf("codesign verification failed on %s: %s", filepath.Base(appPath), firstLineShort(cs.Output))
@@ -350,9 +392,9 @@ func VerifyCask(ctx context.Context, r runner.Runner, appPath string, hadValidSi
 
 func firstLineShort(s string) string {
 	for _, ln := range strings.Split(s, "\n") {
-		if t := strings.TrimSpace(ln); t != "" {
-			if len(t) > 120 {
-				return t[:120]
+		if t := strings.TrimSpace(runner.RedactSecrets(ln)); t != "" {
+			if runes := []rune(t); len(runes) > 120 {
+				return string(runes[:120])
 			}
 			return t
 		}

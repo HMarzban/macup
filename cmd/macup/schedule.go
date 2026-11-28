@@ -379,11 +379,13 @@ func runPreHooks(ctx context.Context, cfg *config.Config, r runner.Runner, host 
 	if strings.TrimSpace(cfg.Hooks.PreRun) == "" {
 		return
 	}
-	_ = runner.RunShellHook(ctx, r, cfg.Hooks.PreRun, runner.HookPayload{
+	if err := runner.RunShellHook(ctx, r, cfg.Hooks.PreRun, runner.HookPayload{
 		Event:   "pre_run",
 		Version: config.Version,
 		Host:    host,
-	})
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "macup: pre_run hook warning: %s\n", runner.RedactSecrets(err.Error()))
+	}
 }
 
 func runPostHooks(ctx context.Context, cfg *config.Config, r runner.Runner, rec *state.RunRecord) {
@@ -402,15 +404,21 @@ func runPostHooks(ctx context.Context, cfg *config.Config, r runner.Runner, rec 
 		LogPath:     rec.LogPath,
 	}
 	if strings.TrimSpace(cfg.Hooks.PostRun) != "" {
-		_ = runner.RunShellHook(ctx, r, cfg.Hooks.PostRun, payload)
+		if err := runner.RunShellHook(ctx, r, cfg.Hooks.PostRun, payload); err != nil {
+			fmt.Fprintf(os.Stderr, "macup: post_run hook warning: %s\n", runner.RedactSecrets(err.Error()))
+		}
 	}
 	if len(rec.Failures) > 0 && strings.TrimSpace(cfg.Hooks.OnFailure) != "" {
 		failPayload := payload
 		failPayload.Event = "on_failure"
-		_ = runner.RunShellHook(ctx, r, cfg.Hooks.OnFailure, failPayload)
+		if err := runner.RunShellHook(ctx, r, cfg.Hooks.OnFailure, failPayload); err != nil {
+			fmt.Fprintf(os.Stderr, "macup: on_failure hook warning: %s\n", runner.RedactSecrets(err.Error()))
+		}
 	}
 	if strings.TrimSpace(cfg.Hooks.WebhookURL) != "" {
-		_ = runner.SendWebhook(ctx, cfg.Hooks.WebhookURL, payload)
+		if err := runner.SendWebhook(ctx, cfg.Hooks.WebhookURL, payload); err != nil {
+			fmt.Fprintf(os.Stderr, "macup: webhook warning: %s\n", runner.RedactSecrets(err.Error()))
+		}
 	}
 }
 

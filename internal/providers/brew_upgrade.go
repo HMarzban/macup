@@ -277,6 +277,9 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 	hasHooks := sc.BeforePkgUpgrade != nil || sc.AfterPkgUpgrade != nil
 
 	upgradeOne := func(f brewPkg, label string) {
+		if !IsValidBrewToken(f.Name) {
+			return
+		}
 		tr.doneInstall++
 		sc.SetProgress(engine.Progress{Current: tr.doneInstall, Total: tr.total, Label: label, Active: []string{f.Name}})
 		oldV, newV, _ := FormatBrewVersionBump(f.Installed, f.Current)
@@ -287,7 +290,7 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 		}
 		res := sc.RunCmdSmart(ctx, runner.CmdSpec{
 			Name: brew.Bin,
-			Args: []string{"upgrade", "--formula", f.Name},
+			Args: []string{"upgrade", "--formula", "--", f.Name},
 			Env:  upgradeEnv,
 		})
 		ok := res.ExitCode == 0
@@ -321,12 +324,14 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 		return
 	}
 
-	names := make([]string, len(formulae))
-	for i, f := range formulae {
-		names[i] = f.Name
+	names := make([]string, 0, len(formulae))
+	for _, f := range formulae {
+		if IsValidBrewToken(f.Name) {
+			names = append(names, f.Name)
+		}
 	}
-	sc.SetProgress(engine.Progress{Current: tr.doneInstall, Total: tr.total, Label: "Upgrading formulae", Active: []string{fmt.Sprintf("%d formulae (batched)", len(formulae))}})
-	args := append([]string{"upgrade", "--formula"}, names...)
+	sc.SetProgress(engine.Progress{Current: tr.doneInstall, Total: tr.total, Label: "Upgrading formulae", Active: []string{fmt.Sprintf("%d formulae (batched)", len(names))}})
+	args := append([]string{"upgrade", "--formula", "--"}, names...)
 	res := sc.RunCmd(ctx, runner.CmdSpec{
 		Name: brew.Bin,
 		Args: args,
@@ -708,7 +713,7 @@ func fetchPool(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, pkgs 
 				sc.Logf("==> downloading %s (%s)", p.Name, p.Kind)
 				res := sc.Runner.Run(ctx, runner.CmdSpec{
 					Name:    brew.Bin,
-					Args:    []string{"fetch", "--retry", flag, p.Name},
+					Args:    []string{"fetch", "--retry", flag, "--", p.Name},
 					Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
 					Timeout: timeoutD,
 					OnLine: func(line string) {
@@ -763,7 +768,16 @@ func DetectSudoCasks(ctx context.Context, r runner.Runner, brewBin string, casks
 		}
 		return out
 	}
-	args := append([]string{"info", "--cask", "--json=v2"}, casks...)
+	safeCasks := make([]string, 0, len(casks))
+	for _, c := range casks {
+		if IsValidBrewToken(c) {
+			safeCasks = append(safeCasks, c)
+		}
+	}
+	if len(safeCasks) == 0 {
+		return out
+	}
+	args := append([]string{"info", "--cask", "--json=v2", "--"}, safeCasks...)
 	res := r.Run(ctx, runner.CmdSpec{Name: brewBin, Args: args, Timeout: 30 * time.Second})
 	if res.ExitCode != 0 {
 		return markAll()

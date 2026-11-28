@@ -129,6 +129,9 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 	var d RunDigest
 	d.ByGroup = make(map[string][]state.Change)
 	d.HealthMap = make(map[string]string)
+	if rec == nil {
+		return d
+	}
 
 	var gSeen []string
 	var hSeen []string

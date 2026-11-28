@@ -485,7 +485,10 @@ func (m ReportModel) renderLogsTab(w, bodyH int) string {
 	ascii := m.theme.IsASCII()
 	ic := m.theme.Icons
 	lines := m.currentLogLines()
-	stepID := m.logStepList[m.logStepIdx]
+	stepID := ""
+	if m.logStepIdx >= 0 && m.logStepIdx < len(m.logStepList) {
+		stepID = m.logStepList[m.logStepIdx]
+	}
 
 	stepMetaByID := make(map[string]state.StepRecord, len(m.rec.Steps))
 	for _, st := range m.rec.Steps {

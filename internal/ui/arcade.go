@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 // arcadeTickMsg advances the hidden NEON DAG mini-game frame by 1 step.
@@ -92,9 +94,10 @@ type ArcadeGame struct {
 
 // NewArcadeGame initializes a fresh NEON DAG 2.0 session and loads persistent high scores.
 func NewArcadeGame() ArcadeGame {
-	home, _ := os.UserHomeDir()
 	savePath := ""
-	if home != "" {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" && filepath.IsAbs(xdg) {
+		savePath = filepath.Join(xdg, "macup", "arcade.json")
+	} else if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
 		savePath = filepath.Join(home, ".local", "share", "macup", "arcade.json")
 	}
 	g := ArcadeGame{
@@ -123,15 +126,29 @@ func (g *ArcadeGame) loadHighScore() {
 	if g.savePath == "" {
 		return
 	}
-	data, err := os.ReadFile(g.savePath)
+	f, err := os.Open(g.savePath)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() || st.Size() > 64*1024 {
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 64*1024))
 	if err != nil {
 		return
 	}
 	var sv arcadeSave
 	if json.Unmarshal(data, &sv) == nil {
-		g.highScore = sv.HighScore
-		g.bestWave = sv.BestWave
-		g.bossesSlain = sv.BossesSlain
+		if sv.HighScore > 0 {
+			g.highScore = sv.HighScore
+		}
+		if sv.BestWave > 0 {
+			g.bestWave = sv.BestWave
+		}
+		if sv.BossesSlain > 0 {
+			g.bossesSlain = sv.BossesSlain
+		}
 	}
 }
 
@@ -145,13 +162,12 @@ func (g *ArcadeGame) persistHighScore() {
 	if w := g.wave(); w > g.bestWave {
 		g.bestWave = w
 	}
-	_ = os.MkdirAll(filepath.Dir(g.savePath), 0o755)
 	if b, err := json.Marshal(arcadeSave{
 		HighScore:   g.highScore,
 		BestWave:    g.bestWave,
 		BossesSlain: g.bossesSlain,
 	}); err == nil {
-		_ = os.WriteFile(g.savePath, b, 0o644)
+		_ = state.WriteAtomic(g.savePath, b, 0o600)
 	}
 }
 
@@ -496,10 +512,14 @@ func (g ArcadeGame) Render(w, bodyH int, theme Theme) string {
 		modalW = minInt(w, 54)
 	}
 	iw := CardInnerWidth(modalW, theme)
-	aw := minInt(g.arenaW, iw)
-	if aw < 30 {
-		aw = 30
+	if iw < 30 {
+		msg := []string{
+			theme.YellowB.Render("Terminal too narrow for NEON DAG Arcade."),
+			theme.Dim.Render("Widen terminal to at least 42 columns (Esc to close)."),
+		}
+		return RenderTitledCard(IconPrefix(ic.Brand, "NEON DAG // SECRET ARCADE"), "narrow", msg, maxInt(24, modalW), 0, theme.BorderFocus, theme.BorderFocusC, theme)
 	}
+	aw := minInt(g.arenaW, iw)
 
 	grid := make([][]string, g.arenaH)
 	for r := 0; r < g.arenaH; r++ {

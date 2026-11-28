@@ -2,16 +2,11 @@ version: 2
 
 project_name: macup
 
-before:
-  hooks:
-    - go vet ./...
-    - go test -race -count=1 ./...
-    - sh -c "mkdir -p completions && go run ./cmd/macup completion zsh > completions/macup.zsh && go run ./cmd/macup completion bash > completions/macup.bash && go run ./cmd/macup completion fish > completions/macup.fish"
-
 builds:
   - id: macup
     main: ./cmd/macup
     binary: macup
+    mod_timestamp: "{{ .CommitTimestamp }}"
     env:
       - CGO_ENABLED=0
     goos:
@@ -22,10 +17,10 @@ builds:
     flags:
       - -trimpath
     ldflags:
-      - -s -w
+      - -s -w -buildid=
       - -X github.com/HMarzban/macup/internal/config.Version={{.Version}}
       - -X github.com/HMarzban/macup/internal/config.Commit={{.ShortCommit}}
-      - -X github.com/HMarzban/macup/internal/config.BuildDate={{.Date}}
+      - -X github.com/HMarzban/macup/internal/config.BuildDate={{.CommitDate}}
 
 universal_binaries:
   - id: macup
@@ -78,5 +73,5 @@ homebrew_casks:
       post:
         install_steps: |
           on_macos do
-            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/macup"]
+            run "/usr/bin/xattr", args: ["-d", "com.apple.quarantine", "{{ .StagedPath }}/macup"]
           end

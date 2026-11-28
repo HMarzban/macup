@@ -107,21 +107,35 @@ func ParseFileWithFallback(ctx context.Context, path string, topKeys ...string) 
 	if IsKnownFormat(data) {
 		return ParseDict(data, topKeys...)
 	}
-	return parseViaPlutil(ctx, path, topKeys...)
+	return parseViaPlutil(ctx, data, topKeys...)
 }
 
-func parseViaPlutil(ctx context.Context, path string, topKeys ...string) (map[string]any, bool) {
+func parseViaPlutil(ctx context.Context, data []byte, topKeys ...string) (map[string]any, bool) {
+	if len(data) == 0 {
+		return nil, false
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(tctx, "plutil", "-convert", "json", "-o", "-", path).Output()
-	if err != nil || len(out) == 0 {
+	cmd := exec.CommandContext(tctx, "/usr/bin/plutil", "-convert", "json", "-o", "-", "--", "-")
+	cmd.Stdin = bytes.NewReader(data)
+	var outBuf bytes.Buffer
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, false
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, false
+	}
+	const maxPlutilOut = 16 * 1024 * 1024
+	_, _ = io.Copy(&outBuf, io.LimitReader(stdout, maxPlutilOut+1))
+	if err := cmd.Wait(); err != nil || outBuf.Len() == 0 || outBuf.Len() > maxPlutilOut {
 		return nil, false
 	}
 	var raw map[string]any
-	if err := json.Unmarshal(out, &raw); err != nil {
+	if err := json.Unmarshal(outBuf.Bytes(), &raw); err != nil {
 		return nil, false
 	}
 	if len(topKeys) == 0 {
@@ -199,10 +213,24 @@ func readFileCapped(path string, maxBytes int64) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	if st, err := f.Stat(); err == nil && st.Size() > maxBytes {
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, io.ErrUnexpectedEOF
+	}
+	if st.Size() > maxBytes {
 		return nil, io.ErrShortBuffer
 	}
-	return io.ReadAll(io.LimitReader(f, maxBytes+1))
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, io.ErrShortBuffer
+	}
+	return data, nil
 }
 
 func parseBinaryPlist(data []byte, allow KeyFilter) (any, bool) {
@@ -271,15 +299,27 @@ func parseBinaryPlist(data []byte, allow KeyFilter) (any, bool) {
 	}
 
 	refSize := uint64(objectRefSize)
+	const maxDecodedNodes = 100_000
+	const maxDecodedBytes = 16 * 1024 * 1024
+	decodedNodes := 0
+	var decodedBytes uint64
+	active := make(map[uint64]bool)
+
 	var decode func(idx uint64, depth int) (any, bool)
 	decode = func(idx uint64, depth int) (any, bool) {
-		if depth > maxDecodeDepth {
+		if depth > maxDecodeDepth || active[idx] {
+			return nil, false
+		}
+		decodedNodes++
+		if decodedNodes > maxDecodedNodes {
 			return nil, false
 		}
 		off, ok := objOffset(idx)
 		if !ok || off < 8 || off >= offsetTableOff {
 			return nil, false
 		}
+		active[idx] = true
+		defer delete(active, idx)
 		marker := data[off]
 		objType := marker & 0xF0
 		pos := off + 1
@@ -315,15 +355,17 @@ func parseBinaryPlist(data []byte, allow KeyFilter) (any, bool) {
 			return nil, true
 		case 0x50, 0x70: // ASCII (0x50) or UTF-8 (0x70) string
 			cnt, start, ok := readLength(marker, pos)
-			if !ok || start > offsetTableOff || cnt > offsetTableOff-start {
+			if !ok || start > offsetTableOff || cnt > offsetTableOff-start || cnt > maxDecodedBytes-decodedBytes {
 				return "", false
 			}
+			decodedBytes += cnt
 			return string(data[start : start+cnt]), true
 		case 0x60: // UTF-16BE string
 			cnt, start, ok := readLength(marker, pos)
-			if !ok || start > offsetTableOff || cnt > (offsetTableOff-start)/2 {
+			if !ok || start > offsetTableOff || cnt > (offsetTableOff-start)/2 || cnt*2 > maxDecodedBytes-decodedBytes {
 				return "", false
 			}
+			decodedBytes += cnt * 2
 			u16 := make([]uint16, cnt)
 			for i := uint64(0); i < cnt; i++ {
 				u16[i] = binary.BigEndian.Uint16(data[start+i*2 : start+i*2+2])
@@ -334,7 +376,7 @@ func parseBinaryPlist(data []byte, allow KeyFilter) (any, bool) {
 			if !ok || cnt > maxCollection || start > offsetTableOff || cnt > (offsetTableOff-start)/refSize {
 				return nil, false
 			}
-			arr := make([]any, 0, cnt)
+			arr := make([]any, 0, min(cnt, 64))
 			for i := uint64(0); i < cnt; i++ {
 				ref, ok := readUint(start+i*refSize, objectRefSize)
 				if !ok {
@@ -389,13 +431,24 @@ func parseBinaryPlist(data []byte, allow KeyFilter) (any, bool) {
 
 func parseXMLPlist(data []byte, allow KeyFilter) (any, bool) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
+	const maxXMLNodes = 100_000
+	nodes := 0
+	seenPlist := false
 	var parseElem func(start xml.StartElement, depth int) (any, bool)
 	parseElem = func(start xml.StartElement, depth int) (any, bool) {
 		if depth > maxDecodeDepth {
 			return nil, false
 		}
+		nodes++
+		if nodes > maxXMLNodes {
+			return nil, false
+		}
 		switch start.Name.Local {
 		case "plist":
+			if seenPlist || depth != 0 {
+				return nil, false
+			}
+			seenPlist = true
 			for {
 				tok, err := dec.Token()
 				if err != nil {
@@ -406,10 +459,14 @@ func parseXMLPlist(data []byte, allow KeyFilter) (any, bool) {
 				}
 			}
 		case "true":
-			_ = dec.Skip()
+			if err := dec.Skip(); err != nil {
+				return nil, false
+			}
 			return true, true
 		case "false":
-			_ = dec.Skip()
+			if err := dec.Skip(); err != nil {
+				return nil, false
+			}
 			return false, true
 		case "string":
 			var s string
@@ -446,6 +503,9 @@ func parseXMLPlist(data []byte, allow KeyFilter) (any, bool) {
 				}
 				switch t := tok.(type) {
 				case xml.StartElement:
+					if len(arr) >= maxCollection {
+						return nil, false
+					}
 					v, ok := parseElem(t, depth+1)
 					if !ok {
 						return nil, false
@@ -461,6 +521,7 @@ func parseXMLPlist(data []byte, allow KeyFilter) (any, bool) {
 			m := make(map[string]any)
 			curKey := ""
 			hasKey := false
+			entries := 0
 			for {
 				tok, err := dec.Token()
 				if err != nil {
@@ -476,6 +537,10 @@ func parseXMLPlist(data []byte, allow KeyFilter) (any, bool) {
 						curKey = strings.TrimSpace(k)
 						hasKey = true
 					} else {
+						entries++
+						if entries > maxCollection {
+							return nil, false
+						}
 						if hasKey && allow != nil && !allow(depth, curKey) {
 							if err := dec.Skip(); err != nil {
 								return nil, false
@@ -501,7 +566,9 @@ func parseXMLPlist(data []byte, allow KeyFilter) (any, bool) {
 				}
 			}
 		default:
-			_ = dec.Skip()
+			if err := dec.Skip(); err != nil {
+				return nil, false
+			}
 			return nil, true
 		}
 	}

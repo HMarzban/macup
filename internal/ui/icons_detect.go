@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -69,12 +70,16 @@ func (p *TerminalProbe) readFileCapped(path string, maxBytes int64) ([]byte, err
 	}
 	defer f.Close()
 	st, err := f.Stat()
-	if err == nil && st.Size() > maxBytes {
-		buf := make([]byte, maxBytes)
-		n, rerr := f.Read(buf)
-		return buf[:n], rerr
+	if err != nil {
+		return nil, err
 	}
-	return os.ReadFile(path)
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file")
+	}
+	if st.Size() > maxBytes && strings.HasSuffix(strings.ToLower(path), ".plist") {
+		return nil, io.ErrShortBuffer
+	}
+	return io.ReadAll(io.LimitReader(f, maxBytes))
 }
 
 func (p *TerminalProbe) readDir(path string) ([]os.DirEntry, error) {
@@ -465,9 +470,15 @@ func scanInstalledNerdFonts(probe *TerminalProbe, rep *TerminalIconReport) {
 				continue
 			}
 			full := filepath.Join(dir, name)
-			if e.IsDir() || (depth == 0 && e.Type()&os.ModeSymlink != 0) {
+			if e.IsDir() {
 				walk(full, depth+1)
 				continue
+			}
+			if depth == 0 && e.Type()&os.ModeSymlink != 0 {
+				if info, serr := os.Stat(full); serr == nil && info.IsDir() {
+					walk(full, depth+1)
+					continue
+				}
 			}
 			ext := strings.ToLower(filepath.Ext(name))
 			if ext != ".ttf" && ext != ".otf" && ext != ".ttc" {

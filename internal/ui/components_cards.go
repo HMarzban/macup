@@ -310,8 +310,15 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			if p.Severity == state.StatusFail {
 				msgSty = theme.Red
 			}
-			pre := fmt.Sprintf("%s %s  ", g, st.ShortName)
+			if maxLines < 1 {
+				maxLines = 1
+			}
+			safeShort := SanitizeText(st.ShortName, ascii)
+			pre := fmt.Sprintf("%s %s  ", g, safeShort)
 			lines := wrapText(p.Message, iw-lipgloss.Width(pre), ascii)
+			if len(lines) == 0 {
+				lines = []string{""}
+			}
 			if len(lines) > maxLines {
 				lines = lines[:maxLines]
 				ell := "…"
@@ -320,7 +327,7 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 				}
 				lines[len(lines)-1] += " " + ell
 			}
-			body = append(body, gs.Render(g)+" "+theme.Bold.Render(st.ShortName)+"  "+msgSty.Render(lines[0]))
+			body = append(body, gs.Render(g)+" "+theme.Bold.Render(safeShort)+"  "+msgSty.Render(lines[0]))
 			pad := strings.Repeat(" ", lipgloss.Width(pre))
 			for _, ex := range lines[1:] {
 				body = append(body, pad+msgSty.Render(ex))
@@ -407,7 +414,7 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			body = append(body, gs.Render(g)+" "+theme.Bold.Render("Deferred")+"  "+theme.Bold.Render(lbl)+verTxt+"  "+theme.Dim.Render("("+SanitizeText(reason, ascii)+")"))
 		}
 		if fixes := collectFixes(st); len(fixes) > 0 {
-			cmdStr := strings.Join(fixes, theme.Subtle.Render(" · "))
+			var cmdStr string
 			if theme.Mode == ModeColor {
 				var styled []string
 				for _, f := range fixes {

@@ -44,8 +44,8 @@ func finalCheckStep(brew *BrewEnv) *engine.Step {
 				nvmSh := filepath.Join(sc.Config.NVMDir, "nvm.sh")
 				if _, err := os.Stat(nvmSh); err == nil {
 					nvmVer = lastNonEmptyLine(sc.Runner.Run(ctx, runner.CmdSpec{
-						Name:    "bash",
-						Args:    []string{"-c", fmt.Sprintf("export NVM_DIR=%q; . %q --no-use; nvm version default", sc.Config.NVMDir, nvmSh)},
+						Name:    "/bin/bash",
+						Args:    []string{"-c", `export NVM_DIR="$1"; . "$2" --no-use; nvm version default`, "_", sc.Config.NVMDir, nvmSh},
 						Timeout: 10 * time.Second,
 					}).Output)
 					if nvmVer == "N/A" {

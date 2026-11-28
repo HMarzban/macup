@@ -5,30 +5,42 @@ on:
     tags:
       - "v*"
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   release:
     name: GoReleaser (macOS arm64, amd64 & universal)
     runs-on: macos-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
 
+      - name: Vet, test, and generate completions (no release tokens in env)
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+          mkdir -p completions
+          CGO_ENABLED=0 go build -trimpath -o "${RUNNER_TEMP}/macup-gen" ./cmd/macup
+          "${RUNNER_TEMP}/macup-gen" completion zsh > completions/macup.zsh
+          "${RUNNER_TEMP}/macup-gen" completion bash > completions/macup.bash
+          "${RUNNER_TEMP}/macup-gen" completion fish > completions/macup.fish
+
       - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
         with:
           distribution: goreleaser
-          version: "~> v2"
+          version: "v2.20.3"
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

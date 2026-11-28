@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"sort"
@@ -118,15 +119,17 @@ func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.openExternalCmd()
 	case "e":
 		if m.rec.LogPath != "" {
-			pager := os.Getenv("PAGER")
-			if pager == "" {
-				pager = "less"
+			pagerParts := strings.Fields(strings.TrimSpace(os.Getenv("PAGER")))
+			if len(pagerParts) == 0 {
+				pagerParts = []string{"less"}
 			}
-			args := []string{m.rec.LogPath}
-			if strings.HasSuffix(pager, "less") {
-				args = []string{"-R", "+G", m.rec.LogPath}
+			pagerBin := pagerParts[0]
+			args := append([]string(nil), pagerParts[1:]...)
+			if len(args) == 0 && (pagerBin == "less" || strings.HasSuffix(pagerBin, "/less")) {
+				args = []string{"+G"}
 			}
-			return m, tea.ExecProcess(exec.Command(pager, args...), func(err error) tea.Msg {
+			args = append(args, "--", m.rec.LogPath)
+			return m, tea.ExecProcess(exec.Command(pagerBin, args...), func(err error) tea.Msg {
 				return pagerDoneMsg{err: err}
 			})
 		}
@@ -575,19 +578,23 @@ func (m ReportModel) handleLogsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "G", "end":
 		m.logScroll = maxOff
 	case "[":
-		if m.logStepIdx > 0 {
-			m.logStepIdx--
-		} else {
-			m.logStepIdx = len(m.logStepList) - 1
+		if len(m.logStepList) > 0 {
+			if m.logStepIdx > 0 {
+				m.logStepIdx--
+			} else {
+				m.logStepIdx = len(m.logStepList) - 1
+			}
+			m.logSideScroll = keepCursorVisible(m.logStepIdx, m.logSideScroll, maxInt(1, sideRows-1))
+			m.logScroll = 0
+			m.recomputeLogMatches()
 		}
-		m.logSideScroll = keepCursorVisible(m.logStepIdx, m.logSideScroll, maxInt(1, sideRows-1))
-		m.logScroll = 0
-		m.recomputeLogMatches()
 	case "]":
-		m.logStepIdx = (m.logStepIdx + 1) % len(m.logStepList)
-		m.logSideScroll = keepCursorVisible(m.logStepIdx, m.logSideScroll, maxInt(1, sideRows-1))
-		m.logScroll = 0
-		m.recomputeLogMatches()
+		if len(m.logStepList) > 0 {
+			m.logStepIdx = (m.logStepIdx + 1) % len(m.logStepList)
+			m.logSideScroll = keepCursorVisible(m.logStepIdx, m.logSideScroll, maxInt(1, sideRows-1))
+			m.logScroll = 0
+			m.recomputeLogMatches()
+		}
 	case "w":
 		m.logWrap = !m.logWrap
 	case "n":
@@ -621,9 +628,29 @@ func (m ReportModel) retryableStepIDs() []string {
 
 func (m ReportModel) openSoftwareUpdateCmd() tea.Cmd {
 	return func() tea.Msg {
-		_ = exec.Command("open", "x-apple.systempreferences:com.apple.Software-Update-Settings.extension").Start()
+		cmd := exec.Command("/usr/bin/open", "x-apple.systempreferences:com.apple.Software-Update-Settings.extension")
+		if cmd.Start() == nil {
+			go func() { _ = cmd.Wait() }()
+		}
 		return toastMsg{text: "Opened macOS Software Update"}
 	}
+}
+
+func isSafeExternalHTTPSURL(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f || r == ' ' {
+			return "", false
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil {
+		return "", false
+	}
+	return u.String(), true
 }
 
 func (m ReportModel) openExternalCmd() tea.Cmd {
@@ -631,9 +658,19 @@ func (m ReportModel) openExternalCmd() tea.Cmd {
 	if m.activeTab == tabAttention && m.attnCursor >= 0 && m.attnCursor < len(items) {
 		it := items[m.attnCursor]
 		if it.Kind == AttnSparkle && it.DownloadURL != "" {
+			safeURL, ok := isSafeExternalHTTPSURL(it.DownloadURL)
+			if !ok {
+				return func() tea.Msg {
+					return toastMsg{text: "Blocked unsafe download URL for " + SanitizeText(it.AppName, true)}
+				}
+			}
+			appName := SanitizeText(it.AppName, true)
 			return func() tea.Msg {
-				_ = exec.Command("open", it.DownloadURL).Start()
-				return toastMsg{text: "Opened download link for " + it.AppName}
+				cmd := exec.Command("/usr/bin/open", "--", safeURL)
+				if cmd.Start() == nil {
+					go func() { _ = cmd.Wait() }()
+				}
+				return toastMsg{text: "Opened download link for " + appName}
 			}
 		}
 	}
@@ -643,9 +680,12 @@ func (m ReportModel) openExternalCmd() tea.Cmd {
 			a := apps[m.appsCursor]
 			if a.Path != "" {
 				p := a.Path
-				name := a.Name
+				name := SanitizeText(a.Name, true)
 				return func() tea.Msg {
-					_ = exec.Command("open", "-R", p).Start()
+					cmd := exec.Command("/usr/bin/open", "-R", "--", p)
+					if cmd.Start() == nil {
+						go func() { _ = cmd.Wait() }()
+					}
 					return toastMsg{text: "Revealed " + name + " in Finder"}
 				}
 			}

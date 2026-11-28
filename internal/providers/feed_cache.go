@@ -119,7 +119,7 @@ func (fc *FeedCache) Save() error {
 		return err
 	}
 	data = append(data, '\n')
-	return state.WriteAtomic(fc.path, data, 0o644)
+	return state.WriteAtomic(fc.path, data, 0o600)
 }
 
 func feedCachePathForConfig(cfg *config.Config) string {

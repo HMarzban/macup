@@ -20,16 +20,26 @@ _macup_steps() {
   while IFS= read -r line; do
     id="${${=line}[2]}"
     rest="${line#*  *  }"
-    [[ -n "$id" ]] && steps+=("${id}:${rest}")
+    [[ -n "$id" ]] && steps+=("${id//:/\\:}:${rest}")
   done < <(macup --list --plain 2>/dev/null)
   _describe -t steps 'macup step' steps
+}
+
+_macup_only_steps() {
+  local -a ids
+  local line id
+  while IFS= read -r line; do
+    id="${${=line}[2]}"
+    [[ -n "$id" && "$id" != -* ]] && ids+=("$id")
+  done < <(macup --list --plain 2>/dev/null)
+  _values -s , "step" -- "${ids[@]}"
 }
 
 _macup_adoptable_casks() {
   local -a casks
   local line tok desc
   while IFS=$'\t' read -r tok desc; do
-    [[ -n "$tok" ]] && casks+=("${tok}:${desc}")
+    [[ -n "$tok" && "$tok" != -* ]] && casks+=("${tok//:/\\:}:${desc}")
   done < <(macup adopt --complete 2>/dev/null)
   _describe -t casks 'adoptable Homebrew cask' casks
 }
@@ -67,7 +77,7 @@ _macup() {
   _arguments -C \
     '(-n --dry-run)'{-n,--dry-run}'[Preview updates without making changes]' \
     '(-i --interactive)'{-i,--interactive}'[Open native lane-grouped Step Picker]' \
-    '--only[Run only matching steps]:steps:_values -s , "step" $(macup --list --plain 2>/dev/null | awk "{print \$2}")' \
+    '--only[Run only matching steps]:steps:_macup_only_steps' \
     '--list[List active steps and exit]' \
     '--last[Open/print Nth newest run]::run number:' \
     '--since[Time window for macup diff (e.g. 7d, 2w, 24h)]:duration:(24h 3d 7d 14d 30d)' \
@@ -146,8 +156,8 @@ _macup() {
             'run-now:Trigger an immediate background pass via launchctl'
             'status:Print static Autopilot status card'
           )
-          _arguments '--explain[Explain policy verdicts without applying]' '--json[JSON]' '--plain[ASCII]' '1:action:((${sub}))'
-          _describe -t autopilot-sub 'autopilot action' sub
+          _arguments '--explain[Explain policy verdicts without applying]' '--json[JSON]' '--plain[ASCII]' '1:action:->auto_sub'
+          [[ "$state" == "auto_sub" ]] && _describe -t autopilot-sub 'autopilot action' sub
           ;;
         rollback)
           _arguments \
@@ -249,9 +259,11 @@ _macup_complete() {
 
   case "$prev" in
     --only)
-      local steps
-      steps="$(macup --list --plain 2>/dev/null | awk '{print $2}')"
-      COMPREPLY=( $(compgen -W "$steps" -- "$cur") )
+      local item
+      COMPREPLY=()
+      while IFS= read -r item; do
+        [[ -n "$item" && "$item" == "$cur"* ]] && COMPREPLY+=("$item")
+      done < <(macup --list --plain 2>/dev/null | awk '{print $2}')
       return 0
       ;;
     --since)
@@ -310,9 +322,11 @@ _macup_complete() {
       if [[ "$cur" == -* ]]; then
         COMPREPLY=( $(compgen -W "--all --force --dry-run --json" -- "$cur") )
       else
-        local casks
-        casks="$(macup adopt --complete 2>/dev/null | cut -f1)"
-        COMPREPLY=( $(compgen -W "$casks" -- "$cur") )
+        local item
+        COMPREPLY=()
+        while IFS= read -r item; do
+          [[ -n "$item" && "$item" == "$cur"* ]] && COMPREPLY+=("$item")
+        done < <(macup adopt --complete 2>/dev/null | cut -s -f1)
       fi
       ;;
     *)
@@ -401,11 +415,6 @@ func detectUserShell() string {
 	}
 }
 
-func findZshCompletion() (string, bool) {
-	p, _, ok := findShellCompletion()
-	return p, ok
-}
-
 func findShellCompletion() (path string, shellName string, ok bool) {
 	home, _ := os.UserHomeDir()
 	type cand struct {
@@ -462,7 +471,15 @@ func installShellCompletion(targetShell string) (destPath string, rcNote string,
 		}
 		zshrcPath := filepath.Join(home, ".zshrc")
 		rcNote = "fpath already configured in ~/.zshrc"
-		if data, rerr := os.ReadFile(zshrcPath); rerr == nil {
+		writeTarget := zshrcPath
+		if resolved, rerr := filepath.EvalSymlinks(zshrcPath); rerr == nil && resolved != "" {
+			writeTarget = resolved
+		}
+		if data, rerr := os.ReadFile(writeTarget); rerr == nil {
+			perm := os.FileMode(0o600)
+			if st, serr := os.Stat(writeTarget); serr == nil {
+				perm = st.Mode().Perm()
+			}
 			txt := string(data)
 			if !strings.Contains(txt, ".zsh/completions") {
 				snippet := "\n# macup zsh completions\nfpath=(~/.zsh/completions $fpath)\n"
@@ -477,7 +494,7 @@ func installShellCompletion(targetShell string) (destPath string, rcNote string,
 				} else {
 					txt = strings.TrimRight(txt, "\n") + snippet + "autoload -Uz compinit && compinit\n"
 				}
-				if werr := state.WriteAtomic(zshrcPath, []byte(txt), 0o644); werr == nil {
+				if werr := state.WriteAtomic(writeTarget, []byte(txt), perm); werr == nil {
 					rcNote = "Added ~/.zsh/completions to fpath in ~/.zshrc"
 				}
 			}

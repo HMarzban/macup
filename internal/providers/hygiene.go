@@ -142,8 +142,10 @@ func CheckDeprecatedBrew(brew *BrewEnv) (formulae, casks []DeprecatedBrewItem) {
 // ScanRosettaApps scans /Applications and ~/Applications in pure Go via debug/macho
 // to find x86_64-only .app bundles running under Rosetta 2 (<10ms, zero subprocesses!).
 func ScanRosettaApps(cfg *config.Config) []RosettaApp {
-	home, _ := os.UserHomeDir()
-	dirs := []string{"/Applications", filepath.Join(home, "Applications")}
+	dirs := []string{"/Applications"}
+	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
+		dirs = append(dirs, filepath.Join(home, "Applications"))
+	}
 	var found []RosettaApp
 	for _, d := range dirs {
 		entries, err := os.ReadDir(d)
@@ -260,7 +262,7 @@ func FindOrphanedBrewLeaves(ctx context.Context, r runner.Runner, brew *BrewEnv)
 // ScanRosettaGoBinaries inspects $GOBIN in pure Go via debug/buildinfo + Mach-O to flag
 // x86_64/amd64 Go binaries running under Rosetta 2 on Apple Silicon Macs.
 func ScanRosettaGoBinaries(ctx context.Context, r runner.Runner, cfg *config.Config) []string {
-	gobin, _ := resolveGoEnvFast(ctx, r)
+	gobin := resolveGoEnvFast(ctx, r).gobin
 	if gobin == "" {
 		return nil
 	}

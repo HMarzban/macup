@@ -407,6 +407,10 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.settingsMod.width = msg.Width
+		m.settingsMod.height = msg.Height
+		m.autopilotMod.width = msg.Width
+		m.autopilotMod.height = msg.Height
 		return m, nil
 
 	case tea.MouseMsg:

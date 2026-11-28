@@ -99,10 +99,10 @@ func TestPlistPathEnvOverrideAndInspectStaleCellar(t *testing.T) {
 
 	mr := &mockRunner{
 		handler: func(spec runner.CmdSpec) runner.Result {
-			if spec.Name == "launchctl" && len(spec.Args) > 0 && spec.Args[0] == "print" {
+			if filepath.Base(spec.Name) == "launchctl" && len(spec.Args) > 0 && spec.Args[0] == "print" {
 				return runner.Result{ExitCode: 0, Output: "  pid = 4242\n  last exit code = 0\n"}
 			}
-			if spec.Name == "launchctl" && len(spec.Args) > 0 && spec.Args[0] == "print-disabled" {
+			if filepath.Base(spec.Name) == "launchctl" && len(spec.Args) > 0 && spec.Args[0] == "print-disabled" {
 				return runner.Result{ExitCode: 0, Output: `  "dev.macup.agent" => enabled`}
 			}
 			return runner.Result{ExitCode: 0}

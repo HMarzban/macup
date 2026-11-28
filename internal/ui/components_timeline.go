@@ -430,7 +430,7 @@ func RenderFooterRail(rec *state.RunRecord, outerW int, full bool, theme Theme) 
 		sep = "  |  "
 	}
 
-	logPath := leftClipPath(fallbackStr(rec.LogShort, rec.LogPath), outerW-24, ascii)
+	logPath := SanitizeText(leftClipPath(fallbackStr(rec.LogShort, rec.LogPath), outerW-24, ascii), ascii)
 	logDisplay := logPath
 	if rec.LogPath != "" && theme.Mode == ModeColor && SupportsOSC() {
 		logDisplay = OSCLink("file://"+rec.LogPath, logPath, theme.Mode)
@@ -440,7 +440,7 @@ func RenderFooterRail(rec *state.RunRecord, outerW int, full bool, theme Theme) 
 	right := theme.Subtle.Render("more: ") + theme.Cyan.Render("macup report")
 	if full {
 		if rec.MDPath != "" {
-			right = theme.Subtle.Render("md: ") + theme.Dim.Render(leftClipPath(rec.MDPath, 36, ascii))
+			right = theme.Subtle.Render("md: ") + theme.Dim.Render(SanitizeText(leftClipPath(rec.MDPath, 36, ascii), ascii))
 		}
 	} else {
 		right = theme.Subtle.Render("more: ") + theme.Cyan.Render("macup --last --full")

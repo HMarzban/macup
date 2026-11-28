@@ -63,11 +63,11 @@ type Lock struct {
 // Because the kernel automatically releases flock on process exit or SIGKILL, there is zero
 // TOCTOU race and zero need to shell out to `ps` or unlink live lock files.
 func (s *Store) AcquireLock() (*Lock, error) {
-	if err := os.MkdirAll(s.StateDir, 0o755); err != nil {
+	if err := os.MkdirAll(s.StateDir, 0o700); err != nil {
 		return nil, err
 	}
 	lp := s.LockPath()
-	f, err := os.OpenFile(lp, os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(lp, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -96,6 +96,7 @@ func (l *Lock) Release() {
 	if l == nil || l.file == nil {
 		return
 	}
+	_ = l.file.Truncate(0)
 	_ = syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
 	_ = l.file.Close()
 	l.file = nil
@@ -103,12 +104,12 @@ func (l *Lock) Release() {
 
 // CreateLogFile creates a timestamped log file and prunes old logs + orphan .act/.vers files.
 func (s *Store) CreateLogFile(ts time.Time) (*os.File, string, error) {
-	if err := os.MkdirAll(s.LogDir, 0o755); err != nil {
+	if err := os.MkdirAll(s.LogDir, 0o700); err != nil {
 		return nil, "", err
 	}
 	name := fmt.Sprintf("macup-%s.log", ts.Format("20060102-150405"))
 	path := filepath.Join(s.LogDir, name)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, "", err
 	}
@@ -143,7 +144,7 @@ func (s *Store) pruneLogs() {
 
 // SaveRun atomically persists the RunRecord and its rendered reports.
 func (s *Store) SaveRun(rec *RunRecord, summaryASCII, fullASCII, markdown string) error {
-	if err := os.MkdirAll(s.RunsDir, 0o755); err != nil {
+	if err := os.MkdirAll(s.RunsDir, 0o700); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(rec, "", "  ")
@@ -154,20 +155,20 @@ func (s *Store) SaveRun(rec *RunRecord, summaryASCII, fullASCII, markdown string
 
 	base := fmt.Sprintf("macup-%s.json", rec.Start.Format("20060102-150405"))
 	runFile := filepath.Join(s.RunsDir, base)
-	if err := WriteAtomic(runFile, data, 0o644); err != nil {
+	if err := WriteAtomic(runFile, data, 0o600); err != nil {
 		return err
 	}
-	if err := WriteAtomic(s.LastJSONPath(), data, 0o644); err != nil {
+	if err := WriteAtomic(s.LastJSONPath(), data, 0o600); err != nil {
 		return err
 	}
 	if summaryASCII != "" {
-		_ = WriteAtomic(s.LastSummaryPath(), []byte(summaryASCII), 0o644)
+		_ = WriteAtomic(s.LastSummaryPath(), []byte(summaryASCII), 0o600)
 	}
 	if fullASCII != "" {
-		_ = WriteAtomic(s.LastFullPath(), []byte(fullASCII), 0o644)
+		_ = WriteAtomic(s.LastFullPath(), []byte(fullASCII), 0o600)
 	}
 	if markdown != "" {
-		_ = WriteAtomic(s.LastMDPath(), []byte(markdown), 0o644)
+		_ = WriteAtomic(s.LastMDPath(), []byte(markdown), 0o600)
 	}
 	s.pruneRuns()
 	return nil
@@ -387,7 +388,7 @@ func (s *Store) loadLegacyHistoryTSV() map[string]int {
 
 func WriteAtomic(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
@@ -401,6 +402,11 @@ func WriteAtomic(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
 		return err

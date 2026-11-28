@@ -34,11 +34,12 @@ func nvmStep() *engine.Step {
 				return
 			}
 
-			nvmCmd := func(script string, timeout time.Duration) runner.Result {
-				full := fmt.Sprintf("export NVM_DIR=%q; . %q --no-use; %s", sc.Config.NVMDir, nvmSh, script)
+			nvmCmd := func(script string, timeout time.Duration, extraArgs ...string) runner.Result {
+				args := []string{"-c", `export NVM_DIR="$1"; . "$2" --no-use; ` + script, "_", sc.Config.NVMDir, nvmSh}
+				args = append(args, extraArgs...)
 				return sc.RunCmd(ctx, runner.CmdSpec{
-					Name:    "bash",
-					Args:    []string{"-c", full},
+					Name:    "/bin/bash",
+					Args:    args,
 					Timeout: timeout,
 				})
 			}
@@ -55,12 +56,12 @@ func nvmStep() *engine.Step {
 			target, ok := FetchLatestNodeVersion(ctx, cacheDir, sc.Config.NodeChannel)
 			if !ok || target == "" {
 				target = lastNonEmptyLine(sc.Runner.Run(ctx, runner.CmdSpec{
-					Name:    "bash",
-					Args:    []string{"-c", fmt.Sprintf("export NVM_DIR=%q; . %q --no-use; %s", sc.Config.NVMDir, nvmSh, remoteCmd)},
+					Name:    "/bin/bash",
+					Args:    []string{"-c", `export NVM_DIR="$1"; . "$2" --no-use; ` + remoteCmd, "_", sc.Config.NVMDir, nvmSh},
 					Timeout: 30 * time.Second,
 				}).Output)
 			}
-			if target == "" || target == "N/A" {
+			if target == "" || target == "N/A" || !IsValidNodeVersion(target) {
 				sc.Warn("Couldn't reach Node release list (offline?); nvm left as is")
 				sc.SetHeadline("release list unreachable")
 				return
@@ -69,8 +70,8 @@ func nvmStep() *engine.Step {
 			before := ResolveNVMDefaultVersion(sc.Config.NVMDir)
 			if before == "" {
 				before = lastNonEmptyLine(sc.Runner.Run(ctx, runner.CmdSpec{
-					Name:    "bash",
-					Args:    []string{"-c", fmt.Sprintf("export NVM_DIR=%q; . %q --no-use; nvm version default", sc.Config.NVMDir, nvmSh)},
+					Name:    "/bin/bash",
+					Args:    []string{"-c", `export NVM_DIR="$1"; . "$2" --no-use; nvm version default`, "_", sc.Config.NVMDir, nvmSh},
 					Timeout: 15 * time.Second,
 				}).Output)
 				if before == "N/A" {
@@ -92,8 +93,8 @@ func nvmStep() *engine.Step {
 			hasTarget := NVMHasVersion(sc.Config.NVMDir, target)
 			if !hasTarget {
 				hasTarget = sc.Runner.Run(ctx, runner.CmdSpec{
-					Name:    "bash",
-					Args:    []string{"-c", fmt.Sprintf("export NVM_DIR=%q; . %q --no-use; nvm ls %q", sc.Config.NVMDir, nvmSh, target)},
+					Name:    "/bin/bash",
+					Args:    []string{"-c", `export NVM_DIR="$1"; . "$2" --no-use; nvm ls "$3"`, "_", sc.Config.NVMDir, nvmSh, target},
 					Timeout: 15 * time.Second,
 				}).ExitCode == 0
 			}
@@ -122,7 +123,7 @@ func nvmStep() *engine.Step {
 					sc.Note(fmt.Sprintf("Deferred major Node bump %s -> %s in safe-apply", before, target))
 					hl = fmt.Sprintf("%s -> %s deferred (major)", before, target)
 				} else {
-					res := nvmCmd(fmt.Sprintf("nvm install %q", target), 300*time.Second)
+					res := nvmCmd(`nvm install "$3"`, 300*time.Second, target)
 					if res.ExitCode == 0 {
 						sc.OK("Installed Node " + target)
 						sc.AddChange(state.Change{Group: "Node (nvm)", Old: fallbackStr(before, "none"), New: target})
@@ -142,7 +143,7 @@ func nvmStep() *engine.Step {
 				// Only alias & update npm if the target version is actually installed (fixes v3.1 cascade bug).
 				if installedOK {
 					if before != target {
-						if res := nvmCmd(fmt.Sprintf("nvm alias default %q", aliasTo), 15*time.Second); res.ExitCode == 0 {
+						if res := nvmCmd(`nvm alias default "$3"`, 15*time.Second, aliasTo); res.ExitCode == 0 {
 							sc.OK("nvm default -> " + target)
 						} else {
 							sc.Fail("Couldn't set nvm default to " + aliasTo)
@@ -159,8 +160,8 @@ func nvmStep() *engine.Step {
 					} else {
 						// Prepend target nvm Node bin dir to PATH so Homebrew's /opt/homebrew/bin/npm
 						// never shadows nvm's own npm during `nvm install-latest-npm`!
-						npmScript := fmt.Sprintf(`nvm use %q >/dev/null && export PATH="$NVM_DIR/versions/node/%s/bin:$PATH" && hash -r && npm0=$(npm -v 2>/dev/null) && echo "MACUP_NPM0=$npm0" && nvm install-latest-npm && npm1=$(npm -v 2>/dev/null) && echo "MACUP_NPM1=$npm1"`, target, target)
-						res := nvmCmd(npmScript, 180*time.Second)
+						const npmScript = `nvm use "$3" >/dev/null && export PATH="$NVM_DIR/versions/node/$3/bin:$PATH" && hash -r && npm0=$(npm -v 2>/dev/null) && echo "MACUP_NPM0=$npm0" && nvm install-latest-npm && npm1=$(npm -v 2>/dev/null) && echo "MACUP_NPM1=$npm1"`
+						res := nvmCmd(npmScript, 180*time.Second, target)
 						npm0 := extractKV(res.Output, "MACUP_NPM0=")
 						npm1 := extractKV(res.Output, "MACUP_NPM1=")
 						if res.ExitCode == 0 && npm1 != "" {
@@ -186,7 +187,10 @@ func nvmStep() *engine.Step {
 				if sc.Config.NvmPruneOld {
 					pruned := 0
 					for _, ver := range pruneable {
-						if r := nvmCmd(fmt.Sprintf("nvm uninstall %q", ver), 30*time.Second); r.ExitCode == 0 {
+						if !IsValidNodeVersion(ver) {
+							continue
+						}
+						if r := nvmCmd(`nvm uninstall "$3"`, 30*time.Second, ver); r.ExitCode == 0 {
 							pruned++
 						}
 					}
@@ -212,7 +216,7 @@ func FindSupersededNvmVersions(nvmDir, keepVer string) []string {
 	}
 	byMajor := make(map[string][]string)
 	for _, e := range entries {
-		if !e.IsDir() || !strings.HasPrefix(e.Name(), "v") {
+		if !e.IsDir() || !IsValidNodeVersion(e.Name()) {
 			continue
 		}
 		major := strings.SplitN(strings.TrimPrefix(e.Name(), "v"), ".", 2)[0]
@@ -628,53 +632,100 @@ func ReadGoBinaryInfo(binName, fullPath string) (GoToolInfo, bool) {
 	if info.Arch == "" {
 		info.Arch = InspectMachOArch(fullPath)
 	}
-	// Skip local dev binaries (version "(devel)") or non-module paths (no domain dot).
-	if info.PkgPath == "" || info.Version == "" || info.Version == "(devel)" || !strings.Contains(info.PkgPath, ".") {
+	// Skip local dev binaries (version "(devel)") or invalid module/package paths.
+	if info.Version == "" || info.Version == "(devel)" || !IsValidGoModulePath(info.PkgPath) {
+		return info, false
+	}
+	if info.ModPath != "" && !IsValidGoModulePath(info.ModPath) {
 		return info, false
 	}
 	return info, true
 }
 
-func resolveGoEnvFast(ctx context.Context, r runner.Runner) (gobin, goPrivate string) {
-	gobin = strings.TrimSpace(os.Getenv("GOBIN"))
-	goPrivate = strings.TrimSpace(os.Getenv("GOPRIVATE"))
-	if gobin != "" {
-		return gobin, goPrivate
+type goEnvInfo struct {
+	gobin     string
+	goPrivate string
+	goNoProxy string
+	goNoSumDB string
+	goProxy   string
+}
+
+func resolveGoEnvFast(ctx context.Context, r runner.Runner) goEnvInfo {
+	env := goEnvInfo{
+		gobin:     strings.TrimSpace(os.Getenv("GOBIN")),
+		goPrivate: strings.TrimSpace(os.Getenv("GOPRIVATE")),
+		goNoProxy: strings.TrimSpace(os.Getenv("GONOPROXY")),
+		goNoSumDB: strings.TrimSpace(os.Getenv("GONOSUMDB")),
+		goProxy:   strings.TrimSpace(os.Getenv("GOPROXY")),
 	}
-	if gp := strings.TrimSpace(os.Getenv("GOPATH")); gp != "" {
-		if first, _, _ := strings.Cut(gp, ":"); first != "" {
-			gobin = filepath.Join(first, "bin")
-			return gobin, goPrivate
+	if env.gobin == "" {
+		if gp := strings.TrimSpace(os.Getenv("GOPATH")); gp != "" {
+			if first, _, _ := strings.Cut(gp, ":"); first != "" {
+				env.gobin = filepath.Join(first, "bin")
+			}
 		}
 	}
+	// Always query `go env -json` once when runner is available so persisted `go env -w GOPRIVATE/GONOPROXY/GOPROXY`
+	// settings in ~/Library/Application Support/go/env are never silently skipped!
 	if r != nil {
-		res := r.Run(ctx, runner.CmdSpec{Name: "go", Args: []string{"env", "-json", "GOBIN", "GOPATH", "GOPRIVATE"}, Timeout: 5 * time.Second})
+		res := r.Run(ctx, runner.CmdSpec{
+			Name:    "go",
+			Args:    []string{"env", "-json", "GOBIN", "GOPATH", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOPROXY"},
+			Timeout: 5 * time.Second,
+		})
 		if res.ExitCode == 0 {
 			var parsed struct {
 				GOBIN     string `json:"GOBIN"`
 				GOPATH    string `json:"GOPATH"`
 				GOPRIVATE string `json:"GOPRIVATE"`
+				GONOPROXY string `json:"GONOPROXY"`
+				GONOSUMDB string `json:"GONOSUMDB"`
+				GOPROXY   string `json:"GOPROXY"`
 			}
 			if json.Unmarshal([]byte(res.Output), &parsed) == nil {
 				if parsed.GOPRIVATE != "" {
-					goPrivate = strings.TrimSpace(parsed.GOPRIVATE)
+					env.goPrivate = strings.TrimSpace(parsed.GOPRIVATE)
 				}
-				if strings.TrimSpace(parsed.GOBIN) != "" {
-					return strings.TrimSpace(parsed.GOBIN), goPrivate
+				if parsed.GONOPROXY != "" {
+					env.goNoProxy = strings.TrimSpace(parsed.GONOPROXY)
 				}
-				if first, _, _ := strings.Cut(strings.TrimSpace(parsed.GOPATH), ":"); first != "" {
-					return filepath.Join(first, "bin"), goPrivate
+				if parsed.GONOSUMDB != "" {
+					env.goNoSumDB = strings.TrimSpace(parsed.GONOSUMDB)
+				}
+				if parsed.GOPROXY != "" {
+					env.goProxy = strings.TrimSpace(parsed.GOPROXY)
+				}
+				if env.gobin == "" {
+					if strings.TrimSpace(parsed.GOBIN) != "" {
+						env.gobin = strings.TrimSpace(parsed.GOBIN)
+					} else if first, _, _ := strings.Cut(strings.TrimSpace(parsed.GOPATH), ":"); first != "" {
+						env.gobin = filepath.Join(first, "bin")
+					}
 				}
 			}
 		}
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		cand := filepath.Join(home, "go", "bin")
-		if st, err := os.Stat(cand); err == nil && st.IsDir() {
-			return cand, goPrivate
+	if env.gobin == "" {
+		if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
+			cand := filepath.Join(home, "go", "bin")
+			if st, err := os.Stat(cand); err == nil && st.IsDir() {
+				env.gobin = cand
+			}
 		}
 	}
-	return "", goPrivate
+	return env
+}
+
+func goProxyAllowsPublic(goProxy string) bool {
+	goProxy = strings.TrimSpace(goProxy)
+	if goProxy == "" {
+		return true
+	}
+	low := strings.ToLower(goProxy)
+	if low == "off" || low == "direct" {
+		return false
+	}
+	return strings.Contains(low, "https://proxy.golang.org")
 }
 
 // ParseGoVersionM extracts package path and module version from `go version -m` output.
@@ -693,8 +744,11 @@ func ParseGoVersionM(binName, out string) (GoToolInfo, bool) {
 			info.Version = f[2]
 		}
 	}
-	// Skip local dev binaries (version "(devel)") or non-module paths (no domain dot).
-	if info.PkgPath == "" || info.Version == "" || info.Version == "(devel)" || !strings.Contains(info.PkgPath, ".") {
+	// Skip local dev binaries (version "(devel)") or invalid module/package paths.
+	if info.Version == "" || info.Version == "(devel)" || !IsValidGoModulePath(info.PkgPath) {
+		return info, false
+	}
+	if info.ModPath != "" && !IsValidGoModulePath(info.ModPath) {
 		return info, false
 	}
 	return info, true
@@ -718,12 +772,15 @@ func goToolsStep() *engine.Step {
 				sc.SetHeadline("not installed")
 				return
 			}
-			gobin, goPrivate := resolveGoEnvFast(ctx, sc.Runner)
+			goEnv := resolveGoEnvFast(ctx, sc.Runner)
+			gobin := goEnv.gobin
 			if gobin == "" {
 				sc.Note("No GOBIN/GOPATH configured")
 				sc.SetHeadline("no GOBIN")
 				return
 			}
+			allowPublicProxy := goProxyAllowsPublic(goEnv.goProxy)
+			privatePatterns := strings.Join([]string{goEnv.goPrivate, goEnv.goNoProxy, goEnv.goNoSumDB}, ",")
 
 			// Dynamically discover EVERY Go module binary in $GOBIN via pure-Go debug/buildinfo (0 forks!).
 			entries, err := os.ReadDir(gobin)
@@ -790,21 +847,23 @@ func goToolsStep() *engine.Step {
 					if ctx.Err() != nil {
 						return
 					}
-					if latest, ok := FetchGoLatestVersion(ctx, tool.ModPath, goPrivate); ok {
-						if latest == tool.Version {
-							results[idx] = goRes{tool: tool, after: tool.Version}
-							return
-						}
-						if sc.SafeMode && !sc.Config.Schedule.AutoApplyMajor && state.IsMajorBump(tool.Version, latest) {
-							results[idx] = goRes{tool: tool, after: tool.Version, deferred: true}
-							sc.Note(fmt.Sprintf("Deferred major Go tool bump %s %s -> %s (smart-apply)", tool.Binary, tool.Version, latest))
-							return
+					if allowPublicProxy {
+						if latest, ok := FetchGoLatestVersion(ctx, tool.ModPath, privatePatterns); ok {
+							if latest == tool.Version {
+								results[idx] = goRes{tool: tool, after: tool.Version}
+								return
+							}
+							if sc.SafeMode && !sc.Config.Schedule.AutoApplyMajor && state.IsMajorBump(tool.Version, latest) {
+								results[idx] = goRes{tool: tool, after: tool.Version, deferred: true}
+								sc.Note(fmt.Sprintf("Deferred major Go tool bump %s %s -> %s (smart-apply)", tool.Binary, tool.Version, latest))
+								return
+							}
 						}
 					}
 					sc.SetActivity("go install " + tool.Binary + "@latest")
 					r := sc.RunCmdSmart(ctx, runner.CmdSpec{
 						Name:    "go",
-						Args:    []string{"install", tool.PkgPath + "@latest"},
+						Args:    []string{"install", "--", tool.PkgPath + "@latest"},
 						Timeout: 300 * time.Second,
 					})
 					if r.ExitCode != 0 {

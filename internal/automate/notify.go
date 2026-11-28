@@ -203,19 +203,21 @@ func SendNotification(ctx context.Context, r runner.Runner, title, body string) 
 	if r == nil || strings.TrimSpace(body) == "" {
 		return nil
 	}
-	if _, err := r.LookPath("osascript"); err != nil {
-		return nil
+	if _, err := r.LookPath("/usr/bin/osascript"); err != nil {
+		if _, err2 := r.LookPath("osascript"); err2 != nil {
+			return nil
+		}
 	}
 	if strings.TrimSpace(title) == "" {
 		title = "macup"
 	}
 	res := r.Run(ctx, runner.CmdSpec{
-		Name: "osascript",
+		Name: "/usr/bin/osascript",
 		Args: []string{
 			"-e", "on run argv",
 			"-e", "display notification (item 2 of argv) with title (item 1 of argv)",
 			"-e", "end run",
-			title, body,
+			"--", title, body,
 		},
 		Timeout: 5 * time.Second,
 	})

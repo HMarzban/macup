@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -28,8 +29,10 @@ import (
 //   3. Zero-network Brew7 JWS offline cask catalog version comparison
 //   4. Classification-only tagging (Squirrel, Setapp, JetBrains Toolbox, none)
 func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config, brew *BrewEnv, checkSparkle bool) []state.UnmanagedApp {
-	home, _ := os.UserHomeDir()
-	dirs := []string{"/Applications", filepath.Join(home, "Applications")}
+	dirs := []string{"/Applications"}
+	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
+		dirs = append(dirs, filepath.Join(home, "Applications"))
+	}
 
 	brewApps := installedBrewCaskApps(brew)
 	cat := LoadBrew7Catalog()
@@ -71,13 +74,9 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 	if cfg != nil && cfg.SparkleTimeoutS >= 2 {
 		timeoutS = cfg.SparkleTimeoutS
 	}
-	client := &http.Client{Timeout: time.Duration(timeoutS) * time.Second}
-	noRedirectClient := &http.Client{
-		Timeout: time.Duration(timeoutS) * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	timeoutD := time.Duration(timeoutS) * time.Second
+	client := newSafeExternalHTTPClient(timeoutD, true)
+	noRedirectClient := newSafeExternalHTTPClient(timeoutD, false)
 	feedCache := LoadFeedCache(feedCachePathForConfig(cfg))
 	macosVer := currentMacOSVersion(ctx, r)
 
@@ -119,14 +118,16 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 				HomebrewCask: caskToken,
 			}
 
-			// Tier 1: Sparkle appcast (ETag cached + minimumSystemVersion check + DownloadURL).
+			// Tier 1: Sparkle appcast (HTTPS-only SSRF-guarded, ETag cached + minimumSystemVersion check + DownloadURL).
 			if checkSparkle && meta.SUFeedURL != "" && u.Version != "" {
-				if latest, dlURL, ok := fetchSparkleLatestCached(ctx, client, feedCache, meta.SUFeedURL, macosVer); ok && latest != "" {
-					u.Latest = latest
-					u.DownloadURL = dlURL
-					u.UpdateSource = "sparkle"
-					if CompareSemver(u.Version, latest) < 0 {
-						u.Outdated = true
+				if parsedFeed, verr := ValidatePublicHTTPSURL(meta.SUFeedURL); verr == nil {
+					if latest, dlURL, ok := fetchSparkleLatestCached(ctx, client, feedCache, parsedFeed.String(), macosVer); ok && latest != "" {
+						u.Latest = latest
+						u.DownloadURL = dlURL
+						u.UpdateSource = "sparkle"
+						if CompareSemver(u.Version, latest) < 0 {
+							u.Outdated = true
+						}
 					}
 				}
 			}
@@ -285,7 +286,15 @@ type electronUpdateConfig struct {
 }
 
 func readElectronUpdateConfig(path string) (electronUpdateConfig, bool) {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return electronUpdateConfig{}, false
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() || st.Size() > 256*1024 {
+		return electronUpdateConfig{}, false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 256*1024))
 	if err != nil {
 		return electronUpdateConfig{}, false
 	}
@@ -340,6 +349,9 @@ func fetchElectronLatest(
 ) (latest, downloadURL string, ok bool) {
 	ua := "macup/" + config.Version
 	if eu.Provider == "github" {
+		if !IsValidSlug(eu.Owner) || !IsValidSlug(eu.Repo) {
+			return "", "", false
+		}
 		relURL := fmt.Sprintf("https://github.com/%s/%s/releases/latest", eu.Owner, eu.Repo)
 		now := time.Now()
 		if e, fresh := fc.GetFresh(relURL, now, feedCacheTTL); fresh {
@@ -360,17 +372,28 @@ func fetchElectronLatest(
 		if tag == "" || (!allowPrerelease && isPrereleaseVersion(tag)) {
 			return "", "", false
 		}
+		safeLoc := ""
+		if parsedLoc, lerr := ValidatePublicHTTPSURL(loc); lerr == nil && strings.EqualFold(parsedLoc.Hostname(), "github.com") {
+			safeLoc = parsedLoc.String()
+		}
 		ver := strings.TrimPrefix(tag, "v")
-		fc.Put(relURL, FeedCacheEntry{Latest: ver, DownloadURL: loc, CheckedAt: now})
-		return ver, loc, true
+		fc.Put(relURL, FeedCacheEntry{Latest: ver, DownloadURL: safeLoc, CheckedAt: now})
+		return ver, safeLoc, true
 	}
 
 	if eu.Provider == "generic" {
+		parsedBase, verr := ValidatePublicHTTPSURL(eu.URL)
+		if verr != nil {
+			return "", "", false
+		}
 		fileName := "latest-mac.yml"
 		if eu.Channel != "" && eu.Channel != "latest" {
+			if !IsValidSlug(eu.Channel) {
+				return "", "", false
+			}
 			fileName = eu.Channel + "-mac.yml"
 		}
-		ymlURL := eu.URL + "/" + fileName
+		ymlURL := strings.TrimRight(parsedBase.String(), "/") + "/" + fileName
 		ver, dl, ok := fetchCachedURL(ctx, client, fc, ymlURL, ua, 256*1024, func(body []byte) (string, string) {
 			v := ParseElectronLatestMacYML(string(body))
 			if v == "" || (!allowPrerelease && isPrereleaseVersion(v)) {
@@ -645,7 +668,10 @@ func ParseSparkleFeedDetails(xmlData []byte, macosVer string) (version, download
 		}
 		if version == "" || CompareSemver(version, v) < 0 {
 			version = v
-			downloadURL = strings.TrimSpace(item.Enclosure.URL)
+			downloadURL = ""
+			if parsedDL, dlErr := ValidatePublicHTTPSURL(item.Enclosure.URL); dlErr == nil {
+				downloadURL = parsedDL.String()
+			}
 		}
 	}
 	return version, downloadURL

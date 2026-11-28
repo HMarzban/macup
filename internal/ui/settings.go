@@ -591,14 +591,18 @@ func (s *SettingsModel) HandleKey(msg tea.KeyMsg) (closed bool, savedNow bool) {
 		s.cursor = maxInt(0, s.cursor-6)
 		s.syncScroll()
 	case "pgdown", "ctrl+d":
-		s.cursor = minInt(len(s.rows)-1, s.cursor+6)
-		s.syncScroll()
+		if len(s.rows) > 0 {
+			s.cursor = minInt(len(s.rows)-1, s.cursor+6)
+			s.syncScroll()
+		}
 	case "g", "home":
 		s.cursor = 0
 		s.syncScroll()
 	case "G", "end":
-		s.cursor = len(s.rows) - 1
-		s.syncScroll()
+		if len(s.rows) > 0 {
+			s.cursor = len(s.rows) - 1
+			s.syncScroll()
+		}
 	case "left", "h":
 		s.mutateCurrent(-1)
 	case "right", "l", " ", "enter":
@@ -729,6 +733,14 @@ func (s SettingsModel) RenderOverlay(w, bodyH int) string {
 
 	// Bottom live description + optional 1-line Live Style Preview bar inside card
 	lines = append(lines, RenderHairline(t, iw))
+	if len(s.rows) == 0 {
+		return RenderTitledCard("Preferences", "", lines, mw, 0, t.BorderFocus, t.BorderFocusC, t)
+	}
+	if s.cursor < 0 {
+		s.cursor = 0
+	} else if s.cursor >= len(s.rows) {
+		s.cursor = len(s.rows) - 1
+	}
 	if s.isAppearanceRow(s.cursor) {
 		lines = append(lines, s.renderStylePreviewBar(iw))
 	}

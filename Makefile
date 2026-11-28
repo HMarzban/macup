@@ -2,13 +2,13 @@ BINARY := macup
 INSTALL_DIR := $(HOME)/.local/bin
 BACKUP_DIR := $(HOME)/.local/share/macup
 COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
-BUILD_DATE := $(shell date -u +%Y-%m-%d)
-LDFLAGS := -s -w -X github.com/HMarzban/macup/internal/config.Commit=$(COMMIT) -X github.com/HMarzban/macup/internal/config.BuildDate=$(BUILD_DATE)
+BUILD_DATE := $(shell git show -s --format=%cd --date=short HEAD 2>/dev/null || date -u +%Y-%m-%d)
+LDFLAGS := -s -w -buildid= -X github.com/HMarzban/macup/internal/config.Commit=$(COMMIT) -X github.com/HMarzban/macup/internal/config.BuildDate=$(BUILD_DATE)
 
 .PHONY: build test vet install clean
 
 build:
-	go build -trimpath -ldflags="$(LDFLAGS)" -o bin/$(BINARY) ./cmd/macup
+	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o bin/$(BINARY) ./cmd/macup
 
 test:
 	go test -race -count=1 ./...

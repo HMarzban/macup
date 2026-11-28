@@ -133,9 +133,9 @@ func RenderDiffMarkdown(d state.RunDiff) string {
 	b.WriteString("\n")
 	for _, g := range d.Groups {
 		items := d.ByGroup[g]
-		fmt.Fprintf(&b, "## %s (%d)\n", g, len(items))
+		fmt.Fprintf(&b, "## %s (%d)\n", EscapeMarkdown(g), len(items))
 		for _, it := range items {
-			fmt.Fprintf(&b, "- %s\n", strings.ReplaceAll(it.Display, " -> ", " → "))
+			fmt.Fprintf(&b, "- %s\n", EscapeMarkdown(strings.ReplaceAll(it.Display, " -> ", " → ")))
 		}
 		b.WriteString("\n")
 	}

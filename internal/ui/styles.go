@@ -353,8 +353,48 @@ func (t Theme) StatusGlyph(st state.Status) (glyph string, style lipgloss.Style)
 	}
 }
 
-// SanitizeText normalizes smart quotes and glyphs cleanly for the active render mode.
+// StripTerminalControl removes ALL ANSI/CSI/OSC/DCS/APC escapes and C0/C1 control chars
+// (including ESC, BEL, BS, CR, LF, DEL, and 8-bit CSI/OSC 0x80..0x9F) to prevent CWE-150
+// terminal escape sequence injection from untrusted app names, feeds, or subprocess output.
+func StripTerminalControl(s string) string {
+	s = ansi.Strip(s)
+	return strings.Map(func(r rune) rune {
+		if r == '\t' || r == '\r' || r == '\n' {
+			return ' '
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// EscapeMarkdown strips terminal control chars and escapes Markdown syntax characters
+// so untrusted app names, versions, or error messages cannot inject links, HTML, or break lists.
+func EscapeMarkdown(s string) string {
+	s = StripTerminalControl(s)
+	return strings.NewReplacer(
+		`\`, `\\`,
+		"`", "\\`",
+		"[", `\[`,
+		"]", `\]`,
+		"<", `&lt;`,
+		">", `&gt;`,
+		"*", `\*`,
+		"_", `\_`,
+		"!", `\!`,
+	).Replace(s)
+}
+
+// EscapeMarkdownCell escapes Markdown syntax plus GFM table pipe separators.
+func EscapeMarkdownCell(s string) string {
+	return strings.ReplaceAll(EscapeMarkdown(s), "|", `\|`)
+}
+
+// SanitizeText strips terminal control sequences and normalizes smart quotes and glyphs
+// cleanly for the active render mode (both Color/Mono and 7-bit ASCII).
 func SanitizeText(s string, ascii bool) string {
+	s = StripTerminalControl(s)
 	s = strings.NewReplacer(
 		"\u2018", "'", "\u2019", "'",
 		"\u201C", `"`, "\u201D", `"`,
@@ -452,6 +492,9 @@ func FormatEst(secs int) string {
 }
 
 func RenderProgressBar(done, total, width int, theme Theme) string {
+	if width <= 0 {
+		return ""
+	}
 	if total <= 0 {
 		total = 1
 	}
@@ -533,11 +576,22 @@ func EmitOSCProgress(w io.Writer, stateCode, pct int) {
 }
 
 // OSCLink wraps text in an OSC 8 clickable hyperlink when in color mode on a supported terminal.
-func OSCLink(url, label string, mode RenderMode) string {
-	if mode != ModeColor || url == "" || !SupportsOSC() {
-		return label
+// Refuses any URL containing control/escape bytes or non-http/file schemes to prevent OSC 8 breakout.
+func OSCLink(rawURL, label string, mode RenderMode) string {
+	cleanLabel := StripTerminalControl(label)
+	if mode != ModeColor || rawURL == "" || !SupportsOSC() {
+		return cleanLabel
 	}
-	return fmt.Sprintf("\x1b]8;;%s\x1b\\%s\x1b]8;;\x1b\\", url, label)
+	for _, r := range rawURL {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return cleanLabel
+		}
+	}
+	low := strings.ToLower(rawURL)
+	if !strings.HasPrefix(low, "file://") && !strings.HasPrefix(low, "https://") && !strings.HasPrefix(low, "http://") {
+		return cleanLabel
+	}
+	return fmt.Sprintf("\x1b]8;;%s\x1b\\%s\x1b]8;;\x1b\\", rawURL, cleanLabel)
 }
 
 // ClipRunes truncates plain text cleanly to maxW display cells.

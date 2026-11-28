@@ -279,7 +279,7 @@ func TestEvaluateGuardsFromContextAllCases(t *testing.T) {
 	// Smoke-test parallel ProbeContext with deterministic mock runner (zero live network).
 	mr := &mockRunner{
 		handler: func(spec runner.CmdSpec) runner.Result {
-			switch spec.Name {
+			switch strings.TrimPrefix(spec.Name, "/usr/bin/") {
 			case "pmset":
 				if len(spec.Args) == 2 && spec.Args[1] == "batt" {
 					return runner.Result{Output: "Now drawing from 'AC Power'\n -InternalBattery-0 95%; charged"}
@@ -288,9 +288,9 @@ func TestEvaluateGuardsFromContextAllCases(t *testing.T) {
 					return runner.Result{Output: "  combined level = OK\n  - thermal level = Great\n"}
 				}
 				return runner.Result{Output: " powermode 0\n"}
-			case "scutil":
+			case "/usr/sbin/scutil", "scutil":
 				return runner.Result{Output: "en0 : flags : 0x5 (IPv4,DNS)\n reach : 0x2 (Reachable)\n"}
-			case "ioreg":
+			case "/usr/sbin/ioreg", "ioreg":
 				return runner.Result{Output: `"HIDIdleTime" = 400000000000`}
 			default:
 				return runner.Result{Output: ""}

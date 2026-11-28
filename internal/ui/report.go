@@ -18,6 +18,9 @@ type ReportOptions struct {
 
 // RenderReport draws the redesigned cohesive Bento summary card (Color, Mono, ASCII, or Markdown).
 func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
+	if rec == nil {
+		rec = &state.RunRecord{}
+	}
 	if opts.Mode == ModeMD {
 		return renderMarkdown(rec)
 	}
@@ -124,13 +127,16 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 }
 
 func renderMarkdown(rec *state.RunRecord) string {
+	if rec == nil {
+		rec = &state.RunRecord{}
+	}
 	d := DigestRun(rec)
 	var o []string
 	when := rec.Start.Format("Mon 02 Jan 2006 15:04")
-	o = append(o, fmt.Sprintf("# macup %s report · %s", rec.Version, when), "")
-	o = append(o, fmt.Sprintf("**%s** · %s  ", d.VerdictText, FormatDur(rec.DurationSec)))
-	o = append(o, d.CountsText+"  ")
-	o = append(o, fmt.Sprintf("%s · macOS %s · log `%s`", rec.Host, rec.MacOS, rec.LogShort), "")
+	o = append(o, fmt.Sprintf("# macup %s report · %s", EscapeMarkdown(rec.Version), when), "")
+	o = append(o, fmt.Sprintf("**%s** · %s  ", EscapeMarkdown(d.VerdictText), FormatDur(rec.DurationSec)))
+	o = append(o, EscapeMarkdown(d.CountsText)+"  ")
+	o = append(o, fmt.Sprintf("%s · macOS %s · log `%s`", EscapeMarkdown(rec.Host), EscapeMarkdown(rec.MacOS), EscapeMarkdown(rec.LogShort)), "")
 
 	o = append(o, fmt.Sprintf("## What changed (%d)", d.TotalChanges), "")
 	if d.TotalChanges == 0 {
@@ -139,13 +145,13 @@ func renderMarkdown(rec *state.RunRecord) string {
 	for _, g := range d.Groups {
 		var items []string
 		for _, ch := range d.ByGroup[g] {
-			disp := strings.ReplaceAll(ch.Display, " -> ", " → ")
+			disp := EscapeMarkdown(strings.ReplaceAll(ch.Display, " -> ", " → "))
 			if ch.MajorBump {
 				disp += " `MAJOR`"
 			}
 			items = append(items, disp)
 		}
-		lbl := g
+		lbl := EscapeMarkdown(g)
 		if len(items) > 1 {
 			lbl += fmt.Sprintf(" (%d)", len(items))
 		}
@@ -157,27 +163,27 @@ func renderMarkdown(rec *state.RunRecord) string {
 		o = append(o, "## Needs attention", "")
 		for _, st := range d.AttentionSteps {
 			for _, p := range st.Problems {
-				o = append(o, fmt.Sprintf("- **%s (%s):** %s", st.ShortName, p.Severity, p.Message))
+				o = append(o, fmt.Sprintf("- **%s (%s):** %s", EscapeMarkdown(st.ShortName), EscapeMarkdown(string(p.Severity)), EscapeMarkdown(p.Message)))
 			}
 			for _, u := range st.MacOSUpdates {
-				o = append(o, fmt.Sprintf("  - %s %s (%s)", u.Name, u.Version, formatGB(u.SizeKiB)))
+				o = append(o, fmt.Sprintf("  - %s %s (%s)", EscapeMarkdown(u.Name), EscapeMarkdown(u.Version), formatGB(u.SizeKiB)))
 			}
 			for _, sp := range st.SparkleUpdates {
-				o = append(o, fmt.Sprintf("  - %s %s → %s", sp.AppName, sp.Current, sp.Latest))
+				o = append(o, fmt.Sprintf("  - %s %s → %s", EscapeMarkdown(sp.AppName), EscapeMarkdown(sp.Current), EscapeMarkdown(sp.Latest)))
 			}
 			for _, dc := range st.DeferredCasks {
-				o = append(o, fmt.Sprintf("  - Deferred `%s` (%s → %s): %s", dc.Cask, dc.Old, dc.New, dc.Reason))
+				o = append(o, fmt.Sprintf("  - Deferred `%s` (%s → %s): %s", EscapeMarkdown(dc.Cask), EscapeMarkdown(dc.Old), EscapeMarkdown(dc.New), EscapeMarkdown(dc.Reason)))
 			}
 			if fixes := collectFixes(st); len(fixes) > 0 {
 				var q []string
 				for _, f := range fixes {
-					q = append(q, "`"+f+"`")
+					q = append(q, "`"+strings.ReplaceAll(StripTerminalControl(f), "`", "'")+"`")
 				}
 				o = append(o, "  - Fix: "+strings.Join(q, " or "))
 			}
 		}
 		if rec.RebootNotice != "" {
-			o = append(o, "- **Restart needed:** "+rec.RebootNotice)
+			o = append(o, "- **Restart needed:** "+EscapeMarkdown(rec.RebootNotice))
 		}
 		o = append(o, "")
 	}
@@ -185,7 +191,7 @@ func renderMarkdown(rec *state.RunRecord) string {
 	if len(d.HealthRows) > 0 {
 		o = append(o, "## Health", "")
 		for _, hr := range d.HealthRows {
-			o = append(o, fmt.Sprintf("- **%s:** %s", hr.Label, hr.Val))
+			o = append(o, fmt.Sprintf("- **%s:** %s", EscapeMarkdown(hr.Label), EscapeMarkdown(hr.Val)))
 		}
 		o = append(o, "")
 	}
@@ -197,7 +203,7 @@ func renderMarkdown(rec *state.RunRecord) string {
 			dur = FormatDur(st.DurationSec)
 		}
 		o = append(o, fmt.Sprintf("| %d | %s | %s | %s | %s |",
-			st.Index, st.ShortName, st.Status, strings.ReplaceAll(st.Summary, "|", "\\|"), dur))
+			st.Index, EscapeMarkdownCell(st.ShortName), EscapeMarkdownCell(string(st.Status)), EscapeMarkdownCell(st.Summary), dur))
 	}
 	if rec.Parallel {
 		o = append(o, "", "_Steps ran concurrently across DAG lanes; step times overlap._")

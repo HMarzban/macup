@@ -34,7 +34,9 @@ func toggleRootStringList(cfgPath, key, item string, add bool) error {
 	}
 
 	var cur Config
-	_, _ = toml.Decode(string(data), &cur)
+	if _, err := toml.Decode(string(data), &cur); err != nil {
+		return fmt.Errorf("parse existing config: %w", err)
+	}
 	var existing []string
 	switch key {
 	case "ignore_casks":
@@ -65,7 +67,7 @@ func toggleRootStringList(cfgPath, key, item string, add bool) error {
 
 	quoted := make([]string, len(next))
 	for i, entry := range next {
-		quoted[i] = strconv.Quote(entry)
+		quoted[i] = tomlQuote(entry)
 	}
 	newLine := key + " = [" + strings.Join(quoted, ", ") + "]"
 
@@ -75,21 +77,21 @@ func toggleRootStringList(cfgPath, key, item string, add bool) error {
 	firstSection := len(lines)
 	replaceStart, replaceEnd := -1, -1
 	for i, ln := range lines {
-		trim := strings.TrimSpace(ln)
+		trim := stripTOMLComment(strings.TrimSpace(ln))
 		if strings.HasPrefix(trim, "[") {
 			firstSection = i
 			break
 		}
-		if strings.HasPrefix(trim, "#") {
+		if trim == "" {
 			continue
 		}
 		if k, rhs, ok := strings.Cut(trim, "="); ok && strings.TrimSpace(k) == key {
 			replaceStart = i
 			replaceEnd = i
-			if strings.Contains(rhs, "[") && !strings.Contains(rhs, "]") {
+			if hasUnquotedChar(rhs, '[') && !hasUnquotedChar(rhs, ']') {
 				for j := i + 1; j < len(lines); j++ {
 					replaceEnd = j
-					if strings.Contains(lines[j], "]") {
+					if hasUnquotedChar(stripTOMLComment(lines[j]), ']') {
 						break
 					}
 				}
@@ -118,7 +120,7 @@ func toggleRootStringList(cfgPath, key, item string, add bool) error {
 // SetTOMLString atomically sets or inserts a root-table string key = "value"
 // in cfgPath without disturbing [schedule], [hooks], or [[custom_steps]].
 func SetTOMLString(cfgPath, key, val string) error {
-	return setRootTOMLRaw(cfgPath, key, strconv.Quote(val))
+	return setRootTOMLRaw(cfgPath, key, tomlQuote(val))
 }
 
 // SetTOMLBool atomically sets or inserts a root-table boolean key = true|false
@@ -136,7 +138,7 @@ func SetTOMLInt(cfgPath, key string, val int) error {
 // SetTOMLSectionString atomically sets or inserts key = "val" inside [section]
 // (creating [section] if absent) without disturbing comments, root keys, or other tables.
 func SetTOMLSectionString(cfgPath, section, key, val string) error {
-	return setSectionTOMLRaw(cfgPath, section, key, strconv.Quote(val))
+	return setSectionTOMLRaw(cfgPath, section, key, tomlQuote(val))
 }
 
 // SetTOMLSectionBool atomically sets or inserts key = true|false inside [section].
@@ -236,7 +238,7 @@ func setSectionTOMLRaw(cfgPath, section, key, rawVal string) error {
 	secStart := -1
 	secEnd := len(lines)
 	for i, ln := range lines {
-		trim := strings.TrimSpace(ln)
+		trim := stripTOMLComment(strings.TrimSpace(ln))
 		if secStart < 0 {
 			if trim == wantHeader {
 				secStart = i
@@ -286,13 +288,112 @@ func setSectionTOMLRaw(cfgPath, section, key, rawVal string) error {
 	return validateAndWriteTOML(cfgPath, strings.Join(outLines, "\n"))
 }
 
+func tomlQuote(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\f':
+			b.WriteString(`\f`)
+		case '\r':
+			b.WriteString(`\r`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\u%04X`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+func stripTOMLComment(s string) string {
+	inDouble, inSingle, esc := false, false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if esc {
+			esc = false
+			continue
+		}
+		if inDouble {
+			if c == '\\' {
+				esc = true
+			} else if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inDouble = true
+		case '\'':
+			inSingle = true
+		case '#':
+			return strings.TrimSpace(s[:i])
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
+func hasUnquotedChar(s string, target byte) bool {
+	inDouble, inSingle, esc := false, false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if esc {
+			esc = false
+			continue
+		}
+		if inDouble {
+			if c == '\\' {
+				esc = true
+			} else if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inDouble = true
+		case '\'':
+			inSingle = true
+		case target:
+			return true
+		}
+	}
+	return false
+}
+
 func validateAndWriteTOML(cfgPath, out string) error {
 	var verify Config
 	if _, err := toml.Decode(out, &verify); err != nil {
 		return fmt.Errorf("validate updated config: %w", err)
 	}
 	dir := filepath.Dir(cfgPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	tmpFile, err := os.CreateTemp(dir, ".config.toml.tmp-*")
@@ -305,7 +406,12 @@ func validateAndWriteTOML(cfgPath, out string) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	if err := tmpFile.Chmod(0o644); err != nil {
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
 		_ = tmpFile.Close()
 		_ = os.Remove(tmpName)
 		return err
