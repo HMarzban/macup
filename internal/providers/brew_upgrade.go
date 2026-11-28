@@ -41,6 +41,7 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 		Lane:      state.LaneBrew,
 		DependsOn: []string{"brew-update"},
 		NeedsSudo: true,
+		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			out, err := loadOrQueryOutdated(ctx, sc, brew)
 			if err != nil {
@@ -50,6 +51,7 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 			}
 
 			cat := LoadBrew7Catalog()
+			graph := LoadCellarGraph(brew.Prefix)
 			formulae, casks := partitionBrewOutdated(ctx, sc, brew, out, cat)
 			total := len(formulae) + len(casks)
 			if total == 0 {
@@ -72,12 +74,30 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				return
 			}
 
-			// 1. Sliding-window fetch pool: casks FIRST (heaviest downloads begin immediately!),
-			//    then formulae fill spare worker slots with zero head-of-line blocking!
+			// 1. Sliding-window fetch pool: casks FIRST, skipping packages already confirmed
+			//    pre-fetched in a fresh validated PrefetchPlan!
+			planReused := sc.Shared.GetExtra("brew_plan_reused") == "1" && sc.Plan != nil
 			fetchQueue := make([]brewPkg, 0, total)
-			fetchQueue = append(fetchQueue, casks...)
-			fetchQueue = append(fetchQueue, formulae...)
-			fetchTimedOut, fetchFailed := fetchPool(ctx, sc, brew, fetchQueue)
+			skippedPrefetch := 0
+			appendIfNeeded := func(pkgs []brewPkg) {
+				for _, p := range pkgs {
+					if planReused && sc.Plan.Fetched[p.Kind+":"+p.Name] {
+						skippedPrefetch++
+						continue
+					}
+					fetchQueue = append(fetchQueue, p)
+				}
+			}
+			appendIfNeeded(casks)
+			appendIfNeeded(formulae)
+			if skippedPrefetch > 0 {
+				sc.Logf("   reusing %d pre-fetched downloads from fresh prefetch plan", skippedPrefetch)
+			}
+
+			var fetchTimedOut, fetchFailed []string
+			if len(fetchQueue) > 0 {
+				fetchTimedOut, fetchFailed = fetchPool(ctx, sc, brew, fetchQueue)
+			}
 			fetchFailSet := make(map[string]bool, len(fetchTimedOut)+len(fetchFailed))
 			for _, n := range fetchTimedOut {
 				fetchFailSet[n] = true
@@ -97,17 +117,22 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 
 			tr := &brewUpgradeTracker{total: total}
 
-			// 2. Formulae (safe-mode major deferral + batched/individual upgrade).
-			if sc.SafeMode && !sc.Config.Schedule.AutoApplyMajor && len(formulae) > 0 {
-				formulae = deferSafeModeFormulae(sc, formulae, fetchFailSet, tr)
+			// 2. Formulae (safe-mode policy deferral + rollback keg preservation + upgrade).
+			if sc.SafeMode && len(formulae) > 0 {
+				formulae = deferSafeModeFormulae(sc, formulae, cat, graph, fetchFailSet, tr)
 			}
 			if len(formulae) > 0 {
-				upgradeBrewFormulae(ctx, sc, brew, formulae, tr)
+				upgradeBrewFormulae(ctx, sc, brew, formulae, cat, graph, tr)
 			}
 
-			// 3. Casks (safe-mode deferral / running-app guard / local sudo detection).
+			// 3. Casks (safe-mode deferral w/ rich risk & PureAppSafe metadata / running-app guard / local sudo detection).
 			if len(casks) > 0 && ctx.Err() == nil {
 				upgradeBrewCasks(ctx, sc, brew, casks, cat, fetchFailSet, tr)
+			}
+
+			// Invalidate plan.json after any mutating package upgrade so stale plans are never reused.
+			if len(tr.upgraded) > 0 && sc.Store != nil {
+				_ = sc.Store.InvalidatePlan()
 			}
 
 			if len(tr.upgraded) > 0 {
@@ -172,20 +197,62 @@ func partitionBrewOutdated(ctx context.Context, sc *engine.StepContext, brew *Br
 	return formulae, casks
 }
 
-func deferSafeModeFormulae(sc *engine.StepContext, formulae []brewPkg, fetchFailSet map[string]bool, tr *brewUpgradeTracker) []brewPkg {
+func deferSafeModeFormulae(sc *engine.StepContext, formulae []brewPkg, cat *Brew7Catalog, graph *CellarGraph, fetchFailSet map[string]bool, tr *brewUpgradeTracker) []brewPkg {
 	var safe []brewPkg
+	now := time.Now()
 	for _, f := range formulae {
 		oldV, newV, _ := FormatBrewVersionBump(f.Installed, f.Current)
-		if state.IsMajorBump(oldV, newV) {
-			sc.Shared.MarkDeferredCask(f.Name)
+		var fmeta Brew7FormulaMeta
+		if cat != nil {
+			fmeta = cat.Formulae[f.Name]
+		}
+		depsCount := 0
+		if graph != nil {
+			depsCount = graph.DependentsCount(f.Name)
+		}
+
+		if sc.Rules != nil && sc.Rules.IsSnoozed(state.RuleKey("formula", f.Name), newV, now) {
+			sc.Shared.MarkDeferred("formula", f.Name)
 			sc.AddDeferredCask(state.DeferredCask{
-				Cask:   f.Name,
-				Old:    oldV,
-				New:    newV,
-				Reason: "major version bump (deferred in safe-apply)",
-				Cached: !fetchFailSet[f.Name],
+				Cask:            f.Name,
+				Kind:            "formula",
+				Old:             oldV,
+				New:             newV,
+				Reason:          "snoozed by user rule",
+				Cached:          !fetchFailSet[f.Name],
+				DependentsCount: depsCount,
+				Replacement:     fmeta.Replacement,
 			})
-			sc.Note(fmt.Sprintf("Deferred major bump formula %s (%s -> %s; cached)", f.Name, oldV, newV))
+			tr.deferred = append(tr.deferred, f.Name)
+			tr.doneInstall++
+			continue
+		}
+
+		assessment := sc.AssessUpdate(engine.PolicyCheckInput{
+			Kind:            "formula",
+			Name:            f.Name,
+			OldVer:          oldV,
+			NewVer:          newV,
+			Deprecated:      fmeta.Deprecated,
+			Disabled:        fmeta.Disabled,
+			DependentsCount: depsCount,
+			Replacement:     fmeta.Replacement,
+		})
+		if !assessment.SafeForAuto {
+			sc.Shared.MarkDeferred("formula", f.Name)
+			sc.AddDeferredCask(state.DeferredCask{
+				Cask:            f.Name,
+				Kind:            "formula",
+				Old:             oldV,
+				New:             newV,
+				Reason:          assessment.Reason,
+				Cached:          !fetchFailSet[f.Name],
+				RiskTier:        assessment.Tier,
+				RiskTags:        assessment.Tags,
+				DependentsCount: depsCount,
+				Replacement:     fmeta.Replacement,
+			})
+			sc.Note(fmt.Sprintf("Deferred formula %s (%s -> %s; %s)", f.Name, oldV, newV, assessment.Reason))
 			sc.AddFix("brew upgrade --formula " + f.Name)
 			tr.deferred = append(tr.deferred, f.Name)
 			tr.doneInstall++
@@ -196,17 +263,45 @@ func deferSafeModeFormulae(sc *engine.StepContext, formulae []brewPkg, fetchFail
 	return safe
 }
 
-func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, formulae []brewPkg, tr *brewUpgradeTracker) {
+func brewFormulaUpgradeEnv(sc *engine.StepContext) []string {
+	env := []string{"SUDO_ASKPASS=/usr/bin/false"}
+	keepKegs := sc.SafeMode || sc.KeepRollbackKegs || (sc.Config != nil && sc.Config.Schedule.RollbackRetentionDays > 0)
+	if keepKegs {
+		env = append(env, "HOMEBREW_NO_INSTALL_CLEANUP=1")
+	}
+	return env
+}
+
+func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, formulae []brewPkg, cat *Brew7Catalog, graph *CellarGraph, tr *brewUpgradeTracker) {
+	upgradeEnv := brewFormulaUpgradeEnv(sc)
+	hasHooks := sc.BeforePkgUpgrade != nil || sc.AfterPkgUpgrade != nil
+
 	upgradeOne := func(f brewPkg, label string) {
 		tr.doneInstall++
 		sc.SetProgress(engine.Progress{Current: tr.doneInstall, Total: tr.total, Label: label, Active: []string{f.Name}})
+		oldV, newV, _ := FormatBrewVersionBump(f.Installed, f.Current)
+		if sc.BeforePkgUpgrade != nil {
+			if err := sc.BeforePkgUpgrade(ctx, "formula", f.Name, oldV, newV); err != nil {
+				sc.Logf("   pre-upgrade hook warning for %s: %v", f.Name, err)
+			}
+		}
 		res := sc.RunCmdSmart(ctx, runner.CmdSpec{
 			Name: brew.Bin,
 			Args: []string{"upgrade", "--formula", f.Name},
-			Env:  []string{"SUDO_ASKPASS=/usr/bin/false"},
+			Env:  upgradeEnv,
 		})
-		if res.ExitCode == 0 {
-			recordBrewChange(sc, f)
+		ok := res.ExitCode == 0
+		if sc.AfterPkgUpgrade != nil {
+			rolledBack, note := sc.AfterPkgUpgrade(ctx, "formula", f.Name, oldV, newV, ok)
+			if rolledBack {
+				sc.Shared.RecordRolledBack(f.Name)
+				tr.failed = append(tr.failed, f.Name)
+				sc.Warn(fmt.Sprintf("%s rolled back after verification failure: %s", f.Name, fallbackStr(note, "health check failed")))
+				return
+			}
+		}
+		if ok {
+			recordBrewChange(sc, f, cat, graph)
 			tr.upgraded = append(tr.upgraded, f.Name)
 			tr.nFormulaUp++
 		} else {
@@ -216,7 +311,7 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 		}
 	}
 
-	if !sc.Config.BatchBrewFormulae || len(formulae) <= 1 {
+	if hasHooks || !sc.Config.BatchBrewFormulae || len(formulae) <= 1 {
 		for _, f := range formulae {
 			if ctx.Err() != nil {
 				return
@@ -235,11 +330,11 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 	res := sc.RunCmd(ctx, runner.CmdSpec{
 		Name: brew.Bin,
 		Args: args,
-		Env:  []string{"SUDO_ASKPASS=/usr/bin/false"},
+		Env:  upgradeEnv,
 	})
 	if res.ExitCode == 0 {
 		for _, f := range formulae {
-			recordBrewChange(sc, f)
+			recordBrewChange(sc, f, cat, graph)
 			tr.upgraded = append(tr.upgraded, f.Name)
 			tr.nFormulaUp++
 			tr.doneInstall++
@@ -260,7 +355,7 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 	}
 	for _, f := range formulae {
 		if !stillOut[f.Name] {
-			recordBrewChange(sc, f)
+			recordBrewChange(sc, f, cat, graph)
 			tr.upgraded = append(tr.upgraded, f.Name)
 			tr.nFormulaUp++
 			tr.doneInstall++
@@ -275,19 +370,70 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 
 func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, casks []brewPkg, cat *Brew7Catalog, fetchFailSet map[string]bool, tr *brewUpgradeTracker) {
 	if sc.SafeMode {
+		runningApps := DetectRunningApps(ctx, sc.Runner)
 		for _, c := range casks {
 			oldV, newV, _ := FormatBrewVersionBump(c.Installed, c.Current)
+			var meta Brew7CaskMeta
+			if cat != nil {
+				meta = cat.Casks[c.Name]
+			}
 			appName := firstCaskAppName(cat, brew, c.Name)
-			sc.Shared.MarkDeferredCask(c.Name)
-			sc.AddDeferredCask(state.DeferredCask{
-				Cask:    c.Name,
-				AppName: strings.TrimSuffix(appName, ".app"),
-				Old:     oldV,
-				New:     newV,
-				Reason:  "GUI cask pre-fetched (safe-apply)",
-				Cached:  !fetchFailSet[c.Name],
+			runningApp := findRunningAppForCask(cat, brew, c.Name, runningApps)
+			isRunning := runningApp != ""
+			if runningApp != "" {
+				appName = runningApp
+			}
+			assessment := sc.AssessUpdate(engine.PolicyCheckInput{
+				Kind:        "cask",
+				Name:        c.Name,
+				OldVer:      oldV,
+				NewVer:      newV,
+				NeedsSudo:   meta.NeedsSudo,
+				RunningApp:  isRunning,
+				SafeCask:    meta.PureAppSafe,
+				Deprecated:  meta.Deprecated,
+				Disabled:    meta.Disabled,
+				Replacement: meta.Replacement,
 			})
-			sc.Note(fmt.Sprintf("Pre-fetched cask %s (%s -> %s); deferred in safe-apply", c.Name, oldV, newV))
+			reason := assessment.Reason
+			if reason == "" {
+				reason = "GUI cask pre-fetched (smart-apply)"
+			}
+			// SafeAutoApply marks pure-.app non-sudo casks eligible for daemon app-quit hysteresis apply.
+			safeStage := meta.PureAppSafe && !meta.NeedsSudo && !meta.Disabled && !meta.Deprecated
+			if safeStage {
+				closedAssessment := sc.AssessUpdate(engine.PolicyCheckInput{
+					Kind:        "cask",
+					Name:        c.Name,
+					OldVer:      oldV,
+					NewVer:      newV,
+					NeedsSudo:   meta.NeedsSudo,
+					RunningApp:  false,
+					SafeCask:    meta.PureAppSafe,
+					Deprecated:  meta.Deprecated,
+					Disabled:    meta.Disabled,
+					Replacement: meta.Replacement,
+				})
+				safeStage = closedAssessment.SafeForAuto
+			}
+
+			sc.Shared.MarkDeferred("cask", c.Name)
+			sc.AddDeferredCask(state.DeferredCask{
+				Cask:          c.Name,
+				Kind:          "cask",
+				AppName:       strings.TrimSuffix(appName, ".app"),
+				BundleIDs:     append([]string(nil), meta.QuitBundleIDs...),
+				Old:           oldV,
+				New:           newV,
+				Reason:        reason,
+				Cached:        !fetchFailSet[c.Name],
+				NeedsSudo:     meta.NeedsSudo,
+				SafeAutoApply: safeStage,
+				RiskTier:      assessment.Tier,
+				RiskTags:      assessment.Tags,
+				Replacement:   meta.Replacement,
+			})
+			sc.Note(fmt.Sprintf("Pre-fetched cask %s (%s -> %s; %s)", c.Name, oldV, newV, reason))
 			tr.deferred = append(tr.deferred, c.Name)
 			tr.doneInstall++
 		}
@@ -304,14 +450,36 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 	for _, c := range casks {
 		if runningApp := findRunningAppForCask(cat, brew, c.Name, runningApps); runningApp != "" {
 			oldV, newV, _ := FormatBrewVersionBump(c.Installed, c.Current)
-			sc.Shared.MarkDeferredCask(c.Name)
+			var meta Brew7CaskMeta
+			if cat != nil {
+				meta = cat.Casks[c.Name]
+			}
+			assessment := sc.AssessUpdate(engine.PolicyCheckInput{
+				Kind:       "cask",
+				Name:       c.Name,
+				OldVer:     oldV,
+				NewVer:     newV,
+				NeedsSudo:  meta.NeedsSudo,
+				RunningApp: true,
+				SafeCask:   meta.PureAppSafe,
+				Deprecated: meta.Deprecated,
+				Disabled:   meta.Disabled,
+			})
+			sc.Shared.MarkDeferred("cask", c.Name)
 			sc.AddDeferredCask(state.DeferredCask{
-				Cask:    c.Name,
-				AppName: strings.TrimSuffix(runningApp, ".app"),
-				Old:     oldV,
-				New:     newV,
-				Reason:  runningApp + " is running",
-				Cached:  !fetchFailSet[c.Name],
+				Cask:          c.Name,
+				Kind:          "cask",
+				AppName:       strings.TrimSuffix(runningApp, ".app"),
+				BundleIDs:     append([]string(nil), meta.QuitBundleIDs...),
+				Old:           oldV,
+				New:           newV,
+				Reason:        runningApp + " is running",
+				Cached:        !fetchFailSet[c.Name],
+				NeedsSudo:     meta.NeedsSudo,
+				SafeAutoApply: meta.PureAppSafe && !meta.NeedsSudo,
+				RiskTier:      assessment.Tier,
+				RiskTags:      assessment.Tags,
+				Replacement:   meta.Replacement,
 			})
 			sc.Note(fmt.Sprintf("Deferred %s (%s is running; cached & ready)", c.Name, runningApp))
 			sc.AddFix("brew upgrade --cask " + c.Name)
@@ -348,7 +516,7 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 		}
 
 		if res.ExitCode == 0 {
-			recordBrewChange(sc, c)
+			recordBrewChange(sc, c, cat, nil)
 			tr.upgraded = append(tr.upgraded, c.Name)
 			tr.nCaskUp++
 		} else {
@@ -413,23 +581,35 @@ func formatBrewUpgradeHeadline(tr *brewUpgradeTracker) string {
 	return hl
 }
 
-func recordBrewChange(sc *engine.StepContext, p brewPkg) {
+func recordBrewChange(sc *engine.StepContext, p brewPkg, cat *Brew7Catalog, graph *CellarGraph) {
 	sc.Shared.MarkBrewUpgraded(p.Name)
 	oldV, newV, disp := FormatBrewVersionBump(p.Installed, p.Current)
 	group := "Formulae"
+	var depsCount int
 	if p.Kind == "cask" {
 		if p.Greedy {
 			group = "Greedy casks"
 		} else {
 			group = "Casks"
 		}
+	} else if graph != nil {
+		depsCount = graph.DependentsCount(p.Name)
 	}
+	assess := sc.AssessUpdate(engine.PolicyCheckInput{
+		Kind:            p.Kind,
+		Name:            p.Name,
+		OldVer:          oldV,
+		NewVer:          newV,
+		DependentsCount: depsCount,
+	})
 	sc.AddChange(state.Change{
-		Group:   group,
-		Name:    p.Name,
-		Old:     oldV,
-		New:     newV,
-		Display: fmt.Sprintf("%s %s", p.Name, disp),
+		Group:    group,
+		Name:     p.Name,
+		Old:      oldV,
+		New:      newV,
+		Display:  fmt.Sprintf("%s %s", p.Name, disp),
+		RiskTier: assess.Tier,
+		RiskTags: assess.Tags,
 	})
 }
 
@@ -467,6 +647,9 @@ func findRunningAppForCask(cat *Brew7Catalog, brew *BrewEnv, token string, runni
 // fetchPool downloads all Homebrew formulae/casks with a sliding-window worker pool.
 func fetchPool(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, pkgs []brewPkg) (timedOut, failed []string) {
 	workers := sc.Config.FetchJobs
+	if sc.SafeMode && workers > 3 {
+		workers = 3
+	}
 	if workers > len(pkgs) {
 		workers = len(pkgs)
 	}
@@ -565,6 +748,7 @@ var sudoArtifactKeys = map[string]bool{
 	"launchctl": true, "pkgutil": true, "script": true, "early_script": true,
 	"delete": true, "kext": true, "pkg": true, "installer": true,
 	"preflight": true, "postflight": true, "uninstall_preflight": true, "uninstall_postflight": true,
+	"preflight_steps": true, "postflight_steps": true, "uninstall_preflight_steps": true, "uninstall_postflight_steps": true,
 }
 
 // DetectSudoCasks inspects Homebrew cask artifacts and returns tokens that may invoke sudo.

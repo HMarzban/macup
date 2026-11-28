@@ -1,0 +1,258 @@
+package main
+
+import (
+	"fmt"
+
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/ui"
+)
+
+func printSubcmdUsage(sub string, theme ui.Theme) bool {
+	ascii := theme.IsASCII()
+	w := ui.StaticWidth(termWidth())
+	var title, usage string
+	var rows []string
+	switch sub {
+	case "autopilot":
+		title = "macup autopilot"
+		usage = "macup autopilot [off|prefetch|smart-apply|pause|resume|run-now|status] [--explain] [--json|--plain]"
+		rows = []string{
+			"(default)               Open interactive Autopilot Control Plane (live guards, mode bar, staged queue)",
+			"off|prefetch|smart-apply Switch Autopilot mode in [schedule] and reconcile the LaunchAgent",
+			"pause / resume          Temporarily pause or resume autonomous background passes",
+			"run-now                 Trigger an immediate background Autopilot pass via launchctl",
+			"status                  Print static Autopilot Control Plane summary card",
+			"--explain               Explain per-package risk tier & policy verdict without making changes",
+		}
+	case "rollback":
+		title = "macup rollback"
+		usage = "macup rollback [pkg|--list|--last|--prune|--unquarantine <pkg>] [--force] [--json|--plain]"
+		rows = []string{
+			"--list                  List reversible formula keg & APFS CoW cask snapshots + quarantined packages",
+			"<pkg>                   Restore the latest reversible snapshot for <pkg> offline",
+			"--last                  Restore the most recent reversible snapshot across all packages",
+			"--prune                 Delete expired rollback snapshots beyond rollback_retention_days",
+			"--unquarantine <pkg>    Clear 3-strike quarantine so Autopilot retries <pkg> again",
+			"--force                 Allow cask rollback even if the target app is currently running",
+		}
+	case "status":
+		title = "macup status"
+		usage = "macup status [--prompt|--greeting] [--json|--md|--plain]"
+		rows = []string{
+			"(default)               Instant (<10ms) 'While You Worked' & 'Needs Your Call' Bento summary",
+			"--prompt                Ultra-fast compact badge for shell prompts (excludes snoozed items)",
+			"--greeting              Single-line login greeting when updates or autonomous work occurred",
+		}
+	case "schedule":
+		title = "macup schedule"
+		usage = "macup schedule [status|install|pause|resume|uninstall|run-now] [options]"
+		rows = []string{
+			"status                  Show launchd agent state, guards, and cached pending count",
+			"install                 Install LaunchAgent dev.macup.agent (persists mode/cadence to config.toml)",
+			"pause / resume          Temporarily pause or resume background runs",
+			"uninstall / run-now     Remove LaunchAgent plist or trigger an immediate background pass",
+			"",
+			"--mode off|prefetch|smart-apply   Autopilot mode (default: prefetch)",
+			"--every 6h                        Periodic scan interval in hours (e.g. 4h, 6h, 12h)",
+			"--at HH:MM                        Daily wall-clock schedule (24h, e.g. 08:30)",
+		}
+	case "adopt":
+		title = "macup adopt"
+		usage = "macup adopt [cask...] [--all] [--force] [--dry-run] [--json]"
+		rows = []string{
+			"<cask>...               Adopt specific unmanaged /Applications apps into Homebrew Cask",
+			"--all                   Adopt every adoptable unmanaged app (skips currently open apps)",
+			"--force                 Upgrade version-mismatched apps cleanly during adoption",
+			"-n, --dry-run           Preview exact brew install --cask --adopt commands",
+		}
+	case "audit":
+		title = "macup audit"
+		usage = "macup audit [--deep] [--json|--md|--plain]"
+		rows = []string{
+			"(default)               Audit unmanaged /Applications apps & Sparkle appcast updates",
+			"--deep                  Also check deprecated/disabled Brew packages, Rosetta x86_64 apps, and orphaned leaves",
+		}
+	case "diff":
+		title = "macup diff"
+		usage = "macup diff [A] [B] [--since DUR] [--json|--md|--plain]"
+		rows = []string{
+			"(default)               Compare run #1 vs #2",
+			"A B                     Coalesce changes across runs #A through #B (e.g. macup diff 1 5)",
+			"--since DUR             Aggregate changes over a window (e.g. 24h, 7d, 2w)",
+		}
+	case "icons":
+		title = "macup icons"
+		usage = "macup icons [status|preview|setup] [--mode auto|nerd|unicode|ascii]"
+		rows = []string{
+			"status                  Show detected terminal, effective icon tier, and installed Nerd Fonts",
+			"preview                 Compare Nerd Font, Standard Unicode, and ASCII icon tiers side-by-side",
+			"setup                   Guided visual test + optional Symbols Nerd Font Mono install & config",
+			"--mode MODE             Non-interactively persist icons = MODE in ~/.config/macup/config.toml",
+		}
+	case "settings":
+		title = "macup settings"
+		usage = "macup settings [theme|brand|icons|density|width|font|show] [value]"
+		rows = []string{
+			"(default)               Launch interactive Preferences & Theme Studio with live preview",
+			"theme [NAME]            List or set color theme (cyberwarm, midnight, tokyo, gruvbox, catppuccin, mono)",
+			"brand [NAME]            List or set custom brand icon (sparkle, bolt, rocket, fire, apple, terminal)",
+			"icons [MODE]            Set icon tier (auto, nerd, unicode, ascii)",
+			"density [NAME]          Set layout density (compact, comfortable, spacious)",
+			"width [0|80..220]       Set max layout width cap (0 = auto full terminal width)",
+			"font                    Show detected terminal/font/bg telemetry and font sizing guide",
+			"show / --plain / --json Print current preference summary",
+		}
+	default:
+		return false
+	}
+	if ascii {
+		fmt.Printf("%s\n\nUsage: %s\n\n", title, usage)
+		for _, r := range rows {
+			fmt.Println("  " + r)
+		}
+		return true
+	}
+	body := []string{theme.Dim.Render("Usage  ") + theme.Cyan.Render(usage), ""}
+	for _, r := range rows {
+		if r == "" {
+			body = append(body, "")
+		} else {
+			body = append(body, "  "+r)
+		}
+	}
+	fmt.Println()
+	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Brand, title), "subcommand help", body, w, 0, theme.BorderFocus, theme.BorderFocusC, theme), termWidth()))
+	return true
+}
+
+func printUsage(mode ui.RenderMode, theme ui.Theme) {
+	if mode == ui.ModeASCII {
+		fmt.Printf(`macup %s - fast, parallel, auto-discovering Mac update orchestrator
+
+Usage: macup [command] [options]
+
+Daily:
+  (default), run          Run DAG-parallel update -> Interactive 7-Tab Report
+  check                   Fast parallel read-only check of available updates (--dry-run)
+  report [N] / last [N]   Open Interactive 7-Tab Report for run #N (default 1)
+  status [--prompt|--greeting]
+                          Instant (<10ms) 'While You Worked' summary, prompt badge, or login line
+
+Autopilot & Safety:
+  autopilot [mode|...]    Interactive Autopilot Control Plane (live guards, modes, --explain)
+  rollback [pkg|--list]   Instant offline rollback for formula kegs & APFS CoW cask backups
+  schedule [install|...]  Manage launchd background agent (off | prefetch | smart-apply)
+  daemon [--explain]      Run one background pass (or --explain policy verdicts dry-run)
+
+Inspect & Hygiene:
+  audit [--deep]          Audit unmanaged apps, Sparkle feeds (--deep: deprecated brew, Rosetta, orphans)
+  adopt [cask...]         Adopt unmanaged /Applications apps into Homebrew Cask (--all|--force|--dry-run)
+  pin / unpin <pkg...>    Pin/unpin a Homebrew formula or ignore/re-enable a cask
+  diff [A] [B]            Show coalesced changes across runs or --since 7d
+  history                 Show summary table of recent runs
+  snapshot [diff|list]    Export snapshot.json + Brewfile, or diff archived snapshots
+  providers / list        Show discovered providers or list active steps in execution order
+
+Setup:
+  init                    Interactive first-run setup (config, icons, completions, Touch ID, schedule)
+  settings [theme|...]    Interactive Preferences & Theme Studio (themes, Autopilot, icons, density)
+  icons [status|preview|setup]
+                          Inspect, preview, or configure Nerd Font / Unicode / ASCII terminal icons
+  doctor                  Environment & shell self-check (config, icons, Touch ID, completions, Brew, Docker)
+  config [show|init|edit|path]
+                          Inspect, initialize, or edit ~/.config/macup/config.toml (validates TOML)
+  touchid [--enable]      Show or enable Touch ID first (password fallback) for sudo
+  completion [zsh|bash|fish|install]
+                          Output or install native shell completions
+
+Options:
+  -i, --interactive       Launch native lane-grouped Step Picker, then interactive report
+  -n, --dry-run           Preview what would be updated without making changes
+      --only LIST         Run only matching step numbers or IDs/names (comma-separated)
+      --since DUR         Window for 'macup diff' (e.g. 7d, 2w, 24h)
+      --icons MODE        Icon tier override: auto | nerd | unicode | ascii
+      --explain           Explain per-package Autopilot risk & policy verdicts without executing
+      --greeting          Single-line login greeting for 'macup status --greeting'
+      --list / --last [N] List active steps/snapshots or open/print Nth newest run report
+      --full              Static full Bento report (every step, every change, full timings)
+      --compact           Force compact Hero+KPI summary card
+      --full-card         Force full Bento summary card
+      --md / --json       Output GitHub-flavored Markdown or structured JSON
+      --stay / --no-stay  Force interactive report open or auto-exit to static Bento card
+  -v, --verbose           Stream raw command output directly to terminal
+      --plain             Pure 7-bit ASCII, no color, no TUI animation
+      --serial            Disable DAG parallelism
+      --version           Print version and exit
+  -h, --help              Show this help (also works per subcommand: macup autopilot --help)
+
+Config:  ~/.config/macup/config.toml  (add custom tools via [[custom_steps]])
+State:   ~/.local/share/macup/        (runs/*.json, rollbacks/, rules.json, snapshot.json)
+Logs:    ~/Library/Logs/macup/
+`, config.Version)
+		return
+	}
+
+	w := ui.StaticWidth(termWidth())
+	ic := theme.Icons
+	fmt.Println()
+	banner := ui.RenderBrandBanner(theme, config.Version, "UNIFIED SHELL", theme.PillInfo,
+		"fast, parallel, auto-discovering macOS update orchestrator",
+		fmt.Sprintf("Usage: macup [command] [options] · icons: %s", theme.IconMode.String()), w)
+	fmt.Println(ui.ShellMargin(banner, termWidth()))
+	fmt.Println()
+
+	row := func(cmd, desc string) string {
+		return "  " + theme.Cyan.Render(ui.PadRightRunes(cmd, 28, false)) + "  " + desc
+	}
+	cmds := []string{
+		theme.LaneHdr.Render(ui.IconPrefix(ic.TabOverview, "DAILY")),
+		row("(default), run", "Run DAG-parallel update → Interactive 7-Tab Report"),
+		row("check", "Fast parallel read-only check of available updates (--dry-run)"),
+		row("report [N] / last [N]", "Open Interactive 7-Tab Report for run #N (incl. [P] Autopilot, [b] Rollback)"),
+		row("status [--prompt|--greeting]", "Instant (<10ms) 'While You Worked' summary, prompt badge, or login line"),
+		"",
+		theme.LaneHdr.Render(ui.IconPrefix(ic.Autopilot, "AUTOPILOT & SAFETY")),
+		row("autopilot [mode|...]", "Interactive Autopilot Control Plane (live guards, modes, --explain)"),
+		row("rollback [pkg|--list]", "Instant offline rollback for formula kegs & APFS CoW cask backups"),
+		row("schedule [install|...]", "Manage launchd agent (off | prefetch | smart-apply)"),
+		row("daemon [--explain]", "Run one background pass (or --explain policy verdicts dry-run)"),
+		"",
+		theme.LaneHdr.Render(ui.IconPrefix(ic.TabApps, "INSPECT & HYGIENE")),
+		row("audit [--deep]", "Unmanaged apps & Sparkle (--deep: deprecated brew, Rosetta, orphans)"),
+		row("adopt [cask...]", "Adopt unmanaged apps into Homebrew Cask (--all | --force | --dry-run)"),
+		row("pin / unpin <pkg>", "Pin Homebrew formula or ignore cask from automatic upgrades"),
+		row("diff [A] [B]", "Show coalesced changes across runs or --since 7d"),
+		row("history / snapshot", "Browse recent runs, export Brewfile, or diff archived snapshots"),
+		row("providers / list", "List discovered providers or active steps in execution order"),
+		"",
+		theme.LaneHdr.Render(ui.IconPrefix(ic.Shield, "SETUP")),
+		row("init", "Interactive first-run setup (config, icons, completions, Touch ID, schedule)"),
+		row("settings [theme|...]", "Interactive Preferences & Theme Studio (6 themes, Autopilot, brand icon)"),
+		row("icons [status|setup]", "Inspect, preview, or set up Nerd Font / Unicode / ASCII icons"),
+		row("doctor", "Environment & shell self-check (config, icons, Touch ID, Brew, schedule)"),
+		row("config [show|edit|init]", "Inspect, create, or edit config.toml with TOML validation"),
+		row("touchid [--enable]", "Show or enable Touch ID first (password fallback) for sudo"),
+		row("completion [zsh|bash|fish]", "Generate or install native shell tab completions"),
+	}
+	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(ic.Terminal, "Commands"), "subcommand help: macup <cmd> --help", cmds, w, 0, theme.Border, theme.BorderFg, theme), termWidth()))
+
+	optRow := func(flag, desc string) string {
+		return "  " + theme.Bold.Render(ui.PadRightRunes(flag, 24, false)) + "  " + desc
+	}
+	opts := []string{
+		optRow("-i, --interactive", "Native lane-grouped Step Picker → Live DAG → 7-Tab Report"),
+		optRow("-n, --dry-run", "Preview updates without making changes"),
+		optRow("--only LIST", "Run only matching step numbers or IDs/names (comma-separated)"),
+		optRow("--since DUR", "Time window for 'macup diff' (e.g. 7d, 2w, 24h)"),
+		optRow("--icons MODE", "Icon tier override: auto | nerd | unicode | ascii"),
+		optRow("--explain | --greeting", "Explain Autopilot policy verdicts or print 1-line status greeting"),
+		optRow("--full | --compact", "Full static Bento card or compact Hero+KPI summary (--full-card)"),
+		optRow("--json | --md | --plain", "Structured JSON, GitHub Markdown, or pure 7-bit ASCII output"),
+		optRow("--stay | --no-stay", "Keep interactive report open or auto-exit after live run"),
+		optRow("-v | --serial", "Stream raw command output or disable DAG parallelism"),
+		optRow("--version | -h, --help", "Print version or help"),
+		"",
+		theme.Dim.Render("  Config: ~/.config/macup/config.toml  ·  State: ~/.local/share/macup/  ·  Logs: ~/Library/Logs/macup/"),
+	}
+	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(ic.Palette, "Options"), "v"+config.Version, opts, w, 0, theme.Border, theme.BorderFg, theme), termWidth()))
+}

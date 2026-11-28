@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -49,76 +49,56 @@ func (s *Store) SnapshotPath() string    { return filepath.Join(s.StateDir, "sna
 func (s *Store) SnapshotsDir() string    { return filepath.Join(s.StateDir, "snapshots") }
 func (s *Store) PendingPath() string     { return filepath.Join(s.StateDir, "pending.json") }
 func (s *Store) CacheDir() string        { return filepath.Join(s.StateDir, "cache") }
+func (s *Store) FeedCachePath() string   { return filepath.Join(s.CacheDir(), "feeds.json") }
 func (s *Store) BrewfilePath() string    { return filepath.Join(s.StateDir, "Brewfile") }
 func (s *Store) LockPath() string        { return filepath.Join(s.StateDir, "macup.lock") }
 
-// Lock represents a single-instance run lock.
+// Lock represents a kernel flock(2)-backed single-instance run lock.
 type Lock struct {
 	path string
+	file *os.File
 }
 
-// AcquireLock atomically acquires a per-user lock in StateDir.
-// Recovers stale locks cleanly and verifies PID identity so recycled PIDs don't deadlock.
+// AcquireLock atomically acquires a non-blocking exclusive advisory lock via syscall.Flock.
+// Because the kernel automatically releases flock on process exit or SIGKILL, there is zero
+// TOCTOU race and zero need to shell out to `ps` or unlink live lock files.
 func (s *Store) AcquireLock() (*Lock, error) {
 	if err := os.MkdirAll(s.StateDir, 0o755); err != nil {
 		return nil, err
 	}
 	lp := s.LockPath()
-	for attempt := 0; attempt < 2; attempt++ {
-		f, err := os.OpenFile(lp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
-			_ = f.Close()
-			return &Lock{path: lp}, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, err
-		}
-		// Inspect existing lock.
-		data, rerr := os.ReadFile(lp)
-		if rerr != nil {
-			if errors.Is(rerr, os.ErrNotExist) {
-				continue
-			}
-			return nil, rerr
-		}
-		pidStr := strings.TrimSpace(string(data))
-		pid, perr := strconv.Atoi(pidStr)
-		if perr == nil && pid > 0 && pid != os.Getpid() && isMacupProcess(pid) {
-			return nil, fmt.Errorf("macup is already running (pid %d). Wait for it, or stop it with: kill %d", pid, pid)
-		}
-		// Stale lock: only remove if older than 2s or PID is dead/not macup.
-		if info, serr := os.Stat(lp); serr == nil && pidStr == "" && time.Since(info.ModTime()) < 2*time.Second {
-			time.Sleep(150 * time.Millisecond)
-			continue
-		}
-		_ = os.Remove(lp)
+	f, err := os.OpenFile(lp, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("could not acquire lock %s", lp)
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			if data, rerr := os.ReadFile(lp); rerr == nil {
+				if pid, perr := strconv.Atoi(strings.TrimSpace(string(data))); perr == nil && pid > 0 {
+					return nil, fmt.Errorf("macup is already running (pid %d). Wait for it, or stop it with: kill %d", pid, pid)
+				}
+			}
+			return nil, fmt.Errorf("macup is already running (lock held: %s)", lp)
+		}
+		return nil, fmt.Errorf("could not acquire lock %s: %w", lp, err)
+	}
+	// Record current PID for human-readable contention messages.
+	_ = f.Truncate(0)
+	_, _ = f.Seek(0, 0)
+	_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
+	_ = f.Sync()
+	return &Lock{path: lp, file: f}, nil
 }
 
+// Release releases the kernel flock and closes the descriptor without unlinking the inode.
 func (l *Lock) Release() {
-	if l == nil || l.path == "" {
+	if l == nil || l.file == nil {
 		return
 	}
-	// Only remove if we still own it.
-	if data, err := os.ReadFile(l.path); err == nil {
-		if strings.TrimSpace(string(data)) == strconv.Itoa(os.Getpid()) {
-			_ = os.Remove(l.path)
-		}
-	}
-}
-
-func isMacupProcess(pid int) bool {
-	if err := syscall.Kill(pid, 0); err != nil {
-		return false
-	}
-	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "command=").Output()
-	if err != nil {
-		return true // conservative if ps fails
-	}
-	cmd := strings.ToLower(string(out))
-	return strings.Contains(cmd, "macup")
+	_ = syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
+	_ = l.file.Close()
+	l.file = nil
 }
 
 // CreateLogFile creates a timestamped log file and prunes old logs + orphan .act/.vers files.
@@ -210,7 +190,7 @@ func (s *Store) pruneRuns() {
 	}
 }
 
-// ListRunFiles returns saved v4 JSON run paths newest-first.
+// ListRunFiles returns saved v4+ JSON run paths newest-first.
 func (s *Store) ListRunFiles() []string {
 	entries, err := os.ReadDir(s.RunsDir)
 	if err != nil {
@@ -271,12 +251,47 @@ func loadRunJSON(path string) (*RunRecord, error) {
 	return &rec, nil
 }
 
-// LoadEstimates computes the average duration of the last 5 non-skipped runs
-// per step ID (and falls back to legacy v3 history.tsv labels if no v4 runs exist yet).
-func (s *Store) LoadEstimates() map[string]int {
-	est := make(map[string]int)
-	samples := make(map[string][]int)
+// defaultStepPriors provides cold-start duration estimates (seconds) before local history exists
+// so critical-path b-level DAG scheduling prioritizes heavy steps from Day 1.
+var defaultStepPriors = map[string]int{
+	"brew-update":       6,
+	"brew-upgrade":      35,
+	"brew-cleanup":      5,
+	"brew-npm":          4,
+	"claude-code":       5,
+	"supabase-cli":      4,
+	"nvm":               10,
+	"rust":              12,
+	"uv":                5,
+	"pipx":              6,
+	"bun":               5,
+	"go-tools":          8,
+	"shell-plugins":     4,
+	"tmux-plugins":      3,
+	"editor-extensions": 10,
+	"macos-updates":     8,
+	"mas":               20,
+	"apps-audit":        4,
+	"docker":            5,
+	"containers":        4,
+	"raycast":           1,
+	"housekeeping":      6,
+	"final-check":       3,
+}
 
+const ewmaAlpha = 0.45
+
+// LoadEstimates computes an exponentially weighted moving average (alpha = 0.45) over up to
+// the 10 most recent non-skipped runs per step ID, falling back to legacy history.tsv and
+// cold-start priors so Day-1 critical-path DAG scheduling stays smart.
+func (s *Store) LoadEstimates() map[string]int {
+	est := make(map[string]int, len(defaultStepPriors))
+	for id, sec := range defaultStepPriors {
+		est[id] = sec
+	}
+
+	// Collect up to 10 samples per step (ListRunFiles is newest-first).
+	samplesNewestFirst := make(map[string][]int)
 	for _, path := range s.ListRunFiles() {
 		rec, err := loadRunJSON(path)
 		if err != nil || rec.DryRun {
@@ -286,49 +301,50 @@ func (s *Store) LoadEstimates() map[string]int {
 			if st.Status == StatusSkip || st.Status == StatusPending {
 				continue
 			}
-			if len(samples[st.ID]) < 5 {
-				samples[st.ID] = append(samples[st.ID], st.DurationSec)
+			if len(samplesNewestFirst[st.ID]) < 10 {
+				samplesNewestFirst[st.ID] = append(samplesNewestFirst[st.ID], st.DurationSec)
 			}
 		}
-	}
-	for id, vals := range samples {
-		sum := 0
-		for _, v := range vals {
-			sum += v
-		}
-		est[id] = sum / len(vals)
 	}
 
-	// Fallback: seed from legacy v3 history.tsv for any step without v4 samples yet.
-	if len(est) == 0 {
-		for id, v := range s.loadLegacyHistoryTSV() {
-			if _, ok := est[id]; !ok {
-				est[id] = v
+	if len(samplesNewestFirst) > 0 {
+		for id, rev := range samplesNewestFirst {
+			// Fold oldest -> newest with EWMA (alpha = 0.45).
+			val := float64(rev[len(rev)-1])
+			for i := len(rev) - 2; i >= 0; i-- {
+				val = ewmaAlpha*float64(rev[i]) + (1.0-ewmaAlpha)*val
 			}
+			est[id] = int(math.Round(val))
 		}
+		return est
+	}
+
+	// Fallback: seed from legacy v3 history.tsv when no v4+ runs exist yet.
+	for id, v := range s.loadLegacyHistoryTSV() {
+		est[id] = v
 	}
 	return est
 }
 
 var legacyLabelToID = map[string]string{
-	"Homebrew: update":                       "brew-update",
-	"Homebrew: upgrade formulae and casks":   "brew-upgrade",
-	"Homebrew: cleanup":                      "brew-cleanup",
-	"Supabase CLI":                           "supabase-cli",
-	"Node via nvm":                           "nvm",
-	"Homebrew's npm":                         "brew-npm",
-	"Claude Code":                            "claude-code",
-	"Rust":                                   "rust",
-	"uv tools":                               "uv",
-	"bun":                                    "bun",
-	"Go tools":                               "go-tools",
-	"oh-my-zsh and custom plugins":           "shell-plugins",
-	"macOS updates (report only)":            "macos-updates",
-	"Mac App Store":                          "mas",
-	"OrbStack engine":                        "docker",
-	"Raycast":                                "raycast",
-	"Housekeeping":                           "housekeeping",
-	"Final check":                            "final-check",
+	"Homebrew: update":                     "brew-update",
+	"Homebrew: upgrade formulae and casks": "brew-upgrade",
+	"Homebrew: cleanup":                    "brew-cleanup",
+	"Supabase CLI":                         "supabase-cli",
+	"Node via nvm":                         "nvm",
+	"Homebrew's npm":                       "brew-npm",
+	"Claude Code":                          "claude-code",
+	"Rust":                                 "rust",
+	"uv tools":                             "uv",
+	"bun":                                  "bun",
+	"Go tools":                             "go-tools",
+	"oh-my-zsh and custom plugins":         "shell-plugins",
+	"macOS updates (report only)":          "macos-updates",
+	"Mac App Store":                        "mas",
+	"OrbStack engine":                      "docker",
+	"Raycast":                              "raycast",
+	"Housekeeping":                         "housekeeping",
+	"Final check":                          "final-check",
 }
 
 func (s *Store) loadLegacyHistoryTSV() map[string]int {

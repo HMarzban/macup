@@ -31,13 +31,13 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 	schedHint := ""
 	if cfg != nil && execRunner != nil {
 		sctx, scancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-		info := automate.InspectAgent(sctx, execRunner, cfg.LogDir)
+		info := automate.InspectAgent(sctx, execRunner, cfg.LogDir, cfg.Schedule)
 		scancel()
 		if info.Installed && info.Loaded && !info.Paused {
 			schedHint = fmt.Sprintf("background %s · %s", info.Mode, info.Schedule)
 		}
 	}
-	return ui.ReportActions{
+	actions := ui.ReportActions{
 		PreloadedApps: preloaded,
 		ScheduleHint:  schedHint,
 		BuildAdoptExec: func(appName, cask string, force bool) (tea.ExecCommand, *ui.AdoptExecResult) {
@@ -65,10 +65,10 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 			return cmd, res
 		},
 		BuildDeferredUpgradeExec: func(appName, cask string) (tea.ExecCommand, *ui.DeferredUpgradeExecResult) {
-			res := &ui.DeferredUpgradeExecResult{AppName: appName, Cask: cask}
+			res := &ui.DeferredUpgradeExecResult{AppName: appName, Cask: cask, Kind: "cask"}
 			cmd := &deferredUpgradeExecCmd{
-				cfg: cfg, brew: brew, sudoMgr: sudoMgr,
-				appName: appName, cask: cask, res: res,
+				cfg: cfg, store: store, brew: brew, sudoMgr: sudoMgr,
+				appName: appName, cask: cask, pkgKind: "cask", res: res,
 			}
 			return cmd, res
 		},
@@ -116,6 +116,8 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 			return saveAppSettings(cfg, s)
 		},
 	}
+	wireAutopilotReportActions(&actions, cfg, store, execRunner, brew, sudoMgr)
+	return actions
 }
 
 type execStreams struct {
@@ -362,10 +364,12 @@ func (r *retryExecCmd) Run() error {
 type deferredUpgradeExecCmd struct {
 	execStreams
 	cfg     *config.Config
+	store   *state.Store
 	brew    *providers.BrewEnv
 	sudoMgr *runner.SudoManager
 	appName string
 	cask    string
+	pkgKind string // "cask" | "formula"
 	res     *ui.DeferredUpgradeExecResult
 }
 
@@ -375,15 +379,48 @@ func (d *deferredUpgradeExecCmd) Run() error {
 		d.res.Err = errors.New("Homebrew not found")
 		return d.res.Err
 	}
+	env := primeAndBuildBrewEnv(d.cfg, d.sudoMgr, out)
+	keepKegs := d.cfg != nil && d.cfg.Schedule.RollbackRetentionDays > 0
+	if keepKegs {
+		env = append(env, "HOMEBREW_NO_INSTALL_CLEANUP=1")
+	}
+
+	// Bug #3 fix: deferred formulae (e.g. major bumps / runtime deps) MUST use `brew upgrade --formula`
+	// and never attempt osascript quit/reopen on a CLI formula!
+	if strings.EqualFold(d.pkgKind, "formula") {
+		var intent *state.RollbackRecord
+		if keepKegs && d.store != nil {
+			intent, _ = automate.CaptureFormulaIntent(d.store, d.brew.Prefix, d.cask, "", d.cfg.Schedule.RollbackRetentionDays, time.Now())
+		}
+		_, _ = fmt.Fprintf(out, "\n==> Upgrading formula: brew upgrade --formula %s\n\n", d.cask)
+		cmd := exec.Command(d.brew.Bin, "upgrade", "--formula", d.cask)
+		cmd.Stdin = d.stdin
+		cmd.Stdout = out
+		cmd.Stderr = out
+		cmd.Env = env
+		if err := cmd.Run(); err != nil {
+			d.res.Err = err
+			d.waitEnter(out, fmt.Sprintf("\n✘ Upgrade failed (%v). Press Enter to return to macup report…", err))
+			return nil
+		}
+		if intent != nil {
+			intent.NewVer = automate.DetectCurrentFormulaVersion(d.brew.Prefix, d.cask)
+			_ = automate.MarkRollbackActive(d.store, intent)
+		}
+		if d.store != nil {
+			_ = d.store.InvalidatePlan()
+		}
+		return nil
+	}
+
 	reopen := false
 	if d.appName != "" {
 		_, _ = fmt.Fprintf(out, "\n==> Quitting %s cleanly…\n", d.appName)
-		_ = exec.Command("osascript", "-e", fmt.Sprintf("tell application %q to quit", d.appName)).Run()
+		quitAppGracefully(d.appName)
 		time.Sleep(1500 * time.Millisecond)
 		reopen = true
 	}
 	_, _ = fmt.Fprintf(out, "==> Upgrading cached cask: brew upgrade --cask --greedy %s\n\n", d.cask)
-	env := primeAndBuildBrewEnv(d.cfg, d.sudoMgr, out)
 
 	cmd := exec.Command(d.brew.Bin, "upgrade", "--cask", "--greedy", d.cask)
 	cmd.Stdin = d.stdin
@@ -395,11 +432,30 @@ func (d *deferredUpgradeExecCmd) Run() error {
 		d.waitEnter(out, fmt.Sprintf("\n✘ Upgrade failed (%v). Press Enter to return to macup report…", err))
 		return nil
 	}
+	if d.store != nil {
+		_ = d.store.InvalidatePlan()
+	}
 	if reopen {
 		_, _ = fmt.Fprintf(out, "\n==> Reopening %s in background…\n", d.appName)
 		_ = exec.Command("open", "-ga", d.appName).Start()
 	}
 	return nil
+}
+
+// quitAppGracefully asks a macOS app to quit via safe AppleScript argv passing with a 5s timeout
+// so special characters in app names never break AppleScript and unsaved-doc dialogs cannot hang macup.
+func quitAppGracefully(appName string) {
+	if strings.TrimSpace(appName) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = exec.CommandContext(ctx, "osascript",
+		"-e", "on run argv",
+		"-e", "tell application (item 1 of argv) to quit",
+		"-e", "end run",
+		appName,
+	).Run()
 }
 
 func detectOpenAppSet() map[string]bool {

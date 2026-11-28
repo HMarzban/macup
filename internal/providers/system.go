@@ -21,7 +21,8 @@ var (
 	reMacOSSize    = regexp.MustCompile(`Size:\s*(\d+)`)
 )
 
-// ParseMacOSUpdates parses `softwareupdate -l` output into structured MacOSUpdate records.
+// ParseMacOSUpdates parses `softwareupdate -l` output into structured MacOSUpdate records,
+// separating rebootless Xcode Command Line Tools updates (IsCLT: true) from macOS OS updates.
 func ParseMacOSUpdates(out string) []state.MacOSUpdate {
 	var updates []state.MacOSUpdate
 	for _, line := range strings.Split(out, "\n") {
@@ -38,7 +39,8 @@ func ParseMacOSUpdates(out string) []state.MacOSUpdate {
 		if m := reMacOSSize.FindStringSubmatch(line); len(m) == 2 {
 			u.SizeKiB, _ = strconv.ParseInt(m[1], 10, 64)
 		}
-		u.Restart = strings.Contains(line, "Action: restart")
+		u.IsCLT = strings.Contains(strings.ToLower(u.Name), "command line tools")
+		u.Restart = strings.Contains(line, "Action: restart") && !u.IsCLT
 		if u.Name != "" {
 			updates = append(updates, u)
 		}
@@ -52,45 +54,88 @@ func macOSStep() *engine.Step {
 		Name:      "macOS updates (report only)",
 		ShortName: "macOS updates",
 		Lane:      state.LaneSystem,
+		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.ReportMacOS {
 				sc.Note("Skipped (report_macos = false)")
 				sc.SetHeadline("skipped")
 				return
 			}
-			res := sc.RunCmd(ctx, runner.CmdSpec{Name: "softwareupdate", Args: []string{"-l"}, Timeout: 120 * time.Second})
-			if strings.Contains(res.Output, "No new software available") {
-				ver := firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "sw_vers", Args: []string{"-productVersion"}, Timeout: 5 * time.Second}).Output)
-				sc.OK("macOS is up to date")
+
+			var updates []state.MacOSUpdate
+			reusedPlan := false
+			if sc.Plan != nil && sc.Plan.IsMacOSFresh(time.Now(), 60*time.Minute) {
+				updates = append([]state.MacOSUpdate(nil), sc.Plan.MacOSUpdates...)
+				reusedPlan = true
+				sc.Logf("   reused fresh prefetch macOS check (%d updates)", len(updates))
+			} else {
+				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "softwareupdate", Args: []string{"-l"}, Timeout: 120 * time.Second})
+				if strings.Contains(res.Output, "No new software available") {
+					ver := currentMacOSVersion(ctx, sc.Runner)
+					if ver == "" {
+						ver = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "sw_vers", Args: []string{"-productVersion"}, Timeout: 5 * time.Second}).Output)
+					}
+					sc.OK("macOS is up to date")
+					sc.AddCurrent("macOS", fallbackStr(ver, "current"))
+					if ver != "" {
+						sc.SetHeadline("up to date (macOS " + ver + ")")
+					} else {
+						sc.SetHeadline("up to date")
+					}
+					return
+				}
+				updates = ParseMacOSUpdates(res.Output)
+				if len(updates) == 0 {
+					sc.Warn("softwareupdate gave no usable answer: " + fallbackStr(firstLine(res.Output), "no output"))
+					sc.AddFix("softwareupdate -l")
+					sc.AddFix("macup --only macos-updates")
+					sc.SetHeadline("couldn't check")
+					return
+				}
+			}
+
+			if len(updates) == 0 {
+				ver := currentMacOSVersion(ctx, sc.Runner)
+				sc.OK("macOS is up to date (cached)")
 				sc.AddCurrent("macOS", fallbackStr(ver, "current"))
 				if ver != "" {
-					sc.SetHeadline("up to date (macOS " + ver + ")")
+					sc.SetHeadline("up to date (macOS " + ver + " · cached)")
 				} else {
-					sc.SetHeadline("up to date")
+					sc.SetHeadline("up to date (cached)")
 				}
 				return
 			}
-			updates := ParseMacOSUpdates(res.Output)
-			if len(updates) == 0 {
-				sc.Warn("softwareupdate gave no usable answer: " + fallbackStr(firstLine(res.Output), "no output"))
-				sc.AddFix("softwareupdate -l")
-				sc.AddFix("macup --only macos-updates")
-				sc.SetHeadline("couldn't check")
-				return
-			}
+
 			sc.Shared.SetMacOSUpdates(updates)
 			var names []string
+			hasOS, hasCLT := false, false
 			for _, u := range updates {
 				sc.AddMacOSUpdate(u)
 				nm := u.Name
-				if u.Restart {
+				switch {
+				case u.IsCLT:
+					hasCLT = true
+					nm += " (CLT, no reboot)"
+				case u.Restart:
+					hasOS = true
 					nm += " (restart)"
+				default:
+					hasOS = true
 				}
 				names = append(names, nm)
 			}
 			sc.Warn(fmt.Sprintf("%s available (macup only reports them)", plural(len(updates), "macOS update", "macOS updates")))
-			sc.AddFix("System Settings -> General -> Software Update")
-			sc.SetHeadline(fmt.Sprintf("%d available: %s", len(updates), strings.Join(names, ", ")))
+			if hasCLT {
+				sc.AddFix("softwareupdate -i -a")
+			}
+			if hasOS {
+				sc.AddFix("System Settings -> General -> Software Update")
+			}
+			hl := fmt.Sprintf("%d available: %s", len(updates), strings.Join(names, ", "))
+			if reusedPlan {
+				hl += " (cached)"
+			}
+			sc.SetHeadline(hl)
 		},
 	}
 }
@@ -158,6 +203,7 @@ func masStep() *engine.Step {
 		ShortName: "App Store",
 		Lane:      state.LaneSystem,
 		NeedsSudo: true,
+		Autonomy:  engine.AutonomyInteractiveOnly,
 		Detect: func(_ context.Context, r runner.Runner, cfg *config.Config) bool {
 			if !cfg.UpdateMAS {
 				return false
@@ -343,6 +389,7 @@ func dockerEngineStep(r runner.Runner) *engine.Step {
 		ShortName:   short,
 		Lane:        state.LaneServices,
 		WaitForCask: rt.Cask,
+		Autonomy:    engine.AutonomyInteractiveOnly,
 		Detect: func(_ context.Context, rr runner.Runner, cfg *config.Config) bool {
 			if cfg.SkipDocker || cfg.IsStepDisabled("orbstack") {
 				return false
@@ -413,11 +460,12 @@ func dockerEngineStep(r runner.Runner) *engine.Step {
 
 func containersStep() *engine.Step {
 	return &engine.Step{
-		ID:        "containers",
-		Name:      "Managed Docker containers",
-		ShortName: "Containers",
-		Lane:      state.LaneServices,
-		DependsOn: []string{"docker"},
+		ID:            "containers",
+		Name:          "Managed Docker containers",
+		ShortName:     "Containers",
+		Lane:          state.LaneServices,
+		HardDependsOn: []string{"docker"},
+		Autonomy:      engine.AutonomyInteractiveOnly,
 		Detect: func(_ context.Context, r runner.Runner, cfg *config.Config) bool {
 			if cfg.SkipDocker || cfg.IsStepDisabled("supabase-containers") || cfg.EffectiveContainerFilter() == "" {
 				return false
@@ -539,6 +587,7 @@ func raycastStep() *engine.Step {
 		ShortName:   "Raycast",
 		Lane:        state.LaneServices,
 		WaitForCask: "raycast",
+		Autonomy:    engine.AutonomyInteractiveOnly,
 		Detect: func(_ context.Context, _ runner.Runner, _ *config.Config) bool {
 			_, err := os.Stat("/Applications/Raycast.app")
 			return err == nil

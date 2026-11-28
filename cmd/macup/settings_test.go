@@ -1,10 +1,14 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
 )
 
@@ -68,5 +72,121 @@ func TestSettingsCLIAndSaveAppSettings(t *testing.T) {
 	}
 	if reloaded2.Theme != "gruvbox" || reloaded2.UIDensity != "compact" || reloaded2.BrandIcon != "bolt" || reloaded2.MaxParallelSteps != 6 || reloaded2.AutoRemoveOrphans {
 		t.Fatalf("saveAppSettings reload mismatch: %+v", reloaded2)
+	}
+
+	// Verify [schedule] 5-knob Autopilot persistence inside [schedule] section without disturbing root keys.
+	next2 := ui.AppSettingsFromConfig(reloaded2)
+	next2.ScheduleMode = "smart-apply"
+	next2.ScheduleIntervalHours = 4
+	next2.NotifyPolicy = "critical"
+	next2.QuietStart = "23:00"
+	next2.QuietEnd = "07:00"
+	next2.MinBatteryPct = 50
+	if err := saveAppSettings(reloaded2, next2); err != nil {
+		t.Fatalf("saveAppSettings schedule knobs failed: %v", err)
+	}
+
+	reloaded3, err := config.Load()
+	if err != nil {
+		t.Fatalf("config.Load 3 failed: %v", err)
+	}
+	if reloaded3.Schedule.Mode != "smart-apply" || reloaded3.Schedule.IntervalHours != 4 ||
+		reloaded3.Schedule.NotifyPolicy != "critical" || reloaded3.Schedule.QuietStart != "23:00" ||
+		reloaded3.Schedule.QuietEnd != "07:00" || reloaded3.Schedule.MinBatteryPct != 50 {
+		t.Fatalf("schedule reload mismatch: %+v", reloaded3.Schedule)
+	}
+	// Root theme key must still be intact!
+	if reloaded3.Theme != "gruvbox" {
+		t.Fatalf("root theme clobbered after [schedule] write: %q", reloaded3.Theme)
+	}
+}
+
+func TestAutopilotReportActionsPersistence(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	stateDir := filepath.Join(dir, "state")
+	logDir := filepath.Join(dir, "logs")
+	laDir := filepath.Join(dir, "LaunchAgents")
+	_ = os.MkdirAll(laDir, 0o755)
+	t.Setenv("MACUP_CONFIG", cfgPath)
+	t.Setenv("MACUP_STATE_DIR", stateDir)
+	t.Setenv("MACUP_LAUNCHAGENTS_DIR", laDir)
+
+	cfg := config.Default()
+	cfg.ConfigPath = cfgPath
+	cfg.StateDir = stateDir
+	cfg.LogDir = logDir
+	store := state.NewStore(stateDir, logDir, 5, 5)
+
+	// Seed pending + quarantine + plan + staged cask.
+	now := time.Now()
+	_ = store.SavePending(&state.PendingStatus{
+		CheckedAt:        now,
+		Mode:             "prefetch",
+		OutdatedFormulae: []string{"jq", "gh"},
+		TotalPending:     2,
+	})
+	ds, _ := store.LoadDaemonState()
+	ds.Quarantine["formula:gh"] = state.QuarantineEntry{Key: "formula:gh", BadVersion: "2.50", FailCount: 3, Quarantined: true}
+	ds.StagedCasks["slack"] = state.StagedCask{Token: "slack", AppName: "Slack", NewVer: "4.2"}
+	_ = store.SaveDaemonState(ds)
+
+	var actions ui.ReportActions
+	wireAutopilotReportActions(&actions, cfg, store, nil, nil, nil)
+
+	// PinItem("app", ...) writes ignore_apps; PinItem("cask", ...) writes ignore_casks.
+	if msg, err := actions.PinItem("app", "Notion"); err != nil || !strings.Contains(msg, "ignore_apps") {
+		t.Fatalf("PinItem app failed: msg=%q err=%v", msg, err)
+	}
+	if msg, err := actions.PinItem("cask", "docker"); err != nil || !strings.Contains(msg, "ignore_casks") {
+		t.Fatalf("PinItem cask failed: msg=%q err=%v", msg, err)
+	}
+	reloaded, err := config.Load()
+	if err != nil {
+		t.Fatalf("config.Load failed: %v", err)
+	}
+	if len(reloaded.IgnoreApps) != 1 || reloaded.IgnoreApps[0] != "Notion" {
+		t.Fatalf("expected Notion in ignore_apps, got %v", reloaded.IgnoreApps)
+	}
+	if len(reloaded.IgnoreCasks) != 1 || reloaded.IgnoreCasks[0] != "docker" {
+		t.Fatalf("expected docker in ignore_casks, got %v", reloaded.IgnoreCasks)
+	}
+
+	// SaveRules persists rules.json AND syncs pending.json SnoozedCount!
+	rs := actions.LoadRules()
+	rs.SetSnooze(state.SnoozeRule{Key: "formula:jq", Until: now.Add(7 * 24 * time.Hour)})
+	if err := actions.SaveRules(rs); err != nil {
+		t.Fatalf("SaveRules failed: %v", err)
+	}
+	if p, _ := store.LoadPending(); p == nil || p.SnoozedCount != 1 {
+		t.Fatalf("expected pending.json SnoozedCount=1 after SaveRules, got %+v", p)
+	}
+
+	// ClearQuarantine normalizes keys (e.g. mixed case) and removes formula:gh from daemon state.
+	_, quars := actions.LoadRollbacks()
+	if len(quars) != 1 || quars[0].Key != "formula:gh" {
+		t.Fatalf("expected 1 quarantined entry before clear, got %+v", quars)
+	}
+	if err := actions.ClearQuarantine("  FORMULA:GH  "); err != nil {
+		t.Fatalf("ClearQuarantine failed: %v", err)
+	}
+	_, quarsAfter := actions.LoadRollbacks()
+	if len(quarsAfter) != 0 {
+		t.Fatalf("expected 0 quarantined entries after clear, got %+v", quarsAfter)
+	}
+
+	// collectCachedTargetsFromStore deduplicates plan.json + staged casks.
+	_ = store.SavePlan(&state.PrefetchPlan{
+		Fetched: map[string]bool{
+			"formula:jq": true,
+			"cask:slack": true,
+		},
+	})
+	targets := collectCachedTargetsFromStore(store)
+	if len(targets) != 2 {
+		t.Fatalf("expected 2 deduplicated cached targets (jq + slack), got %+v", targets)
+	}
+	if targets[0].Kind != "cask" || targets[0].Name != "slack" || targets[0].AppName != "Slack" {
+		t.Fatalf("expected slack cask with AppName preserved from StagedCasks, got %+v", targets[0])
 	}
 }

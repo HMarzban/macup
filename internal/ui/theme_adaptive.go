@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/HMarzban/macup/internal/plist"
 	"github.com/muesli/termenv"
 )
 
@@ -343,6 +344,20 @@ func DetectTerminalBgRGB(probe *TerminalProbe) rgbColor {
 	return mustHexRGB("#161B26")
 }
 
+func iTerm2PlistKeyFilter(depth int, key string) bool {
+	switch depth {
+	case 0:
+		return key == "Default Bookmark Guid" || key == "New Bookmarks"
+	case 2:
+		return key == "Name" || key == "Guid" || key == "Normal Font" ||
+			key == "Non Ascii Font" || key == "Use Non-ASCII Font" || key == "Background Color"
+	case 3:
+		return key == "Red Component" || key == "Green Component" || key == "Blue Component"
+	default:
+		return true
+	}
+}
+
 func detectITerm2BgRGB(probe *TerminalProbe) (rgbColor, bool) {
 	lowTP := strings.ToLower(strings.TrimSpace(probe.getenv("TERM_PROGRAM")))
 	if lowTP != "iterm.app" && probe.getenv("ITERM_SESSION_ID") == "" && !strings.EqualFold(probe.getenv("LC_TERMINAL"), "iTerm2") {
@@ -357,7 +372,7 @@ func detectITerm2BgRGB(probe *TerminalProbe) (rgbColor, bool) {
 	if err != nil || len(data) == 0 {
 		return rgbColor{}, false
 	}
-	rootAny, ok := parseMiniPlist(data)
+	rootAny, ok := plist.ParseFiltered(data, iTerm2PlistKeyFilter)
 	if !ok {
 		return rgbColor{}, false
 	}

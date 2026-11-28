@@ -212,3 +212,107 @@ func TestAppearancePrefsAndSetTOMLInt(t *testing.T) {
 		t.Fatalf("normalize failed for appearance prefs: %+v", c2)
 	}
 }
+
+func TestScheduleConfigCompatibilityAndSectionTOML(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+
+	// Legacy v5.1 config with safe-apply and notify_on_updates = false (no notify_policy).
+	legacy := `# user comment preserved
+theme = "midnight"
+
+[schedule]
+mode = "safe-apply"
+interval_hours = 4
+notify_on_updates = false
+
+[hooks]
+post_run = "echo ok"
+`
+	if err := os.WriteFile(cfgPath, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MACUP_CONFIG", cfgPath)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load legacy config failed: %v", err)
+	}
+	if cfg.Schedule.Mode != "smart-apply" {
+		t.Fatalf("expected legacy safe-apply -> smart-apply, got %q", cfg.Schedule.Mode)
+	}
+	if cfg.Schedule.NotifyPolicy != "off" || cfg.Schedule.NotifyOnUpdates {
+		t.Fatalf("expected legacy notify_on_updates=false -> notify_policy=off, got policy=%q on=%v", cfg.Schedule.NotifyPolicy, cfg.Schedule.NotifyOnUpdates)
+	}
+	if cfg.Schedule.MinFreeDiskGB != 5 || cfg.Schedule.AppQuitGraceMin != 5 || cfg.Schedule.RollbackRetentionDays != 7 {
+		t.Fatalf("expected new schedule defaults populated, got %+v", cfg.Schedule)
+	}
+	if cfg.Schedule.QuietStart != "22:00" || cfg.Schedule.QuietEnd != "08:00" {
+		t.Fatalf("expected default quiet hours 22:00..08:00, got %s..%s", cfg.Schedule.QuietStart, cfg.Schedule.QuietEnd)
+	}
+
+	// Update existing and new keys inside [schedule] without disturbing root or [hooks].
+	if err := SetTOMLSectionString(cfgPath, "schedule", "mode", "prefetch"); err != nil {
+		t.Fatalf("SetTOMLSectionString mode failed: %v", err)
+	}
+	if err := SetTOMLSectionString(cfgPath, "schedule", "notify_policy", "security-only"); err != nil {
+		t.Fatalf("SetTOMLSectionString notify_policy failed: %v", err)
+	}
+	if err := SetTOMLSectionInt(cfgPath, "schedule", "min_battery_pct", 55); err != nil {
+		t.Fatalf("SetTOMLSectionInt min_battery_pct failed: %v", err)
+	}
+	if err := SetTOMLSectionBool(cfgPath, "schedule", "allow_low_power", true); err != nil {
+		t.Fatalf("SetTOMLSectionBool allow_low_power failed: %v", err)
+	}
+	if err := ToggleIgnoreApp(cfgPath, "LegacyApp.app", true); err != nil {
+		t.Fatalf("ToggleIgnoreApp add failed: %v", err)
+	}
+
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw)[:25] != "# user comment preserved\n" {
+		t.Fatalf("expected top comment preserved, got prefix: %q", string(raw)[:30])
+	}
+
+	reloaded, err := Load()
+	if err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	if reloaded.Theme != "midnight" || reloaded.Hooks.PostRun != "echo ok" {
+		t.Fatalf("root or [hooks] disturbed: theme=%q post_run=%q", reloaded.Theme, reloaded.Hooks.PostRun)
+	}
+	if reloaded.Schedule.Mode != "prefetch" || reloaded.Schedule.NotifyPolicy != "critical" ||
+		reloaded.Schedule.MinBatteryPct != 55 || !reloaded.Schedule.AllowLowPower {
+		t.Fatalf("section updates mismatch: %+v", reloaded.Schedule)
+	}
+	if len(reloaded.IgnoreApps) != 1 || reloaded.IgnoreApps[0] != "LegacyApp.app" {
+		t.Fatalf("expected ignore_apps=[LegacyApp.app], got %#v", reloaded.IgnoreApps)
+	}
+
+	// Remove from ignore_apps and create a missing [schedule] section from scratch.
+	if err := ToggleIgnoreApp(cfgPath, "LegacyApp.app", false); err != nil {
+		t.Fatalf("ToggleIgnoreApp remove failed: %v", err)
+	}
+	minPath := filepath.Join(dir, "minimal.toml")
+	if err := os.WriteFile(minPath, []byte("theme = \"tokyo\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetTOMLSectionString(minPath, "schedule", "mode", "off"); err != nil {
+		t.Fatalf("create missing [schedule] failed: %v", err)
+	}
+	t.Setenv("MACUP_CONFIG", minPath)
+	minCfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load minimal failed: %v", err)
+	}
+	if minCfg.Theme != "tokyo" || minCfg.Schedule.Mode != "off" {
+		t.Fatalf("minimal section creation mismatch: theme=%q mode=%q", minCfg.Theme, minCfg.Schedule.Mode)
+	}
+	if err := SetTOMLSectionString(minPath, "BAD-SEC", "mode", "off"); err == nil {
+		t.Fatal("expected error for invalid section name")
+	}
+	if !IsValidClockHHMM("08:30") || !IsValidClockHHMM("23:59") || IsValidClockHHMM("24:00") || IsValidClockHHMM("8:5") {
+		t.Fatal("IsValidClockHHMM validation mismatch")
+	}
+}

@@ -2,6 +2,8 @@ package providers
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +14,23 @@ import (
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 )
+
+func testIsolatedConfig(t *testing.T) *config.Config {
+	t.Helper()
+	root := t.TempDir()
+	cfg := config.Default()
+	cfg.ConfigPath = filepath.Join(root, "config.toml")
+	cfg.StateDir = filepath.Join(root, "state")
+	cfg.LogDir = filepath.Join(root, "logs")
+	cfg.BackupDir = filepath.Join(root, "backups")
+	cfg.NVMDir = filepath.Join(root, "nvm")
+	cfg.ZSHDir = filepath.Join(root, "omz")
+	return cfg
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestFormatBrewVersionBump(t *testing.T) {
 	cases := []struct {
@@ -163,6 +182,14 @@ func (f fakeRunner) LookPath(file string) (string, error)                   { re
 func (f fakeRunner) BaseEnv() []string                                      { return nil }
 
 func TestClaudeStepDoesNotFalsePositiveOnFailedNpmInstall(t *testing.T) {
+	// Keep fast HTTP client strictly offline so the test never queries live registry.npmjs.org
+	// or writes cache files outside t.TempDir().
+	origClient := fastHTTPClient
+	fastHTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("offline test transport")
+	})}
+	defer func() { fastHTTPClient = origClient }()
+
 	tmp := t.TempDir()
 	npmBin := filepath.Join(tmp, "npm")
 	claudeBin := filepath.Join(tmp, "claude")
@@ -191,7 +218,7 @@ func TestClaudeStepDoesNotFalsePositiveOnFailedNpmInstall(t *testing.T) {
 	rec := engine.Execute(context.Background(), engine.Options{
 		Steps:  []*engine.Step{st},
 		Runner: r,
-		Config: config.Default(),
+		Config: testIsolatedConfig(t),
 	})
 	if rec.Steps[0].Status != state.StatusWarn {
 		t.Fatalf("expected warn on failed claude npm install (not false-positive ok), got %s (%q)", rec.Steps[0].Status, rec.Steps[0].Summary)
@@ -217,7 +244,7 @@ func TestCustomTOMLStep(t *testing.T) {
 	rec := engine.Execute(context.Background(), engine.Options{
 		Steps:  []*engine.Step{st},
 		Runner: runner.NewExecRunner(nil),
-		Config: config.Default(),
+		Config: testIsolatedConfig(t),
 	})
 	if rec.Result != "ok" {
 		t.Fatalf("expected ok, got %s", rec.Result)

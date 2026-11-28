@@ -2,11 +2,13 @@ package providers
 
 import (
 	"context"
+	"debug/buildinfo"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -23,6 +25,7 @@ func nvmStep() *engine.Step {
 		Name:      "Node via nvm",
 		ShortName: "Node (nvm)",
 		Lane:      state.LaneToolchains,
+		Autonomy:  engine.AutonomyIdleOnly,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			nvmSh := filepath.Join(sc.Config.NVMDir, "nvm.sh")
 			if _, err := os.Stat(nvmSh); err != nil {
@@ -237,6 +240,7 @@ func rustStep() *engine.Step {
 		Name:      "Rust & Cargo crates",
 		ShortName: "Rust",
 		Lane:      state.LaneToolchains,
+		Autonomy:  engine.AutonomyIdleOnly,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateRust {
 				sc.Note("Skipped (update_rust = false)")
@@ -340,6 +344,7 @@ func uvStep() *engine.Step {
 		Name:      "uv tools",
 		ShortName: "uv tools",
 		Lane:      state.LaneToolchains,
+		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateUVTools {
 				sc.Note("Skipped (update_uv_tools = false)")
@@ -442,6 +447,7 @@ func pipxStep() *engine.Step {
 		Name:      "pipx packages",
 		ShortName: "pipx",
 		Lane:      state.LaneToolchains,
+		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdatePipx {
 				sc.Note("Skipped (update_pipx = false)")
@@ -523,6 +529,7 @@ func bunStep(brew *BrewEnv) *engine.Step {
 		Name:      "bun & global packages",
 		ShortName: "bun",
 		Lane:      state.LaneToolchains,
+		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateBun {
 				sc.Note("Skipped (update_bun = false)")
@@ -590,12 +597,84 @@ func bunStep(brew *BrewEnv) *engine.Step {
 	}
 }
 
-// GoToolInfo holds dynamically discovered metadata from `go version -m <binary>`.
+// GoToolInfo holds dynamically discovered metadata from debug/buildinfo (or `go version -m`).
 type GoToolInfo struct {
 	Binary  string
 	PkgPath string // e.g. golang.org/x/tools/gopls
 	ModPath string
 	Version string
+	Arch    string // e.g. "arm64" | "amd64"
+}
+
+// ReadGoBinaryInfo extracts module path, version, and GOARCH directly from a compiled Go binary
+// via stdlib debug/buildinfo.ReadFile (<0.2ms/bin, zero `go version -m` subprocesses!).
+func ReadGoBinaryInfo(binName, fullPath string) (GoToolInfo, bool) {
+	bi, err := buildinfo.ReadFile(fullPath)
+	if err != nil || bi == nil {
+		return GoToolInfo{}, false
+	}
+	info := GoToolInfo{
+		Binary:  binName,
+		PkgPath: strings.TrimSpace(bi.Path),
+		ModPath: strings.TrimSpace(bi.Main.Path),
+		Version: strings.TrimSpace(bi.Main.Version),
+	}
+	for _, s := range bi.Settings {
+		if s.Key == "GOARCH" {
+			info.Arch = strings.TrimSpace(s.Value)
+			break
+		}
+	}
+	if info.Arch == "" {
+		info.Arch = InspectMachOArch(fullPath)
+	}
+	// Skip local dev binaries (version "(devel)") or non-module paths (no domain dot).
+	if info.PkgPath == "" || info.Version == "" || info.Version == "(devel)" || !strings.Contains(info.PkgPath, ".") {
+		return info, false
+	}
+	return info, true
+}
+
+func resolveGoEnvFast(ctx context.Context, r runner.Runner) (gobin, goPrivate string) {
+	gobin = strings.TrimSpace(os.Getenv("GOBIN"))
+	goPrivate = strings.TrimSpace(os.Getenv("GOPRIVATE"))
+	if gobin != "" {
+		return gobin, goPrivate
+	}
+	if gp := strings.TrimSpace(os.Getenv("GOPATH")); gp != "" {
+		if first, _, _ := strings.Cut(gp, ":"); first != "" {
+			gobin = filepath.Join(first, "bin")
+			return gobin, goPrivate
+		}
+	}
+	if r != nil {
+		res := r.Run(ctx, runner.CmdSpec{Name: "go", Args: []string{"env", "-json", "GOBIN", "GOPATH", "GOPRIVATE"}, Timeout: 5 * time.Second})
+		if res.ExitCode == 0 {
+			var parsed struct {
+				GOBIN     string `json:"GOBIN"`
+				GOPATH    string `json:"GOPATH"`
+				GOPRIVATE string `json:"GOPRIVATE"`
+			}
+			if json.Unmarshal([]byte(res.Output), &parsed) == nil {
+				if parsed.GOPRIVATE != "" {
+					goPrivate = strings.TrimSpace(parsed.GOPRIVATE)
+				}
+				if strings.TrimSpace(parsed.GOBIN) != "" {
+					return strings.TrimSpace(parsed.GOBIN), goPrivate
+				}
+				if first, _, _ := strings.Cut(strings.TrimSpace(parsed.GOPATH), ":"); first != "" {
+					return filepath.Join(first, "bin"), goPrivate
+				}
+			}
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cand := filepath.Join(home, "go", "bin")
+		if st, err := os.Stat(cand); err == nil && st.IsDir() {
+			return cand, goPrivate
+		}
+	}
+	return "", goPrivate
 }
 
 // ParseGoVersionM extracts package path and module version from `go version -m` output.
@@ -627,6 +706,7 @@ func goToolsStep() *engine.Step {
 		Name:      "Go tools (auto-discovered)",
 		ShortName: "Go tools",
 		Lane:      state.LaneToolchains,
+		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateGoTools {
 				sc.Note("Skipped (update_go_tools = false)")
@@ -638,20 +718,14 @@ func goToolsStep() *engine.Step {
 				sc.SetHeadline("not installed")
 				return
 			}
-			gobin := strings.TrimSpace(sc.Runner.Run(ctx, runner.CmdSpec{Name: "go", Args: []string{"env", "GOBIN"}, Timeout: 5 * time.Second}).Output)
-			if gobin == "" {
-				gopath := strings.TrimSpace(sc.Runner.Run(ctx, runner.CmdSpec{Name: "go", Args: []string{"env", "GOPATH"}, Timeout: 5 * time.Second}).Output)
-				if first, _, _ := strings.Cut(gopath, ":"); first != "" {
-					gobin = filepath.Join(first, "bin")
-				}
-			}
+			gobin, goPrivate := resolveGoEnvFast(ctx, sc.Runner)
 			if gobin == "" {
 				sc.Note("No GOBIN/GOPATH configured")
 				sc.SetHeadline("no GOBIN")
 				return
 			}
 
-			// Dynamically discover EVERY Go module binary installed in $GOBIN!
+			// Dynamically discover EVERY Go module binary in $GOBIN via pure-Go debug/buildinfo (0 forks!).
 			entries, err := os.ReadDir(gobin)
 			if err != nil {
 				sc.Note("No Go binaries in " + state.ShortPath(gobin))
@@ -659,6 +733,7 @@ func goToolsStep() *engine.Step {
 				return
 			}
 			var tools []GoToolInfo
+			var rosettaBins []string
 			for _, e := range entries {
 				if e.IsDir() || sc.Config.IsIgnored(sc.Config.IgnoreGoTools, e.Name()) {
 					continue
@@ -668,10 +743,16 @@ func goToolsStep() *engine.Step {
 				if err != nil || info.Mode()&0o111 == 0 {
 					continue
 				}
-				res := sc.Runner.Run(ctx, runner.CmdSpec{Name: "go", Args: []string{"version", "-m", full}, Timeout: 5 * time.Second})
-				if t, ok := ParseGoVersionM(e.Name(), res.Output); ok {
+				if t, ok := ReadGoBinaryInfo(e.Name(), full); ok {
 					tools = append(tools, t)
+					if runtime.GOARCH == "arm64" && (t.Arch == "amd64" || t.Arch == "x86_64") {
+						rosettaBins = append(rosettaBins, t.Binary)
+					}
 				}
+			}
+			if len(rosettaBins) > 0 {
+				sort.Strings(rosettaBins)
+				sc.Note(fmt.Sprintf("Rosetta (amd64) Go binaries in $GOBIN: %s (reinstall for native arm64)", strings.Join(rosettaBins, ", ")))
 			}
 			if len(tools) == 0 {
 				sc.Note("No versioned Go CLI tools in " + state.ShortPath(gobin))
@@ -690,7 +771,6 @@ func goToolsStep() *engine.Step {
 
 			// Check proxy.golang.org/@latest concurrently first (~150ms); only invoke `go install`
 			// when a newer release exists or the module isn't on the public proxy!
-			goPrivate := strings.TrimSpace(sc.Runner.Run(ctx, runner.CmdSpec{Name: "go", Args: []string{"env", "GOPRIVATE"}, Timeout: 5 * time.Second}).Output)
 			type goRes struct {
 				tool     GoToolInfo
 				after    string
@@ -717,7 +797,7 @@ func goToolsStep() *engine.Step {
 						}
 						if sc.SafeMode && !sc.Config.Schedule.AutoApplyMajor && state.IsMajorBump(tool.Version, latest) {
 							results[idx] = goRes{tool: tool, after: tool.Version, deferred: true}
-							sc.Note(fmt.Sprintf("Deferred major Go tool bump %s %s -> %s (safe-apply)", tool.Binary, tool.Version, latest))
+							sc.Note(fmt.Sprintf("Deferred major Go tool bump %s %s -> %s (smart-apply)", tool.Binary, tool.Version, latest))
 							return
 						}
 					}
@@ -731,9 +811,8 @@ func goToolsStep() *engine.Step {
 						results[idx] = goRes{tool: tool, failed: true, errMsg: firstErrorLine(r.Output, r.ExitCode)}
 						return
 					}
-					vr := sc.Runner.Run(ctx, runner.CmdSpec{Name: "go", Args: []string{"version", "-m", filepath.Join(gobin, tool.Binary)}, Timeout: 5 * time.Second})
 					after := tool.Version
-					if parsed, ok := ParseGoVersionM(tool.Binary, vr.Output); ok {
+					if parsed, ok := ReadGoBinaryInfo(tool.Binary, filepath.Join(gobin, tool.Binary)); ok {
 						after = parsed.Version
 					}
 					results[idx] = goRes{tool: tool, after: after}

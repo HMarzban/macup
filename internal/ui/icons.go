@@ -112,6 +112,20 @@ type IconSet struct {
 	Terminal  string
 	FocusBar  string
 
+	// Autopilot, Smart Rules & Guard Symbols (all verified v2+v3 universal, 1-cell)
+	Autopilot string
+	Play      string
+	Snooze    string
+	Pin       string
+	Rollback  string
+	Migrate   string
+	Cached    string
+	Battery   string
+	Wifi      string
+	Call      string
+	Therm     string
+	CPU       string
+
 	// Per-step ID glyph map (falls back to Lane icon)
 	steps map[string]string
 }
@@ -250,6 +264,19 @@ func NerdIcons() IconSet {
 		Terminal:  "\uE795", // nf-dev-terminal
 		FocusBar:  "▎",
 
+		Autopilot: "\uF0E7", // nf-fa-bolt (v2+v3 universal)
+		Play:      "\uF04B", // nf-fa-play (v2+v3 universal)
+		Snooze:    "\uF186", // nf-fa-moon_o (v2+v3 universal)
+		Pin:       "\uF08D", // nf-fa-thumb_tack (v2+v3 universal)
+		Rollback:  "\uF0E2", // nf-fa-undo (v2+v3 universal)
+		Migrate:   "\uF0EC", // nf-fa-exchange (v2+v3 universal)
+		Cached:    "\uF019", // nf-fa-download (v2+v3 universal)
+		Battery:   "\uF240", // nf-fa-battery_full (v2+v3 universal)
+		Wifi:      "\uF1EB", // nf-fa-wifi (v2+v3 universal)
+		Call:      "\uF130", // nf-fa-microphone (v2+v3 universal)
+		Therm:     "\uF06D", // nf-fa-fire (v2+v3 universal)
+		CPU:       "\uF2DB", // nf-fa-microchip (v2+v3 universal)
+
 		steps: map[string]string{
 			"brew-update":       "\uF0FC", // nf-fa-beer (v2+v3 universal)
 			"brew-upgrade":      "\uF487", // nf-oct-package
@@ -264,12 +291,15 @@ func NerdIcons() IconSet {
 			"bun":               "\uE76F", // nf-dev-bun
 			"go-tools":          "\uE724", // nf-dev-go
 			"shell-plugins":     "\uE795", // nf-dev-terminal
+			"tmux-plugins":      "\uE795", // nf-dev-terminal
 			"editor-extensions": "\uF121", // nf-fa-code (v2+v3 universal)
 			"nvim-lazy":         "\uE62B", // nf-custom-neovim (v2+v3 universal)
 			"pnpm-global":       "\uE71E", // nf-dev-npm (v2+v3 universal)
+			"yarn-global":       "\uE71E", // nf-dev-npm (v2+v3 universal)
 			"gh-extensions":     "\uE709", // nf-dev-github_badge
 			"composer-global":   "\uE783", // nf-dev-composer
 			"mise":              "\uF1DE", // nf-fa-sliders
+			"asdf":              "\uF1DE", // nf-fa-sliders
 			"deno-self":         "\uE7C0", // nf-dev-denojs
 			"flutter":           "\uF10B", // nf-fa-mobile (v2+v3 universal)
 			"agy-cli":           "\uF427", // nf-oct-rocket
@@ -278,6 +308,7 @@ func NerdIcons() IconSet {
 			"mas":               "\uF290", // nf-fa-shopping_bag (v2+v3 universal)
 			"apps-audit":        "\uEAE6", // nf-cod-extensions
 			"docker":            "\uF308", // nf-linux-docker
+			"podman":            "\uF308", // nf-linux-docker
 			"containers":        "\uF1B3", // nf-fa-cubes (v2+v3 universal)
 			"raycast":           "\uF0E7", // nf-fa-flash
 			"housekeeping":      "\uF48E", // nf-oct-trash
@@ -344,6 +375,19 @@ func UnicodeIcons() IconSet {
 		Terminal:  "❯",
 		FocusBar:  "▎",
 
+		Autopilot: "↯",
+		Play:      "▸",
+		Snooze:    "☾",
+		Pin:       "◈",
+		Rollback:  "↺",
+		Migrate:   "⇄",
+		Cached:    "↓",
+		Battery:   "■",
+		Wifi:      "◎",
+		Call:      "◉",
+		Therm:     "▲",
+		CPU:       "◈",
+
 		steps: map[string]string{
 			"brew-update":       "◆",
 			"brew-upgrade":      "↑",
@@ -358,12 +402,15 @@ func UnicodeIcons() IconSet {
 			"bun":               "◈",
 			"go-tools":          "◈",
 			"shell-plugins":     "❯",
+			"tmux-plugins":      "❯",
 			"editor-extensions": "⊞",
 			"nvim-lazy":         "▸",
 			"pnpm-global":       "▣",
+			"yarn-global":       "▣",
 			"gh-extensions":     "◉",
 			"composer-global":   "◈",
 			"mise":              "≡",
+			"asdf":              "≡",
 			"deno-self":         "◈",
 			"flutter":           "◇",
 			"agy-cli":           "↗",
@@ -372,6 +419,7 @@ func UnicodeIcons() IconSet {
 			"mas":               "⊞",
 			"apps-audit":        "◫",
 			"docker":            "◫",
+			"podman":            "◫",
 			"containers":        "▣",
 			"raycast":           "✦",
 			"housekeeping":      "◇",
@@ -438,6 +486,19 @@ func ASCIIIcons() IconSet {
 		Terminal:  "",
 		FocusBar:  "|",
 
+		Autopilot: "*",
+		Play:      ">",
+		Snooze:    "z",
+		Pin:       "#",
+		Rollback:  "<-",
+		Migrate:   "->",
+		Cached:    "v",
+		Battery:   "B",
+		Wifi:      "N",
+		Call:      "C",
+		Therm:     "T",
+		CPU:       "L",
+
 		steps: map[string]string{},
 	}
 }
@@ -500,19 +561,19 @@ func (ic IconSet) Group(group string) string {
 		return ic.Step("bun", state.LaneToolchains)
 	case strings.Contains(low, "go"):
 		return ic.Step("go-tools", state.LaneToolchains)
-	case strings.Contains(low, "shell") || strings.Contains(low, "oh-my-zsh") || strings.Contains(low, "zsh"):
+	case strings.Contains(low, "shell") || strings.Contains(low, "oh-my-zsh") || strings.Contains(low, "zsh") || strings.Contains(low, "tmux"):
 		return ic.Step("shell-plugins", state.LaneToolchains)
 	case strings.Contains(low, "vs code") || strings.Contains(low, "cursor") || strings.Contains(low, "windsurf") || strings.Contains(low, "editor") || strings.Contains(low, "antigravity"):
 		return ic.Step("editor-extensions", state.LaneToolchains)
 	case strings.Contains(low, "nvim") || strings.Contains(low, "neovim"):
 		return ic.Step("nvim-lazy", state.LaneToolchains)
-	case strings.Contains(low, "pnpm"):
+	case strings.Contains(low, "pnpm") || strings.Contains(low, "yarn"):
 		return ic.Step("pnpm-global", state.LaneToolchains)
 	case strings.Contains(low, "gh") || strings.Contains(low, "github"):
 		return ic.Step("gh-extensions", state.LaneToolchains)
 	case strings.Contains(low, "composer"):
 		return ic.Step("composer-global", state.LaneToolchains)
-	case strings.Contains(low, "mise"):
+	case strings.Contains(low, "mise") || strings.Contains(low, "asdf"):
 		return ic.Step("mise", state.LaneToolchains)
 	case strings.Contains(low, "deno"):
 		return ic.Step("deno-self", state.LaneToolchains)
@@ -526,7 +587,7 @@ func (ic IconSet) Group(group string) string {
 		return ic.Step("mas", state.LaneSystem)
 	case strings.Contains(low, "macos"):
 		return ic.Step("macos-updates", state.LaneSystem)
-	case strings.Contains(low, "docker") || strings.Contains(low, "orbstack"):
+	case strings.Contains(low, "docker") || strings.Contains(low, "orbstack") || strings.Contains(low, "podman"):
 		return ic.Step("docker", state.LaneServices)
 	default:
 		return ic.LaneFallback
@@ -624,6 +685,18 @@ func AllNerdGlyphs() []struct {
 		{"Apple", n.Apple},
 		{"Package", n.Package},
 		{"Terminal", n.Terminal},
+		{"Autopilot", n.Autopilot},
+		{"Play", n.Play},
+		{"Snooze", n.Snooze},
+		{"Pin", n.Pin},
+		{"Rollback", n.Rollback},
+		{"Migrate", n.Migrate},
+		{"Cached", n.Cached},
+		{"Battery", n.Battery},
+		{"Wifi", n.Wifi},
+		{"Call", n.Call},
+		{"Therm", n.Therm},
+		{"CPU", n.CPU},
 	}
 	for id, g := range n.steps {
 		out = append(out, struct {

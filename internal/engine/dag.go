@@ -47,48 +47,89 @@ type Event struct {
 // casks, already-upgraded packages for deduplication, discovered unmanaged apps)
 // to downstream nodes safely.
 type SharedState struct {
-	mu              sync.RWMutex
-	OutdatedCasks   map[string]bool
-	OutdatedFormula map[string]bool
-	UpgradedBrew    map[string]bool // formulae/casks upgraded in brew-upgrade (dedup supabase/claude)
-	DeferredCasks   map[string]bool // casks/formulae safely deferred (running GUI app / major bump)
-	DockerUp        bool
-	MacOSUpdates    []state.MacOSUpdate
-	UnmanagedApps   []state.UnmanagedApp
-	BrewPrefix      string
-	BrewBin         string
-	Extra           map[string]string
+	mu               sync.RWMutex
+	OutdatedCasks    map[string]bool
+	OutdatedFormula  map[string]bool
+	UpgradedBrew     map[string]bool // formulae/casks upgraded in brew-upgrade (dedup supabase/claude)
+	DeferredCasks    map[string]bool // casks safely deferred (running GUI app / sudo / non-pure-app)
+	DeferredFormulae map[string]bool // formulae safely deferred (major bump / critical runtime / policy)
+	RolledBack       []string        // packages auto-rolled back after verification failure
+	DockerUp         bool
+	MacOSUpdates     []state.MacOSUpdate
+	UnmanagedApps    []state.UnmanagedApp
+	BrewPrefix       string
+	BrewBin          string
+	Extra            map[string]string
 }
 
 func NewSharedState() *SharedState {
 	return &SharedState{
-		OutdatedCasks:   make(map[string]bool),
-		OutdatedFormula: make(map[string]bool),
-		UpgradedBrew:    make(map[string]bool),
-		DeferredCasks:   make(map[string]bool),
-		Extra:           make(map[string]string),
+		OutdatedCasks:    make(map[string]bool),
+		OutdatedFormula:  make(map[string]bool),
+		UpgradedBrew:     make(map[string]bool),
+		DeferredCasks:    make(map[string]bool),
+		DeferredFormulae: make(map[string]bool),
+		Extra:            make(map[string]string),
 	}
 }
 
-func (s *SharedState) MarkDeferredCask(name string) {
+// MarkDeferred records a deferred package cleanly partitioned by kind ("formula" vs "cask")
+// so a formula and cask sharing the same token name never collide.
+func (s *SharedState) MarkDeferred(kind, name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	low := strings.ToLower(strings.TrimSpace(name))
+	if low == "" {
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(kind), "formula") {
+		if s.DeferredFormulae == nil {
+			s.DeferredFormulae = make(map[string]bool)
+		}
+		s.DeferredFormulae[low] = true
+		return
+	}
 	if s.DeferredCasks == nil {
 		s.DeferredCasks = make(map[string]bool)
 	}
-	s.DeferredCasks[strings.ToLower(name)] = true
+	s.DeferredCasks[low] = true
+}
+
+// IsDeferred reports whether a package of the given kind ("formula" or "cask") was deferred.
+func (s *SharedState) IsDeferred(kind, name string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	low := strings.ToLower(strings.TrimSpace(name))
+	if strings.EqualFold(strings.TrimSpace(kind), "formula") {
+		return s.DeferredFormulae[low]
+	}
+	return s.DeferredCasks[low]
+}
+
+func (s *SharedState) MarkDeferredCask(name string) {
+	s.MarkDeferred("cask", name)
 }
 
 func (s *SharedState) IsDeferredCask(name string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.DeferredCasks[strings.ToLower(name)]
+	return s.IsDeferred("cask", name)
 }
 
 func (s *SharedState) DeferredCount() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return len(s.DeferredCasks)
+	return len(s.DeferredCasks) + len(s.DeferredFormulae)
+}
+
+func (s *SharedState) RecordRolledBack(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.RolledBack = append(s.RolledBack, name)
+}
+
+func (s *SharedState) GetRolledBack() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]string(nil), s.RolledBack...)
 }
 
 func (s *SharedState) SetOutdated(formulae, casks []string) {
@@ -172,15 +213,20 @@ func (s *SharedState) GetMacOSUpdates() []state.MacOSUpdate {
 
 // Step defines one node in the macup update DAG.
 type Step struct {
-	ID          string
-	Name        string
-	ShortName   string
-	Lane        state.Lane
-	DependsOn   []string
+	ID        string
+	Name      string
+	ShortName string
+	Lane      state.Lane
+	DependsOn []string
+	// HardDependsOn acts like DependsOn, except if any listed dependency ends in StatusFail
+	// this step is skipped cleanly instead of cascading redundant failures.
+	HardDependsOn []string
 	// WaitForCask, if non-empty, makes this step wait on brew-upgrade ONLY when
 	// that cask is actually outdated (otherwise it runs right after brew-update!).
 	WaitForCask string
 	NeedsSudo   bool
+	// Autonomy governs background daemon eligibility; zero-value fails closed (AutonomyInteractiveOnly).
+	Autonomy Autonomy
 	// AutoDiscovered marks optional ecosystems that only appear when detected on the machine.
 	AutoDiscovered bool
 	Detect         func(ctx context.Context, r runner.Runner, cfg *config.Config) bool
@@ -189,18 +235,53 @@ type Step struct {
 
 // StepContext is passed to a step implementation to record structured outputs and run commands.
 type StepContext struct {
-	Config   *config.Config
-	Runner   runner.Runner
-	Sudo     *runner.SudoManager
-	Shared   *SharedState
-	DryRun   bool
-	Verbose  bool
-	SafeMode bool
+	Config           *config.Config
+	Runner           runner.Runner
+	Sudo             *runner.SudoManager
+	Shared           *SharedState
+	Store            *state.Store
+	Plan             *state.PrefetchPlan
+	Rules            *state.RuleSet
+	CheckPolicy      PolicyCheckFunc
+	BeforePkgUpgrade PkgBeforeHook
+	AfterPkgUpgrade  PkgAfterHook
+	DryRun           bool
+	Verbose          bool
+	SafeMode         bool
+	MinAutonomy      Autonomy
+	KeepRollbackKegs bool
 
 	mu       sync.Mutex
 	rec      *state.StepRecord
 	emit     func(Event)
 	logWrite func(stepID, line string)
+}
+
+// AssessUpdate evaluates risk & unattended safety via the injected CheckPolicy callback
+// when present, otherwise via state.AssessRisk enriched with sc.Rules and cfg.Schedule.
+func (sc *StepContext) AssessUpdate(in PolicyCheckInput) state.RiskAssessment {
+	if sc != nil && sc.CheckPolicy != nil {
+		return sc.CheckPolicy(in)
+	}
+	var override state.AutoPolicy
+	if sc != nil && sc.Rules != nil {
+		override = sc.Rules.PolicyFor(state.RuleKey(in.Kind, in.Name))
+	}
+	autoMajor := sc != nil && sc.Config != nil && sc.Config.Schedule.AutoApplyMajor
+	return state.AssessRisk(state.RiskInput{
+		Name:            in.Name,
+		Kind:            in.Kind,
+		OldVer:          in.OldVer,
+		NewVer:          in.NewVer,
+		NeedsSudo:       in.NeedsSudo,
+		RunningApp:      in.RunningApp,
+		Deprecated:      in.Deprecated,
+		Disabled:        in.Disabled,
+		SafeCask:        in.SafeCask,
+		AutoApplyMajor:  autoMajor,
+		DependentsCount: in.DependentsCount,
+		PolicyOverride:  override,
+	})
 }
 
 func (sc *StepContext) Log(line string) {
@@ -285,6 +366,9 @@ func (sc *StepContext) Fail(msg string) {
 func (sc *StepContext) AddChange(ch state.Change) {
 	if !ch.MajorBump && state.IsMajorBump(ch.Old, ch.New) {
 		ch.MajorBump = true
+	}
+	if sc.SafeMode {
+		ch.AutoApplied = true
 	}
 	if ch.Display == "" {
 		switch {
@@ -443,21 +527,29 @@ func (sc *StepContext) RunCmdSmart(ctx context.Context, spec runner.CmdSpec) run
 
 // Options configures a DAG execution run.
 type Options struct {
-	Steps      []*Step
-	Selected   map[string]bool
-	Estimates  map[string]int
-	Parallel   bool
-	MaxWorkers int
-	DryRun     bool
-	Verbose    bool
-	SafeMode   bool
-	LogWriter  io.Writer
-	Events     chan<- Event
-	Shared     *SharedState
-	Config     *config.Config
-	Runner     runner.Runner
-	Sudo       *runner.SudoManager
-	RunStart   time.Time
+	Steps            []*Step
+	Selected         map[string]bool
+	Estimates        map[string]int
+	Parallel         bool
+	MaxWorkers       int
+	DryRun           bool
+	Verbose          bool
+	SafeMode         bool
+	MinAutonomy      Autonomy // enforced when SafeMode == true (defaults to AutonomySafe)
+	KeepRollbackKegs bool
+	LogWriter        io.Writer
+	Events           chan<- Event
+	Shared           *SharedState
+	Store            *state.Store
+	Plan             *state.PrefetchPlan
+	Rules            *state.RuleSet
+	CheckPolicy      PolicyCheckFunc
+	BeforePkgUpgrade PkgBeforeHook
+	AfterPkgUpgrade  PkgAfterHook
+	Config           *config.Config
+	Runner           runner.Runner
+	Sudo             *runner.SudoManager
+	RunStart         time.Time
 }
 
 // Execute runs the selected steps according to their DAG dependencies,
@@ -472,6 +564,13 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 	maxW := opts.MaxWorkers
 	if !opts.Parallel || maxW < 1 {
 		maxW = 1
+	}
+	if opts.SafeMode && maxW > 3 {
+		maxW = 3
+	}
+	reqAutonomy := opts.MinAutonomy
+	if opts.SafeMode && reqAutonomy == AutonomyInteractiveOnly {
+		reqAutonomy = AutonomySafe
 	}
 
 	stepByID := make(map[string]*Step, len(opts.Steps))
@@ -497,13 +596,28 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 		if !sel {
 			r.Status = state.StatusSkip
 			r.Summary = "not selected"
-		} else if opts.SafeMode && st.NeedsSudo && st.ID != "brew-upgrade" {
-			r.Status = state.StatusSkip
-			r.Summary = "skipped (safe-apply: requires sudo)"
+		} else if opts.SafeMode {
+			switch {
+			case st.Autonomy < reqAutonomy:
+				r.Status = state.StatusSkip
+				switch {
+				case st.Autonomy == AutonomyIdleOnly:
+					r.Summary = "skipped (safe-apply: idle-only)"
+				case st.NeedsSudo:
+					r.Summary = "skipped (safe-apply: requires sudo)"
+				default:
+					r.Summary = "skipped (safe-apply: interactive-only)"
+				}
+			case st.NeedsSudo && st.ID != "brew-upgrade":
+				r.Status = state.StatusSkip
+				r.Summary = "skipped (safe-apply: requires sudo)"
+			}
 		}
 		records[i] = r
 		recByID[st.ID] = r
 	}
+
+	bLevels := ComputeBLevels(opts.Steps, opts.Selected, opts.Estimates)
 
 	var logMu sync.Mutex
 	writeLog := func(stepID, line string) {
@@ -551,6 +665,11 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 				return false
 			}
 		}
+		for _, dep := range st.HardDependsOn {
+			if _, exists := stepByID[dep]; exists && !doneSet[dep] {
+				return false
+			}
+		}
 		// Smart dynamic dependency: if step cares about a specific cask (e.g. orbstack, raycast),
 		// wait for brew-update first; only wait for brew-upgrade if that cask is actually outdated!
 		if st.WaitForCask != "" {
@@ -562,6 +681,15 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 			}
 		}
 		return true
+	}
+
+	failedHardDep := func(st *Step) string {
+		for _, dep := range st.HardDependsOn {
+			if rec, ok := recByID[dep]; ok && rec.Status == state.StatusFail {
+				return dep
+			}
+		}
+		return ""
 	}
 
 	// Cancel watcher wakes the scheduler loop immediately on Ctrl+C.
@@ -579,10 +707,10 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 	var wg sync.WaitGroup
 	for {
 		mu.Lock()
-		// Critical-path-first (LPT) scheduling: gather all ready steps and launch
-		// longest-estimated steps first so heavy nodes never sit behind tiny steps!
+		// True b-level critical-path scheduling: prioritize steps unlocking the longest
+		// remaining dependency chain so bottleneck chains (e.g. brew-update -> brew-upgrade) start first.
 		launched := false
-		if ctx.Err() == nil && running < maxW {
+		if ctx.Err() == nil {
 			var ready []*Step
 			for _, st := range opts.Steps {
 				if doneSet[st.ID] || startedSet[st.ID] {
@@ -591,9 +719,24 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 				if !depsSatisfied(st) {
 					continue
 				}
+				if dep := failedHardDep(st); dep != "" {
+					rec := recByID[st.ID]
+					rec.Status = state.StatusSkip
+					rec.Summary = fmt.Sprintf("skipped (%s failed)", dep)
+					doneSet[st.ID] = true
+					launched = true
+					cp := *rec
+					emit(Event{Kind: EventStepDone, StepID: st.ID, Record: &cp})
+					continue
+				}
 				ready = append(ready, st)
 			}
 			sort.SliceStable(ready, func(i, j int) bool {
+				bi := bLevels[ready[i].ID]
+				bj := bLevels[ready[j].ID]
+				if bi != bj {
+					return bi > bj
+				}
 				ei := opts.Estimates[ready[i].ID]
 				ej := opts.Estimates[ready[j].ID]
 				if ei != ej {
@@ -614,7 +757,7 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					runStep(ctx, step, rec, opts, emit, writeLog)
+					runStep(ctx, step, rec, opts, reqAutonomy, emit, writeLog)
 					mu.Lock()
 					if ctx.Err() != nil && rec.Status == state.StatusFail && strings.HasPrefix(rec.Summary, "interrupted") {
 						interrupted = append(interrupted, step.ShortName)
@@ -687,11 +830,31 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 		runRec.Result = "ok"
 	}
 
+	if opts.SafeMode {
+		auto := &state.AutonomousSummary{
+			RolledBack: opts.Shared.GetRolledBack(),
+		}
+		for _, st := range runRec.Steps {
+			for _, ch := range st.Changes {
+				if ch.AutoApplied {
+					auto.AutoApplied = append(auto.AutoApplied, ch)
+				}
+			}
+			for _, dc := range st.DeferredCasks {
+				auto.DeferredCount++
+				if dc.EffectiveKind() == "cask" && dc.SafeAutoApply && dc.Cached {
+					auto.StagedCount++
+				}
+			}
+		}
+		runRec.Autonomous = auto
+	}
+
 	emit(Event{Kind: EventRunDone, Run: runRec})
 	return runRec
 }
 
-func runStep(ctx context.Context, st *Step, rec *state.StepRecord, opts Options, emit func(Event), writeLog func(string, string)) {
+func runStep(ctx context.Context, st *Step, rec *state.StepRecord, opts Options, reqAutonomy Autonomy, emit func(Event), writeLog func(string, string)) {
 	start := time.Now()
 	rec.Status = state.StatusRunning
 	rec.StartedAt = start
@@ -703,16 +866,24 @@ func runStep(ctx context.Context, st *Step, rec *state.StepRecord, opts Options,
 	emit(Event{Kind: EventStepStart, StepID: st.ID})
 
 	sc := &StepContext{
-		Config:   opts.Config,
-		Runner:   opts.Runner,
-		Sudo:     opts.Sudo,
-		Shared:   opts.Shared,
-		DryRun:   opts.DryRun,
-		Verbose:  opts.Verbose,
-		SafeMode: opts.SafeMode,
-		rec:      rec,
-		emit:     emit,
-		logWrite: writeLog,
+		Config:           opts.Config,
+		Runner:           opts.Runner,
+		Sudo:             opts.Sudo,
+		Shared:           opts.Shared,
+		Store:            opts.Store,
+		Plan:             opts.Plan,
+		Rules:            opts.Rules,
+		CheckPolicy:      opts.CheckPolicy,
+		BeforePkgUpgrade: opts.BeforePkgUpgrade,
+		AfterPkgUpgrade:  opts.AfterPkgUpgrade,
+		DryRun:           opts.DryRun,
+		Verbose:          opts.Verbose,
+		SafeMode:         opts.SafeMode,
+		MinAutonomy:      reqAutonomy,
+		KeepRollbackKegs: opts.KeepRollbackKegs,
+		rec:              rec,
+		emit:             emit,
+		logWrite:         writeLog,
 	}
 
 	// Execute step with panic recovery so one bad provider can never crash the engine.

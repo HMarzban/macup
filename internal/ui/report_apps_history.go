@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -251,6 +252,29 @@ func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "a":
 		return m.buildAppsApproveConfirm(apps)
+	case "t":
+		if m.appsCursor >= 0 && m.appsCursor < len(apps) {
+			a := apps[m.appsCursor]
+			kind, name := "app", a.Name
+			if a.HomebrewCask != "" {
+				kind, name = "cask", a.HomebrewCask
+			}
+			return m, m.cyclePolicyAction(kind, name, a.Name)
+		}
+	case "z":
+		if m.appsCursor >= 0 && m.appsCursor < len(apps) {
+			a := apps[m.appsCursor]
+			kind, name := "app", a.Name
+			if a.HomebrewCask != "" {
+				kind, name = "cask", a.HomebrewCask
+			}
+			return m, m.startSnoozeAction(kind, name, a.Latest, a.Name)
+		}
+	case "p":
+		if m.appsCursor >= 0 && m.appsCursor < len(apps) {
+			a := apps[m.appsCursor]
+			return m, m.startUnifiedPinPrompt("app", "Apps", a.Name)
+		}
 	case "y":
 		if m.appsCursor >= 0 && m.appsCursor < len(apps) && apps[m.appsCursor].HomebrewCask != "" {
 			cmd := "macup adopt --force " + apps[m.appsCursor].HomebrewCask
@@ -339,7 +363,7 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 		hdr := strings.Repeat(" ", prefixW) +
 			PadRightRunes("APPLICATION", nameW, ascii) + "  " +
 			PadRightRunes("INSTALLED", verW, ascii) + "  " +
-			PadRightRunes("SPARKLE", spW, ascii) + "  " +
+			PadRightRunes("UPDATE", spW, ascii) + "  " +
 			PadRightRunes("HOMEBREW CASK", caskW, ascii)
 		lines = append(lines, m.theme.Subtle.Render(hdr))
 		lines = append(lines, RenderHairline(m.theme, iw))
@@ -356,7 +380,7 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 		caskW = maxInt(10, availCols-nameW-spW)
 		hdr := strings.Repeat(" ", prefixW) +
 			PadRightRunes("APPLICATION", nameW, ascii) + "  " +
-			PadRightRunes("SPARKLE", spW, ascii) + "  " +
+			PadRightRunes("UPDATE", spW, ascii) + "  " +
 			PadRightRunes("HOMEBREW CASK", caskW, ascii)
 		lines = append(lines, m.theme.Subtle.Render(hdr))
 		lines = append(lines, RenderHairline(m.theme, iw))
@@ -410,6 +434,8 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 		} else if a.Latest != "" {
 			spRaw = "latest"
 			spSty = m.theme.Green
+		} else if a.UpdateSource != "" && a.UpdateSource != "none" && a.UpdateSource != "sparkle" {
+			spRaw = a.UpdateSource
 		} else if a.HasSparkle {
 			spRaw = "no feed"
 		}
@@ -463,6 +489,8 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 	meta := fmt.Sprintf("%d unmanaged · %d adoptable", unmanagedN, adoptableN)
 	if m.searching {
 		meta = m.renderInHeaderSearch(len(apps), "app", "apps")
+	} else {
+		meta = prependScrollRange(meta, scroll, availRows, len(rowLines), m.theme)
 	}
 	card := RenderTitledCard(IconPrefix(ic.TabApps, "Apps Audit & Homebrew Adoption"), meta, lines, w, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 	return padToHeight(card, bodyH)
@@ -481,6 +509,8 @@ func (m ReportModel) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key {
 	case "d":
 		m.histDiffMode = !m.histDiffMode
+	case "b":
+		m.openRollbackInspector("")
 	case "enter", " ":
 		if m.histCursor >= 0 && m.histCursor < len(runs) {
 			chosen := runs[m.histCursor]
@@ -494,7 +524,7 @@ func (m ReportModel) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *ReportModel) loadRunIntoReport(rec *state.RunRecord, isLatest bool, runNum int) {
 	m.rec = rec
-	m.digest = DigestRun(rec)
+	m.digest = DigestRunWithRules(rec, m.rules, time.Now())
 	m.viewingLatest = isLatest
 	m.viewingRunNum = runNum
 	m.overScroll = 0
@@ -512,6 +542,7 @@ func (m *ReportModel) loadRunIntoReport(rec *state.RunRecord, isLatest bool, run
 		m.logStepList = append(m.logStepList, st.ID)
 	}
 	m.logStepIdx = 0
+	m.logSideScroll = 0
 	m.logScroll = 0
 	m.chgStepMap = make(map[string]string)
 	for _, st := range rec.Steps {
@@ -520,6 +551,62 @@ func (m *ReportModel) loadRunIntoReport(rec *state.RunRecord, isLatest bool, run
 		}
 	}
 	m.rebuildChangeRows()
+}
+
+func (m ReportModel) renderHistoryBottomCard(w int) string {
+	ascii := m.theme.IsASCII()
+	iw := CardInnerWidth(w, m.theme)
+	runs := m.histRuns
+	if len(runs) == 0 {
+		return ""
+	}
+	cur := m.histCursor
+	if cur >= len(runs) {
+		cur = len(runs) - 1
+	}
+	if m.histDiffMode {
+		toIdx := cur + 1
+		if toIdx < 2 && len(runs) >= 2 {
+			toIdx = minInt(len(runs), 7)
+		}
+		diff := state.ComputeRunDiff(runs, 1, toIdx)
+		return RenderDiffCard(diff, "", w, false, m.theme)
+	}
+	sel := runs[cur]
+	selDig := DigestRun(sel)
+	var sumBits []string
+	for _, g := range selDig.Groups {
+		for _, ch := range selDig.ByGroup[g] {
+			sumBits = append(sumBits, ch.Display)
+			if len(sumBits) >= 5 {
+				break
+			}
+		}
+		if len(sumBits) >= 5 {
+			break
+		}
+	}
+	summary := "Everything was already up to date."
+	if len(sumBits) > 0 {
+		summary = oneLineItems(iw-24, sumBits, ascii)
+	}
+	cta := m.theme.RenderPill(fmt.Sprintf("Open Run #%d [Enter]", cur+1), m.theme.PillAction)
+	line := FitLineLeftRight(ColorizeArrows(summary, m.theme, m.theme.Dim), cta, iw)
+	return RenderTitledCard(fmt.Sprintf("Run #%d Summary", cur+1), sel.Start.Format("Mon 02 Jan 15:04"), []string{line}, w, 0, m.theme.Border, m.theme.BorderFg, m.theme)
+}
+
+// historyListInnerHeight returns the exact rendered list card height used by both renderHistoryTab and mouse hit-testing.
+func (m ReportModel) historyListInnerHeight(w, bodyH int) int {
+	bottomCard := m.renderHistoryBottomCard(w)
+	bottomH := 0
+	if bottomCard != "" {
+		bottomH = strings.Count(bottomCard, "\n") + 1
+	}
+	h := bodyH - bottomH - CardChromeRows(m.theme)
+	if h < 4 {
+		h = 4
+	}
+	return h
 }
 
 func (m ReportModel) renderHistoryTab(w, bodyH int) string {
@@ -540,38 +627,7 @@ func (m ReportModel) renderHistoryTab(w, bodyH int) string {
 		m.histCursor = len(runs) - 1
 	}
 
-	var bottomCard string
-	if m.histDiffMode {
-		toIdx := m.histCursor + 1
-		if toIdx < 2 && len(runs) >= 2 {
-			toIdx = minInt(len(runs), 7)
-		}
-		diff := state.ComputeRunDiff(runs, 1, toIdx)
-		bottomCard = RenderDiffCard(diff, "", w, false, m.theme)
-	} else {
-		sel := runs[m.histCursor]
-		selDig := DigestRun(sel)
-		var sumBits []string
-		for _, g := range selDig.Groups {
-			for _, ch := range selDig.ByGroup[g] {
-				sumBits = append(sumBits, ch.Display)
-				if len(sumBits) >= 5 {
-					break
-				}
-			}
-			if len(sumBits) >= 5 {
-				break
-			}
-		}
-		summary := "Everything was already up to date."
-		if len(sumBits) > 0 {
-			summary = oneLineItems(iw-24, sumBits, ascii)
-		}
-		cta := m.theme.RenderPill(fmt.Sprintf("Open Run #%d [Enter]", m.histCursor+1), m.theme.PillAction)
-		line := FitLineLeftRight(ColorizeArrows(summary, m.theme, m.theme.Dim), cta, iw)
-		bottomCard = RenderTitledCard(fmt.Sprintf("Run #%d Summary", m.histCursor+1), sel.Start.Format("Mon 02 Jan 15:04"), []string{line}, w, 0, m.theme.Border, m.theme.BorderFg, m.theme)
-	}
-
+	bottomCard := m.renderHistoryBottomCard(w)
 	bottomH := strings.Count(bottomCard, "\n") + 1
 	listInnerH := bodyH - bottomH - CardChromeRows(m.theme)
 	if listInnerH < 4 {
@@ -646,16 +702,25 @@ func (m ReportModel) renderHistoryTab(w, bodyH int) string {
 		if showDisk {
 			core += " " + m.theme.Dim.Render(SanitizeText(diskTxt, ascii))
 		}
+		if showSpeed && (r.Trigger == "daemon" || r.Trigger == "autopilot" || r.Autonomous != nil) {
+			if m.theme.Mode == ModeColor {
+				core += "  " + m.theme.RenderPill("auto", m.theme.PillTag)
+			} else {
+				core += " [auto]"
+			}
+		}
 		if sel {
 			runLines = append(runLines, m.theme.RenderHighlightRow(iw, true, core))
 		} else {
 			runLines = append(runLines, "  "+core)
 		}
 	}
-	scroll := keepCursorVisible(m.histCursor, m.histScroll, maxInt(1, listInnerH-2))
-	rows = append(rows, slicePlain(runLines, scroll, maxInt(1, listInnerH-2))...)
+	maxListRows := maxInt(1, listInnerH-2)
+	scroll := keepCursorVisible(m.histCursor, m.histScroll, maxListRows)
+	rows = append(rows, slicePlain(runLines, scroll, maxListRows)...)
 
-	topCard := RenderTitledCard(IconPrefix(ic.TabHistory, "Run History"), fmt.Sprintf("last %d runs · * loaded", len(runs)), rows, w, listInnerH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
+	histMeta := prependScrollRange(fmt.Sprintf("last %d runs · * loaded", len(runs)), scroll, maxListRows, len(runLines), m.theme)
+	topCard := RenderTitledCard(IconPrefix(ic.TabHistory, "Run History"), histMeta, rows, w, listInnerH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 	return padToHeight(topCard+"\n"+bottomCard, bodyH)
 }
 

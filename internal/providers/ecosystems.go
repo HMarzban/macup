@@ -2,7 +2,6 @@ package providers
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,7 +14,54 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 )
 
-// Auto-discovered optional ecosystems: dormant (0 clutter) until the user installs them!
+func hasPNPMGlobalDeps() bool {
+	home, _ := os.UserHomeDir()
+	var bases []string
+	if ph := strings.TrimSpace(os.Getenv("PNPM_HOME")); ph != "" {
+		bases = append(bases, filepath.Join(ph, "global"))
+	}
+	if home != "" {
+		bases = append(bases,
+			filepath.Join(home, "Library", "pnpm", "global"),
+			filepath.Join(home, ".local", "share", "pnpm", "global"),
+		)
+	}
+	for _, base := range bases {
+		matches, _ := filepath.Glob(filepath.Join(base, "*", "package.json"))
+		for _, m := range matches {
+			if hasJSONDeps(m) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasNonHiddenSubdir(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			return true
+		}
+	}
+	return false
+}
+
+func ghExtensionsDir() string {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+		return filepath.Join(xdg, "gh", "extensions")
+	}
+	home, _ := os.UserHomeDir()
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".local", "share", "gh", "extensions")
+}
+
+// Auto-discovered optional ecosystems: dormant (0 clutter, 0 startup forks) until installed!
 func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 	return []*engine.Step{
 		{
@@ -23,24 +69,13 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Name:           "pnpm global packages",
 			ShortName:      "pnpm global",
 			Lane:           state.LaneToolchains,
+			Autonomy:       engine.AutonomySafe,
 			AutoDiscovered: true,
-			Detect: func(ctx context.Context, r runner.Runner, cfg *config.Config) bool {
+			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
 				if _, err := r.LookPath("pnpm"); err != nil {
 					return false
 				}
-				res := r.Run(ctx, runner.CmdSpec{Name: "pnpm", Args: []string{"list", "-g", "--depth=0", "--json"}, Timeout: 5 * time.Second})
-				var list []struct {
-					Dependencies map[string]interface{} `json:"dependencies"`
-				}
-				if json.Unmarshal([]byte(strings.TrimSpace(res.Output)), &list) != nil {
-					return false
-				}
-				for _, entry := range list {
-					if len(entry.Dependencies) > 0 {
-						return true
-					}
-				}
-				return false
+				return hasPNPMGlobalDeps()
 			},
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				if sc.DryRun {
@@ -58,17 +93,46 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			},
 		},
 		{
+			ID:             "yarn-global",
+			Name:           "Yarn global packages",
+			ShortName:      "Yarn global",
+			Lane:           state.LaneToolchains,
+			Autonomy:       engine.AutonomySafe,
+			AutoDiscovered: true,
+			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
+				if _, err := r.LookPath("yarn"); err != nil {
+					return false
+				}
+				home, _ := os.UserHomeDir()
+				return hasJSONDeps(filepath.Join(home, ".config", "yarn", "global", "package.json"))
+			},
+			Run: func(ctx context.Context, sc *engine.StepContext) {
+				if sc.DryRun {
+					sc.OK("Yarn global packages present (dry-run)")
+					return
+				}
+				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "yarn", Args: []string{"global", "upgrade"}, Timeout: 180 * time.Second})
+				if res.ExitCode == 0 {
+					sc.OK("Yarn global packages updated")
+					sc.SetHeadline("globals updated")
+				} else {
+					sc.Warn("yarn global upgrade failed: " + firstErrorLine(res.Output, res.ExitCode))
+					sc.AddFix("yarn global upgrade")
+				}
+			},
+		},
+		{
 			ID:             "gh-extensions",
 			Name:           "GitHub CLI extensions",
 			ShortName:      "gh extensions",
 			Lane:           state.LaneToolchains,
+			Autonomy:       engine.AutonomySafe,
 			AutoDiscovered: true,
-			Detect: func(ctx context.Context, r runner.Runner, cfg *config.Config) bool {
+			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
 				if _, err := r.LookPath("gh"); err != nil {
 					return false
 				}
-				res := r.Run(ctx, runner.CmdSpec{Name: "gh", Args: []string{"extension", "list"}, Timeout: 5 * time.Second})
-				return res.ExitCode == 0 && strings.TrimSpace(res.Output) != ""
+				return hasNonHiddenSubdir(ghExtensionsDir())
 			},
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				if sc.DryRun {
@@ -90,8 +154,9 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Name:           "Composer global packages",
 			ShortName:      "Composer global",
 			Lane:           state.LaneToolchains,
+			Autonomy:       engine.AutonomySafe,
 			AutoDiscovered: true,
-			Detect: func(ctx context.Context, r runner.Runner, cfg *config.Config) bool {
+			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
 				if _, err := r.LookPath("composer"); err != nil {
 					return false
 				}
@@ -115,12 +180,46 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			},
 		},
 		{
+			ID:             "asdf",
+			Name:           "asdf plugins",
+			ShortName:      "asdf plugins",
+			Lane:           state.LaneToolchains,
+			Autonomy:       engine.AutonomySafe,
+			AutoDiscovered: true,
+			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
+				if _, err := r.LookPath("asdf"); err != nil {
+					return false
+				}
+				dataDir := strings.TrimSpace(os.Getenv("ASDF_DATA_DIR"))
+				if dataDir == "" {
+					home, _ := os.UserHomeDir()
+					dataDir = filepath.Join(home, ".asdf")
+				}
+				return hasNonHiddenSubdir(filepath.Join(dataDir, "plugins"))
+			},
+			Run: func(ctx context.Context, sc *engine.StepContext) {
+				if sc.DryRun {
+					sc.OK("asdf plugins present (dry-run)")
+					return
+				}
+				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "asdf", Args: []string{"plugin", "update", "--all"}, Timeout: 120 * time.Second})
+				if res.ExitCode == 0 {
+					sc.OK("asdf plugins updated")
+					sc.SetHeadline("plugins updated")
+				} else {
+					sc.Warn("asdf plugin update failed: " + firstErrorLine(res.Output, res.ExitCode))
+					sc.AddFix("asdf plugin update --all")
+				}
+			},
+		},
+		{
 			ID:             "mise",
 			Name:           "mise tools",
 			ShortName:      "mise",
 			Lane:           state.LaneToolchains,
+			Autonomy:       engine.AutonomyIdleOnly,
 			AutoDiscovered: true,
-			Detect: func(ctx context.Context, r runner.Runner, cfg *config.Config) bool {
+			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
 				_, err := r.LookPath("mise")
 				return err == nil
 			},
@@ -145,8 +244,9 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Name:           "Deno (standalone)",
 			ShortName:      "Deno",
 			Lane:           state.LaneToolchains,
+			Autonomy:       engine.AutonomySafe,
 			AutoDiscovered: true,
-			Detect: func(ctx context.Context, r runner.Runner, cfg *config.Config) bool {
+			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
 				p, err := r.LookPath("deno")
 				if err != nil {
 					return false
@@ -179,8 +279,9 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Name:           "Flutter SDK",
 			ShortName:      "Flutter",
 			Lane:           state.LaneToolchains,
+			Autonomy:       engine.AutonomyIdleOnly,
 			AutoDiscovered: true,
-			Detect: func(ctx context.Context, r runner.Runner, cfg *config.Config) bool {
+			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
 				_, err := r.LookPath("flutter")
 				return err == nil
 			},
@@ -204,8 +305,9 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Name:           "Antigravity CLI (agy)",
 			ShortName:      "agy CLI",
 			Lane:           state.LaneToolchains,
+			Autonomy:       engine.AutonomySafe,
 			AutoDiscovered: true,
-			Detect: func(ctx context.Context, r runner.Runner, cfg *config.Config) bool {
+			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
 				_, err := r.LookPath("agy")
 				return err == nil
 			},
@@ -241,8 +343,9 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Name:           "Google Cloud SDK",
 			ShortName:      "gcloud",
 			Lane:           state.LaneToolchains,
+			Autonomy:       engine.AutonomyIdleOnly,
 			AutoDiscovered: true,
-			Detect: func(ctx context.Context, r runner.Runner, cfg *config.Config) bool {
+			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
 				_, err := r.LookPath("gcloud")
 				return err == nil
 			},

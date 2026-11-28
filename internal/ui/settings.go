@@ -10,7 +10,7 @@ import (
 )
 
 // AppSettings captures every user-configurable appearance, icon/font, safety,
-// and performance preference exposed in the interactive Settings Studio.
+// autopilot/notification, and performance preference exposed in the interactive Settings Studio.
 type AppSettings struct {
 	// Appearance & Personalization
 	Theme     string
@@ -27,6 +27,14 @@ type AppSettings struct {
 	AutoRemoveOrphans   bool
 	Notify              bool
 
+	// Autopilot & Notifications ([schedule] section)
+	ScheduleMode          string // "off" | "prefetch" | "smart-apply"
+	ScheduleIntervalHours int    // 2 | 4 | 6 | 12 | 24
+	NotifyPolicy          string // "actionable" | "critical" | "weekly" | "off"
+	QuietStart            string // e.g. "22:00"
+	QuietEnd              string // e.g. "08:00"
+	MinBatteryPct         int    // 20 | 30 | 40 | 50 | 60
+
 	// Performance & Policies
 	MaxParallelSteps int
 	FetchJobs        int
@@ -39,6 +47,13 @@ type AppSettings struct {
 	FontSummary     string
 	BgHex           string
 	ConfigPath      string
+}
+
+var quietHourPresets = [][2]string{
+	{"22:00", "08:00"},
+	{"23:00", "07:00"},
+	{"21:00", "09:00"},
+	{"00:00", "00:00"}, // off
 }
 
 // AppSettingsFromConfig snapshots current config + live terminal telemetry into AppSettings.
@@ -55,26 +70,32 @@ func AppSettingsFromConfig(cfg *config.Config) AppSettings {
 		fontSum = det.Terminal + " built-in Nerd Font symbols"
 	}
 	return AppSettings{
-		Theme:               cfg.Theme,
-		BrandIcon:           cfg.BrandIcon,
-		Icons:               cfg.Icons,
-		UIDensity:           cfg.UIDensity,
-		MaxWidth:            cfg.MaxWidth,
-		DeferRunningApps:    cfg.DeferRunningApps,
-		PreferTouchID:       cfg.PreferTouchID,
-		CheckSparkleUpdates: cfg.CheckSparkleUpdates,
-		AutoRetryTransient:  cfg.AutoRetryTransient,
-		AutoRemoveOrphans:   cfg.AutoRemoveOrphans,
-		Notify:              cfg.Notify,
-		MaxParallelSteps:    cfg.MaxParallelSteps,
-		FetchJobs:           cfg.FetchJobs,
-		GreedyCasks:         cfg.GreedyCasks,
-		NodeChannel:         cfg.NodeChannel,
-		NvmPruneOld:         cfg.NvmPruneOld,
-		TerminalSummary:     det.Terminal,
-		FontSummary:         fontSum,
-		BgHex:               bg.hex(),
-		ConfigPath:          cfg.ConfigPath,
+		Theme:                 cfg.Theme,
+		BrandIcon:             cfg.BrandIcon,
+		Icons:                 cfg.Icons,
+		UIDensity:             cfg.UIDensity,
+		MaxWidth:              cfg.MaxWidth,
+		DeferRunningApps:      cfg.DeferRunningApps,
+		PreferTouchID:         cfg.PreferTouchID,
+		CheckSparkleUpdates:   cfg.CheckSparkleUpdates,
+		AutoRetryTransient:    cfg.AutoRetryTransient,
+		AutoRemoveOrphans:     cfg.AutoRemoveOrphans,
+		Notify:                cfg.Notify,
+		ScheduleMode:          config.NormalizeScheduleMode(cfg.Schedule.Mode),
+		ScheduleIntervalHours: cfg.Schedule.IntervalHours,
+		NotifyPolicy:          config.NormalizeNotifyPolicy(cfg.Schedule.NotifyPolicy),
+		QuietStart:            fallbackStr(cfg.Schedule.QuietStart, "22:00"),
+		QuietEnd:              fallbackStr(cfg.Schedule.QuietEnd, "08:00"),
+		MinBatteryPct:         cfg.Schedule.MinBatteryPct,
+		MaxParallelSteps:      cfg.MaxParallelSteps,
+		FetchJobs:             cfg.FetchJobs,
+		GreedyCasks:           cfg.GreedyCasks,
+		NodeChannel:           cfg.NodeChannel,
+		NvmPruneOld:           cfg.NvmPruneOld,
+		TerminalSummary:       det.Terminal,
+		FontSummary:           fontSum,
+		BgHex:                 bg.hex(),
+		ConfigPath:            cfg.ConfigPath,
 	}
 }
 
@@ -95,12 +116,18 @@ func settingsSchema() []settingRow {
 		{id: "max_width", section: "APPEARANCE & PERSONALIZATION", label: "Max Layout Width", desc: "0 (auto) uses your full terminal width up to 220 cols; cap at 100–160 for ultrawide monitors.", hint: "←/→ cycle width cap"},
 		{id: "font_info", section: "APPEARANCE & PERSONALIZATION", label: "Terminal & Font", desc: "Font family & size are controlled by your terminal (iTerm2: ⌘+/⌘-, Ghostty: font-size in config). Run 'macup icons setup' for Symbols Nerd Font.", hint: "info · live detected"},
 
+		{id: "sched_mode", section: "AUTOPILOT & NOTIFICATIONS", label: "Autopilot Mode", desc: "off = manual only; prefetch = zero-mutation cache pre-warm; smart-apply = silent safe CLI + app-quit cask apply.", hint: "←/→ cycle mode"},
+		{id: "sched_cadence", section: "AUTOPILOT & NOTIFICATIONS", label: "Autopilot Cadence", desc: "Interval between background Autopilot checks when on a periodic schedule.", hint: "←/→ adjust 2h..24h"},
+		{id: "notify_policy", section: "AUTOPILOT & NOTIFICATIONS", label: "Notification Policy", desc: "actionable = unsnoozed updates; critical = macOS/failures/rollbacks only; weekly = digest; off = silent.", hint: "←/→ cycle policy"},
+		{id: "quiet_hours", section: "AUTOPILOT & NOTIFICATIONS", label: "Quiet Hours", desc: "Suppress background Notification Center alerts during overnight quiet window.", hint: "←/→ cycle window"},
+		{id: "min_battery", section: "AUTOPILOT & NOTIFICATIONS", label: "Min Battery Guard", desc: "Pause background Autopilot on battery below this charge threshold (Low Power Mode always pauses).", hint: "←/→ adjust 20%..60%"},
+
 		{id: "defer_running", section: "SAFETY & BEHAVIOR", label: "Protect Running Apps", desc: "Pre-fetch outdated GUI casks into cache and defer install when the app is open.", hint: "Space toggle"},
 		{id: "touchid", section: "SAFETY & BEHAVIOR", label: "Touch ID for Sudo", desc: "Use macOS Touch ID first with password fallback for privileged cask installs.", hint: "Space toggle"},
-		{id: "sparkle", section: "SAFETY & BEHAVIOR", label: "Audit /Applications", desc: "Scan unmanaged /Applications apps and check Sparkle appcasts for updates.", hint: "Space toggle"},
+		{id: "sparkle", section: "SAFETY & BEHAVIOR", label: "Audit /Applications", desc: "Scan unmanaged /Applications apps and check Sparkle/Electron/Brew feeds for updates.", hint: "Space toggle"},
 		{id: "retry", section: "SAFETY & BEHAVIOR", label: "Auto-Retry Transient", desc: "Automatically retry flaky network, HTTP 429/5xx, or Brew lock errors once.", hint: "Space toggle"},
 		{id: "orphans", section: "SAFETY & BEHAVIOR", label: "Auto-Remove Orphans", desc: "Run 'brew autoremove' during parallel housekeeping to prune unused dependencies.", hint: "Space toggle"},
-		{id: "notify", section: "SAFETY & BEHAVIOR", label: "Desktop Notifications", desc: "Send macOS Notification Center summaries after runs complete.", hint: "Space toggle"},
+		{id: "notify", section: "SAFETY & BEHAVIOR", label: "Desktop Notifications", desc: "Send macOS Notification Center summaries after interactive runs complete.", hint: "Space toggle"},
 
 		{id: "max_parallel", section: "PERFORMANCE & POLICIES", label: "Parallel DAG Workers", desc: "Maximum concurrent update steps running in parallel across DAG lanes.", hint: "←/→ adjust 2..12"},
 		{id: "fetch_jobs", section: "PERFORMANCE & POLICIES", label: "Concurrent Brew Fetches", desc: "Sliding-window parallel Homebrew download workers (casks fetched first).", hint: "←/→ adjust 2..8"},
@@ -129,6 +156,24 @@ type SettingsModel struct {
 
 // NewSettingsModel constructs an interactive Settings Studio with live preview.
 func NewSettingsModel(cur AppSettings, theme Theme, standalone bool, saveFn func(AppSettings) error) SettingsModel {
+	if cur.ScheduleMode == "" {
+		cur.ScheduleMode = "prefetch"
+	}
+	if cur.ScheduleIntervalHours <= 0 {
+		cur.ScheduleIntervalHours = 6
+	}
+	if cur.NotifyPolicy == "" {
+		cur.NotifyPolicy = "actionable"
+	}
+	if cur.QuietStart == "" {
+		cur.QuietStart = "22:00"
+	}
+	if cur.QuietEnd == "" {
+		cur.QuietEnd = "08:00"
+	}
+	if cur.MinBatteryPct <= 0 {
+		cur.MinBatteryPct = 40
+	}
 	return SettingsModel{
 		theme:      theme,
 		initial:    cur,
@@ -142,6 +187,96 @@ func NewSettingsModel(cur AppSettings, theme Theme, standalone bool, saveFn func
 }
 
 func (s SettingsModel) Init() tea.Cmd { return nil }
+
+func (s SettingsModel) isAppearanceRow(idx int) bool {
+	if idx < 0 || idx >= len(s.rows) {
+		return false
+	}
+	return s.rows[idx].section == "APPEARANCE & PERSONALIZATION"
+}
+
+func (s SettingsModel) footerLinesForCursor() int {
+	// Hairline + description + config/hint = 3; +1 Live Style Preview bar when Appearance row focused!
+	if s.isAppearanceRow(s.cursor) {
+		return 5
+	}
+	return 4
+}
+
+func (s SettingsModel) overlayBodyH() int {
+	if s.standalone {
+		return maxInt(10, s.height-7)
+	}
+	h := s.height - 8
+	if h < 8 {
+		h = 8
+	}
+	return h
+}
+
+func (s SettingsModel) listViewH(bodyH int) int {
+	return maxInt(5, bodyH-CardChromeRows(s.theme)-s.footerLinesForCursor())
+}
+
+type settingsDispRow struct {
+	text   string
+	rowIdx int
+}
+
+func (s SettingsModel) buildDisplayRows(iw int) ([]settingsDispRow, int) {
+	ascii := s.theme.IsASCII()
+	t := s.theme
+	var all []settingsDispRow
+	lastSec := ""
+	curLine := 0
+	for i, r := range s.rows {
+		if r.section != lastSec {
+			if lastSec != "" {
+				all = append(all, settingsDispRow{text: "", rowIdx: -1})
+			}
+			lastSec = r.section
+			all = append(all, settingsDispRow{text: t.LaneHdr.Render(r.section), rowIdx: -1})
+		}
+		if i == s.cursor {
+			curLine = len(all)
+		}
+		valStr := s.valueDisplay(r.id)
+		lblW := maxInt(18, iw-lipgloss.Width(valStr)-6)
+		lbl := PadRightRunes(SanitizeText(r.label, ascii), lblW, ascii)
+		if i == s.cursor {
+			core := FitLineLeftRight(t.Bold.Render(lbl), valStr, maxInt(16, iw-2))
+			all = append(all, settingsDispRow{text: t.RenderHighlightRow(iw, true, core), rowIdx: i})
+		} else {
+			core := FitLineLeftRight(t.Dim.Render(lbl), valStr, maxInt(16, iw-2))
+			all = append(all, settingsDispRow{text: "  " + core, rowIdx: i})
+		}
+	}
+	return all, curLine
+}
+
+func (s SettingsModel) scrollForCursor(all []settingsDispRow, curLine, viewH int) int {
+	scroll := keepCursorVisible(curLine, s.scroll, maxInt(1, viewH-1))
+	// When moving up to the first item of a section (including cursor 0), keep its section header visible!
+	if curLine > 0 && scroll == curLine && all[curLine-1].rowIdx < 0 {
+		scroll = curLine - 1
+	}
+	maxOff := maxInt(0, len(all)-viewH)
+	if scroll > maxOff {
+		scroll = maxOff
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	return scroll
+}
+
+func (s *SettingsModel) syncScroll() {
+	w := ShellWidth(s.width)
+	mw := autopilotModalWidth(w)
+	all, curLine := s.buildDisplayRows(CardInnerWidth(mw, s.theme))
+	viewH := s.listViewH(s.overlayBodyH())
+	s.scroll = s.scrollForCursor(all, curLine, viewH)
+}
 
 func (s *SettingsModel) applyLivePreview() Theme {
 	SetUIPrefs(UIPrefs{
@@ -196,6 +331,19 @@ func cycleInts(list []int, cur int, dir int) int {
 	return list[(idx+dir+len(list))%len(list)]
 }
 
+func (s *SettingsModel) cycleQuietHours(dir int) {
+	idx := 0
+	for i, p := range quietHourPresets {
+		if p[0] == s.cur.QuietStart && p[1] == s.cur.QuietEnd {
+			idx = i
+			break
+		}
+	}
+	next := quietHourPresets[(idx+dir+len(quietHourPresets))%len(quietHourPresets)]
+	s.cur.QuietStart = next[0]
+	s.cur.QuietEnd = next[1]
+}
+
 func (s *SettingsModel) mutateCurrent(dir int) bool {
 	if s.cursor < 0 || s.cursor >= len(s.rows) {
 		return false
@@ -215,6 +363,16 @@ func (s *SettingsModel) mutateCurrent(dir int) bool {
 	case "font_info":
 		s.statusMsg = "Resize terminal font via ⌘+/⌘- (iTerm2/Ghostty/VS Code) · Nerd Fonts: macup icons setup"
 		return false
+	case "sched_mode":
+		s.cur.ScheduleMode = cycleSlice(autopilotModes, s.cur.ScheduleMode, dir)
+	case "sched_cadence":
+		s.cur.ScheduleIntervalHours = cycleInts([]int{2, 4, 6, 12, 24}, s.cur.ScheduleIntervalHours, dir)
+	case "notify_policy":
+		s.cur.NotifyPolicy = cycleSlice([]string{"actionable", "critical", "weekly", "off"}, s.cur.NotifyPolicy, dir)
+	case "quiet_hours":
+		s.cycleQuietHours(dir)
+	case "min_battery":
+		s.cur.MinBatteryPct = cycleInts([]int{20, 30, 40, 50, 60}, s.cur.MinBatteryPct, dir)
 	case "defer_running":
 		s.cur.DeferRunningApps = !s.cur.DeferRunningApps
 	case "touchid":
@@ -253,6 +411,12 @@ func (s *SettingsModel) resetDefaults() {
 	s.cur.Icons = def.Icons
 	s.cur.UIDensity = def.UIDensity
 	s.cur.MaxWidth = def.MaxWidth
+	s.cur.ScheduleMode = def.Schedule.Mode
+	s.cur.ScheduleIntervalHours = def.Schedule.IntervalHours
+	s.cur.NotifyPolicy = def.Schedule.NotifyPolicy
+	s.cur.QuietStart = def.Schedule.QuietStart
+	s.cur.QuietEnd = def.Schedule.QuietEnd
+	s.cur.MinBatteryPct = def.Schedule.MinBatteryPct
 	s.cur.DeferRunningApps = def.DeferRunningApps
 	s.cur.PreferTouchID = def.PreferTouchID
 	s.cur.CheckSparkleUpdates = def.CheckSparkleUpdates
@@ -283,22 +447,67 @@ func (s *SettingsModel) save() error {
 	return nil
 }
 
+// HandleMouse handles left-click focus and click-to-toggle/cycle on Settings Studio rows
+// for BOTH standalone `macup settings` and the in-report Settings overlay.
+func (s *SettingsModel) HandleMouse(x, y, bodyTopY, w, bodyH int) bool {
+	mw := autopilotModalWidth(w)
+	padLeft := 0
+	if mw < w {
+		padLeft = (w - mw) / 2
+	}
+	relX := x - ShellMarginCols(s.width) - padLeft
+	if relX < 0 || relX >= mw {
+		return false
+	}
+	hdrRows := 3
+	if s.theme.IsASCII() {
+		hdrRows = 1
+	}
+	rowY := y - bodyTopY - hdrRows
+	viewH := s.listViewH(bodyH)
+	if rowY < 0 || rowY >= viewH {
+		return false
+	}
+	all, curLine := s.buildDisplayRows(CardInnerWidth(mw, s.theme))
+	scroll := s.scrollForCursor(all, curLine, viewH)
+	lineIdx := scroll + rowY
+	if lineIdx < 0 || lineIdx >= len(all) || all[lineIdx].rowIdx < 0 {
+		return false
+	}
+	target := all[lineIdx].rowIdx
+	wasCur := s.cursor == target
+	s.cursor = target
+	s.scroll = scroll
+	s.syncScroll()
+	// Clicking an already-focused row OR clicking in the right value column immediately toggles/cycles it!
+	if wasCur || relX >= mw*55/100 {
+		return s.mutateCurrent(1)
+	}
+	return true
+}
+
 // Update handles Bubble Tea events when running standalone (`macup settings`).
 func (s SettingsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		s.width = msg.Width
 		s.height = msg.Height
+		s.syncScroll()
 		return s, nil
 	case tea.MouseMsg:
 		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelUp {
 			if s.cursor > 0 {
 				s.cursor--
+				s.syncScroll()
 			}
 		} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelDown {
 			if s.cursor < len(s.rows)-1 {
 				s.cursor++
+				s.syncScroll()
 			}
+		} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+			// Standalone header: 1 masthead + 1 rule + 1 blank = bodyTopY 3
+			s.HandleMouse(msg.X, msg.Y, 3, ShellWidth(s.width), maxInt(10, s.height-7))
 		}
 		return s, nil
 	case tea.KeyMsg:
@@ -321,11 +530,25 @@ func (s *SettingsModel) HandleKey(msg tea.KeyMsg) (closed bool, savedNow bool) {
 	case "up", "k":
 		if s.cursor > 0 {
 			s.cursor--
+			s.syncScroll()
 		}
 	case "down", "j":
 		if s.cursor < len(s.rows)-1 {
 			s.cursor++
+			s.syncScroll()
 		}
+	case "pgup", "ctrl+u":
+		s.cursor = maxInt(0, s.cursor-6)
+		s.syncScroll()
+	case "pgdown", "ctrl+d":
+		s.cursor = minInt(len(s.rows)-1, s.cursor+6)
+		s.syncScroll()
+	case "g", "home":
+		s.cursor = 0
+		s.syncScroll()
+	case "G", "end":
+		s.cursor = len(s.rows) - 1
+		s.syncScroll()
 	case "left", "h":
 		s.mutateCurrent(-1)
 	case "right", "l", " ", "enter":
@@ -374,6 +597,25 @@ func (s SettingsModel) valueDisplay(id string) string {
 		return t.Bold.Render(fmt.Sprintf("%d cols", s.cur.MaxWidth))
 	case "font_info":
 		return t.Dim.Render(fmt.Sprintf("%s · bg %s", fallbackStr(s.cur.TerminalSummary, "terminal"), s.cur.BgHex))
+	case "sched_mode":
+		if s.cur.ScheduleMode == "smart-apply" {
+			return t.RenderPill("smart-apply", t.PillSoftOK)
+		}
+		if s.cur.ScheduleMode == "off" {
+			return t.RenderPill("off", t.PillTag)
+		}
+		return t.RenderPill("prefetch", t.PillInfo)
+	case "sched_cadence":
+		return t.Bold.Render(fmt.Sprintf("every %dh", s.cur.ScheduleIntervalHours))
+	case "notify_policy":
+		return t.Cyan.Render(s.cur.NotifyPolicy)
+	case "quiet_hours":
+		if s.cur.QuietStart == s.cur.QuietEnd {
+			return t.Dim.Render("off")
+		}
+		return t.Bold.Render(s.cur.QuietStart + "–" + s.cur.QuietEnd)
+	case "min_battery":
+		return t.Bold.Render(fmt.Sprintf("%d%%", s.cur.MinBatteryPct))
 	case "defer_running":
 		return boolPill(s.cur.DeferRunningApps)
 	case "touchid":
@@ -401,51 +643,31 @@ func (s SettingsModel) valueDisplay(id string) string {
 	}
 }
 
+func (s SettingsModel) renderStylePreviewBar(iw int) string {
+	t := s.theme
+	ascii := t.IsASCII()
+	ic := t.Icons
+	ver := ColorizeArrows("gh 2.1 -> 2.2", t, t.Bold)
+	bar := t.Subtle.Render("preview  ") +
+		t.Title.Render(IconPrefix(ic.Brand, "macup")) + "  " +
+		t.RenderPill(IconPrefix(ic.StatusOK, "ALL GOOD"), t.PillOK) + "  " +
+		ver + "  " +
+		t.RenderKeyHint("a", "adopt", true)
+	return TruncateStyled(bar, iw, ascii)
+}
+
 // RenderOverlay renders the Settings Studio inside an existing bodyH (used both in ReportModel & standalone).
 func (s SettingsModel) RenderOverlay(w, bodyH int) string {
 	ascii := s.theme.IsASCII()
 	t := s.theme
 	ic := t.Icons
 
-	mw := w
-	if w >= 104 {
-		mw = minInt(100, w-4)
-	}
+	mw := autopilotModalWidth(w)
 	iw := CardInnerWidth(mw, t)
-	chromeH := CardChromeRows(t)
-	viewH := maxInt(6, bodyH-chromeH-4) // reserve 4 lines for footer info box inside card
+	viewH := s.listViewH(bodyH)
 
-	type dispRow struct {
-		text   string
-		rowIdx int
-	}
-	var all []dispRow
-	lastSec := ""
-	curLine := 0
-	for i, r := range s.rows {
-		if r.section != lastSec {
-			if lastSec != "" {
-				all = append(all, dispRow{text: "", rowIdx: -1})
-			}
-			lastSec = r.section
-			all = append(all, dispRow{text: t.LaneHdr.Render(r.section), rowIdx: -1})
-		}
-		if i == s.cursor {
-			curLine = len(all)
-		}
-		valStr := s.valueDisplay(r.id)
-		lblW := maxInt(18, iw-lipgloss.Width(valStr)-6)
-		lbl := PadRightRunes(SanitizeText(r.label, ascii), lblW, ascii)
-		if i == s.cursor {
-			core := FitLineLeftRight(t.Bold.Render(lbl), valStr, maxInt(16, iw-2))
-			all = append(all, dispRow{text: t.RenderHighlightRow(iw, true, core), rowIdx: i})
-		} else {
-			core := FitLineLeftRight(t.Dim.Render(lbl), valStr, maxInt(16, iw-2))
-			all = append(all, dispRow{text: "  " + core, rowIdx: i})
-		}
-	}
-
-	scroll := keepCursorVisible(curLine, s.scroll, maxInt(1, viewH-1))
+	all, curLine := s.buildDisplayRows(iw)
+	scroll := s.scrollForCursor(all, curLine, viewH)
 	end := minInt(len(all), scroll+viewH)
 	var lines []string
 	for _, dr := range all[scroll:end] {
@@ -455,8 +677,11 @@ func (s SettingsModel) RenderOverlay(w, bodyH int) string {
 		lines = append(lines, "")
 	}
 
-	// Bottom live description + font telemetry panel inside card
+	// Bottom live description + optional 1-line Live Style Preview bar inside card
 	lines = append(lines, RenderHairline(t, iw))
+	if s.isAppearanceRow(s.cursor) {
+		lines = append(lines, s.renderStylePreviewBar(iw))
+	}
 	sel := s.rows[s.cursor]
 	desc := sel.desc
 	if sel.id == "theme" {
@@ -479,6 +704,7 @@ func (s SettingsModel) RenderOverlay(w, bodyH int) string {
 	if s.dirty && t.Mode == ModeColor {
 		meta = t.RenderPill("unsaved changes", t.PillSoftWarn)
 	}
+	meta = prependScrollRange(meta, scroll, viewH, len(all), t)
 	card := RenderTitledCard(IconPrefix(ic.Brand, "Preferences & Theme Studio"), meta, lines, mw, 0, t.BorderFocus, t.BorderFocusC, t)
 
 	cardLines := strings.Split(card, "\n")
@@ -525,12 +751,18 @@ func RenderSettingsSummaryCard(cur AppSettings, theme Theme, w int) string {
 	if cur.MaxWidth > 0 {
 		mw = fmt.Sprintf("%d cols", cur.MaxWidth)
 	}
+	quiet := cur.QuietStart + "-" + cur.QuietEnd
+	if cur.QuietStart == cur.QuietEnd {
+		quiet = "off"
+	}
 	lines := []string{
 		SanitizeText(fmt.Sprintf("%-22s  %s (%s)", "Theme", cur.Theme, ThemeDescription(cur.Theme)), ascii),
 		SanitizeText(fmt.Sprintf("%-22s  %s (%s)", "Brand Icon", cur.BrandIcon, BrandGlyphFor(cur.BrandIcon, theme.IconMode)), ascii),
 		SanitizeText(fmt.Sprintf("%-22s  %s", "Icons", cur.Icons), ascii),
 		SanitizeText(fmt.Sprintf("%-22s  %s  ·  max width: %s", "Layout Density", cur.UIDensity, mw), ascii),
 		SanitizeText(fmt.Sprintf("%-22s  %s · %s · bg %s", "Terminal & Font", fallbackStr(cur.TerminalSummary, "unknown"), cur.FontSummary, cur.BgHex), ascii),
+		SanitizeText(fmt.Sprintf("%-22s  mode=%s  cadence=every %dh  notify=%s  quiet=%s  min_batt=%d%%",
+			"Autopilot", fallbackStr(cur.ScheduleMode, "prefetch"), cur.ScheduleIntervalHours, fallbackStr(cur.NotifyPolicy, "actionable"), quiet, cur.MinBatteryPct), ascii),
 		SanitizeText(fmt.Sprintf("%-22s  defer_running=%v  touchid=%v  sparkle=%v  retry=%v  orphans=%v  notify=%v",
 			"Safety & Behavior", cur.DeferRunningApps, cur.PreferTouchID, cur.CheckSparkleUpdates, cur.AutoRetryTransient, cur.AutoRemoveOrphans, cur.Notify), ascii),
 		SanitizeText(fmt.Sprintf("%-22s  parallel=%d  fetch_jobs=%d  greedy=%s  node=%s  nvm_prune=%v",

@@ -32,11 +32,12 @@ type RosettaApp struct {
 	Arch string `json:"arch"` // "x86_64"
 }
 
-// HygieneReport aggregates deep machine hygiene checks (zero-cost local metadata + Mach-O + leaves).
+// HygieneReport aggregates deep machine hygiene checks (zero-cost local metadata + Mach-O + CellarGraph).
 type HygieneReport struct {
 	DeprecatedFormulae []DeprecatedBrewItem `json:"deprecated_formulae,omitempty"`
 	DeprecatedCasks    []DeprecatedBrewItem `json:"deprecated_casks,omitempty"`
 	RosettaApps        []RosettaApp         `json:"rosetta_apps,omitempty"`
+	RosettaGoTools     []string             `json:"rosetta_go_tools,omitempty"`
 	OrphanedLeaves     []string             `json:"orphaned_leaves,omitempty"`
 	StaleNvmVersions   []string             `json:"stale_nvm_versions,omitempty"`
 	DurationMs         int64                `json:"duration_ms"`
@@ -44,10 +45,10 @@ type HygieneReport struct {
 
 // TotalFindings counts actionable hygiene items across all sections.
 func (h HygieneReport) TotalFindings() int {
-	return len(h.DeprecatedFormulae) + len(h.DeprecatedCasks) + len(h.RosettaApps) + len(h.OrphanedLeaves) + len(h.StaleNvmVersions)
+	return len(h.DeprecatedFormulae) + len(h.DeprecatedCasks) + len(h.RosettaApps) + len(h.RosettaGoTools) + len(h.OrphanedLeaves) + len(h.StaleNvmVersions)
 }
 
-// RunDeepHygieneAudit runs all deep hygiene checks concurrently in ~0.5s.
+// RunDeepHygieneAudit runs all deep hygiene checks concurrently in ~50ms (pure Go, zero Ruby forks).
 func RunDeepHygieneAudit(ctx context.Context, r runner.Runner, cfg *config.Config, brew *BrewEnv) HygieneReport {
 	start := time.Now()
 	var rep HygieneReport
@@ -62,6 +63,7 @@ func RunDeepHygieneAudit(ctx context.Context, r runner.Runner, cfg *config.Confi
 		defer wg.Done()
 		if runtime.GOARCH == "arm64" {
 			rep.RosettaApps = ScanRosettaApps(cfg)
+			rep.RosettaGoTools = ScanRosettaGoBinaries(ctx, r, cfg)
 		}
 	}()
 	go func() {
@@ -232,10 +234,16 @@ func InspectMachOArch(binPath string) string {
 	}
 }
 
-// FindOrphanedBrewLeaves queries `brew autoremove --dry-run` for unneeded dependencies.
+// FindOrphanedBrewLeaves computes unneeded Homebrew leaf dependencies in <5ms via pure-Go
+// CellarGraph (INSTALL_RECEIPT.json + installed cask formula dependencies), falling back to
+// `brew autoremove --dry-run` only when the local Cellar cannot be read.
 func FindOrphanedBrewLeaves(ctx context.Context, r runner.Runner, brew *BrewEnv) []string {
 	if brew == nil {
 		return nil
+	}
+	if g := LoadCellarGraph(brew.Prefix); g != nil {
+		caskDeps := InstalledCaskFormulaDeps(brew.Prefix, LoadBrew7Catalog())
+		return g.OrphanedLeaves(caskDeps)
 	}
 	res := r.Run(ctx, runner.CmdSpec{
 		Name:    brew.Bin,
@@ -247,6 +255,35 @@ func FindOrphanedBrewLeaves(ctx context.Context, r runner.Runner, brew *BrewEnv)
 		return nil
 	}
 	return ParseAutoremoveDryRun(res.Output)
+}
+
+// ScanRosettaGoBinaries inspects $GOBIN in pure Go via debug/buildinfo + Mach-O to flag
+// x86_64/amd64 Go binaries running under Rosetta 2 on Apple Silicon Macs.
+func ScanRosettaGoBinaries(ctx context.Context, r runner.Runner, cfg *config.Config) []string {
+	gobin, _ := resolveGoEnvFast(ctx, r)
+	if gobin == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(gobin)
+	if err != nil {
+		return nil
+	}
+	var found []string
+	for _, e := range entries {
+		if e.IsDir() || (cfg != nil && cfg.IsIgnored(cfg.IgnoreGoTools, e.Name())) {
+			continue
+		}
+		full := filepath.Join(gobin, e.Name())
+		info, err := os.Stat(full)
+		if err != nil || info.Mode()&0o111 == 0 {
+			continue
+		}
+		if t, ok := ReadGoBinaryInfo(e.Name(), full); ok && (t.Arch == "amd64" || t.Arch == "x86_64") {
+			found = append(found, e.Name())
+		}
+	}
+	sort.Strings(found)
+	return found
 }
 
 // ParseAutoremoveDryRun extracts formula names from `brew autoremove --dry-run` output.

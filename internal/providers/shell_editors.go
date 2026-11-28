@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,144 +17,360 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 )
 
+// readGitShortHEAD resolves the 7-char HEAD commit hash directly from .git/HEAD and
+// .git/refs or .git/packed-refs in <0.1ms (zero git subprocess forks).
+func readGitShortHEAD(dir string) string {
+	gitDir := filepath.Join(dir, ".git")
+	if st, err := os.Stat(gitDir); err != nil {
+		return ""
+	} else if !st.IsDir() {
+		// Handle worktrees/submodules where .git is a file containing "gitdir: ...".
+		raw := readTrimmed(gitDir)
+		if after, ok := strings.CutPrefix(raw, "gitdir:"); ok {
+			p := strings.TrimSpace(after)
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(dir, p)
+			}
+			gitDir = p
+		}
+	}
+	head := readTrimmed(filepath.Join(gitDir, "HEAD"))
+	if head == "" {
+		return ""
+	}
+	sha := head
+	if ref, ok := strings.CutPrefix(head, "ref:"); ok {
+		ref = strings.TrimSpace(ref)
+		sha = readTrimmed(filepath.Join(gitDir, filepath.FromSlash(ref)))
+		if sha == "" {
+			sha = lookupPackedRef(filepath.Join(gitDir, "packed-refs"), ref)
+		}
+	}
+	sha = strings.TrimSpace(sha)
+	if len(sha) < 7 {
+		return ""
+	}
+	return sha[:7]
+}
+
+func lookupPackedRef(packedPath, ref string) string {
+	data, err := os.ReadFile(packedPath)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "^") {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) >= 2 && f[1] == ref {
+			return f[0]
+		}
+	}
+	return ""
+}
+
+func gitShortHEAD(ctx context.Context, r runner.Runner, dir string) string {
+	if h := readGitShortHEAD(dir); h != "" {
+		return h
+	}
+	return firstLine(r.Run(ctx, runner.CmdSpec{
+		Name: "git", Args: []string{"-C", dir, "rev-parse", "--short", "HEAD"}, Timeout: 5 * time.Second,
+	}).Output)
+}
+
+func hasAnyShellPluginManager(r runner.Runner, cfg *config.Config) bool {
+	if !cfg.UpdateOMZ {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(cfg.ZSHDir, ".git")); err == nil {
+		return true
+	}
+	home, _ := os.UserHomeDir()
+	if home == "" {
+		return false
+	}
+	if _, err := r.LookPath("antidote"); err == nil {
+		if _, err := os.Stat(filepath.Join(home, ".zsh_plugins.txt")); err == nil {
+			return true
+		}
+	}
+	if _, err := r.LookPath("sheldon"); err == nil {
+		if _, err := os.Stat(filepath.Join(home, ".config", "sheldon", "plugins.toml")); err == nil {
+			return true
+		}
+	}
+	if _, err := r.LookPath("fish"); err == nil {
+		if _, err := os.Stat(filepath.Join(home, ".config", "fish", "fish_plugins")); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 func shellPluginsStep() *engine.Step {
 	return &engine.Step{
 		ID:        "shell-plugins",
-		Name:      "oh-my-zsh & shell plugins",
-		ShortName: "oh-my-zsh",
+		Name:      "Shell plugins (oh-my-zsh / antidote / sheldon / fisher)",
+		ShortName: "Shell plugins",
 		Lane:      state.LaneToolchains,
+		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateOMZ {
 				sc.Note("Skipped (update_omz = false)")
 				sc.SetHeadline("skipped")
 				return
 			}
+			home, _ := os.UserHomeDir()
+			var parts []string
+			foundAny := false
+
+			// 1. oh-my-zsh + git-backed custom plugins/themes.
 			zshDir := sc.Config.ZSHDir
-			if _, err := os.Stat(filepath.Join(zshDir, ".git")); err != nil {
-				sc.Note("oh-my-zsh not installed")
+			if _, err := os.Stat(filepath.Join(zshDir, ".git")); err == nil {
+				foundAny = true
+				before := gitShortHEAD(ctx, sc.Runner, zshDir)
+				if sc.DryRun {
+					sc.OK("oh-my-zsh at " + before + " (dry-run)")
+					parts = append(parts, "oh-my-zsh "+before)
+				} else {
+					res := sc.RunCmd(ctx, runner.CmdSpec{
+						Name:    "zsh",
+						Args:    []string{"-f", filepath.Join(zshDir, "tools", "upgrade.sh")},
+						Env:     []string{"ZSH=" + zshDir},
+						Timeout: 90 * time.Second,
+					})
+					after := gitShortHEAD(ctx, sc.Runner, zshDir)
+					if res.ExitCode == 0 {
+						sc.OK("oh-my-zsh at " + after)
+						if before != "" && after != "" && before != after {
+							sc.AddChange(state.Change{Group: "oh-my-zsh", Old: before, New: after})
+							parts = append(parts, fmt.Sprintf("oh-my-zsh %s -> %s", before, after))
+						} else {
+							sc.AddCurrent("oh-my-zsh", after)
+							parts = append(parts, fmt.Sprintf("oh-my-zsh %s", after))
+						}
+					} else {
+						sc.Warn("oh-my-zsh upgrade failed: " + firstErrorLine(res.Output, res.ExitCode))
+						sc.AddFix("omz update")
+						parts = append(parts, "oh-my-zsh failed")
+					}
+				}
+
+				var repos []string
+				for _, pat := range []string{
+					filepath.Join(zshDir, "custom", "plugins", "*"),
+					filepath.Join(zshDir, "custom", "themes", "*"),
+				} {
+					matches, _ := filepath.Glob(pat)
+					for _, m := range matches {
+						if _, err := os.Stat(filepath.Join(m, ".git")); err == nil {
+							repos = append(repos, m)
+						}
+					}
+				}
+				if len(repos) > 0 && !sc.DryRun {
+					pu, pc, fn := pullGitReposParallel(ctx, sc, "oh-my-zsh", repos)
+					if pu > 0 {
+						parts = append(parts, plural(pu, "plugin", "plugins")+" updated")
+					}
+					if pc > 0 && pu == 0 {
+						parts = append(parts, plural(pc, "plugin", "plugins")+" current")
+					}
+					if fn > 0 {
+						parts = append(parts, fmt.Sprintf("%d failed", fn))
+					}
+				}
+			}
+
+			// 2. antidote (~/.zsh_plugins.txt).
+			if home != "" {
+				if _, err := sc.Runner.LookPath("antidote"); err == nil {
+					if _, err := os.Stat(filepath.Join(home, ".zsh_plugins.txt")); err == nil {
+						foundAny = true
+						if sc.DryRun {
+							sc.OK("antidote detected (dry-run)")
+							parts = append(parts, "antidote (dry-run)")
+						} else {
+							res := sc.RunCmd(ctx, runner.CmdSpec{Name: "antidote", Args: []string{"update"}, Timeout: 90 * time.Second})
+							if res.ExitCode == 0 {
+								sc.OK("antidote plugins updated")
+								parts = append(parts, "antidote updated")
+							} else {
+								sc.Warn("antidote update failed: " + firstErrorLine(res.Output, res.ExitCode))
+								sc.AddFix("antidote update")
+								parts = append(parts, "antidote failed")
+							}
+						}
+					}
+				}
+
+				// 3. sheldon (~/.config/sheldon/plugins.toml).
+				if _, err := sc.Runner.LookPath("sheldon"); err == nil {
+					if _, err := os.Stat(filepath.Join(home, ".config", "sheldon", "plugins.toml")); err == nil {
+						foundAny = true
+						if sc.DryRun {
+							sc.OK("sheldon detected (dry-run)")
+							parts = append(parts, "sheldon (dry-run)")
+						} else {
+							res := sc.RunCmd(ctx, runner.CmdSpec{Name: "sheldon", Args: []string{"lock", "--update"}, Timeout: 90 * time.Second})
+							if res.ExitCode == 0 {
+								sc.OK("sheldon plugins updated")
+								parts = append(parts, "sheldon updated")
+							} else {
+								sc.Warn("sheldon lock --update failed: " + firstErrorLine(res.Output, res.ExitCode))
+								sc.AddFix("sheldon lock --update")
+								parts = append(parts, "sheldon failed")
+							}
+						}
+					}
+				}
+
+				// 4. fisher (~/.config/fish/fish_plugins).
+				if _, err := sc.Runner.LookPath("fish"); err == nil {
+					if _, err := os.Stat(filepath.Join(home, ".config", "fish", "fish_plugins")); err == nil {
+						foundAny = true
+						if sc.DryRun {
+							sc.OK("fisher detected (dry-run)")
+							parts = append(parts, "fisher (dry-run)")
+						} else {
+							res := sc.RunCmd(ctx, runner.CmdSpec{Name: "fish", Args: []string{"-c", "fisher update"}, Timeout: 90 * time.Second})
+							if res.ExitCode == 0 {
+								sc.OK("fisher plugins updated")
+								parts = append(parts, "fisher updated")
+							} else {
+								sc.Warn("fisher update failed: " + firstErrorLine(res.Output, res.ExitCode))
+								sc.AddFix(`fish -c "fisher update"`)
+								parts = append(parts, "fisher failed")
+							}
+						}
+					}
+				}
+			}
+
+			if !foundAny {
+				sc.Note("No shell plugin manager detected")
 				sc.SetHeadline("not installed")
 				return
 			}
-
-			gitHead := func(dir string) string {
-				return firstLine(sc.Runner.Run(ctx, runner.CmdSpec{
-					Name: "git", Args: []string{"-C", dir, "rev-parse", "--short", "HEAD"}, Timeout: 5 * time.Second,
-				}).Output)
-			}
-
-			before := gitHead(zshDir)
-			var hl string
-			if sc.DryRun {
-				sc.OK("oh-my-zsh at " + before + " (dry-run)")
-				hl = "oh-my-zsh " + before
-			} else {
-				res := sc.RunCmd(ctx, runner.CmdSpec{
-					Name:    "zsh",
-					Args:    []string{"-f", filepath.Join(zshDir, "tools", "upgrade.sh")},
-					Env:     []string{"ZSH=" + zshDir},
-					Timeout: 90 * time.Second,
-				})
-				after := gitHead(zshDir)
-				if res.ExitCode == 0 {
-					sc.OK("oh-my-zsh at " + after)
-					if before != "" && after != "" && before != after {
-						sc.AddChange(state.Change{Group: "oh-my-zsh", Old: before, New: after})
-						hl = fmt.Sprintf("oh-my-zsh %s -> %s", before, after)
-					} else {
-						sc.AddCurrent("oh-my-zsh", after)
-						hl = fmt.Sprintf("oh-my-zsh %s (current)", after)
-					}
-				} else {
-					sc.Warn("oh-my-zsh upgrade failed: " + firstErrorLine(res.Output, res.ExitCode))
-					sc.AddFix("omz update")
-					hl = "oh-my-zsh upgrade failed"
-				}
-			}
-
-			// Dynamically discover all git-backed custom plugins & themes (and tmux TPM if present).
-			var repos []string
-			for _, pat := range []string{
-				filepath.Join(zshDir, "custom", "plugins", "*"),
-				filepath.Join(zshDir, "custom", "themes", "*"),
-			} {
-				matches, _ := filepath.Glob(pat)
-				for _, m := range matches {
-					if _, err := os.Stat(filepath.Join(m, ".git")); err == nil {
-						repos = append(repos, m)
-					}
-				}
-			}
-			home, _ := os.UserHomeDir()
-			if tpmMatches, _ := filepath.Glob(filepath.Join(home, ".tmux", "plugins", "*")); len(tpmMatches) > 0 {
-				for _, m := range tpmMatches {
-					if _, err := os.Stat(filepath.Join(m, ".git")); err == nil {
-						repos = append(repos, m)
-					}
-				}
-			}
-
-			if len(repos) > 0 && !sc.DryRun {
-				var (
-					mu      sync.Mutex
-					wg      sync.WaitGroup
-					pu, pc  int
-					failedN int
-				)
-				for _, dir := range repos {
-					wg.Add(1)
-					go func(d string) {
-						defer wg.Done()
-						nm := filepath.Base(d)
-						b := gitHead(d)
-						r := sc.RunCmd(ctx, runner.CmdSpec{Name: "git", Args: []string{"-C", d, "pull", "--ff-only", "-q"}, Timeout: 60 * time.Second})
-						a := gitHead(d)
-						mu.Lock()
-						defer mu.Unlock()
-						if r.ExitCode == 0 {
-							if b != "" && a != "" && b != a {
-								sc.OK(fmt.Sprintf("%s %s -> %s", nm, b, a))
-								sc.AddChange(state.Change{Group: "oh-my-zsh", Name: nm, Old: b, New: a})
-								pu++
-							} else {
-								sc.OK(fmt.Sprintf("%s current (%s)", nm, a))
-								sc.AddCurrent(nm, a)
-								pc++
-							}
-						} else {
-							sc.Warn(fmt.Sprintf("%s git pull failed", nm))
-							sc.AddFix(fmt.Sprintf("git -C %q pull --ff-only", d))
-							failedN++
-						}
-					}(dir)
-				}
-				wg.Wait()
-				if pu > 0 {
-					hl += " · " + plural(pu, "plugin", "plugins") + " updated"
-				}
-				if pc > 0 {
-					hl += " · " + plural(pc, "plugin", "plugins") + " current"
-				}
-				if failedN > 0 {
-					hl += fmt.Sprintf(" · %d failed", failedN)
-				}
-			}
-			sc.SetHeadline(hl)
+			sc.SetHeadline(strings.Join(parts, " · "))
 		},
 	}
 }
 
+func discoverTmuxPluginRepos() []string {
+	home, _ := os.UserHomeDir()
+	if home == "" {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var repos []string
+	for _, pat := range []string{
+		filepath.Join(home, ".tmux", "plugins", "*"),
+		filepath.Join(home, ".config", "tmux", "plugins", "*"),
+	} {
+		matches, _ := filepath.Glob(pat)
+		for _, m := range matches {
+			if _, err := os.Stat(filepath.Join(m, ".git")); err == nil && !seen[m] {
+				seen[m] = true
+				repos = append(repos, m)
+			}
+		}
+	}
+	sort.Strings(repos)
+	return repos
+}
+
+// tmuxPluginsStep updates ~/.tmux/plugins/* and ~/.config/tmux/plugins/* independently of oh-my-zsh.
+func tmuxPluginsStep() *engine.Step {
+	return &engine.Step{
+		ID:             "tmux-plugins",
+		Name:           "tmux plugins (TPM)",
+		ShortName:      "tmux plugins",
+		Lane:           state.LaneToolchains,
+		Autonomy:       engine.AutonomySafe,
+		AutoDiscovered: true,
+		Detect: func(_ context.Context, _ runner.Runner, _ *config.Config) bool {
+			return len(discoverTmuxPluginRepos()) > 0
+		},
+		Run: func(ctx context.Context, sc *engine.StepContext) {
+			repos := discoverTmuxPluginRepos()
+			if len(repos) == 0 {
+				sc.Note("No tmux TPM plugin repos found")
+				sc.SetHeadline("none installed")
+				return
+			}
+			if sc.DryRun {
+				sc.OK(fmt.Sprintf("%d tmux plugin repos detected (dry-run)", len(repos)))
+				sc.SetHeadline(fmt.Sprintf("%d plugins (dry-run)", len(repos)))
+				return
+			}
+			pu, pc, fn := pullGitReposParallel(ctx, sc, "tmux plugins", repos)
+			var parts []string
+			if pu > 0 {
+				parts = append(parts, plural(pu, "plugin", "plugins")+" updated")
+			}
+			if pc > 0 {
+				parts = append(parts, plural(pc, "plugin", "plugins")+" current")
+			}
+			if fn > 0 {
+				parts = append(parts, fmt.Sprintf("%d failed", fn))
+			}
+			sc.SetHeadline(strings.Join(parts, " · "))
+		},
+	}
+}
+
+func pullGitReposParallel(ctx context.Context, sc *engine.StepContext, group string, repos []string) (updated, current, failed int) {
+	var (
+		mu sync.Mutex
+		wg sync.WaitGroup
+	)
+	for _, dir := range repos {
+		wg.Add(1)
+		go func(d string) {
+			defer wg.Done()
+			nm := filepath.Base(d)
+			b := gitShortHEAD(ctx, sc.Runner, d)
+			r := sc.RunCmd(ctx, runner.CmdSpec{Name: "git", Args: []string{"-C", d, "pull", "--ff-only", "-q"}, Timeout: 60 * time.Second})
+			a := gitShortHEAD(ctx, sc.Runner, d)
+			mu.Lock()
+			defer mu.Unlock()
+			if r.ExitCode == 0 {
+				if b != "" && a != "" && b != a {
+					sc.OK(fmt.Sprintf("%s %s -> %s", nm, b, a))
+					sc.AddChange(state.Change{Group: group, Name: nm, Old: b, New: a})
+					updated++
+				} else {
+					sc.OK(fmt.Sprintf("%s current (%s)", nm, a))
+					sc.AddCurrent(nm, a)
+					current++
+				}
+			} else {
+				sc.Warn(fmt.Sprintf("%s git pull failed", nm))
+				sc.AddFix(fmt.Sprintf("git -C %q pull --ff-only", d))
+				failed++
+			}
+		}(dir)
+	}
+	wg.Wait()
+	return updated, current, failed
+}
+
 type editorCLI struct {
-	Bin   string
-	Label string
+	Bin    string
+	Label  string
+	ExtDir string // relative to $HOME, e.g. ".vscode/extensions"
 }
 
 var knownEditors = []editorCLI{
-	{Bin: "code", Label: "VS Code"},
-	{Bin: "code-insiders", Label: "VS Code Insiders"},
-	{Bin: "cursor", Label: "Cursor"},
-	{Bin: "windsurf", Label: "Windsurf"},
-	{Bin: "antigravity", Label: "Antigravity"},
-	{Bin: "codium", Label: "VSCodium"},
+	{Bin: "code", Label: "VS Code", ExtDir: ".vscode/extensions"},
+	{Bin: "code-insiders", Label: "VS Code Insiders", ExtDir: ".vscode-insiders/extensions"},
+	{Bin: "cursor", Label: "Cursor", ExtDir: ".cursor/extensions"},
+	{Bin: "windsurf", Label: "Windsurf", ExtDir: ".windsurf/extensions"},
+	{Bin: "antigravity", Label: "Antigravity", ExtDir: ".antigravity/extensions"},
+	{Bin: "codium", Label: "VSCodium", ExtDir: ".vscode-oss/extensions"},
 }
 
 func editorExtensionsStep() *engine.Step {
@@ -162,6 +379,7 @@ func editorExtensionsStep() *engine.Step {
 		Name:      "Editor extensions (auto-detected)",
 		ShortName: "Editor extensions",
 		Lane:      state.LaneToolchains,
+		Autonomy:  engine.AutonomyIdleOnly,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateEditorExtensions {
 				sc.Note("Skipped (update_editor_extensions = false)")
@@ -171,7 +389,6 @@ func editorExtensionsStep() *engine.Step {
 			var active []editorCLI
 			for _, ed := range knownEditors {
 				if _, err := sc.Runner.LookPath(ed.Bin); err == nil {
-					// Confirm CLI supports --update-extensions (some shims don't).
 					h := sc.Runner.Run(ctx, runner.CmdSpec{Name: ed.Bin, Args: []string{"--help"}, Timeout: 5 * time.Second})
 					if strings.Contains(h.Output, "--update-extensions") {
 						active = append(active, ed)
@@ -197,7 +414,7 @@ func editorExtensionsStep() *engine.Step {
 				wg.Add(1)
 				go func(idx int, e editorCLI) {
 					defer wg.Done()
-					before := listEditorExts(ctx, sc.Runner, e.Bin)
+					before := listEditorExts(ctx, sc.Runner, e)
 					if len(before) == 0 || sc.DryRun {
 						results[idx] = edResult{ed: e, total: len(before)}
 						return
@@ -212,7 +429,7 @@ func editorExtensionsStep() *engine.Step {
 						results[idx] = edResult{ed: e, total: len(before), failed: true, errMsg: firstErrorLine(r.Output, r.ExitCode)}
 						return
 					}
-					after := listEditorExts(ctx, sc.Runner, e.Bin)
+					after := listEditorExts(ctx, sc.Runner, e)
 					var ups []state.Change
 					for id, newV := range after {
 						if oldV, ok := before[id]; ok && oldV != newV {
@@ -260,13 +477,48 @@ func editorExtensionsStep() *engine.Step {
 	}
 }
 
-func listEditorExts(ctx context.Context, r runner.Runner, bin string) map[string]string {
-	res := r.Run(ctx, runner.CmdSpec{Name: bin, Args: []string{"--list-extensions", "--show-versions"}, Timeout: 20 * time.Second})
+// readEditorExtensionsJSON reads extension IDs & versions from ~/.<editor>/extensions/extensions.json
+// in <1ms without spawning an Electron CLI process.
+func readEditorExtensionsJSON(extDirRel string) (map[string]string, bool) {
+	if extDirRel == "" {
+		return nil, false
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return nil, false
+	}
+	data, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(extDirRel), "extensions.json"))
+	if err != nil {
+		return nil, false
+	}
+	var list []struct {
+		Identifier struct {
+			ID string `json:"id"`
+		} `json:"identifier"`
+		Version string `json:"version"`
+	}
+	if json.Unmarshal(data, &list) != nil {
+		return nil, false
+	}
+	out := make(map[string]string, len(list))
+	for _, it := range list {
+		if id := strings.TrimSpace(it.Identifier.ID); id != "" && strings.TrimSpace(it.Version) != "" {
+			out[strings.ToLower(id)] = strings.TrimSpace(it.Version)
+		}
+	}
+	return out, true
+}
+
+func listEditorExts(ctx context.Context, r runner.Runner, ed editorCLI) map[string]string {
+	if fast, ok := readEditorExtensionsJSON(ed.ExtDir); ok {
+		return fast
+	}
+	res := r.Run(ctx, runner.CmdSpec{Name: ed.Bin, Args: []string{"--list-extensions", "--show-versions"}, Timeout: 20 * time.Second})
 	out := make(map[string]string)
 	for _, line := range strings.Split(res.Output, "\n") {
 		line = strings.TrimSpace(line)
 		if id, ver, ok := strings.Cut(line, "@"); ok && id != "" {
-			out[id] = ver
+			out[strings.ToLower(id)] = ver
 		}
 	}
 	return out
@@ -278,6 +530,7 @@ func nvimLazyStep() *engine.Step {
 		Name:           "Neovim plugins (lazy.nvim)",
 		ShortName:      "Neovim plugins",
 		Lane:           state.LaneToolchains,
+		Autonomy:       engine.AutonomyIdleOnly,
 		AutoDiscovered: true,
 		Detect: func(ctx context.Context, r runner.Runner, cfg *config.Config) bool {
 			if _, err := r.LookPath("nvim"); err != nil {

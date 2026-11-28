@@ -1,94 +1,407 @@
 package automate
 
 import (
+	"context"
 	"encoding/xml"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
 )
 
-func TestBuildLaunchdPlistInterval(t *testing.T) {
-	sc := config.ScheduleConfig{Mode: "prefetch", IntervalHours: 6, Hour: -1}
-	plist := BuildLaunchdPlist("/Users/test/.local/bin/macup", sc, "/Users/test/Library/Logs/macup")
-	var parsed interface{}
+type mockRunner struct {
+	mu      sync.Mutex
+	calls   []string
+	handler func(spec runner.CmdSpec) runner.Result
+	paths   map[string]string
+}
+
+func (m *mockRunner) Run(_ context.Context, spec runner.CmdSpec) runner.Result {
+	m.mu.Lock()
+	m.calls = append(m.calls, spec.Name+" "+strings.Join(spec.Args, " "))
+	h := m.handler
+	m.mu.Unlock()
+	if h != nil {
+		return h(spec)
+	}
+	return runner.Result{ExitCode: 0}
+}
+
+func (m *mockRunner) LookPath(file string) (string, error) {
+	if m.paths != nil {
+		if p, ok := m.paths[file]; ok {
+			return p, nil
+		}
+	}
+	return "/usr/bin/" + file, nil
+}
+
+func (m *mockRunner) BaseEnv() []string { return nil }
+
+func (m *mockRunner) recordedCalls() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.calls...)
+}
+
+func TestBuildLaunchdPlistFastTickAndNoWatchPaths(t *testing.T) {
+	sc := config.ScheduleConfig{Mode: "smart-apply", IntervalHours: 6, Hour: -1}
+	plist := BuildLaunchdPlist("/opt/homebrew/bin/macup", sc, "/Users/test/Library/Logs/macup")
+	var parsed any
 	if err := xml.Unmarshal([]byte(plist), &parsed); err != nil {
 		t.Fatalf("generated plist is not valid XML: %v\n%s", err, plist)
 	}
 	for _, want := range []string{
 		"<string>dev.macup.agent</string>",
-		"<string>prefetch</string>",
+		"<string>/opt/homebrew/bin/macup</string>",
+		"<string>daemon</string>",
 		"<key>StartInterval</key>",
-		"<integer>21600</integer>",
+		"<integer>900</integer>",
+		"<key>ThrottleInterval</key>",
+		"<integer>120</integer>",
 		"<key>LowPriorityIO</key>",
+		"<key>LowPriorityBackgroundIO</key>",
 		"<string>Background</string>",
 	} {
 		if !strings.Contains(plist, want) {
 			t.Errorf("plist missing %q", want)
 		}
 	}
-}
-
-func TestBuildLaunchdPlistCalendar(t *testing.T) {
-	sc := config.ScheduleConfig{Mode: "safe-apply", Hour: 8, Minute: 30}
-	plist := BuildLaunchdPlist("/Users/test/.local/bin/macup", sc, "/Users/test/Library/Logs/macup")
-	var parsed interface{}
-	if err := xml.Unmarshal([]byte(plist), &parsed); err != nil {
-		t.Fatalf("generated calendar plist is not valid XML: %v", err)
-	}
-	for _, want := range []string{
-		"<string>safe-apply</string>",
-		"<key>StartCalendarInterval</key>",
-		"<integer>8</integer>",
-		"<integer>30</integer>",
-	} {
-		if !strings.Contains(plist, want) {
-			t.Errorf("calendar plist missing %q", want)
+	for _, forbid := range []string{"WatchPaths", "--mode", "safe-apply", "smart-apply", "/Cellar/"} {
+		if strings.Contains(plist, forbid) {
+			t.Errorf("plist must not contain %q", forbid)
 		}
 	}
 }
 
-func TestParsePmsetBatteryAndLowPower(t *testing.T) {
-	acOut := "Now drawing from 'AC Power'\n -InternalBattery-0 (id=123)\t88%; charging; 0:30 remaining\n"
-	if ac, pct := ParsePmsetBattery(acOut); !ac || pct != 88 {
-		t.Errorf("AC parse = (%v, %d), want (true, 88)", ac, pct)
+func TestPlistPathEnvOverrideAndInspectStaleCellar(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MACUP_LAUNCHAGENTS_DIR", dir)
+	wantPath := filepath.Join(dir, AgentLabel+".plist")
+	if got := PlistPath(); got != wantPath {
+		t.Fatalf("PlistPath() = %q, want %q", got, wantPath)
 	}
-	battOut := "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=123)\t32%; discharging; 2:10 remaining\n"
-	if ac, pct := ParsePmsetBattery(battOut); ac || pct != 32 {
-		t.Errorf("Battery parse = (%v, %d), want (false, 32)", ac, pct)
+
+	legacy := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>ProgramArguments</key><array><string>/opt/homebrew/Cellar/macup/5.1.0/bin/macup</string><string>daemon</string></array>
+<key>StartInterval</key><integer>21600</integer>
+</dict></plist>`
+	if err := os.WriteFile(wantPath, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	deskOut := "Now drawing from 'AC Power'\n"
-	if ac, pct := ParsePmsetBattery(deskOut); !ac || pct != -1 {
-		t.Errorf("Desktop parse = (%v, %d), want (true, -1)", ac, pct)
+
+	mr := &mockRunner{
+		handler: func(spec runner.CmdSpec) runner.Result {
+			if spec.Name == "launchctl" && len(spec.Args) > 0 && spec.Args[0] == "print" {
+				return runner.Result{ExitCode: 0, Output: "  pid = 4242\n  last exit code = 0\n"}
+			}
+			if spec.Name == "launchctl" && len(spec.Args) > 0 && spec.Args[0] == "print-disabled" {
+				return runner.Result{ExitCode: 0, Output: `  "dev.macup.agent" => enabled`}
+			}
+			return runner.Result{ExitCode: 0}
+		},
 	}
-	if !ParseLowPowerMode("System-wide power settings:\n lowpowermode         1\n") {
-		t.Errorf("expected Low Power Mode true")
+
+	sc := config.ScheduleConfig{Mode: "smart-apply", Hour: 8, Minute: 30}
+	info := InspectAgent(context.Background(), mr, dir, sc)
+	if !info.Installed || !info.Loaded || info.Paused {
+		t.Fatalf("unexpected inspect flags: %+v", info)
 	}
-	if ParseLowPowerMode("System-wide power settings:\n lowpowermode         0\n") {
-		t.Errorf("expected Low Power Mode false")
+	if !info.StalePath {
+		t.Errorf("expected StalePath=true for Cellar plist binary %q", info.BinaryPath)
+	}
+	if info.Mode != "smart-apply" || info.Schedule != "daily at 08:30" || info.PID != 4242 {
+		t.Errorf("unexpected inspect values: %+v", info)
 	}
 }
 
-func TestParseExpensiveInterface(t *testing.T) {
-	if !ParseExpensiveInterface("IsExpensive : TRUE\n", "") {
-		t.Errorf("expected expensive true")
+func TestResolveStableBinaryPath(t *testing.T) {
+	if got := ResolveStableBinaryPath("/opt/homebrew/bin/macup"); got != "/opt/homebrew/bin/macup" {
+		t.Errorf("stable brew path changed: %q", got)
 	}
-	if !ParseExpensiveInterface("", "Current Wi-Fi Network: Harvey's iPhone") {
-		t.Errorf("expected iPhone hotspot true")
-	}
-	if ParseExpensiveInterface("IsExpensive : FALSE\n", "Current Wi-Fi Network: HomeFiber5G") {
-		t.Errorf("expected normal Wi-Fi false")
+	tmp := filepath.Join(t.TempDir(), "custom-macup")
+	if got := ResolveStableBinaryPath(tmp); got != tmp {
+		t.Errorf("custom path changed: %q", got)
 	}
 }
 
-func TestDetectActiveCall(t *testing.T) {
-	if got := DetectActiveCall("/Applications/zoom.us.app/Contents/Frameworks/CptHost\n"); got != "Zoom meeting" {
-		t.Errorf("expected Zoom meeting, got %q", got)
+func TestRotateDaemonLog(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "daemon.log")
+	small := strings.Repeat("a", 100)
+	if err := os.WriteFile(logPath, []byte(small), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if got := DetectActiveCall("/System/Applications/FaceTime.app/Contents/MacOS/FaceTime\n"); got != "FaceTime" {
-		t.Errorf("expected FaceTime, got %q", got)
+	rotated, err := RotateDaemonLog(logPath, 200)
+	if err != nil || rotated {
+		t.Fatalf("small log should not rotate: rotated=%v err=%v", rotated, err)
 	}
-	if got := DetectActiveCall("/Applications/Slack.app/Contents/MacOS/Slack\n/Applications/Cursor.app/Contents/MacOS/Cursor\n"); got != "" {
-		t.Errorf("expected no active call for idle apps, got %q", got)
+
+	big := strings.Repeat("log line\n", 50)
+	if err := os.WriteFile(logPath, []byte(big), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rotated, err = RotateDaemonLog(logPath, 200)
+	if err != nil || !rotated {
+		t.Fatalf("big log should rotate: rotated=%v err=%v", rotated, err)
+	}
+	if st, err := os.Stat(logPath); err != nil || st.Size() != 0 {
+		t.Fatalf("expected truncated daemon.log size=0, got %v err=%v", st, err)
+	}
+	arch, err := os.ReadFile(logPath + ".1")
+	if err != nil || string(arch) != big {
+		t.Fatalf("expected rotated archive to match original content")
+	}
+}
+
+func TestNotificationEngine(t *testing.T) {
+	// Overnight quiet hours 22:00..08:00.
+	t23 := time.Date(2026, 11, 28, 23, 30, 0, 0, time.Local)
+	t07 := time.Date(2026, 11, 29, 7, 15, 0, 0, time.Local)
+	t14 := time.Date(2026, 11, 28, 14, 0, 0, 0, time.Local)
+	if !InQuietHours(t23, "22:00", "08:00") || !InQuietHours(t07, "22:00", "08:00") {
+		t.Errorf("expected 23:30 and 07:15 inside 22:00..08:00")
+	}
+	if InQuietHours(t14, "22:00", "08:00") {
+		t.Errorf("expected 14:00 outside quiet hours")
+	}
+	if InQuietHours(t23, "22:00", "22:00") {
+		t.Errorf("equal start/end should disable quiet hours")
+	}
+
+	items := []ActionableItem{
+		{Kind: "formula", Name: "node", Version: "24.0.0", Reason: "major bump", Critical: true},
+		{Kind: "cask", Name: "slack", Version: "4.42", Reason: "outdated cask"},
+	}
+
+	// Quiet hours blocks background notification.
+	d := DecideNotification(NotifyInput{
+		Policy: "actionable", QuietStart: "22:00", QuietEnd: "08:00", Now: t23, ActionableItems: items,
+	})
+	if d.Send || d.Reason != "quiet hours" {
+		t.Errorf("expected quiet hours suppression, got %+v", d)
+	}
+
+	// Interactive fast run (<15s) suppressed.
+	d = DecideNotification(NotifyInput{
+		Policy: "actionable", Now: t14, IsInteractive: true, RunDurationSec: 8, ActionableItems: items,
+	})
+	if d.Send || d.Reason != "interactive fast run" {
+		t.Errorf("expected fast interactive suppression, got %+v", d)
+	}
+
+	// Daytime actionable sends with stable SHA-256 hash; duplicate hash suppresses repeat.
+	d1 := DecideNotification(NotifyInput{
+		Policy: "actionable", QuietStart: "22:00", QuietEnd: "08:00", Now: t14, ActionableItems: items, AutoAppliedCount: 3,
+	})
+	if !d1.Send || d1.Hash == "" || !strings.Contains(d1.Body, "Auto-updated 3") {
+		t.Fatalf("expected send on first actionable pass, got %+v", d1)
+	}
+	d2 := DecideNotification(NotifyInput{
+		Policy: "actionable", QuietStart: "22:00", QuietEnd: "08:00", Now: t14.Add(time.Hour), LastHash: d1.Hash, ActionableItems: items,
+	})
+	if d2.Send || d2.Reason != "duplicate fingerprint" {
+		t.Errorf("expected dedup on identical fingerprint, got %+v", d2)
+	}
+
+	// Critical-only skips non-critical items.
+	dCrit := DecideNotification(NotifyInput{
+		Policy: "critical", Now: t14, ActionableItems: []ActionableItem{{Kind: "cask", Name: "slack", Reason: "minor"}},
+	})
+	if dCrit.Send {
+		t.Errorf("critical policy should suppress non-critical items: %+v", dCrit)
+	}
+
+	// Weekly cooldown enforces 7d gap unless rollback alert.
+	dWeek := DecideNotification(NotifyInput{
+		Policy: "weekly", Now: t14, LastNotifyAt: t14.Add(-24 * time.Hour), ActionableItems: items,
+	})
+	if dWeek.Send {
+		t.Errorf("weekly policy should suppress within 7d: %+v", dWeek)
+	}
+
+	// Synchronous SendNotification runs osascript with safe argv.
+	mr := &mockRunner{}
+	if err := SendNotification(context.Background(), mr, "macup", "2 ready"); err != nil {
+		t.Fatalf("SendNotification failed: %v", err)
+	}
+	if calls := mr.recordedCalls(); len(calls) != 1 || !strings.Contains(calls[0], "osascript") {
+		t.Errorf("expected synchronous osascript call, got %v", calls)
+	}
+}
+
+func TestPolicyEngineAndExplain(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.Local)
+	rules := state.NewRuleSet()
+	rules.SetSnooze(state.SnoozeRule{Key: state.RuleKey("formula", "gh"), Until: now.Add(24 * time.Hour)})
+	rules.SetPolicy(state.RuleKey("formula", "node"), state.PolicyAlwaysAuto)
+
+	ds := state.NewDaemonState()
+	ds.RecordStrike(state.RuleKey("formula", "jq"), "1.8.0", "dyld missing", true, now)
+
+	smartSC := config.ScheduleConfig{Mode: "smart-apply", AppQuitGraceMin: 5}
+
+	cases := []struct {
+		name string
+		in   PolicyInput
+		want PolicyAction
+	}{
+		{
+			name: "quarantined skipped",
+			in:   PolicyInput{Name: "jq", Kind: "formula", OldVer: "1.7.1", NewVer: "1.8.0", Schedule: smartSC, Rules: rules, Daemon: ds, Now: now},
+			want: ActionSkipQuarantined,
+		},
+		{
+			name: "quarantine lifts on newer upstream version",
+			in:   PolicyInput{Name: "jq", Kind: "formula", OldVer: "1.7.1", NewVer: "1.8.1", Schedule: smartSC, Rules: rules, Daemon: ds, Now: now},
+			want: ActionAutoApply,
+		},
+		{
+			name: "snoozed skipped",
+			in:   PolicyInput{Name: "gh", Kind: "formula", OldVer: "2.60.0", NewVer: "2.61.0", Schedule: smartSC, Rules: rules, Daemon: ds, Now: now},
+			want: ActionSkipSnoozed,
+		},
+		{
+			name: "always-auto overrides major bump",
+			in:   PolicyInput{Name: "node", Kind: "formula", OldVer: "22.1.0", NewVer: "24.0.0", Schedule: smartSC, Rules: rules, Daemon: ds, Now: now},
+			want: ActionAutoApply,
+		},
+		{
+			name: "major bump deferred by default",
+			in:   PolicyInput{Name: "ripgrep", Kind: "formula", OldVer: "14.1.0", NewVer: "15.0.0", Schedule: smartSC, Rules: rules, Daemon: ds, Now: now},
+			want: ActionDefer,
+		},
+		{
+			name: "CalVer auto-applied",
+			in:   PolicyInput{Name: "yt-dlp", Kind: "formula", OldVer: "2026.11.1", NewVer: "2027.01.1", Schedule: smartSC, Rules: rules, Daemon: ds, Now: now},
+			want: ActionAutoApply,
+		},
+		{
+			name: "running pure-app cask staged for quit",
+			in:   PolicyInput{Name: "cursor", Kind: "cask", OldVer: "1.1.0", NewVer: "1.2.0", PureAppSafe: true, RunningApp: true, Schedule: smartSC, Rules: rules, Daemon: ds, Now: now},
+			want: ActionStageForQuit,
+		},
+		{
+			name: "closed pure-app cask auto-applied",
+			in:   PolicyInput{Name: "cursor", Kind: "cask", OldVer: "1.1.0", NewVer: "1.2.0", PureAppSafe: true, RunningApp: false, Schedule: smartSC, Rules: rules, Daemon: ds, Now: now},
+			want: ActionAutoApply,
+		},
+		{
+			name: "unsafe pkg/launchctl cask always deferred",
+			in:   PolicyInput{Name: "orbstack", Kind: "cask", OldVer: "1.9.0", NewVer: "1.9.1", PureAppSafe: false, RunningApp: false, Schedule: smartSC, Rules: rules, Daemon: ds, Now: now},
+			want: ActionDefer,
+		},
+		{
+			name: "prefetch mode defers everything",
+			in:   PolicyInput{Name: "ripgrep", Kind: "formula", OldVer: "14.1.0", NewVer: "14.1.1", Schedule: config.ScheduleConfig{Mode: "prefetch"}, Rules: rules, Daemon: ds, Now: now},
+			want: ActionDefer,
+		},
+	}
+
+	var decisions []PolicyDecision
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := EvaluatePolicy(tc.in)
+			decisions = append(decisions, got)
+			if got.Action != tc.want {
+				t.Errorf("EvaluatePolicy(%s) = %q (%s), want %q", tc.name, got.Action, got.Explanation, tc.want)
+			}
+		})
+	}
+	exp := FormatPolicyExplain(decisions)
+	if !strings.Contains(exp, "stage-for-quit") || !strings.Contains(exp, "skip-quarantined") {
+		t.Errorf("FormatPolicyExplain missing expected actions:\n%s", exp)
+	}
+}
+
+func TestDaemonScheduleHysteresisAndGreeting(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.Local)
+	ds := state.NewDaemonState()
+	sc := config.ScheduleConfig{Mode: "smart-apply", IntervalHours: 6, Hour: -1, AppQuitGraceMin: 5}
+
+	// Fresh state -> due immediately.
+	if due, _, _ := ShouldRunScan(now, sc, ds, false); !due {
+		t.Fatalf("expected scan due on zero LastScanAt")
+	}
+	ds.LastScanAt = now.Add(-2 * time.Hour)
+	if due, _, _ := ShouldRunScan(now, sc, ds, false); due {
+		t.Fatalf("expected scan not due after only 2h of 6h interval")
+	}
+
+	// Daily slot catch-up after wake.
+	dailySC := config.ScheduleConfig{Mode: "smart-apply", Hour: 8, Minute: 30}
+	ds.LastScanAt = time.Date(2026, 11, 27, 9, 0, 0, 0, time.Local)
+	if due, _, _ := ShouldRunScan(now, dailySC, ds, false); !due {
+		t.Fatalf("expected daily 08:30 slot to catch up at 10:00")
+	}
+
+	// Backoff defers until NextEligibleAt.
+	ds.RecordBackoff(now, "offline", true)
+	if due, _, _ := ShouldRunScan(now.Add(2*time.Minute), dailySC, ds, false); due {
+		t.Fatalf("expected backoff to defer run")
+	}
+	ds.ResetBackoff()
+
+	// App-quit 5m hysteresis + reopen reset + screen-lock immediate apply.
+	SyncStagedFromDeferred(ds, []state.DeferredCask{
+		{Cask: "cursor", Kind: "cask", AppName: "Cursor", Old: "1.0", New: "1.1", Cached: true, SafeAutoApply: true},
+	}, now)
+	// Running -> not ready, ClosedSince zero.
+	if ready := UpdateStagedCasks(now, ds, map[string]bool{"cursor.app": true}, 5, false); len(ready) != 0 {
+		t.Fatalf("running app must not be ready")
+	}
+	// First closed tick -> sets ClosedSince, not ready yet.
+	if ready := UpdateStagedCasks(now.Add(time.Minute), ds, map[string]bool{}, 5, false); len(ready) != 0 {
+		t.Fatalf("app closed 0m must wait for 5m grace")
+	}
+	// Reopened at +3m -> resets ClosedSince.
+	if ready := UpdateStagedCasks(now.Add(3*time.Minute), ds, map[string]bool{"cursor.app": true}, 5, false); len(ready) != 0 {
+		t.Fatalf("reopened app must reset timer")
+	}
+	if !ds.StagedCasks["cursor"].ClosedSince.IsZero() {
+		t.Fatalf("ClosedSince should be cleared when app reopened")
+	}
+	// Closed again at +4m -> ready at +9m (5m elapsed).
+	_ = UpdateStagedCasks(now.Add(4*time.Minute), ds, map[string]bool{}, 5, false)
+	if ready := UpdateStagedCasks(now.Add(9*time.Minute), ds, map[string]bool{}, 5, false); len(ready) != 1 {
+		t.Fatalf("expected app ready after 5m closed, got %d", len(ready))
+	}
+	// Screen locked applies immediately on first closed tick.
+	ds.StagedCasks["cursor"] = state.StagedCask{Token: "cursor", AppName: "Cursor.app", SafeAuto: true}
+	if ready := UpdateStagedCasks(now.Add(10*time.Minute), ds, map[string]bool{}, 5, true); len(ready) != 1 {
+		t.Fatalf("expected immediate ready when screen locked")
+	}
+
+	// Greeting <=90 chars, 7-bit plain ASCII, deduped on repeat.
+	p := &state.PendingStatus{
+		CheckedAt:        now,
+		OutdatedFormulae: []string{"node"},
+		MajorBumps:       []string{"node"},
+		PrefetchedCount:  1,
+		TotalPending:     1,
+		AutoAppliedRecent: []state.Change{
+			{Group: "Formulae", Name: "gh", Old: "2.60", New: "2.61"},
+		},
+		LastAutonomousAt: now,
+	}
+	line, hash := BuildGreetingLine(p, state.NewRuleSet(), ds, now, true)
+	if line == "" || len(line) > 90 {
+		t.Fatalf("unexpected greeting line (len=%d): %q", len(line), line)
+	}
+	for i := 0; i < len(line); i++ {
+		if line[i] >= 0x80 {
+			t.Errorf("plain greeting contains non-ASCII byte 0x%x in %q", line[i], line)
+		}
+	}
+	ds.LastGreetingHash = hash
+	if dup, _ := BuildGreetingLine(p, state.NewRuleSet(), ds, now, true); dup != "" {
+		t.Errorf("expected empty greeting when hash unchanged, got %q", dup)
 	}
 }

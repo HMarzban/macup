@@ -47,8 +47,23 @@ func FindBrew(cfg *config.Config, r runner.Runner) (*BrewEnv, []string, error) {
 		return nil, nil, fmt.Errorf("Homebrew not found")
 	}
 
-	res := r.Run(context.Background(), runner.CmdSpec{Name: bin, Args: []string{"--prefix"}, Timeout: 10 * time.Second})
-	prefix := strings.TrimSpace(res.Output)
+	// Zero-fork fast path for canonical Homebrew prefixes (/opt/homebrew, /usr/local):
+	// avoid spawning Ruby (`brew --prefix`, ~350ms) on every macup invocation!
+	prefix := ""
+	switch bin {
+	case "/opt/homebrew/bin/brew":
+		if st, err := os.Stat("/opt/homebrew/Cellar"); err == nil && st.IsDir() {
+			prefix = "/opt/homebrew"
+		}
+	case "/usr/local/bin/brew":
+		if st, err := os.Stat("/usr/local/Cellar"); err == nil && st.IsDir() {
+			prefix = "/usr/local"
+		}
+	}
+	if prefix == "" {
+		res := r.Run(context.Background(), runner.CmdSpec{Name: bin, Args: []string{"--prefix"}, Timeout: 10 * time.Second})
+		prefix = strings.TrimSpace(res.Output)
+	}
 	if prefix == "" {
 		prefix = filepath.Dir(filepath.Dir(bin))
 	}
@@ -198,12 +213,31 @@ func brewUpdateStep(brew *BrewEnv) *engine.Step {
 		Name:      "Homebrew: update & plan",
 		ShortName: "Homebrew update",
 		Lane:      state.LaneBrew,
+		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			// Capture supabase CLI version before upgrades for accurate diff if needed.
 			if _, err := sc.Runner.LookPath("supabase"); err == nil {
 				sbRes := sc.Runner.Run(ctx, runner.CmdSpec{Name: "supabase", Args: []string{"--version"}, Timeout: 5 * time.Second})
 				if v := firstLine(sbRes.Output); v != "" {
 					sc.Shared.SetExtra("supabase_before", v)
+				}
+			}
+
+			// PrefetchPlan handoff: when a background prefetch plan is <30m old AND local
+			// Cellar/Caskroom/Pinned/APICatalog mtimes + config hash match identically,
+			// reuse it cleanly without repeating `brew update` + `brew outdated`!
+			if !sc.DryRun && !sc.SafeMode && sc.Plan != nil {
+				now := time.Now()
+				if sc.Plan.IsBrewFresh(now, CurrentPlanFingerprint(sc.Config, brew), 30*time.Minute) {
+					if out, err := ParseBrewOutdatedJSON(string(sc.Plan.BrewOutdated)); err == nil && out != nil {
+						publishOutdated(sc, out)
+						sc.Shared.SetExtra("brew_plan_reused", "1")
+						ageMin := int(now.Sub(sc.Plan.GeneratedAt).Minutes())
+						nf, nc := countUpgradeable(out, sc.Config)
+						sc.OK(fmt.Sprintf("Reused fresh prefetch plan (%dm ago): %d formulae, %d casks", ageMin, nf, nc))
+						sc.SetHeadline(fmt.Sprintf("reused prefetch plan (%dm ago)", ageMin))
+						return
+					}
 				}
 			}
 
@@ -317,6 +351,7 @@ func brewCleanupStep(brew *BrewEnv) *engine.Step {
 		ShortName: "Homebrew cleanup",
 		Lane:      state.LaneBrew,
 		DependsOn: []string{"brew-upgrade"},
+		Autonomy:  engine.AutonomyInteractiveOnly,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if sc.DryRun {
 				res := sc.RunCmd(ctx, runner.CmdSpec{Name: brew.Bin, Args: []string{"cleanup", "-n"}, Timeout: 60 * time.Second})
@@ -329,9 +364,40 @@ func brewCleanupStep(brew *BrewEnv) *engine.Step {
 				}
 				return
 			}
+
+			retentionDays := 7
+			if sc.Config != nil && sc.Config.Schedule.RollbackRetentionDays > 0 {
+				retentionDays = sc.Config.Schedule.RollbackRetentionDays
+			}
+
+			var protected map[string]bool
+			if sc.Store != nil {
+				protected = sc.Store.ProtectedRollbackFormulae(time.Now())
+			}
+
+			// Never run `--prune=all` if deferred/pre-fetched packages exist or rollback retention is active!
+			// Also note: `brew cleanup` without package args ALWAYS deletes old Cellar kegs regardless of `--prune=N`,
+			// so when active rollback formulae exist, pass only non-protected installed formulae explicitly.
+			pruneArg := fmt.Sprintf("--prune=%d", retentionDays)
+			if len(protected) == 0 && sc.Shared.DeferredCount() == 0 && (sc.Config == nil || sc.Config.Schedule.RollbackRetentionDays <= 0) {
+				pruneArg = "--prune=all"
+			}
+
+			args := []string{"cleanup", pruneArg}
+			if len(protected) > 0 {
+				unprotected := listUnprotectedCellarFormulae(brew.Prefix, protected)
+				if len(unprotected) == 0 {
+					sc.OK(fmt.Sprintf("Kept rollback kegs for %d protected formulae", len(protected)))
+					sc.SetHeadline(fmt.Sprintf("kept %d rollback kegs", len(protected)))
+					return
+				}
+				args = append(args, unprotected...)
+				sc.Note(fmt.Sprintf("Preserved rollback kegs for %d active formulae", len(protected)))
+			}
+
 			res := sc.RunCmd(ctx, runner.CmdSpec{
 				Name:    brew.Bin,
-				Args:    []string{"cleanup", "--prune=all"},
+				Args:    args,
 				Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
 				Timeout: 180 * time.Second,
 			})
@@ -346,10 +412,28 @@ func brewCleanupStep(brew *BrewEnv) *engine.Step {
 				}
 			} else {
 				sc.Warn("brew cleanup reported errors: " + firstErrorLine(res.Output, res.ExitCode))
-				sc.AddFix("brew cleanup --prune=all")
+				sc.AddFix("brew cleanup " + pruneArg)
 			}
 		},
 	}
+}
+
+func listUnprotectedCellarFormulae(brewPrefix string, protected map[string]bool) []string {
+	entries, err := os.ReadDir(filepath.Join(brewPrefix, "Cellar"))
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if protected[strings.ToLower(e.Name())] {
+			continue
+		}
+		names = append(names, e.Name())
+	}
+	return names
 }
 
 func brewNPMStep(brew *BrewEnv) *engine.Step {
@@ -359,6 +443,7 @@ func brewNPMStep(brew *BrewEnv) *engine.Step {
 		ShortName: "Homebrew npm",
 		Lane:      state.LaneBrew,
 		DependsOn: []string{"brew-upgrade"},
+		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if _, err := os.Stat(brew.NPM); err != nil {
 				sc.Note("Homebrew npm not installed")
@@ -420,11 +505,11 @@ func claudeStep(brew *BrewEnv) *engine.Step {
 		ShortName: "Claude Code",
 		Lane:      state.LaneBrew,
 		DependsOn: []string{"brew-npm"},
+		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
-			// Check if managed by Homebrew cask.
+			// Check if managed by Homebrew cask via local Caskroom stat (0 Ruby subprocesses!).
 			for _, cask := range []string{"claude-code@latest", "claude-code"} {
-				r := sc.Runner.Run(ctx, runner.CmdSpec{Name: brew.Bin, Args: []string{"list", "--cask", cask}, Timeout: 10 * time.Second})
-				if r.ExitCode == 0 {
+				if st, err := os.Stat(filepath.Join(brew.Prefix, "Caskroom", cask)); err == nil && st.IsDir() {
 					cur := claudeVersion(ctx, sc.Runner, brew.Claude)
 					if cur == "" {
 						sc.Warn(fmt.Sprintf("Homebrew cask %s installed, but claude doesn't run", cask))
@@ -447,7 +532,10 @@ func claudeStep(brew *BrewEnv) *engine.Step {
 				return
 			}
 			cur := claudeVersion(ctx, sc.Runner, brew.Claude)
-			latest := firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: brew.NPM, Args: []string{"view", claudePkg, "version"}, Timeout: 20 * time.Second}).Output)
+			latest, ok := FetchLatestNPMPackageVersion(ctx, filepath.Join(sc.Config.StateDir, "cache"), claudePkg)
+			if !ok || latest == "" {
+				latest = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: brew.NPM, Args: []string{"view", claudePkg, "version"}, Timeout: 20 * time.Second}).Output)
+			}
 			if latest == "" {
 				if cur != "" {
 					sc.Warn("npm registry unreachable; Claude Code stays on " + cur)
@@ -506,6 +594,7 @@ func supabaseCLIStep(brew *BrewEnv) *engine.Step {
 		ShortName: "Supabase CLI",
 		Lane:      state.LaneBrew,
 		DependsOn: []string{"brew-upgrade"},
+		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if _, err := sc.Runner.LookPath("supabase"); err != nil {
 				sc.Note("Supabase CLI not installed (brew install supabase/tap/supabase)")

@@ -98,6 +98,10 @@ func runMain(args []string) int {
 	switch fl.subcmd {
 	case "init":
 		return cmdInit(ctx, cfg, execRunner, brew, fl)
+	case "autopilot":
+		return cmdAutopilot(ctx, cfg, store, execRunner, brew, fl)
+	case "rollback":
+		return cmdRollback(ctx, cfg, store, execRunner, brew, fl)
 	case "schedule":
 		return cmdSchedule(ctx, cfg, store, execRunner, fl)
 	case "daemon":
@@ -200,7 +204,7 @@ func runMain(args []string) int {
 	}
 	defer logFile.Close()
 
-	estTotal := calcDAGTotalEst(steps, selected, estMap, !fl.serial)
+	estTotal := engine.EstimateCriticalPathSec(steps, selected, estMap, !fl.serial)
 	diskBefore := state.FreeDiskKiB()
 	shared := engine.NewSharedState()
 	if brew != nil {
@@ -227,25 +231,35 @@ func runMain(args []string) int {
 		if !fl.dryRun {
 			runPreHooks(runCtx, cfg, execRunner, host)
 		}
+		plan, _ := store.LoadPlan()
+		rules, _ := store.LoadRules()
 		rec := engine.Execute(runCtx, engine.Options{
-			Steps:      steps,
-			Selected:   selected,
-			Estimates:  estMap,
-			Parallel:   !fl.serial,
-			MaxWorkers: cfg.MaxParallelSteps,
-			DryRun:     fl.dryRun,
-			Verbose:    fl.verbose,
-			LogWriter:  logWriter,
-			Events:     events,
-			Shared:     shared,
-			Config:     cfg,
-			Runner:     execRunner,
-			Sudo:       sudoMgr,
-			RunStart:   runStart,
+			Steps:            steps,
+			Selected:         selected,
+			Estimates:        estMap,
+			Parallel:         !fl.serial,
+			MaxWorkers:       cfg.MaxParallelSteps,
+			DryRun:           fl.dryRun,
+			Verbose:          fl.verbose,
+			KeepRollbackKegs: cfg.Schedule.RollbackRetentionDays > 0,
+			Store:            store,
+			Plan:             plan,
+			Rules:            rules,
+			LogWriter:        logWriter,
+			Events:           events,
+			Shared:           shared,
+			Config:           cfg,
+			Runner:           execRunner,
+			Sudo:             sudoMgr,
+			RunStart:         runStart,
 		})
 		close(events)
 
 		// Enrich, snapshot, persist, and release macup.lock BEFORE handing off to Interactive Report!
+		rec.Trigger = "manual"
+		if fl.dryRun {
+			rec.Trigger = "check"
+		}
 		rec.Host = host
 		rec.MacOS = macosVer
 		rec.LogPath = logPath
@@ -281,8 +295,11 @@ func runMain(args []string) int {
 		_, _ = fmt.Fprintf(logFile, "\n%s", summaryASCII)
 		releaseLock()
 
-		if cfg.Notify && !fl.plain && !fl.dryRun && term.IsTerminal(int(os.Stdout.Fd())) {
-			sendNotification("macup", notificationSummary(rec))
+		// Deliver macOS notification synchronously (5s timeout) and suppress fast (<15s) clean interactive runs.
+		if cfg.Notify && !fl.plain && !fl.dryRun && term.IsTerminal(int(os.Stdout.Fd())) && (rec.DurationSec >= 15 || len(rec.Failures) > 0) {
+			nctx, ncancel := context.WithTimeout(context.Background(), 5*time.Second)
+			sendNotification(nctx, execRunner, "macup", notificationSummary(rec))
+			ncancel()
 		}
 
 		runRec = rec

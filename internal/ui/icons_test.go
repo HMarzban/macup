@@ -41,6 +41,9 @@ func TestIconCatalogWidthAndPurityInvariants(t *testing.T) {
 		"KPISpace": u.KPISpace, "KPIHealth": u.KPIHealth,
 		"StatusOK": u.StatusOK, "StatusWarn": u.StatusWarn, "StatusFail": u.StatusFail,
 		"Checked": u.Checked, "Unchecked": u.Unchecked, "Cursor": u.Cursor,
+		"Autopilot": u.Autopilot, "Play": u.Play, "Snooze": u.Snooze, "Pin": u.Pin,
+		"Rollback": u.Rollback, "Migrate": u.Migrate, "Cached": u.Cached,
+		"Battery": u.Battery, "Wifi": u.Wifi, "Call": u.Call, "Therm": u.Therm, "CPU": u.CPU,
 	}
 	for name, g := range uniChecks {
 		for _, r := range g {

@@ -212,7 +212,17 @@ func ParseNodeIndexVersion(data []byte, channel string) (string, bool) {
 
 // FetchLatestNPMVersion queries registry.npmjs.org/npm/latest with ETag caching (~120ms).
 func FetchLatestNPMVersion(ctx context.Context, cacheDir string) (string, bool) {
-	data, ok := fetchWithETag(ctx, "https://registry.npmjs.org/npm/latest", cacheDir, "npm_latest")
+	return FetchLatestNPMPackageVersion(ctx, cacheDir, "npm")
+}
+
+// FetchLatestNPMPackageVersion queries registry.npmjs.org/<pkg>/latest with ETag caching (~120ms).
+func FetchLatestNPMPackageVersion(ctx context.Context, cacheDir, pkg string) (string, bool) {
+	pkg = strings.TrimSpace(pkg)
+	if pkg == "" {
+		return "", false
+	}
+	safeKey := "npm_" + strings.NewReplacer("/", "_", "@", "", ".", "_").Replace(pkg)
+	data, ok := fetchWithETag(ctx, "https://registry.npmjs.org/"+pkg+"/latest", cacheDir, safeKey)
 	if !ok {
 		return "", false
 	}
@@ -293,16 +303,20 @@ func isGoPrivate(modPath, goPrivate string) bool {
 
 // Brew7CaskMeta holds fast offline metadata parsed from Homebrew 7's local API payload.
 type Brew7CaskMeta struct {
-	Token         string
-	AppNames      []string
-	NeedsSudo     bool
-	AutoUpdates   bool
-	Deprecated    bool
-	Disabled      bool
-	DeprecateDate string
-	DisableDate   string
-	Reason        string
-	Replacement   string
+	Token             string
+	Version           string
+	AppNames          []string
+	QuitBundleIDs     []string
+	DependsOnFormulae []string
+	NeedsSudo         bool
+	PureAppSafe       bool // pure-.app non-sudo cask safe for APFS CoW autonomous app-quit apply
+	AutoUpdates       bool
+	Deprecated        bool
+	Disabled          bool
+	DeprecateDate     string
+	DisableDate       string
+	Reason            string
+	Replacement       string
 }
 
 // Brew7FormulaMeta holds fast offline metadata for a Homebrew formula.
@@ -323,27 +337,65 @@ type Brew7Catalog struct {
 }
 
 var (
-	brew7Once    sync.Once
-	brew7Catalog *Brew7Catalog
+	brew7Mu       sync.RWMutex
+	brew7Catalog  *Brew7Catalog
+	brew7LoadedAt int64
+	brew7LoadedFn string
 )
 
-// LoadBrew7Catalog loads Homebrew's local package catalog once per process (~25ms, zero network/Ruby):
-// first Homebrew 7+'s api/internal/packages.*.jws.json.payload (+ .index), falling back cleanly
-// to legacy Homebrew 4/5/6 api/cask.jws.json + api/formula.jws.json.
-func LoadBrew7Catalog() *Brew7Catalog {
-	brew7Once.Do(func() {
-		home, _ := os.UserHomeDir()
-		apiRoot := filepath.Join(home, "Library", "Caches", "Homebrew", "api")
-		if matches, _ := filepath.Glob(filepath.Join(apiRoot, "internal", "packages.*.jws.json.payload")); len(matches) > 0 {
-			casksBytes, formulaeBytes := readBrew7Sections(matches[0])
-			if len(casksBytes) > 0 || len(formulaeBytes) > 0 {
-				today := time.Now().Format("2006-01-02")
-				brew7Catalog = ParseBrew7CatalogSections(casksBytes, formulaeBytes, today)
-				return
-			}
+// brewAPICatalogPath returns the newest Homebrew 7 JWS payload (or legacy formula/cask JWS) path and mtime.
+func brewAPICatalogPath() (string, int64) {
+	home, _ := os.UserHomeDir()
+	apiRoot := filepath.Join(home, "Library", "Caches", "Homebrew", "api")
+	if matches, _ := filepath.Glob(filepath.Join(apiRoot, "internal", "packages.*.jws.json.payload")); len(matches) > 0 {
+		sort.Strings(matches)
+		p := matches[0]
+		if st, err := os.Stat(p); err == nil {
+			return p, st.ModTime().UnixNano()
 		}
-		brew7Catalog = loadLegacyBrewCatalog(apiRoot)
-	})
+		return p, 0
+	}
+	for _, legacy := range []string{"cask.jws.json", "formula.jws.json"} {
+		p := filepath.Join(apiRoot, legacy)
+		if st, err := os.Stat(p); err == nil {
+			return p, st.ModTime().UnixNano()
+		}
+	}
+	return "", 0
+}
+
+// LoadBrew7Catalog loads Homebrew's local package catalog (~25ms, zero network/Ruby)
+// and reloads automatically if `brew update` refreshes the local payload file mid-process.
+func LoadBrew7Catalog() *Brew7Catalog {
+	p, mtime := brewAPICatalogPath()
+	brew7Mu.RLock()
+	if brew7Catalog != nil && brew7LoadedFn == p && brew7LoadedAt == mtime {
+		cat := brew7Catalog
+		brew7Mu.RUnlock()
+		return cat
+	}
+	brew7Mu.RUnlock()
+
+	brew7Mu.Lock()
+	defer brew7Mu.Unlock()
+	if brew7Catalog != nil && brew7LoadedFn == p && brew7LoadedAt == mtime {
+		return brew7Catalog
+	}
+	home, _ := os.UserHomeDir()
+	apiRoot := filepath.Join(home, "Library", "Caches", "Homebrew", "api")
+	if strings.HasSuffix(p, ".jws.json.payload") {
+		casksBytes, formulaeBytes := readBrew7Sections(p)
+		if len(casksBytes) > 0 || len(formulaeBytes) > 0 {
+			today := time.Now().Format("2006-01-02")
+			brew7Catalog = ParseBrew7CatalogSections(casksBytes, formulaeBytes, today)
+			brew7LoadedFn = p
+			brew7LoadedAt = mtime
+			return brew7Catalog
+		}
+	}
+	brew7Catalog = loadLegacyBrewCatalog(apiRoot)
+	brew7LoadedFn = p
+	brew7LoadedAt = mtime
 	return brew7Catalog
 }
 
@@ -379,8 +431,10 @@ func ParseLegacyBrewJWS(casksPayload, formulaePayload []byte) *Brew7Catalog {
 	if len(casksPayload) > 0 {
 		var casks []struct {
 			Token             string                   `json:"token"`
+			Version           string                   `json:"version"`
 			AutoUpdates       bool                     `json:"auto_updates"`
 			Artifacts         []map[string]interface{} `json:"artifacts"`
+			DependsOn         map[string]interface{}   `json:"depends_on"`
 			Deprecated        bool                     `json:"deprecated"`
 			DeprecationDate   string                   `json:"deprecation_date"`
 			DeprecationReason string                   `json:"deprecation_reason"`
@@ -394,16 +448,22 @@ func ParseLegacyBrewJWS(casksPayload, formulaePayload []byte) *Brew7Catalog {
 				if reason == "" {
 					reason = c.DeprecationReason
 				}
+				apps := extractAppNamesFromArtifacts(c.Artifacts)
+				needsSudo := caskArtifactsNeedSudo(c.Artifacts)
 				cat.Casks[c.Token] = Brew7CaskMeta{
-					Token:         c.Token,
-					AppNames:      extractAppNamesFromArtifacts(c.Artifacts),
-					NeedsSudo:     caskArtifactsNeedSudo(c.Artifacts),
-					AutoUpdates:   c.AutoUpdates,
-					Deprecated:    c.Deprecated,
-					Disabled:      c.Disabled,
-					DeprecateDate: c.DeprecationDate,
-					DisableDate:   c.DisableDate,
-					Reason:        reason,
+					Token:             c.Token,
+					Version:           strings.TrimSpace(c.Version),
+					AppNames:          apps,
+					QuitBundleIDs:     extractQuitBundleIDsFromArtifacts(c.Artifacts),
+					DependsOnFormulae: extractDependsOnFormulae(c.DependsOn),
+					NeedsSudo:         needsSudo,
+					PureAppSafe:       len(apps) > 0 && !needsSudo && legacyArtifactsPureAppSafe(c.Artifacts),
+					AutoUpdates:       c.AutoUpdates,
+					Deprecated:        c.Deprecated,
+					Disabled:          c.Disabled,
+					DeprecateDate:     c.DeprecationDate,
+					DisableDate:       c.DisableDate,
+					Reason:            reason,
 				}
 			}
 		}
@@ -498,25 +558,33 @@ func ParseBrew7CatalogSections(casksBytes, formulaeBytes []byte, today string) *
 	}
 	if len(casksBytes) > 0 {
 		var rawCasks map[string]struct {
+			Version       string                 `json:"version"`
 			AutoUpdates   bool                   `json:"auto_updates"`
 			RawArtifacts  [][]interface{}        `json:"raw_artifacts"`
+			DependsOnArgs map[string]interface{} `json:"depends_on_args"`
 			DeprecateArgs map[string]interface{} `json:"deprecate_args"`
 			DisableArgs   map[string]interface{} `json:"disable_args"`
 		}
 		if json.Unmarshal(casksBytes, &rawCasks) == nil {
 			for token, c := range rawCasks {
 				dep, dis, depD, disD, reason, repl := parseDeprecateDisable(c.DeprecateArgs, c.DisableArgs, today)
+				apps := extractAppNamesFromRawArtifacts(c.RawArtifacts)
+				needsSudo := rawArtifactsNeedSudo(c.RawArtifacts)
 				cat.Casks[token] = Brew7CaskMeta{
-					Token:         token,
-					AppNames:      extractAppNamesFromRawArtifacts(c.RawArtifacts),
-					NeedsSudo:     rawArtifactsNeedSudo(c.RawArtifacts),
-					AutoUpdates:   c.AutoUpdates,
-					Deprecated:    dep,
-					Disabled:      dis,
-					DeprecateDate: depD,
-					DisableDate:   disD,
-					Reason:        reason,
-					Replacement:   repl,
+					Token:             token,
+					Version:           strings.TrimSpace(c.Version),
+					AppNames:          apps,
+					QuitBundleIDs:     extractQuitBundleIDsFromRawArtifacts(c.RawArtifacts),
+					DependsOnFormulae: extractDependsOnFormulae(c.DependsOnArgs),
+					NeedsSudo:         needsSudo,
+					PureAppSafe:       len(apps) > 0 && !needsSudo && rawArtifactsPureAppSafe(c.RawArtifacts),
+					AutoUpdates:       c.AutoUpdates,
+					Deprecated:        dep,
+					Disabled:          dis,
+					DeprecateDate:     depD,
+					DisableDate:       disD,
+					Reason:            reason,
+					Replacement:       repl,
 				}
 			}
 		}
@@ -579,6 +647,179 @@ func rawArtifactsNeedSudo(raw [][]interface{}) bool {
 		}
 	}
 	return false
+}
+
+var (
+	pureAppAllowedArtifacts = map[string]bool{
+		"app": true, "binary": true, "zap": true, "caveats": true, "uninstall": true,
+	}
+	pureAppAllowedUninstallKeys = map[string]bool{
+		"quit": true, "signal": true, "trash": true,
+	}
+)
+
+func rawArtifactsPureAppSafe(raw [][]interface{}) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	for _, entry := range raw {
+		if len(entry) == 0 {
+			continue
+		}
+		kind, ok := entry[0].(string)
+		if !ok {
+			return false
+		}
+		k := strings.TrimPrefix(kind, ":")
+		if !pureAppAllowedArtifacts[k] {
+			return false
+		}
+		if k == "uninstall" && len(entry) >= 2 {
+			if !uninstallDirectivePureAppSafe(entry[1]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func legacyArtifactsPureAppSafe(artifacts []map[string]interface{}) bool {
+	if len(artifacts) == 0 {
+		return false
+	}
+	for _, obj := range artifacts {
+		for k, v := range obj {
+			if !pureAppAllowedArtifacts[k] {
+				return false
+			}
+			if k == "uninstall" && !uninstallDirectivePureAppSafe(v) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func uninstallDirectivePureAppSafe(v interface{}) bool {
+	switch u := v.(type) {
+	case map[string]interface{}:
+		for uk := range u {
+			if !pureAppAllowedUninstallKeys[strings.TrimPrefix(uk, ":")] {
+				return false
+			}
+		}
+	case []interface{}:
+		for _, item := range u {
+			m, ok := item.(map[string]interface{})
+			if !ok {
+				return false
+			}
+			for uk := range m {
+				if !pureAppAllowedUninstallKeys[strings.TrimPrefix(uk, ":")] {
+					return false
+				}
+			}
+		}
+	default:
+		return false
+	}
+	return true
+}
+
+func extractQuitBundleIDsFromRawArtifacts(raw [][]interface{}) []string {
+	var out []string
+	seen := make(map[string]bool)
+	addVal := func(v interface{}) {
+		switch x := v.(type) {
+		case string:
+			s := strings.TrimSpace(x)
+			if s != "" && !seen[s] {
+				seen[s] = true
+				out = append(out, s)
+			}
+		case []interface{}:
+			for _, it := range x {
+				if s, ok := it.(string); ok {
+					s = strings.TrimSpace(s)
+					if s != "" && !seen[s] {
+						seen[s] = true
+						out = append(out, s)
+					}
+				}
+			}
+		}
+	}
+	for _, entry := range raw {
+		if len(entry) < 2 {
+			continue
+		}
+		kind, ok := entry[0].(string)
+		if !ok || strings.TrimPrefix(kind, ":") != "uninstall" {
+			continue
+		}
+		switch v := entry[1].(type) {
+		case map[string]interface{}:
+			if q, ok := v[":quit"]; ok {
+				addVal(q)
+			}
+			if q, ok := v["quit"]; ok {
+				addVal(q)
+			}
+		case []interface{}:
+			for _, item := range v {
+				if m, ok := item.(map[string]interface{}); ok {
+					if q, ok := m[":quit"]; ok {
+						addVal(q)
+					}
+					if q, ok := m["quit"]; ok {
+						addVal(q)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func extractQuitBundleIDsFromArtifacts(artifacts []map[string]interface{}) []string {
+	var raw [][]interface{}
+	for _, obj := range artifacts {
+		if v, ok := obj["uninstall"]; ok {
+			raw = append(raw, []interface{}{"uninstall", v})
+		}
+	}
+	return extractQuitBundleIDsFromRawArtifacts(raw)
+}
+
+func extractDependsOnFormulae(deps map[string]interface{}) []string {
+	if len(deps) == 0 {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool)
+	for _, key := range []string{":formula", "formula"} {
+		v, ok := deps[key]
+		if !ok {
+			continue
+		}
+		switch x := v.(type) {
+		case string:
+			if tok := normalizeFormulaToken(x); tok != "" && !seen[tok] {
+				seen[tok] = true
+				out = append(out, tok)
+			}
+		case []interface{}:
+			for _, it := range x {
+				if s, ok := it.(string); ok {
+					if tok := normalizeFormulaToken(s); tok != "" && !seen[tok] {
+						seen[tok] = true
+						out = append(out, tok)
+					}
+				}
+			}
+		}
+	}
+	return out
 }
 
 func parseDeprecateDisable(depArgs, disArgs map[string]interface{}, today string) (deprecated, disabled bool, depDate, disDate, reason, replacement string) {

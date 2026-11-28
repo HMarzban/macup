@@ -27,17 +27,24 @@ func BuildVersionString() string {
 	return Version
 }
 
-// ScheduleConfig governs the autonomous macOS launchd background agent.
+// ScheduleConfig governs the autonomous macOS launchd background agent and notifications.
 type ScheduleConfig struct {
-	Mode            string `toml:"mode"`             // "prefetch" (default, zero-disruption) | "safe-apply"
-	IntervalHours   int    `toml:"interval_hours"`   // periodic cadence when Hour < 0 (default 6)
-	Hour            int    `toml:"hour"`             // calendar hour 0..23 when >= 0 (default -1 -> interval)
-	Minute          int    `toml:"minute"`           // calendar minute 0..59
-	MinBatteryPct   int    `toml:"min_battery_pct"`  // skip background work on battery below this % (default 40)
-	SkipOnMetered   bool   `toml:"skip_on_metered"`  // skip on iPhone Personal Hotspot / tethered networks
-	SkipDuringCalls bool   `toml:"skip_during_calls"` // skip while Zoom/Meet/Teams/FaceTime calls are active
-	AutoApplyMajor  bool   `toml:"auto_apply_major"` // false = defer major bumps in unattended safe-apply
-	NotifyOnUpdates bool   `toml:"notify_on_updates"` // macOS notification when actionable updates are cached
+	Mode                  string `toml:"mode"`                    // "off" | "prefetch" (default) | "smart-apply" (alias: "safe-apply")
+	IntervalHours         int    `toml:"interval_hours"`          // scan cadence when Hour < 0 (default 6)
+	Hour                  int    `toml:"hour"`                    // calendar hour 0..23 when >= 0 (default -1 -> interval)
+	Minute                int    `toml:"minute"`                  // calendar minute 0..59
+	MinBatteryPct         int    `toml:"min_battery_pct"`         // skip background work on battery below this % (default 40)
+	AllowLowPower         bool   `toml:"allow_low_power"`         // default false: skip during Low Power Mode even on AC
+	MinFreeDiskGB         int    `toml:"min_free_disk_gb"`        // skip background mutations below this free APFS space (default 5)
+	SkipOnMetered         bool   `toml:"skip_on_metered"`         // skip on iPhone Personal Hotspot / metered / Low Data networks
+	SkipDuringCalls       bool   `toml:"skip_during_calls"`       // skip while calls, screen-shares, or presentations are active
+	AutoApplyMajor        bool   `toml:"auto_apply_major"`        // false = defer major semver bumps during unattended smart-apply
+	AppQuitGraceMin       int    `toml:"app_quit_grace_min"`      // minutes a staged pure-.app cask must stay closed before apply (default 5)
+	RollbackRetentionDays int    `toml:"rollback_retention_days"` // days to retain offline rollback kegs & CoW cask backups (default 7)
+	NotifyOnUpdates       bool   `toml:"notify_on_updates"`       // legacy bool toggle; synced with NotifyPolicy
+	NotifyPolicy          string `toml:"notify_policy"`           // "actionable" (default) | "critical" (alias: "security-only") | "weekly" | "off"
+	QuietStart            string `toml:"quiet_start"`             // 24h HH:MM quiet-hours start (default "22:00")
+	QuietEnd              string `toml:"quiet_end"`               // 24h HH:MM quiet-hours end (default "08:00")
 }
 
 // HooksConfig defines optional shell lifecycle hooks and webhook alerts.
@@ -54,7 +61,7 @@ type CustomStep struct {
 	ID         string   `toml:"id"`
 	Name       string   `toml:"name"`
 	ShortName  string   `toml:"short_name"`
-	Lane       string   `toml:"lane"`        // brew | toolchains | system | services
+	Lane       string   `toml:"lane"` // brew | toolchains | system | services
 	DependsOn  []string `toml:"depends_on"`
 	CheckCmd   string   `toml:"check_cmd"`   // step activates only if exit 0 (optional)
 	VersionCmd string   `toml:"version_cmd"` // captures before/after version (optional)
@@ -186,15 +193,22 @@ func Default() *Config {
 		BackupsKeep:        5,
 		SparkleTimeoutS:    6,
 		Schedule: ScheduleConfig{
-			Mode:            "prefetch",
-			IntervalHours:   6,
-			Hour:            -1,
-			Minute:          0,
-			MinBatteryPct:   40,
-			SkipOnMetered:   true,
-			SkipDuringCalls: true,
-			AutoApplyMajor:  false,
-			NotifyOnUpdates: true,
+			Mode:                  "prefetch",
+			IntervalHours:         6,
+			Hour:                  -1,
+			Minute:                0,
+			MinBatteryPct:         40,
+			AllowLowPower:         false,
+			MinFreeDiskGB:         5,
+			SkipOnMetered:         true,
+			SkipDuringCalls:       true,
+			AutoApplyMajor:        false,
+			AppQuitGraceMin:       5,
+			RollbackRetentionDays: 7,
+			NotifyOnUpdates:       true,
+			NotifyPolicy:          "actionable",
+			QuietStart:            "22:00",
+			QuietEnd:              "08:00",
 		},
 
 		ConfigPath: filepath.Join(home, ".config", "macup", "config.toml"),
@@ -215,8 +229,14 @@ func Load() (*Config, error) {
 		cfg.ConfigPath = expandHome(p)
 	}
 	if _, err := os.Stat(cfg.ConfigPath); err == nil {
-		if _, err := toml.DecodeFile(cfg.ConfigPath, cfg); err != nil {
+		md, err := toml.DecodeFile(cfg.ConfigPath, cfg)
+		if err != nil {
 			return nil, fmt.Errorf("parse %s: %w", cfg.ConfigPath, err)
+		}
+		// Backwards compatibility: honor legacy `notify_on_updates = false` when
+		// `notify_policy` was not explicitly configured in [schedule].
+		if md.IsDefined("schedule", "notify_on_updates") && !md.IsDefined("schedule", "notify_policy") && !cfg.Schedule.NotifyOnUpdates {
+			cfg.Schedule.NotifyPolicy = "off"
 		}
 	}
 	cfg.applyEnv()
@@ -283,6 +303,9 @@ func (c *Config) applyEnv() {
 	}
 	if v := strings.TrimSpace(strings.ToLower(os.Getenv("MACUP_BRAND_ICON"))); isValidBrandIcon(v) {
 		c.BrandIcon = v
+	}
+	if v := strings.TrimSpace(strings.ToLower(os.Getenv("MACUP_SCHEDULE_MODE"))); IsValidScheduleMode(v) {
+		c.Schedule.Mode = NormalizeScheduleMode(v)
 	}
 	envInt("MACUP_MAX_WIDTH", &c.MaxWidth, 0)
 	envBool("MACUP_NOTIFY", &c.Notify)
@@ -368,124 +391,94 @@ func (c *Config) normalize() {
 	if c.SnapshotsKeep < 2 {
 		c.SnapshotsKeep = 15
 	}
-	if c.Schedule.Mode != "safe-apply" {
-		c.Schedule.Mode = "prefetch"
-	}
+
+	c.Schedule.Mode = NormalizeScheduleMode(c.Schedule.Mode)
 	if c.Schedule.IntervalHours < 1 {
 		c.Schedule.IntervalHours = 6
+	}
+	if c.Schedule.Hour < -1 || c.Schedule.Hour > 23 {
+		c.Schedule.Hour = -1
+	}
+	if c.Schedule.Minute < 0 || c.Schedule.Minute > 59 {
+		c.Schedule.Minute = 0
 	}
 	if c.Schedule.MinBatteryPct < 0 || c.Schedule.MinBatteryPct > 100 {
 		c.Schedule.MinBatteryPct = 40
 	}
+	if c.Schedule.MinFreeDiskGB < 1 {
+		c.Schedule.MinFreeDiskGB = 5
+	}
+	if c.Schedule.AppQuitGraceMin < 0 {
+		c.Schedule.AppQuitGraceMin = 5
+	}
+	if c.Schedule.RollbackRetentionDays < 1 {
+		c.Schedule.RollbackRetentionDays = 7
+	}
+	c.Schedule.NotifyPolicy = NormalizeNotifyPolicy(c.Schedule.NotifyPolicy)
+	c.Schedule.NotifyOnUpdates = c.Schedule.NotifyPolicy != "off"
+	if !IsValidClockHHMM(c.Schedule.QuietStart) {
+		c.Schedule.QuietStart = "22:00"
+	}
+	if !IsValidClockHHMM(c.Schedule.QuietEnd) {
+		c.Schedule.QuietEnd = "08:00"
+	}
 }
 
-// ToggleIgnoreCask adds or removes a cask token in ~/.config/macup/config.toml's ignore_casks list.
-func ToggleIgnoreCask(cfgPath, cask string, add bool) error {
-	cask = strings.TrimSpace(cask)
-	if cask == "" {
-		return fmt.Errorf("empty cask name")
+// NormalizeScheduleMode canonicalizes schedule mode values, mapping legacy "safe-apply" -> "smart-apply".
+func NormalizeScheduleMode(raw string) string {
+	switch strings.TrimSpace(strings.ToLower(raw)) {
+	case "off":
+		return "off"
+	case "smart-apply", "safe-apply":
+		return "smart-apply"
+	default:
+		return "prefetch"
 	}
-	data, err := os.ReadFile(cfgPath)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			return err
-		}
-		data = []byte(DefaultTOML())
-	}
-	// Parse current ignore_casks via TOML decoder for accurate list manipulation.
-	var cur Config
-	_, _ = toml.Decode(string(data), &cur)
-	var next []string
-	found := false
-	for _, c := range cur.IgnoreCasks {
-		if strings.EqualFold(strings.TrimSpace(c), cask) {
-			found = true
-			if add {
-				next = append(next, c)
-			}
-			continue
-		}
-		next = append(next, c)
-	}
-	if add && !found {
-		next = append(next, cask)
-	}
-	quoted := make([]string, len(next))
-	for i, c := range next {
-		quoted[i] = strconv.Quote(c)
-	}
-	newLine := "ignore_casks = [" + strings.Join(quoted, ", ") + "]"
+}
 
-	lines := strings.Split(string(data), "\n")
-	// Scan ONLY the root TOML table (before the first [section] header) so we never
-	// accidentally match or append ignore_casks inside [schedule] or [hooks].
-	firstSection := len(lines)
-	replaceStart, replaceEnd := -1, -1
-	for i, ln := range lines {
-		trim := strings.TrimSpace(ln)
-		if strings.HasPrefix(trim, "[") {
-			firstSection = i
-			break
-		}
-		if k, rhs, ok := strings.Cut(trim, "="); ok && strings.TrimSpace(k) == "ignore_casks" {
-			replaceStart = i
-			replaceEnd = i
-			// Consume multi-line array definitions through their closing ']'.
-			if strings.Contains(rhs, "[") && !strings.Contains(rhs, "]") {
-				for j := i + 1; j < len(lines); j++ {
-					replaceEnd = j
-					if strings.Contains(lines[j], "]") {
-						break
-					}
-				}
-			}
-			break
-		}
+// IsValidScheduleMode reports whether raw is an accepted Autopilot / schedule mode (including legacy alias).
+func IsValidScheduleMode(raw string) bool {
+	switch strings.TrimSpace(strings.ToLower(raw)) {
+	case "off", "prefetch", "smart-apply", "safe-apply":
+		return true
+	default:
+		return false
 	}
+}
 
-	var outLines []string
-	if replaceStart >= 0 {
-		outLines = append(outLines, lines[:replaceStart]...)
-		outLines = append(outLines, newLine)
-		outLines = append(outLines, lines[replaceEnd+1:]...)
-	} else {
-		// Insert at the end of the root table (immediately before the first [section] header).
-		outLines = append(outLines, lines[:firstSection]...)
-		outLines = append(outLines, newLine)
-		if firstSection < len(lines) {
-			outLines = append(outLines, "")
-			outLines = append(outLines, lines[firstSection:]...)
-		}
+// NormalizeNotifyPolicy canonicalizes notification policies, mapping legacy "security-only" -> "critical".
+func NormalizeNotifyPolicy(raw string) string {
+	switch strings.TrimSpace(strings.ToLower(raw)) {
+	case "critical", "security-only":
+		return "critical"
+	case "weekly":
+		return "weekly"
+	case "off":
+		return "off"
+	default:
+		return "actionable"
 	}
+}
 
-	dir := filepath.Dir(cfgPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+// IsValidNotifyPolicy reports whether raw is an accepted notification policy tier.
+func IsValidNotifyPolicy(raw string) bool {
+	switch strings.TrimSpace(strings.ToLower(raw)) {
+	case "actionable", "critical", "security-only", "weekly", "off":
+		return true
+	default:
+		return false
 	}
-	tmpFile, err := os.CreateTemp(dir, ".config.toml.tmp-*")
-	if err != nil {
-		return err
+}
+
+// IsValidClockHHMM checks whether s is a valid 24-hour clock string "HH:MM" (00:00..23:59).
+func IsValidClockHHMM(s string) bool {
+	parts := strings.Split(strings.TrimSpace(s), ":")
+	if len(parts) != 2 || len(parts[0]) < 1 || len(parts[0]) > 2 || len(parts[1]) != 2 {
+		return false
 	}
-	tmpName := tmpFile.Name()
-	if _, err := tmpFile.WriteString(strings.Join(outLines, "\n")); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmpFile.Chmod(0o644); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, cfgPath); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return nil
+	h, err1 := strconv.Atoi(parts[0])
+	m, err2 := strconv.Atoi(parts[1])
+	return err1 == nil && err2 == nil && h >= 0 && h <= 23 && m >= 0 && m <= 59
 }
 
 func isValidIconMode(v string) bool {
@@ -524,119 +517,6 @@ func isValidBrandIcon(v string) bool {
 	}
 }
 
-// SetTOMLString atomically sets or inserts a root-table string key = "value"
-// in cfgPath without disturbing [schedule], [hooks], or [[custom_steps]].
-func SetTOMLString(cfgPath, key, val string) error {
-	return setRootTOMLRaw(cfgPath, key, strconv.Quote(val))
-}
-
-// SetTOMLBool atomically sets or inserts a root-table boolean key = true|false
-// in cfgPath without disturbing [schedule], [hooks], or [[custom_steps]].
-func SetTOMLBool(cfgPath, key string, val bool) error {
-	return setRootTOMLRaw(cfgPath, key, strconv.FormatBool(val))
-}
-
-// SetTOMLInt atomically sets or inserts a root-table integer key = N
-// in cfgPath without disturbing [schedule], [hooks], or [[custom_steps]].
-func SetTOMLInt(cfgPath, key string, val int) error {
-	return setRootTOMLRaw(cfgPath, key, strconv.Itoa(val))
-}
-
-func isValidTOMLKey(key string) bool {
-	if key == "" {
-		return false
-	}
-	for i, r := range key {
-		if i == 0 && !(r >= 'a' && r <= 'z') {
-			return false
-		}
-		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_') {
-			return false
-		}
-	}
-	return true
-}
-
-func setRootTOMLRaw(cfgPath, key, rawVal string) error {
-	if !isValidTOMLKey(key) {
-		return fmt.Errorf("invalid config key %q", key)
-	}
-	data, err := os.ReadFile(cfgPath)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			return err
-		}
-		data = []byte(DefaultTOML())
-	}
-	newLine := key + " = " + rawVal
-	lines := strings.Split(string(data), "\n")
-	firstSection := len(lines)
-	replaceIdx := -1
-	for i, ln := range lines {
-		trim := strings.TrimSpace(ln)
-		if strings.HasPrefix(trim, "[") {
-			firstSection = i
-			break
-		}
-		if strings.HasPrefix(trim, "#") {
-			continue
-		}
-		if k, _, ok := strings.Cut(trim, "="); ok && strings.TrimSpace(k) == key {
-			replaceIdx = i
-			break
-		}
-	}
-
-	var outLines []string
-	if replaceIdx >= 0 {
-		outLines = append(outLines, lines[:replaceIdx]...)
-		outLines = append(outLines, newLine)
-		outLines = append(outLines, lines[replaceIdx+1:]...)
-	} else {
-		outLines = append(outLines, lines[:firstSection]...)
-		outLines = append(outLines, newLine)
-		if firstSection < len(lines) {
-			outLines = append(outLines, "")
-			outLines = append(outLines, lines[firstSection:]...)
-		}
-	}
-
-	out := strings.Join(outLines, "\n")
-	var verify Config
-	if _, err := toml.Decode(out, &verify); err != nil {
-		return fmt.Errorf("validate updated config: %w", err)
-	}
-
-	dir := filepath.Dir(cfgPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmpFile, err := os.CreateTemp(dir, ".config.toml.tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmpFile.Name()
-	if _, err := tmpFile.WriteString(out); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmpFile.Chmod(0o644); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, cfgPath); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return nil
-}
-
 // EffectiveContainerFilter returns container_filter or the legacy supabase_filter alias.
 func (c *Config) EffectiveContainerFilter() string {
 	if s := strings.TrimSpace(c.ContainerFilter); s != "" {
@@ -670,96 +550,4 @@ func expandHome(p string) string {
 		}
 	}
 	return p
-}
-
-// DefaultTOML returns a documented starter configuration file.
-func DefaultTOML() string {
-	return `# macup v5 configuration (~/.config/macup/config.toml)
-# Everything auto-discovers new apps, Homebrew formulae/casks, App Store apps,
-# Go binaries in $GOBIN, Node/Python/Rust/editor/shell ecosystems automatically.
-# Edit below to customize policies or add bespoke custom steps.
-
-# ---- Policies ----
-node_channel = "lts"               # "lts" | "current"
-nvm_prune_old = false              # true = prune superseded patch Node installs (keeps newest per major)
-greedy_casks = "all"               # "all" | "none"
-update_rust = true
-update_uv_tools = true
-update_pipx = true
-update_bun = true
-update_go_tools = true
-update_omz = true
-update_editor_extensions = true    # auto-detects code, cursor, windsurf, antigravity, codium
-update_mas = true
-update_mas_xcode = false           # set true to also upgrade Xcode via App Store
-report_macos = true                # report-only, never installs OS updates
-audit_unmanaged_apps = true        # scan /Applications for apps outside Brew/MAS
-check_sparkle_updates = true       # query Sparkle SUFeedURL appcasts for unmanaged apps
-auto_discover_ecosystems = true    # auto-activates pnpm, yarn, composer, gh ext, mise, deno, flutter, gcloud, lazy.nvim
-skip_docker = false
-container_filter = ""              # optional Docker container name filter to ensure running (e.g. "myproj_")
-expected_containers = 0            # 0 = require every existing matching container to be running
-
-# ---- Performance & Concurrency ----
-fetch_jobs = 6                     # sliding-window concurrent Homebrew downloads (casks first)
-fetch_timeout_sec = 300
-max_parallel_steps = 8             # max concurrent DAG steps
-batch_brew_formulae = true         # single 'brew upgrade --formula' batch (falls back one-by-one on error)
-stall_sec = 120
-uv_prune_timeout_sec = 90
-mas_timeout_sec = 600
-
-# ---- Behaviour & Smart Safety ----
-icons = "auto"                     # "auto" | "nerd" | "unicode" | "ascii" (run 'macup icons setup' for Nerd Fonts)
-theme = "cyberwarm"                # "cyberwarm" | "midnight" | "tokyo" | "gruvbox" | "catppuccin" | "mono"
-ui_density = "comfortable"         # "compact" | "comfortable" | "spacious"
-max_width = 0                      # 0 = full responsive terminal width, or cap (e.g. 120, 140, 160)
-brand_icon = "sparkle"             # "sparkle" | "bolt" | "rocket" | "fire" | "apple" | "terminal"
-prefer_touchid = true              # Touch ID first, password fallback (offers 1-key setup if not yet enabled)
-defer_running_apps = true          # pre-fetch & defer open GUI casks instead of killing active apps mid-run
-auto_retry_transient = true        # auto-retry transient network/HTTP/lock errors once with backoff
-auto_remove_orphans = false        # true = run 'brew autoremove' during housekeeping
-auto_exit = false                  # true = exit immediately after live run instead of opening interactive report
-notify = true                      # macOS Notification Center alerts
-auto_snapshot = true               # archive timestamped snapshots + Brewfile after each run
-logs_keep = 15
-runs_keep = 20
-snapshots_keep = 15
-
-# ---- Exclusions ----
-disable_steps = []                 # e.g. ["raycast", "apps-audit"]
-ignore_casks = []                  # e.g. ["some-pinned-app"]
-ignore_go_tools = []               # e.g. ["local-dev-bin"]
-ignore_apps = []                   # e.g. ["SomeLegacyApp.app"]
-
-# ---- Autonomous Background Schedule (macup schedule install) ----
-[schedule]
-mode = "prefetch"                  # "prefetch" (zero-disruption pre-warm) | "safe-apply" (auto-apply non-sudo CLIs)
-interval_hours = 6                 # run every N hours (or set hour = 8, minute = 30 for daily schedule)
-hour = -1
-minute = 0
-min_battery_pct = 40               # skip background run on battery below 40% (or in Low Power Mode)
-skip_on_metered = true             # skip on iPhone Personal Hotspot / metered networks
-skip_during_calls = true           # skip during active Zoom/Meet/Teams/FaceTime calls
-auto_apply_major = false           # defer major semver bumps (e.g. 2.x -> 3.x) during safe-apply
-notify_on_updates = true           # notify once when cached updates are ready
-
-# ---- Lifecycle Hooks (optional) ----
-[hooks]
-pre_run = ""                       # shell command executed before DAG run
-post_run = ""                      # shell command executed after run (receives MACUP_RESULT, MACUP_CHANGES, etc.)
-on_failure = ""                    # shell command executed when any step fails
-webhook_url = ""                   # optional HTTP POST JSON summary URL
-
-# ---- Custom Steps (add any future bespoke CLI or git repo here) ----
-# [[custom_steps]]
-# id = "my-cli"
-# name = "My Custom CLI"
-# lane = "toolchains"              # brew | toolchains | system | services
-# check_cmd = "command -v my-cli"
-# version_cmd = "my-cli --version"
-# update_cmd = "my-cli self-update"
-# fix_hint = "my-cli self-update"
-# timeout_sec = 120
-`
 }

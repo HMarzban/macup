@@ -115,7 +115,9 @@ func defaultPaletteCmds(ic IconSet) []paletteCmd {
 		{id: "tab-5", icon: ic.TabLogs, label: "Jump to Tab 5: Step-Scoped Logs", hint: "5 · Logs"},
 		{id: "tab-6", icon: ic.TabApps, label: "Jump to Tab 6: Apps Audit & Multi-Select Adopt", hint: "6 · macup audit"},
 		{id: "tab-7", icon: ic.TabHistory, label: "Jump to Tab 7: Run History & Changelog Diff", hint: "7 · macup history"},
-		{id: "settings", icon: ic.Brand, label: "Preferences & Theme Studio (themes, icons, layout)", hint: "S · macup settings"},
+		{id: "autopilot", icon: ic.Autopilot, label: "Autopilot Control Plane (mode, pause, guards)", hint: "P · macup autopilot"},
+		{id: "rollback", icon: ic.Rollback, label: "Rollback & Version Inspector (Cellar / APFS)", hint: "b · macup rollback"},
+		{id: "settings", icon: ic.Brand, label: "Preferences & Theme Studio (themes, autopilot)", hint: "S · macup settings"},
 		{id: "diff-runs", icon: ic.TabChanges, label: "Open Multi-Run Changelog Diff (last runs)", hint: "d · History"},
 		{id: "doctor", icon: ic.Shield, label: "Run macup doctor (environment self-check)", hint: "macup doctor"},
 		{id: "rescan-apps", icon: ic.TabApps, label: "Refresh unmanaged /Applications & Sparkle scan", hint: "Apps tab"},
@@ -134,7 +136,7 @@ func newPaletteInput(theme Theme) textinput.Model {
 	if theme.IsASCII() {
 		ti.Prompt = ": "
 	}
-	ti.Placeholder = "type command (e.g. settings, doctor, apps, diff, logs)…"
+	ti.Placeholder = "type command (e.g. autopilot, rollback, settings, doctor)…"
 	ti.CharLimit = 64
 	return ti
 }
@@ -239,6 +241,12 @@ func (m ReportModel) executePaletteCmd(id string) (tea.Model, tea.Cmd) {
 		return m, m.switchTab(tabApps)
 	case "tab-7":
 		return m, m.switchTab(tabHistory)
+	case "autopilot":
+		m.openAutopilot()
+		return m, nil
+	case "rollback":
+		m.openRollbackInspector("")
+		return m, nil
 	case "settings":
 		m.openSettings()
 		return m, nil

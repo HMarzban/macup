@@ -1,0 +1,326 @@
+package automate
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
+)
+
+const weeklyHygieneInterval = 7 * 24 * time.Hour
+
+// ShouldRunScan evaluates the 15m launchd fast-tick against ScheduleConfig and DaemonState
+// in pure Go (<1ms, 0 subprocesses) to decide whether a full discovery/apply pass is due.
+func ShouldRunScan(now time.Time, sc config.ScheduleConfig, ds *state.DaemonState, force bool) (due bool, nextRun time.Time, reason string) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	mode := config.NormalizeScheduleMode(sc.Mode)
+	if mode == "off" && !force {
+		return false, time.Time{}, "mode is off"
+	}
+	if force {
+		return true, now, "forced"
+	}
+	nextRun = NextScheduledRun(now, sc, ds)
+	if ds != nil && !ds.NextEligibleAt.IsZero() && now.Before(ds.NextEligibleAt) {
+		if ds.NextEligibleAt.After(nextRun) {
+			nextRun = ds.NextEligibleAt
+		}
+		return false, nextRun, fmt.Sprintf("backoff until %s (%s)", ds.NextEligibleAt.Format("15:04"), ds.LastGuardReason)
+	}
+
+	if sc.Hour >= 0 && sc.Hour <= 23 {
+		min := sc.Minute
+		if min < 0 || min > 59 {
+			min = 0
+		}
+		todaySlot := time.Date(now.Year(), now.Month(), now.Day(), sc.Hour, min, 0, 0, now.Location())
+		lastScan := time.Time{}
+		if ds != nil {
+			lastScan = ds.LastScanAt
+		}
+		if !now.Before(todaySlot) && lastScan.Before(todaySlot) {
+			return true, todaySlot.Add(24 * time.Hour), "daily slot due"
+		}
+		return false, nextRun, "waiting for daily slot"
+	}
+
+	hrs := sc.IntervalHours
+	if hrs < 1 {
+		hrs = 6
+	}
+	interval := time.Duration(hrs) * time.Hour
+	if ds == nil || ds.LastScanAt.IsZero() || now.Sub(ds.LastScanAt) >= interval {
+		return true, now.Add(interval), "interval due"
+	}
+	return false, nextRun, "interval not elapsed"
+}
+
+// NextScheduledRun returns the next scheduled scan timestamp for status/autopilot display.
+func NextScheduledRun(now time.Time, sc config.ScheduleConfig, ds *state.DaemonState) time.Time {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if config.NormalizeScheduleMode(sc.Mode) == "off" {
+		return time.Time{}
+	}
+	var next time.Time
+	if sc.Hour >= 0 && sc.Hour <= 23 {
+		min := sc.Minute
+		if min < 0 || min > 59 {
+			min = 0
+		}
+		todaySlot := time.Date(now.Year(), now.Month(), now.Day(), sc.Hour, min, 0, 0, now.Location())
+		lastScan := time.Time{}
+		if ds != nil {
+			lastScan = ds.LastScanAt
+		}
+		if now.Before(todaySlot) {
+			next = todaySlot
+		} else if lastScan.Before(todaySlot) {
+			next = now
+		} else {
+			next = todaySlot.Add(24 * time.Hour)
+		}
+	} else {
+		hrs := sc.IntervalHours
+		if hrs < 1 {
+			hrs = 6
+		}
+		interval := time.Duration(hrs) * time.Hour
+		if ds == nil || ds.LastScanAt.IsZero() {
+			next = now
+		} else {
+			next = ds.LastScanAt.Add(interval)
+			if next.Before(now) {
+				next = now
+			}
+		}
+	}
+	if ds != nil && !ds.NextEligibleAt.IsZero() && ds.NextEligibleAt.After(next) {
+		return ds.NextEligibleAt
+	}
+	return next
+}
+
+// ShouldRunWeeklyHygiene returns true at most once every 7 days during an idle window.
+func ShouldRunWeeklyHygiene(now time.Time, ds *state.DaemonState, isIdle bool) bool {
+	if !isIdle || ds == nil {
+		return false
+	}
+	if ds.LastHygieneAt.IsZero() {
+		return true
+	}
+	return now.Sub(ds.LastHygieneAt) >= weeklyHygieneInterval
+}
+
+// SyncStagedFromDeferred registers eligible pure-.app running casks from a scan into DaemonState.StagedCasks.
+func SyncStagedFromDeferred(ds *state.DaemonState, deferred []state.DeferredCask, now time.Time) {
+	if ds == nil {
+		return
+	}
+	if ds.StagedCasks == nil {
+		ds.StagedCasks = make(map[string]state.StagedCask)
+	}
+	for _, dc := range deferred {
+		if dc.EffectiveKind() != "cask" || !dc.SafeAutoApply || dc.NeedsSudo || !dc.Cached {
+			continue
+		}
+		tok := strings.TrimSpace(dc.Cask)
+		if tok == "" {
+			continue
+		}
+		appName := strings.TrimSpace(dc.AppName)
+		if appName != "" && !strings.HasSuffix(strings.ToLower(appName), ".app") {
+			appName += ".app"
+		}
+		if appName == "" {
+			continue
+		}
+		existing, exists := ds.StagedCasks[tok]
+		if exists && existing.NewVer == dc.New {
+			// Preserve existing ClosedSince hysteresis timestamp.
+			existing.SafeAuto = true
+			ds.StagedCasks[tok] = existing
+			continue
+		}
+		ds.StagedCasks[tok] = state.StagedCask{
+			Token:     tok,
+			AppName:   appName,
+			BundleIDs: append([]string(nil), dc.BundleIDs...),
+			OldVer:    dc.Old,
+			NewVer:    dc.New,
+			SafeAuto:  true,
+			StagedAt:  now,
+		}
+	}
+}
+
+// UpdateStagedCasks evaluates app-quit hysteresis for all staged pure-.app casks.
+// An app must remain continuously closed for `graceMin` minutes (default 5m), or be closed while
+// `screenLocked == true`, before it becomes ready for silent APFS CoW apply.
+func UpdateStagedCasks(now time.Time, ds *state.DaemonState, runningApps map[string]bool, graceMin int, screenLocked bool) []state.StagedCask {
+	if ds == nil || len(ds.StagedCasks) == 0 {
+		return nil
+	}
+	if graceMin < 0 {
+		graceMin = 5
+	}
+	grace := time.Duration(graceMin) * time.Minute
+
+	tokens := make([]string, 0, len(ds.StagedCasks))
+	for tok := range ds.StagedCasks {
+		tokens = append(tokens, tok)
+	}
+	sort.Strings(tokens)
+
+	var ready []state.StagedCask
+	for _, tok := range tokens {
+		sc := ds.StagedCasks[tok]
+		if !sc.SafeAuto || sc.AppName == "" {
+			continue
+		}
+		appKey := strings.ToLower(sc.AppName)
+		if !strings.HasSuffix(appKey, ".app") {
+			appKey += ".app"
+		}
+		if runningApps[appKey] {
+			// App reopened -> reset hysteresis timer.
+			sc.ClosedSince = time.Time{}
+			ds.StagedCasks[tok] = sc
+			continue
+		}
+		if sc.ClosedSince.IsZero() {
+			sc.ClosedSince = now
+			ds.StagedCasks[tok] = sc
+		}
+		if screenLocked || grace == 0 || now.Sub(sc.ClosedSince) >= grace {
+			ready = append(ready, sc)
+		}
+	}
+	return ready
+}
+
+// ApplyStagedCask upgrades a ready pure-.app cask from local Homebrew cache with APFS CoW
+// backup, post-apply verification, automatic rollback on hard gate failure, and 3-strike quarantine.
+func ApplyStagedCask(
+	ctx context.Context,
+	r runner.Runner,
+	store *state.Store,
+	brewPrefix, brewBin, appDir string,
+	sc state.StagedCask,
+	retentionDays int,
+	ds *state.DaemonState,
+	now time.Time,
+) (applied bool, rolledBack bool, err error) {
+	if appDir == "" {
+		appDir = "/Applications"
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	appPath := filepath.Join(appDir, sc.AppName)
+	hadValidSig := CheckCodesignValid(ctx, r, appPath)
+
+	rbRec, berr := BackupCaskCoW(ctx, r, store, brewPrefix, sc.Token, appPath, sc.OldVer, sc.NewVer, retentionDays, now)
+	if berr != nil {
+		return false, false, berr
+	}
+
+	res := r.Run(ctx, runner.CmdSpec{
+		Name:    brewBin,
+		Args:    []string{"upgrade", "--cask", "--greedy", sc.Token},
+		Env:     []string{"SUDO_ASKPASS=/usr/bin/false", "HOMEBREW_NO_INSTALL_CLEANUP=1"},
+		Timeout: 180 * time.Second,
+	})
+	if res.ExitCode != 0 {
+		failMsg := firstLineShort(res.Output)
+		if ds != nil {
+			ds.RecordStrike(state.RuleKey("cask", sc.Token), sc.NewVer, failMsg, false, now)
+		}
+		// If brew partially broke the app bundle, restore immediately from CoW backup.
+		v := VerifyCask(ctx, r, appPath, hadValidSig)
+		if v.HardFailure {
+			_ = RollbackCask(ctx, r, store, brewPrefix, appDir, rbRec, true)
+			if ds != nil {
+				ds.RecordStrike(state.RuleKey("cask", sc.Token), sc.NewVer, v.FailureReason, true, now)
+				delete(ds.StagedCasks, sc.Token)
+			}
+			return false, true, fmt.Errorf("cask %s upgrade failed and rolled back: %s", sc.Token, failMsg)
+		}
+		return false, false, fmt.Errorf("cask %s upgrade failed: %s", sc.Token, failMsg)
+	}
+
+	v := VerifyCask(ctx, r, appPath, hadValidSig)
+	if v.HardFailure {
+		_ = RollbackCask(ctx, r, store, brewPrefix, appDir, rbRec, true)
+		if ds != nil {
+			ds.RecordStrike(state.RuleKey("cask", sc.Token), sc.NewVer, v.FailureReason, true, now)
+			delete(ds.StagedCasks, sc.Token)
+		}
+		return false, true, fmt.Errorf("cask %s failed health gate and rolled back: %s", sc.Token, v.FailureReason)
+	}
+
+	_ = MarkRollbackActive(store, rbRec)
+	if ds != nil {
+		delete(ds.StagedCasks, sc.Token)
+	}
+	_ = store.InvalidatePlan()
+	return true, false, nil
+}
+
+// BuildGreetingLine generates the opt-in 1-line shell greeting (<= 90 chars) for `macup status --greeting`.
+// Returns ("", "") when spotless or when nothing changed since ds.LastGreetingHash.
+func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.DaemonState, now time.Time, plain bool) (line string, hash string) {
+	if p == nil || p.CheckedAt.IsZero() {
+		return "", ""
+	}
+	items, _ := FilterUnsnoozedActionable(p, rules, now)
+	var rolledBack []string
+	if p.LastRollbackNote != "" {
+		rolledBack = []string{p.LastRollbackNote}
+	}
+	autoN := len(p.AutoAppliedRecent)
+	if len(items) == 0 && autoN == 0 && len(rolledBack) == 0 {
+		return "", ""
+	}
+
+	hash = FingerprintActionable(items, rolledBack, nil)
+	if autoN > 0 {
+		hash += fmt.Sprintf("|auto:%d|%d", autoN, p.LastAutonomousAt.Unix())
+	}
+	if ds != nil && hash != "" && hash == ds.LastGreetingHash {
+		return "", hash
+	}
+
+	sep := " · "
+	if plain {
+		sep = " - "
+	}
+	var parts []string
+	if len(rolledBack) > 0 {
+		parts = append(parts, "rollback: "+p.LastRollbackNote)
+	}
+	if autoN > 0 {
+		parts = append(parts, fmt.Sprintf("auto-updated %d", autoN))
+	}
+	if len(items) > 0 {
+		if p.PrefetchedCount > 0 {
+			parts = append(parts, fmt.Sprintf("%d ready (%d cached)", len(items), p.PrefetchedCount))
+		} else {
+			parts = append(parts, fmt.Sprintf("%d need your call", len(items)))
+		}
+	}
+	msg := "macup: " + strings.Join(parts, sep) + sep + "run macup"
+	if len(msg) > 90 {
+		msg = msg[:87] + "..."
+	}
+	return msg, hash
+}

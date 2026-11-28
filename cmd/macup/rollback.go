@@ -1,0 +1,206 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/HMarzban/macup/internal/automate"
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/providers"
+	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/ui"
+)
+
+// cmdRollback inspects, prunes, un-quarantines, or executes offline rollbacks of
+// Homebrew formulae (Cellar offline relink) and pure-.app casks (APFS CoW swap).
+func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv, fl cliFlags) int {
+	listMode := fl.list
+	pruneMode := fl.prune
+	lastMode := fl.last
+	force := fl.force
+	unquarantine := strings.TrimSpace(fl.unquarantine)
+	noPin := false
+	var targetPkg string
+
+	for i := 0; i < len(fl.subArgs); i++ {
+		a := fl.subArgs[i]
+		switch {
+		case a == "--list" || a == "list":
+			listMode = true
+		case a == "--prune" || a == "prune":
+			pruneMode = true
+		case a == "--last" || a == "last":
+			lastMode = true
+		case a == "--force":
+			force = true
+		case a == "--no-pin":
+			noPin = true
+		case a == "--unquarantine" && i+1 < len(fl.subArgs):
+			i++
+			unquarantine = strings.TrimSpace(fl.subArgs[i])
+		case strings.HasPrefix(a, "--unquarantine="):
+			unquarantine = strings.TrimSpace(strings.TrimPrefix(a, "--unquarantine="))
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(os.Stderr, "macup rollback: unknown option %q (try 'macup rollback --help')\n", a)
+			return 2
+		default:
+			if targetPkg == "" {
+				targetPkg = strings.TrimSpace(a)
+			}
+		}
+	}
+
+	now := time.Now()
+	_, _, theme := resolveUI(cfg, fl)
+	cols := termWidth()
+	w := ui.StaticWidth(cols)
+	okG, okSty := theme.StatusGlyph(state.StatusOK)
+	okMark := okSty.Render(okG)
+
+	// 1. Prune expired rollback manifests and APFS CoW backup directories.
+	if pruneMode {
+		if fl.dryRun {
+			recs := store.ListRollbacks()
+			exp := 0
+			for _, rec := range recs {
+				if (!rec.ExpiresAt.IsZero() && now.After(rec.ExpiresAt)) || rec.Status == "pruned" {
+					exp++
+				}
+			}
+			fmt.Printf("Would prune %d expired rollback snapshot(s).\n", exp)
+			return 0
+		}
+		pruned := store.PruneExpiredRollbacks(now)
+		if fl.jsonOut {
+			return printJSON(map[string]any{"pruned": pruned})
+		}
+		fmt.Printf("%s Pruned %d expired rollback snapshot(s).\n", okMark, pruned)
+		return 0
+	}
+
+	// 2. Un-quarantine a package from the 3-strike circuit breaker.
+	if unquarantine != "" {
+		ds, _ := store.LoadDaemonState()
+		cleared := false
+		for _, k := range []string{
+			strings.ToLower(unquarantine),
+			state.RuleKey("formula", unquarantine),
+			state.RuleKey("cask", unquarantine),
+		} {
+			if ds.ClearQuarantine(k) {
+				cleared = true
+			}
+		}
+		if cleared {
+			_ = store.SaveDaemonState(ds)
+		}
+		if fl.jsonOut {
+			return printJSON(map[string]any{"package": unquarantine, "cleared": cleared})
+		}
+		if cleared {
+			fmt.Printf("%s Cleared quarantine for %s.\n", okMark, unquarantine)
+		} else {
+			fmt.Printf("No quarantine entry found for %s.\n", unquarantine)
+		}
+		return 0
+	}
+
+	records := store.ListRollbacks()
+	ds, _ := store.LoadDaemonState()
+	var quarantined []state.QuarantineEntry
+	if ds != nil {
+		for _, q := range ds.Quarantine {
+			if q.Quarantined {
+				quarantined = append(quarantined, q)
+			}
+		}
+		sort.Slice(quarantined, func(i, j int) bool { return quarantined[i].Key < quarantined[j].Key })
+	}
+
+	// 3. Default / --list view.
+	if listMode || (!lastMode && targetPkg == "") {
+		if fl.jsonOut {
+			return printJSON(map[string]any{
+				"snapshots":   records,
+				"quarantined": quarantined,
+			})
+		}
+		if fl.md {
+			fmt.Printf("# macup rollback (%d snapshots)\n\n", len(records))
+			if len(records) == 0 {
+				fmt.Println("No rollback snapshots recorded yet.")
+				return 0
+			}
+			fmt.Println("| Package | Version | Kind | Status |")
+			fmt.Println("|---|---|---|---|")
+			for _, rec := range records {
+				fmt.Printf("| `%s` | `%s -> %s` | %s | %s |\n", rec.Name, rec.NewVer, rec.OldVer, rec.Kind, rec.Status)
+			}
+			return 0
+		}
+		fmt.Println()
+		fmt.Println(ui.ShellMargin(ui.RenderRollbackCard(records, quarantined, theme, w), cols))
+		return 0
+	}
+
+	// 4. Find target reversible snapshot (--last or <pkg>).
+	var target *state.RollbackRecord
+	for _, rec := range records {
+		if rec.Status != "active" && rec.Status != "intent" {
+			continue
+		}
+		if lastMode {
+			target = rec
+			break
+		}
+		if strings.EqualFold(rec.Name, targetPkg) {
+			target = rec
+			break
+		}
+	}
+	if target == nil {
+		if lastMode {
+			fmt.Fprintln(os.Stderr, "macup rollback: no active rollback snapshot available")
+		} else {
+			fmt.Fprintf(os.Stderr, "macup rollback: no active rollback snapshot found for %q (run 'macup rollback --list')\n", targetPkg)
+		}
+		return 1
+	}
+
+	if fl.dryRun {
+		fmt.Printf("Would roll back %s %s (%s -> %s) offline.\n", target.Kind, target.Name, target.NewVer, target.OldVer)
+		return 0
+	}
+
+	if brew == nil {
+		fmt.Fprintln(os.Stderr, "macup rollback: Homebrew not found")
+		return 1
+	}
+
+	var rbErr error
+	if target.Kind == "cask" {
+		rbErr = automate.RollbackCask(ctx, r, store, brew.Prefix, "/Applications", target, force)
+	} else {
+		rbErr = automate.RollbackFormula(ctx, r, store, brew.Prefix, brew.Bin, target, !noPin)
+	}
+	if rbErr != nil {
+		fmt.Fprintf(os.Stderr, "macup rollback %s: %v\n", target.Name, rbErr)
+		return 1
+	}
+
+	_ = store.InvalidatePlan()
+	if p, err := store.LoadPending(); err == nil && p != nil {
+		p.LastRollbackNote = fmt.Sprintf("%s restored to %s", target.Name, target.OldVer)
+		_ = store.SavePending(p)
+	}
+	if fl.jsonOut {
+		return printJSON(target)
+	}
+	fmt.Printf("%s Rolled back %s %s (%s -> %s) offline.\n", okMark, target.Kind, target.Name, target.NewVer, target.OldVer)
+	return 0
+}

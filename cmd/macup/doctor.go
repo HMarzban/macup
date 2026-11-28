@@ -295,14 +295,21 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		info := automate.InspectAgent(ctx, r, cfg.LogDir)
+		info := automate.InspectAgent(ctx, r, cfg.LogDir, cfg.Schedule)
 		switch {
+		case info.Installed && info.StalePath:
+			checks[8] = ui.DoctorCheck{
+				Name:   "Background schedule",
+				Status: state.StatusWarn,
+				Detail: fmt.Sprintf("LaunchAgent points into versioned Cellar (%s) — will break after brew upgrade", state.ShortPath(info.BinaryPath)),
+				Fix:    "macup schedule install",
+			}
 		case info.Installed && info.Paused:
 			checks[8] = ui.DoctorCheck{
 				Name:   "Background schedule",
 				Status: state.StatusWarn,
 				Detail: fmt.Sprintf("Paused (%s · %s)", info.Mode, info.Schedule),
-				Fix:    "macup schedule resume",
+				Fix:    "macup autopilot resume",
 			}
 		case info.Installed && info.Loaded:
 			checks[8] = ui.DoctorCheck{
@@ -314,7 +321,7 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 			checks[8] = ui.DoctorCheck{
 				Name:   "Background schedule",
 				Status: state.StatusOK,
-				Detail: "Off (optional — run 'macup schedule install' to pre-warm updates)",
+				Detail: "Off (optional — run 'macup autopilot' to enable background pre-warm or smart-apply)",
 			}
 		}
 	}()

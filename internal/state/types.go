@@ -1,7 +1,6 @@
 package state
 
 import (
-	"strconv"
 	"strings"
 	"time"
 )
@@ -72,55 +71,51 @@ func (l Lane) Title() string {
 }
 
 type Change struct {
-	Group     string `json:"group"`
-	Name      string `json:"name,omitempty"`
-	Old       string `json:"old,omitempty"`
-	New       string `json:"new,omitempty"`
-	Display   string `json:"display"` // e.g. "gh 2.105.0 -> 2.106.0"
-	URL       string `json:"url,omitempty"`
-	MajorBump bool   `json:"major_bump,omitempty"`
+	Group       string    `json:"group"`
+	Name        string    `json:"name,omitempty"`
+	Old         string    `json:"old,omitempty"`
+	New         string    `json:"new,omitempty"`
+	Display     string    `json:"display"` // e.g. "gh 2.105.0 -> 2.106.0"
+	URL         string    `json:"url,omitempty"`
+	MajorBump   bool      `json:"major_bump,omitempty"`
+	RiskTier    RiskTier  `json:"risk_tier,omitempty"`
+	RiskTags    []RiskTag `json:"risk_tags,omitempty"`
+	AutoApplied bool      `json:"auto_applied,omitempty"`
 }
 
-// DeferredCask records a Homebrew cask whose download was pre-fetched into cache
-// but whose installation was safely deferred (e.g., the GUI app is currently running
-// or a major bump was paused during unattended safe-apply).
+// DeferredCask records a Homebrew cask or formula whose download was pre-fetched into cache
+// but whose installation was safely deferred (e.g., open GUI app, major bump, sudo, or manual policy).
+// The Go type name and JSON field `cask` are preserved for 100% backward compatibility with runs/*.json.
 type DeferredCask struct {
-	Cask    string `json:"cask"`
-	AppName string `json:"app_name,omitempty"`
-	Old     string `json:"old,omitempty"`
-	New     string `json:"new,omitempty"`
-	Reason  string `json:"reason"`
-	Cached  bool   `json:"cached"`
+	Cask            string    `json:"cask"`
+	Kind            string    `json:"kind,omitempty"` // "cask" (default when empty) | "formula"
+	AppName         string    `json:"app_name,omitempty"`
+	BundleIDs       []string  `json:"bundle_ids,omitempty"`
+	Old             string    `json:"old,omitempty"`
+	New             string    `json:"new,omitempty"`
+	Reason          string    `json:"reason"`
+	Cached          bool      `json:"cached"`
+	NeedsSudo       bool      `json:"needs_sudo,omitempty"`
+	SafeAutoApply   bool      `json:"safe_auto_apply,omitempty"`
+	RiskTier        RiskTier  `json:"risk_tier,omitempty"`
+	RiskTags        []RiskTag `json:"risk_tags,omitempty"`
+	DependentsCount int       `json:"dependents_count,omitempty"`
+	Replacement     string    `json:"replacement,omitempty"`
+}
+
+// EffectiveKind returns "formula" when explicitly marked as a formula, else "cask".
+func (d DeferredCask) EffectiveKind() string {
+	if strings.EqualFold(strings.TrimSpace(d.Kind), "formula") {
+		return "formula"
+	}
+	return "cask"
 }
 
 // IsMajorBump returns true when both versions parse as semver-like numeric versions
-// with strictly increasing major numbers (e.g., 2.2.1 -> 3.0.0, v24.1 -> v26.0, 8.0 -> 14.1),
-// ignoring calendar-versioned years (e.g., 2026.8 -> 2027.1 is still major, while 0.x -> 0.y is minor).
+// with strictly increasing >=1.x major numbers (e.g., 2.2.1 -> 3.0.0, v24.1 -> v26.0, 8.0 -> 14.1),
+// while never false-flagging calendar versions (2026.11 -> 2027.1) or 0.x transitions.
 func IsMajorBump(oldV, newV string) bool {
-	om, ok1 := parseMajorInt(oldV)
-	nm, ok2 := parseMajorInt(newV)
-	if !ok1 || !ok2 {
-		return false
-	}
-	return om > 0 && nm > om
-}
-
-func parseMajorInt(v string) (int, bool) {
-	v = strings.TrimSpace(v)
-	v = strings.TrimPrefix(v, "v")
-	if v == "" {
-		return 0, false
-	}
-	// Require at least one dot so bare git SHAs or single build integers aren't misread.
-	dot := strings.IndexByte(v, '.')
-	if dot <= 0 {
-		return 0, false
-	}
-	n, err := strconv.Atoi(v[:dot])
-	if err != nil || n < 0 {
-		return 0, false
-	}
-	return n, true
+	return ClassifyVersionBump(oldV, newV) == BumpMajor
 }
 
 type CurrentItem struct {
@@ -145,6 +140,7 @@ type MacOSUpdate struct {
 	Version string `json:"version"`
 	SizeKiB int64  `json:"size_kib"`
 	Restart bool   `json:"restart"`
+	IsCLT   bool   `json:"is_clt,omitempty"`
 }
 
 type SparkleUpdate struct {
@@ -164,6 +160,8 @@ type UnmanagedApp struct {
 	Version      string `json:"version,omitempty"`
 	HasSparkle   bool   `json:"has_sparkle"`
 	FeedURL      string `json:"feed_url,omitempty"`
+	DownloadURL  string `json:"download_url,omitempty"`
+	UpdateSource string `json:"update_source,omitempty"` // sparkle | electron | brew-catalog | squirrel | setapp | jetbrains | none
 	Latest       string `json:"latest,omitempty"`
 	Outdated     bool   `json:"outdated"`
 	HomebrewCask string `json:"homebrew_cask,omitempty"`
@@ -195,32 +193,45 @@ type StepRecord struct {
 	LogLines       []string        `json:"-"`
 }
 
+// AutonomousSummary tracks silent updates, staged casks, and self-healing rollbacks
+// performed during an unattended daemon or Autopilot run ("While You Worked").
+type AutonomousSummary struct {
+	AutoApplied     []Change `json:"auto_applied,omitempty"`
+	StagedCount     int      `json:"staged_count,omitempty"`
+	DeferredCount   int      `json:"deferred_count,omitempty"`
+	RolledBack      []string `json:"rolled_back,omitempty"`
+	Quarantined     []string `json:"quarantined,omitempty"`
+	GuardSkipReason string   `json:"guard_skip_reason,omitempty"`
+}
+
 type RunRecord struct {
-	Version        string       `json:"version"`
-	Start          time.Time    `json:"start"`
-	End            time.Time    `json:"end"`
-	DurationSec    int          `json:"duration_secs"`
-	EstTotalSec    int          `json:"est_total_secs,omitempty"`
-	Result         string       `json:"result"` // ok | warnings | failed | interrupted
-	DryRun         bool         `json:"dry_run,omitempty"`
-	Parallel       bool         `json:"parallel"`
-	Host           string       `json:"host"`
-	MacOS          string       `json:"macos"`
-	LogPath        string       `json:"log"`
-	LogShort       string       `json:"log_short"`
-	MDPath         string       `json:"md_path,omitempty"`
-	SnapshotPath   string       `json:"snapshot_path,omitempty"`
-	TotalSteps     int          `json:"total_steps"`
-	SelectedSteps  int          `json:"selected_steps"`
-	SudoNeeded     bool         `json:"sudo_needed"`
-	PasswordCount  int          `json:"pw_count"`
-	PasswordMaybe  []string     `json:"pw_maybe,omitempty"`
-	InterruptedIn  []string     `json:"interrupted_in,omitempty"`
-	RebootNotice   string       `json:"reboot_notice,omitempty"`
-	DiskBeforeKiB  int64        `json:"disk_before_kib,omitempty"`
-	DiskAfterKiB   int64        `json:"disk_after_kib,omitempty"`
-	Steps          []StepRecord `json:"steps"`
-	Warnings       []string     `json:"warnings"`
-	Failures       []string     `json:"failures"`
-	TotalChanges   int          `json:"total_changes"`
+	Version       string             `json:"version"`
+	Trigger       string             `json:"trigger,omitempty"` // "" | "manual" | "daemon" | "autopilot" | "check"
+	Start         time.Time          `json:"start"`
+	End           time.Time          `json:"end"`
+	DurationSec   int                `json:"duration_secs"`
+	EstTotalSec   int                `json:"est_total_secs,omitempty"`
+	Result        string             `json:"result"` // ok | warnings | failed | interrupted
+	DryRun        bool               `json:"dry_run,omitempty"`
+	Parallel      bool               `json:"parallel"`
+	Host          string             `json:"host"`
+	MacOS         string             `json:"macos"`
+	LogPath       string             `json:"log"`
+	LogShort      string             `json:"log_short"`
+	MDPath        string             `json:"md_path,omitempty"`
+	SnapshotPath  string             `json:"snapshot_path,omitempty"`
+	TotalSteps    int                `json:"total_steps"`
+	SelectedSteps int                `json:"selected_steps"`
+	SudoNeeded    bool               `json:"sudo_needed"`
+	PasswordCount int                `json:"pw_count"`
+	PasswordMaybe []string           `json:"pw_maybe,omitempty"`
+	InterruptedIn []string           `json:"interrupted_in,omitempty"`
+	RebootNotice  string             `json:"reboot_notice,omitempty"`
+	DiskBeforeKiB int64              `json:"disk_before_kib,omitempty"`
+	DiskAfterKiB  int64              `json:"disk_after_kib,omitempty"`
+	Steps         []StepRecord       `json:"steps"`
+	Warnings      []string           `json:"warnings"`
+	Failures      []string           `json:"failures"`
+	TotalChanges  int                `json:"total_changes"`
+	Autonomous    *AutonomousSummary `json:"autonomous,omitempty"`
 }

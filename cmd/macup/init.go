@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/HMarzban/macup/internal/automate"
@@ -163,18 +162,12 @@ func cmdInit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pro
 	}
 
 	// Step [4/4]: Autonomous background pre-warm schedule (explicit opt-in: default No)
-	agentInfo := automate.InspectAgent(ctx, r, cfg.LogDir)
-	cadenceDesc := fmt.Sprintf("every %dh", cfg.Schedule.IntervalHours)
-	if cfg.Schedule.Hour >= 0 {
-		cadenceDesc = fmt.Sprintf("daily at %02d:%02d", cfg.Schedule.Hour, cfg.Schedule.Minute)
-	}
+	agentInfo := automate.InspectAgent(ctx, r, cfg.LogDir, cfg.Schedule)
+	cadenceDesc := automate.FormatScheduleCadence(cfg.Schedule)
 	if agentInfo.Installed {
 		okLine(fmt.Sprintf("Background schedule already configured (%s · %s)", agentInfo.Mode, agentInfo.Schedule))
 	} else if askYN(4, 4, fmt.Sprintf("Enable zero-disruption background cache pre-warming (%s · %s)?", cfg.Schedule.Mode, cadenceDesc), false) {
-		binPath, _ := os.Executable()
-		if resolved, err := filepath.EvalSymlinks(binPath); err == nil && resolved != "" {
-			binPath = resolved
-		}
+		binPath := automate.ResolveStableBinaryPath("")
 		if err := automate.InstallAgent(ctx, r, binPath, cfg.Schedule, cfg.LogDir); err == nil {
 			okLine(fmt.Sprintf("Installed launchd agent dev.macup.agent (%s · %s)", cfg.Schedule.Mode, cadenceDesc))
 		} else {

@@ -262,14 +262,19 @@ func (m ReportModel) renderHelpOverlay(w, bodyH int) string {
 		"  PgUp/PgDn, g/G    Page scroll or jump to top / bottom",
 		"  Enter / Space     Inspect, primary action (Attention), expand drawer, or toggle selection",
 		"  /                 Live filter (Changes, Steps, Logs, Apps); Esc clears",
-		"  :                 Open fuzzy Command Palette (settings, doctor, diff, tabs, actions)",
-		"  S                 Open Preferences & Theme Studio (6 themes, icons, density, config)",
+		"  :                 Open fuzzy Command Palette (autopilot, rollback, settings, doctor, diff)",
+		"  P                 Open Autopilot Control Plane (mode, pause/resume, live macOS guards)",
+		"  S                 Open Preferences & Theme Studio (6 themes, icons, density, autopilot)",
 		"  Esc               Clear search -> clear selection -> return to Overview",
 		"",
-		m.theme.LaneHdr.Render(IconPrefix(ic.Palette, "INTERACTIVE ACTIONS")),
+		m.theme.LaneHdr.Render(IconPrefix(ic.Palette, "INTERACTIVE ACTIONS & SMART RULES")),
 		"  a / A             Adopt selected app(s) via Homebrew Cask (Attention, Apps) / select all",
-		"  u                 Quit, upgrade cached deferred cask & reopen (Attention tab)",
-		"  p                 Pin Homebrew formula or ignore cask (Changes tab)",
+		"  u / U             Upgrade single deferred item / batch apply all N cached updates",
+		"  z / Z             Snooze item (7d or until next version) / toggle showing snoozed (Attention)",
+		"  t                 Cycle Autopilot trust policy (default -> always-auto -> manual-only)",
+		"  p                 Pin/ignore Homebrew formula, cask, or unmanaged app (Tabs 2, 3, 6)",
+		"  m                 Migrate deprecated package -> replacement safely (Attention tab)",
+		"  b                 Open Rollback & Version Inspector (Changes & History tabs)",
 		"  r / R             Retry step / retry all issues (Attention, Steps) or rescan Apps",
 		"  d                 Toggle multi-run Changelog Diff (History tab)",
 		"  o                 Open Software Update, Sparkle URL, or reveal App in Finder (Apps tab)",
@@ -304,6 +309,29 @@ func (m ReportModel) renderBottomBar(w int) string {
 	if m.showSettings {
 		right := kh("Esc", "close")
 		left := FitKeyHints([]string{kh("↑/↓", "nav"), kh("←/→ Space", "change"), kha("s", "save config.toml"), kh("r", "defaults")}, maxInt(16, w-lipgloss.Width(right)-3))
+		return RenderShellFooter(m.theme, left, right, w)
+	}
+	if m.showAutopilot {
+		right := kh("Esc", "close")
+		pauseLbl := "pause"
+		if m.autopilotMod.Snapshot().Paused {
+			pauseLbl = "resume"
+		}
+		hints := []string{kha("m/←→", "mode"), kh("p", pauseLbl), kh("r", "run now"), kh("g", "guards")}
+		if len(m.autopilotMod.Snapshot().Staged) > 0 || m.digest.CachedReadyCount > 0 {
+			hints = append(hints, kha("U", "flush"))
+		}
+		hints = append(hints, kh("S", "settings"), kh("b", "rollbacks"))
+		left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
+		return RenderShellFooter(m.theme, left, right, w)
+	}
+	if m.showRollback {
+		right := kh("Esc", "close")
+		hints := []string{kh("↑/↓", "select"), kha("Enter", "rollback"), kh("u", "un-quarantine")}
+		if m.rollbackFilter != "" {
+			hints = append(hints, kh("a", "show all"))
+		}
+		left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
 		return RenderShellFooter(m.theme, left, right, w)
 	}
 	if m.showPalette {
@@ -346,25 +374,35 @@ func (m ReportModel) renderBottomBar(w int) string {
 	switch m.activeTab {
 	case tabOverview:
 		hints = []string{kh("↑/↓", "scroll"), kha("Enter", "inspect")}
-		for _, it := range m.digest.AttentionItems {
-			if it.Kind == AttnDeferred && !it.Resolved && it.HomebrewCask != "" {
+		if m.digest.CachedReadyCount >= 2 {
+			hints = append(hints, kha("U", fmt.Sprintf("apply %d", m.digest.CachedReadyCount)))
+		}
+		for _, it := range m.visibleAttentionItems() {
+			if it.Kind == AttnDeferred && !it.Resolved && fallbackStr(it.PackageName, it.HomebrewCask) != "" {
 				hints = append(hints, kh("u", "upgrade"))
 				break
 			}
 		}
-		hints = append(hints, kh("c", "copy md"), kh("o", "Software Update"), kh("q", exitLbl))
+		hints = append(hints, kh("P", "autopilot"), kh("c", "copy md"), kh("q", exitLbl))
 	case tabChanges:
-		hints = []string{kh("↑/↓", "nav"), kh("Enter", "toggle"), kh("E", "all"), kh("/", "filter"), kh("p", "pin"), kh("l", "logs"), kh("y", "copy"), kh("q", exitLbl)}
+		hints = []string{kh("↑/↓", "nav"), kh("Enter", "toggle"), kh("p", "pin"), kh("t", "policy"), kh("b", "rollback"), kh("/", "filter"), kh("l", "logs"), kh("q", exitLbl)}
 	case tabAttention:
-		hints = []string{kh("↑/↓", "nav"), kha("Enter", "act"), kh("u", "upgrade"), kh("a", "adopt"), kh("r", "retry"), kh("l", "logs"), kh("y", "copy")}
+		hints = []string{kh("↑/↓", "nav"), kha("Enter", "act"), kh("u", "upgrade")}
+		if m.digest.CachedReadyCount >= 2 {
+			hints = append(hints, kha("U", fmt.Sprintf("apply %d", m.digest.CachedReadyCount)))
+		}
+		hints = append(hints, kh("z", "snooze"), kh("t", "policy"), kh("p", "pin"), kh("a", "adopt"), kh("r", "retry"))
+		if m.digest.SnoozedAttn > 0 {
+			hints = append(hints, kh("Z", "snoozed"))
+		}
 	case tabSteps:
 		hints = []string{kh("↑/↓", "nav"), kh("Enter", "drawer"), kh("s", "sort"), kh("f", "filter"), kh("/", "search"), kh("r", "retry"), kh("l", "logs")}
 	case tabLogs:
 		hints = []string{kh("[/]", "step"), kh("↑/↓", "scroll"), kh("/", "search"), kh("n/N", "match"), kh("w", "wrap"), kh("e", "pager")}
 	case tabApps:
-		hints = []string{kh("Space", "select"), kh("A", "all"), kha("Enter/a", "approve & update"), kh("o", "reveal"), kh("f", "filter"), kh("/", "search"), kh("R", "rescan")}
+		hints = []string{kh("Space", "select"), kh("A", "all"), kha("Enter/a", "approve"), kh("t", "policy"), kh("z", "snooze"), kh("p", "ignore"), kh("o", "reveal"), kh("R", "rescan")}
 	case tabHistory:
-		hints = []string{kh("↑/↓", "nav"), kha("Enter", "load run"), kh("d", "changelog diff"), kh("q", exitLbl)}
+		hints = []string{kh("↑/↓", "nav"), kha("Enter", "load run"), kh("d", "changelog diff"), kh("b", "rollback"), kh("q", exitLbl)}
 	}
 	right := kha(":", "palette") + "   " + kh("?", "help")
 	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
@@ -383,8 +421,12 @@ func sliceViewport(lines []string, scroll, height int, theme Theme) string {
 		scroll = 0
 	}
 	vis := append([]string(nil), lines[scroll:scroll+height]...)
+	if scroll > 0 && len(vis) > 1 {
+		topMsg := fmt.Sprintf("  ↑ %s above (↑/↓ scroll · g top)", pluralStr(scroll, "line", "lines"))
+		vis[0] = theme.Subtle.Render(SanitizeText(topMsg, theme.IsASCII()))
+	}
 	if scroll < maxOff && len(vis) > 0 {
-		msg := fmt.Sprintf("  ↓ %d more lines (scroll with ↑/↓ or press 2–7 for full tabs)", maxOff-scroll)
+		msg := fmt.Sprintf("  ↓ %s (scroll with ↑/↓ or press 2–7 for full tabs)", pluralStr(maxOff-scroll, "more line", "more lines"))
 		vis[len(vis)-1] = theme.Subtle.Render(SanitizeText(msg, theme.IsASCII()))
 	}
 	return strings.Join(vis, "\n")

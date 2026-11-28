@@ -42,9 +42,11 @@ _macup() {
     'settings:Interactive Preferences & Theme Studio (themes, brand icons, density, config)'
     'icons:Inspect, preview, or set up Nerd Font / Unicode / ASCII terminal icons'
     'report:Open Interactive 7-Tab Report for run #N'
-    'status:Instant (<10ms) cached update status or shell prompt badge (--prompt)'
-    'schedule:Manage autonomous launchd background pre-warm / safe-apply agent'
-    'daemon:Execute one background pre-warm or safe-apply pass'
+    'status:Instant (<10ms) While You Worked status, prompt badge (--prompt), or login greeting (--greeting)'
+    'autopilot:Interactive Autopilot Control Plane (live guards, off/prefetch/smart-apply, --explain)'
+    'rollback:Instant offline rollback for formula kegs & APFS CoW cask backups'
+    'schedule:Manage autonomous launchd background pre-warm / smart-apply agent'
+    'daemon:Execute one background pre-warm or smart-apply pass (--explain)'
     'check:Fast parallel read-only check of available updates'
     'audit:Audit unmanaged apps, Sparkle updates, deprecated brew & Rosetta apps (--deep)'
     'adopt:Adopt unmanaged /Applications apps into Homebrew Cask'
@@ -71,6 +73,10 @@ _macup() {
     '--since[Time window for macup diff (e.g. 7d, 2w, 24h)]:duration:(24h 3d 7d 14d 30d)' \
     '--deep[Deep hygiene audit: deprecated brew, Rosetta apps, orphaned leaves]' \
     '--prompt[Compact prompt badge for shell prompt (macup status --prompt)]' \
+    '--greeting[Single-line login greeting (macup status --greeting)]' \
+    '--explain[Explain Autopilot risk tiers & policy verdicts without executing]' \
+    '--prune[Prune expired rollback snapshots]' \
+    '--unquarantine[Clear 3-strike quarantine for a package]:package:' \
     '--full[Static full Bento report]' \
     '--md[Output GitHub-flavored Markdown]' \
     '--json[Output structured JSON]' \
@@ -129,11 +135,34 @@ _macup() {
           )
           _describe -t sched-sub 'schedule action' sub
           ;;
+        autopilot)
+          local -a sub
+          sub=(
+            'off:Turn Autopilot off and pause background runs'
+            'prefetch:Pre-warm downloads in background without applying'
+            'smart-apply:Silently apply low-risk updates with offline rollback safety'
+            'pause:Temporarily pause background runs'
+            'resume:Resume paused Autopilot schedule'
+            'run-now:Trigger an immediate background pass via launchctl'
+            'status:Print static Autopilot status card'
+          )
+          _arguments '--explain[Explain policy verdicts without applying]' '--json[JSON]' '--plain[ASCII]' '1:action:((${sub}))'
+          _describe -t autopilot-sub 'autopilot action' sub
+          ;;
+        rollback)
+          _arguments \
+            '--list[List reversible snapshots & quarantined packages]' \
+            '--last[Restore the most recent reversible snapshot]' \
+            '--prune[Delete expired rollback snapshots]' \
+            '--unquarantine[Clear 3-strike quarantine for a package]:package:' \
+            '--force[Allow cask rollback even if app is running]' \
+            '--json[JSON]' '--plain[ASCII]'
+          ;;
         status)
-          _arguments '--prompt[Compact badge for shell prompt]' '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
+          _arguments '--prompt[Compact badge for shell prompt]' '--greeting[Single-line login greeting]' '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
           ;;
         daemon)
-          _arguments '--mode[Run mode]:mode:(prefetch safe-apply)' '--force[Bypass power/network/call guards]'
+          _arguments '--mode[Run mode]:mode:(off prefetch smart-apply)' '--explain[Explain policy verdicts dry-run]' '--force[Bypass power/network/call guards]'
           ;;
         audit)
           _arguments '--deep[Include deprecated brew, Rosetta x86_64 apps, and orphaned leaves]' '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
@@ -206,8 +235,8 @@ _macup_complete() {
   prev="${COMP_WORDS[COMP_CWORD-1]}"
   cmd="${COMP_WORDS[1]}"
 
-  local commands="run init settings icons report status schedule daemon check audit adopt pin unpin diff doctor snapshot providers history last list config touchid completion"
-  local global_flags="-n --dry-run -i --interactive --only --list --last --since --icons --deep --prompt --full --md --json --compact --full-card --stay --no-stay -v --verbose --plain --serial --enable --all --force --version -h --help"
+  local commands="run init settings icons report status autopilot rollback schedule daemon check audit adopt pin unpin diff doctor snapshot providers history last list config touchid completion"
+  local global_flags="-n --dry-run -i --interactive --only --list --last --since --icons --deep --prompt --greeting --explain --prune --unquarantine --full --md --json --compact --full-card --stay --no-stay -v --verbose --plain --serial --enable --all --force --version -h --help"
 
   if [[ $COMP_CWORD -eq 1 ]]; then
     if [[ "$cur" == -* ]]; then
@@ -237,7 +266,7 @@ _macup_complete() {
       if [[ "$cmd" == "icons" ]]; then
         COMPREPLY=( $(compgen -W "auto nerd unicode ascii" -- "$cur") )
       else
-        COMPREPLY=( $(compgen -W "prefetch safe-apply" -- "$cur") )
+        COMPREPLY=( $(compgen -W "off prefetch smart-apply" -- "$cur") )
       fi
       return 0
       ;;
@@ -250,14 +279,20 @@ _macup_complete() {
     settings)
       COMPREPLY=( $(compgen -W "theme brand icons density width font show --json --plain" -- "$cur") )
       ;;
+    autopilot)
+      COMPREPLY=( $(compgen -W "off prefetch smart-apply pause resume run-now status --explain --json --plain" -- "$cur") )
+      ;;
+    rollback)
+      COMPREPLY=( $(compgen -W "--list --last --prune --unquarantine --force --json --plain" -- "$cur") )
+      ;;
     schedule)
       COMPREPLY=( $(compgen -W "status install pause resume uninstall run-now --mode --every --at --json --plain" -- "$cur") )
       ;;
     status)
-      COMPREPLY=( $(compgen -W "--prompt --json --md --plain" -- "$cur") )
+      COMPREPLY=( $(compgen -W "--prompt --greeting --json --md --plain" -- "$cur") )
       ;;
     daemon)
-      COMPREPLY=( $(compgen -W "--mode --force" -- "$cur") )
+      COMPREPLY=( $(compgen -W "--mode --explain --force" -- "$cur") )
       ;;
     audit)
       COMPREPLY=( $(compgen -W "--deep --json --md --plain" -- "$cur") )
@@ -300,9 +335,11 @@ complete -c macup -n "__fish_use_subcommand" -a "init" -d "Interactive first-run
 complete -c macup -n "__fish_use_subcommand" -a "settings" -d "Interactive Preferences & Theme Studio"
 complete -c macup -n "__fish_use_subcommand" -a "icons" -d "Inspect, preview, or set up terminal icons"
 complete -c macup -n "__fish_use_subcommand" -a "report" -d "Open Interactive 7-Tab Report for run #N"
-complete -c macup -n "__fish_use_subcommand" -a "status" -d "Instant cached status or prompt badge (--prompt)"
+complete -c macup -n "__fish_use_subcommand" -a "status" -d "Instant While You Worked status, prompt badge (--prompt), or login greeting (--greeting)"
+complete -c macup -n "__fish_use_subcommand" -a "autopilot" -d "Interactive Autopilot Control Plane (live guards, modes, --explain)"
+complete -c macup -n "__fish_use_subcommand" -a "rollback" -d "Instant offline rollback for formula kegs & APFS CoW cask backups"
 complete -c macup -n "__fish_use_subcommand" -a "schedule" -d "Manage launchd background agent"
-complete -c macup -n "__fish_use_subcommand" -a "daemon" -d "Execute one background pre-warm or safe-apply pass"
+complete -c macup -n "__fish_use_subcommand" -a "daemon" -d "Execute one background pre-warm or smart-apply pass"
 complete -c macup -n "__fish_use_subcommand" -a "check" -d "Fast parallel read-only update check"
 complete -c macup -n "__fish_use_subcommand" -a "audit" -d "Audit unmanaged apps & deep hygiene (--deep)"
 complete -c macup -n "__fish_use_subcommand" -a "adopt" -d "Adopt unmanaged apps into Homebrew Cask"
@@ -322,6 +359,7 @@ complete -c macup -n "__fish_use_subcommand" -a "completion" -d "Generate or ins
 # Subcommand arguments
 complete -c macup -n "__fish_seen_subcommand_from icons" -a "status preview setup"
 complete -c macup -n "__fish_seen_subcommand_from settings" -a "theme brand icons density width font show"
+complete -c macup -n "__fish_seen_subcommand_from autopilot" -a "off prefetch smart-apply pause resume run-now status"
 complete -c macup -n "__fish_seen_subcommand_from schedule" -a "status install pause resume uninstall run-now"
 complete -c macup -n "__fish_seen_subcommand_from snapshot" -a "diff list"
 complete -c macup -n "__fish_seen_subcommand_from config" -a "show init edit path"
@@ -335,6 +373,10 @@ complete -c macup -l only -d "Run only matching steps" -xa "(macup --list --plai
 complete -c macup -l since -d "Time window for diff" -xa "24h 3d 7d 14d 30d"
 complete -c macup -l deep -d "Deep hygiene audit (deprecated brew, Rosetta, orphans)"
 complete -c macup -l prompt -d "Compact shell prompt badge"
+complete -c macup -l greeting -d "Single-line login greeting for status"
+complete -c macup -l explain -d "Explain Autopilot risk & policy verdicts without applying"
+complete -c macup -l prune -d "Delete expired rollback snapshots"
+complete -c macup -l unquarantine -d "Clear 3-strike quarantine for a package"
 complete -c macup -l full -d "Static full Bento report"
 complete -c macup -l md -d "Output GitHub-flavored Markdown"
 complete -c macup -l json -d "Output structured JSON"

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,19 +15,26 @@ import (
 
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
+	"github.com/HMarzban/macup/internal/plist"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 )
 
-// ScanUnmanagedApps inspects /Applications and ~/Applications, filters out
-// Homebrew Cask, Mac App Store, and Apple system apps, checks local Homebrew
-// cask adoption candidates, and concurrently queries Sparkle SUFeedURL appcasts.
+// ScanUnmanagedApps inspects /Applications and ~/Applications in pure Go (zero plutil forks),
+// filters out Homebrew Cask, Mac App Store, and Apple system apps, matches Homebrew adoption
+// candidates by .app name or Bundle ID, and runs the 4-tier update audit:
+//   1. Sparkle SUFeedURL appcast (with FeedCache ETag + minimumSystemVersion filter)
+//   2. Electron app-update.yml (zero-quota GitHub redirect / generic latest-mac.yml ETag)
+//   3. Zero-network Brew7 JWS offline cask catalog version comparison
+//   4. Classification-only tagging (Squirrel, Setapp, JetBrains Toolbox, none)
 func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config, brew *BrewEnv, checkSparkle bool) []state.UnmanagedApp {
 	home, _ := os.UserHomeDir()
 	dirs := []string{"/Applications", filepath.Join(home, "Applications")}
 
 	brewApps := installedBrewCaskApps(brew)
-	caskCatalog := loadHomebrewCaskAppMap()
+	cat := LoadBrew7Catalog()
+	caskByApp := loadHomebrewCaskAppMapFrom(cat)
+	caskByBundle := loadHomebrewCaskBundleMapFrom(cat)
 
 	var candidates []string
 	for _, d := range dirs {
@@ -43,7 +49,6 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 			if cfg.IsIgnored(cfg.IgnoreApps, e.Name()) {
 				continue
 			}
-			// Skip Homebrew-managed casks.
 			if brewApps[strings.ToLower(e.Name())] {
 				continue
 			}
@@ -62,7 +67,19 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 8)
 
-	client := &http.Client{Timeout: time.Duration(cfg.SparkleTimeoutS) * time.Second}
+	timeoutS := 6
+	if cfg != nil && cfg.SparkleTimeoutS >= 2 {
+		timeoutS = cfg.SparkleTimeoutS
+	}
+	client := &http.Client{Timeout: time.Duration(timeoutS) * time.Second}
+	noRedirectClient := &http.Client{
+		Timeout: time.Duration(timeoutS) * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	feedCache := LoadFeedCache(feedCachePathForConfig(cfg))
+	macosVer := currentMacOSVersion(ctx, r)
 
 	for _, appPath := range candidates {
 		wg.Add(1)
@@ -74,7 +91,7 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 				return
 			}
 			plistPath := filepath.Join(p, "Contents", "Info.plist")
-			meta := readPlistMeta(ctx, r, plistPath)
+			meta := readPlistMeta(ctx, plistPath)
 			// Skip Apple first-party apps (Safari, Xcode, etc.).
 			if strings.HasPrefix(meta.BundleID, "com.apple.") {
 				return
@@ -86,6 +103,12 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 					hasSparkle = true
 				}
 			}
+
+			caskToken := caskByApp[strings.ToLower(base)]
+			if caskToken == "" && meta.BundleID != "" {
+				caskToken = caskByBundle[strings.ToLower(meta.BundleID)]
+			}
+
 			u := state.UnmanagedApp{
 				Name:         strings.TrimSuffix(base, ".app"),
 				Path:         p,
@@ -93,16 +116,53 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 				Version:      fallbackStr(meta.ShortVersion, meta.BuildVersion),
 				HasSparkle:   hasSparkle,
 				FeedURL:      meta.SUFeedURL,
-				HomebrewCask: caskCatalog[strings.ToLower(base)],
+				HomebrewCask: caskToken,
 			}
 
+			// Tier 1: Sparkle appcast (ETag cached + minimumSystemVersion check + DownloadURL).
 			if checkSparkle && meta.SUFeedURL != "" && u.Version != "" {
-				if latest, ok := fetchSparkleLatest(ctx, client, meta.SUFeedURL); ok && latest != "" {
+				if latest, dlURL, ok := fetchSparkleLatestCached(ctx, client, feedCache, meta.SUFeedURL, macosVer); ok && latest != "" {
 					u.Latest = latest
+					u.DownloadURL = dlURL
+					u.UpdateSource = "sparkle"
 					if CompareSemver(u.Version, latest) < 0 {
 						u.Outdated = true
 					}
 				}
+			}
+
+			// Tier 2: Electron app-update.yml (zero-quota GitHub redirect or generic ETag YAML).
+			if checkSparkle && u.Latest == "" && u.Version != "" {
+				if eu, ok := readElectronUpdateConfig(filepath.Join(p, "Contents", "Resources", "app-update.yml")); ok {
+					allowPre := isPrereleaseVersion(u.Version) || strings.Contains(strings.ToLower(u.Name), "beta")
+					if latest, dlURL, ok := fetchElectronLatest(ctx, client, noRedirectClient, feedCache, eu, allowPre); ok && latest != "" {
+						u.Latest = latest
+						u.DownloadURL = dlURL
+						u.UpdateSource = "electron"
+						if CompareSemver(u.Version, latest) < 0 {
+							u.Outdated = true
+						}
+					}
+				}
+			}
+
+			// Tier 3: Zero-network Brew7 JWS offline cask catalog version check.
+			if u.Latest == "" && u.Version != "" && caskToken != "" && cat != nil {
+				if cmeta, ok := cat.Casks[caskToken]; ok && cmeta.Version != "" && !strings.EqualFold(cmeta.Version, "latest") {
+					candVer := stripBuildSuffix(cmeta.Version)
+					if isSafeCatalogVersionCompare(u.Version, candVer) {
+						u.Latest = candVer
+						u.UpdateSource = "brew-catalog"
+						if CompareSemver(u.Version, candVer) < 0 {
+							u.Outdated = true
+						}
+					}
+				}
+			}
+
+			// Tier 4: Classification-only tagging (zero fragile vendor scraping).
+			if u.UpdateSource == "" {
+				u.UpdateSource = classifyAppUpdateSource(p, meta.BundleID, hasSparkle)
 			}
 
 			mu.Lock()
@@ -111,6 +171,7 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 		}(appPath)
 	}
 	wg.Wait()
+	_ = feedCache.Save()
 
 	sort.Slice(apps, func(i, j int) bool {
 		if apps[i].Outdated != apps[j].Outdated {
@@ -122,37 +183,238 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 }
 
 type plistMeta struct {
-	BundleID     string
-	ShortVersion string
-	BuildVersion string
-	SUFeedURL    string
+	BundleID      string
+	ShortVersion  string
+	BuildVersion  string
+	SUFeedURL     string
+	Executable    string
+	MinSystemVers string
 }
 
-func readPlistMeta(ctx context.Context, r runner.Runner, path string) plistMeta {
-	res := r.Run(ctx, runner.CmdSpec{
-		Name:    "plutil",
-		Args:    []string{"-convert", "json", "-o", "-", path},
-		Timeout: 5 * time.Second,
-	})
-	if res.ExitCode != 0 {
+// readPlistMeta parses Info.plist in pure Go via internal/plist (0 forks for bplist00 & XML;
+// single-file plutil fallback ONLY on unrecognized OpenStep ASCII plists).
+func readPlistMeta(ctx context.Context, path string) plistMeta {
+	raw, ok := plist.ParseFileWithFallback(
+		ctx, path,
+		"CFBundleIdentifier",
+		"CFBundleShortVersionString",
+		"CFBundleVersion",
+		"SUFeedURL",
+		"CFBundleExecutable",
+		"LSMinimumSystemVersion",
+	)
+	if !ok {
 		return plistMeta{}
-	}
-	var raw map[string]interface{}
-	if err := json.Unmarshal([]byte(res.Output), &raw); err != nil {
-		return plistMeta{}
-	}
-	str := func(k string) string {
-		if v, ok := raw[k].(string); ok {
-			return strings.TrimSpace(v)
-		}
-		return ""
 	}
 	return plistMeta{
-		BundleID:     str("CFBundleIdentifier"),
-		ShortVersion: str("CFBundleShortVersionString"),
-		BuildVersion: str("CFBundleVersion"),
-		SUFeedURL:    str("SUFeedURL"),
+		BundleID:      plist.String(raw, "CFBundleIdentifier"),
+		ShortVersion:  plist.String(raw, "CFBundleShortVersionString"),
+		BuildVersion:  plist.String(raw, "CFBundleVersion"),
+		SUFeedURL:     plist.String(raw, "SUFeedURL"),
+		Executable:    plist.String(raw, "CFBundleExecutable"),
+		MinSystemVers: plist.String(raw, "LSMinimumSystemVersion"),
 	}
+}
+
+func classifyAppUpdateSource(appPath, bundleID string, hasSparkle bool) string {
+	lowID := strings.ToLower(bundleID)
+	lowPath := strings.ToLower(appPath)
+	switch {
+	case strings.Contains(lowPath, "/setapp/") || strings.HasPrefix(lowID, "com.setapp."):
+		return "setapp"
+	case strings.HasPrefix(lowID, "com.jetbrains."):
+		return "jetbrains"
+	case hasSparkle:
+		return "sparkle"
+	}
+	if _, err := os.Stat(filepath.Join(appPath, "Contents", "Frameworks", "Squirrel.framework")); err == nil {
+		return "squirrel"
+	}
+	return "none"
+}
+
+// isSafeCatalogVersionCompare guards offline Brew7 cask version comparisons against
+// format mismatches (e.g. build integers or SemVer vs CalVer discrepancies).
+func isSafeCatalogVersionCompare(localVer, caskVer string) bool {
+	if !isMultiPartVersion(localVer) || !isMultiPartVersion(caskVer) {
+		return false
+	}
+	lp := splitVersionNums(localVer)
+	cp := splitVersionNums(caskVer)
+	if len(lp) < 2 || len(cp) < 2 {
+		return false
+	}
+	localCal := lp[0] >= 2000 && lp[0] <= 2100
+	caskCal := cp[0] >= 2000 && cp[0] <= 2100
+	if localCal != caskCal {
+		return false
+	}
+	// Reject absurd divergence where an app's Info.plist reports CFBundleVersion (e.g. 1.0)
+	// while Homebrew tracks an unrelated marketing year/build.
+	if !localCal && lp[0] == 1 && lp[1] == 0 && cp[0] >= 10 {
+		return false
+	}
+	return true
+}
+
+func isMultiPartVersion(v string) bool {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	if v == "" || !strings.ContainsRune(v, '.') {
+		return false
+	}
+	return v[0] >= '0' && v[0] <= '9'
+}
+
+func isPrereleaseVersion(v string) bool {
+	low := strings.ToLower(v)
+	for _, tag := range []string{"beta", "alpha", "rc", "nightly", "daily", "dev", "canary", "snapshot", "preview"} {
+		if strings.Contains(low, tag) {
+			return true
+		}
+	}
+	return false
+}
+
+// Electron app-update.yml support (zero external YAML deps).
+type electronUpdateConfig struct {
+	Provider string
+	Owner    string
+	Repo     string
+	URL      string
+	Channel  string
+}
+
+func readElectronUpdateConfig(path string) (electronUpdateConfig, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return electronUpdateConfig{}, false
+	}
+	return ParseElectronUpdateYML(string(data))
+}
+
+// ParseElectronUpdateYML extracts provider, owner, repo, url, and channel from Electron's app-update.yml.
+func ParseElectronUpdateYML(src string) (electronUpdateConfig, bool) {
+	var cfg electronUpdateConfig
+	for _, line := range strings.Split(src, "\n") {
+		if idx := strings.IndexByte(line, '#'); idx >= 0 {
+			line = line[:idx]
+		}
+		trim := strings.TrimSpace(line)
+		if trim == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(trim, ":")
+		if !ok {
+			continue
+		}
+		k = strings.ToLower(strings.TrimSpace(k))
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		switch k {
+		case "provider":
+			cfg.Provider = strings.ToLower(v)
+		case "owner":
+			cfg.Owner = v
+		case "repo":
+			cfg.Repo = v
+		case "url":
+			cfg.URL = strings.TrimRight(v, "/")
+		case "channel":
+			cfg.Channel = v
+		}
+	}
+	if cfg.Provider == "github" && cfg.Owner != "" && cfg.Repo != "" {
+		return cfg, true
+	}
+	if cfg.Provider == "generic" && cfg.URL != "" {
+		return cfg, true
+	}
+	return electronUpdateConfig{}, false
+}
+
+func fetchElectronLatest(
+	ctx context.Context,
+	client, noRedirectClient *http.Client,
+	fc *FeedCache,
+	eu electronUpdateConfig,
+	allowPrerelease bool,
+) (latest, downloadURL string, ok bool) {
+	ua := "macup/" + config.Version
+	if eu.Provider == "github" {
+		relURL := fmt.Sprintf("https://github.com/%s/%s/releases/latest", eu.Owner, eu.Repo)
+		now := time.Now()
+		if e, fresh := fc.GetFresh(relURL, now, feedCacheTTL); fresh {
+			return e.Latest, e.DownloadURL, true
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodHead, relURL, nil)
+		if err != nil {
+			return "", "", false
+		}
+		req.Header.Set("User-Agent", ua)
+		resp, err := noRedirectClient.Do(req)
+		if err != nil {
+			return "", "", false
+		}
+		_ = resp.Body.Close()
+		loc := strings.TrimSpace(resp.Header.Get("Location"))
+		tag := extractGitHubTagFromLocation(loc)
+		if tag == "" || (!allowPrerelease && isPrereleaseVersion(tag)) {
+			return "", "", false
+		}
+		ver := strings.TrimPrefix(tag, "v")
+		fc.Put(relURL, FeedCacheEntry{Latest: ver, DownloadURL: loc, CheckedAt: now})
+		return ver, loc, true
+	}
+
+	if eu.Provider == "generic" {
+		fileName := "latest-mac.yml"
+		if eu.Channel != "" && eu.Channel != "latest" {
+			fileName = eu.Channel + "-mac.yml"
+		}
+		ymlURL := eu.URL + "/" + fileName
+		ver, dl, ok := fetchCachedURL(ctx, client, fc, ymlURL, ua, 256*1024, func(body []byte) (string, string) {
+			v := ParseElectronLatestMacYML(string(body))
+			if v == "" || (!allowPrerelease && isPrereleaseVersion(v)) {
+				return "", ""
+			}
+			return v, ymlURL
+		})
+		return ver, dl, ok
+	}
+	return "", "", false
+}
+
+func extractGitHubTagFromLocation(loc string) string {
+	idx := strings.Index(loc, "/releases/tag/")
+	if idx < 0 {
+		return ""
+	}
+	tag := loc[idx+len("/releases/tag/"):]
+	if q := strings.IndexAny(tag, "?#/"); q >= 0 {
+		tag = tag[:q]
+	}
+	return strings.TrimSpace(tag)
+}
+
+// ParseElectronLatestMacYML extracts the top-level `version:` field from electron-builder's latest-mac.yml.
+func ParseElectronLatestMacYML(src string) string {
+	for _, line := range strings.Split(src, "\n") {
+		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+			continue
+		}
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), ":"); ok && strings.TrimSpace(k) == "version" {
+			return strings.TrimPrefix(strings.Trim(strings.TrimSpace(v), `"'`), "v")
+		}
+	}
+	return ""
+}
+
+// currentMacOSVersion reads SystemVersion.plist in pure Go (<0.2ms, zero sw_vers fork).
+func currentMacOSVersion(_ context.Context, _ runner.Runner) string {
+	m, ok := plist.ParseFile("/System/Library/CoreServices/SystemVersion.plist", "ProductVersion")
+	if !ok {
+		return ""
+	}
+	return plist.String(m, "ProductVersion")
 }
 
 // installedBrewCaskApps scans Homebrew's Caskroom metadata to find every .app
@@ -240,11 +502,8 @@ func extractQuoted(s string) string {
 	return ""
 }
 
-// loadHomebrewCaskAppMap maps lowercased "foo.app" -> canonical cask token
-// (e.g. "iterm.app" -> "iterm2") offline via the cached Homebrew catalog.
-func loadHomebrewCaskAppMap() map[string]string {
+func loadHomebrewCaskAppMapFrom(cat *Brew7Catalog) map[string]string {
 	out := make(map[string]string)
-	cat := LoadBrew7Catalog()
 	if cat == nil {
 		return out
 	}
@@ -252,6 +511,26 @@ func loadHomebrewCaskAppMap() map[string]string {
 		isVariant := isCaskVariant(token)
 		for _, app := range meta.AppNames {
 			key := strings.ToLower(app)
+			existing, exists := out[key]
+			if !exists {
+				out[key] = token
+			} else if !isVariant && (isCaskVariant(existing) || len(token) < len(existing)) {
+				out[key] = token
+			}
+		}
+	}
+	return out
+}
+
+func loadHomebrewCaskBundleMapFrom(cat *Brew7Catalog) map[string]string {
+	out := make(map[string]string)
+	if cat == nil {
+		return out
+	}
+	for token, meta := range cat.Casks {
+		isVariant := isCaskVariant(token)
+		for _, bid := range meta.QuitBundleIDs {
+			key := strings.ToLower(bid)
 			existing, exists := out[key]
 			if !exists {
 				out[key] = token
@@ -284,7 +563,6 @@ func extractAppNamesFromRawArtifacts(raw [][]interface{}) []string {
 		if !ok || (kind != ":app" && kind != "app") {
 			continue
 		}
-		// Check optional target override in entry[2].
 		if len(entry) >= 3 {
 			if opts, ok := entry[2].(map[string]interface{}); ok {
 				if tgt, ok := opts[":target"].(string); ok && strings.HasSuffix(tgt, ".app") {
@@ -323,6 +601,7 @@ type sparkleRSS struct {
 type sparkleItem struct {
 	ShortVersion string           `xml:"shortVersionString"`
 	Version      string           `xml:"version"`
+	MinSysVer    string           `xml:"minimumSystemVersion"`
 	Enclosure    sparkleEnclosure `xml:"enclosure"`
 }
 
@@ -334,12 +613,23 @@ type sparkleEnclosure struct {
 
 // ParseSparkleFeed extracts the highest non-prerelease version from a Sparkle XML appcast.
 func ParseSparkleFeed(xmlData []byte) string {
+	ver, _ := ParseSparkleFeedDetails(xmlData, "")
+	return ver
+}
+
+// ParseSparkleFeedDetails extracts the highest compatible non-prerelease version and enclosure download URL,
+// honoring sparkle:minimumSystemVersion when macosVer is non-empty.
+func ParseSparkleFeedDetails(xmlData []byte, macosVer string) (version, downloadURL string) {
 	var rss sparkleRSS
 	if err := xml.Unmarshal(xmlData, &rss); err != nil {
-		return ""
+		return "", ""
 	}
-	best := ""
 	for _, item := range rss.Channel.Items {
+		if macosVer != "" && strings.TrimSpace(item.MinSysVer) != "" {
+			if CompareSemver(macosVer, strings.TrimSpace(item.MinSysVer)) < 0 {
+				continue
+			}
+		}
 		v := strings.TrimSpace(item.Enclosure.ShortVersion)
 		if v == "" {
 			v = strings.TrimSpace(item.ShortVersion)
@@ -350,47 +640,22 @@ func ParseSparkleFeed(xmlData []byte) string {
 		if v == "" {
 			v = strings.TrimSpace(item.Version)
 		}
-		if v == "" {
+		if v == "" || isPrereleaseVersion(v) {
 			continue
 		}
-		low := strings.ToLower(v)
-		isPre := false
-		for _, tag := range []string{"beta", "alpha", "rc", "nightly", "daily", "dev", "canary", "snapshot", "preview"} {
-			if strings.Contains(low, tag) {
-				isPre = true
-				break
-			}
-		}
-		if isPre {
-			continue
-		}
-		if best == "" || CompareSemver(best, v) < 0 {
-			best = v
+		if version == "" || CompareSemver(version, v) < 0 {
+			version = v
+			downloadURL = strings.TrimSpace(item.Enclosure.URL)
 		}
 	}
-	return best
+	return version, downloadURL
 }
 
-func fetchSparkleLatest(ctx context.Context, client *http.Client, feedURL string) (string, bool) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
-	if err != nil {
-		return "", false
-	}
-	req.Header.Set("User-Agent", "macup/"+config.Version+" Sparkle")
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", false
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	if err != nil {
-		return "", false
-	}
-	v := ParseSparkleFeed(body)
-	return v, v != ""
+func fetchSparkleLatestCached(ctx context.Context, client *http.Client, fc *FeedCache, feedURL, macosVer string) (string, string, bool) {
+	ua := "macup/" + config.Version + " Sparkle"
+	return fetchCachedURL(ctx, client, fc, feedURL, ua, 2*1024*1024, func(body []byte) (string, string) {
+		return ParseSparkleFeedDetails(body, macosVer)
+	})
 }
 
 func appsAuditStep(brew *BrewEnv) *engine.Step {
@@ -399,14 +664,24 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 		Name:      "Unmanaged /Applications & Sparkle check",
 		ShortName: "Apps audit",
 		Lane:      state.LaneSystem,
+		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.AuditUnmanagedApps {
 				sc.Note("Skipped (audit_unmanaged_apps = false)")
 				sc.SetHeadline("skipped")
 				return
 			}
-			sc.SetActivity("scanning /Applications & checking Sparkle feeds…")
-			apps := ScanUnmanagedApps(ctx, sc.Runner, sc.Config, brew, sc.Config.CheckSparkleUpdates)
+
+			var apps []state.UnmanagedApp
+			reusedPlan := false
+			if sc.Plan != nil && sc.Plan.IsAppsFresh(time.Now(), CurrentPlanFingerprint(sc.Config, brew), 60*time.Minute) {
+				apps = append([]state.UnmanagedApp(nil), sc.Plan.UnmanagedApps...)
+				reusedPlan = true
+				sc.Logf("   reused fresh prefetch apps audit (%d unmanaged apps)", len(apps))
+			} else {
+				sc.SetActivity("scanning /Applications & checking app feeds…")
+				apps = ScanUnmanagedApps(ctx, sc.Runner, sc.Config, brew, sc.Config.CheckSparkleUpdates)
+			}
 			sc.Shared.SetUnmanagedApps(apps)
 
 			outdated := 0
@@ -417,31 +692,36 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 				}
 				if a.Outdated {
 					outdated++
-					sc.Logf("   outdated app: %s %s -> %s", a.Name, a.Version, a.Latest)
+					sc.Logf("   outdated app (%s): %s %s -> %s", fallbackStr(a.UpdateSource, "sparkle"), a.Name, a.Version, a.Latest)
 					sc.AddSparkleUpdate(state.SparkleUpdate{
 						AppName:      a.Name,
 						BundleID:     a.BundleID,
 						Current:      a.Version,
 						Latest:       a.Latest,
 						FeedURL:      a.FeedURL,
+						DownloadURL:  a.DownloadURL,
 						HomebrewCask: a.HomebrewCask,
 					})
 				}
 			}
 
+			suffix := ""
+			if reusedPlan {
+				suffix = " (cached)"
+			}
 			if outdated > 0 {
 				sc.Warn(fmt.Sprintf("%s outside Brew/MAS have updates available", plural(outdated, "app", "apps")))
 				if adoptable > 0 {
 					sc.AddFix("macup adopt")
 				}
 				sc.AddFix("macup audit")
-				sc.SetHeadline(fmt.Sprintf("%d outdated (%d unmanaged, %d adoptable)", outdated, len(apps), adoptable))
+				sc.SetHeadline(fmt.Sprintf("%d outdated (%d unmanaged, %d adoptable)%s", outdated, len(apps), adoptable, suffix))
 			} else {
 				sc.OK(fmt.Sprintf("%d unmanaged apps scanned (%d adoptable via Homebrew)", len(apps), adoptable))
 				if adoptable > 0 {
 					sc.AddDetail(fmt.Sprintf("%d unmanaged apps have Homebrew casks — run 'macup adopt' to let macup update them automatically", adoptable))
 				}
-				sc.SetHeadline(fmt.Sprintf("%d unmanaged · %d adoptable", len(apps), adoptable))
+				sc.SetHeadline(fmt.Sprintf("%d unmanaged · %d adoptable%s", len(apps), adoptable, suffix))
 			}
 		},
 	}

@@ -1,0 +1,421 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+// ToggleIgnoreCask adds or removes a cask token in ~/.config/macup/config.toml's ignore_casks list.
+func ToggleIgnoreCask(cfgPath, cask string, add bool) error {
+	return toggleRootStringList(cfgPath, "ignore_casks", cask, add)
+}
+
+// ToggleIgnoreApp adds or removes an app bundle name in ~/.config/macup/config.toml's ignore_apps list.
+func ToggleIgnoreApp(cfgPath, app string, add bool) error {
+	return toggleRootStringList(cfgPath, "ignore_apps", app, add)
+}
+
+func toggleRootStringList(cfgPath, key, item string, add bool) error {
+	item = strings.TrimSpace(item)
+	if item == "" {
+		return fmt.Errorf("empty %s item", key)
+	}
+	if !isValidTOMLKey(key) {
+		return fmt.Errorf("invalid config key %q", key)
+	}
+	data, err := readOrSeedTOML(cfgPath)
+	if err != nil {
+		return err
+	}
+
+	var cur Config
+	_, _ = toml.Decode(string(data), &cur)
+	var existing []string
+	switch key {
+	case "ignore_casks":
+		existing = cur.IgnoreCasks
+	case "ignore_apps":
+		existing = cur.IgnoreApps
+	case "ignore_go_tools":
+		existing = cur.IgnoreGoTools
+	case "disable_steps":
+		existing = cur.DisableSteps
+	}
+
+	var next []string
+	found := false
+	for _, entry := range existing {
+		if strings.EqualFold(strings.TrimSpace(entry), item) {
+			found = true
+			if add {
+				next = append(next, entry)
+			}
+			continue
+		}
+		next = append(next, entry)
+	}
+	if add && !found {
+		next = append(next, item)
+	}
+
+	quoted := make([]string, len(next))
+	for i, entry := range next {
+		quoted[i] = strconv.Quote(entry)
+	}
+	newLine := key + " = [" + strings.Join(quoted, ", ") + "]"
+
+	lines := strings.Split(string(data), "\n")
+	// Scan ONLY the root TOML table (before the first [section] header) so we never
+	// accidentally match or append root arrays inside [schedule] or [hooks].
+	firstSection := len(lines)
+	replaceStart, replaceEnd := -1, -1
+	for i, ln := range lines {
+		trim := strings.TrimSpace(ln)
+		if strings.HasPrefix(trim, "[") {
+			firstSection = i
+			break
+		}
+		if strings.HasPrefix(trim, "#") {
+			continue
+		}
+		if k, rhs, ok := strings.Cut(trim, "="); ok && strings.TrimSpace(k) == key {
+			replaceStart = i
+			replaceEnd = i
+			if strings.Contains(rhs, "[") && !strings.Contains(rhs, "]") {
+				for j := i + 1; j < len(lines); j++ {
+					replaceEnd = j
+					if strings.Contains(lines[j], "]") {
+						break
+					}
+				}
+			}
+			break
+		}
+	}
+
+	var outLines []string
+	if replaceStart >= 0 {
+		outLines = append(outLines, lines[:replaceStart]...)
+		outLines = append(outLines, newLine)
+		outLines = append(outLines, lines[replaceEnd+1:]...)
+	} else {
+		outLines = append(outLines, lines[:firstSection]...)
+		outLines = append(outLines, newLine)
+		if firstSection < len(lines) {
+			outLines = append(outLines, "")
+			outLines = append(outLines, lines[firstSection:]...)
+		}
+	}
+
+	return validateAndWriteTOML(cfgPath, strings.Join(outLines, "\n"))
+}
+
+// SetTOMLString atomically sets or inserts a root-table string key = "value"
+// in cfgPath without disturbing [schedule], [hooks], or [[custom_steps]].
+func SetTOMLString(cfgPath, key, val string) error {
+	return setRootTOMLRaw(cfgPath, key, strconv.Quote(val))
+}
+
+// SetTOMLBool atomically sets or inserts a root-table boolean key = true|false
+// in cfgPath without disturbing [schedule], [hooks], or [[custom_steps]].
+func SetTOMLBool(cfgPath, key string, val bool) error {
+	return setRootTOMLRaw(cfgPath, key, strconv.FormatBool(val))
+}
+
+// SetTOMLInt atomically sets or inserts a root-table integer key = N
+// in cfgPath without disturbing [schedule], [hooks], or [[custom_steps]].
+func SetTOMLInt(cfgPath, key string, val int) error {
+	return setRootTOMLRaw(cfgPath, key, strconv.Itoa(val))
+}
+
+// SetTOMLSectionString atomically sets or inserts key = "val" inside [section]
+// (creating [section] if absent) without disturbing comments, root keys, or other tables.
+func SetTOMLSectionString(cfgPath, section, key, val string) error {
+	return setSectionTOMLRaw(cfgPath, section, key, strconv.Quote(val))
+}
+
+// SetTOMLSectionBool atomically sets or inserts key = true|false inside [section].
+func SetTOMLSectionBool(cfgPath, section, key string, val bool) error {
+	return setSectionTOMLRaw(cfgPath, section, key, strconv.FormatBool(val))
+}
+
+// SetTOMLSectionInt atomically sets or inserts key = N inside [section].
+func SetTOMLSectionInt(cfgPath, section, key string, val int) error {
+	return setSectionTOMLRaw(cfgPath, section, key, strconv.Itoa(val))
+}
+
+func isValidTOMLKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	for i, r := range key {
+		if i == 0 && !(r >= 'a' && r <= 'z') {
+			return false
+		}
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func readOrSeedTOML(cfgPath string) ([]byte, error) {
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return nil, err
+		}
+		return []byte(DefaultTOML()), nil
+	}
+	return data, nil
+}
+
+func setRootTOMLRaw(cfgPath, key, rawVal string) error {
+	if !isValidTOMLKey(key) {
+		return fmt.Errorf("invalid config key %q", key)
+	}
+	data, err := readOrSeedTOML(cfgPath)
+	if err != nil {
+		return err
+	}
+	newLine := key + " = " + rawVal
+	lines := strings.Split(string(data), "\n")
+	firstSection := len(lines)
+	replaceIdx := -1
+	for i, ln := range lines {
+		trim := strings.TrimSpace(ln)
+		if strings.HasPrefix(trim, "[") {
+			firstSection = i
+			break
+		}
+		if strings.HasPrefix(trim, "#") {
+			continue
+		}
+		if k, _, ok := strings.Cut(trim, "="); ok && strings.TrimSpace(k) == key {
+			replaceIdx = i
+			break
+		}
+	}
+
+	var outLines []string
+	if replaceIdx >= 0 {
+		outLines = append(outLines, lines[:replaceIdx]...)
+		outLines = append(outLines, newLine)
+		outLines = append(outLines, lines[replaceIdx+1:]...)
+	} else {
+		outLines = append(outLines, lines[:firstSection]...)
+		outLines = append(outLines, newLine)
+		if firstSection < len(lines) {
+			outLines = append(outLines, "")
+			outLines = append(outLines, lines[firstSection:]...)
+		}
+	}
+	return validateAndWriteTOML(cfgPath, strings.Join(outLines, "\n"))
+}
+
+func setSectionTOMLRaw(cfgPath, section, key, rawVal string) error {
+	if !isValidTOMLKey(section) {
+		return fmt.Errorf("invalid config section %q", section)
+	}
+	if !isValidTOMLKey(key) {
+		return fmt.Errorf("invalid config key %q", key)
+	}
+	data, err := readOrSeedTOML(cfgPath)
+	if err != nil {
+		return err
+	}
+	newLine := key + " = " + rawVal
+	lines := strings.Split(string(data), "\n")
+
+	wantHeader := "[" + section + "]"
+	secStart := -1
+	secEnd := len(lines)
+	for i, ln := range lines {
+		trim := strings.TrimSpace(ln)
+		if secStart < 0 {
+			if trim == wantHeader {
+				secStart = i
+			}
+			continue
+		}
+		if strings.HasPrefix(trim, "[") {
+			secEnd = i
+			break
+		}
+	}
+
+	var outLines []string
+	if secStart < 0 {
+		// Append a clean new [section] at EOF.
+		trimmed := strings.TrimRight(string(data), "\n")
+		out := trimmed + "\n\n" + wantHeader + "\n" + newLine + "\n"
+		return validateAndWriteTOML(cfgPath, out)
+	}
+
+	replaceIdx := -1
+	for i := secStart + 1; i < secEnd; i++ {
+		trim := strings.TrimSpace(lines[i])
+		if trim == "" || strings.HasPrefix(trim, "#") {
+			continue
+		}
+		if k, _, ok := strings.Cut(trim, "="); ok && strings.TrimSpace(k) == key {
+			replaceIdx = i
+			break
+		}
+	}
+
+	if replaceIdx >= 0 {
+		outLines = append(outLines, lines[:replaceIdx]...)
+		outLines = append(outLines, newLine)
+		outLines = append(outLines, lines[replaceIdx+1:]...)
+	} else {
+		// Insert right before trailing blank lines at the end of the section.
+		insertAt := secEnd
+		for insertAt > secStart+1 && strings.TrimSpace(lines[insertAt-1]) == "" {
+			insertAt--
+		}
+		outLines = append(outLines, lines[:insertAt]...)
+		outLines = append(outLines, newLine)
+		outLines = append(outLines, lines[insertAt:]...)
+	}
+	return validateAndWriteTOML(cfgPath, strings.Join(outLines, "\n"))
+}
+
+func validateAndWriteTOML(cfgPath, out string) error {
+	var verify Config
+	if _, err := toml.Decode(out, &verify); err != nil {
+		return fmt.Errorf("validate updated config: %w", err)
+	}
+	dir := filepath.Dir(cfgPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmpFile, err := os.CreateTemp(dir, ".config.toml.tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmpFile.Name()
+	if _, err := tmpFile.WriteString(out); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmpFile.Chmod(0o644); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, cfgPath); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+// DefaultTOML returns a documented starter configuration file.
+func DefaultTOML() string {
+	return `# macup configuration (~/.config/macup/config.toml)
+# Auto-discovers apps, Homebrew formulae/casks, App Store apps,
+# Go binaries in $GOBIN, and Node/Python/Rust/editor/shell ecosystems automatically.
+# Edit below to customize policies or add bespoke custom steps.
+
+# ---- Policies ----
+node_channel = "lts"               # "lts" | "current"
+nvm_prune_old = false              # true = prune superseded patch Node installs (keeps newest per major)
+greedy_casks = "all"               # "all" | "none"
+update_rust = true
+update_uv_tools = true
+update_pipx = true
+update_bun = true
+update_go_tools = true
+update_omz = true
+update_editor_extensions = true    # auto-detects code, cursor, windsurf, antigravity, codium
+update_mas = true
+update_mas_xcode = false           # set true to also upgrade Xcode via App Store
+report_macos = true                # report-only, never installs OS updates
+audit_unmanaged_apps = true        # scan /Applications for apps outside Brew/MAS
+check_sparkle_updates = true       # query Sparkle/Electron feeds for unmanaged apps
+auto_discover_ecosystems = true    # auto-activates pnpm, yarn, composer, gh ext, mise, asdf, deno, flutter, gcloud, lazy.nvim
+skip_docker = false
+container_filter = ""              # optional Docker container name filter to ensure running (e.g. "myproj_")
+expected_containers = 0            # 0 = require every existing matching container to be running
+
+# ---- Performance & Concurrency ----
+fetch_jobs = 6                     # sliding-window concurrent Homebrew downloads (casks first)
+fetch_timeout_sec = 300
+max_parallel_steps = 8             # max concurrent DAG steps
+batch_brew_formulae = true         # single 'brew upgrade --formula' batch (falls back one-by-one on error)
+stall_sec = 120
+uv_prune_timeout_sec = 90
+mas_timeout_sec = 600
+
+# ---- Behaviour & Smart Safety ----
+icons = "auto"                     # "auto" | "nerd" | "unicode" | "ascii" (run 'macup icons setup' for Nerd Fonts)
+theme = "cyberwarm"                # "cyberwarm" | "midnight" | "tokyo" | "gruvbox" | "catppuccin" | "mono"
+ui_density = "comfortable"         # "compact" | "comfortable" | "spacious"
+max_width = 0                      # 0 = full responsive terminal width, or cap (e.g. 120, 140, 160)
+brand_icon = "sparkle"             # "sparkle" | "bolt" | "rocket" | "fire" | "apple" | "terminal"
+prefer_touchid = true              # Touch ID first, password fallback (offers 1-key setup if not yet enabled)
+defer_running_apps = true          # pre-fetch & defer open GUI casks instead of killing active apps mid-run
+auto_retry_transient = true        # auto-retry transient network/HTTP/lock errors once with backoff
+auto_remove_orphans = false        # true = run 'brew autoremove' during housekeeping
+auto_exit = false                  # true = exit immediately after live run instead of opening interactive report
+notify = true                      # macOS Notification Center alerts
+auto_snapshot = true               # archive timestamped snapshots + Brewfile after each run
+logs_keep = 15
+runs_keep = 20
+snapshots_keep = 15
+
+# ---- Exclusions ----
+disable_steps = []                 # e.g. ["raycast", "apps-audit"]
+ignore_casks = []                  # e.g. ["some-pinned-app"]
+ignore_go_tools = []               # e.g. ["local-dev-bin"]
+ignore_apps = []                   # e.g. ["SomeLegacyApp.app"]
+
+# ---- Autonomous Autopilot & Schedule (macup autopilot / macup schedule) ----
+[schedule]
+mode = "prefetch"                  # "off" | "prefetch" (pre-warm) | "smart-apply" (safe unattended updates)
+interval_hours = 6                 # scan cadence in hours (or set hour = 8, minute = 30 for daily schedule)
+hour = -1
+minute = 0
+min_battery_pct = 40               # skip background work on battery below 40%
+allow_low_power = false            # false = skip during Low Power Mode even when on AC
+min_free_disk_gb = 5               # skip background mutations when free APFS space is below 5 GB
+skip_on_metered = true             # skip on Personal Hotspot / metered / Low Data networks
+skip_during_calls = true           # skip during active calls, screen-shares, or presentations
+auto_apply_major = false           # defer major semver bumps (e.g. 2.x -> 3.x) during smart-apply
+app_quit_grace_min = 5             # minutes a staged pure-.app cask must stay closed before auto-apply
+rollback_retention_days = 7        # days to keep offline Cellar kegs & APFS CoW cask backups
+notify_policy = "actionable"       # "actionable" | "critical" | "weekly" | "off"
+quiet_start = "22:00"              # quiet hours start (24h HH:MM)
+quiet_end = "08:00"                # quiet hours end (24h HH:MM)
+notify_on_updates = true           # kept in sync with notify_policy
+
+# ---- Lifecycle Hooks (optional) ----
+[hooks]
+pre_run = ""                       # shell command executed before DAG run
+post_run = ""                      # shell command executed after run (receives MACUP_RESULT, MACUP_CHANGES, etc.)
+on_failure = ""                    # shell command executed when any step fails
+webhook_url = ""                   # optional HTTP POST JSON summary URL
+
+# ---- Custom Steps (add any future bespoke CLI or git repo here) ----
+# [[custom_steps]]
+# id = "my-cli"
+# name = "My Custom CLI"
+# lane = "toolchains"              # brew | toolchains | system | services
+# check_cmd = "command -v my-cli"
+# version_cmd = "my-cli --version"
+# update_cmd = "my-cli self-update"
+# fix_hint = "my-cli self-update"
+# timeout_sec = 120
+`
+}

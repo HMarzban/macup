@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/HMarzban/macup/internal/plist"
 )
 
 // IconSource explains why ResolveIconMode chose the effective IconMode.
@@ -813,7 +814,7 @@ func checkITerm2NerdFont(probe *TerminalProbe) (src, fontName string, ok bool) {
 	if err != nil || len(data) == 0 {
 		return "", "", false
 	}
-	rootAny, parsed := parseMiniPlist(data)
+	rootAny, parsed := plist.ParseFiltered(data, iTerm2PlistKeyFilter)
 	if !parsed {
 		return "", "", false
 	}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/HMarzban/macup/internal/state"
@@ -25,21 +26,35 @@ const (
 
 // AttentionItem is a normalized, actionable entry for Needs Attention and Tab 3.
 type AttentionItem struct {
-	ID           string
-	Kind         AttentionKind
-	Severity     state.Status // fail | warn
-	StepID       string
-	StepName     string
-	Title        string
-	Detail       string
-	FixCommands  []string
-	HomebrewCask string // set for adoptable Sparkle apps
-	AppName      string // set for Sparkle apps
-	DownloadURL  string // optional Sparkle download URL
-	SizeText     string // macOS update size
-	Restart      bool
-	Resolved     bool
-	ResolvedNote string
+	ID              string
+	Kind            AttentionKind
+	Severity        state.Status // fail | warn
+	StepID          string
+	StepName        string
+	Title           string
+	Detail          string
+	FixCommands     []string
+	PackageKind     string           // "cask" | "formula" | "app"
+	PackageName     string           // canonical token/name for rules & upgrades
+	RuleKey         string           // canonical state.RuleKey(kind, name)
+	OldVer          string
+	NewVer          string
+	Cached          bool
+	NeedsSudo       bool
+	RiskTier        state.RiskTier
+	RiskTags        []state.RiskTag
+	DependentsCount int
+	Replacement     string // non-empty for deprecated packages with a migration target
+	HomebrewCask    string // set for adoptable Sparkle apps & deferred Brew packages
+	AppName         string // set for Sparkle / GUI apps
+	DownloadURL     string // optional Sparkle/Electron download URL
+	SizeText        string // macOS update size
+	Restart         bool
+	Snoozed         bool
+	SnoozeNote      string
+	Policy          state.AutoPolicy
+	Resolved        bool
+	ResolvedNote    string
 }
 
 type HealthRow struct {
@@ -78,9 +93,11 @@ type RunDigest struct {
 	CurrentFiltered []state.CurrentItem
 	AllCurrent      []state.CurrentItem
 
-	AttentionSteps []state.StepRecord
-	AttentionItems []AttentionItem
-	UnresolvedAttn int
+	AttentionSteps   []state.StepRecord
+	AttentionItems   []AttentionItem
+	UnresolvedAttn   int
+	SnoozedAttn      int
+	CachedReadyCount int
 
 	HealthMap  map[string]string
 	HealthRows []HealthRow
@@ -94,13 +111,21 @@ type RunDigest struct {
 
 var preferredGroupOrder = []string{
 	"Homebrew", "Formulae", "Casks", "Greedy casks", "App Store", "Claude Code",
-	"Node (nvm)", "npm (nvm)", "npm (brew)", "Rust", "Cargo crates", "uv tools",
-	"pipx", "Go tools", "bun", "agy CLI", "Supabase CLI", "oh-my-zsh",
+	"Node (nvm)", "npm (nvm)", "npm (brew)", "Yarn (global)", "Rust", "Cargo crates", "uv tools",
+	"pipx", "Go tools", "bun", "asdf", "agy CLI", "Supabase CLI", "oh-my-zsh", "tmux plugins",
 	"VS Code extensions", "Cursor extensions",
 }
 
 // DigestRun computes the full structured digest for any RunRecord.
 func DigestRun(rec *state.RunRecord) RunDigest {
+	return DigestRunWithRules(rec, nil, time.Time{})
+}
+
+// DigestRunWithRules computes the structured digest applying active Smart Rules (snoozes & policies).
+func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Time) RunDigest {
+	if now.IsZero() {
+		now = time.Now()
+	}
 	var d RunDigest
 	d.ByGroup = make(map[string][]state.Change)
 	d.HealthMap = make(map[string]string)
@@ -166,11 +191,32 @@ func DigestRun(rec *state.RunRecord) RunDigest {
 		}
 	}
 
-	// Build unified prioritized AttentionItems queue.
+	// Build unified prioritized AttentionItems queue and apply active Smart Rules.
 	d.AttentionItems = buildAttentionItems(rec)
-	for _, it := range d.AttentionItems {
+	for i := range d.AttentionItems {
+		it := &d.AttentionItems[i]
+		if rules != nil && it.RuleKey != "" {
+			it.Policy = rules.PolicyFor(it.RuleKey)
+			if rules.IsSnoozed(it.RuleKey, it.NewVer, now) {
+				it.Snoozed = true
+				if sr, ok := rules.Snoozes[it.RuleKey]; ok {
+					if sr.IgnoreVersion != "" {
+						it.SnoozeNote = "snoozed until next version (ignoring " + sr.IgnoreVersion + ")"
+					} else if !sr.Until.IsZero() {
+						it.SnoozeNote = "snoozed until " + sr.Until.Format("Mon 02 Jan")
+					}
+				}
+			}
+		}
+		if it.Snoozed {
+			d.SnoozedAttn++
+			continue
+		}
 		if !it.Resolved {
 			d.UnresolvedAttn++
+			if it.Kind == AttnDeferred && it.Cached {
+				d.CachedReadyCount++
+			}
 		}
 	}
 
@@ -401,12 +447,21 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 				} else {
 					spFixes = append(spFixes, "Update inside "+sp.AppName)
 				}
+				ruleKind, ruleName := "app", sp.AppName
+				if sp.HomebrewCask != "" {
+					ruleKind, ruleName = "cask", sp.HomebrewCask
+				}
 				sparkles = append(sparkles, AttentionItem{
 					ID:           nextID("sparkle"),
 					Kind:         AttnSparkle,
 					Severity:     state.StatusWarn,
 					StepID:       st.ID,
 					StepName:     st.ShortName,
+					PackageKind:  ruleKind,
+					PackageName:  ruleName,
+					RuleKey:      state.RuleKey(ruleKind, ruleName),
+					OldVer:       sp.Current,
+					NewVer:       sp.Latest,
 					AppName:      sp.AppName,
 					HomebrewCask: sp.HomebrewCask,
 					DownloadURL:  sp.DownloadURL,
@@ -423,35 +478,62 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 			continue
 		}
 
-		// Safely deferred casks (e.g. open GUI app or major bump in safe-apply).
+		// Safely deferred casks or formulae (e.g. open GUI app, major bump, deprecated, or manual rule).
 		for _, dc := range st.DeferredCasks {
+			pkgKind := dc.EffectiveKind()
 			label := dc.Cask
 			if dc.AppName != "" && !strings.EqualFold(dc.AppName, dc.Cask) {
 				label = dc.AppName + " (" + dc.Cask + ")"
 			}
-			title := "Deferred: " + label
-			if dc.Old != "" && dc.New != "" {
-				title += fmt.Sprintf(" %s -> %s", dc.Old, dc.New)
+			var title string
+			switch {
+			case dc.Replacement != "" && (dc.Old == dc.New || dc.New == ""):
+				title = "Deprecated: " + label + " -> " + dc.Replacement
+			case dc.Old != "" && dc.New != "" && dc.Old != dc.New:
+				title = fmt.Sprintf("Deferred: %s %s -> %s", label, dc.Old, dc.New)
+			case dc.Old != "":
+				title = "Deferred: " + label + " " + dc.Old
+			default:
+				title = "Deferred: " + label
 			}
 			det := dc.Reason
 			if dc.Cached {
 				det += " — update is already downloaded in Homebrew cache"
 			}
 			cmdFix := "brew upgrade --cask " + dc.Cask
-			if strings.Contains(strings.ToLower(dc.Reason), "major") {
+			if pkgKind == "formula" {
 				cmdFix = "brew upgrade " + dc.Cask
 			}
+			fixList := []string{cmdFix}
+			if dc.Replacement != "" {
+				if pkgKind == "cask" {
+					fixList = append([]string{fmt.Sprintf("brew install --cask %s && brew uninstall --cask %s", dc.Replacement, dc.Cask)}, fixList...)
+				} else {
+					fixList = append([]string{fmt.Sprintf("brew install %s && brew uninstall %s", dc.Replacement, dc.Cask)}, fixList...)
+				}
+			}
 			deferreds = append(deferreds, AttentionItem{
-				ID:           nextID("deferred"),
-				Kind:         AttnDeferred,
-				Severity:     state.StatusWarn,
-				StepID:       st.ID,
-				StepName:     st.ShortName,
-				AppName:      dc.AppName,
-				HomebrewCask: dc.Cask,
-				Title:        title,
-				Detail:       det,
-				FixCommands:  []string{cmdFix},
+				ID:              nextID("deferred"),
+				Kind:            AttnDeferred,
+				Severity:        state.StatusWarn,
+				StepID:          st.ID,
+				StepName:        st.ShortName,
+				PackageKind:     pkgKind,
+				PackageName:     dc.Cask,
+				RuleKey:         state.RuleKey(pkgKind, dc.Cask),
+				OldVer:          dc.Old,
+				NewVer:          dc.New,
+				Cached:          dc.Cached,
+				NeedsSudo:       dc.NeedsSudo,
+				RiskTier:        dc.RiskTier,
+				RiskTags:        dc.RiskTags,
+				DependentsCount: dc.DependentsCount,
+				Replacement:     dc.Replacement,
+				AppName:         dc.AppName,
+				HomebrewCask:    dc.Cask,
+				Title:           title,
+				Detail:          det,
+				FixCommands:     fixList,
 			})
 		}
 

@@ -15,17 +15,19 @@ func (m ReportModel) View() string {
 	w := ShellWidth(m.width)
 
 	var b strings.Builder
-	// 1. Unified 3-row Top Chrome (Masthead + Tab Menu + Connected Underline Rail) + 1 breathing row!
 	b.WriteString(m.renderTopBar(w))
 	b.WriteString("\n\n")
 
-	// 2. Exact body height so pinned bottom rule + footer sit cleanly on the bottom row!
 	bodyH := m.bodyHeight()
 
 	if m.showArcade {
 		b.WriteString(m.arcade.Render(w, bodyH, m.theme))
 	} else if m.showSettings {
 		b.WriteString(m.settingsMod.RenderOverlay(w, bodyH))
+	} else if m.showAutopilot {
+		b.WriteString(m.autopilotMod.RenderOverlay(w, bodyH))
+	} else if m.showRollback {
+		b.WriteString(m.renderRollbackOverlay(w, bodyH))
 	} else if m.showPalette {
 		b.WriteString(m.renderPaletteOverlay(w, bodyH))
 	} else if m.showDoctor {
@@ -53,7 +55,6 @@ func (m ReportModel) View() string {
 		b.WriteString(body)
 	}
 
-	// 3. Breathing row + pinned bottom rule + contextual keycap footer
 	b.WriteString("\n\n")
 	b.WriteString(m.renderBottomBar(w))
 	return ShellMargin(b.String(), m.width)
@@ -79,7 +80,13 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 
 	allClean := m.digest.TotalChanges == 0 && m.digest.UnresolvedAttn == 0 && len(m.rec.Failures) == 0 && !m.rec.DryRun
 
-	// Cap Overview Attention card to top 4 items; when spotless & 0 changes, show rich emerald All-Clean banner!
+	// Compact 3-row Overview Autopilot Pulse (0 rows when off & manual; merged into All-Clean banner when spotless!).
+	if !allClean {
+		if pulse := RenderAutopilotPulseStrip(m.rec, m.autopilotSnap, m.digest.CachedReadyCount, w, m.theme); pulse != "" {
+			blocks = append(blocks, pulse)
+		}
+	}
+
 	if attn := RenderAttentionCardEx(m.rec, m.digest, w, 2, 4, true, m.theme); attn != "" {
 		blocks = append(blocks, attn)
 	} else if allClean {
@@ -96,12 +103,21 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 		if len(m.digest.AllCurrent) > 0 {
 			metaBits = append(metaBits, fmt.Sprintf("%d verified", len(m.digest.AllCurrent)))
 		}
-		if m.actions.ScheduleHint != "" {
+		if m.autopilotSnap != nil && (m.autopilotSnap.Installed || m.autopilotSnap.Mode != "off") {
+			apTxt := "autopilot " + m.autopilotSnap.Mode
+			if m.autopilotSnap.Paused {
+				apTxt = "autopilot paused"
+			}
+			metaBits = append(metaBits, apTxt)
+		} else if m.actions.ScheduleHint != "" {
 			metaBits = append(metaBits, m.actions.ScheduleHint)
 		}
 		sep := m.theme.Subtle.Render(SanitizeText("  ·  ", ascii))
 		leftMsg := gs.Render(g) + "  " + m.theme.GreenBold.Render("All systems current")
 		rightMsg := m.theme.Dim.Render(SanitizeText(strings.Join(metaBits, "  ·  "), ascii))
+		if m.autopilotSnap != nil && w >= BPNarrow {
+			rightMsg += "  " + m.theme.RenderKeyHint("P", "autopilot", false)
+		}
 		iw := CardInnerWidth(w, m.theme)
 		var line string
 		if lipgloss.Width(leftMsg)+lipgloss.Width(rightMsg)+3 <= iw {
@@ -128,7 +144,6 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 	}
 
 	if allClean {
-		// Hide empty "What changed" table when 0 updates & 0 issues; show clean full-width System health!
 		if len(m.digest.HealthRows) > 0 {
 			rLines := BuildHealthLines(m.digest, CardInnerWidth(w, m.theme), m.theme)
 			blocks = append(blocks, RenderTitledCard(IconPrefix(ic.KPIHealth, "System health"), hlMeta, rLines, w, 0, m.theme.Border, m.theme.BorderFg, m.theme))
@@ -176,7 +191,6 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 		}
 	}
 
-	// Tight rounded Bento seam between cards (0 blank rows), preserving full breathing gap below menu rail!
 	return strings.Split(strings.Join(blocks, "\n"), "\n")
 }
 
@@ -191,7 +205,6 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 	iw := CardInnerWidth(w, m.theme)
 	viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
 
-	// Zero-updates view: viewport-sliced multi-column grid of Verified Current Versions!
 	if m.digest.TotalChanges == 0 {
 		var lines []string
 		g, gs := m.theme.StatusGlyph(state.StatusOK)
@@ -224,7 +237,8 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 		}
 		maxOff := maxInt(0, len(lines)-viewH)
 		scroll := minInt(m.chgScroll, maxOff)
-		card := RenderTitledCard(IconPrefix(ic.TabChanges, "Changes & Verified Versions"), fmt.Sprintf("0 updates · %d verified", len(m.digest.AllCurrent)), slicePlain(lines, scroll, viewH), w, viewH, m.theme.Border, m.theme.BorderFg, m.theme)
+		meta := prependScrollRange(fmt.Sprintf("0 updates · %d verified", len(m.digest.AllCurrent)), scroll, viewH, len(lines), m.theme)
+		card := RenderTitledCard(IconPrefix(ic.TabChanges, "Changes & Verified Versions"), meta, slicePlain(lines, scroll, viewH), w, viewH, m.theme.Border, m.theme.BorderFg, m.theme)
 		return padToHeight(card, bodyH)
 	}
 
@@ -244,20 +258,30 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 			if r.stepID != "" {
 				tag = m.theme.Subtle.Render(r.stepID)
 			}
-			majorTag := ""
+			// Max 1 soft inline tag per row: MAJOR takes priority, else explicit auto/manual policy.
+			rowTag := ""
 			if r.change.MajorBump {
 				if ascii {
-					majorTag = " [MAJOR]"
+					rowTag = " [MAJOR]"
 				} else {
-					majorTag = " " + m.theme.RenderPill("MAJOR", m.theme.PillSoftDanger)
+					rowTag = " " + m.theme.RenderPill("MAJOR", m.theme.PillSoftDanger)
+				}
+			} else if m.rules != nil && r.change.Name != "" {
+				if k := changeKindForGroup(r.group); k != "" {
+					pol := m.rules.PolicyFor(state.RuleKey(k, r.change.Name))
+					if pol == state.PolicyAlwaysAuto {
+						rowTag = " " + m.theme.RenderPill("auto", m.theme.PillInfo)
+					} else if pol == state.PolicyManualOnly {
+						rowTag = " " + m.theme.RenderPill("manual", m.theme.PillTag)
+					}
 				}
 			}
-			availDisp := iw - 6 - lipgloss.Width(majorTag) - lipgloss.Width(tag)
+			availDisp := iw - 6 - lipgloss.Width(rowTag) - lipgloss.Width(tag)
 			if availDisp < 18 {
 				availDisp = 18
 			}
 			disp := ColorizeArrows(ClipRunes(r.change.Display, availDisp, ascii), m.theme, lipgloss.NewStyle())
-			leftPart := "  " + disp + majorTag
+			leftPart := "  " + disp + rowTag
 			if tag != "" {
 				core = FitLineLeftRight(leftPart, tag, iw-2)
 			} else {
@@ -289,178 +313,10 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 		bdrS, bdrC = m.theme.BorderFocus, m.theme.BorderFocusC
 	} else if m.query != "" {
 		meta = fmt.Sprintf("%s %q · %d %s", IconPrefix(ic.Search, "filter:"), m.query, chgMatchN, pluralWord(chgMatchN, "match", "matches"))
+	} else {
+		meta = prependScrollRange(meta, scroll, viewH, len(lines), m.theme)
 	}
 	card := RenderTitledCard(IconPrefix(ic.TabChanges, "Changes"), meta, vis, w, viewH, bdrS, bdrC, m.theme)
-	return padToHeight(card, bodyH)
-}
-
-func (m ReportModel) renderAttentionTab(w, bodyH int) string {
-	ascii := m.theme.IsASCII()
-	ic := m.theme.Icons
-	items := m.digest.AttentionItems
-	viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
-	if len(items) == 0 {
-		g, gs := m.theme.StatusGlyph(state.StatusOK)
-		body := []string{
-			"",
-			"  " + gs.Render(g) + " " + m.theme.GreenBold.Render("Nothing needs attention — your Mac is spotless."),
-			"",
-			"  " + m.theme.Dim.Render("Run 'macup audit' anytime to check for unmanaged /Applications apps."),
-		}
-		return padToHeight(RenderTitledCard(IconPrefix(ic.TabAttention, "Attention queue"), "0 issues", body, w, viewH, m.theme.Border, m.theme.BorderFg, m.theme), bodyH)
-	}
-
-	cur := m.attnCursor
-	if cur >= len(items) {
-		cur = len(items) - 1
-	}
-
-	itemGlyph := func(it AttentionItem) (string, lipgloss.Style) {
-		if it.Resolved {
-			return m.theme.StatusGlyph(state.StatusOK)
-		}
-		switch it.Kind {
-		case AttnFail:
-			return ic.StatusFail, m.theme.RedBold
-		case AttnDeferred:
-			return ic.StatusDeferred, m.theme.YellowB
-		case AttnMacOS:
-			return firstIcon(ic.Apple, ic.StatusWarn), m.theme.YellowB
-		case AttnSparkle:
-			return firstIcon(ic.TabApps, ic.StatusWarn), m.theme.CyanBold
-		default:
-			return m.theme.StatusGlyph(it.Severity)
-		}
-	}
-
-	// Master-Detail split on Standard+ screens (>= 94 cols)
-	if w >= BPStandard {
-		leftW := (w - BentoGap) * 55 / 100
-		rightW := w - BentoGap - leftW
-		lInner := CardInnerWidth(leftW, m.theme)
-		rInner := CardInnerWidth(rightW, m.theme)
-
-		var leftLines []string
-		for i, it := range items {
-			sel := i == cur
-			glyph, gSty := itemGlyph(it)
-			title := ClipRunes(SanitizeText(it.Title, ascii), lInner-6, ascii)
-			tSty := lipgloss.NewStyle()
-			if it.Resolved {
-				tSty = m.theme.Dim
-			} else if it.Kind == AttnSparkle || it.Kind == AttnDeferred {
-				title = ColorizeArrows(title, m.theme, m.theme.Bold)
-			}
-			var core string
-			if (it.Kind == AttnSparkle || it.Kind == AttnDeferred) && !it.Resolved {
-				core = gSty.Render(glyph) + "  " + title
-			} else {
-				core = gSty.Render(glyph) + "  " + tSty.Render(title)
-			}
-			if sel {
-				leftLines = append(leftLines, m.theme.RenderHighlightRow(lInner, true, core))
-			} else {
-				leftLines = append(leftLines, "  "+core)
-			}
-		}
-
-		// Right Detail pane for selected item
-		selItem := items[cur]
-		var rightLines []string
-		if selItem.Resolved {
-			g, gs := m.theme.StatusGlyph(state.StatusOK)
-			rightLines = append(rightLines, gs.Render(g)+" "+m.theme.GreenBold.Render("RESOLVED"))
-			if selItem.ResolvedNote != "" {
-				rightLines = append(rightLines, m.theme.Dim.Render(selItem.ResolvedNote))
-			}
-			rightLines = append(rightLines, "")
-		}
-		rightLines = append(rightLines, m.theme.CardTitle.Render(ClipRunes(SanitizeText(selItem.Title, ascii), rInner, ascii)))
-		stepLine := m.theme.Dim.Render("Step: " + fallbackStr(selItem.StepName, "system"))
-		if selItem.Kind == AttnDeferred && strings.Contains(strings.ToLower(selItem.Detail), "cache") && m.theme.Mode == ModeColor {
-			stepLine += m.theme.Subtle.Render("   ·   ") + m.theme.RenderPill("cached", m.theme.PillSoftOK)
-		}
-		rightLines = append(rightLines, stepLine)
-		rightLines = append(rightLines, "")
-		rightLines = append(rightLines, wrapText(selItem.Detail, rInner, ascii)...)
-		if len(selItem.FixCommands) > 0 {
-			rightLines = append(rightLines, "", m.theme.Subtle.Render("FIX COMMAND"))
-			for _, f := range selItem.FixCommands {
-				for _, fln := range wrapText(f, rInner-4, ascii) {
-					rightLines = append(rightLines, "  "+m.theme.Cyan.Render("$ "+fln))
-				}
-			}
-		}
-		rightLines = append(rightLines, "", m.theme.Subtle.Render("QUICK ACTIONS  ")+m.theme.Dim.Render("(Enter runs primary)"))
-		if selItem.Kind == AttnDeferred && selItem.HomebrewCask != "" && !selItem.Resolved {
-			if selItem.AppName != "" {
-				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("u", "Quit "+selItem.AppName+", upgrade cached cask & reopen", true))
-			} else {
-				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("u", "Upgrade cached '"+selItem.HomebrewCask+"' now", true))
-			}
-		}
-		if selItem.Kind == AttnSparkle && selItem.HomebrewCask != "" && !selItem.Resolved {
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("a", "Adopt / upgrade via Homebrew Cask", true))
-		}
-		if selItem.StepID != "" && selItem.Kind != AttnMacOS && m.actions.BuildRetryExec != nil {
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("r", "Retry step '"+selItem.StepID+"' now", false))
-		}
-		if selItem.Kind == AttnMacOS {
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("o", "Open macOS Software Update", true))
-		} else if selItem.Kind == AttnSparkle && selItem.DownloadURL != "" {
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("o", "Open Sparkle release download", false))
-		}
-		if len(selItem.FixCommands) > 0 {
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("y", "Copy fix command to clipboard", false))
-		}
-		if selItem.StepID != "" {
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("l", "Inspect step logs", false))
-		}
-
-		// Left Queue has keyboard focus -> BorderFocus; Right Details shows severity tint or quiet border.
-		rBdrSty, rBdrCol := m.theme.Border, m.theme.BorderFg
-		if !selItem.Resolved {
-			if selItem.Severity == state.StatusFail {
-				rBdrSty, rBdrCol = m.theme.BorderDanger, m.theme.BorderDangC
-			} else {
-				rBdrSty, rBdrCol = m.theme.BorderWarn, m.theme.BorderWarnC
-			}
-		}
-		leftVis := slicePlain(leftLines, keepCursorVisible(cur, m.attnScroll, maxInt(1, viewH-1)), viewH)
-		qMeta := fmt.Sprintf("%d open", m.digest.UnresolvedAttn)
-		if m.theme.Mode == ModeColor && m.digest.UnresolvedAttn > 0 {
-			qMeta = m.theme.RenderPill(qMeta, m.theme.PillSoftWarn)
-		}
-		lCard := RenderTitledCard(IconPrefix(ic.TabAttention, "Attention queue"), qMeta, leftVis, leftW, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
-		rCard := RenderTitledCard("Details & Actions", selItem.StepID, slicePlain(rightLines, 0, viewH), rightW, viewH, rBdrSty, rBdrCol, m.theme)
-		return padToHeight(lipgloss.JoinHorizontal(lipgloss.Top, lCard, strings.Repeat(" ", BentoGap), rCard), bodyH)
-	}
-
-	// Narrow single-column accordion with cursor-tracked scrolling!
-	var lines []string
-	curLineIdx := 0
-	iw := CardInnerWidth(w, m.theme)
-	for i, it := range items {
-		sel := i == cur
-		if sel {
-			curLineIdx = len(lines)
-		}
-		g, gs := itemGlyph(it)
-		core := gs.Render(g) + " " + ClipRunes(SanitizeText(it.Title, ascii), iw-6, ascii)
-		if sel {
-			lines = append(lines, m.theme.RenderHighlightRow(iw, true, core))
-			for _, dl := range wrapText(it.Detail, iw-6, ascii) {
-				lines = append(lines, "    "+m.theme.Dim.Render(dl))
-			}
-			for _, f := range it.FixCommands {
-				lines = append(lines, "    "+m.theme.Cyan.Render(ClipRunes(SanitizeText(f, ascii), iw-6, ascii)))
-			}
-		} else {
-			lines = append(lines, "  "+core)
-		}
-	}
-	scroll := keepCursorVisible(curLineIdx, m.attnScroll, maxInt(1, viewH-2))
-	card := RenderTitledCard(IconPrefix(ic.TabAttention, "Attention"), fmt.Sprintf("%d open", m.digest.UnresolvedAttn), slicePlain(lines, scroll, viewH), w, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 	return padToHeight(card, bodyH)
 }
 
@@ -577,6 +433,8 @@ func (m ReportModel) renderStepsTab(w, bodyH int) string {
 		meta = m.renderInHeaderSearch(len(steps), "step", "steps")
 	} else if m.query != "" {
 		meta += fmt.Sprintf(" · %s %q (%d)", ic.Search, m.query, len(steps))
+	} else {
+		meta = prependScrollRange(meta, scroll, listH, len(lines), m.theme)
 	}
 	listCard := RenderTitledCard(IconPrefix(ic.TabSteps, "Steps"), meta, slicePlain(lines, scroll, listH), w, listH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 	blocks = append(blocks, listCard)
@@ -643,16 +501,16 @@ func (m ReportModel) renderLogsTab(w, bodyH int) string {
 	}
 
 	viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
+	logStart := minInt(m.logScroll, maxInt(0, len(lines)-viewH))
+	if logStart < 0 {
+		logStart = 0
+	}
 	buildLogBody := func(maxW int) []string {
 		if len(lines) == 0 {
 			return []string{m.theme.Dim.Render("(no log output recorded for " + stepLabel + ")")}
 		}
-		start := minInt(m.logScroll, maxInt(0, len(lines)-viewH))
-		if start < 0 {
-			start = 0
-		}
 		rLines := make([]string, 0, viewH)
-		for i := start; i < len(lines) && len(rLines) < viewH; i++ {
+		for i := logStart; i < len(lines) && len(rLines) < viewH; i++ {
 			clean := SanitizeText(lines[i], ascii)
 			if m.logWrap && maxW > 12 {
 				for _, seg := range wrapText(clean, maxW, ascii) {
@@ -702,7 +560,7 @@ func (m ReportModel) renderLogsTab(w, bodyH int) string {
 				sLines = append(sLines, "  "+core)
 			}
 		}
-		lScroll := keepCursorVisible(m.logStepIdx, 0, maxInt(1, viewH-1))
+		lScroll := keepCursorVisible(m.logStepIdx, m.logSideScroll, maxInt(1, viewH-1))
 		lCard := RenderTitledCard("Step", "[ / ]", slicePlain(sLines, lScroll, viewH), leftW, viewH, m.theme.Border, m.theme.BorderFg, m.theme)
 
 		meta := fmt.Sprintf("%d lines", len(lines))
@@ -713,18 +571,21 @@ func (m ReportModel) renderLogsTab(w, bodyH int) string {
 			meta = m.renderInHeaderSearch(len(m.logMatchIdx), "match", "matches")
 		} else if m.query != "" {
 			meta = fmt.Sprintf("%s %d matches for %q", ic.Search, len(m.logMatchIdx), m.query)
+		} else {
+			meta = prependScrollRange(meta, logStart, viewH, len(lines), m.theme)
 		}
 		rCard := RenderTitledCard(IconPrefix(ic.TabLogs, "Logs: "+stepLabel), meta, buildLogBody(CardInnerWidth(rightW, m.theme)), rightW, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 		return padToHeight(lipgloss.JoinHorizontal(lipgloss.Top, lCard, strings.Repeat(" ", BentoGap), rCard), bodyH)
 	}
 
-	// Single-pane narrow logs (clear [ / ] step indicator instead of misleading arrows)
 	title := IconPrefix(ic.TabLogs, stepLabel+"  ([ / ] step)")
 	meta := fmt.Sprintf("%d lines", len(lines))
 	if m.searching {
 		meta = m.renderInHeaderSearch(len(m.logMatchIdx), "match", "matches")
 	} else if m.query != "" {
 		meta = fmt.Sprintf("%s %d matches", ic.Search, len(m.logMatchIdx))
+	} else {
+		meta = prependScrollRange(meta, logStart, viewH, len(lines), m.theme)
 	}
 	card := RenderTitledCard(title, meta, buildLogBody(CardInnerWidth(w, m.theme)), w, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 	return padToHeight(card, bodyH)

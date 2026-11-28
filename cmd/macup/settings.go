@@ -82,6 +82,52 @@ func saveAppSettings(cfg *config.Config, s ui.AppSettings) error {
 			*e.cur = e.val
 		}
 	}
+
+	// Persist [schedule] Autopilot & Notification Studio knobs cleanly inside the [schedule] section.
+	if normMode := config.NormalizeScheduleMode(s.ScheduleMode); s.ScheduleMode != "" && cfg.Schedule.Mode != normMode {
+		if err := config.SetTOMLSectionString(p, "schedule", "mode", normMode); err != nil {
+			return err
+		}
+		cfg.Schedule.Mode = normMode
+	}
+	if s.ScheduleIntervalHours > 0 && cfg.Schedule.IntervalHours != s.ScheduleIntervalHours {
+		if err := config.SetTOMLSectionInt(p, "schedule", "interval_hours", s.ScheduleIntervalHours); err != nil {
+			return err
+		}
+		cfg.Schedule.IntervalHours = s.ScheduleIntervalHours
+	}
+	if normPolicy := config.NormalizeNotifyPolicy(s.NotifyPolicy); s.NotifyPolicy != "" && cfg.Schedule.NotifyPolicy != normPolicy {
+		if err := config.SetTOMLSectionString(p, "schedule", "notify_policy", normPolicy); err != nil {
+			return err
+		}
+		cfg.Schedule.NotifyPolicy = normPolicy
+		wantNotify := normPolicy != "off"
+		if cfg.Schedule.NotifyOnUpdates != wantNotify {
+			if err := config.SetTOMLSectionBool(p, "schedule", "notify_on_updates", wantNotify); err != nil {
+				return err
+			}
+			cfg.Schedule.NotifyOnUpdates = wantNotify
+		}
+	}
+	if s.QuietStart != "" && cfg.Schedule.QuietStart != s.QuietStart {
+		if err := config.SetTOMLSectionString(p, "schedule", "quiet_start", s.QuietStart); err != nil {
+			return err
+		}
+		cfg.Schedule.QuietStart = s.QuietStart
+	}
+	if s.QuietEnd != "" && cfg.Schedule.QuietEnd != s.QuietEnd {
+		if err := config.SetTOMLSectionString(p, "schedule", "quiet_end", s.QuietEnd); err != nil {
+			return err
+		}
+		cfg.Schedule.QuietEnd = s.QuietEnd
+	}
+	if s.MinBatteryPct > 0 && cfg.Schedule.MinBatteryPct != s.MinBatteryPct {
+		if err := config.SetTOMLSectionInt(p, "schedule", "min_battery_pct", s.MinBatteryPct); err != nil {
+			return err
+		}
+		cfg.Schedule.MinBatteryPct = s.MinBatteryPct
+	}
+
 	ui.SetUIPrefs(ui.UIPrefs{
 		Theme:     cfg.Theme,
 		Density:   cfg.UIDensity,

@@ -408,6 +408,14 @@ func SanitizeText(s string, ascii bool) string {
 			"❯", ">",
 			"↗", "->",
 			"Δ", "+",
+			"↯", "*",
+			"☾", "z",
+			"↺", "<-",
+			"⇄", "->",
+			"●", "*",
+			"•", "*",
+			"⚡", "*",
+			"⏸", "||",
 		).Replace(s)
 		return strings.Map(func(r rune) rune {
 			if r >= 0x20 && r <= 0x7e {

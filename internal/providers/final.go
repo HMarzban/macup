@@ -20,6 +20,7 @@ func finalCheckStep(brew *BrewEnv) *engine.Step {
 		ShortName: "Final check",
 		Lane:      state.LaneWrapup,
 		DependsOn: []string{"housekeeping"},
+		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			// Verify Claude Code runs (if installed).
 			cv := ""
@@ -85,12 +86,12 @@ func finalCheckStep(brew *BrewEnv) *engine.Step {
 				if out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, sc.Config.GreedyCasks == "all"); err == nil {
 					var left []string
 					for _, f := range out.Formulae {
-						if !f.Pinned && !sc.Shared.IsDeferredCask(f.Name) {
+						if !f.Pinned && !sc.Shared.IsDeferred("formula", f.Name) {
 							left = append(left, f.Name)
 						}
 					}
 					for _, c := range out.Casks {
-						if !sc.Config.IsIgnored(sc.Config.IgnoreCasks, c.Name) && !sc.Shared.IsDeferredCask(c.Name) {
+						if !sc.Config.IsIgnored(sc.Config.IgnoreCasks, c.Name) && !sc.Shared.IsDeferred("cask", c.Name) {
 							left = append(left, c.Name)
 						}
 					}

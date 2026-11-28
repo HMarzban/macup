@@ -5,135 +5,23 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
-	"github.com/HMarzban/macup/internal/engine"
-	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
 )
 
-// cmdStatus reads ~/.local/share/macup/pending.json in <1ms (zero network, zero subprocesses!).
-func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
-	p, err := store.LoadPending()
-	if err != nil {
-		p = &state.PendingStatus{Mode: cfg.Schedule.Mode}
-	}
-
-	if fl.prompt {
-		if p.TotalPending <= 0 {
-			return 0
-		}
-		arrow := "↑"
-		if fl.plain {
-			arrow = "^"
-		}
-		bang := ""
-		if len(p.MajorBumps) > 0 || p.MacOSUpdates > 0 {
-			bang = "!"
-		}
-		fmt.Printf("%s%d%s", arrow, p.TotalPending, bang)
-		return 0
-	}
-
-	if fl.jsonOut {
-		return printJSON(p)
-	}
-
-	if fl.md {
-		fmt.Printf("# macup status (%d pending)\n\n", p.TotalPending)
-		if p.CheckedAt.IsZero() {
-			fmt.Println("No cached status yet. Run `macup daemon --mode prefetch` or `macup schedule install`.")
-			return 0
-		}
-		fmt.Printf("- **Checked:** %s (%s ago, mode `%s`)\n", p.CheckedAt.Format("2006-01-02 15:04"), humanAge(time.Since(p.CheckedAt)), p.Mode)
-		fmt.Printf("- **Pending:** %d total (%d formulae, %d casks, %d Sparkle, %d macOS)\n",
-			p.TotalPending, len(p.OutdatedFormulae), len(p.OutdatedCasks), p.SparkleUpdates, p.MacOSUpdates)
-		if p.PrefetchedCount > 0 {
-			fmt.Printf("- **Pre-fetched in cache:** %d packages\n", p.PrefetchedCount)
-		}
-		if len(p.MajorBumps) > 0 {
-			fmt.Printf("- **Major bumps:** %s\n", strings.Join(p.MajorBumps, ", "))
-		}
-		if len(p.DeferredRunning) > 0 {
-			fmt.Printf("- **Deferred (running):** %s\n", strings.Join(p.DeferredRunning, ", "))
-		}
-		return 0
-	}
-
-	_, _, theme := resolveUI(cfg, fl)
-	ascii := theme.IsASCII()
-	cols := termWidth()
-	w := ui.StaticWidth(cols)
-	var lines []string
-
-	if p.CheckedAt.IsZero() {
-		lines = append(lines,
-			theme.Dim.Render("No update check cached yet."),
-			"",
-			theme.Dim.Render("Check now          ")+theme.Cyan.Render("macup check"),
-			theme.Dim.Render("Enable schedule    ")+theme.Cyan.Render("macup schedule install"),
-		)
-	} else {
-		checked := ui.SanitizeText(fmt.Sprintf("%s ago (%s · %s)", humanAge(time.Since(p.CheckedAt)), p.CheckedAt.Format("15:04"), p.Mode), ascii)
-		lines = append(lines, theme.Dim.Render("Last check    ")+checked)
-		if p.SkippedReason != "" {
-			lines = append(lines, theme.Dim.Render("Guard status  ")+theme.Yellow.Render("paused: "+p.SkippedReason))
-		}
-		if p.TotalPending == 0 {
-			g, gs := theme.StatusGlyph(state.StatusOK)
-			lines = append(lines, theme.Dim.Render("Updates       ")+gs.Render(g)+" "+theme.GreenBold.Render("Up to date (0 pending)"))
-		} else {
-			var parts []string
-			if len(p.OutdatedFormulae) > 0 {
-				parts = append(parts, fmt.Sprintf("%d formulae", len(p.OutdatedFormulae)))
-			}
-			if len(p.OutdatedCasks) > 0 {
-				parts = append(parts, fmt.Sprintf("%d casks", len(p.OutdatedCasks)))
-			}
-			if p.SparkleUpdates > 0 {
-				parts = append(parts, fmt.Sprintf("%d Sparkle", p.SparkleUpdates))
-			}
-			if p.MacOSUpdates > 0 {
-				parts = append(parts, fmt.Sprintf("%d macOS", p.MacOSUpdates))
-			}
-			lines = append(lines, theme.Dim.Render("Pending       ")+theme.YellowB.Render(fmt.Sprintf("%d available", p.TotalPending))+theme.Dim.Render(" ("+strings.Join(parts, ", ")+")"))
-			if p.PrefetchedCount > 0 {
-				lines = append(lines, theme.Dim.Render("Pre-warmed    ")+theme.Green.Render(fmt.Sprintf("%d downloaded in cache", p.PrefetchedCount))+
-					theme.Dim.Render(fmt.Sprintf(" · est apply ~%ds", p.EstApplySec)))
-			}
-			if len(p.MajorBumps) > 0 {
-				lines = append(lines, theme.Dim.Render("Major bumps   ")+theme.YellowB.Render(strings.Join(p.MajorBumps, ", ")))
-			}
-			if len(p.DeferredRunning) > 0 {
-				lines = append(lines, theme.Dim.Render("Running apps  ")+theme.Yellow.Render(strings.Join(p.DeferredRunning, ", ")))
-			}
-			lines = append(lines, theme.Dim.Render("Apply now     ")+theme.Cyan.Render("macup"))
-		}
-		lines = append(lines, "",
-			theme.Dim.Render("Shell prompt  ")+theme.Cyan.Render("$(macup status --prompt)")+
-				theme.Dim.Render(ui.SanitizeText("  ·  Schedule: ", ascii))+theme.Cyan.Render("macup schedule status"))
-	}
-
-	meta := fmt.Sprintf("%d pending", p.TotalPending)
-	bdr, col := theme.Border, theme.BorderFg
-	if p.TotalPending > 0 {
-		bdr, col = theme.BorderWarn, theme.BorderWarnC
-	}
-	fmt.Println()
-	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.KPIUpdates, "macup status"), meta, lines, w, 0, bdr, col, theme), cols))
-	return 0
-}
-
 // cmdSchedule manages the macOS LaunchAgent (`dev.macup.agent`).
-func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, fl cliFlags) int {
+func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, fl cliFlags) int {
 	sub := "status"
 	sc := cfg.Schedule
+	modeSet, everySet, atSet := false, false, false
 
 	// Parse & validate schedule subcommand and options (--mode, --every, --at).
 	for i := 0; i < len(fl.subArgs); i++ {
@@ -143,21 +31,24 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			sub = a
 		case a == "--mode":
 			if i+1 >= len(fl.subArgs) {
-				fmt.Fprintln(os.Stderr, "macup schedule: --mode requires 'prefetch' or 'safe-apply'")
+				fmt.Fprintln(os.Stderr, "macup schedule: --mode requires 'off', 'prefetch', or 'smart-apply'")
 				return 2
 			}
 			i++
-			sc.Mode = fl.subArgs[i]
-			if sc.Mode != "prefetch" && sc.Mode != "safe-apply" {
-				fmt.Fprintf(os.Stderr, "macup schedule: invalid --mode %q (supported: prefetch, safe-apply)\n", sc.Mode)
+			if !config.IsValidScheduleMode(fl.subArgs[i]) {
+				fmt.Fprintf(os.Stderr, "macup schedule: invalid --mode %q (supported: off, prefetch, smart-apply)\n", fl.subArgs[i])
 				return 2
 			}
+			sc.Mode = config.NormalizeScheduleMode(fl.subArgs[i])
+			modeSet = true
 		case strings.HasPrefix(a, "--mode="):
-			sc.Mode = strings.TrimPrefix(a, "--mode=")
-			if sc.Mode != "prefetch" && sc.Mode != "safe-apply" {
-				fmt.Fprintf(os.Stderr, "macup schedule: invalid --mode %q (supported: prefetch, safe-apply)\n", sc.Mode)
+			val := strings.TrimPrefix(a, "--mode=")
+			if !config.IsValidScheduleMode(val) {
+				fmt.Fprintf(os.Stderr, "macup schedule: invalid --mode %q (supported: off, prefetch, smart-apply)\n", val)
 				return 2
 			}
+			sc.Mode = config.NormalizeScheduleMode(val)
+			modeSet = true
 		case a == "--every":
 			if i+1 >= len(fl.subArgs) {
 				fmt.Fprintln(os.Stderr, "macup schedule: --every requires a positive hour interval (e.g. 6h)")
@@ -171,6 +62,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			}
 			sc.IntervalHours = hrs
 			sc.Hour = -1
+			everySet = true
 		case strings.HasPrefix(a, "--every="):
 			val := strings.TrimPrefix(a, "--every=")
 			hrs := parseEveryHours(val)
@@ -180,6 +72,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			}
 			sc.IntervalHours = hrs
 			sc.Hour = -1
+			everySet = true
 		case a == "--at":
 			if i+1 >= len(fl.subArgs) {
 				fmt.Fprintln(os.Stderr, "macup schedule: --at requires 24h time HH:MM (e.g. 08:30)")
@@ -193,6 +86,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			}
 			sc.Hour = h
 			sc.Minute = m
+			atSet = true
 		case strings.HasPrefix(a, "--at="):
 			val := strings.TrimPrefix(a, "--at=")
 			h, m, ok := parseClockHHMM(val)
@@ -202,6 +96,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			}
 			sc.Hour = h
 			sc.Minute = m
+			atSet = true
 		default:
 			fmt.Fprintf(os.Stderr, "macup schedule: unknown argument %q (try 'macup schedule --help')\n", a)
 			return 2
@@ -212,42 +107,46 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 	ascii := theme.IsASCII()
 	cols := termWidth()
 	w := ui.StaticWidth(cols)
-
 	okG, okSty := theme.StatusGlyph(state.StatusOK)
 	okMark := okSty.Render(okG)
 
 	switch sub {
 	case "install":
-		binPath, _ := os.Executable()
-		if resolved, err := filepath.EvalSymlinks(binPath); err == nil && resolved != "" {
-			binPath = resolved
+		// Persist requested schedule flags into ~/.config/macup/config.toml so daemon/status stay in sync!
+		if modeSet || everySet || atSet || sc.Mode != cfg.Schedule.Mode {
+			if err := persistScheduleConfig(cfg.ConfigPath, sc); err != nil {
+				fmt.Fprintf(os.Stderr, "macup schedule install: save config: %v\n", err)
+				return 1
+			}
+			cfg.Schedule = sc
 		}
-		if err := automate.InstallAgent(ctx, r, binPath, sc, cfg.LogDir); err != nil {
+		exePath, _ := os.Executable()
+		stableBin := automate.ResolveStableBinaryPath(exePath)
+		if err := automate.InstallAgent(ctx, execRunner, stableBin, sc, cfg.LogDir); err != nil {
 			fmt.Fprintf(os.Stderr, "macup schedule install: %v\n", err)
 			return 1
 		}
-		cadence := fmt.Sprintf("every %dh", sc.IntervalHours)
-		if sc.Hour >= 0 {
-			cadence = fmt.Sprintf("daily at %02d:%02d", sc.Hour, sc.Minute)
-		}
+		cadence := automate.FormatScheduleCadence(sc)
 		lines := []string{
 			okMark + " Installed LaunchAgent " + theme.Cyan.Render(automate.AgentLabel),
-			theme.Dim.Render("Mode      ") + theme.Bold.Render(sc.Mode) + theme.Dim.Render(" ("+cadence+")"),
-			theme.Dim.Render("Guards    ") + fmt.Sprintf("AC or battery >= %d%% · skip Low Power · skip metered=%v · skip calls=%v",
-				sc.MinBatteryPct, sc.SkipOnMetered, sc.SkipDuringCalls),
+			theme.Dim.Render("Mode      ") + theme.Bold.Render(sc.Mode) + theme.Dim.Render(" ("+cadence+" · 15m fast-tick)"),
+			theme.Dim.Render("Binary    ") + theme.Cyan.Render(state.ShortPath(stableBin)),
+			theme.Dim.Render("Guards    ") + fmt.Sprintf("AC or >= %d%% · skip Low Power · disk >= %dGB · metered=%v · calls=%v",
+				sc.MinBatteryPct, sc.MinFreeDiskGB, sc.SkipOnMetered, sc.SkipDuringCalls),
 			theme.Dim.Render("Plist     ") + theme.Cyan.Render(state.ShortPath(automate.PlistPath())),
 			theme.Dim.Render("Logs      ") + theme.Cyan.Render(state.ShortPath(filepath.Join(cfg.LogDir, "daemon.log"))),
 			"",
-			theme.Dim.Render("Manage    ") + theme.Cyan.Render("macup schedule status") +
-				theme.Dim.Render(ui.SanitizeText(" · ", ascii)) + theme.Cyan.Render("macup schedule pause") +
-				theme.Dim.Render(ui.SanitizeText(" · ", ascii)) + theme.Cyan.Render("macup schedule uninstall"),
+			theme.Dim.Render("Manage    ") + theme.Cyan.Render("macup autopilot") +
+				theme.Dim.Render(ui.SanitizeText(" · ", ascii)) + theme.Cyan.Render("macup schedule status") +
+				theme.Dim.Render(ui.SanitizeText(" · ", ascii)) + theme.Cyan.Render("pause") +
+				theme.Dim.Render(ui.SanitizeText(" · ", ascii)) + theme.Cyan.Render("uninstall"),
 		}
 		fmt.Println()
 		fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Clock, "macup schedule install"), sc.Mode, lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 		return 0
 
 	case "pause":
-		if err := automate.PauseAgent(ctx, r); err != nil {
+		if err := automate.PauseAgent(ctx, execRunner); err != nil {
 			fmt.Fprintf(os.Stderr, "macup schedule pause: %v\n", err)
 			return 1
 		}
@@ -255,7 +154,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 		return 0
 
 	case "resume":
-		if err := automate.ResumeAgent(ctx, r); err != nil {
+		if err := automate.ResumeAgent(ctx, execRunner); err != nil {
 			fmt.Fprintf(os.Stderr, "macup schedule resume: %v\n", err)
 			return 1
 		}
@@ -263,7 +162,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 		return 0
 
 	case "uninstall":
-		if err := automate.UninstallAgent(ctx, r); err != nil {
+		if err := automate.UninstallAgent(ctx, execRunner); err != nil {
 			fmt.Fprintf(os.Stderr, "macup schedule uninstall: %v\n", err)
 			return 1
 		}
@@ -271,7 +170,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 		return 0
 
 	case "run-now":
-		if err := automate.KickstartAgent(ctx, r); err != nil {
+		if err := automate.KickstartAgent(ctx, execRunner); err != nil {
 			fmt.Fprintf(os.Stderr, "macup schedule run-now: %v (tip: run 'macup daemon --force' directly)\n", err)
 			return 1
 		}
@@ -279,14 +178,17 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 		return 0
 
 	default:
-		info := automate.InspectAgent(ctx, r, cfg.LogDir)
-		guard := automate.EvaluateGuards(ctx, r, cfg.Schedule)
+		info := automate.InspectAgent(ctx, execRunner, cfg.LogDir, cfg.Schedule)
+		guard := automate.EvaluateGuards(ctx, execRunner, cfg.Schedule)
 		pending, _ := store.LoadPending()
+		ds, _ := store.LoadDaemonState()
+		nextRun := automate.NextScheduledRun(time.Now(), cfg.Schedule, ds)
 		if fl.jsonOut {
 			return printJSON(map[string]any{
-				"agent":   info,
-				"guards":  guard,
-				"pending": pending,
+				"agent":    info,
+				"guards":   guard,
+				"pending":  pending,
+				"next_run": nextRun,
 			})
 		}
 		stateStr := theme.Dim.Render("not installed")
@@ -294,19 +196,15 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 		case info.Installed && info.Paused:
 			stateStr = theme.YellowB.Render("paused")
 		case info.Installed && info.Loaded:
-			stateStr = theme.GreenBold.Render("active") + theme.Dim.Render(fmt.Sprintf(" (%s · %s)", info.Mode, info.Schedule))
+			stateStr = theme.GreenBold.Render("active") + theme.Dim.Render(ui.SanitizeText(fmt.Sprintf(" (%s · %s)", info.Mode, info.Schedule), ascii))
 		case info.Installed:
 			stateStr = theme.Yellow.Render("installed (not loaded)")
 		}
-		guardStr := theme.Green.Render("ready")
+		guardStr := theme.Green.Render("all clear")
 		if !guard.Allowed {
 			guardStr = theme.Yellow.Render("deferred: " + guard.Reason)
-		} else if guard.BatteryPct >= 0 {
-			pwr := "AC"
-			if !guard.OnAC {
-				pwr = "battery"
-			}
-			guardStr += theme.Dim.Render(ui.SanitizeText(fmt.Sprintf(" (%s %d%% · online)", pwr, guard.BatteryPct), ascii))
+		} else if !guard.ApplyAllowed {
+			guardStr = theme.Yellow.Render("prefetch-only: " + guard.ApplyReason)
 		}
 		lines := []string{
 			theme.Dim.Render("Agent     ") + stateStr,
@@ -314,175 +212,167 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			theme.Dim.Render("Plist     ") + theme.Dim.Render(state.ShortPath(info.PlistPath)),
 			theme.Dim.Render("Log       ") + theme.Dim.Render(state.ShortPath(info.LogPath)),
 		}
+		if info.StalePath {
+			lines = append(lines, theme.YellowB.Render("Warning   ")+"Plist points inside Homebrew Cellar — run 'macup schedule install' to refresh")
+		}
+		if !nextRun.IsZero() && info.Loaded && !info.Paused {
+			lines = append(lines, theme.Dim.Render("Next run  ")+nextRun.Format("15:04"))
+		}
 		if pending != nil && !pending.CheckedAt.IsZero() {
-			lines = append(lines, theme.Dim.Render("Last run  ")+ui.SanitizeText(fmt.Sprintf("%s ago · %d pending (%d cached)",
+			lines = append(lines, theme.Dim.Render("Last scan ")+ui.SanitizeText(fmt.Sprintf("%s ago · %d pending (%d cached)",
 				humanAge(time.Since(pending.CheckedAt)), pending.TotalPending, pending.PrefetchedCount), ascii))
 		}
 		if !info.Installed {
 			lines = append(lines, "",
 				theme.Dim.Render("Enable pre-warm (zero disruption):  ")+theme.Cyan.Render("macup schedule install --mode prefetch --every 6h"),
-				theme.Dim.Render("Enable safe auto-apply (CLI only):  ")+theme.Cyan.Render("macup schedule install --mode safe-apply --at 08:30"))
+				theme.Dim.Render("Enable smart autopilot:             ")+theme.Cyan.Render("macup schedule install --mode smart-apply --every 6h"))
 		} else {
 			toggleAction := "pause"
 			if info.Paused {
 				toggleAction = "resume"
 			}
 			lines = append(lines, "",
-				theme.Dim.Render("Actions   ")+theme.Cyan.Render("macup schedule run-now")+
-					theme.Dim.Render(ui.SanitizeText(" · ", ascii))+theme.Cyan.Render(toggleAction)+
-					theme.Dim.Render(ui.SanitizeText(" · ", ascii))+theme.Cyan.Render("uninstall"))
+				theme.Dim.Render("Actions   ")+theme.Cyan.Render("macup autopilot")+
+					theme.Dim.Render(ui.SanitizeText(" · ", ascii))+theme.Cyan.Render("macup schedule run-now")+
+					theme.Dim.Render(ui.SanitizeText(" · ", ascii))+theme.Cyan.Render(toggleAction))
 		}
-		meta := automate.AgentLabel
 		fmt.Println()
-		fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Clock, "macup schedule"), meta, lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
+		fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Clock, "macup schedule"), automate.AgentLabel, lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 		return 0
 	}
 }
 
-// cmdDaemon runs a single autonomous background pass (invoked by launchd or manually).
-func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, fl cliFlags) int {
-	daemonMode := cfg.Schedule.Mode
-	force := fl.force
-	for i := 0; i < len(fl.subArgs); i++ {
-		a := fl.subArgs[i]
-		switch {
-		case a == "--force":
-			force = true
-		case a == "--mode" && i+1 < len(fl.subArgs):
-			i++
-			daemonMode = fl.subArgs[i]
-		case strings.HasPrefix(a, "--mode="):
-			daemonMode = strings.TrimPrefix(a, "--mode=")
-		}
+func persistScheduleConfig(cfgPath string, sc config.ScheduleConfig) error {
+	if err := config.SetTOMLSectionString(cfgPath, "schedule", "mode", config.NormalizeScheduleMode(sc.Mode)); err != nil {
+		return err
 	}
-	if daemonMode != "safe-apply" {
-		daemonMode = "prefetch"
+	if err := config.SetTOMLSectionInt(cfgPath, "schedule", "interval_hours", sc.IntervalHours); err != nil {
+		return err
 	}
-
-	lock, err := store.AcquireLock()
-	if err != nil {
-		// Another macup run is already active; exit quietly so launchd treats it cleanly.
-		fmt.Printf("[%s] macup daemon: skipped (%v)\n", time.Now().Format(time.RFC3339), err)
-		return 0
+	if err := config.SetTOMLSectionInt(cfgPath, "schedule", "hour", sc.Hour); err != nil {
+		return err
 	}
-	defer lock.Release()
+	return config.SetTOMLSectionInt(cfgPath, "schedule", "minute", sc.Minute)
+}
 
-	prevPending, _ := store.LoadPending()
-	if !force {
-		guard := automate.EvaluateGuards(ctx, execRunner, cfg.Schedule)
-		if !guard.Allowed {
-			fmt.Printf("[%s] macup daemon (%s): skipped by guard — %s\n", time.Now().Format(time.RFC3339), daemonMode, guard.Reason)
-			if prevPending == nil {
-				prevPending = &state.PendingStatus{}
-			}
-			prevPending.CheckedAt = time.Now()
-			prevPending.Mode = daemonMode
-			prevPending.SkippedReason = guard.Reason
-			_ = store.SavePending(prevPending)
-			return 0
-		}
+// applyScheduleMode atomically updates [schedule].mode in config.toml and synchronizes LaunchAgent state.
+func applyScheduleMode(ctx context.Context, cfg *config.Config, r *runner.ExecRunner, mode string) error {
+	if !config.IsValidScheduleMode(mode) {
+		return fmt.Errorf("invalid autopilot mode %q (supported: off, prefetch, smart-apply)", mode)
 	}
+	norm := config.NormalizeScheduleMode(mode)
+	if err := config.SetTOMLSectionString(cfg.ConfigPath, "schedule", "mode", norm); err != nil {
+		return err
+	}
+	cfg.Schedule.Mode = norm
 
-	fmt.Printf("[%s] macup daemon starting (mode=%s)\n", time.Now().Format(time.RFC3339), daemonMode)
+	if r == nil {
+		return nil
+	}
+	info := automate.InspectAgent(ctx, r, cfg.LogDir, cfg.Schedule)
+	if norm == "off" {
+		if info.Installed && !info.Paused {
+			return automate.PauseAgent(ctx, r)
+		}
+		return nil
+	}
+	if !info.Installed || info.StalePath {
+		exePath, _ := os.Executable()
+		return automate.InstallAgent(ctx, r, automate.ResolveStableBinaryPath(exePath), cfg.Schedule, cfg.LogDir)
+	}
+	if info.Paused || !info.Loaded {
+		return automate.ResumeAgent(ctx, r)
+	}
+	return nil
+}
 
-	var pending *state.PendingStatus
-	if daemonMode == "prefetch" {
-		pending = providers.RunPrefetchScan(ctx, cfg, execRunner, brew)
-		_ = store.SavePending(pending)
-		fmt.Printf("[%s] macup daemon prefetch complete: %d pending (%d cached)\n",
-			time.Now().Format(time.RFC3339), pending.TotalPending, pending.PrefetchedCount)
-	} else {
-		// Safe-apply mode: run DAG with SafeMode=true (non-sudo CLI updates only + pre-fetch GUI casks).
-		steps, _ := providers.BuildSteps(ctx, cfg, execRunner, brew)
-		sel := make(map[string]bool, len(steps))
-		for _, st := range steps {
-			sel[st.ID] = true
-		}
-		estMap := store.LoadEstimates()
-		runStart := time.Now()
-		logFile, logPath, lerr := store.CreateLogFile(runStart)
-		if lerr != nil {
-			fmt.Fprintf(os.Stderr, "macup daemon: couldn't create log: %v\n", lerr)
-			return 1
-		}
-		defer logFile.Close()
+// buildAutopilotSnapshot assembles the decoupled pure-data UI snapshot for `macup autopilot` & Report [P].
+func buildAutopilotSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner) ui.AutopilotSnapshot {
+	now := time.Now()
+	info := automate.InspectAgent(ctx, r, cfg.LogDir, cfg.Schedule)
+	guard := automate.EvaluateGuards(ctx, r, cfg.Schedule, automate.ProbeOptions{SkipNetHead: true})
+	pending, _ := store.LoadPending()
+	rules, _ := store.LoadRules()
+	ds, _ := store.LoadDaemonState()
+	rollbacks := store.ListRollbacks()
 
-		shared := engine.NewSharedState()
-		if brew != nil {
-			shared.BrewBin = brew.Bin
-			shared.BrewPrefix = brew.Prefix
+	uiGuards := make([]ui.GuardRow, 0, len(guard.Rows))
+	for _, gr := range guard.Rows {
+		id := gr.ID
+		if id == "activity" {
+			id = "calls"
 		}
-		rec := engine.Execute(ctx, engine.Options{
-			Steps:      steps,
-			Selected:   sel,
-			Estimates:  estMap,
-			Parallel:   true,
-			MaxWorkers: cfg.MaxParallelSteps,
-			SafeMode:   true,
-			LogWriter:  logFile,
-			Shared:     shared,
-			Config:     cfg,
-			Runner:     execRunner,
-			RunStart:   runStart,
+		uiGuards = append(uiGuards, ui.GuardRow{
+			ID:     id,
+			Label:  gr.Label,
+			Value:  gr.Detail,
+			OK:     gr.Status == "ok",
+			Detail: gr.Detail,
 		})
-		rec.Host = readHostName()
-		rec.MacOS = readMacOSVersion()
-		rec.LogPath = logPath
-		rec.LogShort = state.ShortPath(logPath)
-		rec.MDPath = state.ShortPath(store.LastMDPath())
-		rec.DiskAfterKiB = state.FreeDiskKiB()
-
-		persistRunRecord(store, rec, true)
-		runPostHooks(ctx, cfg, execRunner, rec)
-
-		// Build remaining pending status from deferred casks, Sparkle, and macOS updates.
-		pending = buildPendingFromRun(rec, "safe-apply")
-		_ = store.SavePending(pending)
-		fmt.Printf("[%s] macup daemon safe-apply complete: %d updated, %d pending\n",
-			time.Now().Format(time.RFC3339), rec.TotalChanges, pending.TotalPending)
 	}
 
-	// Notify at most once per distinct pending count to prevent notification fatigue.
-	if cfg.Schedule.NotifyOnUpdates && pending != nil && pending.TotalPending > 0 {
-		prevCnt := 0
-		if prevPending != nil {
-			prevCnt = prevPending.TotalPending
+	var staged []state.StagedCask
+	if ds != nil {
+		for _, sc := range ds.StagedCasks {
+			staged = append(staged, sc)
 		}
-		if pending.TotalPending != prevCnt {
-			msg := fmt.Sprintf("%d updates ready (%d cached) — run macup", pending.TotalPending, pending.PrefetchedCount)
-			sendNotification("macup", msg)
-		}
+		sort.Slice(staged, func(i, j int) bool { return staged[i].Token < staged[j].Token })
 	}
-	return 0
-}
 
-func buildPendingFromRun(rec *state.RunRecord, mode string) *state.PendingStatus {
-	p := &state.PendingStatus{
-		CheckedAt: time.Now(),
-		Mode:      mode,
-	}
-	if rec == nil {
-		return p
-	}
-	for _, st := range rec.Steps {
-		for _, dc := range st.DeferredCasks {
-			p.OutdatedCasks = append(p.OutdatedCasks, dc.Cask)
-			if dc.Cached {
-				p.PrefetchedCount++
-			}
-			if strings.Contains(strings.ToLower(dc.Reason), "running") {
-				p.DeferredRunning = append(p.DeferredRunning, dc.Cask)
-			}
-			if state.IsMajorBump(dc.Old, dc.New) {
-				p.MajorBumps = append(p.MajorBumps, dc.Cask)
+	var quarantined []state.QuarantineEntry
+	if ds != nil {
+		for _, q := range ds.Quarantine {
+			if q.Quarantined {
+				quarantined = append(quarantined, q)
 			}
 		}
-		p.SparkleUpdates += len(st.SparkleUpdates)
-		p.MacOSUpdates += len(st.MacOSUpdates)
+		sort.Slice(quarantined, func(i, j int) bool { return quarantined[i].Key < quarantined[j].Key })
 	}
-	p.TotalPending = len(p.OutdatedFormulae) + len(p.OutdatedCasks) + p.SparkleUpdates + p.MacOSUpdates
-	p.EstApplySec = len(p.OutdatedCasks)*5 + len(p.OutdatedFormulae)*3
-	return p
+
+	nextStr := ""
+	if nt := automate.NextScheduledRun(now, cfg.Schedule, ds); !nt.IsZero() && info.Loaded && !info.Paused {
+		if nt.After(now) {
+			nextStr = nt.Format("15:04")
+		} else {
+			nextStr = "due now"
+		}
+	}
+	lastStr := ""
+	if pending != nil && !pending.CheckedAt.IsZero() {
+		lastStr = humanAge(now.Sub(pending.CheckedAt)) + " ago"
+	}
+
+	mode := config.NormalizeScheduleMode(cfg.Schedule.Mode)
+	if !info.Installed && mode == "" {
+		mode = "off"
+	}
+	guardReason := guard.Reason
+	if guardReason == "" && !guard.ApplyAllowed {
+		guardReason = guard.ApplyReason
+	}
+
+	return ui.AutopilotSnapshot{
+		Installed:    info.Installed,
+		Loaded:       info.Loaded,
+		Paused:       info.Paused,
+		Mode:         mode,
+		Cadence:      automate.FormatScheduleCadence(cfg.Schedule),
+		NextRun:      nextStr,
+		LastRun:      lastStr,
+		GuardsClear:  guard.Allowed && guard.ApplyAllowed,
+		GuardReason:  guardReason,
+		Guards:       uiGuards,
+		Staged:       staged,
+		Rollbacks:    rollbacks,
+		Quarantined:  quarantined,
+		Pending:      pending,
+		Rules:        rules,
+		PinnedCount:  len(cfg.IgnoreCasks) + len(cfg.IgnoreApps),
+		NotifyPolicy: config.NormalizeNotifyPolicy(cfg.Schedule.NotifyPolicy),
+		QuietHours:   cfg.Schedule.QuietStart + "-" + cfg.Schedule.QuietEnd,
+		PlistPath:    info.PlistPath,
+		LogPath:      info.LogPath,
+	}
 }
 
 func runPreHooks(ctx context.Context, cfg *config.Config, r runner.Runner, host string) {

@@ -26,6 +26,7 @@ type ProviderInfo struct {
 	Custom         bool
 	Active         bool
 	NeedsSudo      bool
+	Autonomy       engine.Autonomy
 }
 
 // BuildSteps constructs the full DAG of active built-in, auto-discovered, and custom steps.
@@ -103,12 +104,8 @@ func BuildSteps(ctx context.Context, cfg *config.Config, r runner.Runner, brew *
 			_, err := rr.LookPath("go")
 			return err == nil
 		}),
-		withDetect(shellPluginsStep(), func(_ context.Context, _ runner.Runner, c *config.Config) bool {
-			if !c.UpdateOMZ {
-				return false
-			}
-			_, err := os.Stat(filepath.Join(c.ZSHDir, ".git"))
-			return err == nil
+		withDetect(shellPluginsStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
+			return hasAnyShellPluginManager(rr, c)
 		}),
 		withDetect(editorExtensionsStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
 			if !c.UpdateEditorExtensions {
@@ -137,7 +134,7 @@ func BuildSteps(ctx context.Context, cfg *config.Config, r runner.Runner, brew *
 		detected := !disabled && (st.Detect == nil || st.Detect(ctx, r, cfg))
 		catalog = append(catalog, ProviderInfo{
 			ID: st.ID, Name: st.Name, ShortName: st.ShortName,
-			Lane: st.Lane, Active: detected, NeedsSudo: st.NeedsSudo,
+			Lane: st.Lane, Active: detected, NeedsSudo: st.NeedsSudo, Autonomy: st.Autonomy,
 		})
 		if detected {
 			active = append(active, st)
@@ -146,13 +143,13 @@ func BuildSteps(ctx context.Context, cfg *config.Config, r runner.Runner, brew *
 
 	// Auto-discovered optional ecosystems: activate seamlessly when installed!
 	if cfg.AutoDiscoverEcosystems {
-		optional := append(autoDiscoveredEcosystemSteps(brew), nvimLazyStep())
+		optional := append(autoDiscoveredEcosystemSteps(brew), tmuxPluginsStep(), nvimLazyStep())
 		for _, st := range optional {
 			disabled := cfg.IsStepDisabled(st.ID)
 			detected := !disabled && (st.Detect == nil || st.Detect(ctx, r, cfg))
 			catalog = append(catalog, ProviderInfo{
 				ID: st.ID, Name: st.Name, ShortName: st.ShortName,
-				Lane: st.Lane, AutoDiscovered: true, Active: detected, NeedsSudo: st.NeedsSudo,
+				Lane: st.Lane, AutoDiscovered: true, Active: detected, NeedsSudo: st.NeedsSudo, Autonomy: st.Autonomy,
 			})
 			if detected {
 				active = append(active, st)
@@ -160,7 +157,7 @@ func BuildSteps(ctx context.Context, cfg *config.Config, r runner.Runner, brew *
 		}
 	}
 
-	// Declarative custom steps from ~/.config/macup/config.toml.
+	// Declarative custom steps from ~/.config/macup/config.toml (fail-closed: AutonomyInteractiveOnly).
 	for _, cs := range cfg.CustomSteps {
 		if cs.ID == "" || cs.UpdateCmd == "" || cfg.IsStepDisabled(cs.ID) {
 			continue
@@ -169,7 +166,7 @@ func BuildSteps(ctx context.Context, cfg *config.Config, r runner.Runner, brew *
 		detected := st.Detect == nil || st.Detect(ctx, r, cfg)
 		catalog = append(catalog, ProviderInfo{
 			ID: st.ID, Name: st.Name, ShortName: st.ShortName,
-			Lane: st.Lane, Custom: true, Active: detected,
+			Lane: st.Lane, Custom: true, Active: detected, Autonomy: st.Autonomy,
 		})
 		if detected {
 			active = append(active, st)
@@ -215,7 +212,7 @@ func BuildSteps(ctx context.Context, cfg *config.Config, r runner.Runner, brew *
 		disabled := cfg.IsStepDisabled(st.ID)
 		catalog = append(catalog, ProviderInfo{
 			ID: st.ID, Name: st.Name, ShortName: st.ShortName,
-			Lane: st.Lane, Active: !disabled,
+			Lane: st.Lane, Active: !disabled, Autonomy: st.Autonomy,
 		})
 		if !disabled {
 			active = append(active, st)

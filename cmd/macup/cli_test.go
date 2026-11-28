@@ -1,8 +1,11 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/HMarzban/macup/internal/automate"
+	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
@@ -40,6 +43,76 @@ func TestParseFlags(t *testing.T) {
 	}
 	if fl, err := parseFlags([]string{"help"}); err != nil || !fl.help {
 		t.Fatalf("parseFlags([help]) = (%+v, %v), want help=true", fl, err)
+	}
+
+	// Wave 2B Autopilot, Rollback, Status flags
+	fl, err = parseFlags([]string{"autopilot", "smart-apply", "--plain"})
+	if err != nil || fl.subcmd != "autopilot" || len(fl.subArgs) != 1 || fl.subArgs[0] != "smart-apply" || !fl.plain {
+		t.Fatalf("parseFlags autopilot failed: fl=%+v err=%v", fl, err)
+	}
+	fl, err = parseFlags([]string{"autopilot", "--explain", "--json"})
+	if err != nil || fl.subcmd != "autopilot" || !fl.explain || !fl.jsonOut {
+		t.Fatalf("parseFlags autopilot --explain failed: fl=%+v err=%v", fl, err)
+	}
+	fl, err = parseFlags([]string{"status", "--greeting", "--plain"})
+	if err != nil || fl.subcmd != "status" || !fl.greeting || !fl.plain {
+		t.Fatalf("parseFlags status --greeting failed: fl=%+v err=%v", fl, err)
+	}
+	fl, err = parseFlags([]string{"rollback", "--list", "--prune", "--unquarantine", "gh"})
+	if err != nil || fl.subcmd != "rollback" || !fl.list || !fl.prune || fl.unquarantine != "gh" {
+		t.Fatalf("parseFlags rollback failed: fl=%+v err=%v", fl, err)
+	}
+	fl, err = parseFlags([]string{"rollback", "--unquarantine=jq"})
+	if err != nil || fl.unquarantine != "jq" {
+		t.Fatalf("parseFlags --unquarantine= failed: fl=%+v err=%v", fl, err)
+	}
+	if _, err := parseFlags([]string{"rollback", "--unquarantine"}); err == nil {
+		t.Fatal("expected error for missing --unquarantine argument")
+	}
+}
+
+func TestCompletionScriptsAndExplainCardASCII(t *testing.T) {
+	checks := map[string]struct {
+		script string
+		tokens []string
+	}{
+		"zsh":  {zshCompletionScript, []string{"autopilot", "rollback", "--greeting", "--explain", "--unquarantine", "smart-apply"}},
+		"bash": {bashCompletionScript, []string{"autopilot", "rollback", "--greeting", "--explain", "--unquarantine", "smart-apply"}},
+		"fish": {fishCompletionScript, []string{"autopilot", "rollback", "-l greeting", "-l explain", "-l unquarantine", "smart-apply"}},
+	}
+	for name, tc := range checks {
+		for _, tok := range tc.tokens {
+			if !strings.Contains(tc.script, tok) {
+				t.Errorf("%s completion script missing %q", name, tok)
+			}
+		}
+	}
+
+	// Verify renderExplainPolicyCard is 100% pure 7-bit ASCII in ModeASCII.
+	asciiTheme := ui.NewTheme(ui.ModeASCII)
+	decisions := []automate.PolicyDecision{
+		{
+			Name: "jq", Kind: "formula", OldVer: "1.7", NewVer: "1.7.1",
+			Action:      automate.ActionAutoApply,
+			Assessment:  state.RiskAssessment{Tier: state.RiskLow},
+			Explanation: "patch bump · leaf formula",
+		},
+		{
+			Name: "node", Kind: "formula", OldVer: "22.0", NewVer: "23.0",
+			Action:      automate.ActionDefer,
+			Assessment:  state.RiskAssessment{Tier: state.RiskHigh},
+			Explanation: "major bump · 14 dependents",
+		},
+	}
+	out := renderExplainPolicyCard(decisions, config.Default(), asciiTheme, 96)
+	if !strings.Contains(out, "jq") || !strings.Contains(out, "auto-apply") || !strings.Contains(out, "node") {
+		t.Fatalf("expected explain card contents, got:\n%s", out)
+	}
+	for i := 0; i < len(out); i++ {
+		b := out[i]
+		if b == 0x1b || b >= 0x80 {
+			t.Fatalf("non-7-bit-ASCII byte 0x%02x at offset %d in plain explain card", b, i)
+		}
 	}
 }
 

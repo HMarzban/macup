@@ -42,84 +42,6 @@ func (s stepsSortMode) label() string {
 	}
 }
 
-// AdoptExecResult captures the outcome of an interactive `tea.Exec` cask adopt.
-type AdoptExecResult struct {
-	AppName         string
-	Cask            string
-	VersionMismatch bool
-	Err             error
-}
-
-// RetryExecResult captures updated StepRecords from an interactive `tea.Exec` step retry.
-type RetryExecResult struct {
-	StepIDs []string
-	Records []state.StepRecord
-	Err     error
-}
-
-// DeferredUpgradeExecResult captures the outcome of quitting, upgrading, and reopening a deferred cask.
-type DeferredUpgradeExecResult struct {
-	AppName string
-	Cask    string
-	Err     error
-}
-
-// ReportActions injects executable callbacks from cmd/macup without coupling ui to providers/runner.
-type ReportActions struct {
-	BuildAdoptExec           func(appName, cask string, force bool) (tea.ExecCommand, *AdoptExecResult)
-	BuildBatchAdoptExec      func(targets []AdoptTarget, forceAll bool) (tea.ExecCommand, *BatchAdoptExecResult)
-	BuildRetryExec           func(stepIDs []string) (tea.ExecCommand, *RetryExecResult)
-	BuildDeferredUpgradeExec func(appName, cask string) (tea.ExecCommand, *DeferredUpgradeExecResult)
-	PinPackage               func(group, name string) (string, error)
-	ScanApps                 func(force bool) []state.UnmanagedApp
-	LoadHistory              func() []*state.RunRecord
-	RunDoctor                func() DoctorReport
-	PersistRun               func(rec *state.RunRecord)
-	LoadSettings             func() AppSettings
-	SaveSettings             func(AppSettings) error
-	PreloadedApps            []state.UnmanagedApp
-	ScheduleHint             string // optional background schedule summary for All-Clean banner (e.g. "background prefetch · every 6h")
-	Standalone               bool   // true when opened via `macup report` / `macup last` (no scrollback receipt printed on exit)
-}
-
-type toastClearMsg struct{ seq int }
-type toastMsg struct {
-	text string
-	warn bool
-}
-type adoptDoneMsg struct{ res *AdoptExecResult }
-type retryDoneMsg struct{ res *RetryExecResult }
-type deferredUpgradeDoneMsg struct{ res *DeferredUpgradeExecResult }
-type pinDoneMsg struct {
-	msg string
-	err error
-}
-type pagerDoneMsg struct{ err error }
-
-type confirmKind int
-
-const (
-	confirmNone confirmKind = iota
-	confirmAdopt
-	confirmBatchAdopt
-	confirmRetry
-	confirmRetryAll
-	confirmDeferredUpgrade
-	confirmPin
-)
-
-type confirmState struct {
-	kind     confirmKind
-	prompt   string
-	appName  string
-	cask     string
-	outdated bool
-	targets  []AdoptTarget
-	stepIDs  []string
-	pinGroup string
-	pinPkg   string
-}
-
 type changeRow struct {
 	isGroup bool
 	group   string
@@ -134,30 +56,40 @@ type ReportModel struct {
 	rec           *state.RunRecord
 	digest        RunDigest
 	actions       ReportActions
+	rules         *state.RuleSet
+	autopilotSnap *AutopilotSnapshot
 	viewingLatest bool
 	viewingRunNum int // 1-based index when viewing a historical run from Tab 7
 
 	width  int
 	height int
 
-	activeTab     reportTab
-	showHelp      bool
-	helpScroll    int
-	showPalette   bool
-	paletteIn     textinput.Model
-	paletteCur    int
-	paletteScroll int
-	showDoctor    bool
-	docScroll     int
-	doctorLoading bool
-	doctorRep     DoctorReport
-	showSettings  bool
-	settingsMod   SettingsModel
-	showArcade    bool
-	arcade        ArcadeGame
-	brandClicks   int
-	lastBrandTap  time.Time
-	quitting      bool
+	activeTab      reportTab
+	showHelp       bool
+	helpScroll     int
+	showPalette    bool
+	paletteIn      textinput.Model
+	paletteCur     int
+	paletteScroll  int
+	showDoctor     bool
+	docScroll      int
+	doctorLoading  bool
+	doctorRep      DoctorReport
+	showSettings   bool
+	settingsMod    SettingsModel
+	showAutopilot  bool
+	autopilotMod   AutopilotModel
+	showRollback   bool
+	rollbackList   []*state.RollbackRecord
+	rollbackQuar   []state.QuarantineEntry
+	rollbackCur    int
+	rollbackScroll int
+	rollbackFilter string
+	showArcade     bool
+	arcade         ArcadeGame
+	brandClicks    int
+	lastBrandTap   time.Time
+	quitting       bool
 
 	// Toast & inline confirmation & search
 	toastText string
@@ -179,8 +111,9 @@ type ReportModel struct {
 	chgStepMap   map[string]string // change display -> stepID
 
 	// Tab 3: Attention
-	attnCursor int
-	attnScroll int
+	attnCursor  int
+	attnScroll  int
+	showSnoozed bool
 
 	// Tab 4: Steps
 	stepCursor   int
@@ -190,15 +123,16 @@ type ReportModel struct {
 	stepExpanded map[string]bool
 
 	// Tab 5: Logs
-	logsLoaded  bool
-	allLogs     []string
-	logsByStep  map[string][]string
-	logStepList []string // "" for All steps, then each step.ID
-	logStepIdx  int
-	logScroll   int
-	logWrap     bool
-	logMatchIdx []int
-	logCurMatch int
+	logsLoaded    bool
+	allLogs       []string
+	logsByStep    map[string][]string
+	logStepList   []string // "" for All steps, then each step.ID
+	logStepIdx    int
+	logSideScroll int
+	logScroll     int
+	logWrap       bool
+	logMatchIdx   []int
+	logCurMatch   int
 
 	// Tab 6: Apps Audit & Multi-Select Adopt
 	appsLoaded   bool
@@ -231,7 +165,21 @@ func NewReportModel(rec *state.RunRecord, theme Theme, width, height int, action
 	ti.Placeholder = "type to filter…"
 	ti.CharLimit = 80
 
-	d := DigestRun(rec)
+	var rules *state.RuleSet
+	if actions.LoadRules != nil {
+		rules = actions.LoadRules()
+	}
+	if rules == nil {
+		rules = state.NewRuleSet()
+	}
+
+	var apSnap *AutopilotSnapshot
+	if actions.PreloadedAutopilot != nil {
+		cp := *actions.PreloadedAutopilot
+		apSnap = &cp
+	}
+
+	d := DigestRunWithRules(rec, rules, time.Now())
 	collapsed := make(map[string]bool)
 	if d.TotalChanges > 25 {
 		for _, g := range d.Groups {
@@ -268,6 +216,8 @@ func NewReportModel(rec *state.RunRecord, theme Theme, width, height int, action
 		rec:           rec,
 		digest:        d,
 		actions:       actions,
+		rules:         rules,
+		autopilotSnap: apSnap,
 		viewingLatest: true,
 		viewingRunNum: 1,
 		width:         width,
@@ -296,7 +246,6 @@ func NewReportModel(rec *state.RunRecord, theme Theme, width, height int, action
 }
 
 func (m ReportModel) Init() tea.Cmd {
-	// Pre-load local run history (<1ms file stat) so Tab 7 badge count appears immediately.
 	return m.ensureHistoryLoadedCmd()
 }
 
@@ -331,19 +280,16 @@ func (m *ReportModel) refreshDigestPreserveResolved() {
 			resolved[key] = it.ResolvedNote
 		}
 	}
-	m.digest = DigestRun(m.rec)
-	unresolved := 0
+	m.digest = DigestRunWithRules(m.rec, m.rules, time.Now())
 	for i := range m.digest.AttentionItems {
 		it := &m.digest.AttentionItems[i]
 		key := it.StepID + "\x00" + it.AppName + "\x00" + it.Title
 		if note, ok := resolved[key]; ok {
 			it.Resolved = true
 			it.ResolvedNote = note
-		} else {
-			unresolved++
 		}
 	}
-	m.digest.UnresolvedAttn = unresolved
+	m.recomputeUnresolved()
 	m.chgStepMap = make(map[string]string)
 	for _, st := range m.rec.Steps {
 		for _, ch := range st.Changes {
@@ -351,6 +297,13 @@ func (m *ReportModel) refreshDigestPreserveResolved() {
 		}
 	}
 	m.rebuildChangeRows()
+	vis := m.visibleAttentionItems()
+	if m.attnCursor >= len(vis) && len(vis) > 0 {
+		m.attnCursor = len(vis) - 1
+	}
+	if len(vis) == 0 {
+		m.attnCursor = 0
+	}
 }
 
 func (m *ReportModel) rebuildChangeRows() {
@@ -396,7 +349,6 @@ func (m *ReportModel) ensureLogsLoaded() {
 	m.logsByStep = byStep
 }
 
-// switchTab activates a tab, clears cross-tab search filters, and triggers lazy loaders.
 func (m *ReportModel) switchTab(t reportTab) tea.Cmd {
 	if m.activeTab != t && m.query != "" {
 		m.query = ""
@@ -417,7 +369,6 @@ func (m *ReportModel) switchTab(t reportTab) tea.Cmd {
 }
 
 func (m ReportModel) bodyHeight() int {
-	// 3 top bar lines + 1 top breathing + 1 bottom breathing + 2 footer + 1 alt-screen buffer = 8.
 	h := m.height - 8
 	if h < 8 {
 		h = 8
@@ -432,10 +383,13 @@ func (m *ReportModel) jumpToStepLogs(stepID string) {
 	for i, id := range m.logStepList {
 		if id == stepID {
 			m.logStepIdx = i
+			viewH := maxInt(4, m.bodyHeight()-CardChromeRows(m.theme))
+			m.logSideScroll = keepCursorVisible(i, m.logSideScroll, maxInt(1, viewH-1))
 			return
 		}
 	}
 	m.logStepIdx = 0
+	m.logSideScroll = 0
 }
 
 func (m *ReportModel) setToast(text string, warn bool) tea.Cmd {
@@ -539,7 +493,6 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 			}
-			// Recompute top-level warnings, failures, total changes, result.
 			m.rec.Warnings = []string{}
 			m.rec.Failures = []string{}
 			m.rec.TotalChanges = 0
@@ -592,9 +545,59 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.res.AppName != "" {
 				lbl = msg.res.AppName + " (" + msg.res.Cask + ")"
 			}
-			return m, m.setToast("✔ Upgraded cached cask "+lbl, false)
+			kindLbl := "cached cask"
+			if msg.res.Kind == "formula" {
+				kindLbl = "formula"
+			}
+			return m, m.setToast("✔ Upgraded "+kindLbl+" "+lbl, false)
 		}
 		return m, m.setToast("Upgrade failed for "+msg.res.Cask+": "+msg.res.Err.Error(), true)
+
+	case batchCachedDoneMsg:
+		if msg.res == nil {
+			return m, nil
+		}
+		for _, pkg := range msg.res.Upgraded {
+			m.markDeferredUpgraded(pkg)
+		}
+		if len(msg.res.Upgraded) > 0 && m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
+			m.actions.PersistRun(m.rec)
+		}
+		if len(msg.res.Upgraded) > 0 && len(msg.res.Failed) == 0 {
+			return m, m.setToast(fmt.Sprintf("✔ Applied %d cached updates", len(msg.res.Upgraded)), false)
+		}
+		if len(msg.res.Upgraded) > 0 {
+			return m, m.setToast(fmt.Sprintf("Applied %d; %d failed (%s)", len(msg.res.Upgraded), len(msg.res.Failed), strings.Join(msg.res.Failed, ", ")), true)
+		}
+		if msg.res.Err != nil {
+			return m, m.setToast("Batch apply failed: "+msg.res.Err.Error(), true)
+		}
+		return m, m.setToast("No cached updates were applied", true)
+
+	case migrateDoneMsg:
+		if msg.res == nil {
+			return m, nil
+		}
+		if msg.res.Err == nil {
+			m.markMigrated(msg.res.OldPkg, msg.res.Replacement)
+			if m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
+				m.actions.PersistRun(m.rec)
+			}
+			return m, m.setToast(fmt.Sprintf("✔ Migrated %s -> %s", msg.res.OldPkg, msg.res.Replacement), false)
+		}
+		return m, m.setToast("Migration failed: "+msg.res.Err.Error(), true)
+
+	case rollbackDoneMsg:
+		if msg.res == nil {
+			return m, nil
+		}
+		if msg.res.Err == nil && msg.res.Record != nil {
+			return m, m.setToast(fmt.Sprintf("✔ Rolled back %s to %s", msg.res.Record.Name, msg.res.Record.OldVer), false)
+		}
+		if msg.res.Err != nil {
+			return m, m.setToast("Rollback failed: "+msg.res.Err.Error(), true)
+		}
+		return m, nil
 
 	case pinDoneMsg:
 		if msg.err != nil {
@@ -613,7 +616,6 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
-		// 00. Hidden NEON DAG mini-game overlay
 		if m.showArcade {
 			switch msg.String() {
 			case "esc", "q":
@@ -637,7 +639,6 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		// 00b. Interactive Preferences & Theme Studio overlay (live preview!)
 		if m.showSettings {
 			closed, savedNow := m.settingsMod.HandleKey(msg)
 			m.theme = m.settingsMod.Theme()
@@ -652,12 +653,40 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		// 0. Command Palette overlay mode (:)
+		if m.showAutopilot {
+			intent, status := m.autopilotMod.HandleKey(msg)
+			snap := m.autopilotMod.Snapshot()
+			m.autopilotSnap = &snap
+			switch intent {
+			case AutopilotClose:
+				m.showAutopilot = false
+				return m, nil
+			case AutopilotOpenSettings:
+				m.showAutopilot = false
+				m.openSettings()
+				return m, nil
+			case AutopilotOpenRollback:
+				m.showAutopilot = false
+				m.openRollbackInspector("")
+				return m, nil
+			case AutopilotFlushCached:
+				m.showAutopilot = false
+				return m, m.triggerBatchCachedConfirm()
+			}
+			if status != "" {
+				return m, m.setToast(status, false)
+			}
+			return m, nil
+		}
+
+		if m.showRollback {
+			return m.handleRollbackKey(msg)
+		}
+
 		if m.showPalette {
 			return m.handlePaletteKey(msg)
 		}
 
-		// 0b. Inline Doctor overlay mode (scrollable + r rescan + y copy first fix)
 		if m.showDoctor {
 			switch msg.String() {
 			case "esc", "q", "enter":
@@ -696,7 +725,6 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		// 1. Help overlay mode (scrollable)
 		if m.showHelp {
 			switch msg.String() {
 			case "?", "esc", "q", "enter":
@@ -721,12 +749,10 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		// 2. Inline confirmation mode ([y]/[f]/[n/Esc])
 		if m.confirm.kind != confirmNone {
 			return m.handleConfirmKey(msg)
 		}
 
-		// 3. Inline search bar mode
 		if m.searching {
 			switch msg.String() {
 			case "esc":
@@ -756,186 +782,7 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
-		// 4. Normal global & tab keys
 		return m.handleKey(msg)
-	}
-	return m, nil
-}
-
-func (m *ReportModel) markCaskAdopted(cask string) {
-	if cask == "" {
-		return
-	}
-	if m.appsAdopted == nil {
-		m.appsAdopted = make(map[string]bool)
-	}
-	m.appsAdopted[cask] = true
-	delete(m.appsSelected, cask)
-	for i := range m.digest.AttentionItems {
-		it := &m.digest.AttentionItems[i]
-		if it.Kind == AttnSparkle && it.HomebrewCask == cask {
-			it.Resolved = true
-			it.ResolvedNote = "adopted into Homebrew Cask"
-		}
-	}
-	for si := range m.rec.Steps {
-		var kept []state.SparkleUpdate
-		for _, sp := range m.rec.Steps[si].SparkleUpdates {
-			if sp.HomebrewCask != cask {
-				kept = append(kept, sp)
-			}
-		}
-		m.rec.Steps[si].SparkleUpdates = kept
-	}
-	m.recomputeUnresolved()
-}
-
-func (m *ReportModel) markDeferredUpgraded(cask string) {
-	if cask == "" {
-		return
-	}
-	for i := range m.digest.AttentionItems {
-		it := &m.digest.AttentionItems[i]
-		if it.Kind == AttnDeferred && it.HomebrewCask == cask {
-			it.Resolved = true
-			it.ResolvedNote = "upgraded from cache"
-		}
-	}
-	for si := range m.rec.Steps {
-		var kept []state.DeferredCask
-		for _, dc := range m.rec.Steps[si].DeferredCasks {
-			if dc.Cask != cask {
-				kept = append(kept, dc)
-			}
-		}
-		m.rec.Steps[si].DeferredCasks = kept
-	}
-	m.recomputeUnresolved()
-}
-
-func (m *ReportModel) recomputeUnresolved() {
-	n := 0
-	for _, it := range m.digest.AttentionItems {
-		if !it.Resolved {
-			n++
-		}
-	}
-	m.digest.UnresolvedAttn = n
-	if m.rec.Result == "interrupted" || len(m.rec.Failures) > 0 || m.rec.Result == "failed" {
-		return
-	}
-	if n > 0 {
-		m.digest.VerdictStatus = state.StatusWarn
-		m.digest.VerdictText = pluralStr(n, "action", "actions")
-		m.digest.VerdictPillText = strings.ToUpper(m.digest.VerdictText)
-	} else {
-		m.digest.VerdictStatus = state.StatusOK
-		if m.rec.DryRun {
-			m.digest.VerdictText = "Check complete"
-			m.digest.VerdictPillText = "CHECK COMPLETE"
-		} else {
-			m.digest.VerdictText = "All good"
-			m.digest.VerdictPillText = "ALL GOOD"
-		}
-	}
-}
-
-func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	c := m.confirm
-	switch msg.String() {
-	case "esc", "n", "N":
-		m.confirm = confirmState{}
-		return m, nil
-	case "y", "Y", "enter":
-		m.confirm = confirmState{}
-		switch c.kind {
-		case confirmAdopt:
-			if m.actions.BuildAdoptExec == nil {
-				return m, m.setToast("Adopt action unavailable in this mode", true)
-			}
-			// Smart default: if outdated, update+manage (--force); if current, link cleanly (--adopt).
-			execCmd, res := m.actions.BuildAdoptExec(c.appName, c.cask, c.outdated)
-			return m, tea.Exec(execCmd, func(err error) tea.Msg {
-				if err != nil && res.Err == nil {
-					res.Err = err
-				}
-				return adoptDoneMsg{res: res}
-			})
-		case confirmBatchAdopt:
-			if m.actions.BuildBatchAdoptExec == nil {
-				return m, m.setToast("Batch adopt action unavailable in this mode", true)
-			}
-			execCmd, res := m.actions.BuildBatchAdoptExec(c.targets, false)
-			return m, tea.Exec(execCmd, func(err error) tea.Msg {
-				if err != nil && res.Err == nil {
-					res.Err = err
-				}
-				return batchAdoptDoneMsg{adopted: res.Adopted, failed: res.Failed, err: res.Err}
-			})
-		case confirmRetry, confirmRetryAll:
-			if m.actions.BuildRetryExec == nil {
-				return m, m.setToast("Retry action unavailable in this mode", true)
-			}
-			execCmd, res := m.actions.BuildRetryExec(c.stepIDs)
-			return m, tea.Exec(execCmd, func(err error) tea.Msg {
-				if err != nil && res.Err == nil {
-					res.Err = err
-				}
-				return retryDoneMsg{res: res}
-			})
-		case confirmDeferredUpgrade:
-			if m.actions.BuildDeferredUpgradeExec == nil {
-				return m, m.setToast("Upgrade action unavailable in this mode", true)
-			}
-			execCmd, res := m.actions.BuildDeferredUpgradeExec(c.appName, c.cask)
-			return m, tea.Exec(execCmd, func(err error) tea.Msg {
-				if err != nil && res.Err == nil {
-					res.Err = err
-				}
-				return deferredUpgradeDoneMsg{res: res}
-			})
-		case confirmPin:
-			if m.actions.PinPackage == nil {
-				return m, m.setToast("Pin action unavailable in this mode", true)
-			}
-			grp, pkg := c.pinGroup, c.pinPkg
-			return m, func() tea.Msg {
-				out, err := m.actions.PinPackage(grp, pkg)
-				return pinDoneMsg{msg: out, err: err}
-			}
-		}
-	case "a", "A":
-		if c.kind == confirmAdopt && m.actions.BuildAdoptExec != nil {
-			m.confirm = confirmState{}
-			execCmd, res := m.actions.BuildAdoptExec(c.appName, c.cask, false)
-			return m, tea.Exec(execCmd, func(err error) tea.Msg {
-				if err != nil && res.Err == nil {
-					res.Err = err
-				}
-				return adoptDoneMsg{res: res}
-			})
-		}
-	case "f", "F":
-		if c.kind == confirmAdopt && m.actions.BuildAdoptExec != nil {
-			m.confirm = confirmState{}
-			execCmd, res := m.actions.BuildAdoptExec(c.appName, c.cask, true)
-			return m, tea.Exec(execCmd, func(err error) tea.Msg {
-				if err != nil && res.Err == nil {
-					res.Err = err
-				}
-				return adoptDoneMsg{res: res}
-			})
-		}
-		if c.kind == confirmBatchAdopt && m.actions.BuildBatchAdoptExec != nil {
-			m.confirm = confirmState{}
-			execCmd, res := m.actions.BuildBatchAdoptExec(c.targets, true)
-			return m, tea.Exec(execCmd, func(err error) tea.Msg {
-				if err != nil && res.Err == nil {
-					res.Err = err
-				}
-				return batchAdoptDoneMsg{adopted: res.Adopted, failed: res.Failed, err: res.Err}
-			})
-		}
 	}
 	return m, nil
 }

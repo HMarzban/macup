@@ -697,14 +697,39 @@ func (m TUIModel) View() string {
 	if selN > 0 {
 		pct = doneN * 100 / selN
 	}
-	rightProg := m.theme.Bold.Render(fmt.Sprintf("%d%%", pct)) + "  " +
-		m.theme.Dim.Render(fmt.Sprintf("%d/%d", doneN, selN)) +
-		tallyStr + "  " +
-		m.theme.Dim.Render(SanitizeText(fmt.Sprintf("%s%s%s", FormatDur(elapsed), etaStr, logSuffix), ascii))
-
+	buildRightProg := func(withLog, withETA, withTally bool) string {
+		tStr := ""
+		if withTally {
+			tStr = tallyStr
+		}
+		eStr := ""
+		if withETA {
+			eStr = etaStr
+		}
+		lStr := ""
+		if withLog {
+			lStr = logSuffix
+		}
+		return m.theme.Bold.Render(fmt.Sprintf("%d%%", pct)) + "  " +
+			m.theme.Dim.Render(fmt.Sprintf("%d/%d", doneN, selN)) +
+			tStr + "  " +
+			m.theme.Dim.Render(SanitizeText(fmt.Sprintf("%s%s%s", FormatDur(elapsed), eStr, lStr), ascii))
+	}
+	// Progressively drop optional right-side metadata on narrow (<80 col) panes so progress bar NEVER wraps!
+	rightProg := buildRightProg(true, true, true)
+	if w-lipgloss.Width(rightProg)-3 < 14 {
+		rightProg = buildRightProg(false, true, true)
+	}
+	if w-lipgloss.Width(rightProg)-3 < 14 {
+		rightProg = buildRightProg(false, false, true)
+	}
+	if w-lipgloss.Width(rightProg)-3 < 10 {
+		rightProg = buildRightProg(false, false, false)
+	}
 	barW := w - lipgloss.Width(rightProg) - 3
-	if barW < 14 {
-		barW = 14
+	if barW < 8 {
+		barW = 8
+		rightProg = TruncateStyled(rightProg, maxInt(10, w-barW-2), ascii)
 	}
 	bar := RenderProgressBar(doneN, selN, barW, m.theme)
 	b.WriteString(FitLineLeftRight(bar, rightProg, w))

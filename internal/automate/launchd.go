@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,56 +17,114 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 )
 
-const AgentLabel = "dev.macup.agent"
+const (
+	AgentLabel                 = "dev.macup.agent"
+	FastTickIntervalSec        = 900             // 15m fast-tick (0 MB idle RAM; ~8ms no-op exit)
+	DefaultThrottleIntervalSec = 120             // prevent rapid launchd respawn loops
+	DefaultDaemonLogMaxBytes   = 2 * 1024 * 1024 // 2 MiB rotation threshold (keep 1 archive)
+)
 
 // PlistPath returns the LaunchAgent plist path for the current user.
+// Honors MACUP_LAUNCHAGENTS_DIR so automated tests never touch ~/Library/LaunchAgents.
 func PlistPath() string {
+	if dir := strings.TrimSpace(os.Getenv("MACUP_LAUNCHAGENTS_DIR")); dir != "" {
+		return filepath.Join(dir, AgentLabel+".plist")
+	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, "Library", "LaunchAgents", AgentLabel+".plist")
 }
 
 // AgentInfo summarizes the installed and runtime status of the macup LaunchAgent.
 type AgentInfo struct {
-	Installed bool   `json:"installed"`
-	Loaded    bool   `json:"loaded"`
-	Paused    bool   `json:"paused"`
-	Mode      string `json:"mode,omitempty"`
-	Schedule  string `json:"schedule,omitempty"`
-	PlistPath string `json:"plist_path"`
-	LogPath   string `json:"log_path"`
-	PID       int    `json:"pid,omitempty"`
-	LastExit  int    `json:"last_exit,omitempty"`
+	Installed  bool   `json:"installed"`
+	Loaded     bool   `json:"loaded"`
+	Paused     bool   `json:"paused"`
+	Mode       string `json:"mode,omitempty"`
+	Schedule   string `json:"schedule,omitempty"`
+	BinaryPath string `json:"binary_path,omitempty"`
+	StalePath  bool   `json:"stale_path,omitempty"` // true if legacy plist points inside /Cellar/
+	PlistPath  string `json:"plist_path"`
+	LogPath    string `json:"log_path"`
+	PID        int    `json:"pid,omitempty"`
+	LastExit   int    `json:"last_exit,omitempty"`
+}
+
+// ResolveStableBinaryPath returns a symlink-stable binary path for launchd ProgramArguments
+// so `brew upgrade macup` or `make install` never breaks the LaunchAgent.
+// Never uses filepath.EvalSymlinks to dereference into a versioned /Cellar/ directory.
+func ResolveStableBinaryPath(exePath string) string {
+	if strings.TrimSpace(exePath) == "" {
+		exePath, _ = os.Executable()
+	}
+	exePath = filepath.Clean(strings.TrimSpace(exePath))
+
+	home, _ := os.UserHomeDir()
+	stableCandidates := []string{
+		"/opt/homebrew/bin/macup",
+		"/usr/local/bin/macup",
+	}
+	if home != "" {
+		stableCandidates = append(stableCandidates, filepath.Join(home, ".local", "bin", "macup"))
+	}
+
+	// Already a canonical stable path.
+	for _, cand := range stableCandidates {
+		if exePath == cand {
+			return cand
+		}
+	}
+
+	// If running from a versioned Homebrew Cellar path, map directly to Homebrew's stable bin symlink.
+	if strings.Contains(exePath, "/opt/homebrew/Cellar/") {
+		if isExecutableFile("/opt/homebrew/bin/macup") {
+			return "/opt/homebrew/bin/macup"
+		}
+	}
+	if strings.Contains(exePath, "/usr/local/Cellar/") {
+		if isExecutableFile("/usr/local/bin/macup") {
+			return "/usr/local/bin/macup"
+		}
+	}
+
+	// If any stable candidate points to the exact same file/inode as exePath, prefer the stable path.
+	if exeInfo, err := os.Stat(exePath); err == nil {
+		for _, cand := range stableCandidates {
+			if candInfo, cerr := os.Stat(cand); cerr == nil && os.SameFile(exeInfo, candInfo) {
+				return cand
+			}
+		}
+	}
+
+	return exePath
+}
+
+func isExecutableFile(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir() && st.Mode()&0o111 != 0
+}
+
+// FormatScheduleCadence formats the human-readable scan cadence from ScheduleConfig.
+func FormatScheduleCadence(sc config.ScheduleConfig) string {
+	if sc.Hour >= 0 && sc.Hour <= 23 {
+		m := sc.Minute
+		if m < 0 || m > 59 {
+			m = 0
+		}
+		return fmt.Sprintf("daily at %02d:%02d", sc.Hour, m)
+	}
+	hrs := sc.IntervalHours
+	if hrs < 1 {
+		hrs = 6
+	}
+	return fmt.Sprintf("every %dh", hrs)
 }
 
 // BuildLaunchdPlist generates a valid macOS LaunchAgent XML plist for `macup daemon`.
-func BuildLaunchdPlist(binPath string, sc config.ScheduleConfig, logDir string) string {
-	mode := sc.Mode
-	if mode != "safe-apply" {
-		mode = "prefetch"
-	}
+// Uses a 15-minute StartInterval fast-tick (0 MB resident RAM, ~8ms no-op exit),
+// ThrottleInterval=120, LowPriorityIO + LowPriorityBackgroundIO, Nice=10, NO WatchPaths,
+// and omits hardcoded `--mode` so mode changes in config.toml take effect immediately.
+func BuildLaunchdPlist(binPath string, _ config.ScheduleConfig, logDir string) string {
 	logPath := filepath.Join(logDir, "daemon.log")
-
-	var schedBlock string
-	if sc.Hour >= 0 && sc.Hour <= 23 {
-		min := sc.Minute
-		if min < 0 || min > 59 {
-			min = 0
-		}
-		schedBlock = fmt.Sprintf(`	<key>StartCalendarInterval</key>
-	<dict>
-		<key>Hour</key>
-		<integer>%d</integer>
-		<key>Minute</key>
-		<integer>%d</integer>
-	</dict>`, sc.Hour, min)
-	} else {
-		hrs := sc.IntervalHours
-		if hrs < 1 {
-			hrs = 6
-		}
-		schedBlock = fmt.Sprintf(`	<key>StartInterval</key>
-	<integer>%d</integer>`, hrs*3600)
-	}
 
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -77,13 +136,16 @@ func BuildLaunchdPlist(binPath string, sc config.ScheduleConfig, logDir string) 
 	<array>
 		<string>%s</string>
 		<string>daemon</string>
-		<string>--mode</string>
-		<string>%s</string>
 	</array>
-%s
+	<key>StartInterval</key>
+	<integer>%d</integer>
+	<key>ThrottleInterval</key>
+	<integer>%d</integer>
 	<key>ProcessType</key>
 	<string>Background</string>
 	<key>LowPriorityIO</key>
+	<true/>
+	<key>LowPriorityBackgroundIO</key>
 	<true/>
 	<key>Nice</key>
 	<integer>10</integer>
@@ -98,7 +160,61 @@ func BuildLaunchdPlist(binPath string, sc config.ScheduleConfig, logDir string) 
 	<string>%s</string>
 </dict>
 </plist>
-`, xmlEscape(AgentLabel), xmlEscape(binPath), xmlEscape(mode), schedBlock, xmlEscape(logPath), xmlEscape(logPath))
+`, xmlEscape(AgentLabel), xmlEscape(binPath), FastTickIntervalSec, DefaultThrottleIntervalSec, xmlEscape(logPath), xmlEscape(logPath))
+}
+
+// RotateDaemonLog rotates daemon.log -> daemon.log.1 and truncates daemon.log in place
+// whenever it exceeds maxBytes. Using copy-then-truncate keeps launchd's O_APPEND file
+// descriptor writing cleanly at offset 0 without losing lines or leaking unlinked inodes.
+func RotateDaemonLog(logPath string, maxBytes int64) (bool, error) {
+	if maxBytes <= 0 {
+		maxBytes = DefaultDaemonLogMaxBytes
+	}
+	info, err := os.Stat(logPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if info.IsDir() || info.Size() <= maxBytes {
+		return false, nil
+	}
+
+	src, err := os.Open(logPath)
+	if err != nil {
+		return false, err
+	}
+	defer src.Close()
+
+	dir := filepath.Dir(logPath)
+	tmp, err := os.CreateTemp(dir, ".daemon.log.rot-*")
+	if err != nil {
+		return false, err
+	}
+	tmpPath := tmp.Name()
+	if _, err := io.Copy(tmp, src); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	if err := os.Rename(tmpPath, logPath+".1"); err != nil {
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	if err := os.Truncate(logPath, 0); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func xmlEscape(s string) string {
@@ -121,7 +237,8 @@ func InstallAgent(ctx context.Context, r runner.Runner, binPath string, sc confi
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
 		return err
 	}
-	content := BuildLaunchdPlist(binPath, sc, logDir)
+	stableBin := ResolveStableBinaryPath(binPath)
+	content := BuildLaunchdPlist(stableBin, sc, logDir)
 	if err := state.WriteAtomic(plist, []byte(content), 0o644); err != nil {
 		return err
 	}
@@ -180,15 +297,18 @@ func KickstartAgent(ctx context.Context, r runner.Runner) error {
 }
 
 var (
-	reInterval    = regexp.MustCompile(`<key>StartInterval</key>\s*<integer>(\d+)</integer>`)
-	reCalHour     = regexp.MustCompile(`<key>Hour</key>\s*<integer>(\d+)</integer>`)
-	reCalMinute   = regexp.MustCompile(`<key>Minute</key>\s*<integer>(\d+)</integer>`)
-	reLaunchPID   = regexp.MustCompile(`(?m)^\s*pid\s*=\s*(\d+)`)
-	reLaunchExit  = regexp.MustCompile(`(?m)^\s*last exit code\s*=\s*(-?\d+)`)
+	reInterval   = regexp.MustCompile(`<key>StartInterval</key>\s*<integer>(\d+)</integer>`)
+	reCalHour    = regexp.MustCompile(`<key>Hour</key>\s*<integer>(\d+)</integer>`)
+	reCalMinute  = regexp.MustCompile(`<key>Minute</key>\s*<integer>(\d+)</integer>`)
+	reProgFirst  = regexp.MustCompile(`<key>ProgramArguments</key>\s*<array>\s*<string>([^<]+)</string>`)
+	reLaunchPID  = regexp.MustCompile(`(?m)^\s*pid\s*=\s*(\d+)`)
+	reLaunchExit = regexp.MustCompile(`(?m)^\s*last exit code\s*=\s*(-?\d+)`)
 )
 
 // InspectAgent reports whether the LaunchAgent plist exists, is loaded, or is paused.
-func InspectAgent(ctx context.Context, r runner.Runner, logDir string) AgentInfo {
+// When optional ScheduleConfig is provided, Mode & Schedule reflect live config.toml values
+// (matching runtime fast-tick behavior); otherwise falls back to plist inspection.
+func InspectAgent(ctx context.Context, r runner.Runner, logDir string, scOpt ...config.ScheduleConfig) AgentInfo {
 	plist := PlistPath()
 	info := AgentInfo{
 		PlistPath: plist,
@@ -198,27 +318,40 @@ func InspectAgent(ctx context.Context, r runner.Runner, logDir string) AgentInfo
 	if err == nil {
 		info.Installed = true
 		src := string(data)
-		if strings.Contains(src, "<string>safe-apply</string>") {
-			info.Mode = "safe-apply"
+		if m := reProgFirst.FindStringSubmatch(src); len(m) == 2 {
+			info.BinaryPath = strings.TrimSpace(m[1])
+			info.StalePath = strings.Contains(info.BinaryPath, "/Cellar/")
+		}
+		if len(scOpt) > 0 {
+			info.Mode = config.NormalizeScheduleMode(scOpt[0].Mode)
+			info.Schedule = FormatScheduleCadence(scOpt[0])
 		} else {
-			info.Mode = "prefetch"
-		}
-		if m := reInterval.FindStringSubmatch(src); len(m) == 2 {
-			if sec, err := strconv.Atoi(m[1]); err == nil && sec > 0 {
-				if sec%3600 == 0 {
-					info.Schedule = fmt.Sprintf("every %dh", sec/3600)
-				} else {
-					info.Schedule = fmt.Sprintf("every %dm", sec/60)
+			if strings.Contains(src, "<string>smart-apply</string>") || strings.Contains(src, "<string>safe-apply</string>") {
+				info.Mode = "smart-apply"
+			} else {
+				info.Mode = "prefetch"
+			}
+			if m := reInterval.FindStringSubmatch(src); len(m) == 2 {
+				if sec, err := strconv.Atoi(m[1]); err == nil && sec > 0 {
+					if sec%3600 == 0 {
+						info.Schedule = fmt.Sprintf("every %dh", sec/3600)
+					} else {
+						info.Schedule = fmt.Sprintf("every %dm", sec/60)
+					}
 				}
+			} else if hm := reCalHour.FindStringSubmatch(src); len(hm) == 2 {
+				h, _ := strconv.Atoi(hm[1])
+				mn := 0
+				if mm := reCalMinute.FindStringSubmatch(src); len(mm) == 2 {
+					mn, _ = strconv.Atoi(mm[1])
+				}
+				info.Schedule = fmt.Sprintf("daily at %02d:%02d", h, mn)
 			}
-		} else if hm := reCalHour.FindStringSubmatch(src); len(hm) == 2 {
-			h, _ := strconv.Atoi(hm[1])
-			mn := 0
-			if mm := reCalMinute.FindStringSubmatch(src); len(mm) == 2 {
-				mn, _ = strconv.Atoi(mm[1])
-			}
-			info.Schedule = fmt.Sprintf("daily at %02d:%02d", h, mn)
 		}
+	}
+
+	if r == nil {
+		return info
 	}
 
 	// Check runtime loaded state.

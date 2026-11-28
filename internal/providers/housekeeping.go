@@ -62,6 +62,12 @@ func FormatKiB(kib int64) string {
 	return fmt.Sprintf("%d MB", mb)
 }
 
+const (
+	goCacheMinCleanKiB  = 1024 * 1024 // 1 GiB: keep warm build caches below threshold
+	npmCacheMinCleanKiB = 256 * 1024  // 256 MiB: keep warm npm cache below threshold
+	npxMaxAge           = 14 * 24 * time.Hour
+)
+
 func housekeepingStep(brew *BrewEnv, allUpDeps []string) *engine.Step {
 	return &engine.Step{
 		ID:        "housekeeping",
@@ -69,9 +75,10 @@ func housekeepingStep(brew *BrewEnv, allUpDeps []string) *engine.Step {
 		ShortName: "Housekeeping",
 		Lane:      state.LaneWrapup,
 		DependsOn: allUpDeps,
+		Autonomy:  engine.AutonomyInteractiveOnly,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if sc.DryRun {
-				sc.OK("Would clean caches (npm, npx, uv, go, nvm, docker, backups)")
+				sc.OK("Would clean stale caches (npm >=256MB, npx >14d, uv, go >=1GB, nvm, docker/podman >7d, backups)")
 				sc.SetHeadline("skipped (dry-run)")
 				return
 			}
@@ -89,9 +96,13 @@ func housekeepingStep(brew *BrewEnv, allUpDeps []string) *engine.Step {
 					jobs = append(jobs, cleanJob{
 						name: "npm",
 						run: func(ctx context.Context) (bool, int64, string) {
-							before := dirSizeKiB(filepath.Join(home, ".npm", "_cacache"))
+							cacheDir := filepath.Join(home, ".npm", "_cacache")
+							before := dirSizeKiB(cacheDir)
+							if before < npmCacheMinCleanKiB {
+								return false, 0, fmt.Sprintf("npm cache %s (<256 MB, kept warm)", FormatKiB(before))
+							}
 							res := sc.RunCmd(ctx, runner.CmdSpec{Name: brew.NPM, Args: []string{"cache", "clean", "--force"}, Timeout: 60 * time.Second})
-							after := dirSizeKiB(filepath.Join(home, ".npm", "_cacache"))
+							after := dirSizeKiB(cacheDir)
 							if res.ExitCode != 0 {
 								return false, 0, "npm cache clean failed"
 							}
@@ -106,11 +117,11 @@ func housekeepingStep(brew *BrewEnv, allUpDeps []string) *engine.Step {
 				jobs = append(jobs, cleanJob{
 					name: "npx",
 					run: func(ctx context.Context) (bool, int64, string) {
-						sz := dirSizeKiB(npxDir)
-						if err := os.RemoveAll(npxDir); err != nil {
+						freed, removed := pruneAgedSubdirs(npxDir, time.Now().Add(-npxMaxAge))
+						if removed == 0 {
 							return false, 0, ""
 						}
-						return true, sz, ""
+						return true, freed, ""
 					},
 				})
 			}
@@ -144,6 +155,9 @@ func housekeepingStep(brew *BrewEnv, allUpDeps []string) *engine.Step {
 					run: func(ctx context.Context) (bool, int64, string) {
 						cacheDir := firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "go", Args: []string{"env", "GOCACHE"}, Timeout: 5 * time.Second}).Output)
 						before := dirSizeKiB(cacheDir)
+						if before < goCacheMinCleanKiB {
+							return false, 0, fmt.Sprintf("Go build cache %s (<1 GB, kept warm)", FormatKiB(before))
+						}
 						res := sc.RunCmd(ctx, runner.CmdSpec{Name: "go", Args: []string{"clean", "-cache"}, Timeout: 60 * time.Second})
 						after := dirSizeKiB(cacheDir)
 						return res.ExitCode == 0, max64(0, before-after), ""
@@ -170,18 +184,27 @@ func housekeepingStep(brew *BrewEnv, allUpDeps []string) *engine.Step {
 			}
 
 			if !sc.Config.SkipDocker && (sc.Shared.IsDockerUp() || dockerUp(ctx, sc.Runner)) {
+				rt := DetectDockerRuntime(sc.Runner)
+				cli := rt.CLI
+				if cli == "" {
+					cli = "docker"
+				}
+				label := "Docker"
+				if cli == "podman" {
+					label = "Podman"
+				}
 				jobs = append(jobs,
 					cleanJob{
-						name: "Docker images",
+						name: label + " images (>7d)",
 						run: func(ctx context.Context) (bool, int64, string) {
-							res := sc.RunCmd(ctx, runner.CmdSpec{Name: "docker", Args: []string{"image", "prune", "-f"}, Timeout: 60 * time.Second})
+							res := sc.RunCmd(ctx, runner.CmdSpec{Name: cli, Args: []string{"image", "prune", "-f", "--filter", "until=168h"}, Timeout: 60 * time.Second})
 							return res.ExitCode == 0, ParseReclaimedKiB(res.Output), ""
 						},
 					},
 					cleanJob{
-						name: "Docker build",
+						name: label + " build (>7d)",
 						run: func(ctx context.Context) (bool, int64, string) {
-							res := sc.RunCmd(ctx, runner.CmdSpec{Name: "docker", Args: []string{"builder", "prune", "-f"}, Timeout: 120 * time.Second})
+							res := sc.RunCmd(ctx, runner.CmdSpec{Name: cli, Args: []string{"builder", "prune", "-f", "--filter", "until=168h"}, Timeout: 120 * time.Second})
 							return res.ExitCode == 0, ParseReclaimedKiB(res.Output), ""
 						},
 					},
@@ -355,6 +378,31 @@ func dirSizeKiB(root string) int64 {
 		return nil
 	})
 	return total / 1024
+}
+
+func pruneAgedSubdirs(root string, cutoff time.Time) (freedKiB int64, removed int) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return 0, 0
+	}
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		full := filepath.Join(root, e.Name())
+		var sz int64
+		if e.IsDir() {
+			sz = dirSizeKiB(full)
+		} else {
+			sz = info.Size() / 1024
+		}
+		if os.RemoveAll(full) == nil {
+			freedKiB += sz
+			removed++
+		}
+	}
+	return freedKiB, removed
 }
 
 func max64(a, b int64) int64 {
