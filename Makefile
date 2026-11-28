@@ -1,0 +1,26 @@
+BINARY := macup
+INSTALL_DIR := $(HOME)/.local/bin
+BACKUP_DIR := $(HOME)/.local/share/macup
+
+.PHONY: build test vet install clean
+
+build:
+	go build -trimpath -ldflags="-s -w" -o bin/$(BINARY) ./cmd/macup
+
+test:
+	go test -race -count=1 ./...
+
+vet:
+	go vet ./...
+
+install: build
+	@mkdir -p "$(INSTALL_DIR)" "$(BACKUP_DIR)"
+	@if [ -f "$(INSTALL_DIR)/$(BINARY)" ] && head -c 2 "$(INSTALL_DIR)/$(BINARY)" | grep -q '#!'; then \
+		cp "$(INSTALL_DIR)/$(BINARY)" "$(BACKUP_DIR)/macup.bak-v3-$$(date +%Y%m%d-%H%M%S)"; \
+	fi
+	cp bin/$(BINARY) "$(INSTALL_DIR)/$(BINARY)"
+	chmod 755 "$(INSTALL_DIR)/$(BINARY)"
+	@echo "Installed $(BINARY) to $(INSTALL_DIR)/$(BINARY)"
+
+clean:
+	rm -rf bin

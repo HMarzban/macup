@@ -1,0 +1,113 @@
+package providers
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/harvey/macup/internal/engine"
+	"github.com/harvey/macup/internal/runner"
+	"github.com/harvey/macup/internal/state"
+)
+
+func finalCheckStep(brew *BrewEnv) *engine.Step {
+	return &engine.Step{
+		ID:        "final-check",
+		Name:      "Final check",
+		ShortName: "Final check",
+		Lane:      state.LaneWrapup,
+		DependsOn: []string{"housekeeping"},
+		Run: func(ctx context.Context, sc *engine.StepContext) {
+			// Verify Claude Code runs (if installed).
+			cv := ""
+			if brew != nil {
+				if _, err := os.Stat(brew.Claude); err == nil {
+					cv = claudeVersion(ctx, sc.Runner, brew.Claude)
+					if cv != "" {
+						sc.OK("Claude Code " + cv + " runs")
+						sc.AddHealth("Claude Code", cv)
+					} else {
+						sc.Fail("Claude Code doesn't run (" + brew.Claude + " --version failed)")
+						sc.AddFix("macup --only claude-code")
+						sc.AddHealth("Claude Code", "doesn't run")
+					}
+				}
+			}
+
+			// Capture Node/npm versions ONCE each (fixes v3.1 duplicate invocations!).
+			nvmVer := ""
+			nvmSh := filepath.Join(sc.Config.NVMDir, "nvm.sh")
+			if _, err := os.Stat(nvmSh); err == nil {
+				nvmVer = lastNonEmptyLine(sc.Runner.Run(ctx, runner.CmdSpec{
+					Name:    "bash",
+					Args:    []string{"-c", fmt.Sprintf("export NVM_DIR=%q; . %q --no-use; nvm version default", sc.Config.NVMDir, nvmSh)},
+					Timeout: 10 * time.Second,
+				}).Output)
+				if nvmVer == "N/A" {
+					nvmVer = ""
+				}
+			}
+			hbNodeVer, hbNpmVer := "", ""
+			if brew != nil {
+				if _, err := os.Stat(brew.Node); err == nil {
+					hbNodeVer = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: brew.Node, Args: []string{"-v"}, Timeout: 5 * time.Second}).Output)
+				}
+				if _, err := os.Stat(brew.NPM); err == nil {
+					hbNpmVer = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: brew.NPM, Args: []string{"-v"}, Timeout: 5 * time.Second}).Output)
+				}
+			}
+			if nvmVer != "" {
+				sc.AddHealth("Node (nvm)", nvmVer)
+			}
+			if hbNodeVer != "" {
+				sc.AddHealth("Node (brew)", hbNodeVer)
+			}
+			if hbNpmVer != "" {
+				sc.AddHealth("npm (brew)", hbNpmVer)
+			}
+			sc.OK(fmt.Sprintf("Node (nvm) %s, Homebrew node %s, npm %s",
+				fallbackStr(nvmVer, "n/a"), fallbackStr(hbNodeVer, "n/a"), fallbackStr(hbNpmVer, "n/a")))
+
+			// Always perform a FRESH Homebrew outdated check (fixes v3.1 stale cache bug!).
+			nl := 0
+			if brew != nil {
+				if out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, sc.Config.GreedyCasks == "all"); err == nil {
+					var left []string
+					for _, f := range out.Formulae {
+						if !f.Pinned {
+							left = append(left, f.Name)
+						}
+					}
+					for _, c := range out.Casks {
+						if !sc.Config.IsIgnored(sc.Config.IgnoreCasks, c.Name) {
+							left = append(left, c.Name)
+						}
+					}
+					nl = len(left)
+					if nl == 0 {
+						sc.OK("Nothing in Homebrew is outdated")
+						sc.AddHealth("Homebrew", "0 outdated")
+					} else {
+						sc.Warn("Still outdated in Homebrew: " + strings.Join(left, ", "))
+						sc.AddFix("brew upgrade --greedy " + strings.Join(left, " "))
+						sc.AddHealth("Homebrew", fmt.Sprintf("%d outdated: %s", nl, strings.Join(left, " ")))
+					}
+				}
+			}
+
+			var hlParts []string
+			if cv != "" {
+				hlParts = append(hlParts, "Claude Code "+cv+" runs")
+			} else if brew != nil {
+				if _, err := os.Stat(brew.Claude); err == nil {
+					hlParts = append(hlParts, "Claude Code broken")
+				}
+			}
+			hlParts = append(hlParts, fmt.Sprintf("Homebrew: %d outdated", nl))
+			sc.SetHeadline(strings.Join(hlParts, " · "))
+		},
+	}
+}

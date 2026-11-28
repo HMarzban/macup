@@ -1,0 +1,470 @@
+package providers
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/harvey/macup/internal/engine"
+	"github.com/harvey/macup/internal/runner"
+	"github.com/harvey/macup/internal/state"
+)
+
+var (
+	reMacOSTitle   = regexp.MustCompile(`Title:\s*([^,]+)`)
+	reMacOSVersion = regexp.MustCompile(`Version:\s*([^,]+)`)
+	reMacOSSize    = regexp.MustCompile(`Size:\s*(\d+)`)
+)
+
+// ParseMacOSUpdates parses `softwareupdate -l` output into structured MacOSUpdate records.
+func ParseMacOSUpdates(out string) []state.MacOSUpdate {
+	var updates []state.MacOSUpdate
+	for _, line := range strings.Split(out, "\n") {
+		if !strings.Contains(line, "Title:") {
+			continue
+		}
+		var u state.MacOSUpdate
+		if m := reMacOSTitle.FindStringSubmatch(line); len(m) == 2 {
+			u.Name = strings.TrimSpace(m[1])
+		}
+		if m := reMacOSVersion.FindStringSubmatch(line); len(m) == 2 {
+			u.Version = strings.TrimSpace(m[1])
+		}
+		if m := reMacOSSize.FindStringSubmatch(line); len(m) == 2 {
+			u.SizeKiB, _ = strconv.ParseInt(m[1], 10, 64)
+		}
+		u.Restart = strings.Contains(line, "Action: restart")
+		if u.Name != "" {
+			updates = append(updates, u)
+		}
+	}
+	return updates
+}
+
+func macOSStep() *engine.Step {
+	return &engine.Step{
+		ID:        "macos-updates",
+		Name:      "macOS updates (report only)",
+		ShortName: "macOS updates",
+		Lane:      state.LaneSystem,
+		Run: func(ctx context.Context, sc *engine.StepContext) {
+			if !sc.Config.ReportMacOS {
+				sc.Note("Skipped (report_macos = false)")
+				sc.SetHeadline("skipped")
+				return
+			}
+			res := sc.RunCmd(ctx, runner.CmdSpec{Name: "softwareupdate", Args: []string{"-l"}, Timeout: 120 * time.Second})
+			if strings.Contains(res.Output, "No new software available") {
+				ver := firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "sw_vers", Args: []string{"-productVersion"}, Timeout: 5 * time.Second}).Output)
+				sc.OK("macOS is up to date")
+				sc.AddCurrent("macOS", fallbackStr(ver, "current"))
+				if ver != "" {
+					sc.SetHeadline("up to date (macOS " + ver + ")")
+				} else {
+					sc.SetHeadline("up to date")
+				}
+				return
+			}
+			updates := ParseMacOSUpdates(res.Output)
+			if len(updates) == 0 {
+				sc.Warn("softwareupdate gave no usable answer: " + fallbackStr(firstLine(res.Output), "no output"))
+				sc.AddFix("softwareupdate -l")
+				sc.AddFix("macup --only macos-updates")
+				sc.SetHeadline("couldn't check")
+				return
+			}
+			sc.Shared.SetMacOSUpdates(updates)
+			var names []string
+			for _, u := range updates {
+				sc.AddMacOSUpdate(u)
+				nm := u.Name
+				if u.Restart {
+					nm += " (restart)"
+				}
+				names = append(names, nm)
+			}
+			sc.Warn(fmt.Sprintf("%s available (macup only reports them)", plural(len(updates), "macOS update", "macOS updates")))
+			sc.AddFix("System Settings -> General -> Software Update")
+			sc.SetHeadline(fmt.Sprintf("%d available: %s", len(updates), strings.Join(names, ", ")))
+		},
+	}
+}
+
+type MASApp struct {
+	ID      string
+	Name    string
+	Version string // "old -> new"
+}
+
+var (
+	reMASLine = regexp.MustCompile(`^\s*(\d+)\s+(.+?)\s*\(([^()]*)\)\s*$`)
+	reNSDesc  = regexp.MustCompile(`NSLocalizedDescription=([^,}]+)`)
+)
+
+// ParseMASOutdated handles leading-space padded 9-digit App Store IDs (fixes active v3.1 bug!).
+func ParseMASOutdated(out string) []MASApp {
+	var apps []MASApp
+	for _, raw := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if m := reMASLine.FindStringSubmatch(line); len(m) == 4 {
+			apps = append(apps, MASApp{
+				ID:      m[1],
+				Name:    strings.TrimSpace(m[2]),
+				Version: strings.TrimSpace(m[3]),
+			})
+			continue
+		}
+		// Fallback: ID followed by name without parens.
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && isDigits(fields[0]) {
+			apps = append(apps, MASApp{ID: fields[0], Name: strings.Join(fields[1:], " ")})
+		}
+	}
+	return apps
+}
+
+func masErrorReason(out string) (why, hint string) {
+	if m := reNSDesc.FindStringSubmatch(out); len(m) == 2 {
+		why = strings.TrimSpace(m[1])
+	}
+	if why == "" {
+		why = firstErrorLine(out, 1)
+	}
+	if len(why) > 100 {
+		why = why[:100]
+	}
+	low := strings.ToLower(out)
+	switch {
+	case strings.Contains(out, "No bag entry") || strings.Contains(out, "buyProduct"):
+		hint = "App Store didn't hand mas the update; update in the App Store app or retry later"
+	case strings.Contains(low, "not signed in") || strings.Contains(low, "sign in"):
+		hint = "sign in to the App Store app, then retry"
+	}
+	return why, hint
+}
+
+func masStep() *engine.Step {
+	return &engine.Step{
+		ID:        "mas",
+		Name:      "Mac App Store",
+		ShortName: "App Store",
+		Lane:      state.LaneSystem,
+		NeedsSudo: true,
+		Run: func(ctx context.Context, sc *engine.StepContext) {
+			if !sc.Config.UpdateMAS {
+				sc.Note("Skipped (update_mas = false)")
+				sc.SetHeadline("skipped")
+				return
+			}
+			if _, err := sc.Runner.LookPath("mas"); err != nil {
+				sc.Note("Install mas ('brew install mas') to manage App Store apps")
+				sc.SetHeadline("mas not installed")
+				return
+			}
+			outRes := sc.Runner.Run(ctx, runner.CmdSpec{Name: "mas", Args: []string{"outdated"}, Timeout: 45 * time.Second})
+			if outRes.ExitCode != 0 {
+				why, hint := masErrorReason(outRes.Output)
+				msg := "mas outdated failed: " + why
+				if hint != "" {
+					msg += ": " + hint
+				}
+				sc.Warn(msg)
+				sc.AddFix("App Store -> Updates")
+				sc.AddFix("mas outdated")
+				sc.SetHeadline("couldn't check")
+				return
+			}
+
+			rawApps := ParseMASOutdated(outRes.Output)
+			var apps []MASApp
+			for _, a := range rawApps {
+				if !sc.Config.UpdateMASXcode && strings.EqualFold(a.Name, "Xcode") {
+					sc.Note("Skipping Xcode (set update_mas_xcode = true in config.toml or MACUP_MAS_XCODE=1)")
+					continue
+				}
+				apps = append(apps, a)
+			}
+			if len(apps) == 0 {
+				sc.OK("App Store apps up to date")
+				sc.AddCurrent("App Store apps", "all current")
+				sc.SetHeadline("all apps current")
+				return
+			}
+			if sc.DryRun {
+				for _, a := range apps {
+					sc.AddDetail(fmt.Sprintf("%s (%s)", a.Name, fallbackStr(a.Version, "update")))
+				}
+				sc.OK(fmt.Sprintf("%d App Store updates available (dry-run)", len(apps)))
+				sc.SetHeadline(fmt.Sprintf("%d available (dry-run)", len(apps)))
+				return
+			}
+
+			if sc.Sudo != nil && sc.Sudo.IsTTY() {
+				sc.Sudo.RefreshIfNeeded(ctx, os.Stdout)
+			}
+
+			doneN := 0
+			var failedApps []string
+			for i, a := range apps {
+				if ctx.Err() != nil {
+					break
+				}
+				sc.SetProgress(engine.Progress{Current: i + 1, Total: len(apps), Label: "Updating", Active: []string{a.Name}})
+				res := sc.RunCmd(ctx, runner.CmdSpec{
+					Name:    "mas",
+					Args:    []string{"upgrade", a.ID},
+					Timeout: time.Duration(sc.Config.MASTimeoutSec) * time.Second,
+				})
+				if res.ExitCode == 0 {
+					doneN++
+					disp := a.Name + " updated"
+					if a.Version != "" {
+						disp = a.Name + " " + a.Version
+					}
+					sc.AddChange(state.Change{Group: "App Store", Name: a.Name, Display: disp})
+					continue
+				}
+				var why, hint string
+				if res.TimedOut {
+					why = fmt.Sprintf("timed out after %ds", sc.Config.MASTimeoutSec)
+					hint = "stopped it; retry later"
+				} else {
+					why, hint = masErrorReason(res.Output)
+				}
+				msg := fmt.Sprintf("%s not updated (%s)", a.Name, why)
+				if hint != "" {
+					msg = fmt.Sprintf("%s not updated (%s: %s)", a.Name, why, hint)
+				}
+				sc.Warn(msg)
+				failedApps = append(failedApps, a.Name)
+			}
+
+			if doneN > 0 {
+				sc.OK(fmt.Sprintf("Updated %d App Store app(s)", doneN))
+			}
+			if len(failedApps) > 0 {
+				sc.AddFix("App Store -> Updates")
+				sc.AddFix("mas upgrade")
+			}
+			hl := fmt.Sprintf("%d of %d updated", doneN, len(apps))
+			if len(failedApps) > 0 {
+				hl += " · not updated: " + strings.Join(failedApps, ", ")
+			}
+			sc.SetHeadline(hl)
+		},
+	}
+}
+
+func dockerUp(ctx context.Context, r runner.Runner) bool {
+	return r.Run(ctx, runner.CmdSpec{Name: "docker", Args: []string{"info"}, Timeout: 10 * time.Second}).ExitCode == 0
+}
+
+func orbstackStep() *engine.Step {
+	return &engine.Step{
+		ID:          "orbstack",
+		Name:        "OrbStack / Docker engine",
+		ShortName:   "OrbStack",
+		Lane:        state.LaneServices,
+		WaitForCask: "orbstack",
+		Run: func(ctx context.Context, sc *engine.StepContext) {
+			if sc.Config.SkipDocker {
+				sc.Note("Skipped (skip_docker = true)")
+				sc.AddHealth("Docker", "skipped")
+				sc.SetHeadline("skipped")
+				return
+			}
+			if _, err := sc.Runner.LookPath("docker"); err != nil {
+				sc.Note("Docker CLI not installed")
+				sc.SetHeadline("not installed")
+				return
+			}
+			if dockerUp(ctx, sc.Runner) {
+				sc.Shared.SetDockerUp(true)
+				sc.OK("Docker engine is up")
+				sc.AddHealth("Docker", "OrbStack engine up")
+				sc.SetHeadline("engine up")
+				return
+			}
+			if sc.DryRun {
+				sc.Warn("Docker engine is not running (dry-run)")
+				sc.AddHealth("Docker", "not running")
+				sc.SetHeadline("not running")
+				return
+			}
+			if _, err := sc.Runner.LookPath("orb"); err != nil {
+				sc.Fail("Docker engine is not running and 'orb' CLI is not installed")
+				sc.AddFix("Start OrbStack or Docker Desktop")
+				sc.AddHealth("Docker", "engine not running")
+				sc.SetHeadline("engine not running")
+				return
+			}
+			sc.SetActivity("starting OrbStack engine…")
+			sc.RunCmd(ctx, runner.CmdSpec{Name: "orb", Args: []string{"start"}, Timeout: 60 * time.Second})
+			for i := 0; i < 30; i++ {
+				if ctx.Err() != nil {
+					return
+				}
+				if dockerUp(ctx, sc.Runner) {
+					sc.Shared.SetDockerUp(true)
+					sc.OK("Started OrbStack engine")
+					sc.AddHealth("Docker", "OrbStack engine started")
+					sc.SetHeadline("engine started")
+					return
+				}
+				time.Sleep(3 * time.Second)
+			}
+			sc.Fail("OrbStack engine didn't start within 90s (skip_docker = true skips this)")
+			sc.AddFix("orb start")
+			sc.AddHealth("Docker", "OrbStack engine not running")
+			sc.SetHeadline("engine not running")
+		},
+	}
+}
+
+func containersStep() *engine.Step {
+	return &engine.Step{
+		ID:        "supabase-containers",
+		Name:      "Supabase containers",
+		ShortName: "Supabase containers",
+		Lane:      state.LaneServices,
+		DependsOn: []string{"orbstack"},
+		Run: func(ctx context.Context, sc *engine.StepContext) {
+			if sc.Config.SkipDocker {
+				sc.Note("Skipped (skip_docker = true)")
+				sc.SetHeadline("skipped")
+				return
+			}
+			// Always check live Docker status so `macup --only supabase-containers` works (fixes v3.1 bug!).
+			if !sc.Shared.IsDockerUp() && !dockerUp(ctx, sc.Runner) {
+				sc.Note("Skipped (Docker engine not running)")
+				sc.SetHeadline("skipped (Docker not running)")
+				return
+			}
+			sc.Shared.SetDockerUp(true)
+			filter := sc.Config.SupabaseFilter
+			listAll := func(extra ...string) []string {
+				args := []string{"ps", "-a", "--filter", "name=" + filter}
+				args = append(args, extra...)
+				args = append(args, "--format", "{{.Names}}")
+				res := sc.Runner.Run(ctx, runner.CmdSpec{Name: "docker", Args: args, Timeout: 15 * time.Second})
+				return nonEmptyLines(res.Output)
+			}
+			settle := func() {
+				for k := 0; k < 12; k++ {
+					if ctx.Err() != nil {
+						return
+					}
+					restarting := listAll("--filter", "status=restarting")
+					if len(restarting) == 0 {
+						return
+					}
+					sc.SetActivity(fmt.Sprintf("waiting for %d restarting containers…", len(restarting)))
+					time.Sleep(5 * time.Second)
+				}
+			}
+
+			settle()
+			all := listAll()
+			if len(all) == 0 {
+				sc.Fail("No Supabase containers matching '" + filter + "' — run 'supabase start' in the project")
+				sc.AddFix("supabase start")
+				sc.AddHealth("Supabase", "no containers")
+				sc.SetHeadline("no containers")
+				return
+			}
+
+			started := 0
+			if !sc.DryRun {
+				stateRes := sc.Runner.Run(ctx, runner.CmdSpec{
+					Name: "docker", Args: []string{"ps", "-a", "--filter", "name=" + filter, "--format", "{{.Names}} {{.State}}"}, Timeout: 15 * time.Second,
+				})
+				for _, line := range nonEmptyLines(stateRes.Output) {
+					f := strings.Fields(line)
+					if len(f) >= 2 && f[1] != "running" {
+						r := sc.RunCmd(ctx, runner.CmdSpec{Name: "docker", Args: []string{"start", f[0]}, Timeout: 30 * time.Second})
+						if r.ExitCode == 0 {
+							sc.OK("Started " + f[0])
+							started++
+						} else {
+							sc.Warn("Couldn't start " + f[0])
+						}
+					}
+				}
+				// Ensure edge-runtime etc. auto-restart.
+				for _, c := range all {
+					pol := firstLine(sc.Runner.Run(ctx, runner.CmdSpec{
+						Name: "docker", Args: []string{"inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", c}, Timeout: 5 * time.Second,
+					}).Output)
+					if pol == "no" {
+						if sc.Runner.Run(ctx, runner.CmdSpec{Name: "docker", Args: []string{"update", "--restart", "unless-stopped", c}, Timeout: 10 * time.Second}).ExitCode == 0 {
+							sc.Note("Set " + c + " to restart automatically")
+						}
+					}
+				}
+				settle()
+			}
+
+			running := nonEmptyLines(sc.Runner.Run(ctx, runner.CmdSpec{
+				Name: "docker", Args: []string{"ps", "--filter", "name=" + filter, "--format", "{{.Names}}"}, Timeout: 15 * time.Second,
+			}).Output)
+			want := len(all)
+			if sc.Config.ExpectedContainers > 0 {
+				want = sc.Config.ExpectedContainers
+			}
+			if len(running) >= want {
+				sc.OK(fmt.Sprintf("%d/%d containers running", len(running), want))
+				sc.AddHealth("Supabase", fmt.Sprintf("%d/%d containers running", len(running), want))
+			} else {
+				sc.Fail(fmt.Sprintf("Only %d/%d Supabase containers running", len(running), want))
+				sc.AddFix("supabase start")
+				sc.AddHealth("Supabase", fmt.Sprintf("only %d/%d containers running", len(running), want))
+			}
+			hl := fmt.Sprintf("%d/%d running", len(running), want)
+			if started > 0 {
+				hl += fmt.Sprintf(" · started %d", started)
+			}
+			sc.SetHeadline(hl)
+		},
+	}
+}
+
+func raycastStep() *engine.Step {
+	return &engine.Step{
+		ID:          "raycast",
+		Name:        "Raycast",
+		ShortName:   "Raycast",
+		Lane:        state.LaneServices,
+		WaitForCask: "raycast",
+		Run: func(ctx context.Context, sc *engine.StepContext) {
+			if _, err := os.Stat("/Applications/Raycast.app"); err != nil {
+				sc.Note("Raycast not installed")
+				sc.SetHeadline("not installed")
+				return
+			}
+			if sc.Runner.Run(ctx, runner.CmdSpec{Name: "pgrep", Args: []string{"-xq", "Raycast"}, Timeout: 5 * time.Second}).ExitCode == 0 {
+				sc.OK("Raycast is running")
+				sc.SetHeadline("running")
+				return
+			}
+			if sc.DryRun {
+				sc.Warn("Raycast is not running")
+				sc.SetHeadline("not running")
+				return
+			}
+			if sc.Runner.Run(ctx, runner.CmdSpec{Name: "open", Args: []string{"-ga", "Raycast"}, Timeout: 10 * time.Second}).ExitCode == 0 {
+				sc.OK("Reopened Raycast")
+				sc.SetHeadline("reopened")
+			} else {
+				sc.Warn("Couldn't open Raycast (needs a logged-in GUI session)")
+				sc.SetHeadline("not running")
+			}
+		},
+	}
+}
