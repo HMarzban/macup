@@ -283,6 +283,22 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelDown {
 			return m.Update(tea.KeyMsg{Type: tea.KeyDown})
 		}
+		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && !m.fullLog && !m.confirmCancel {
+			if idx, splitWide, ok := m.dagRowAtPoint(msg.X, msg.Y); ok {
+				wasCur := m.cursor == idx
+				m.cursor = idx
+				m.userMovedCursor = true
+				m.logScroll = 0
+				m.logFollow = true
+				if wasCur && !splitWide {
+					vis := m.visibleRows()
+					if idx >= 0 && idx < len(vis) {
+						id := vis[idx].ID
+						m.expanded[id] = !m.expanded[id]
+					}
+				}
+			}
+		}
 		return m, nil
 
 	case spinner.TickMsg:

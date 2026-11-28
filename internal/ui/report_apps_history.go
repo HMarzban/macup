@@ -256,7 +256,7 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 	var lines []string
 	filterLabel := m.theme.CyanBold.Render(m.appsFilter.label())
 	if m.theme.Mode == ModeColor {
-		filterLabel = m.theme.RenderPill(m.appsFilter.label(), m.theme.PillInfo)
+		filterLabel = m.theme.RenderPill(m.appsFilter.label(), m.theme.PillTag)
 	}
 	filterTxt := fmt.Sprintf("%s %s  %s",
 		m.theme.Dim.Render(IconPrefix(ic.Filter, "Filter:")), filterLabel,
@@ -421,7 +421,7 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 
 	meta := fmt.Sprintf("%d unmanaged · %d adoptable", unmanagedN, adoptableN)
 	if m.searching {
-		meta = m.theme.Cyan.Render(IconPrefix(ic.Search, "")) + " " + m.searchIn.View()
+		meta = m.renderInHeaderSearch(len(apps), "app", "apps")
 	}
 	card := RenderTitledCard(IconPrefix(ic.TabApps, "Apps Audit & Homebrew Adoption"), meta, lines, w, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 	return padToHeight(card, bodyH)
@@ -541,18 +541,16 @@ func (m ReportModel) renderHistoryTab(w, bodyH int) string {
 	showSpeed := w >= 88
 	var hdrCols string
 	if showDisk && showSpeed {
-		hdrCols = "  #    When              Status      Duration     Updates    Disk"
+		hdrCols = "  #    WHEN              STATUS      DURATION     UPDATES    DISK"
 	} else if showDisk {
-		hdrCols = "  #    When              Status      Dur     Updates    Disk"
+		hdrCols = "  #    WHEN              STATUS      DUR     UPDATES    DISK"
 	} else {
-		hdrCols = "  #    When              Status      Dur     Updates"
+		hdrCols = "  #    WHEN              STATUS      DUR     UPDATES"
 	}
 	var rows []string
-	diffBtn := m.theme.Dim.Render("[d] Changelog Diff")
-	if m.histDiffMode {
-		diffBtn = m.theme.RenderPill(IconPrefix(ic.StatusOK, "Changelog Diff [d]"), m.theme.PillInfo)
-	}
-	rows = append(rows, FitLineLeftRight(m.theme.Label.Render(hdrCols), diffBtn, iw))
+	diffBtn := m.theme.RenderKeyHint("d", "Changelog Diff", m.histDiffMode)
+	rows = append(rows, FitLineLeftRight(m.theme.Subtle.Render(hdrCols), diffBtn, iw))
+	rows = append(rows, RenderHairline(m.theme, iw))
 
 	var runLines []string
 	for i, r := range runs {
@@ -613,8 +611,8 @@ func (m ReportModel) renderHistoryTab(w, bodyH int) string {
 			runLines = append(runLines, "  "+core)
 		}
 	}
-	scroll := keepCursorVisible(m.histCursor, m.histScroll, maxInt(1, listInnerH-1))
-	rows = append(rows, slicePlain(runLines, scroll, maxInt(1, listInnerH-1))...)
+	scroll := keepCursorVisible(m.histCursor, m.histScroll, maxInt(1, listInnerH-2))
+	rows = append(rows, slicePlain(runLines, scroll, maxInt(1, listInnerH-2))...)
 
 	topCard := RenderTitledCard(IconPrefix(ic.TabHistory, "Run History"), fmt.Sprintf("last %d runs · * loaded", len(runs)), rows, w, listInnerH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 	return padToHeight(topCard+"\n"+bottomCard, bodyH)

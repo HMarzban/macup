@@ -483,9 +483,9 @@ func RenderScrollbackReceipt(rec *state.RunRecord, d RunDigest, outerW int, them
 	}
 	body = append(body, verdictLine)
 
-	lblW := 14
+	lblW := 16
 	if ascii {
-		lblW = 13
+		lblW = 15
 	}
 	if d.TotalChanges > 0 {
 		var flat []string
@@ -537,14 +537,22 @@ func RenderScrollbackReceipt(rec *state.RunRecord, d RunDigest, outerW int, them
 		body = append(body, theme.Dim.Render(hlLbl)+ClipRunes(SanitizeText(strings.Join(hp, " · "), ascii), iw-lblW, ascii))
 	}
 
+	body = append(body, RenderHairline(theme, iw))
 	moreLbl := PadRightRunes(IconPrefix(theme.Icons.Palette, "More"), lblW, ascii)
 	moreTxt := theme.Cyan.Render("macup report") + theme.Dim.Render(SanitizeText(" (interactive) · ", ascii)) +
 		theme.Cyan.Render("macup --last --full")
 	body = append(body, theme.Dim.Render(moreLbl)+moreTxt)
 
 	bdrStyle, bdrColor := theme.Border, theme.BorderFg
-	if d.VerdictStatus == state.StatusFail {
+	switch d.VerdictStatus {
+	case state.StatusFail:
 		bdrStyle, bdrColor = theme.BorderDanger, theme.BorderDangC
+	case state.StatusWarn:
+		bdrStyle, bdrColor = theme.BorderWarn, theme.BorderWarnC
+	case state.StatusOK:
+		if !rec.DryRun {
+			bdrStyle, bdrColor = theme.BorderOK, theme.BorderOKC
+		}
 	}
 	return RenderTitledCard(title, meta, body, outerW, 0, bdrStyle, bdrColor, theme)
 }

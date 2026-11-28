@@ -188,6 +188,33 @@ func (m PickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if moveCursor(&m.cursor, len(m.steps), "down") {
 				m.syncScroll()
 			}
+		} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+			w := ShellWidth(m.width)
+			relX := msg.X - ShellMarginCols(m.width)
+			// Row 1 right CTA pill ("Enter Run N Steps") confirms run on click!
+			if msg.Y == 1 && relX >= w-26 && relX < w && m.selectedCount() > 0 {
+				m.confirmed = true
+				return m, tea.Quit
+			}
+			bodyH := m.height - 8
+			if bodyH < 8 {
+				bodyH = 8
+			}
+			contentY := msg.Y - 4 // 3 top rows + 1 breathing row
+			if contentY >= 0 && contentY < bodyH && relX >= 0 && relX < w {
+				_, cursorLine, hits := m.renderGridLayout(w)
+				scroll := keepCursorVisible(cursorLine, m.scroll, maxInt(1, bodyH-1))
+				targetLine := scroll + contentY
+				for _, hb := range hits {
+					if hb.lineY == targetLine && relX >= hb.x0 && relX < hb.x1 {
+						m.cursor = hb.stepIdx
+						id := m.steps[hb.stepIdx].ID
+						m.selected[id] = !m.selected[id]
+						m.scroll = scroll
+						break
+					}
+				}
+			}
 		}
 		return m, nil
 
@@ -268,16 +295,64 @@ func (m PickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+type pickerHitBox struct {
+	stepIdx int
+	x0      int
+	x1      int
+	lineY   int
+}
+
+func (m PickerModel) activePresetName() string {
+	selN := m.selectedCount()
+	if selN == 0 || selN == len(m.steps) {
+		return ""
+	}
+	matchLane := func(lane state.Lane) bool {
+		hasLane := false
+		for _, st := range m.steps {
+			want := st.Lane == lane
+			if want {
+				hasLane = true
+			}
+			if m.selected[st.ID] != want {
+				return false
+			}
+		}
+		return hasLane
+	}
+	if matchLane(state.LaneBrew) {
+		return "Brew only"
+	}
+	if matchLane(state.LaneToolchains) {
+		return "Toolchains only"
+	}
+	noSudo := true
+	hasSudo := false
+	for _, st := range m.steps {
+		if st.NeedsSudo {
+			hasSudo = true
+		}
+		if m.selected[st.ID] != !st.NeedsSudo {
+			noSudo = false
+			break
+		}
+	}
+	if noSudo && hasSudo {
+		return "Fast no-sudo"
+	}
+	return ""
+}
+
 func (m *PickerModel) syncScroll() {
 	bodyH := m.height - 8
 	if bodyH < 8 {
 		bodyH = 8
 	}
-	_, cursorLine := m.renderGridLines(ShellWidth(m.width))
+	_, cursorLine, _ := m.renderGridLayout(ShellWidth(m.width))
 	m.scroll = keepCursorVisible(cursorLine, m.scroll, maxInt(1, bodyH-2))
 }
 
-func (m PickerModel) renderGridLines(w int) (allLines []string, cursorLine int) {
+func (m PickerModel) renderGridLayout(w int) (allLines []string, cursorLine int, hits []pickerHitBox) {
 	ascii := m.theme.IsASCII()
 	ic := m.theme.Icons
 
@@ -296,7 +371,17 @@ func (m PickerModel) renderGridLines(w int) (allLines []string, cursorLine int) 
 		curLane = m.steps[m.cursor].Lane
 	}
 
-	renderLaneCard := func(displayIdx int, lane state.Lane, cardW int, minH int) (string, int) {
+	type cardBuild struct {
+		text     string
+		localCur int
+		width    int
+		rowHits  []struct {
+			stepIdx int
+			localY  int
+		}
+	}
+
+	renderLaneCard := func(displayIdx int, lane state.Lane, cardW int, minH int) cardBuild {
 		items := byLane[lane]
 		iw := CardInnerWidth(cardW, m.theme)
 		hdrOff := 1
@@ -311,11 +396,20 @@ func (m PickerModel) renderGridLines(w int) (allLines []string, cursorLine int) 
 		}
 		var lines []string
 		localCur := -1
+		var rHits []struct {
+			stepIdx int
+			localY  int
+		}
 		for i, it := range items {
 			isCur := it.idx == m.cursor
+			localY := i + hdrOff
 			if isCur {
-				localCur = i + hdrOff
+				localCur = localY
 			}
+			rHits = append(rHits, struct {
+				stepIdx int
+				localY  int
+			}{stepIdx: it.idx, localY: localY})
 			on := m.selected[it.step.ID]
 			box := ic.Unchecked
 			boxSty := m.theme.Subtle
@@ -383,34 +477,52 @@ func (m PickerModel) renderGridLines(w int) (allLines []string, cursorLine int) 
 			bdrSty, bdrCol = m.theme.BorderFocus, m.theme.BorderFocusC
 			if m.theme.Mode == ModeColor {
 				title = m.theme.CyanBold.Render(fmt.Sprintf("%d", displayIdx+1)) + "  " + m.theme.CardTitle.Render(IconPrefix(ic.Lane(lane), lane.Title()))
-				meta = m.theme.RenderPill(meta, m.theme.PillInfo)
+				meta = m.theme.CyanBold.Render(meta)
 			}
 		} else if m.theme.Mode == ModeColor {
 			title = m.theme.Subtle.Render(fmt.Sprintf("%d", displayIdx+1)) + "  " + m.theme.CardTitle.Render(IconPrefix(ic.Lane(lane), lane.Title()))
 		}
-		return RenderTitledCard(title, meta, lines, cardW, minH, bdrSty, bdrCol, m.theme), localCur
+		return cardBuild{
+			text:     RenderTitledCard(title, meta, lines, cardW, minH, bdrSty, bdrCol, m.theme),
+			localCur: localCur,
+			width:    cardW,
+			rowHits:  rHits,
+		}
 	}
 
 	var blocks []string
 	lineOffset := 0
 	foundCursor := 0
 
-	appendRow := func(cards []string, cursors []int) {
-		block := cards[0]
+	appendRow := func(cards []cardBuild) {
+		block := cards[0].text
 		if len(cards) > 1 {
 			parts := make([]string, 0, len(cards)*2-1)
 			for i, c := range cards {
 				if i > 0 {
 					parts = append(parts, strings.Repeat(" ", BentoGap))
 				}
-				parts = append(parts, c)
+				parts = append(parts, c.text)
 			}
 			block = lipgloss.JoinHorizontal(lipgloss.Top, parts...)
 		}
-		for _, lc := range cursors {
-			if lc >= 0 {
-				foundCursor = lineOffset + lc
+		xOff := 0
+		for i, c := range cards {
+			if i > 0 {
+				xOff += BentoGap
 			}
+			if c.localCur >= 0 {
+				foundCursor = lineOffset + c.localCur
+			}
+			for _, rh := range c.rowHits {
+				hits = append(hits, pickerHitBox{
+					stepIdx: rh.stepIdx,
+					x0:      xOff,
+					x1:      xOff + c.width,
+					lineY:   lineOffset + rh.localY,
+				})
+			}
+			xOff += c.width
 		}
 		blocks = append(blocks, block)
 		lineOffset += strings.Count(block, "\n") + 1
@@ -424,20 +536,21 @@ func (m PickerModel) renderGridLines(w int) (allLines []string, cursorLine int) 
 			rem := len(lanes) - i
 			if rem >= 3 {
 				h := maxInt(len(byLane[lanes[i]]), maxInt(len(byLane[lanes[i+1]]), len(byLane[lanes[i+2]])))
-				c0, l0 := renderLaneCard(i, lanes[i], colW, h)
-				c1, l1 := renderLaneCard(i+1, lanes[i+1], colW, h)
-				c2, l2 := renderLaneCard(i+2, lanes[i+2], colW3, h)
-				appendRow([]string{c0, c1, c2}, []int{l0, l1, l2})
+				appendRow([]cardBuild{
+					renderLaneCard(i, lanes[i], colW, h),
+					renderLaneCard(i+1, lanes[i+1], colW, h),
+					renderLaneCard(i+2, lanes[i+2], colW3, h),
+				})
 			} else if rem == 2 {
 				lw := (w - BentoGap) / 2
 				rw := w - BentoGap - lw
 				h := maxInt(len(byLane[lanes[i]]), len(byLane[lanes[i+1]]))
-				c0, l0 := renderLaneCard(i, lanes[i], lw, h)
-				c1, l1 := renderLaneCard(i+1, lanes[i+1], rw, h)
-				appendRow([]string{c0, c1}, []int{l0, l1})
+				appendRow([]cardBuild{
+					renderLaneCard(i, lanes[i], lw, h),
+					renderLaneCard(i+1, lanes[i+1], rw, h),
+				})
 			} else {
-				c0, l0 := renderLaneCard(i, lanes[i], w, 0)
-				appendRow([]string{c0}, []int{l0})
+				appendRow([]cardBuild{renderLaneCard(i, lanes[i], w, 0)})
 			}
 		}
 	case w >= BPStandard:
@@ -446,22 +559,21 @@ func (m PickerModel) renderGridLines(w int) (allLines []string, cursorLine int) 
 		for i := 0; i < len(lanes); i += 2 {
 			if i+1 < len(lanes) {
 				h := maxInt(len(byLane[lanes[i]]), len(byLane[lanes[i+1]]))
-				c0, l0 := renderLaneCard(i, lanes[i], leftW, h)
-				c1, l1 := renderLaneCard(i+1, lanes[i+1], rightW, h)
-				appendRow([]string{c0, c1}, []int{l0, l1})
+				appendRow([]cardBuild{
+					renderLaneCard(i, lanes[i], leftW, h),
+					renderLaneCard(i+1, lanes[i+1], rightW, h),
+				})
 			} else {
-				c0, l0 := renderLaneCard(i, lanes[i], w, 0)
-				appendRow([]string{c0}, []int{l0})
+				appendRow([]cardBuild{renderLaneCard(i, lanes[i], w, 0)})
 			}
 		}
 	default:
 		for i, l := range lanes {
-			c0, l0 := renderLaneCard(i, l, w, 0)
-			appendRow([]string{c0}, []int{l0})
+			appendRow([]cardBuild{renderLaneCard(i, l, w, 0)})
 		}
 	}
 
-	return strings.Split(strings.Join(blocks, "\n"), "\n"), foundCursor
+	return strings.Split(strings.Join(blocks, "\n"), "\n"), foundCursor, hits
 }
 
 func (m PickerModel) View() string {
@@ -502,6 +614,13 @@ func (m PickerModel) View() string {
 	} else if selN > 0 {
 		subBits = append(subBits, m.theme.Green.Render("no sudo"))
 	}
+	if preset := m.activePresetName(); preset != "" {
+		if m.theme.Mode == ModeColor {
+			subBits = append(subBits, m.theme.RenderPill(preset, m.theme.PillTag))
+		} else {
+			subBits = append(subBits, m.theme.Cyan.Render(preset))
+		}
+	}
 	sep := m.theme.Subtle.Render(SanitizeText("  ·  ", ascii))
 	leftSub := strings.Join(subBits, sep)
 
@@ -520,7 +639,7 @@ func (m PickerModel) View() string {
 	if bodyH < 8 {
 		bodyH = 8
 	}
-	allLines, cursorLine := m.renderGridLines(w)
+	allLines, cursorLine, _ := m.renderGridLayout(w)
 	scroll := keepCursorVisible(cursorLine, m.scroll, maxInt(1, bodyH-1))
 	b.WriteString(sliceNeutralViewport(allLines, scroll, bodyH, m.theme))
 	b.WriteString("\n\n")

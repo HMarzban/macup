@@ -55,18 +55,57 @@ func (m ReportModel) View() string {
 	return ShellMargin(b.String(), m.width)
 }
 
+func (m ReportModel) renderInHeaderSearch(matchCount int, singular, plural string) string {
+	ic := m.theme.Icons
+	ascii := m.theme.IsASCII()
+	matchTxt := fmt.Sprintf("%d %s", matchCount, pluralWord(matchCount, singular, plural))
+	if m.theme.Mode != ModeColor {
+		return fmt.Sprintf("%s %s (%s | Esc clear)", IconPrefix(ic.Search, "Filter:"), m.searchIn.View(), matchTxt)
+	}
+	sep := m.theme.Subtle.Render(SanitizeText("  ·  ", ascii))
+	return m.theme.CyanBold.Render(IconPrefix(ic.Search, "Filter:")) + " " + m.searchIn.View() +
+		sep + m.theme.Dim.Render(matchTxt) + "  " + m.theme.RenderKeyHint("Esc", "clear", false)
+}
+
 func (m ReportModel) overviewLines(w, bodyH int) []string {
 	ic := m.theme.Icons
+	ascii := m.theme.IsASCII()
 	var blocks []string
 	blocks = append(blocks, RenderKPIStripOnly(m.rec, m.digest, w, m.theme))
 
-	// Cap Overview Attention card to top 4 items; when spotless & 0 changes, show calm emerald All-Clean banner!
+	allClean := m.digest.TotalChanges == 0 && m.digest.UnresolvedAttn == 0 && len(m.rec.Failures) == 0 && !m.rec.DryRun
+
+	// Cap Overview Attention card to top 4 items; when spotless & 0 changes, show rich emerald All-Clean banner!
 	if attn := RenderAttentionCardEx(m.rec, m.digest, w, 2, 4, true, m.theme); attn != "" {
 		blocks = append(blocks, attn)
-	} else if m.digest.TotalChanges == 0 && !m.rec.DryRun {
+	} else if allClean {
 		g, gs := m.theme.StatusGlyph(state.StatusOK)
-		msg := gs.Render(g) + "  " + m.theme.GreenBold.Render("All systems up to date — nothing needed updating and 0 issues found.")
-		blocks = append(blocks, RenderTitledCard("", "", []string{msg}, w, 1, m.theme.BorderOK, m.theme.BorderOKC, m.theme))
+		var metaBits []string
+		if hb := m.digest.HealthMap["Homebrew"]; hb != "" {
+			metaBits = append(metaBits, hb)
+		} else {
+			metaBits = append(metaBits, "0 outdated")
+		}
+		if m.rec.DiskAfterKiB > 0 {
+			metaBits = append(metaBits, formatGB(m.rec.DiskAfterKiB)+" free")
+		}
+		if len(m.digest.AllCurrent) > 0 {
+			metaBits = append(metaBits, fmt.Sprintf("%d verified", len(m.digest.AllCurrent)))
+		}
+		if m.actions.ScheduleHint != "" {
+			metaBits = append(metaBits, m.actions.ScheduleHint)
+		}
+		sep := m.theme.Subtle.Render(SanitizeText("  ·  ", ascii))
+		leftMsg := gs.Render(g) + "  " + m.theme.GreenBold.Render("All systems current")
+		rightMsg := m.theme.Dim.Render(SanitizeText(strings.Join(metaBits, "  ·  "), ascii))
+		iw := CardInnerWidth(w, m.theme)
+		var line string
+		if lipgloss.Width(leftMsg)+lipgloss.Width(rightMsg)+3 <= iw {
+			line = FitLineLeftRight(leftMsg, rightMsg, iw)
+		} else {
+			line = TruncateStyled(leftMsg+sep+rightMsg, iw, ascii)
+		}
+		blocks = append(blocks, RenderTitledCard("", "", []string{line}, w, 1, m.theme.BorderOK, m.theme.BorderOKC, m.theme))
 	}
 
 	chgMeta := "nothing to update"
@@ -84,7 +123,13 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 		hlMeta = m.theme.RenderPill(hlMeta, m.theme.PillSoftOK)
 	}
 
-	if w >= BPStandard && len(m.digest.HealthRows) > 0 {
+	if allClean {
+		// Hide empty "What changed" table when 0 updates & 0 issues; show clean full-width System health!
+		if len(m.digest.HealthRows) > 0 {
+			rLines := BuildHealthLines(m.digest, CardInnerWidth(w, m.theme), m.theme)
+			blocks = append(blocks, RenderTitledCard(IconPrefix(ic.KPIHealth, "System health"), hlMeta, rLines, w, 0, m.theme.Border, m.theme.BorderFg, m.theme))
+		}
+	} else if w >= BPStandard && len(m.digest.HealthRows) > 0 {
 		leftW := (w - BentoGap) * 56 / 100
 		rightW := w - BentoGap - leftW
 		lLines := BuildWhatChangedLinesEx(m.rec, m.digest, CardInnerWidth(leftW, m.theme), false, 6, true, m.theme)
@@ -228,12 +273,20 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 	scroll := keepCursorVisible(m.chgCursor, m.chgScroll, maxInt(1, viewH-1))
 	vis := slicePlain(lines, scroll, viewH)
 	meta := fmt.Sprintf("%d updates", m.digest.TotalChanges)
-	if m.searching {
-		meta = m.theme.Cyan.Render(IconPrefix(ic.Search, "")) + " " + m.searchIn.View()
-	} else if m.query != "" {
-		meta = fmt.Sprintf("%s %q · %d rows", IconPrefix(ic.Search, "filter:"), m.query, len(m.chgRows))
+	chgMatchN := 0
+	for _, r := range m.chgRows {
+		if !r.isGroup {
+			chgMatchN++
+		}
 	}
-	card := RenderTitledCard(IconPrefix(ic.TabChanges, "Changes"), meta, vis, w, viewH, m.theme.Border, m.theme.BorderFg, m.theme)
+	bdrS, bdrC := m.theme.Border, m.theme.BorderFg
+	if m.searching {
+		meta = m.renderInHeaderSearch(chgMatchN, "match", "matches")
+		bdrS, bdrC = m.theme.BorderFocus, m.theme.BorderFocusC
+	} else if m.query != "" {
+		meta = fmt.Sprintf("%s %q · %d %s", IconPrefix(ic.Search, "filter:"), m.query, chgMatchN, pluralWord(chgMatchN, "match", "matches"))
+	}
+	card := RenderTitledCard(IconPrefix(ic.TabChanges, "Changes"), meta, vis, w, viewH, bdrS, bdrC, m.theme)
 	return padToHeight(card, bodyH)
 }
 
@@ -517,9 +570,9 @@ func (m ReportModel) renderStepsTab(w, bodyH int) string {
 	scroll := keepCursorVisible(curRowLine, m.stepScroll, maxInt(1, listH-1))
 	meta := fmt.Sprintf("sort:%s · filter:%s", m.stepSort.label(), m.stepFilter.label())
 	if m.searching {
-		meta = m.theme.Cyan.Render(IconPrefix(ic.Search, "")) + " " + m.searchIn.View()
+		meta = m.renderInHeaderSearch(len(steps), "step", "steps")
 	} else if m.query != "" {
-		meta += fmt.Sprintf(" · %s %q", ic.Search, m.query)
+		meta += fmt.Sprintf(" · %s %q (%d)", ic.Search, m.query, len(steps))
 	}
 	listCard := RenderTitledCard(IconPrefix(ic.TabSteps, "Steps"), meta, slicePlain(lines, scroll, listH), w, listH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 	blocks = append(blocks, listCard)
@@ -653,7 +706,7 @@ func (m ReportModel) renderLogsTab(w, bodyH int) string {
 			meta += " · wrap"
 		}
 		if m.searching {
-			meta = m.theme.Cyan.Render(IconPrefix(ic.Search, "")) + " " + m.searchIn.View()
+			meta = m.renderInHeaderSearch(len(m.logMatchIdx), "match", "matches")
 		} else if m.query != "" {
 			meta = fmt.Sprintf("%s %d matches for %q", ic.Search, len(m.logMatchIdx), m.query)
 		}
@@ -665,7 +718,7 @@ func (m ReportModel) renderLogsTab(w, bodyH int) string {
 	title := IconPrefix(ic.TabLogs, stepLabel+"  ([ / ] step)")
 	meta := fmt.Sprintf("%d lines", len(lines))
 	if m.searching {
-		meta = m.theme.Cyan.Render(IconPrefix(ic.Search, "")) + " " + m.searchIn.View()
+		meta = m.renderInHeaderSearch(len(m.logMatchIdx), "match", "matches")
 	} else if m.query != "" {
 		meta = fmt.Sprintf("%s %d matches", ic.Search, len(m.logMatchIdx))
 	}

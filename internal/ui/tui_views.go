@@ -9,7 +9,13 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 )
 
-func (m TUIModel) renderDAGCard(vis []*stepRowState, curIdx, cardW, cardInnerH int, splitWide bool) string {
+type dagRenderedLine struct {
+	text      string
+	rowCursor int
+	running   bool
+}
+
+func (m TUIModel) buildDAGLines(vis []*stepRowState, curIdx, cardW int, splitWide bool) []dagRenderedLine {
 	ascii := m.theme.IsASCII()
 	ic := m.theme.Icons
 	innerW := CardInnerWidth(cardW, m.theme)
@@ -27,12 +33,7 @@ func (m TUIModel) renderDAGCard(vis []*stepRowState, curIdx, cardW, cardInnerH i
 		}
 	}
 
-	type renderedLine struct {
-		text      string
-		rowCursor int
-		running   bool
-	}
-	var body []renderedLine
+	var body []dagRenderedLine
 	var lastLane state.Lane
 
 	nameW := 18
@@ -48,7 +49,7 @@ func (m TUIModel) renderDAGCard(vis []*stepRowState, curIdx, cardW, cardInnerH i
 	for idx, r := range vis {
 		if r.Lane != lastLane {
 			if lastLane != "" {
-				body = append(body, renderedLine{text: "", rowCursor: -1})
+				body = append(body, dagRenderedLine{text: "", rowCursor: -1})
 			}
 			lastLane = r.Lane
 			lTitle := IconPrefix(ic.Lane(r.Lane), r.Lane.Title())
@@ -56,7 +57,7 @@ func (m TUIModel) renderDAGCard(vis []*stepRowState, curIdx, cardW, cardInnerH i
 			if tot := laneTotal[r.Lane]; tot > 0 {
 				lCnt = fmt.Sprintf("  %d/%d", laneDone[r.Lane], tot)
 			}
-			body = append(body, renderedLine{
+			body = append(body, dagRenderedLine{
 				text:      m.theme.LaneHdr.Render(lTitle) + m.theme.Subtle.Render(lCnt),
 				rowCursor: -1,
 			})
@@ -131,7 +132,7 @@ func (m TUIModel) renderDAGCard(vis []*stepRowState, curIdx, cardW, cardInnerH i
 		} else {
 			line = "  " + core
 		}
-		body = append(body, renderedLine{text: line, rowCursor: idx, running: r.Status == state.StatusRunning})
+		body = append(body, dagRenderedLine{text: line, rowCursor: idx, running: r.Status == state.StatusRunning})
 
 		if r.Status == state.StatusRunning && r.Progress != nil && r.Progress.Total > 0 {
 			p := r.Progress
@@ -146,7 +147,7 @@ func (m TUIModel) renderDAGCard(vis []*stepRowState, curIdx, cardW, cardInnerH i
 				m.theme.Cyan.Render(p.Label), subBar, p.Current, p.Total, pct,
 				m.theme.Dim.Render(ClipRunes(SanitizeText(actStr, ascii), maxInt(10, innerW-pBarW-30), ascii)),
 			)
-			body = append(body, renderedLine{text: subTxt, rowCursor: -1, running: true})
+			body = append(body, dagRenderedLine{text: subTxt, rowCursor: -1, running: true})
 		}
 
 		if !splitWide && m.expanded[r.ID] {
@@ -162,21 +163,23 @@ func (m TUIModel) renderDAGCard(vis []*stepRowState, curIdx, cardW, cardInnerH i
 				tailN := 6
 				stIdx := maxInt(0, len(logs)-tailN)
 				for _, ln := range logs[stIdx:] {
-					drawerLines = append(drawerLines, m.theme.Dim.Render(ClipRunes(SanitizeText(ln, ascii), innerW-12, ascii)))
+					drawerLines = append(drawerLines, ColorizeLogLine(ln, innerW-12, "", m.theme))
 				}
 			}
 			renderedDrawer := m.theme.DrawerBox.Render(strings.Join(drawerLines, "\n"))
 			for _, dl := range strings.Split(renderedDrawer, "\n") {
-				body = append(body, renderedLine{text: "     " + dl, rowCursor: -1})
+				body = append(body, dagRenderedLine{text: "     " + dl, rowCursor: -1})
 			}
 		}
 	}
 
 	if len(body) == 0 {
-		body = append(body, renderedLine{text: m.theme.Dim.Render("No steps match filter '" + m.filter.label() + "'. Press f to cycle."), rowCursor: -1})
+		body = append(body, dagRenderedLine{text: m.theme.Dim.Render("No steps match filter '" + m.filter.label() + "'. Press f to cycle."), rowCursor: -1})
 	}
+	return body
+}
 
-	// Auto-follow active running step on short terminals until the user manually moves the cursor.
+func (m TUIModel) dagScrollStart(body []dagRenderedLine, curIdx, cardInnerH int) int {
 	focusLine := 0
 	if !m.userMovedCursor {
 		for i, rl := range body {
@@ -192,11 +195,55 @@ func (m TUIModel) renderDAGCard(vis []*stepRowState, curIdx, cardW, cardInnerH i
 			}
 		}
 	}
-
 	start := keepCursorVisible(focusLine, m.dagScroll, maxInt(1, cardInnerH-2))
 	if start+cardInnerH > len(body) {
 		start = maxInt(0, len(body)-cardInnerH)
 	}
+	return start
+}
+
+// dagRowAtPoint resolves a terminal mouse click (x, y) inside the DAG card to a visible step index.
+func (m TUIModel) dagRowAtPoint(x, y int) (idx int, splitWide bool, ok bool) {
+	vis := m.visibleRows()
+	if len(vis) == 0 {
+		return 0, false, false
+	}
+	w := ShellWidth(m.width)
+	relX := x - ShellMarginCols(m.width)
+	splitWide = w >= BPWide
+	cardW := w
+	if splitWide {
+		cardW = (w - BentoGap) * 58 / 100
+	}
+	if relX < 0 || relX >= cardW {
+		return 0, splitWide, false
+	}
+	hdrRows := 3
+	if m.theme.IsASCII() {
+		hdrRows = 1
+	}
+	contentY := y - 4 - hdrRows // 3 top rows + 1 breathing + card header
+	cardInnerH := m.cardInnerHeight()
+	if contentY < 0 || contentY >= cardInnerH {
+		return 0, splitWide, false
+	}
+	curIdx := m.cursor
+	if curIdx >= len(vis) {
+		curIdx = len(vis) - 1
+	}
+	body := m.buildDAGLines(vis, curIdx, cardW, splitWide)
+	start := m.dagScrollStart(body, curIdx, cardInnerH)
+	lineIdx := start + contentY
+	if lineIdx >= 0 && lineIdx < len(body) && body[lineIdx].rowCursor >= 0 {
+		return body[lineIdx].rowCursor, splitWide, true
+	}
+	return 0, splitWide, false
+}
+
+func (m TUIModel) renderDAGCard(vis []*stepRowState, curIdx, cardW, cardInnerH int, splitWide bool) string {
+	ic := m.theme.Icons
+	body := m.buildDAGLines(vis, curIdx, cardW, splitWide)
+	start := m.dagScrollStart(body, curIdx, cardInnerH)
 	end := minInt(len(body), start+cardInnerH)
 	cardLines := make([]string, 0, cardInnerH)
 	for _, rl := range body[start:end] {
@@ -205,9 +252,9 @@ func (m TUIModel) renderDAGCard(vis []*stepRowState, curIdx, cardW, cardInnerH i
 
 	cardMeta := fmt.Sprintf("filter: %s", m.filter.label())
 	if m.theme.Mode == ModeColor {
-		cardMeta = m.theme.RenderPill(cardMeta, m.theme.PillTag)
+		cardMeta = m.theme.Dim.Render(cardMeta)
 		if len(body) > cardInnerH {
-			cardMeta = m.theme.Subtle.Render(fmt.Sprintf("%d-%d/%d", start+1, end, len(body))) + "  " + cardMeta
+			cardMeta = m.theme.Subtle.Render(fmt.Sprintf("%d-%d/%d  ·  ", start+1, end, len(body))) + cardMeta
 		}
 	} else {
 		if !splitWide {

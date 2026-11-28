@@ -334,7 +334,14 @@ func (m ReportModel) renderBottomBar(w int) string {
 	var hints []string
 	switch m.activeTab {
 	case tabOverview:
-		hints = []string{kh("↑/↓", "scroll"), kha("Enter", "inspect"), kh("c", "copy md"), kh("o", "Software Update"), kh("q", exitLbl)}
+		hints = []string{kh("↑/↓", "scroll"), kha("Enter", "inspect")}
+		for _, it := range m.digest.AttentionItems {
+			if it.Kind == AttnDeferred && !it.Resolved && it.HomebrewCask != "" {
+				hints = append(hints, kh("u", "upgrade"))
+				break
+			}
+		}
+		hints = append(hints, kh("c", "copy md"), kh("o", "Software Update"), kh("q", exitLbl))
 	case tabChanges:
 		hints = []string{kh("↑/↓", "nav"), kh("Enter", "toggle"), kh("E", "all"), kh("/", "filter"), kh("p", "pin"), kh("l", "logs"), kh("y", "copy"), kh("q", exitLbl)}
 	case tabAttention:

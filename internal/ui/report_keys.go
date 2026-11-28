@@ -44,24 +44,244 @@ func moveCursor(cur *int, count int, key string) bool {
 	return false
 }
 
-// handleMouse adds responsive trackpad/mouse wheel scrolling and 1-click tab switching
-// across the connected underline tab bar without interfering with keyboard-first flow.
+// handleMouse adds responsive trackpad/mouse wheel scrolling (including overlays),
+// 1-click tab switching across the underline rail, and click-to-focus / toggle rows.
 func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
-	if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelUp {
-		return m.handleKey(tea.KeyMsg{Type: tea.KeyUp})
+	if msg.Action == tea.MouseActionPress && (msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown) {
+		keyType := tea.KeyUp
+		if msg.Button == tea.MouseButtonWheelDown {
+			keyType = tea.KeyDown
+		}
+		if m.showPalette {
+			return m.handlePaletteKey(tea.KeyMsg{Type: keyType})
+		}
+		if m.showDoctor {
+			if keyType == tea.KeyUp && m.docScroll > 0 {
+				m.docScroll--
+			} else if keyType == tea.KeyDown {
+				m.docScroll++
+			}
+			return m, nil
+		}
+		if m.showHelp {
+			if keyType == tea.KeyUp && m.helpScroll > 0 {
+				m.helpScroll--
+			} else if keyType == tea.KeyDown {
+				m.helpScroll++
+			}
+			return m, nil
+		}
+		return m.handleKey(tea.KeyMsg{Type: keyType})
 	}
-	if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelDown {
-		return m.handleKey(tea.KeyMsg{Type: tea.KeyDown})
+
+	if msg.Action != tea.MouseActionPress || msg.Button != tea.MouseButtonLeft {
+		return m, nil
 	}
-	if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
-		// Row 1 (0-indexed) is the Tab Bar; Row 2 is its underline rail.
-		if !m.showPalette && !m.showDoctor && !m.showHelp && (msg.Y == 1 || msg.Y == 2) {
-			relX := msg.X - ShellMarginCols(m.width)
-			tb := m.computeTabBar(ShellWidth(m.width))
-			for _, sp := range tb.spans {
-				if relX >= sp.startCol && relX < sp.endCol {
-					return m, m.switchTab(sp.id)
+
+	w := ShellWidth(m.width)
+	relX := msg.X - ShellMarginCols(m.width)
+	bodyTopY := 4 // 3 top chrome rows + 1 breathing row
+	bodyH := m.bodyHeight()
+
+	// Command Palette modal click-to-run
+	if m.showPalette {
+		cmds := m.filteredPaletteCmds()
+		mw := w
+		if w >= 86 {
+			mw = minInt(80, w-8)
+		}
+		padLeft := 0
+		if mw < w {
+			padLeft = (w - mw) / 2
+		}
+		chromeH := CardChromeRows(m.theme)
+		maxRows := maxInt(4, bodyH-chromeH-4)
+		scroll := keepCursorVisible(m.paletteCur, m.paletteScroll, maxRows)
+		unfiltered := strings.TrimSpace(m.paletteIn.Value()) == ""
+		// Estimate card height matching renderPaletteOverlay
+		itemLines := minInt(len(cmds), scroll+maxRows) - scroll
+		hasDivider := unfiltered && scroll < 7 && len(cmds) > 7
+		if hasDivider && itemLines < maxRows {
+			itemLines++
+		}
+		if len(cmds) == 0 {
+			itemLines = 1
+		}
+		cardH := chromeH + 2 + itemLines
+		topPad := 0
+		if cardH < bodyH {
+			topPad = (bodyH - cardH) / 2
+			if topPad > 4 {
+				topPad = 3
+			}
+		}
+		hdrRows := 3
+		if m.theme.IsASCII() {
+			hdrRows = 1
+		}
+		firstItemY := bodyTopY + topPad + hdrRows + 2 // input + hairline
+		if relX >= padLeft && relX < padLeft+mw && msg.Y >= firstItemY {
+			rowOff := msg.Y - firstItemY
+			visIdx := 0
+			for i := scroll; i < minInt(len(cmds), scroll+maxRows); i++ {
+				if unfiltered && i == 7 && i > scroll {
+					if rowOff == visIdx {
+						return m, nil // clicked divider
+					}
+					visIdx++
 				}
+				if rowOff == visIdx {
+					m.paletteCur = i
+					m.showPalette = false
+					m.paletteIn.SetValue("")
+					return m.executePaletteCmd(cmds[i].id)
+				}
+				visIdx++
+			}
+		}
+		return m, nil
+	}
+
+	if m.showDoctor || m.showHelp || m.confirm.kind != confirmNone {
+		return m, nil
+	}
+
+	// Row 1 (0-indexed) is the Tab Bar; Row 2 is its underline rail.
+	if msg.Y == 1 || msg.Y == 2 {
+		tb := m.computeTabBar(w)
+		for _, sp := range tb.spans {
+			if relX >= sp.startCol && relX < sp.endCol {
+				return m, m.switchTab(sp.id)
+			}
+		}
+		return m, nil
+	}
+
+	// Body row click-to-focus & toggle across interactive tabs!
+	cardHeaderRows := 3 // top border + inner title + hairline
+	if m.theme.IsASCII() {
+		cardHeaderRows = 1
+	}
+	contentY := msg.Y - bodyTopY - cardHeaderRows
+	if contentY < 0 || msg.Y >= bodyTopY+bodyH || relX < 0 || relX >= w {
+		return m, nil
+	}
+
+	viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
+	switch m.activeTab {
+	case tabChanges:
+		if m.digest.TotalChanges > 0 && len(m.chgRows) > 0 {
+			scroll := keepCursorVisible(m.chgCursor, m.chgScroll, maxInt(1, viewH-1))
+			idx := scroll + contentY
+			if idx >= 0 && idx < len(m.chgRows) {
+				wasCur := m.chgCursor == idx
+				m.chgCursor = idx
+				m.chgScroll = scroll
+				if wasCur && m.chgRows[idx].isGroup {
+					m.chgCollapsed[m.chgRows[idx].group] = !m.chgCollapsed[m.chgRows[idx].group]
+					m.rebuildChangeRows()
+				}
+			}
+		}
+	case tabAttention:
+		items := m.digest.AttentionItems
+		if len(items) > 0 {
+			leftW := w
+			if w >= BPStandard {
+				leftW = (w - BentoGap) * 55 / 100
+			}
+			if relX < leftW {
+				scroll := keepCursorVisible(m.attnCursor, m.attnScroll, maxInt(1, viewH-1))
+				idx := scroll + contentY
+				if idx >= 0 && idx < len(items) {
+					m.attnCursor = idx
+					m.attnScroll = scroll
+				}
+			}
+		}
+	case tabSteps:
+		steps := m.filteredSteps()
+		if len(steps) > 0 {
+			wfH := 0
+			if len(m.digest.RanByDur) > 1 && m.rec.DurationSec > 0 && bodyH >= 18 {
+				wfLines := BuildWaterfallLines(m.rec, CardInnerWidth(w, m.theme), "", m.theme)
+				wfH = len(wfLines) + CardChromeRows(m.theme)
+			}
+			listContentY := msg.Y - bodyTopY - wfH - cardHeaderRows
+			listH := maxInt(5, bodyH-wfH-CardChromeRows(m.theme))
+			if listContentY >= 0 && listContentY < listH {
+				// Map displayed line index back to step index (accounting for expanded drawers).
+				var lineToStep []int
+				curLine := 0
+				for i, s := range steps {
+					if i == m.stepCursor {
+						curLine = len(lineToStep)
+					}
+					lineToStep = append(lineToStep, i)
+					if m.stepExpanded[s.ID] {
+						if len(s.Changes) > 0 {
+							lineToStep = append(lineToStep, i)
+						}
+						for range s.Problems {
+							lineToStep = append(lineToStep, i)
+						}
+						for range s.Details {
+							lineToStep = append(lineToStep, i)
+						}
+					}
+				}
+				scroll := keepCursorVisible(curLine, m.stepScroll, maxInt(1, listH-1))
+				lineIdx := scroll + listContentY
+				if lineIdx >= 0 && lineIdx < len(lineToStep) {
+					idx := lineToStep[lineIdx]
+					wasCur := m.stepCursor == idx
+					m.stepCursor = idx
+					m.stepScroll = scroll
+					if wasCur {
+						m.stepExpanded[steps[idx].ID] = !m.stepExpanded[steps[idx].ID]
+					}
+				}
+			}
+		}
+	case tabLogs:
+		// Left step sidebar click switches active step log stream!
+		if w >= BPStandard && relX < 32 && len(m.logStepList) > 0 {
+			lScroll := keepCursorVisible(m.logStepIdx, 0, maxInt(1, viewH-1))
+			idx := lScroll + contentY
+			if idx >= 0 && idx < len(m.logStepList) {
+				m.logStepIdx = idx
+				m.logScroll = 0
+				m.recomputeLogMatches()
+			}
+		}
+	case tabApps:
+		apps := m.filteredApps()
+		// Toolbar (1) + blank (1) + header (1) + hairline (1) = 4 rows above app list!
+		rowY := contentY - 4
+		availRows := maxInt(4, viewH-4)
+		if rowY >= 0 && rowY < availRows && len(apps) > 0 {
+			scroll := keepCursorVisible(m.appsCursor, m.appsScroll, availRows)
+			idx := scroll + rowY
+			if idx >= 0 && idx < len(apps) {
+				wasCur := m.appsCursor == idx
+				m.appsCursor = idx
+				m.appsScroll = scroll
+				a := apps[idx]
+				// Clicking checkbox region (left 10 cols) OR clicking the already-focused row toggles selection!
+				if (relX <= 10 || wasCur) && a.HomebrewCask != "" && !m.appsAdopted[a.HomebrewCask] {
+					m.appsSelected[a.HomebrewCask] = !m.appsSelected[a.HomebrewCask]
+				}
+			}
+		}
+	case tabHistory:
+		// Header (1) + hairline (1) = 2 rows above run list!
+		rowY := contentY - 2
+		if rowY >= 0 && len(m.histRuns) > 0 {
+			scroll := keepCursorVisible(m.histCursor, m.histScroll, maxInt(4, m.bodyHeight()-12))
+			idx := scroll + rowY
+			if idx >= 0 && idx < len(m.histRuns) {
+				m.histCursor = idx
+				m.histScroll = scroll
 			}
 		}
 	}

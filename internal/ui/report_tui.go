@@ -76,7 +76,8 @@ type ReportActions struct {
 	RunDoctor                func() DoctorReport
 	PersistRun               func(rec *state.RunRecord)
 	PreloadedApps            []state.UnmanagedApp
-	Standalone               bool // true when opened via `macup report` / `macup last` (no scrollback receipt printed on exit)
+	ScheduleHint             string // optional background schedule summary for All-Clean banner (e.g. "background prefetch · every 6h")
+	Standalone               bool   // true when opened via `macup report` / `macup last` (no scrollback receipt printed on exit)
 }
 
 type toastClearMsg struct{ seq int }
@@ -217,8 +218,8 @@ func NewReportModel(rec *state.RunRecord, theme Theme, width, height int, action
 		height = 34
 	}
 	ti := textinput.New()
-	ti.Prompt = "/ "
-	ti.Placeholder = "filter…"
+	ti.Prompt = ""
+	ti.Placeholder = "type to filter…"
 	ti.CharLimit = 80
 
 	d := DigestRun(rec)
@@ -744,6 +745,23 @@ func (m *ReportModel) recomputeUnresolved() {
 		}
 	}
 	m.digest.UnresolvedAttn = n
+	if m.rec.Result == "interrupted" || len(m.rec.Failures) > 0 || m.rec.Result == "failed" {
+		return
+	}
+	if n > 0 {
+		m.digest.VerdictStatus = state.StatusWarn
+		m.digest.VerdictText = pluralStr(n, "action", "actions")
+		m.digest.VerdictPillText = strings.ToUpper(m.digest.VerdictText)
+	} else {
+		m.digest.VerdictStatus = state.StatusOK
+		if m.rec.DryRun {
+			m.digest.VerdictText = "Check complete"
+			m.digest.VerdictPillText = "CHECK COMPLETE"
+		} else {
+			m.digest.VerdictText = "All good"
+			m.digest.VerdictPillText = "ALL GOOD"
+		}
+	}
 }
 
 func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,10 @@ import (
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/state"
 )
+
+var testANSIRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+
+func stripANSI(s string) string { return testANSIRe.ReplaceAllString(s, "") }
 
 func TestMajorBumpAndDeferredCaskRendering(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
@@ -181,5 +186,173 @@ func TestV52AttentionDedupMouseTabsAndPickerPresets(t *testing.T) {
 				t.Fatalf("ASCII helper leaked non-ASCII/ANSI byte 0x%x in %q", s[i], s)
 			}
 		}
+	}
+}
+
+func TestV52AllNineUXUpgrades(t *testing.T) {
+	theme := NewThemeWithIcons(ModeColor, IconUnicode)
+	rec := &state.RunRecord{
+		Version:     "5.1.0",
+		Host:        "MacBook Pro",
+		MacOS:       "27.2.1",
+		Result:      "warnings",
+		DurationSec: 42,
+		Parallel:    true,
+		DiskAfterKiB: 601 * 1024 * 1024,
+		TotalChanges: 2,
+		Steps: []state.StepRecord{
+			{
+				Index: 1, ID: "brew-upgrade", ShortName: "Homebrew upgrade", Lane: state.LaneBrew,
+				Status: state.StatusWarn, Summary: "1 upgraded · 1 deferred", DurationSec: 25,
+				Changes: []state.Change{
+					{Group: "Formulae", Name: "gh", Old: "2.67.0", New: "3.0.0", Display: "gh 2.67.0 -> 3.0.0", MajorBump: true},
+					{Group: "Rust", Name: "rustc", Old: "1.86.0", New: "1.87.0", Display: "rustc 1.86.0 -> 1.87.0"},
+				},
+				DeferredCasks: []state.DeferredCask{
+					{Cask: "slack", AppName: "Slack", Old: "4.41.97", New: "4.42.110", Reason: "Slack.app is running", Cached: true},
+				},
+				Problems: []state.Problem{{Severity: state.StatusWarn, StepID: "brew-upgrade", Message: "Deferred 1 running GUI cask (Slack)"}},
+				LogLines: []string{"==> Pre-fetching", "✓ CHANGED: gh 2.67.0 -> 3.0.0", "WARN: Deferred slack"},
+			},
+			{
+				Index: 2, ID: "apps-audit", ShortName: "Apps audit", Lane: state.LaneSystem,
+				Status: state.StatusWarn, Summary: "1 app outdated", DurationSec: 4,
+				SparkleUpdates: []state.SparkleUpdate{
+					{AppName: "iTerm", Current: "3.5.10", Latest: "3.5.12", HomebrewCask: "iterm2"},
+				},
+			},
+		},
+	}
+	apps := []state.UnmanagedApp{
+		{Name: "iTerm", Version: "3.5.10", Latest: "3.5.12", Outdated: true, HasSparkle: true, HomebrewCask: "iterm2"},
+		{Name: "Raycast", Version: "1.92.0", Latest: "1.94.2", Outdated: true, HasSparkle: true, HomebrewCask: "raycast"},
+	}
+
+	rm := NewReportModel(rec, theme, 122, 42, ReportActions{
+		PreloadedApps: apps,
+		ScheduleHint:  "background prefetch · every 6h",
+	})
+
+	// Item 6: Overview footer advertises 'u' upgrade when a deferred cask is unresolved.
+	ov := stripANSI(rm.View())
+	if !strings.Contains(ov, "u") || !strings.Contains(ov, "upgrade") {
+		t.Fatalf("expected Overview footer to show 'u upgrade' shortcut for deferred cask")
+	}
+
+	// Item 3: Click-to-focus on Tab 3 Attention (row 1 = iTerm Sparkle update).
+	var mod tea.Model = rm
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+	// Top bar(3) + breathing(1) + card header(3) = Y=7 is item 0, Y=8 is item 1.
+	mod, _ = mod.Update(tea.MouseMsg{X: 10, Y: 8, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	rm = mod.(ReportModel)
+	if rm.attnCursor != 1 {
+		t.Fatalf("expected Attention click at Y=8 to focus item 1, got %d", rm.attnCursor)
+	}
+
+	// Item 3: Click-to-toggle checkbox on Tab 6 Apps (Y=7 + 4 toolbar/header rows = Y=11 is app 0).
+	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'6'}})
+	mod, _ = mod.Update(tea.MouseMsg{X: 6, Y: 11, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	rm = mod.(ReportModel)
+	if !rm.appsSelected["iterm2"] {
+		t.Fatalf("expected clicking Apps row 0 checkbox at X=6,Y=11 to toggle selection on")
+	}
+
+	// Item 3: Overlay mouse wheel scrolls Help overlay smoothly.
+	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
+	mod, _ = mod.Update(tea.MouseMsg{X: 20, Y: 15, Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown})
+	rm = mod.(ReportModel)
+	if !rm.showHelp || rm.helpScroll != 1 {
+		t.Fatalf("expected mouse wheel down in Help overlay to increment helpScroll to 1, got showHelp=%v scroll=%d", rm.showHelp, rm.helpScroll)
+	}
+	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	rm = mod.(ReportModel)
+
+	// Item 4: Glowing in-header '/' search bar on Tab 2 Changes shows live match count + Esc clear.
+	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	for _, r := range "rust" {
+		mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	rm = mod.(ReportModel)
+	chgView := stripANSI(rm.View())
+	if !strings.Contains(chgView, "Filter:") || !strings.Contains(chgView, "1 match") || !strings.Contains(chgView, "Esc") {
+		t.Fatalf("expected in-header search bar with match count and Esc clear, got:\n%s", chgView)
+	}
+	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	rm = mod.(ReportModel)
+
+	// Item 1: Live verdict sync when all unresolved Attention items are resolved interactively!
+	rm.markDeferredUpgraded("slack")
+	rm.markCaskAdopted("iterm2")
+	if rm.digest.UnresolvedAttn != 0 || rm.digest.VerdictPillText != "ALL GOOD" || rm.digest.VerdictStatus != state.StatusOK {
+		t.Fatalf("expected live verdict sync to ALL GOOD after resolving all items, got unresolved=%d pill=%q status=%s",
+			rm.digest.UnresolvedAttn, rm.digest.VerdictPillText, rm.digest.VerdictStatus)
+	}
+
+	// Item 8: Clean "All Up To Date" empty state hides Needs attention AND empty What changed, showing ScheduleHint!
+	cleanRec := &state.RunRecord{
+		Version:      "5.1.0",
+		Host:         "MacBook Pro",
+		MacOS:        "27.2.1",
+		Result:       "ok",
+		DurationSec:  12,
+		DiskAfterKiB: 601 * 1024 * 1024,
+		Steps: []state.StepRecord{
+			{
+				Index: 1, ID: "brew-update", ShortName: "Homebrew", Lane: state.LaneBrew,
+				Status: state.StatusOK, Summary: "0 outdated", DurationSec: 6,
+				Current: []state.CurrentItem{{Name: "Homebrew", Version: "7.0.17"}},
+				Health:  []state.HealthEntry{{Key: "Homebrew", Value: "0 outdated"}},
+			},
+		},
+	}
+	cleanM := NewReportModel(cleanRec, theme, 122, 42, ReportActions{
+		ScheduleHint: "background prefetch · every 6h",
+	})
+	cleanView := stripANSI(cleanM.View())
+	if !strings.Contains(cleanView, "All systems current") || !strings.Contains(cleanView, "background prefetch") {
+		t.Fatalf("expected All-Clean banner with ScheduleHint, got:\n%s", cleanView)
+	}
+	if strings.Contains(cleanView, "What changed") || strings.Contains(cleanView, "Needs attention") {
+		t.Fatalf("expected All-Clean Overview to hide empty What changed & Needs attention cards")
+	}
+
+	// Item 5: Exit Scrollback Receipt renders clean rounded card with hairline before More!
+	receipt := stripANSI(RenderScrollbackReceipt(cleanRec, DigestRun(cleanRec), 96, theme))
+	if !strings.Contains(receipt, "ALL GOOD") || !strings.Contains(receipt, "macup report") {
+		t.Fatalf("expected upgraded Scrollback Receipt, got:\n%s", receipt)
+	}
+
+	// Item 3 & 9: Step Picker click-to-toggle checkbox + active preset label!
+	steps := []*engine.Step{
+		{ID: "brew-update", Name: "Homebrew update", ShortName: "Brew update", Lane: state.LaneBrew},
+		{ID: "brew-upgrade", Name: "Homebrew upgrade", ShortName: "Brew upgrade", Lane: state.LaneBrew, NeedsSudo: true},
+		{ID: "rust", Name: "Rust toolchain", ShortName: "Rust", Lane: state.LaneToolchains},
+	}
+	pm := NewPickerModel(PickerConfig{Theme: theme, Steps: steps, Width: 122, Height: 34})
+	// Row 4 = card top border, Row 5 = inner header, Row 6 = hairline, Row 7 = first step ("brew-update").
+	var pmod tea.Model = pm
+	pmod, _ = pmod.Update(tea.MouseMsg{X: 10, Y: 7, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	pm = pmod.(PickerModel)
+	if pm.Selected()["brew-update"] {
+		t.Fatalf("expected clicking Picker step 0 at X=10,Y=7 to toggle brew-update OFF")
+	}
+	pmod, _ = pm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'b'}})
+	pm = pmod.(PickerModel)
+	if pm.activePresetName() != "Brew only" || !strings.Contains(stripANSI(pm.View()), "Brew only") {
+		t.Fatalf("expected Picker 'b' preset badge 'Brew only', got %q", pm.activePresetName())
+	}
+
+	// Item 3: Live DAG click-to-focus step row!
+	evCh := make(chan engine.Event)
+	close(evCh)
+	tm := NewTUIModel(TUIConfig{Theme: theme, Steps: steps, Events: evCh})
+	var tmod tea.Model = tm
+	tmod, _ = tmod.Update(tea.WindowSizeMsg{Width: 144, Height: 36})
+	// Top chrome(3) + breathing(1) + card header(3) = Y=7 is lane header "HOMEBREW", Y=8 is step 0, Y=9 is step 1!
+	tmod, _ = tmod.Update(tea.MouseMsg{X: 15, Y: 9, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	tm = tmod.(TUIModel)
+	if tm.cursor != 1 || !tm.userMovedCursor {
+		t.Fatalf("expected clicking Live DAG row at Y=9 to focus step 1, got cursor=%d userMoved=%v", tm.cursor, tm.userMovedCursor)
 	}
 }

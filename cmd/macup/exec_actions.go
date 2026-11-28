@@ -13,6 +13,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/providers"
@@ -27,8 +28,18 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 	if shared != nil {
 		preloaded = shared.GetUnmanagedApps()
 	}
+	schedHint := ""
+	if cfg != nil && execRunner != nil {
+		sctx, scancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		info := automate.InspectAgent(sctx, execRunner, cfg.LogDir)
+		scancel()
+		if info.Installed && info.Loaded && !info.Paused {
+			schedHint = fmt.Sprintf("background %s · %s", info.Mode, info.Schedule)
+		}
+	}
 	return ui.ReportActions{
 		PreloadedApps: preloaded,
+		ScheduleHint:  schedHint,
 		BuildAdoptExec: func(appName, cask string, force bool) (tea.ExecCommand, *ui.AdoptExecResult) {
 			res := &ui.AdoptExecResult{AppName: appName, Cask: cask}
 			cmd := &adoptExecCmd{
