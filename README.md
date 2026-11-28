@@ -45,13 +45,28 @@
 
 ## Requirements
 
-- **macOS** (Apple Silicon `arm64` or Intel `x86_64`)
-- **Go 1.24+** (built & verified on Go 1.27)
-- **Homebrew** (optional tools like `nvm`, `rustup`, `uv`, `pipx`, `bun`, `go`, `mas`, `docker`, `code`, `cursor`, etc. are auto-discovered only when present)
+- **macOS** (Apple Silicon `arm64` or Intel `x86_64`; macOS 14 Sonoma+ recommended for Touch ID `sudo_local`)
+- **Homebrew** (recommended; optional tools like `nvm`, `rustup`, `uv`, `pipx`, `bun`, `go`, `mas`, `docker`/`orbstack`/`colima`/`podman`, `code`, `cursor`, etc. activate automatically only when installed)
 
 ---
 
 ## Installation
+
+### Homebrew (recommended)
+
+```zsh
+brew install HMarzban/tap/macup
+```
+
+Homebrew installs the universal macOS binary along with Zsh, Bash, and Fish tab completions automatically.
+
+### Go Install (Go 1.26+)
+
+```zsh
+go install github.com/HMarzban/macup/cmd/macup@latest
+```
+
+### Build From Source
 
 ```zsh
 git clone https://github.com/HMarzban/macup.git
@@ -60,24 +75,29 @@ make test
 make install
 ```
 
-`make install` compiles an optimized stripped binary (`bin/macup`) and installs it to `~/.local/bin/macup` (ensure `~/.local/bin` is on your `PATH`).
+`make install` compiles an optimized stripped binary (`bin/macup`) with commit/date provenance and installs it to `~/.local/bin/macup` (ensure `~/.local/bin` is on your `PATH`).
 
-### Recommended Post-Install Setup
+### First-Run Setup
+
+Run the interactive onboarding wizard (creates starter `config.toml`, installs native Zsh/Bash/Fish completions, and optionally configures Touch ID and background cache pre-warming):
 
 ```zsh
-# 1. Install native Zsh tab completions (steps, subcommands, adoptable casks)
+macup init
+```
+
+Or run individual setup steps directly:
+
+```zsh
+# 1. Install native shell completions (zsh, bash, or fish — auto-detects $SHELL)
 macup completion install
 
-# 2. Enable Touch ID first (with password fallback) in /etc/pam.d/sudo_local
+# 2. Enable Touch ID first (with password fallback) in /etc/pam.d/sudo_local (macOS 14+)
 macup touchid --enable
 
 # 3. Verify your environment & shell integration
 macup doctor
 
-# 4. (Optional) Create ~/.config/macup/config.toml to customize policies, schedules & hooks
-macup config init
-
-# 5. (Optional) Enable zero-disruption background pre-warming every 6 hours
+# 4. (Optional) Enable zero-disruption background pre-warming every 6 hours
 macup schedule install --mode prefetch --every 6h
 ```
 
@@ -106,6 +126,7 @@ macup_badge() { local b="$(macup status --prompt 2>/dev/null)"; [[ -n "$b" ]] &&
 | Command | Description |
 |---|---|
 | `macup` | Run full DAG-parallel update → 7-Tab Interactive Report |
+| `macup init` | Interactive first-run setup (config, completions, Touch ID, schedule) |
 | `macup -i` | Open native lane-grouped Step Picker before running |
 | `macup check` | Fast parallel read-only check of available updates (`--dry-run`) |
 | `macup report [N]` | Open 7-Tab Interactive Report for run `#N` (default `1`) |
@@ -123,7 +144,7 @@ macup_badge() { local b="$(macup status --prompt 2>/dev/null)"; [[ -n "$b" ]] &&
 | `macup list` | List active steps grouped by execution lane |
 | `macup config [show\|init\|edit\|path]` | Inspect, initialize, or edit `~/.config/macup/config.toml` with TOML validation |
 | `macup touchid [--enable]` | Check or enable Touch ID first (password fallback) for `sudo` |
-| `macup completion [zsh\|install]` | Print or install native Zsh completion (`~/.zsh/completions/_macup`) |
+| `macup completion [zsh\|bash\|fish\|install]` | Print or install native Zsh, Bash, or Fish completions |
 
 ### Common Flags
 
@@ -258,3 +279,9 @@ make test    # full test suite with race detector (go test -race -count=1 ./...)
 make build   # build stripped local binary at bin/macup
 make install # install to ~/.local/bin/macup
 ```
+
+## Security, Contributing & License
+
+- **Security:** See [SECURITY.md](SECURITY.md) for our `sudo`, `launchd`, network, and automatic log secret-redaction policy.
+- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md).
+- **License:** [MIT](LICENSE) © 2026 HMarzban.

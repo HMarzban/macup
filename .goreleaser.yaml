@@ -1,0 +1,76 @@
+version: 2
+
+project_name: macup
+
+before:
+  hooks:
+    - go vet ./...
+    - go test -race -count=1 ./...
+    - sh -c "mkdir -p completions && go run ./cmd/macup completion zsh > completions/macup.zsh && go run ./cmd/macup completion bash > completions/macup.bash && go run ./cmd/macup completion fish > completions/macup.fish"
+
+builds:
+  - id: macup
+    main: ./cmd/macup
+    binary: macup
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+    goarch:
+      - arm64
+      - amd64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/HMarzban/macup/internal/config.Version={{.Version}}
+      - -X github.com/HMarzban/macup/internal/config.Commit={{.ShortCommit}}
+      - -X github.com/HMarzban/macup/internal/config.BuildDate={{.Date}}
+
+universal_binaries:
+  - id: macup
+    replace: true
+    name_template: macup
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}-v{{ .Version }}-{{ .Os }}-{{ .Arch }}"
+    files:
+      - README.md
+      - LICENSE
+      - CHANGELOG.md
+      - completions/*
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+homebrew_casks:
+  - name: macup
+    ids:
+      - default
+    repository:
+      owner: HMarzban
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    skip_upload: "{{ if not .Env.HOMEBREW_TAP_TOKEN }}true{{ else }}auto{{ end }}"
+    directory: Casks
+    homepage: "https://github.com/HMarzban/macup"
+    description: "Fast, DAG-parallel, autonomous macOS update orchestrator with a unified Bubble Tea terminal shell"
+    binaries:
+      - macup
+    completions:
+      bash: completions/macup.bash
+      zsh: completions/macup.zsh
+      fish: completions/macup.fish

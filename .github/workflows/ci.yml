@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    name: Vet, Race Test & Cross-Build (macOS)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Static analysis (go vet)
+        run: go vet ./...
+
+      - name: Race-enabled test suite
+        run: go test -race -count=1 ./...
+
+      - name: Verify darwin/arm64 & darwin/amd64 builds
+        run: |
+          GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o /tmp/macup-arm64 ./cmd/macup
+          GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/macup-amd64 ./cmd/macup
+          /tmp/macup-arm64 --version
+          /tmp/macup-arm64 --help --plain > /dev/null

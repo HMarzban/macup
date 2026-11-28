@@ -4,6 +4,27 @@ All notable changes to `macup` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.1.0] - 2026-11-28
+
+### Added
+
+- **Universal Auto-Detected Providers:** Optional ecosystems (`brew-npm`, `claude-code`, `supabase-cli`, `nvm`, `rust`, `uv`, `pipx`, `bun`, `go-tools`, `shell-plugins`, `editor-extensions`, `mas`, `docker`, `containers`, `raycast`) now activate only when detected on the host Mac, eliminating `"not installed"` clutter across diverse machines.
+- **Generic Container Engine Detection:** Replaced hardcoded OrbStack assumption with automatic detection of **OrbStack**, **Docker Desktop**, **Colima**, **Rancher Desktop**, **Podman**, or generic `docker` CLI, plus generic opt-in `container_filter` (retaining `supabase_filter` as a backwards-compatible alias).
+- **Interactive First-Run Onboarding (`macup init`):** Concise setup wizard for new users (starter `config.toml`, native shell completion, opt-in Touch ID on macOS 14+, opt-in background `prefetch` schedule) with non-TTY safe fallback.
+- **Multi-Shell Completions (`zsh`, `bash`, `fish`):** Added native Bash and Fish completion generators (`macup completion zsh|bash|fish|install [shell]`) with automatic `$SHELL` detection.
+- **Homebrew 4/5/6 Legacy Catalog Fallback:** Added `ParseLegacyBrewJWS` fallback (`cask.jws.json` + `formula.jws.json`) alongside Homebrew 7's `packages.*.jws.json.payload` reader.
+- **Automatic Log Secret Redaction:** Scrubs `Authorization` headers, URL basic-auth credentials, GitHub tokens (`ghp_`, `gho_`, `github_pat_`), npm tokens (`npm_`, `_authToken=`), API keys (`sk-`), and AWS keys (`AKIA...`) before persisting logs or displaying Tab 5 Logs.
+- **Build Provenance & OSS Release Infrastructure:** Added `-ldflags` build commit/date injection into `macup --version` and `macup doctor`, MIT `LICENSE`, `SECURITY.md`, `CONTRIBUTING.md`, GitHub bug report template, `macos-latest` GitHub Actions CI, and `.goreleaser.yaml` (macOS `arm64`, `amd64`, universal binary, SHA-256 checksums, and Homebrew Tap formula).
+
+### Changed
+
+- Updated Go module path to `github.com/HMarzban/macup` for standard `go install` compatibility.
+- Removed hardcoded personal default `supabase_filter = "_docsplus_supabase"` (defaults to `""`).
+- `final-check` now reports only runtimes actually installed on the machine and handles Homebrew-less Macs cleanly.
+- `macup touchid --enable` verifies macOS 14 Sonoma+ before modifying `/etc/pam.d/sudo_local`.
+
+---
+
 ## [5.0.0] - 2026-11-28
 
 ### Added
