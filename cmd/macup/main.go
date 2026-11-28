@@ -1522,8 +1522,8 @@ func termWidth() int {
 	if err != nil || w <= 0 {
 		return 100
 	}
-	if w > 121 {
-		return 121
+	if w > 220 {
+		return 220
 	}
 	if w < 60 {
 		return 60

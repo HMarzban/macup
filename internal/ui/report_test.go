@@ -74,7 +74,11 @@ func sampleRunRecord() *state.RunRecord {
 
 func TestRenderReportASCIIPurityAndWidths(t *testing.T) {
 	rec := sampleRunRecord()
-	for _, width := range []int{60, 76, 100, 120} {
+	// Add a second Sparkle update so wide 2-column Attention grid is also exercised!
+	rec.Steps[2].SparkleUpdates = append(rec.Steps[2].SparkleUpdates, state.SparkleUpdate{
+		AppName: "AppCleaner", Current: "3.6.8", Latest: "3.7.0", HomebrewCask: "appcleaner",
+	})
+	for _, width := range []int{60, 76, 100, 120, 144, 180} {
 		out := RenderReport(rec, ReportOptions{Width: width, Mode: ModeASCII, Full: true})
 		if strings.Contains(out, "\x1b") {
 			t.Fatalf("width=%d: ASCII report must contain zero ANSI escape codes", width)
@@ -304,7 +308,7 @@ func TestDoctorAndDiffCardASCIIPurityAndWidths(t *testing.T) {
 		Warnings:   1,
 	}
 	diff := state.ComputeRunDiff([]*state.RunRecord{sampleRunRecord()}, 1, 1)
-	for _, w := range []int{60, 76, 100} {
+	for _, w := range []int{60, 76, 100, 144, 180} {
 		for _, out := range []string{
 			RenderDoctorCard(rep, w, NewTheme(ModeASCII)),
 			RenderDiffCard(diff, "", w, true, NewTheme(ModeASCII)),
@@ -322,6 +326,65 @@ func TestDoctorAndDiffCardASCIIPurityAndWidths(t *testing.T) {
 					t.Errorf("width=%d line %d: got %d cols, want %d:\n%s", w, lnIdx, gotW, w, ln)
 				}
 			}
+		}
+	}
+}
+
+func TestResponsiveFullTerminalDimensions(t *testing.T) {
+	rec := sampleRunRecord()
+	steps := []*engine.Step{
+		{ID: "brew-update", Name: "Homebrew update", ShortName: "Homebrew update", Lane: state.LaneBrew},
+		{ID: "rust", Name: "Rust", ShortName: "Rust", Lane: state.LaneToolchains},
+		{ID: "apps-audit", Name: "Apps audit", ShortName: "Apps audit", Lane: state.LaneSystem},
+		{ID: "orbstack", Name: "OrbStack", ShortName: "OrbStack", Lane: state.LaneServices},
+		{ID: "final-check", Name: "Final check", ShortName: "Final check", Lane: state.LaneWrapup},
+	}
+
+	for _, sz := range [][2]int{{76, 26}, {108, 36}, {148, 44}, {184, 50}} {
+		tw, th := sz[0], sz[1]
+		wantW := ShellWidth(tw)
+		if wantW < 140 && tw >= 148 {
+			t.Fatalf("expected full terminal width usage for tw=%d, got ShellWidth=%d", tw, wantW)
+		}
+
+		// 1. ReportModel uses full width & pinned footer height
+		rm := NewReportModel(rec, NewTheme(ModeASCII), tw, th, ReportActions{})
+		rv := rm.View()
+		rLines := strings.Split(rv, "\n")
+		if len(rLines) != th-1 {
+			t.Errorf("ReportModel(%dx%d): got %d lines, want %d (pinned footer)", tw, th, len(rLines), th-1)
+		}
+		if gotW := lipgloss.Width(strings.TrimLeft(rLines[2], " ")); gotW != wantW {
+			t.Errorf("ReportModel(%dx%d): top rule width=%d, want %d", tw, th, gotW, wantW)
+		}
+
+		// 2. Live TUIModel uses full width & pinned footer height
+		tm := NewTUIModel(TUIConfig{
+			Theme:    NewTheme(ModeASCII),
+			Steps:    steps,
+			RunStart: time.Now(),
+			Host:     "MacBook Pro",
+			MacOS:    "27.2.1",
+		})
+		tm.width = tw
+		tm.height = th
+		tv := tm.View()
+		tLines := strings.Split(tv, "\n")
+		if len(tLines) != th-1 {
+			t.Errorf("TUIModel(%dx%d): got %d lines, want %d (pinned footer)", tw, th, len(tLines), th-1)
+		}
+
+		// 3. PickerModel uses full width & pinned footer height
+		pm := NewPickerModel(PickerConfig{
+			Theme:  NewTheme(ModeASCII),
+			Steps:  steps,
+			Width:  tw,
+			Height: th,
+		})
+		pv := pm.View()
+		pLines := strings.Split(pv, "\n")
+		if len(pLines) != th-1 {
+			t.Errorf("PickerModel(%dx%d): got %d lines, want %d (pinned footer)", tw, th, len(pLines), th-1)
 		}
 	}
 }

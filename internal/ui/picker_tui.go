@@ -160,17 +160,11 @@ func (m PickerModel) View() string {
 		return ""
 	}
 	ascii := m.theme.IsASCII()
-	w := m.width
-	if w > 120 {
-		w = 120
-	}
-	if w < 60 {
-		w = 60
-	}
+	w := ShellWidth(m.width)
 
 	var metaParts []string
 	metaParts = append(metaParts, time.Now().Format("Mon 02 Jan 15:04"))
-	if m.host != "" && w >= 92 {
+	if m.host != "" && w >= 90 {
 		metaParts = append(metaParts, m.host)
 	}
 	if m.macos != "" {
@@ -187,12 +181,12 @@ func (m PickerModel) View() string {
 	b.WriteString("\n")
 
 	// Sub-header action rail
-	leftSub := " " + m.theme.Dim.Render(fmt.Sprintf("Select steps to run (%d/%d selected)", selN, len(m.steps)))
+	leftSub := m.theme.Dim.Render(fmt.Sprintf("Select steps to run (%d/%d selected)", selN, len(m.steps)))
 	runPill := m.theme.RenderPill(fmt.Sprintf("Run %d Steps [Enter]", selN), m.theme.PillOK)
 	if selN == 0 {
 		runPill = m.theme.RenderPill("Select at least 1 step", m.theme.PillWarn)
 	}
-	b.WriteString(FitLineLeftRight(leftSub, runPill+" ", w))
+	b.WriteString(FitLineLeftRight(leftSub, runPill, w))
 	b.WriteString("\n")
 	b.WriteString(RenderRule(m.theme, w))
 	b.WriteString("\n")
@@ -270,7 +264,39 @@ func (m PickerModel) View() string {
 	}
 
 	var blocks []string
-	if w >= TwoColBreakpoint {
+	switch {
+	case w >= 152 && len(activeLanes) >= 3:
+		// 3-column ultrawide Bento layout
+		colW := (w - BentoGap*2) / 3
+		colW3 := w - BentoGap*2 - colW*2
+		for i := 0; i < len(activeLanes); i += 3 {
+			rem := len(activeLanes) - i
+			if rem >= 3 {
+				lA, lB, lC := activeLanes[i], activeLanes[i+1], activeLanes[i+2]
+				h := maxInt(len(byLane[lA.lane]), maxInt(len(byLane[lB.lane]), len(byLane[lC.lane])))
+				blocks = append(blocks, lipgloss.JoinHorizontal(lipgloss.Top,
+					renderLaneCard(lA.idx, lA.lane, colW, h),
+					strings.Repeat(" ", BentoGap),
+					renderLaneCard(lB.idx, lB.lane, colW, h),
+					strings.Repeat(" ", BentoGap),
+					renderLaneCard(lC.idx, lC.lane, colW3, h),
+				))
+			} else if rem == 2 {
+				lA, lB := activeLanes[i], activeLanes[i+1]
+				lw := (w - BentoGap) / 2
+				rw := w - BentoGap - lw
+				h := maxInt(len(byLane[lA.lane]), len(byLane[lB.lane]))
+				blocks = append(blocks, lipgloss.JoinHorizontal(lipgloss.Top,
+					renderLaneCard(lA.idx, lA.lane, lw, h),
+					strings.Repeat(" ", BentoGap),
+					renderLaneCard(lB.idx, lB.lane, rw, h),
+				))
+			} else {
+				lA := activeLanes[i]
+				blocks = append(blocks, renderLaneCard(lA.idx, lA.lane, w, 0))
+			}
+		}
+	case w >= TwoColBreakpoint:
 		leftW := (w - BentoGap) / 2
 		rightW := w - BentoGap - leftW
 		for i := 0; i < len(activeLanes); i += 2 {
@@ -287,13 +313,13 @@ func (m PickerModel) View() string {
 				blocks = append(blocks, renderLaneCard(lA.idx, lA.lane, w, 0))
 			}
 		}
-	} else {
+	default:
 		for _, al := range activeLanes {
 			blocks = append(blocks, renderLaneCard(al.idx, al.lane, w, 0))
 		}
 	}
 
-	bodyH := m.height - 5
+	bodyH := m.height - 6
 	if bodyH < 8 {
 		bodyH = 8
 	}
@@ -301,6 +327,8 @@ func (m PickerModel) View() string {
 	b.WriteString(sliceViewport(allLines, 0, bodyH, m.theme))
 	b.WriteString("\n")
 	hints := "↑/↓ move · Space toggle · 1–5 toggle lane · a all · n none · Enter launch DAG · q cancel"
-	b.WriteString(" " + m.theme.Subtle.Render(ClipRunes(SanitizeText(hints, ascii), w-2, ascii)))
-	return b.String()
+	right := m.theme.Subtle.Render("[Enter] launch")
+	left := m.theme.Subtle.Render(ClipRunes(SanitizeText(hints, ascii), maxInt(20, w-lipgloss.Width(right)-2), ascii))
+	b.WriteString(RenderShellFooter(m.theme, left, right, w))
+	return ShellMargin(b.String(), m.width)
 }

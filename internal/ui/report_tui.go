@@ -1127,21 +1127,15 @@ func (m ReportModel) View() string {
 	if m.quitting {
 		return ""
 	}
-	w := m.width
-	if w > 120 {
-		w = 120
-	}
-	if w < 60 {
-		w = 60
-	}
+	w := ShellWidth(m.width)
 
 	var b strings.Builder
-	// 1. Compact Masthead + Interactive Tab Strip (3 lines fixed)
+	// 1. Compact Masthead + Interactive Tab Strip (3 lines fixed, 100% terminal width)
 	b.WriteString(m.renderTopBar(w))
 	b.WriteString("\n")
 
-	// Help overlay takes over body cleanly if toggled
-	bodyH := m.height - 5
+	// 2. Exact body height so pinned bottom rule + footer sit cleanly on the bottom row!
+	bodyH := m.height - 6
 	if bodyH < 8 {
 		bodyH = 8
 	}
@@ -1173,10 +1167,10 @@ func (m ReportModel) View() string {
 		b.WriteString(body)
 	}
 
-	// Bottom sticky contextual footer / toast / confirm / search bar
+	// 3. Pinned bottom rule + contextual footer / toast / confirm / search bar
 	b.WriteString("\n")
 	b.WriteString(m.renderBottomBar(w))
-	return b.String()
+	return ShellMargin(b.String(), m.width)
 }
 
 func (m ReportModel) renderTopBar(w int) string {
@@ -1198,10 +1192,13 @@ func (m ReportModel) renderTopBar(w int) string {
 	}
 
 	extra := ""
-	if m.rec.Parallel && m.digest.SpeedupRatio >= 1.15 && !narrow {
+	if m.rec.Parallel && m.digest.SpeedupRatio >= 1.15 && w >= 80 {
 		pTxt := fmt.Sprintf("∥ %.1f×", m.digest.SpeedupRatio)
+		if w >= 108 {
+			pTxt = fmt.Sprintf("∥ %.1f× parallel", m.digest.SpeedupRatio)
+		}
 		if ascii {
-			pTxt = fmt.Sprintf("%.1fx", m.digest.SpeedupRatio)
+			pTxt = strings.ReplaceAll(strings.ReplaceAll(pTxt, "∥ ", ""), "×", "x")
 		}
 		extra = m.theme.RenderPill(pTxt, m.theme.PillPar)
 	}
@@ -1280,7 +1277,16 @@ func (m ReportModel) renderTopBar(w int) string {
 			}
 		}
 	}
-	line2 := " " + strings.Join(tabs, " ")
+	tabGap := " "
+	if w >= 132 {
+		tabGap = "  "
+	}
+	leftTabs := strings.Join(tabs, tabGap)
+	rightHint := ""
+	if w >= 122 {
+		rightHint = m.theme.Subtle.Render(SanitizeText("Tab/1–7 switch · : palette", ascii))
+	}
+	line2 := FitLineLeftRight(leftTabs, rightHint, w)
 	line3 := RenderRule(m.theme, w)
 	return line1 + "\n" + line2 + "\n" + line3
 }
@@ -1343,7 +1349,14 @@ func (m ReportModel) renderOverviewTab(w, bodyH int) string {
 		}
 	}
 
-	allLines := strings.Split(strings.Join(blocks, "\n"), "\n")
+	// Add gentle vertical rhythm between Bento bands when the terminal has breathing height!
+	rawJoined := strings.Join(blocks, "\n")
+	rawLines := strings.Count(rawJoined, "\n") + 1
+	sep := "\n"
+	if len(blocks) > 1 && rawLines+(len(blocks)-1) <= bodyH {
+		sep = "\n\n"
+	}
+	allLines := strings.Split(strings.Join(blocks, sep), "\n")
 	return sliceViewport(allLines, m.overScroll, bodyH, m.theme)
 }
 
@@ -1576,6 +1589,12 @@ func (m ReportModel) renderStepsTab(w, bodyH int) string {
 	}
 	iw := w - 4
 	showMiniWF := w >= 100 && m.rec.DurationSec > 0
+	miniCols := 14
+	if w >= 136 {
+		miniCols = 24
+	} else if w >= 118 {
+		miniCols = 18
+	}
 
 	var lines []string
 	curRowLine := 0
@@ -1596,8 +1615,8 @@ func (m ReportModel) renderStepsTab(w, bodyH int) string {
 		miniWF := ""
 		miniW := 0
 		if showMiniWF {
-			miniWF = " " + renderMiniStepSpan(s, m.rec.DurationSec, 14, m.theme)
-			miniW = 15
+			miniWF = " " + renderMiniStepSpan(s, m.rec.DurationSec, miniCols, m.theme)
+			miniW = miniCols + 1
 		}
 		sumW := iw - 2 - 2 - 3 - 19 - 7 - miniW - 3
 		if sumW < 12 {
@@ -1804,37 +1823,39 @@ func (m ReportModel) renderHelpOverlay(w, bodyH int) string {
 func (m ReportModel) renderBottomBar(w int) string {
 	ascii := m.theme.IsASCII()
 	if m.confirm.kind != confirmNone {
-		return " " + m.theme.YellowB.Render(ClipRunes(SanitizeText(m.confirm.prompt, ascii), w-2, ascii))
+		return RenderShellFooter(m.theme, m.theme.YellowB.Render(ClipRunes(SanitizeText(m.confirm.prompt, ascii), w, ascii)), "", w)
 	}
 	if m.searching {
-		return " " + m.searchIn.View() + m.theme.Dim.Render("   (Enter apply · Esc clear)")
+		return RenderShellFooter(m.theme, m.searchIn.View()+m.theme.Dim.Render("   (Enter apply · Esc clear)"), "", w)
 	}
 	if m.toastText != "" {
 		sty := m.theme.ToastOK
 		if m.toastWarn {
 			sty = m.theme.ToastWarn
 		}
-		return " " + sty.Render(ClipRunes(SanitizeText(m.toastText, ascii), w-2, ascii))
+		return RenderShellFooter(m.theme, sty.Render(ClipRunes(SanitizeText(m.toastText, ascii), w, ascii)), "", w)
 	}
 
 	var hints string
 	switch m.activeTab {
 	case tabOverview:
-		hints = "1–7 tabs · ↑/↓ scroll · Enter inspect · : palette · c copy md · ? help · q receipt"
+		hints = "1–7 tabs · ↑/↓ scroll · Enter inspect · c copy md · o Software Update · q receipt"
 	case tabChanges:
-		hints = "1–7 tabs · ↑/↓ nav · Enter toggle · E all · / filter · l logs · : palette · q receipt"
+		hints = "1–7 tabs · ↑/↓ nav · Enter toggle · E all · / filter · l logs · y copy · q receipt"
 	case tabAttention:
-		hints = "1–7 tabs · ↑/↓ nav · a adopt · r retry · o settings · l logs · : palette · q receipt"
+		hints = "1–7 tabs · ↑/↓ nav · a adopt · r retry · o settings · l logs · y copy fix · q receipt"
 	case tabSteps:
-		hints = "1–7 tabs · ↑/↓ nav · Enter drawer · s sort · f filter · r retry · : palette · q receipt"
+		hints = "1–7 tabs · ↑/↓ nav · Enter drawer · s sort · f filter · r retry · l logs · q receipt"
 	case tabLogs:
 		hints = "1–7 tabs · [/] step · ↑/↓ scroll · / search · n/N match · w wrap · e pager · q receipt"
 	case tabApps:
-		hints = "1–7 tabs · Space select · A all · a adopt · f filter · / search · R rescan · : palette · q receipt"
+		hints = "1–7 tabs · Space select · A all · a adopt · f filter · / search · R rescan · q receipt"
 	case tabHistory:
-		hints = "1–7 tabs · ↑/↓ nav · Enter open run · d changelog diff · : palette · q receipt"
+		hints = "1–7 tabs · ↑/↓ nav · Enter open run · d changelog diff · q receipt"
 	}
-	return " " + m.theme.Subtle.Render(ClipRunes(SanitizeText(hints, ascii), w-2, ascii))
+	right := m.theme.Cyan.Render("[:] palette") + "  " + m.theme.Subtle.Render("[?] help")
+	left := m.theme.Subtle.Render(ClipRunes(SanitizeText(hints, ascii), maxInt(20, w-lipgloss.Width(right)-2), ascii))
+	return RenderShellFooter(m.theme, left, right, w)
 }
 
 func sliceViewport(lines []string, scroll, height int, theme Theme) string {

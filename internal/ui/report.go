@@ -24,8 +24,8 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 	if w <= 0 {
 		w = 100
 	}
-	if w > 120 {
-		w = 120
+	if w > 220 {
+		w = 220
 	}
 	if w < 60 {
 		w = 60

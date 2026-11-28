@@ -268,16 +268,21 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 	lines = append(lines, FitLineLeftRight(filterBar, cta, iw))
 	lines = append(lines, RenderRule(m.theme, iw))
 
-	// Column header
-	nameW := 26
-	verW := 12
-	spW := 16
-	if w < 86 {
-		nameW = 20
-		verW = 10
-		spW = 13
+	// Fluid column widths scaling cleanly across narrow, standard, and ultrawide terminals
+	availCols := iw - 6 - 6 // marker/box + 3 double-space gaps
+	nameW := availCols * 40 / 100
+	verW := availCols * 16 / 100
+	spW := availCols * 18 / 100
+	if nameW < 18 {
+		nameW = 18
 	}
-	caskW := iw - 2 - 4 - nameW - verW - spW - 6
+	if verW < 10 {
+		verW = 10
+	}
+	if spW < 12 {
+		spW = 12
+	}
+	caskW := availCols - nameW - verW - spW
 	if caskW < 10 {
 		caskW = 10
 	}

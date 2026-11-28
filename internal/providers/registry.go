@@ -103,6 +103,34 @@ func BuildSteps(ctx context.Context, cfg *config.Config, r runner.Runner, brew *
 		}
 	}
 
+	// Stably group non-wrapup steps by LaneOrder so auto-discovered/custom steps
+	// (like agy-cli in toolchains) sit under their lane header instead of splitting lanes.
+	grouped := make([]*engine.Step, 0, len(active)+2)
+	for _, lane := range state.LaneOrder {
+		if lane == state.LaneWrapup {
+			continue
+		}
+		for _, st := range active {
+			if st.Lane == lane {
+				grouped = append(grouped, st)
+			}
+		}
+	}
+	// Preserve any step with an unrecognized custom lane just in case.
+	for _, st := range active {
+		known := false
+		for _, lane := range state.LaneOrder {
+			if st.Lane == lane {
+				known = true
+				break
+			}
+		}
+		if !known {
+			grouped = append(grouped, st)
+		}
+	}
+	active = grouped
+
 	// Barrier wrap-up steps: housekeeping waits for all non-wrapup steps, final-check waits for housekeeping.
 	var upIDs []string
 	for _, st := range active {

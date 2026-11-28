@@ -425,13 +425,7 @@ func (m TUIModel) View() string {
 		return m.report.View()
 	}
 
-	w := m.width
-	if w > 120 {
-		w = 120
-	}
-	if w < 60 {
-		w = 60
-	}
+	w := ShellWidth(m.width)
 	innerW := w - 4
 
 	var b strings.Builder
@@ -445,7 +439,7 @@ func (m TUIModel) View() string {
 
 	var metaParts []string
 	metaParts = append(metaParts, m.runStart.Format("Mon 02 Jan 15:04"))
-	if m.host != "" && w >= 92 {
+	if m.host != "" && w >= 90 {
 		metaParts = append(metaParts, m.host)
 	}
 	if m.macos != "" {
@@ -476,7 +470,7 @@ func (m TUIModel) View() string {
 	b.WriteString(RenderShellMasthead(m.theme, config.Version, statusPill, statusStyle, extra, strings.Join(metaParts, " · "), w))
 	b.WriteString("\n")
 
-	// Unified Progress Rail right beneath Masthead (matches Report's Tab Rail height for zero-jump transition!)
+	// Full-width Progress Rail right beneath Masthead (matches Report's Tab Rail height!)
 	etaStr := ""
 	if !m.done && m.estTotal > 0 {
 		rem := m.estTotal - elapsed
@@ -484,22 +478,30 @@ func (m TUIModel) View() string {
 			etaStr = " · " + FormatEst(rem) + " left"
 		}
 	}
-	rightProg := fmt.Sprintf("%s  %s ",
+	logDisplay := leftClipPath(m.logShort, maxInt(20, w/3), m.theme.IsASCII())
+	rightProg := fmt.Sprintf("%s  %s",
 		m.theme.Bold.Render(fmt.Sprintf("%d/%d", doneN, selN)),
-		m.theme.Dim.Render(SanitizeText(fmt.Sprintf("· %s elapsed%s · log %s", FormatDur(elapsed), etaStr, m.logShort), m.theme.IsASCII())),
+		m.theme.Dim.Render(SanitizeText(fmt.Sprintf("· %s elapsed%s · log %s", FormatDur(elapsed), etaStr, logDisplay), m.theme.IsASCII())),
 	)
-	barW := w - lipgloss.Width(rightProg) - 4
+	barW := w - lipgloss.Width(rightProg) - 3
 	if barW < 12 {
 		barW = 12
 	}
-	if barW > 46 {
-		barW = 46
-	}
 	bar := RenderProgressBar(doneN, selN, barW, m.theme)
-	b.WriteString(FitLineLeftRight(" "+bar, rightProg, w))
+	b.WriteString(FitLineLeftRight(bar, rightProg, w))
 	b.WriteString("\n")
 	b.WriteString(RenderRule(m.theme, w))
 	b.WriteString("\n")
+
+	// Exact body height so the DAG card expands smoothly and footer pins to the bottom row!
+	bodyH := m.height - 6
+	if bodyH < 8 {
+		bodyH = 8
+	}
+	cardInnerH := bodyH - 2
+	if cardInnerH < 5 {
+		cardInnerH = 5
+	}
 
 	vis := m.visibleRows()
 	if m.fullLog && len(vis) > 0 {
@@ -508,29 +510,30 @@ func (m TUIModel) View() string {
 			idx = len(vis) - 1
 		}
 		r := vis[idx]
-		b.WriteString(m.theme.CyanBold.Render(fmt.Sprintf("  Logs for [%02d] %s (%d lines)", r.Index, r.Name, len(r.LogLines))))
-		b.WriteString("\n")
-		avail := m.height - 9
-		if avail < 6 {
-			avail = 6
-		}
 		lines := r.LogLines
 		start := m.logScroll
-		if start > len(lines)-avail {
-			start = len(lines) - avail
+		if start > len(lines)-cardInnerH {
+			start = len(lines) - cardInnerH
 		}
 		if start < 0 {
 			start = 0
 		}
-		end := start + avail
+		end := start + cardInnerH
 		if end > len(lines) {
 			end = len(lines)
 		}
+		logView := make([]string, 0, cardInnerH)
 		for _, ln := range lines[start:end] {
-			b.WriteString("  " + m.theme.Dim.Render(ClipRunes(SanitizeText(ln, m.theme.IsASCII()), innerW, m.theme.IsASCII())) + "\n")
+			logView = append(logView, m.theme.Dim.Render(ClipRunes(SanitizeText(ln, m.theme.IsASCII()), innerW, m.theme.IsASCII())))
 		}
-		b.WriteString("\n" + m.footerBar(innerW))
-		return b.String()
+		if len(logView) == 0 {
+			logView = append(logView, m.theme.Dim.Render("(no log output yet)"))
+		}
+		title := fmt.Sprintf("Live Logs: [%02d] %s", r.Index, r.Name)
+		meta := fmt.Sprintf("%d lines · press l or q to return", len(lines))
+		b.WriteString(RenderTitledCard(title, meta, logView, w, cardInnerH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme))
+		b.WriteString("\n" + m.footerBar(w))
+		return ShellMargin(b.String(), m.width)
 	}
 
 	type renderedLine struct {
@@ -540,9 +543,12 @@ func (m TUIModel) View() string {
 	var body []renderedLine
 	var lastLane state.Lane
 
-	nameW := 19
+	nameW := 20
+	if w >= 130 {
+		nameW = 22
+	}
 	timeW := 11
-	detW := innerW - 2 - 2 - 3 - nameW - 2 - timeW
+	detW := innerW - 2 - 2 - 3 - nameW - 2 - timeW - 2
 	if detW < 16 {
 		detW = 16
 	}
@@ -551,7 +557,7 @@ func (m TUIModel) View() string {
 		if r.Lane != lastLane {
 			lastLane = r.Lane
 			body = append(body, renderedLine{
-				text:      " " + m.theme.LaneHdr.Render(r.Lane.Title()),
+				text:      m.theme.LaneHdr.Render(r.Lane.Title()),
 				rowCursor: -1,
 			})
 		}
@@ -559,6 +565,9 @@ func (m TUIModel) View() string {
 		curMark := "  "
 		if idx == m.cursor {
 			curMark = m.theme.CyanBold.Render("▸ ")
+			if m.theme.IsASCII() {
+				curMark = "> "
+			}
 		}
 
 		var glyph string
@@ -618,17 +627,21 @@ func (m TUIModel) View() string {
 
 		line := fmt.Sprintf("%s%s %s %s %s %s", curMark, glyph, nn, nm, det, tsCell)
 		if idx == m.cursor && m.theme.Mode == ModeColor {
-			line = m.theme.Selected.Render(line)
+			line = m.theme.Selected.Render(PadRightStyled(line, innerW))
 		}
 		body = append(body, renderedLine{text: line, rowCursor: idx})
 
 		if r.Status == state.StatusRunning && r.Progress != nil && r.Progress.Total > 0 {
 			p := r.Progress
-			subBar := RenderProgressBar(p.Current, p.Total, 16, m.theme)
+			pBarW := 22
+			if w >= 120 {
+				pBarW = 30
+			}
+			subBar := RenderProgressBar(p.Current, p.Total, pBarW, m.theme)
 			actStr := strings.Join(p.Active, ", ")
 			subTxt := fmt.Sprintf("       %s %s %d/%d  %s",
 				m.theme.Cyan.Render(p.Label), subBar, p.Current, p.Total,
-				m.theme.Dim.Render(ClipRunes(actStr, innerW-38, m.theme.IsASCII())),
+				m.theme.Dim.Render(ClipRunes(actStr, maxInt(16, innerW-pBarW-26), m.theme.IsASCII())),
 			)
 			body = append(body, renderedLine{text: subTxt, rowCursor: -1})
 		}
@@ -655,10 +668,6 @@ func (m TUIModel) View() string {
 		}
 	}
 
-	availH := m.height - 7
-	if availH < 5 {
-		availH = 5
-	}
 	cursorLine := 0
 	for i, rl := range body {
 		if rl.rowCursor == m.cursor {
@@ -667,42 +676,50 @@ func (m TUIModel) View() string {
 		}
 	}
 	start := 0
-	if len(body) > availH {
-		if cursorLine >= availH-2 {
-			start = cursorLine - availH + 3
+	if len(body) > cardInnerH {
+		if cursorLine >= cardInnerH-2 {
+			start = cursorLine - cardInnerH + 3
 		}
-		if start+availH > len(body) {
-			start = len(body) - availH
+		if start+cardInnerH > len(body) {
+			start = len(body) - cardInnerH
 		}
 		if start < 0 {
 			start = 0
 		}
 	}
-	end := start + availH
+	end := start + cardInnerH
 	if end > len(body) {
 		end = len(body)
 	}
+	cardLines := make([]string, 0, cardInnerH)
 	for _, rl := range body[start:end] {
-		b.WriteString(rl.text + "\n")
+		cardLines = append(cardLines, rl.text)
 	}
 
-	b.WriteString("\n" + m.footerBar(innerW))
-	return b.String()
+	cardMeta := fmt.Sprintf("filter:%s · Enter toggles live log drawer", m.filter.label())
+	if len(body) > cardInnerH {
+		cardMeta = fmt.Sprintf("%d-%d/%d rows · filter:%s", start+1, end, len(body), m.filter.label())
+	}
+	b.WriteString(RenderTitledCard("DAG Execution", cardMeta, cardLines, w, cardInnerH, m.theme.Border, m.theme.BorderFg, m.theme))
+	b.WriteString("\n" + m.footerBar(w))
+	return ShellMargin(b.String(), m.width)
 }
 
 func (m TUIModel) footerBar(w int) string {
 	if m.cancelling {
-		return m.theme.Yellow.Render(" Stopping running steps cleanly and saving finished results…")
+		return RenderShellFooter(m.theme, m.theme.Yellow.Render("Stopping running steps cleanly and saving finished results…"), "", w)
 	}
 	if m.finalizing {
-		return m.theme.Cyan.Render(" Finalizing snapshot & preparing interactive report…")
+		return RenderShellFooter(m.theme, m.theme.Cyan.Render("Finalizing snapshot & preparing interactive report…"), "", w)
 	}
 	exitTxt := "report"
 	if m.autoExit {
 		exitTxt = "auto-exit"
 	}
-	keys := fmt.Sprintf(" ↑/↓ select · Enter logs · l full-log · f filter[%s] · p on-finish[%s] · q cancel", m.filter.label(), exitTxt)
-	return m.theme.Subtle.Render(ClipRunes(keys, w, m.theme.IsASCII()))
+	keys := fmt.Sprintf("↑/↓ select · Enter logs · l full-log · f filter[%s] · p on-finish[%s] · q cancel", m.filter.label(), exitTxt)
+	right := m.theme.Subtle.Render(fmt.Sprintf("%d×%d", m.width, m.height))
+	left := m.theme.Subtle.Render(ClipRunes(SanitizeText(keys, m.theme.IsASCII()), maxInt(20, w-lipgloss.Width(right)-2), m.theme.IsASCII()))
+	return RenderShellFooter(m.theme, left, right, w)
 }
 
 func (m TUIModel) Result() *state.RunRecord { return m.runRec }

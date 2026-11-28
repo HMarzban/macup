@@ -423,16 +423,46 @@ func RenderAttentionCard(rec *state.RunRecord, d RunDigest, outerW int, maxLines
 			}
 			body = append(body, ln)
 		}
-		for _, sp := range st.SparkleUpdates {
-			verTxt := ColorizeArrows(fmt.Sprintf("%s -> %s", sp.Current, sp.Latest), theme, theme.Dim)
-			ln := "  " + theme.Bold.Render(sp.AppName) + "  " + verTxt
-			if sp.HomebrewCask != "" {
-				hint := fmt.Sprintf("  (adopt: macup adopt --force %s)", sp.HomebrewCask)
-				if lipgloss.Width(ln)+len(hint) <= iw {
-					ln += theme.Dim.Render(hint)
+		if outerW >= 112 && len(st.SparkleUpdates) >= 2 {
+			// Crisp 2-column Sparkle grid on wide terminals!
+			colW := (iw - 4) / 2
+			renderSpCell := func(sp state.SparkleUpdate) string {
+				verRaw := fmt.Sprintf("%s -> %s", sp.Current, sp.Latest)
+				right := ""
+				if sp.HomebrewCask != "" {
+					right = theme.Cyan.Render("[" + sp.HomebrewCask + "]")
+				}
+				maxName := colW - lipgloss.Width(SanitizeText(verRaw, ascii)) - lipgloss.Width(right) - 3
+				if maxName < 8 {
+					right = ""
+					maxName = colW - lipgloss.Width(SanitizeText(verRaw, ascii)) - 2
+				}
+				appClean := ClipRunes(SanitizeText(sp.AppName, ascii), maxInt(6, maxName), ascii)
+				left := theme.Bold.Render(appClean) + " " + ColorizeArrows(verRaw, theme, theme.Dim)
+				if right != "" && lipgloss.Width(left)+lipgloss.Width(right)+2 <= colW {
+					return FitLineLeftRight(left, right, colW)
+				}
+				return PadRightStyled(left, colW)
+			}
+			for i := 0; i < len(st.SparkleUpdates); i += 2 {
+				if i+1 < len(st.SparkleUpdates) {
+					body = append(body, "  "+renderSpCell(st.SparkleUpdates[i])+"  "+renderSpCell(st.SparkleUpdates[i+1]))
+				} else {
+					body = append(body, "  "+renderSpCell(st.SparkleUpdates[i]))
 				}
 			}
-			body = append(body, ln)
+		} else {
+			for _, sp := range st.SparkleUpdates {
+				verTxt := ColorizeArrows(fmt.Sprintf("%s -> %s", sp.Current, sp.Latest), theme, theme.Dim)
+				ln := "  " + theme.Bold.Render(sp.AppName) + "  " + verTxt
+				if sp.HomebrewCask != "" {
+					hint := fmt.Sprintf("  (adopt: macup adopt --force %s)", sp.HomebrewCask)
+					if lipgloss.Width(ln)+len(hint) <= iw {
+						ln += theme.Dim.Render(hint)
+					}
+				}
+				body = append(body, ln)
+			}
 		}
 		if fixes := collectFixes(st); len(fixes) > 0 {
 			cmdStr := strings.Join(fixes, theme.Subtle.Render(" · "))
@@ -828,21 +858,30 @@ func BuildSlowestLines(rec *state.RunRecord, d RunDigest, innerW int, full bool,
 		fullCh, halfCh, emptyCh = "=", "-", "."
 	}
 
-	wideMode := innerW >= 66
+	wideMode := innerW >= 64
 	nameW := 17
-	bw := innerW - nameW - 1 - 1 - 6
-	if hasAnyDelta && !wideMode {
-		bw -= 6
-	}
-	if wideMode {
+	if innerW >= 54 {
 		nameW = 19
-		bw = 22
 	}
-	if bw < 8 {
-		bw = 8
-	}
-	if bw > 26 {
-		bw = 26
+	var bw int
+	if wideMode {
+		// Reserve ~24 cols for long estimate/speed delta note, give the rest fluidly to the bar!
+		deltaW := 24
+		bw = innerW - nameW - 1 - 1 - 6 - 2 - deltaW
+		if bw < 14 {
+			bw = 14
+		}
+		if bw > 54 {
+			bw = 54
+		}
+	} else {
+		bw = innerW - nameW - 1 - 1 - 6
+		if hasAnyDelta {
+			bw -= 6
+		}
+		if bw < 8 {
+			bw = 8
+		}
 	}
 
 	var lines []string
