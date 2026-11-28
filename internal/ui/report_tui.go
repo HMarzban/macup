@@ -1,0 +1,1726 @@
+package ui
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/harvey/macup/internal/state"
+)
+
+type reportTab int
+
+const (
+	tabOverview reportTab = iota
+	tabChanges
+	tabAttention
+	tabSteps
+	tabLogs
+)
+
+type stepsSortMode int
+
+const (
+	sortLaneOrder stepsSortMode = iota
+	sortSlowest
+	sortStatus
+)
+
+func (s stepsSortMode) label() string {
+	switch s {
+	case sortSlowest:
+		return "slowest"
+	case sortStatus:
+		return "status"
+	default:
+		return "lane order"
+	}
+}
+
+// AdoptExecResult captures the outcome of an interactive `tea.Exec` cask adopt.
+type AdoptExecResult struct {
+	AppName         string
+	Cask            string
+	VersionMismatch bool
+	Err             error
+}
+
+// RetryExecResult captures updated StepRecords from an interactive `tea.Exec` step retry.
+type RetryExecResult struct {
+	StepIDs []string
+	Records []state.StepRecord
+	Err     error
+}
+
+// ReportActions injects executable callbacks from cmd/macup without coupling ui to providers/runner.
+type ReportActions struct {
+	BuildAdoptExec func(appName, cask string, force bool) (tea.ExecCommand, *AdoptExecResult)
+	BuildRetryExec func(stepIDs []string) (tea.ExecCommand, *RetryExecResult)
+	PersistRun     func(rec *state.RunRecord)
+}
+
+type toastClearMsg struct{ seq int }
+type toastMsg struct {
+	text string
+	warn bool
+}
+type adoptDoneMsg struct{ res *AdoptExecResult }
+type retryDoneMsg struct{ res *RetryExecResult }
+type pagerDoneMsg struct{ err error }
+
+type confirmKind int
+
+const (
+	confirmNone confirmKind = iota
+	confirmAdopt
+	confirmRetry
+	confirmRetryAll
+)
+
+type confirmState struct {
+	kind    confirmKind
+	prompt  string
+	appName string
+	cask    string
+	stepIDs []string
+}
+
+type changeRow struct {
+	isGroup bool
+	group   string
+	count   int
+	change  state.Change
+	stepID  string
+}
+
+// ReportModel is the interactive 5-tab Bubble Tea report explorer.
+type ReportModel struct {
+	theme   Theme
+	rec     *state.RunRecord
+	digest  RunDigest
+	actions ReportActions
+
+	width  int
+	height int
+
+	activeTab reportTab
+	showHelp  bool
+	quitting  bool
+
+	// Toast & inline confirmation & search
+	toastText string
+	toastWarn bool
+	toastSeq  int
+	confirm   confirmState
+	searching bool
+	searchIn  textinput.Model
+	query     string
+
+	// Tab 1: Overview scroll
+	overScroll int
+
+	// Tab 2: Changes
+	chgCursor    int
+	chgScroll    int
+	chgCollapsed map[string]bool
+	chgRows      []changeRow
+	chgStepMap   map[string]string // change display -> stepID
+
+	// Tab 3: Attention
+	attnCursor int
+	attnScroll int
+
+	// Tab 4: Steps
+	stepCursor   int
+	stepScroll   int
+	stepSort     stepsSortMode
+	stepFilter   filterMode
+	stepExpanded map[string]bool
+
+	// Tab 5: Logs
+	logsLoaded   bool
+	allLogs      []string
+	logsByStep   map[string][]string
+	logStepList  []string // "" for All steps, then each step.ID
+	logStepIdx   int
+	logScroll    int
+	logWrap      bool
+	logMatchIdx  []int
+	logCurMatch  int
+}
+
+func NewReportModel(rec *state.RunRecord, theme Theme, width, height int, actions ReportActions) ReportModel {
+	if width <= 0 {
+		width = 100
+	}
+	if height <= 0 {
+		height = 34
+	}
+	ti := textinput.New()
+	ti.Prompt = "/ "
+	ti.Placeholder = "filter…"
+	ti.CharLimit = 80
+
+	d := DigestRun(rec)
+	collapsed := make(map[string]bool)
+	if d.TotalChanges > 25 {
+		for _, g := range d.Groups {
+			if len(d.ByGroup[g]) > 8 {
+				collapsed[g] = true
+			}
+		}
+	}
+
+	stepMap := make(map[string]string)
+	for _, st := range rec.Steps {
+		for _, ch := range st.Changes {
+			stepMap[ch.Group+"\x00"+ch.Display] = st.ID
+		}
+	}
+
+	stepList := []string{""}
+	inMemByStep := make(map[string][]string)
+	var inMemAll []string
+	hasInMem := false
+	for _, st := range rec.Steps {
+		stepList = append(stepList, st.ID)
+		if len(st.LogLines) > 0 {
+			hasInMem = true
+			inMemByStep[st.ID] = append([]string(nil), st.LogLines...)
+			for _, ln := range st.LogLines {
+				inMemAll = append(inMemAll, "["+st.ID+"] "+ln)
+			}
+		}
+	}
+
+	m := ReportModel{
+		theme:        theme,
+		rec:          rec,
+		digest:       d,
+		actions:      actions,
+		width:        width,
+		height:       height,
+		activeTab:    tabOverview,
+		searchIn:     ti,
+		chgCollapsed: collapsed,
+		chgStepMap:   stepMap,
+		stepExpanded: make(map[string]bool),
+		logsLoaded:   hasInMem,
+		allLogs:      inMemAll,
+		logsByStep:   inMemByStep,
+		logStepList:  stepList,
+	}
+	m.rebuildChangeRows()
+	return m
+}
+
+func (m ReportModel) Init() tea.Cmd { return nil }
+
+func (m ReportModel) Record() *state.RunRecord { return m.rec }
+
+func (m *ReportModel) refreshDigestPreserveResolved() {
+	resolved := make(map[string]string)
+	for _, it := range m.digest.AttentionItems {
+		if it.Resolved {
+			key := it.StepID + "\x00" + it.AppName + "\x00" + it.Title
+			resolved[key] = it.ResolvedNote
+		}
+	}
+	m.digest = DigestRun(m.rec)
+	unresolved := 0
+	for i := range m.digest.AttentionItems {
+		it := &m.digest.AttentionItems[i]
+		key := it.StepID + "\x00" + it.AppName + "\x00" + it.Title
+		if note, ok := resolved[key]; ok {
+			it.Resolved = true
+			it.ResolvedNote = note
+		} else {
+			unresolved++
+		}
+	}
+	m.digest.UnresolvedAttn = unresolved
+	m.chgStepMap = make(map[string]string)
+	for _, st := range m.rec.Steps {
+		for _, ch := range st.Changes {
+			m.chgStepMap[ch.Group+"\x00"+ch.Display] = st.ID
+		}
+	}
+	m.rebuildChangeRows()
+}
+
+func (m *ReportModel) rebuildChangeRows() {
+	q := strings.ToLower(strings.TrimSpace(m.query))
+	var rows []changeRow
+	for _, g := range m.digest.Groups {
+		var matched []state.Change
+		for _, ch := range m.digest.ByGroup[g] {
+			if q == "" || strings.Contains(strings.ToLower(ch.Display), q) || strings.Contains(strings.ToLower(g), q) {
+				matched = append(matched, ch)
+			}
+		}
+		if len(matched) == 0 {
+			continue
+		}
+		rows = append(rows, changeRow{isGroup: true, group: g, count: len(matched)})
+		if !m.chgCollapsed[g] || q != "" {
+			for _, ch := range matched {
+				rows = append(rows, changeRow{
+					group:  g,
+					change: ch,
+					stepID: m.chgStepMap[g+"\x00"+ch.Display],
+				})
+			}
+		}
+	}
+	m.chgRows = rows
+	if m.chgCursor >= len(rows) && len(rows) > 0 {
+		m.chgCursor = len(rows) - 1
+	}
+	if m.chgCursor < 0 {
+		m.chgCursor = 0
+	}
+}
+
+func (m *ReportModel) ensureLogsLoaded() {
+	if m.logsLoaded {
+		return
+	}
+	m.logsLoaded = true
+	all, byStep := LoadStepLogsFromFile(m.rec.LogPath)
+	m.allLogs = all
+	m.logsByStep = byStep
+}
+
+func (m *ReportModel) jumpToStepLogs(stepID string) {
+	m.ensureLogsLoaded()
+	m.activeTab = tabLogs
+	m.logScroll = 0
+	for i, id := range m.logStepList {
+		if id == stepID {
+			m.logStepIdx = i
+			return
+		}
+	}
+	m.logStepIdx = 0
+}
+
+func (m *ReportModel) setToast(text string, warn bool) tea.Cmd {
+	m.toastSeq++
+	m.toastText = text
+	m.toastWarn = warn
+	seq := m.toastSeq
+	return tea.Tick(3500*time.Millisecond, func(time.Time) tea.Msg {
+		return toastClearMsg{seq: seq}
+	})
+}
+
+func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		return m, nil
+
+	case toastClearMsg:
+		if msg.seq == m.toastSeq {
+			m.toastText = ""
+		}
+		return m, nil
+
+	case toastMsg:
+		return m, m.setToast(msg.text, msg.warn)
+
+	case adoptDoneMsg:
+		if msg.res == nil {
+			return m, nil
+		}
+		if msg.res.Err == nil {
+			for i := range m.digest.AttentionItems {
+				it := &m.digest.AttentionItems[i]
+				if it.Kind == AttnSparkle && it.HomebrewCask == msg.res.Cask {
+					it.Resolved = true
+					it.ResolvedNote = "adopted into Homebrew Cask"
+				}
+			}
+			// Also remove from RunRecord's SparkleUpdates so scrollback receipt reflects resolution.
+			for si := range m.rec.Steps {
+				var kept []state.SparkleUpdate
+				for _, sp := range m.rec.Steps[si].SparkleUpdates {
+					if sp.HomebrewCask != msg.res.Cask {
+						kept = append(kept, sp)
+					}
+				}
+				m.rec.Steps[si].SparkleUpdates = kept
+			}
+			m.recomputeUnresolved()
+			if m.actions.PersistRun != nil && !m.rec.DryRun {
+				m.actions.PersistRun(m.rec)
+			}
+			return m, m.setToast("✔ Adopted "+msg.res.AppName+" ("+msg.res.Cask+") into Homebrew Cask", false)
+		}
+		if msg.res.VersionMismatch {
+			return m, m.setToast("Version mismatch for "+msg.res.AppName+" — press [a] then [f] to adopt with --force", true)
+		}
+		return m, m.setToast("Adopt failed for "+msg.res.AppName+": "+msg.res.Err.Error(), true)
+
+	case retryDoneMsg:
+		if msg.res == nil {
+			return m, nil
+		}
+		if len(msg.res.Records) > 0 {
+			byID := make(map[string]state.StepRecord)
+			for _, nr := range msg.res.Records {
+				byID[nr.ID] = nr
+			}
+			for i, old := range m.rec.Steps {
+				if nr, ok := byID[old.ID]; ok {
+					nr.Index = old.Index
+					nr.Lane = old.Lane
+					m.rec.Steps[i] = nr
+					if len(nr.LogLines) > 0 {
+						m.logsByStep[nr.ID] = append([]string(nil), nr.LogLines...)
+					}
+				}
+			}
+			// Recompute top-level warnings, failures, total changes, result.
+			m.rec.Warnings = []string{}
+			m.rec.Failures = []string{}
+			m.rec.TotalChanges = 0
+			for _, st := range m.rec.Steps {
+				m.rec.TotalChanges += len(st.Changes)
+				for _, p := range st.Problems {
+					if p.Severity == state.StatusFail {
+						m.rec.Failures = append(m.rec.Failures, p.Message)
+					} else if p.Severity == state.StatusWarn {
+						m.rec.Warnings = append(m.rec.Warnings, p.Message)
+					}
+				}
+			}
+			switch {
+			case len(m.rec.Failures) > 0:
+				m.rec.Result = "failed"
+			case len(m.rec.Warnings) > 0:
+				m.rec.Result = "warnings"
+			default:
+				m.rec.Result = "ok"
+			}
+			m.refreshDigestPreserveResolved()
+			if m.actions.PersistRun != nil && !m.rec.DryRun {
+				m.actions.PersistRun(m.rec)
+			}
+			if len(msg.res.Records) == 1 {
+				nr := msg.res.Records[0]
+				if nr.Status == state.StatusOK {
+					return m, m.setToast(fmt.Sprintf("✔ Retried %s — ok (%s)", nr.ShortName, FormatDur(nr.DurationSec)), false)
+				}
+				return m, m.setToast(fmt.Sprintf("! Retried %s — %s (%s)", nr.ShortName, nr.Status, nr.Summary), true)
+			}
+			return m, m.setToast(fmt.Sprintf("✔ Retried %d steps", len(msg.res.Records)), false)
+		}
+		if msg.res.Err != nil {
+			return m, m.setToast("Retry failed: "+msg.res.Err.Error(), true)
+		}
+		return m, nil
+
+	case pagerDoneMsg:
+		return m, nil
+
+	case tea.KeyMsg:
+		// 1. Help overlay mode
+		if m.showHelp {
+			switch msg.String() {
+			case "?", "esc", "q", "enter":
+				m.showHelp = false
+			case "ctrl+c":
+				m.quitting = true
+				return m, tea.Quit
+			}
+			return m, nil
+		}
+
+		// 2. Inline confirmation mode ([y]/[f]/[n/Esc])
+		if m.confirm.kind != confirmNone {
+			return m.handleConfirmKey(msg)
+		}
+
+		// 3. Inline search bar mode
+		if m.searching {
+			switch msg.String() {
+			case "esc":
+				m.searching = false
+				m.query = ""
+				m.searchIn.SetValue("")
+				m.rebuildChangeRows()
+				m.recomputeLogMatches()
+				return m, nil
+			case "enter":
+				m.searching = false
+				m.query = m.searchIn.Value()
+				m.rebuildChangeRows()
+				m.recomputeLogMatches()
+				if m.activeTab == tabLogs && len(m.logMatchIdx) > 0 {
+					m.logCurMatch = 0
+					m.logScroll = m.logMatchIdx[0]
+				}
+				return m, nil
+			default:
+				var cmd tea.Cmd
+				m.searchIn, cmd = m.searchIn.Update(msg)
+				m.query = m.searchIn.Value()
+				m.rebuildChangeRows()
+				m.recomputeLogMatches()
+				return m, cmd
+			}
+		}
+
+		// 4. Normal global & tab keys
+		return m.handleKey(msg)
+	}
+	return m, nil
+}
+
+func (m *ReportModel) recomputeUnresolved() {
+	n := 0
+	for _, it := range m.digest.AttentionItems {
+		if !it.Resolved {
+			n++
+		}
+	}
+	m.digest.UnresolvedAttn = n
+}
+
+func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	c := m.confirm
+	switch msg.String() {
+	case "esc", "n", "N":
+		m.confirm = confirmState{}
+		return m, nil
+	case "y", "Y", "enter":
+		m.confirm = confirmState{}
+		switch c.kind {
+		case confirmAdopt:
+			if m.actions.BuildAdoptExec == nil {
+				return m, m.setToast("Adopt action unavailable in this mode", true)
+			}
+			execCmd, res := m.actions.BuildAdoptExec(c.appName, c.cask, false)
+			return m, tea.Exec(execCmd, func(err error) tea.Msg {
+				if err != nil && res.Err == nil {
+					res.Err = err
+				}
+				return adoptDoneMsg{res: res}
+			})
+		case confirmRetry, confirmRetryAll:
+			if m.actions.BuildRetryExec == nil {
+				return m, m.setToast("Retry action unavailable in this mode", true)
+			}
+			execCmd, res := m.actions.BuildRetryExec(c.stepIDs)
+			return m, tea.Exec(execCmd, func(err error) tea.Msg {
+				if err != nil && res.Err == nil {
+					res.Err = err
+				}
+				return retryDoneMsg{res: res}
+			})
+		}
+	case "f", "F":
+		if c.kind == confirmAdopt && m.actions.BuildAdoptExec != nil {
+			m.confirm = confirmState{}
+			execCmd, res := m.actions.BuildAdoptExec(c.appName, c.cask, true)
+			return m, tea.Exec(execCmd, func(err error) tea.Msg {
+				if err != nil && res.Err == nil {
+					res.Err = err
+				}
+				return adoptDoneMsg{res: res}
+			})
+		}
+	}
+	return m, nil
+}
+
+func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "q", "ctrl+c":
+		m.quitting = true
+		return m, tea.Quit
+	case "esc":
+		if m.query != "" {
+			m.query = ""
+			m.searchIn.SetValue("")
+			m.rebuildChangeRows()
+			m.recomputeLogMatches()
+			return m, nil
+		}
+		m.quitting = true
+		return m, tea.Quit
+	case "?":
+		m.showHelp = true
+		return m, nil
+
+	// Direct tab jumps
+	case "1":
+		m.activeTab = tabOverview
+		return m, nil
+	case "2":
+		m.activeTab = tabChanges
+		return m, nil
+	case "3":
+		m.activeTab = tabAttention
+		return m, nil
+	case "4":
+		m.activeTab = tabSteps
+		return m, nil
+	case "5":
+		m.ensureLogsLoaded()
+		m.activeTab = tabLogs
+		return m, nil
+	case "tab", "right":
+		m.activeTab = (m.activeTab + 1) % 5
+		if m.activeTab == tabLogs {
+			m.ensureLogsLoaded()
+		}
+		return m, nil
+	case "shift+tab", "left":
+		m.activeTab = (m.activeTab + 4) % 5
+		if m.activeTab == tabLogs {
+			m.ensureLogsLoaded()
+		}
+		return m, nil
+
+	// Global actions
+	case "/":
+		if m.activeTab == tabChanges || m.activeTab == tabSteps || m.activeTab == tabLogs {
+			m.searching = true
+			m.searchIn.Focus()
+			return m, textinput.Blink
+		}
+		return m, nil
+	case "c":
+		md := RenderReport(m.rec, ReportOptions{Mode: ModeMD, Full: true})
+		return m, copyToClipboardCmd(md, "✔ Copied Markdown report to clipboard")
+	case "o":
+		return m, m.openExternalCmd()
+	case "e":
+		if m.rec.LogPath != "" {
+			pager := os.Getenv("PAGER")
+			if pager == "" {
+				pager = "less"
+			}
+			args := []string{m.rec.LogPath}
+			if strings.HasSuffix(pager, "less") {
+				args = []string{"-R", "+G", m.rec.LogPath}
+			}
+			return m, tea.ExecProcess(exec.Command(pager, args...), func(err error) tea.Msg {
+				return pagerDoneMsg{err: err}
+			})
+		}
+		return m, nil
+	}
+
+	// Tab-specific navigation & contextual actions
+	switch m.activeTab {
+	case tabOverview:
+		return m.handleOverviewKey(msg)
+	case tabChanges:
+		return m.handleChangesKey(msg)
+	case tabAttention:
+		return m.handleAttentionKey(msg)
+	case tabSteps:
+		return m.handleStepsKey(msg)
+	case tabLogs:
+		return m.handleLogsKey(msg)
+	}
+	return m, nil
+}
+
+func (m ReportModel) handleOverviewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "up", "k":
+		if m.overScroll > 0 {
+			m.overScroll--
+		}
+	case "down", "j":
+		m.overScroll++
+	case "pgup", "ctrl+u":
+		m.overScroll = maxInt(0, m.overScroll-8)
+	case "pgdown", "ctrl+d":
+		m.overScroll += 8
+	case "g", "home":
+		m.overScroll = 0
+	case "enter", " ":
+		if m.digest.UnresolvedAttn > 0 {
+			m.activeTab = tabAttention
+		} else if m.digest.TotalChanges > 0 {
+			m.activeTab = tabChanges
+		} else {
+			m.activeTab = tabSteps
+		}
+	case "R":
+		ids := m.retryableStepIDs()
+		if len(ids) > 0 && m.actions.BuildRetryExec != nil {
+			m.confirm = confirmState{
+				kind:    confirmRetryAll,
+				prompt:  fmt.Sprintf("Retry %d steps (%s)?  [y] run now  [n/Esc] cancel", len(ids), strings.Join(ids, ", ")),
+				stepIDs: ids,
+			}
+		}
+	}
+	return m, nil
+}
+
+func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "up", "k":
+		if m.chgCursor > 0 {
+			m.chgCursor--
+		}
+	case "down", "j":
+		if m.chgCursor < len(m.chgRows)-1 {
+			m.chgCursor++
+		}
+	case "g", "home":
+		m.chgCursor = 0
+	case "G", "end":
+		if len(m.chgRows) > 0 {
+			m.chgCursor = len(m.chgRows) - 1
+		}
+	case "enter", " ":
+		if m.chgCursor >= 0 && m.chgCursor < len(m.chgRows) {
+			r := m.chgRows[m.chgCursor]
+			if r.isGroup {
+				m.chgCollapsed[r.group] = !m.chgCollapsed[r.group]
+				m.rebuildChangeRows()
+			}
+		}
+	case "E":
+		anyCollapsed := false
+		for _, g := range m.digest.Groups {
+			if m.chgCollapsed[g] {
+				anyCollapsed = true
+				break
+			}
+		}
+		for _, g := range m.digest.Groups {
+			m.chgCollapsed[g] = !anyCollapsed
+		}
+		m.rebuildChangeRows()
+	case "l":
+		if m.chgCursor >= 0 && m.chgCursor < len(m.chgRows) && m.chgRows[m.chgCursor].stepID != "" {
+			m.jumpToStepLogs(m.chgRows[m.chgCursor].stepID)
+		}
+	case "y":
+		if m.chgCursor >= 0 && m.chgCursor < len(m.chgRows) && !m.chgRows[m.chgCursor].isGroup {
+			return m, copyToClipboardCmd(m.chgRows[m.chgCursor].change.Display, "✔ Copied change to clipboard")
+		}
+	}
+	return m, nil
+}
+
+func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	items := m.digest.AttentionItems
+	switch msg.String() {
+	case "up", "k":
+		if m.attnCursor > 0 {
+			m.attnCursor--
+		}
+	case "down", "j":
+		if m.attnCursor < len(items)-1 {
+			m.attnCursor++
+		}
+	case "g", "home":
+		m.attnCursor = 0
+	case "G", "end":
+		if len(items) > 0 {
+			m.attnCursor = len(items) - 1
+		}
+	case "a":
+		if m.attnCursor >= 0 && m.attnCursor < len(items) {
+			it := items[m.attnCursor]
+			if it.Kind == AttnSparkle && it.HomebrewCask != "" && !it.Resolved {
+				m.confirm = confirmState{
+					kind:    confirmAdopt,
+					appName: it.AppName,
+					cask:    it.HomebrewCask,
+					prompt:  fmt.Sprintf("Adopt %s (%s)?  [y] --adopt  [f] --force (upgrade)  [n/Esc] cancel", it.AppName, it.HomebrewCask),
+				}
+			}
+		}
+	case "r":
+		if m.attnCursor >= 0 && m.attnCursor < len(items) {
+			it := items[m.attnCursor]
+			if it.StepID != "" && m.actions.BuildRetryExec != nil {
+				m.confirm = confirmState{
+					kind:    confirmRetry,
+					stepIDs: []string{it.StepID},
+					prompt:  fmt.Sprintf("Retry step '%s'?  [y] run now  [n/Esc] cancel", it.StepID),
+				}
+			}
+		}
+	case "R":
+		ids := m.retryableStepIDs()
+		if len(ids) > 0 && m.actions.BuildRetryExec != nil {
+			m.confirm = confirmState{
+				kind:    confirmRetryAll,
+				stepIDs: ids,
+				prompt:  fmt.Sprintf("Retry %d steps (%s)?  [y] run now  [n/Esc] cancel", len(ids), strings.Join(ids, ", ")),
+			}
+		}
+	case "l":
+		if m.attnCursor >= 0 && m.attnCursor < len(items) && items[m.attnCursor].StepID != "" {
+			m.jumpToStepLogs(items[m.attnCursor].StepID)
+		}
+	case "y":
+		if m.attnCursor >= 0 && m.attnCursor < len(items) && len(items[m.attnCursor].FixCommands) > 0 {
+			cmd := items[m.attnCursor].FixCommands[0]
+			return m, copyToClipboardCmd(cmd, "✔ Copied fix command: "+cmd)
+		}
+	}
+	return m, nil
+}
+
+func (m ReportModel) filteredSteps() []state.StepRecord {
+	q := strings.ToLower(strings.TrimSpace(m.query))
+	var out []state.StepRecord
+	for _, s := range m.rec.Steps {
+		switch m.stepFilter {
+		case filterActiveChanged:
+			if len(s.Changes) == 0 && len(s.Problems) == 0 {
+				continue
+			}
+		case filterProblems:
+			if len(s.Problems) == 0 && s.Status != state.StatusWarn && s.Status != state.StatusFail {
+				continue
+			}
+		}
+		if q != "" && !strings.Contains(strings.ToLower(s.ShortName+" "+s.ID+" "+s.Summary), q) {
+			continue
+		}
+		out = append(out, s)
+	}
+	switch m.stepSort {
+	case sortSlowest:
+		sort.SliceStable(out, func(i, j int) bool { return out[i].DurationSec > out[j].DurationSec })
+	case sortStatus:
+		sort.SliceStable(out, func(i, j int) bool { return out[i].Status.Rank() > out[j].Status.Rank() })
+	}
+	return out
+}
+
+func (m ReportModel) handleStepsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	steps := m.filteredSteps()
+	switch msg.String() {
+	case "up", "k":
+		if m.stepCursor > 0 {
+			m.stepCursor--
+		}
+	case "down", "j":
+		if m.stepCursor < len(steps)-1 {
+			m.stepCursor++
+		}
+	case "g", "home":
+		m.stepCursor = 0
+	case "G", "end":
+		if len(steps) > 0 {
+			m.stepCursor = len(steps) - 1
+		}
+	case "s":
+		m.stepSort = (m.stepSort + 1) % 3
+		m.stepCursor = 0
+	case "f":
+		m.stepFilter = (m.stepFilter + 1) % 3
+		m.stepCursor = 0
+	case "enter", " ":
+		if m.stepCursor >= 0 && m.stepCursor < len(steps) {
+			id := steps[m.stepCursor].ID
+			m.stepExpanded[id] = !m.stepExpanded[id]
+		}
+	case "l":
+		if m.stepCursor >= 0 && m.stepCursor < len(steps) {
+			m.jumpToStepLogs(steps[m.stepCursor].ID)
+		}
+	case "r":
+		if m.stepCursor >= 0 && m.stepCursor < len(steps) && m.actions.BuildRetryExec != nil {
+			st := steps[m.stepCursor]
+			m.confirm = confirmState{
+				kind:    confirmRetry,
+				stepIDs: []string{st.ID},
+				prompt:  fmt.Sprintf("Retry step '%s'?  [y] run now  [n/Esc] cancel", st.ID),
+			}
+		}
+	}
+	return m, nil
+}
+
+func (m ReportModel) currentLogLines() []string {
+	if m.logStepIdx <= 0 || m.logStepIdx >= len(m.logStepList) {
+		return m.allLogs
+	}
+	return m.logsByStep[m.logStepList[m.logStepIdx]]
+}
+
+func (m *ReportModel) recomputeLogMatches() {
+	m.logMatchIdx = nil
+	q := strings.ToLower(strings.TrimSpace(m.query))
+	if q == "" {
+		return
+	}
+	for i, ln := range m.currentLogLines() {
+		if strings.Contains(strings.ToLower(ln), q) {
+			m.logMatchIdx = append(m.logMatchIdx, i)
+		}
+	}
+}
+
+func (m ReportModel) handleLogsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	lines := m.currentLogLines()
+	switch msg.String() {
+	case "up", "k":
+		if m.logScroll > 0 {
+			m.logScroll--
+		}
+	case "down", "j":
+		if m.logScroll < len(lines)-1 {
+			m.logScroll++
+		}
+	case "pgup", "ctrl+u":
+		m.logScroll = maxInt(0, m.logScroll-12)
+	case "pgdown", "ctrl+d":
+		m.logScroll = minInt(maxInt(0, len(lines)-1), m.logScroll+12)
+	case "g", "home":
+		m.logScroll = 0
+	case "G", "end":
+		m.logScroll = maxInt(0, len(lines)-1)
+	case "[":
+		if m.logStepIdx > 0 {
+			m.logStepIdx--
+		} else {
+			m.logStepIdx = len(m.logStepList) - 1
+		}
+		m.logScroll = 0
+		m.recomputeLogMatches()
+	case "]":
+		m.logStepIdx = (m.logStepIdx + 1) % len(m.logStepList)
+		m.logScroll = 0
+		m.recomputeLogMatches()
+	case "w":
+		m.logWrap = !m.logWrap
+	case "n":
+		if len(m.logMatchIdx) > 0 {
+			m.logCurMatch = (m.logCurMatch + 1) % len(m.logMatchIdx)
+			m.logScroll = m.logMatchIdx[m.logCurMatch]
+		}
+	case "N":
+		if len(m.logMatchIdx) > 0 {
+			m.logCurMatch = (m.logCurMatch + len(m.logMatchIdx) - 1) % len(m.logMatchIdx)
+			m.logScroll = m.logMatchIdx[m.logCurMatch]
+		}
+	}
+	return m, nil
+}
+
+func (m ReportModel) retryableStepIDs() []string {
+	seen := make(map[string]bool)
+	var ids []string
+	for _, it := range m.digest.AttentionItems {
+		if it.Resolved || it.StepID == "" || it.StepID == "macos-updates" || it.StepID == "apps-audit" {
+			continue
+		}
+		if !seen[it.StepID] {
+			seen[it.StepID] = true
+			ids = append(ids, it.StepID)
+		}
+	}
+	return ids
+}
+
+func (m ReportModel) openExternalCmd() tea.Cmd {
+	// If on Attention tab with a Sparkle URL and no cask, open its download URL.
+	if m.activeTab == tabAttention && m.attnCursor >= 0 && m.attnCursor < len(m.digest.AttentionItems) {
+		it := m.digest.AttentionItems[m.attnCursor]
+		if it.Kind == AttnSparkle && it.DownloadURL != "" {
+			return func() tea.Msg {
+				_ = exec.Command("open", it.DownloadURL).Start()
+				return toastMsg{text: "Opened download link for " + it.AppName}
+			}
+		}
+	}
+	// Otherwise open macOS Software Update settings.
+	return func() tea.Msg {
+		_ = exec.Command("open", "x-apple.systempreferences:com.apple.Software-Update-Settings.extension").Start()
+		return toastMsg{text: "Opened macOS Software Update"}
+	}
+}
+
+func copyToClipboardCmd(content, okMsg string) tea.Cmd {
+	return func() tea.Msg {
+		cmd := exec.Command("pbcopy")
+		cmd.Stdin = strings.NewReader(content)
+		if err := cmd.Run(); err != nil {
+			return toastMsg{text: "Couldn't copy to clipboard", warn: true}
+		}
+		return toastMsg{text: okMsg}
+	}
+}
+
+// ---- Rendering ----
+
+func (m ReportModel) View() string {
+	if m.quitting {
+		return ""
+	}
+	w := m.width
+	if w > 120 {
+		w = 120
+	}
+	if w < 60 {
+		w = 60
+	}
+
+	var b strings.Builder
+	// 1. Compact Masthead + Interactive Tab Strip (3 lines fixed)
+	b.WriteString(m.renderTopBar(w))
+	b.WriteString("\n")
+
+	// Help overlay takes over body cleanly if toggled
+	bodyH := m.height - 5
+	if bodyH < 8 {
+		bodyH = 8
+	}
+
+	if m.showHelp {
+		b.WriteString(m.renderHelpOverlay(w, bodyH))
+	} else {
+		var body string
+		switch m.activeTab {
+		case tabOverview:
+			body = m.renderOverviewTab(w, bodyH)
+		case tabChanges:
+			body = m.renderChangesTab(w, bodyH)
+		case tabAttention:
+			body = m.renderAttentionTab(w, bodyH)
+		case tabSteps:
+			body = m.renderStepsTab(w, bodyH)
+		case tabLogs:
+			body = m.renderLogsTab(w, bodyH)
+		}
+		b.WriteString(body)
+	}
+
+	// Bottom sticky contextual footer / toast / confirm / search bar
+	b.WriteString("\n")
+	b.WriteString(m.renderBottomBar(w))
+	return b.String()
+}
+
+func (m ReportModel) renderTopBar(w int) string {
+	ascii := m.theme.IsASCII()
+	narrow := w < 90
+
+	// Line 1: Compact Hero Masthead with Verdict Pill + Duration + Host/macOS
+	brandGlyph := "✦"
+	if ascii {
+		brandGlyph = "*"
+	}
+	vGlyph, _ := m.theme.StatusGlyph(m.digest.VerdictStatus)
+	var pillSty lipgloss.Style
+	switch {
+	case m.rec.DryRun && m.digest.VerdictStatus == state.StatusOK:
+		pillSty = m.theme.PillDry
+	case m.digest.VerdictStatus == state.StatusFail:
+		pillSty = m.theme.PillFail
+	case m.digest.VerdictStatus == state.StatusWarn:
+		pillSty = m.theme.PillWarn
+	default:
+		pillSty = m.theme.PillOK
+	}
+
+	left := " " + m.theme.Title.Render(brandGlyph+" macup "+m.rec.Version) + "  " +
+		m.theme.RenderPill(vGlyph+" "+m.digest.VerdictPillText, pillSty)
+	if m.rec.Parallel && m.digest.SpeedupRatio >= 1.15 && !narrow {
+		pTxt := fmt.Sprintf("∥ %.1f×", m.digest.SpeedupRatio)
+		if ascii {
+			pTxt = fmt.Sprintf("%.1fx", m.digest.SpeedupRatio)
+		}
+		left += " " + m.theme.RenderPill(pTxt, m.theme.PillPar)
+	}
+	meta := m.rec.Start.Format("Mon 02 Jan 15:04")
+	if m.rec.MacOS != "" && !narrow {
+		meta += " · macOS " + m.rec.MacOS
+	}
+	right := m.theme.Dim.Render(SanitizeText(meta, ascii)) + " "
+	line1 := FitLineLeftRight(left, right, w)
+
+	// Line 2: 5-Tab Bar with semantic badge counts
+	tabSpec := []struct {
+		id    reportTab
+		wide  string
+		short string
+		badge string
+		bSty  lipgloss.Style
+	}{
+		{tabOverview, "1 Overview", "1 Over", "", m.theme.Dim},
+		{tabChanges, "2 Changes", "2 Chg", fmt.Sprintf("(%d)", m.digest.TotalChanges), func() lipgloss.Style {
+			if m.digest.TotalChanges > 0 {
+				return m.theme.Green
+			}
+			return m.theme.Dim
+		}()},
+		{tabAttention, "3 Attention", "3 Attn", fmt.Sprintf("(%d)", m.digest.UnresolvedAttn), func() lipgloss.Style {
+			if len(m.rec.Failures) > 0 {
+				return m.theme.RedBold
+			}
+			if m.digest.UnresolvedAttn > 0 {
+				return m.theme.YellowB
+			}
+			return m.theme.Green
+		}()},
+		{tabSteps, "4 Steps", "4 Steps", fmt.Sprintf("(%d)", len(m.rec.Steps)), m.theme.Dim},
+		{tabLogs, "5 Logs", "5 Log", "", m.theme.Dim},
+	}
+
+	var tabs []string
+	for _, ts := range tabSpec {
+		lbl := ts.wide
+		if narrow {
+			lbl = ts.short
+		}
+		if ts.badge != "" {
+			lbl += " " + ts.badge
+		}
+		if ts.id == m.activeTab {
+			tabs = append(tabs, m.theme.RenderPill(lbl, m.theme.TabActive))
+		} else {
+			base := ts.wide
+			if narrow {
+				base = ts.short
+			}
+			if ts.badge != "" {
+				tabs = append(tabs, " "+m.theme.TabInactive.Render(base)+" "+ts.bSty.Render(ts.badge)+" ")
+			} else {
+				tabs = append(tabs, " "+m.theme.TabInactive.Render(base)+" ")
+			}
+		}
+	}
+	line2 := " " + strings.Join(tabs, " ")
+	hCh := "─"
+	if ascii {
+		hCh = "-"
+	}
+	line3 := m.theme.Border.Render(strings.Repeat(hCh, w))
+	return line1 + "\n" + line2 + "\n" + line3
+}
+
+func (m ReportModel) renderOverviewTab(w, bodyH int) string {
+	// Compose exact same shared Bento components used in static RenderReport,
+	// using RenderKPIStripOnly so the masthead isn't repeated below the TopBar!
+	var blocks []string
+	blocks = append(blocks, RenderKPIStripOnly(m.rec, m.digest, w, m.theme))
+
+	if attn := RenderAttentionCard(m.rec, m.digest, w, 2, m.theme); attn != "" {
+		blocks = append(blocks, attn)
+	}
+
+	chgMeta := "nothing to update"
+	if m.digest.TotalChanges > 0 {
+		chgMeta = pluralStr(m.digest.TotalChanges, "update", "updates")
+	}
+	hlMeta := m.digest.HealthMap["Homebrew"]
+	if hlMeta == "" && m.rec.DiskAfterKiB > 0 {
+		hlMeta = formatGB(m.rec.DiskAfterKiB) + " free"
+	}
+
+	if w >= TwoColBreakpoint && len(m.digest.HealthRows) > 0 {
+		leftW := (w - BentoGap) * 58 / 100
+		rightW := w - BentoGap - leftW
+		lLines := BuildWhatChangedLines(m.rec, m.digest, leftW-4, false, 6, m.theme)
+		rLines := BuildHealthLines(m.digest, rightW-4, m.theme)
+		h := maxInt(len(lLines), len(rLines))
+		blocks = append(blocks, lipgloss.JoinHorizontal(lipgloss.Top,
+			RenderTitledCard("What changed", chgMeta, lLines, leftW, h, m.theme.Border, m.theme.BorderFg, m.theme),
+			strings.Repeat(" ", BentoGap),
+			RenderTitledCard("Health", hlMeta, rLines, rightW, h, m.theme.Border, m.theme.BorderFg, m.theme),
+		))
+	} else {
+		lLines := BuildWhatChangedLines(m.rec, m.digest, w-4, false, 6, m.theme)
+		blocks = append(blocks, RenderTitledCard("What changed", chgMeta, lLines, w, 0, m.theme.Border, m.theme.BorderFg, m.theme))
+		if len(m.digest.HealthRows) > 0 {
+			rLines := BuildHealthLines(m.digest, w-4, m.theme)
+			blocks = append(blocks, RenderTitledCard("Health", hlMeta, rLines, w, 0, m.theme.Border, m.theme.BorderFg, m.theme))
+		}
+	}
+
+	if len(m.digest.RanByDur) > 0 {
+		hasWF := len(m.digest.RanByDur) > 1 && m.rec.DurationSec > 0
+		if w >= TwoColBreakpoint && hasWF {
+			leftW := (w - BentoGap) / 2
+			rightW := w - BentoGap - leftW
+			wf := BuildWaterfallLines(m.rec, leftW-4, "", m.theme)
+			sl := BuildSlowestLines(m.rec, m.digest, rightW-4, false, m.theme)
+			h := maxInt(len(wf), len(sl))
+			blocks = append(blocks, lipgloss.JoinHorizontal(lipgloss.Top,
+				RenderTitledCard("Timeline", FormatDur(m.rec.DurationSec)+" wall", wf, leftW, h, m.theme.Border, m.theme.BorderFg, m.theme),
+				strings.Repeat(" ", BentoGap),
+				RenderTitledCard("Slowest steps", FormatDur(m.digest.StepSumSec)+" work", sl, rightW, h, m.theme.Border, m.theme.BorderFg, m.theme),
+			))
+		} else {
+			sl := BuildSlowestLines(m.rec, m.digest, w-4, false, m.theme)
+			blocks = append(blocks, RenderTitledCard("Slowest steps", FormatDur(m.digest.StepSumSec)+" work", sl, w, 0, m.theme.Border, m.theme.BorderFg, m.theme))
+		}
+	}
+
+	allLines := strings.Split(strings.Join(blocks, "\n"), "\n")
+	return sliceViewport(allLines, m.overScroll, bodyH, m.theme)
+}
+
+func (m ReportModel) renderChangesTab(w, bodyH int) string {
+	ascii := m.theme.IsASCII()
+	iw := w - 4
+
+	// Special zero-updates view: show Verified Current Versions cleanly!
+	if m.digest.TotalChanges == 0 {
+		var lines []string
+		g, gs := m.theme.StatusGlyph(state.StatusOK)
+		lines = append(lines, gs.Render(g)+" "+m.theme.Green.Render("Every checked tool was already on its latest version."))
+		lines = append(lines, "")
+		if len(m.digest.AllCurrent) > 0 {
+			lines = append(lines, m.theme.LaneHdr.Render("VERIFIED CURRENT VERSIONS"))
+			for _, cur := range m.digest.AllCurrent {
+				lines = append(lines, fmt.Sprintf("  %s  %s",
+					m.theme.Bold.Render(PadRightRunes(cur.Name, 26, ascii)),
+					m.theme.Dim.Render(cur.Version)))
+			}
+		}
+		card := RenderTitledCard("Changes & Verified Versions", "0 updates", lines, w, bodyH-2, m.theme.Border, m.theme.BorderFg, m.theme)
+		return padToHeight(card, bodyH)
+	}
+
+	var lines []string
+	for i, r := range m.chgRows {
+		sel := i == m.chgCursor
+		curMark := "  "
+		if sel {
+			curMark = m.theme.CyanBold.Render("▸ ")
+		}
+		var ln string
+		if r.isGroup {
+			tri := "▾"
+			if m.chgCollapsed[r.group] && m.query == "" {
+				tri = "▸"
+			}
+			ln = curMark + m.theme.CyanBold.Render(tri) + " " + m.theme.CardTitle.Render(r.group) + " " + m.theme.Dim.Render(fmt.Sprintf("(%d)", r.count))
+		} else {
+			disp := ColorizeArrows(ClipRunes(r.change.Display, iw-18, ascii), m.theme, lipgloss.NewStyle())
+			tag := ""
+			if r.stepID != "" {
+				tag = m.theme.Subtle.Render(" [" + r.stepID + "]")
+			}
+			ln = curMark + "  " + disp + tag
+		}
+		if sel && m.theme.Mode == ModeColor {
+			ln = m.theme.Selected.Render(PadRightStyled(ln, iw))
+		}
+		lines = append(lines, ln)
+	}
+	if len(lines) == 0 {
+		lines = append(lines, m.theme.Dim.Render("No changes match '"+m.query+"'. Press Esc to clear."))
+	}
+
+	scroll := keepCursorVisible(m.chgCursor, m.chgScroll, bodyH-3)
+	vis := slicePlain(lines, scroll, bodyH-2)
+	meta := fmt.Sprintf("%d updates", m.digest.TotalChanges)
+	if m.query != "" {
+		meta = fmt.Sprintf("filter: %q · %d rows", m.query, len(m.chgRows))
+	}
+	card := RenderTitledCard("Changes", meta, vis, w, bodyH-2, m.theme.Border, m.theme.BorderFg, m.theme)
+	return padToHeight(card, bodyH)
+}
+
+func (m ReportModel) renderAttentionTab(w, bodyH int) string {
+	ascii := m.theme.IsASCII()
+	items := m.digest.AttentionItems
+	if len(items) == 0 {
+		g, gs := m.theme.StatusGlyph(state.StatusOK)
+		body := []string{
+			"",
+			"  " + gs.Render(g) + " " + m.theme.GreenBold.Render("Nothing needs attention — your Mac is spotless."),
+			"",
+			"  " + m.theme.Dim.Render("Run 'macup audit' anytime to check for unmanaged /Applications apps."),
+		}
+		return padToHeight(RenderTitledCard("Attention queue", "0 issues", body, w, bodyH-2, m.theme.Border, m.theme.BorderFg, m.theme), bodyH)
+	}
+
+	cur := m.attnCursor
+	if cur >= len(items) {
+		cur = len(items) - 1
+	}
+
+	// Master-Detail split on wide screens (>= 90 cols)
+	if w >= 90 {
+		leftW := (w - BentoGap) * 56 / 100
+		rightW := w - BentoGap - leftW
+		lInner := leftW - 4
+		rInner := rightW - 4
+
+		var leftLines []string
+		for i, it := range items {
+			sel := i == cur
+			cm := "  "
+			if sel {
+				cm = m.theme.CyanBold.Render("▸ ")
+			}
+			var glyph string
+			var gSty lipgloss.Style
+			if it.Resolved {
+				glyph, gSty = m.theme.StatusGlyph(state.StatusOK)
+			} else {
+				glyph, gSty = m.theme.StatusGlyph(it.Severity)
+			}
+			title := ClipRunes(SanitizeText(it.Title, ascii), lInner-8, ascii)
+			tSty := lipgloss.NewStyle()
+			if it.Resolved {
+				tSty = m.theme.Dim
+			} else if it.Kind == AttnSparkle {
+				title = ColorizeArrows(title, m.theme, m.theme.Bold)
+			}
+			var row string
+			if it.Kind == AttnSparkle && !it.Resolved {
+				row = cm + gSty.Render(glyph) + " " + title
+			} else {
+				row = cm + gSty.Render(glyph) + " " + tSty.Render(title)
+			}
+			if sel && m.theme.Mode == ModeColor {
+				row = m.theme.Selected.Render(PadRightStyled(row, lInner))
+			}
+			leftLines = append(leftLines, row)
+		}
+
+		// Right Detail pane for selected item
+		selItem := items[cur]
+		var rightLines []string
+		if selItem.Resolved {
+			g, gs := m.theme.StatusGlyph(state.StatusOK)
+			rightLines = append(rightLines, gs.Render(g)+" "+m.theme.GreenBold.Render("RESOLVED"))
+			if selItem.ResolvedNote != "" {
+				rightLines = append(rightLines, m.theme.Dim.Render(selItem.ResolvedNote))
+			}
+			rightLines = append(rightLines, "")
+		}
+		rightLines = append(rightLines, m.theme.CardTitle.Render(ClipRunes(SanitizeText(selItem.Title, ascii), rInner, ascii)))
+		rightLines = append(rightLines, m.theme.Dim.Render("Step: "+fallbackStr(selItem.StepName, "system")))
+		rightLines = append(rightLines, "")
+		for _, ln := range wrapText(selItem.Detail, rInner, ascii) {
+			rightLines = append(rightLines, ln)
+		}
+		if len(selItem.FixCommands) > 0 {
+			rightLines = append(rightLines, "", m.theme.Label.Render("FIX COMMANDS"))
+			for _, f := range selItem.FixCommands {
+				for _, fln := range wrapText(f, rInner-2, ascii) {
+					rightLines = append(rightLines, "  "+m.theme.Cyan.Render(fln))
+				}
+			}
+		}
+		rightLines = append(rightLines, "", m.theme.Label.Render("QUICK ACTIONS"))
+		if selItem.Kind == AttnSparkle && selItem.HomebrewCask != "" && !selItem.Resolved {
+			rightLines = append(rightLines, "  "+m.theme.CyanBold.Render("[a]")+" Adopt / upgrade via Homebrew Cask")
+		}
+		if selItem.StepID != "" && selItem.Kind != AttnMacOS && m.actions.BuildRetryExec != nil {
+			rightLines = append(rightLines, "  "+m.theme.CyanBold.Render("[r]")+" Retry step '"+selItem.StepID+"' now")
+		}
+		if selItem.Kind == AttnMacOS {
+			rightLines = append(rightLines, "  "+m.theme.CyanBold.Render("[o]")+" Open macOS Software Update")
+		}
+		if len(selItem.FixCommands) > 0 {
+			rightLines = append(rightLines, "  "+m.theme.CyanBold.Render("[y]")+" Copy fix command to clipboard")
+		}
+		if selItem.StepID != "" {
+			rightLines = append(rightLines, "  "+m.theme.CyanBold.Render("[l]")+" Inspect step logs")
+		}
+
+		bdrSty, bdrCol := m.theme.BorderWarn, m.theme.BorderWarnC
+		if len(m.rec.Failures) > 0 {
+			bdrSty, bdrCol = m.theme.BorderDanger, m.theme.BorderDangC
+		}
+		leftVis := slicePlain(leftLines, keepCursorVisible(cur, m.attnScroll, bodyH-3), bodyH-2)
+		lCard := RenderTitledCard("Attention queue", fmt.Sprintf("%d open", m.digest.UnresolvedAttn), leftVis, leftW, bodyH-2, bdrSty, bdrCol, m.theme)
+		rCard := RenderTitledCard("Details & Actions", selItem.StepID, slicePlain(rightLines, 0, bodyH-2), rightW, bodyH-2, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
+		return padToHeight(lipgloss.JoinHorizontal(lipgloss.Top, lCard, strings.Repeat(" ", BentoGap), rCard), bodyH)
+	}
+
+	// Narrow single-column accordion
+	var lines []string
+	iw := w - 4
+	for i, it := range items {
+		sel := i == cur
+		cm := "  "
+		if sel {
+			cm = m.theme.CyanBold.Render("▸ ")
+		}
+		g, gs := m.theme.StatusGlyph(it.Severity)
+		if it.Resolved {
+			g, gs = m.theme.StatusGlyph(state.StatusOK)
+		}
+		lines = append(lines, cm+gs.Render(g)+" "+ClipRunes(SanitizeText(it.Title, ascii), iw-6, ascii))
+		if sel {
+			for _, dl := range wrapText(it.Detail, iw-6, ascii) {
+				lines = append(lines, "      "+m.theme.Dim.Render(dl))
+			}
+			for _, f := range it.FixCommands {
+				lines = append(lines, "      "+m.theme.Cyan.Render(ClipRunes(SanitizeText(f, ascii), iw-6, ascii)))
+			}
+		}
+	}
+	card := RenderTitledCard("Attention", fmt.Sprintf("%d open", m.digest.UnresolvedAttn), slicePlain(lines, 0, bodyH-2), w, bodyH-2, m.theme.BorderWarn, m.theme.BorderWarnC, m.theme)
+	return padToHeight(card, bodyH)
+}
+
+func (m ReportModel) renderStepsTab(w, bodyH int) string {
+	ascii := m.theme.IsASCII()
+	steps := m.filteredSteps()
+	cur := m.stepCursor
+	if cur >= len(steps) && len(steps) > 0 {
+		cur = len(steps) - 1
+	}
+	selID := ""
+	if cur >= 0 && cur < len(steps) {
+		selID = steps[cur].ID
+	}
+
+	// Synchronized Waterfall Header highlighting the currently selected step!
+	var blocks []string
+	wfH := 0
+	if len(m.digest.RanByDur) > 1 && m.rec.DurationSec > 0 && bodyH >= 16 {
+		wfLines := BuildWaterfallLines(m.rec, w-4, selID, m.theme)
+		wfCard := RenderTitledCard("Execution waterfall", FormatDur(m.rec.DurationSec)+" wall", wfLines, w, 0, m.theme.Border, m.theme.BorderFg, m.theme)
+		blocks = append(blocks, wfCard)
+		wfH = strings.Count(wfCard, "\n") + 1
+	}
+
+	listH := bodyH - wfH - 2
+	if listH < 5 {
+		listH = 5
+	}
+	iw := w - 4
+	showMiniWF := w >= 100 && m.rec.DurationSec > 0
+
+	var lines []string
+	curRowLine := 0
+	for i, s := range steps {
+		sel := i == cur
+		if sel {
+			curRowLine = len(lines)
+		}
+		cm := "  "
+		if sel {
+			cm = m.theme.CyanBold.Render("▸ ")
+		}
+		g, gs := m.theme.StatusGlyph(s.Status)
+		durTxt := ""
+		if s.Status != state.StatusSkip {
+			durTxt = FormatDur(s.DurationSec)
+		}
+		miniWF := ""
+		miniW := 0
+		if showMiniWF {
+			miniWF = " " + renderMiniStepSpan(s, m.rec.DurationSec, 14, m.theme)
+			miniW = 15
+		}
+		sumW := iw - 2 - 2 - 3 - 19 - 7 - miniW - 3
+		if sumW < 12 {
+			sumW = 12
+		}
+		sumSty := lipgloss.NewStyle()
+		switch s.Status {
+		case state.StatusWarn:
+			sumSty = m.theme.Yellow
+		case state.StatusFail:
+			sumSty = m.theme.Red
+		case state.StatusSkip:
+			sumSty = m.theme.Dim
+		}
+		row := fmt.Sprintf("%s%s %s %s %s%s %s",
+			cm, gs.Render(g),
+			m.theme.Dim.Render(fmt.Sprintf("%02d", s.Index)),
+			m.theme.Bold.Render(PadRightRunes(s.ShortName, 19, ascii)),
+			ColorizeArrows(PadRightRunes(SanitizeText(s.Summary, ascii), sumW, ascii), m.theme, sumSty),
+			miniWF,
+			m.theme.Dim.Render(fmt.Sprintf("%6s", durTxt)),
+		)
+		if sel && m.theme.Mode == ModeColor {
+			row = m.theme.Selected.Render(PadRightStyled(row, iw))
+		}
+		lines = append(lines, row)
+
+		if m.stepExpanded[s.ID] {
+			if len(s.Changes) > 0 {
+				lines = append(lines, "      "+m.theme.Green.Render(fmt.Sprintf("changes: %d", len(s.Changes))))
+			}
+			for _, p := range s.Problems {
+				lines = append(lines, "      "+m.theme.Yellow.Render("! "+ClipRunes(SanitizeText(p.Message, ascii), iw-10, ascii)))
+			}
+			for _, det := range s.Details {
+				lines = append(lines, "      "+m.theme.Dim.Render(ClipRunes(SanitizeText(det, ascii), iw-10, ascii)))
+			}
+		}
+	}
+	if len(lines) == 0 {
+		lines = append(lines, m.theme.Dim.Render("No steps match the current filter."))
+	}
+
+	scroll := keepCursorVisible(curRowLine, m.stepScroll, listH-1)
+	meta := fmt.Sprintf("sort:%s · filter:%s", m.stepSort.label(), m.stepFilter.label())
+	listCard := RenderTitledCard("Steps", meta, slicePlain(lines, scroll, listH), w, listH, m.theme.Border, m.theme.BorderFg, m.theme)
+	blocks = append(blocks, listCard)
+	return padToHeight(strings.Join(blocks, "\n"), bodyH)
+}
+
+func renderMiniStepSpan(s state.StepRecord, wallSec, width int, theme Theme) string {
+	if wallSec <= 0 || s.Status == state.StatusSkip {
+		return strings.Repeat(" ", width)
+	}
+	onCh, offCh := "━", "─"
+	if theme.IsASCII() {
+		onCh, offCh = "=", "."
+	}
+	sty := theme.Cyan
+	if s.Status == state.StatusWarn {
+		sty = theme.Yellow
+	} else if s.Status == state.StatusFail {
+		sty = theme.Red
+	}
+	startC := s.StartOffsetSec * width / wallSec
+	dur := s.DurationSec
+	if dur < 1 {
+		dur = 1
+	}
+	endC := (s.StartOffsetSec + dur) * width / wallSec
+	if endC <= startC {
+		endC = startC + 1
+	}
+	if endC > width {
+		endC = width
+	}
+	if startC >= width {
+		startC = width - 1
+	}
+	var b strings.Builder
+	for i := 0; i < width; i++ {
+		if i >= startC && i < endC {
+			b.WriteString(sty.Render(onCh))
+		} else {
+			b.WriteString(theme.Track.Render(offCh))
+		}
+	}
+	return b.String()
+}
+
+func (m ReportModel) renderLogsTab(w, bodyH int) string {
+	ascii := m.theme.IsASCII()
+	lines := m.currentLogLines()
+	stepID := m.logStepList[m.logStepIdx]
+	stepLabel := "All steps"
+	if stepID != "" {
+		stepLabel = stepID
+	}
+
+	renderLogLine := func(raw string, maxW int) string {
+		clean := SanitizeText(raw, ascii)
+		if !m.logWrap {
+			clean = ClipRunes(clean, maxW, ascii)
+		}
+		low := strings.ToLower(clean)
+		switch {
+		case m.query != "" && strings.Contains(low, strings.ToLower(m.query)):
+			return m.theme.CyanBold.Render(clean)
+		case strings.Contains(low, "fail:") || strings.Contains(low, "error:"):
+			return m.theme.Red.Render(clean)
+		case strings.Contains(low, "warn:"):
+			return m.theme.Yellow.Render(clean)
+		case strings.Contains(low, "changed:"):
+			return m.theme.Green.Render(clean)
+		default:
+			return m.theme.Dim.Render(clean)
+		}
+	}
+
+	viewH := bodyH - 2
+	if w >= 95 {
+		leftW := 26
+		rightW := w - BentoGap - leftW
+		var sLines []string
+		for i, id := range m.logStepList {
+			sel := i == m.logStepIdx
+			cm := "  "
+			if sel {
+				cm = m.theme.CyanBold.Render("▸ ")
+			}
+			lbl := "All steps"
+			cnt := len(m.allLogs)
+			if id != "" {
+				lbl = id
+				cnt = len(m.logsByStep[id])
+			}
+			row := cm + PadRightRunes(lbl, leftW-11, ascii) + m.theme.Subtle.Render(fmt.Sprintf("%4d", cnt))
+			if sel && m.theme.Mode == ModeColor {
+				row = m.theme.Selected.Render(PadRightStyled(row, leftW-4))
+			}
+			sLines = append(sLines, row)
+		}
+		lScroll := keepCursorVisible(m.logStepIdx, 0, viewH-1)
+		lCard := RenderTitledCard("Step", "[ / ]", slicePlain(sLines, lScroll, viewH), leftW, viewH, m.theme.Border, m.theme.BorderFg, m.theme)
+
+		rLines := make([]string, 0, viewH)
+		if len(lines) == 0 {
+			rLines = append(rLines, m.theme.Dim.Render("(no log output recorded for "+stepLabel+")"))
+		} else {
+			start := minInt(m.logScroll, maxInt(0, len(lines)-viewH))
+			end := minInt(len(lines), start+viewH)
+			for _, ln := range lines[start:end] {
+				rLines = append(rLines, renderLogLine(ln, rightW-4))
+			}
+		}
+		meta := fmt.Sprintf("%d lines", len(lines))
+		if m.query != "" {
+			meta = fmt.Sprintf("%d matches for %q", len(m.logMatchIdx), m.query)
+		}
+		rCard := RenderTitledCard("Logs: "+stepLabel, meta, rLines, rightW, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
+		return padToHeight(lipgloss.JoinHorizontal(lipgloss.Top, lCard, strings.Repeat(" ", BentoGap), rCard), bodyH)
+	}
+
+	// Single-pane narrow logs
+	rLines := make([]string, 0, viewH)
+	if len(lines) == 0 {
+		rLines = append(rLines, m.theme.Dim.Render("(no log lines for "+stepLabel+")"))
+	} else {
+		start := minInt(m.logScroll, maxInt(0, len(lines)-viewH))
+		end := minInt(len(lines), start+viewH)
+		for _, ln := range lines[start:end] {
+			rLines = append(rLines, renderLogLine(ln, w-4))
+		}
+	}
+	title := fmt.Sprintf("◀ %s ▶", stepLabel)
+	card := RenderTitledCard(title, fmt.Sprintf("%d lines", len(lines)), rLines, w, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
+	return padToHeight(card, bodyH)
+}
+
+func (m ReportModel) renderHelpOverlay(w, bodyH int) string {
+	lines := []string{
+		m.theme.LaneHdr.Render("NAVIGATION"),
+		"  1–5 / Tab         Switch report tabs (Overview, Changes, Attention, Steps, Logs)",
+		"  ↑/↓ or j/k        Move cursor or scroll viewport",
+		"  PgUp/PgDn, g/G    Page scroll or jump to top / bottom",
+		"  Enter / Space     Drill in, expand drawer, or collapse group",
+		"  /                 Live filter (Changes, Steps, Logs); Esc clears",
+		"",
+		m.theme.LaneHdr.Render("INTERACTIVE ACTIONS"),
+		"  a                 Adopt / upgrade selected Sparkle app via Homebrew Cask (Attention)",
+		"  r / R             Retry selected step / retry all failed steps (Attention, Steps)",
+		"  o                 Open macOS Software Update (or Sparkle download URL)",
+		"  l                 Jump directly to the selected step's logs",
+		"  c                 Copy full Markdown report to clipboard (pbcopy)",
+		"  y                 Copy selected fix command or change line",
+		"  e                 Open full log file in $PAGER (less)",
+		"  s / f             Sort / filter steps (Steps tab); [ / ] switch step (Logs tab)",
+		"  E                 Expand / collapse all groups (Changes tab)",
+		"  q / Esc           Exit and print compact summary receipt",
+	}
+	return padToHeight(RenderTitledCard("Keyboard Shortcuts", "press ? or Esc to close", lines, w, bodyH-2, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme), bodyH)
+}
+
+func (m ReportModel) renderBottomBar(w int) string {
+	ascii := m.theme.IsASCII()
+	if m.confirm.kind != confirmNone {
+		return " " + m.theme.YellowB.Render(ClipRunes(SanitizeText(m.confirm.prompt, ascii), w-2, ascii))
+	}
+	if m.searching {
+		return " " + m.searchIn.View() + m.theme.Dim.Render("   (Enter apply · Esc clear)")
+	}
+	if m.toastText != "" {
+		sty := m.theme.ToastOK
+		if m.toastWarn {
+			sty = m.theme.ToastWarn
+		}
+		return " " + sty.Render(ClipRunes(SanitizeText(m.toastText, ascii), w-2, ascii))
+	}
+
+	var hints string
+	switch m.activeTab {
+	case tabOverview:
+		hints = "1-5 tabs · ↑/↓ scroll · Enter inspect · c copy md · o Software Update · ? help · q quit"
+	case tabChanges:
+		hints = "1-5 tabs · ↑/↓ nav · Enter toggle · E all · / filter · l logs · y copy · q quit"
+	case tabAttention:
+		hints = "1-5 tabs · ↑/↓ nav · a adopt · r retry · o settings · l logs · y copy fix · q quit"
+	case tabSteps:
+		hints = "1-5 tabs · ↑/↓ nav · Enter drawer · s sort · f filter · r retry · l logs · q quit"
+	case tabLogs:
+		hints = "1-5 tabs · [/] step · ↑/↓ scroll · / search · n/N match · w wrap · e pager · q quit"
+	}
+	return " " + m.theme.Subtle.Render(ClipRunes(SanitizeText(hints, ascii), w-2, ascii))
+}
+
+func sliceViewport(lines []string, scroll, height int, theme Theme) string {
+	if len(lines) <= height {
+		return padToHeight(strings.Join(lines, "\n"), height)
+	}
+	maxOff := len(lines) - height
+	if scroll > maxOff {
+		scroll = maxOff
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	vis := append([]string(nil), lines[scroll:scroll+height]...)
+	if scroll < maxOff && len(vis) > 0 {
+		vis[len(vis)-1] = theme.Subtle.Render(fmt.Sprintf("  ↓ %d more lines (scroll with ↑/↓ or press 2–5 for full tabs)", maxOff-scroll))
+	}
+	return strings.Join(vis, "\n")
+}
+
+func slicePlain(lines []string, scroll, height int) []string {
+	if height <= 0 {
+		return nil
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	if scroll > len(lines) {
+		scroll = len(lines)
+	}
+	end := scroll + height
+	if end > len(lines) {
+		end = len(lines)
+	}
+	return lines[scroll:end]
+}
+
+func keepCursorVisible(cursor, currentScroll, maxRows int) int {
+	if maxRows < 1 {
+		return 0
+	}
+	if cursor < currentScroll {
+		return cursor
+	}
+	if cursor >= currentScroll+maxRows {
+		return cursor - maxRows + 1
+	}
+	return currentScroll
+}
+
+func padToHeight(s string, targetH int) string {
+	n := strings.Count(s, "\n") + 1
+	if n >= targetH {
+		return s
+	}
+	return s + strings.Repeat("\n", targetH-n)
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

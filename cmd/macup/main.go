@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -43,6 +46,7 @@ type cliFlags struct {
 	plain       bool
 	serial      bool
 	stayOpen    bool
+	noStay      bool
 	touchID     bool
 	enable      bool
 	version     bool
@@ -82,14 +86,11 @@ func runMain(args []string) int {
 	}
 
 	store := state.NewStore(cfg.StateDir, cfg.LogDir, cfg.RunsKeep, cfg.LogsKeep)
-	if fl.last || fl.subcmd == "last" {
-		return cmdLast(store, fl)
-	}
 	if fl.subcmd == "history" {
 		return cmdHistory(store, fl)
 	}
 
-	// Build runner + find Homebrew.
+	// Build runner + find Homebrew (needed by run, check, audit, adopt, snapshot, and interactive report actions).
 	execRunner := runner.NewExecRunner(nil)
 	brew, baseEnv, brewErr := providers.FindBrew(cfg, execRunner)
 	if brewErr == nil {
@@ -99,6 +100,9 @@ func runMain(args []string) int {
 	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
 
+	if fl.last || fl.subcmd == "last" || fl.subcmd == "report" {
+		return cmdLastOrReport(ctx, cfg, store, execRunner, brew, fl)
+	}
 	if fl.subcmd == "audit" {
 		return cmdAudit(ctx, cfg, execRunner, brew, fl)
 	}
@@ -138,21 +142,30 @@ func runMain(args []string) int {
 
 	// Single-instance lock (skipped for read-only dry-run checks).
 	var lock *state.Lock
+	var lockOnce sync.Once
+	releaseLock := func() {
+		lockOnce.Do(func() {
+			if lock != nil {
+				lock.Release()
+			}
+		})
+	}
 	if !fl.dryRun {
 		lock, err = store.AcquireLock()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
 			return 3
 		}
-		defer lock.Release()
+		defer releaseLock()
 	}
 
 	mode := detectRenderMode(fl)
 	ascii := mode == ui.ModeASCII
-	useTUI := mode != ui.ModeASCII && !fl.verbose && !fl.jsonOut && !fl.md && term.IsTerminal(int(os.Stdout.Fd()))
+	isInteractiveTTY := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+	useTUI := mode != ui.ModeASCII && !fl.verbose && !fl.jsonOut && !fl.md && isInteractiveTTY
 
 	// Sudo management: prime once upfront BEFORE starting the run clock/timeline
-	// so time spent on Touch ID or typing a password doesn't appear as idle time!
+	// so time spent on Touch ID or typing a password doesn't show up as idle dots!
 	sudoNeeded := false
 	if !fl.dryRun {
 		for _, st := range steps {
@@ -193,6 +206,7 @@ func runMain(args []string) int {
 	}
 
 	events := make(chan engine.Event, 256)
+	readyCh := make(chan *state.RunRecord, 1)
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 
@@ -201,7 +215,8 @@ func runMain(args []string) int {
 
 	go func() {
 		defer close(engDone)
-		runRec = engine.Execute(runCtx, engine.Options{
+		defer close(readyCh)
+		rec := engine.Execute(runCtx, engine.Options{
 			Steps:      steps,
 			Selected:   selected,
 			Estimates:  estMap,
@@ -218,9 +233,57 @@ func runMain(args []string) int {
 			RunStart:   runStart,
 		})
 		close(events)
+
+		// Enrich, snapshot, persist, and release macup.lock BEFORE handing off to Interactive Report!
+		rec.Host = host
+		rec.MacOS = macosVer
+		rec.LogPath = logPath
+		rec.LogShort = state.ShortPath(logPath)
+		rec.MDPath = state.ShortPath(store.LastMDPath())
+		rec.EstTotalSec = estTotal
+		rec.DiskBeforeKiB = diskBefore
+		rec.DiskAfterKiB = state.FreeDiskKiB()
+		rec.SudoNeeded = sudoNeeded
+		_, pwCount, pwMaybe := sudoMgr.Stats()
+		rec.PasswordCount = pwCount
+		rec.PasswordMaybe = pwMaybe
+		rec.RebootNotice = detectRebootNotice(logPath)
+
+		if !fl.dryRun && cfg.AutoSnapshot && rec.Result != "interrupted" && rec.SelectedSteps == rec.TotalSteps {
+			brewBin := ""
+			if brew != nil {
+				brewBin = brew.Bin
+			}
+			if _, err := state.CaptureSnapshot(context.Background(), store, brewBin, cfg.NVMDir, host, macosVer, shared.GetUnmanagedApps()); err == nil {
+				rec.SnapshotPath = state.ShortPath(store.SnapshotPath())
+			}
+		}
+
+		summaryASCII := ui.RenderReport(rec, ui.ReportOptions{Width: 100, Mode: ui.ModeASCII, Full: false, CardMode: "auto"})
+		fullASCII := ui.RenderReport(rec, ui.ReportOptions{Width: 100, Mode: ui.ModeASCII, Full: true, CardMode: "full"})
+		mdReport := ui.RenderReport(rec, ui.ReportOptions{Width: 100, Mode: ui.ModeMD, Full: true})
+		if !fl.dryRun {
+			_ = store.SaveRun(rec, summaryASCII, fullASCII, mdReport)
+		}
+		_, _ = fmt.Fprintf(logFile, "\n%s", summaryASCII)
+		releaseLock()
+
+		if cfg.Notify && !fl.plain && !fl.dryRun && term.IsTerminal(int(os.Stdout.Fd())) {
+			sendNotification("macup", notificationSummary(rec))
+		}
+
+		runRec = rec
+		readyCh <- rec
 	}()
 
+	autoExit := cfg.AutoExit || fl.noStay
+	if fl.stayOpen || fl.interactive {
+		autoExit = false
+	}
+
+	openedReport := false
 	if useTUI {
+		actions := buildReportActions(cfg, store, execRunner, brew, steps, sudoMgr)
 		model := ui.NewTUIModel(ui.TUIConfig{
 			Theme:    ui.NewTheme(mode),
 			Steps:    steps,
@@ -228,6 +291,7 @@ func runMain(args []string) int {
 			Est:      estMap,
 			EstTotal: estTotal,
 			Events:   events,
+			ReadyCh:  readyCh,
 			Cancel:   cancelRun,
 			RunStart: runStart,
 			Host:     host,
@@ -235,61 +299,35 @@ func runMain(args []string) int {
 			LogShort: state.ShortPath(logPath),
 			DryRun:   fl.dryRun,
 			Parallel: !fl.serial,
-			StayOpen: fl.stayOpen || fl.interactive,
+			AutoExit: autoExit,
+			Actions:  actions,
 		})
 		prog := tea.NewProgram(model, tea.WithAltScreen())
 		sudoMgr.SetTUIHooks(
 			func() { _ = prog.ReleaseTerminal() },
 			func() { _ = prog.RestoreTerminal() },
 		)
-		if _, err := prog.Run(); err != nil {
+		finalModel, err := prog.Run()
+		if err != nil {
 			cancelRun()
 		}
 		<-engDone
+		if tm, ok := finalModel.(ui.TUIModel); ok {
+			openedReport = tm.OpenedReport()
+			if tm.Result() != nil {
+				runRec = tm.Result()
+			}
+		}
 	} else {
 		streamPlainEvents(events, mode, fl.verbose, fl.jsonOut)
 		<-engDone
 	}
 
-	// Enrich RunRecord with system metadata, sudo stats, disk delta, reboot notice, snapshot.
 	if runRec == nil {
 		return 1
 	}
-	runRec.Host = host
-	runRec.MacOS = macosVer
-	runRec.LogPath = logPath
-	runRec.LogShort = state.ShortPath(logPath)
-	runRec.MDPath = state.ShortPath(store.LastMDPath())
-	runRec.EstTotalSec = estTotal
-	runRec.DiskBeforeKiB = diskBefore
-	runRec.DiskAfterKiB = state.FreeDiskKiB()
-	runRec.SudoNeeded = sudoNeeded
-	asked, pwCount, pwMaybe := sudoMgr.Stats()
-	runRec.PasswordCount = pwCount
-	runRec.PasswordMaybe = pwMaybe
-	runRec.RebootNotice = detectRebootNotice(logPath)
 
-	// Update declarative machine snapshot on full (non-dry-run, non-interrupted) runs.
-	if !fl.dryRun && cfg.AutoSnapshot && runRec.Result != "interrupted" && runRec.SelectedSteps == runRec.TotalSteps {
-		brewBin := ""
-		if brew != nil {
-			brewBin = brew.Bin
-		}
-		if _, err := state.CaptureSnapshot(context.Background(), store, brewBin, cfg.NVMDir, host, macosVer, shared.GetUnmanagedApps()); err == nil {
-			runRec.SnapshotPath = state.ShortPath(store.SnapshotPath())
-		}
-	}
-
-	// Render and persist reports atomically.
-	summaryASCII := ui.RenderReport(runRec, ui.ReportOptions{Width: 99, Mode: ui.ModeASCII, Full: false, CardMode: "auto"})
-	fullASCII := ui.RenderReport(runRec, ui.ReportOptions{Width: 99, Mode: ui.ModeASCII, Full: true, CardMode: "full"})
-	mdReport := ui.RenderReport(runRec, ui.ReportOptions{Width: 99, Mode: ui.ModeMD, Full: true})
-	if !fl.dryRun {
-		_ = store.SaveRun(runRec, summaryASCII, fullASCII, mdReport)
-	}
-	_, _ = fmt.Fprintf(logFile, "\n%s", summaryASCII)
-
-	// Output final report to stdout.
+	// Output final scrollback card / JSON / Markdown.
 	cols := termWidth()
 	switch {
 	case fl.jsonOut:
@@ -297,26 +335,25 @@ func runMain(args []string) int {
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(runRec)
 	case fl.md:
-		fmt.Print(mdReport)
+		fmt.Print(ui.RenderReport(runRec, ui.ReportOptions{Width: 100, Mode: ui.ModeMD, Full: true}))
 	default:
+		cardMode := fl.cardMode
+		if openedReport && !fl.full && fl.cardMode == "auto" {
+			cardMode = "receipt" // cohesive compact scrollback receipt after exploring the Interactive Report!
+		}
 		card := ui.RenderReport(runRec, ui.ReportOptions{
 			Width:    cols - 1,
 			Mode:     mode,
 			Full:     fl.full,
-			CardMode: fl.cardMode,
+			CardMode: cardMode,
 		})
 		fmt.Print("\n" + card)
 	}
 
-	// One-line Touch ID tip if password was asked and Touch ID isn't enabled yet.
+	asked, _, _ := sudoMgr.Stats()
 	if asked && sudoMgr.IsTTY() && !sudoMgr.TouchIDOn() && !fl.jsonOut && !fl.md {
 		theme := ui.NewTheme(mode)
 		fmt.Println(" " + theme.Dim.Render("Tip: enable Touch ID as default (password fallback): macup touchid --enable"))
-	}
-
-	// Notification Center summary on live runs.
-	if cfg.Notify && !fl.plain && !fl.dryRun && term.IsTerminal(int(os.Stdout.Fd())) {
-		sendNotification("macup", notificationSummary(runRec))
 	}
 
 	if runRec.Result == "interrupted" {
@@ -326,6 +363,194 @@ func runMain(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// ---- Interactive Report Actions (tea.ExecCommand wrappers) ----
+
+func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, allSteps []*engine.Step, sudoMgr *runner.SudoManager) ui.ReportActions {
+	return ui.ReportActions{
+		BuildAdoptExec: func(appName, cask string, force bool) (tea.ExecCommand, *ui.AdoptExecResult) {
+			res := &ui.AdoptExecResult{AppName: appName, Cask: cask}
+			cmd := &adoptExecCmd{
+				cfg:     cfg,
+				brew:    brew,
+				sudoMgr: sudoMgr,
+				appName: appName,
+				cask:    cask,
+				force:   force,
+				res:     res,
+			}
+			return cmd, res
+		},
+		BuildRetryExec: func(stepIDs []string) (tea.ExecCommand, *ui.RetryExecResult) {
+			res := &ui.RetryExecResult{StepIDs: stepIDs}
+			cmd := &retryExecCmd{
+				cfg:        cfg,
+				execRunner: execRunner,
+				brew:       brew,
+				allSteps:   allSteps,
+				sudoMgr:    sudoMgr,
+				stepIDs:    stepIDs,
+				res:        res,
+			}
+			return cmd, res
+		},
+		PersistRun: func(rec *state.RunRecord) {
+			summaryASCII := ui.RenderReport(rec, ui.ReportOptions{Width: 100, Mode: ui.ModeASCII, Full: false, CardMode: "auto"})
+			fullASCII := ui.RenderReport(rec, ui.ReportOptions{Width: 100, Mode: ui.ModeASCII, Full: true, CardMode: "full"})
+			mdReport := ui.RenderReport(rec, ui.ReportOptions{Width: 100, Mode: ui.ModeMD, Full: true})
+			_ = store.SaveRun(rec, summaryASCII, fullASCII, mdReport)
+		},
+	}
+}
+
+type adoptExecCmd struct {
+	cfg     *config.Config
+	brew    *providers.BrewEnv
+	sudoMgr *runner.SudoManager
+	appName string
+	cask    string
+	force   bool
+	res     *ui.AdoptExecResult
+
+	stdin  io.Reader
+	stdout io.Writer
+	stderr io.Writer
+}
+
+func (a *adoptExecCmd) SetStdin(r io.Reader)  { a.stdin = r }
+func (a *adoptExecCmd) SetStdout(w io.Writer) { a.stdout = w }
+func (a *adoptExecCmd) SetStderr(w io.Writer) { a.stderr = w }
+
+func (a *adoptExecCmd) Run() error {
+	out := a.stdout
+	if out == nil {
+		out = os.Stdout
+	}
+	if a.brew == nil {
+		a.res.Err = errors.New("Homebrew not found")
+		return a.res.Err
+	}
+	flag := "--adopt"
+	if a.force {
+		flag = "--force"
+	}
+	_, _ = fmt.Fprintf(out, "\n==> Adopting %s via: brew install --cask %s %s\n\n", a.appName, flag, a.cask)
+	if a.sudoMgr != nil && !a.sudoMgr.Valid() {
+		a.sudoMgr.Prime(context.Background(), out)
+	}
+
+	var buf bytes.Buffer
+	mw := io.MultiWriter(out, &buf)
+	cmd := exec.Command(a.brew.Bin, "install", "--cask", flag, a.cask)
+	cmd.Stdin = a.stdin
+	cmd.Stdout = mw
+	cmd.Stderr = mw
+	env := os.Environ()
+	if a.sudoMgr != nil && a.sudoMgr.Valid() && !a.cfg.BrewSudoReset {
+		env = append(env, "HOMEBREW_SUDO_CHECKED=1")
+	}
+	cmd.Env = env
+
+	err := cmd.Run()
+	if err != nil {
+		if strings.Contains(buf.String(), "bundle short version") {
+			a.res.VersionMismatch = true
+		}
+		a.res.Err = err
+		_, _ = fmt.Fprintf(out, "\n✘ Adopt failed (%v). Press Enter to return to macup report…", err)
+		_, _ = bufio.NewReader(a.stdin).ReadString('\n')
+	}
+	return nil
+}
+
+type retryExecCmd struct {
+	cfg        *config.Config
+	execRunner *runner.ExecRunner
+	brew       *providers.BrewEnv
+	allSteps   []*engine.Step
+	sudoMgr    *runner.SudoManager
+	stepIDs    []string
+	res        *ui.RetryExecResult
+
+	stdin  io.Reader
+	stdout io.Writer
+	stderr io.Writer
+}
+
+func (r *retryExecCmd) SetStdin(in io.Reader)  { r.stdin = in }
+func (r *retryExecCmd) SetStdout(w io.Writer)  { r.stdout = w }
+func (r *retryExecCmd) SetStderr(w io.Writer)  { r.stderr = w }
+
+func (r *retryExecCmd) Run() error {
+	out := r.stdout
+	if out == nil {
+		out = os.Stdout
+	}
+	_, _ = fmt.Fprintf(out, "\n==> Retrying %s…\n\n", strings.Join(r.stepIDs, ", "))
+
+	sel := make(map[string]bool)
+	needsSudo := false
+	for _, id := range r.stepIDs {
+		sel[id] = true
+	}
+	steps := r.allSteps
+	if len(steps) == 0 {
+		steps, _ = providers.BuildSteps(context.Background(), r.cfg, r.execRunner, r.brew)
+	}
+	for _, st := range steps {
+		if sel[st.ID] && st.NeedsSudo {
+			needsSudo = true
+			break
+		}
+	}
+	if needsSudo && r.sudoMgr != nil && !r.sudoMgr.Valid() {
+		r.sudoMgr.Prime(context.Background(), out)
+	}
+
+	shared := engine.NewSharedState()
+	if r.brew != nil {
+		shared.BrewBin = r.brew.Bin
+		shared.BrewPrefix = r.brew.Prefix
+	}
+	events := make(chan engine.Event, 64)
+	go func() {
+		for ev := range events {
+			if ev.Kind == engine.EventStepLog {
+				_, _ = fmt.Fprintln(out, ev.LogLine)
+			}
+		}
+	}()
+
+	rec := engine.Execute(context.Background(), engine.Options{
+		Steps:      steps,
+		Selected:   sel,
+		Parallel:   false,
+		MaxWorkers: 1,
+		Verbose:    true,
+		Events:     events,
+		Shared:     shared,
+		Config:     r.cfg,
+		Runner:     r.execRunner,
+		Sudo:       r.sudoMgr,
+		RunStart:   time.Now(),
+	})
+	close(events)
+
+	anyFail := false
+	for _, st := range rec.Steps {
+		if sel[st.ID] {
+			r.res.Records = append(r.res.Records, st)
+			if st.Status == state.StatusFail || st.Status == state.StatusWarn {
+				anyFail = true
+			}
+		}
+	}
+	if anyFail {
+		_, _ = fmt.Fprintf(out, "\nFinished with warnings/errors. Press Enter to return to macup report…")
+		_, _ = bufio.NewReader(r.stdin).ReadString('\n')
+	}
+	return nil
 }
 
 // ---- Subcommands ----
@@ -360,7 +585,7 @@ func cmdConfig(cfg *config.Config, args []string) int {
 	}
 }
 
-func cmdLast(store *state.Store, fl cliFlags) int {
+func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, fl cliFlags) int {
 	n := fl.lastN
 	if n < 1 {
 		n = 1
@@ -390,10 +615,33 @@ func cmdLast(store *state.Store, fl cliFlags) int {
 		return 0
 	}
 	if fl.md {
-		fmt.Print(ui.RenderReport(rec, ui.ReportOptions{Width: 99, Mode: ui.ModeMD, Full: true}))
+		fmt.Print(ui.RenderReport(rec, ui.ReportOptions{Width: 100, Mode: ui.ModeMD, Full: true}))
 		return 0
 	}
+
 	mode := detectRenderMode(fl)
+	staticRequested := fl.plain || fl.full || fl.noStay || fl.cardMode != "auto"
+	canInteractive := mode != ui.ModeASCII && !staticRequested &&
+		term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+
+	if canInteractive {
+		sudoMgr := runner.NewSudoManager(cfg.PAMDir, cfg.BrewSudoReset, cfg.PreferTouchID, false)
+		defer sudoMgr.Stop()
+		var actions ui.ReportActions
+		if n == 1 {
+			actions = buildReportActions(cfg, store, execRunner, brew, nil, sudoMgr)
+		} else {
+			// Historical run #2+: allow adopt/retry without clobbering last-run.json.
+			actions = buildReportActions(cfg, store, execRunner, brew, nil, sudoMgr)
+			actions.PersistRun = nil
+		}
+		w, h, _ := term.GetSize(int(os.Stdout.Fd()))
+		rm := ui.NewReportModel(rec, ui.NewTheme(mode), w, h, actions)
+		prog := tea.NewProgram(rm, tea.WithAltScreen())
+		_, _ = prog.Run()
+		return 0
+	}
+
 	fmt.Print(ui.RenderReport(rec, ui.ReportOptions{
 		Width:    termWidth() - 1,
 		Mode:     mode,
@@ -570,8 +818,6 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		return 0
 	}
 
-	// Homebrew --adopt often runs `sudo chgrp`/`chmod` on existing /Applications/*.app bundles
-	// even for regular casks, so require either a valid sudo ticket or an interactive TTY upfront.
 	sudoMgr := runner.NewSudoManager(cfg.PAMDir, cfg.BrewSudoReset, cfg.PreferTouchID, theme.IsASCII())
 	if !sudoMgr.Valid() && !sudoMgr.IsTTY() {
 		fmt.Fprintln(os.Stderr, "macup adopt needs sudo in an interactive terminal (Homebrew adjusts /Applications ownership during --adopt).")
@@ -799,7 +1045,7 @@ func parseFlags(args []string) (cliFlags, error) {
 	}
 
 	knownSubcmds := map[string]bool{
-		"run": true, "check": true, "audit": true, "adopt": true,
+		"run": true, "check": true, "report": true, "audit": true, "adopt": true,
 		"snapshot": true, "providers": true, "history": true,
 		"last": true, "list": true, "touchid": true, "config": true,
 	}
@@ -862,6 +1108,8 @@ func parseFlags(args []string) (cliFlags, error) {
 			fl.serial = true
 		case arg == "--stay":
 			fl.stayOpen = true
+		case arg == "--no-stay":
+			fl.noStay = true
 		case arg == "--touchid":
 			fl.touchID = true
 		case arg == "--enable":
@@ -871,7 +1119,7 @@ func parseFlags(args []string) (cliFlags, error) {
 		case arg == "-h" || arg == "--help":
 			fl.help = true
 		default:
-			if fl.subcmd == "adopt" || fl.subcmd == "config" || fl.subcmd == "last" || fl.subcmd == "history" {
+			if fl.subcmd == "adopt" || fl.subcmd == "config" || fl.subcmd == "last" || fl.subcmd == "report" || fl.subcmd == "history" || fl.subcmd == "touchid" {
 				fl.subArgs = append(fl.subArgs, arg)
 			} else {
 				return fl, fmt.Errorf("unknown option %q", arg)
@@ -918,7 +1166,6 @@ func calcDAGTotalEst(steps []*engine.Step, sel map[string]bool, est map[string]i
 		}
 		return sum
 	}
-	// Critical-path estimate across lanes + wrapup barrier.
 	laneTotals := make(map[state.Lane]int)
 	for _, st := range steps {
 		if !sel[st.ID] {
@@ -926,10 +1173,8 @@ func calcDAGTotalEst(steps []*engine.Step, sel map[string]bool, est map[string]i
 		}
 		if st.Lane == state.LaneWrapup || st.Lane == state.LaneBrew {
 			laneTotals[st.Lane] += est[st.ID]
-		} else {
-			if est[st.ID] > laneTotals[st.Lane] {
-				laneTotals[st.Lane] = est[st.ID]
-			}
+		} else if est[st.ID] > laneTotals[st.Lane] {
+			laneTotals[st.Lane] = est[st.ID]
 		}
 	}
 	maxParallelLane := laneTotals[state.LaneBrew]
@@ -948,7 +1193,6 @@ func detectRebootNotice(logPath string) string {
 	if err != nil {
 		return ""
 	}
-	// Filter out macOS summary lines FIRST, then find first genuine reboot line (fixes v3.1 grep -m1 bug!).
 	for _, line := range strings.Split(string(data), "\n") {
 		if strings.Contains(line, "restart required)") || strings.Contains(line, "[macos-updates]") {
 			continue
@@ -1060,33 +1304,34 @@ func printUsage() {
 Usage: macup [command] [options]
 
 Commands:
-  (default)          Run full DAG-parallel update across all detected ecosystems
+  (default)          Run full DAG-parallel update -> Interactive 5-Tab Report Card
+  report [N]         Open the Interactive 5-Tab Report Card for run #N (default 1)
   check              Fast parallel read-only check of available updates (--dry-run)
   audit              Audit unmanaged /Applications, Sparkle updates, and stale nvm versions
-  adopt [cask...]    Adopt unmanaged /Applications apps into Homebrew Cask (--all | --dry-run)
+  adopt [cask...]    Adopt unmanaged /Applications apps into Homebrew Cask (--all | --force | --dry-run)
   snapshot           Export declarative snapshot.json + Brewfile
   providers          Show built-in, auto-discovered, and config.toml custom providers
   history            Show summary table of recent runs
-  last [N]           Re-render the Nth newest run report (--full, --md, --json)
+  last [N]           Open report #N (interactive on TTY; static with --full/--plain/--md/--json)
   config [init|path] Create or inspect ~/.config/macup/config.toml
-  touchid            Show how to enable Touch ID for sudo safely
+  touchid [--enable] Show or enable Touch ID first (with password fallback) for sudo
 
 Options:
   -n, --dry-run      Preview what would be updated without making changes
-  -i, --interactive  Pick steps with gum and keep TUI open after completion
+  -i, --interactive  Pick steps with gum, then open the interactive report
       --only LIST    Run only matching step numbers or IDs/names (comma-separated)
       --list         List active steps in order and exit
-      --last [N]     Show the Nth newest run report (default 1)
-      --full         Show every step, every change, and full time table
+      --last [N]     Open/print the Nth newest run report (default 1)
+      --full         Static full Bento report (every step, every change, full timings)
       --md           Output report as GitHub-flavored Markdown
       --json         Output structured JSON
-      --compact      Force compact summary card
-      --full-card    Force full summary card
-      --stay         Keep interactive TUI open at completion to inspect logs
+      --compact      Force compact Hero+KPI summary card
+      --full-card    Force full Bento summary card
+      --no-stay      Auto-exit after live run and print static Bento card (skip interactive report)
   -v, --verbose      Stream raw command output directly to terminal
       --plain        Pure 7-bit ASCII, no color, no TUI animation
       --serial       Disable DAG parallelism (run one step at a time)
-      --touchid      Print Touch ID sudo setup instructions
+      --touchid      Show Touch ID setup (add --enable to configure now)
       --version      Print version and exit
   -h, --help         Show this help
 

@@ -61,6 +61,7 @@ type Config struct {
 
 	// Behaviour & UX
 	PreferTouchID   bool `toml:"prefer_touchid"` // default true: Touch ID first, password fallback; offers 1-key setup if off
+	AutoExit        bool `toml:"auto_exit"`      // default false: transition into Interactive Report Card on finish
 	Notify          bool `toml:"notify"`
 	BrewSudoReset   bool `toml:"brew_sudo_reset"`
 	AutoSnapshot    bool `toml:"auto_snapshot"`
@@ -202,6 +203,7 @@ func (c *Config) applyEnv() {
 	envInt("MACUP_MAS_SECS", &c.MASTimeoutSec, 30)
 
 	envBool("MACUP_NOTIFY", &c.Notify)
+	envBool("MACUP_NO_STAY", &c.AutoExit)
 	envBool("MACUP_BREW_SUDO_RESET", &c.BrewSudoReset)
 	envStr("MACUP_BREW", &c.BrewBin)
 	envStr("MACUP_STATE_DIR", &c.StateDir)
@@ -316,6 +318,7 @@ mas_timeout_sec = 600
 
 # ---- Behaviour ----
 prefer_touchid = true              # Touch ID first, password fallback (offers 1-key setup if not yet enabled)
+auto_exit = false                  # true = exit immediately after live run instead of opening interactive report
 notify = true                      # macOS Notification Center alerts
 auto_snapshot = true               # write ~/.local/share/macup/snapshot.json + Brewfile after each run
 logs_keep = 15

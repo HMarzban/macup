@@ -1,0 +1,481 @@
+package ui
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/harvey/macup/internal/state"
+)
+
+// AttentionKind classifies unified actionable items in the Attention triage queue.
+type AttentionKind int
+
+const (
+	AttnFail AttentionKind = iota
+	AttnReboot
+	AttnWarn
+	AttnMacOS
+	AttnSparkle
+)
+
+// AttentionItem is a normalized, actionable entry for Needs Attention and Tab 3.
+type AttentionItem struct {
+	ID           string
+	Kind         AttentionKind
+	Severity     state.Status // fail | warn
+	StepID       string
+	StepName     string
+	Title        string
+	Detail       string
+	FixCommands  []string
+	HomebrewCask string // set for adoptable Sparkle apps
+	AppName      string // set for Sparkle apps
+	DownloadURL  string // optional Sparkle download URL
+	SizeText     string // macOS update size
+	Restart      bool
+	Resolved     bool
+	ResolvedNote string
+}
+
+type HealthRow struct {
+	Label string
+	Val   string
+	Kind  string // "" | "g" | "y" | "r"
+}
+
+func (h HealthRow) Style(t Theme) lipgloss.Style {
+	switch h.Kind {
+	case "g":
+		return t.Green
+	case "y":
+		return t.Yellow
+	case "r":
+		return t.Red
+	default:
+		return lipgloss.NewStyle()
+	}
+}
+
+// RunDigest is the single source of truth powering the Interactive Report TUI,
+// the Static Bento Card, the Compact Scrollback Receipt, and Markdown export.
+type RunDigest struct {
+	VerdictStatus   state.Status
+	VerdictPillText string
+	VerdictText     string
+	CountsText      string
+	PWText          string
+	StepSumSec      int
+	SpeedupRatio    float64
+
+	Groups          []string
+	ByGroup         map[string][]state.Change
+	TotalChanges    int
+	CurrentFiltered []state.CurrentItem
+	AllCurrent      []state.CurrentItem
+
+	AttentionSteps []state.StepRecord
+	AttentionItems []AttentionItem
+	UnresolvedAttn int
+
+	HealthMap  map[string]string
+	HealthRows []HealthRow
+	RanByDur   []state.StepRecord
+
+	OKCount   int
+	WarnCount int
+	FailCount int
+	SkipCount int
+}
+
+var preferredGroupOrder = []string{
+	"Homebrew", "Formulae", "Casks", "Greedy casks", "App Store", "Claude Code",
+	"Node (nvm)", "npm (nvm)", "npm (brew)", "Rust", "Cargo crates", "uv tools",
+	"pipx", "Go tools", "bun", "agy CLI", "Supabase CLI", "oh-my-zsh",
+	"VS Code extensions", "Cursor extensions",
+}
+
+// DigestRun computes the full structured digest for any RunRecord.
+func DigestRun(rec *state.RunRecord) RunDigest {
+	var d RunDigest
+	d.ByGroup = make(map[string][]state.Change)
+	d.HealthMap = make(map[string]string)
+
+	var gSeen []string
+	var hSeen []string
+
+	for _, st := range rec.Steps {
+		switch st.Status {
+		case state.StatusOK:
+			d.OKCount++
+		case state.StatusWarn:
+			d.WarnCount++
+		case state.StatusFail:
+			d.FailCount++
+		default:
+			d.SkipCount++
+		}
+		if st.Status != state.StatusSkip && st.Status != state.StatusPending {
+			d.RanByDur = append(d.RanByDur, st)
+			d.StepSumSec += st.DurationSec
+		}
+		if len(st.Problems) > 0 || len(st.MacOSUpdates) > 0 || len(st.SparkleUpdates) > 0 {
+			d.AttentionSteps = append(d.AttentionSteps, st)
+		}
+		for _, ch := range st.Changes {
+			if _, ok := d.ByGroup[ch.Group]; !ok {
+				gSeen = append(gSeen, ch.Group)
+			}
+			d.ByGroup[ch.Group] = append(d.ByGroup[ch.Group], ch)
+			d.TotalChanges++
+		}
+		d.AllCurrent = append(d.AllCurrent, st.Current...)
+		for _, h := range st.Health {
+			if _, exists := d.HealthMap[h.Key]; !exists {
+				hSeen = append(hSeen, h.Key)
+			}
+			d.HealthMap[h.Key] = h.Value
+		}
+	}
+
+	if rec.DurationSec > 0 && d.StepSumSec > rec.DurationSec+5 {
+		d.SpeedupRatio = float64(d.StepSumSec) / float64(rec.DurationSec)
+	}
+
+	sort.Slice(d.RanByDur, func(i, j int) bool {
+		if d.RanByDur[i].DurationSec != d.RanByDur[j].DurationSec {
+			return d.RanByDur[i].DurationSec > d.RanByDur[j].DurationSec
+		}
+		return d.RanByDur[i].Index < d.RanByDur[j].Index
+	})
+
+	inPref := make(map[string]bool)
+	for _, g := range preferredGroupOrder {
+		inPref[g] = true
+		if len(d.ByGroup[g]) > 0 {
+			d.Groups = append(d.Groups, g)
+		}
+	}
+	for _, g := range gSeen {
+		if !inPref[g] {
+			d.Groups = append(d.Groups, g)
+		}
+	}
+
+	// Build unified prioritized AttentionItems queue.
+	d.AttentionItems = buildAttentionItems(rec)
+	for _, it := range d.AttentionItems {
+		if !it.Resolved {
+			d.UnresolvedAttn++
+		}
+	}
+
+	// Verdict
+	switch {
+	case rec.Result == "interrupted":
+		d.VerdictStatus = state.StatusFail
+		d.VerdictPillText = "INTERRUPTED"
+		d.VerdictText = "Interrupted"
+		if len(rec.InterruptedIn) > 0 {
+			d.VerdictText += " during " + strings.Join(rec.InterruptedIn, ", ")
+		}
+	case len(rec.Failures) > 0 || rec.Result == "failed":
+		d.VerdictStatus = state.StatusFail
+		d.VerdictText = pluralStr(max1(len(rec.Failures)), "failure", "failures")
+		d.VerdictPillText = strings.ToUpper(d.VerdictText)
+		if len(rec.Warnings) > 0 {
+			d.VerdictText += ", " + pluralStr(len(rec.Warnings), "warning", "warnings")
+		}
+	case len(rec.Warnings) > 0 || rec.Result == "warnings":
+		d.VerdictStatus = state.StatusWarn
+		d.VerdictText = pluralStr(max1(len(rec.Warnings)), "warning", "warnings")
+		d.VerdictPillText = strings.ToUpper(d.VerdictText)
+	default:
+		d.VerdictStatus = state.StatusOK
+		if rec.DryRun {
+			d.VerdictText = "Check complete"
+			d.VerdictPillText = "CHECK COMPLETE"
+		} else {
+			d.VerdictText = "All good"
+			d.VerdictPillText = "ALL GOOD"
+		}
+	}
+
+	// Step counts line
+	partial := rec.SelectedSteps > 0 && rec.TotalSteps > 0 && rec.SelectedSteps < rec.TotalSteps
+	nns := 0
+	if partial {
+		nns = rec.TotalSteps - rec.SelectedSteps
+		if nns > d.SkipCount {
+			nns = d.SkipCount
+		}
+	}
+	headCnt := fmt.Sprintf("%d steps:", len(rec.Steps))
+	if partial {
+		headCnt = fmt.Sprintf("%d of %d steps:", rec.SelectedSteps, rec.TotalSteps)
+	}
+	cParts := []string{fmt.Sprintf("%d ok", d.OKCount)}
+	if d.WarnCount > 0 {
+		cParts = append(cParts, fmt.Sprintf("%d warn", d.WarnCount))
+	}
+	if d.FailCount > 0 {
+		cParts = append(cParts, fmt.Sprintf("%d fail", d.FailCount))
+	}
+	if d.SkipCount > nns {
+		cParts = append(cParts, fmt.Sprintf("%d skipped", d.SkipCount-nns))
+	}
+	d.CountsText = headCnt + " " + strings.Join(cParts, " · ")
+
+	if rec.PasswordCount > 0 {
+		times := fmt.Sprintf("%d times", rec.PasswordCount)
+		if rec.PasswordCount == 1 {
+			times = "once"
+		} else if rec.PasswordCount == 2 {
+			times = "twice"
+		}
+		d.PWText = "auth asked " + times
+	} else if rec.SudoNeeded {
+		d.PWText = "no password needed"
+	}
+	if len(rec.PasswordMaybe) > 0 {
+		if d.PWText != "" {
+			d.PWText += "; "
+		}
+		d.PWText += "brew may have asked again for " + strings.Join(rec.PasswordMaybe, ", ")
+	}
+
+	// Health rows
+	if rec.DiskAfterKiB > 0 {
+		t := formatGB(rec.DiskAfterKiB) + " free"
+		if rec.DiskBeforeKiB > 0 {
+			diff := rec.DiskAfterKiB - rec.DiskBeforeKiB
+			if diff >= 51200 {
+				t += " (+" + formatGB(diff) + ")"
+			} else if diff <= -51200 {
+				t += " (-" + formatGB(-diff) + ")"
+			}
+		}
+		d.HealthRows = append(d.HealthRows, HealthRow{Label: "Disk", Val: t})
+		var reclaimed []string
+		if v := d.HealthMap["brewfreed"]; v != "" {
+			reclaimed = append(reclaimed, "brew "+v)
+		}
+		if v := d.HealthMap["freed"]; v != "" {
+			reclaimed = append(reclaimed, "clean "+v)
+		}
+		if len(reclaimed) > 0 {
+			d.HealthRows = append(d.HealthRows, HealthRow{Label: "Freed", Val: strings.Join(reclaimed, " · "), Kind: "g"})
+		}
+	}
+	if v, ok := d.HealthMap["Homebrew"]; ok {
+		k := "y"
+		if strings.HasPrefix(v, "0 ") {
+			k = "g"
+		}
+		d.HealthRows = append(d.HealthRows, HealthRow{Label: "Homebrew", Val: v, Kind: k})
+	}
+	var dk []string
+	for _, k := range []string{"Docker", "Supabase"} {
+		if v := d.HealthMap[k]; v != "" {
+			dk = append(dk, v)
+		}
+	}
+	if len(dk) > 0 {
+		d.HealthRows = append(d.HealthRows, HealthRow{Label: "Docker", Val: strings.Join(dk, " · ")})
+	}
+
+	verKeys := []string{"Claude Code", "Node (nvm)", "Node (brew)", "npm (nvm)", "npm (brew)"}
+	vShown := make(map[string]bool)
+	var vPool []state.CurrentItem
+	for _, k := range verKeys {
+		v := d.HealthMap[k]
+		if v == "" && k == "npm (nvm)" {
+			for _, c := range d.AllCurrent {
+				if c.Name == k {
+					v = c.Version
+					break
+				}
+			}
+		}
+		if v == "" || len(d.ByGroup[k]) > 0 {
+			continue
+		}
+		vShown[k] = true
+		vPool = append(vPool, state.CurrentItem{Name: k, Version: v})
+	}
+	if merged := mergeVersionItems(vPool); len(merged) > 0 {
+		d.HealthRows = append(d.HealthRows, HealthRow{Label: "Versions", Val: strings.Join(merged, " · ")})
+	}
+
+	seenCur := make(map[string]bool)
+	for _, c := range d.AllCurrent {
+		if vShown[c.Name] || seenCur[c.Name] {
+			continue
+		}
+		seenCur[c.Name] = true
+		d.CurrentFiltered = append(d.CurrentFiltered, c)
+	}
+
+	doneH := map[string]bool{"freed": true, "brewfreed": true, "Homebrew": true, "Docker": true, "Supabase": true}
+	for _, k := range verKeys {
+		doneH[k] = true
+	}
+	for _, k := range hSeen {
+		if !doneH[k] {
+			d.HealthRows = append(d.HealthRows, HealthRow{Label: k, Val: d.HealthMap[k]})
+		}
+	}
+	return d
+}
+
+func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
+	var fails, reboots, warns, macos, sparkles []AttentionItem
+	seq := 0
+	nextID := func(prefix string) string {
+		seq++
+		return fmt.Sprintf("%s-%d", prefix, seq)
+	}
+
+	if rec.RebootNotice != "" {
+		reboots = append(reboots, AttentionItem{
+			ID:       nextID("reboot"),
+			Kind:     AttnReboot,
+			Severity: state.StatusWarn,
+			StepName: "Restart needed",
+			Title:    "Restart required",
+			Detail:   rec.RebootNotice,
+		})
+	}
+
+	for _, st := range rec.Steps {
+		fixes := collectFixes(st)
+
+		// Dedicated structured macOS updates.
+		if len(st.MacOSUpdates) > 0 {
+			for _, u := range st.MacOSUpdates {
+				nm := u.Name
+				if u.Version != "" && !strings.Contains(nm, u.Version) {
+					nm += " " + u.Version
+				}
+				sz := ""
+				if u.SizeKiB > 0 {
+					sz = formatGB(u.SizeKiB)
+				}
+				det := "macOS system update available"
+				if sz != "" {
+					det += " · " + sz
+				}
+				if u.Restart {
+					det += " · restart required"
+				}
+				macos = append(macos, AttentionItem{
+					ID:          nextID("macos"),
+					Kind:        AttnMacOS,
+					Severity:    state.StatusWarn,
+					StepID:      st.ID,
+					StepName:    st.ShortName,
+					Title:       nm,
+					Detail:      det,
+					SizeText:    sz,
+					Restart:     u.Restart,
+					FixCommands: []string{"System Settings -> General -> Software Update"},
+				})
+			}
+			continue
+		}
+
+		// Dedicated structured Sparkle unmanaged app updates.
+		if len(st.SparkleUpdates) > 0 {
+			for _, sp := range st.SparkleUpdates {
+				var spFixes []string
+				if sp.HomebrewCask != "" {
+					spFixes = append(spFixes, "macup adopt --force "+sp.HomebrewCask)
+				} else {
+					spFixes = append(spFixes, "Update inside "+sp.AppName)
+				}
+				sparkles = append(sparkles, AttentionItem{
+					ID:           nextID("sparkle"),
+					Kind:         AttnSparkle,
+					Severity:     state.StatusWarn,
+					StepID:       st.ID,
+					StepName:     st.ShortName,
+					AppName:      sp.AppName,
+					HomebrewCask: sp.HomebrewCask,
+					DownloadURL:  sp.DownloadURL,
+					Title:        fmt.Sprintf("%s %s -> %s", sp.AppName, sp.Current, sp.Latest),
+					Detail: func() string {
+						if sp.HomebrewCask != "" {
+							return fmt.Sprintf("Outside Brew/MAS — adopt into Homebrew cask '%s' to auto-update going forward", sp.HomebrewCask)
+						}
+						return "Outside Brew/MAS — update in-app via Sparkle"
+					}(),
+					FixCommands: spFixes,
+				})
+			}
+			continue
+		}
+
+		// Standard step failures & warnings.
+		for _, p := range st.Problems {
+			item := AttentionItem{
+				ID:          nextID(string(p.Severity)),
+				Severity:    p.Severity,
+				StepID:      st.ID,
+				StepName:    st.ShortName,
+				Title:       st.ShortName + ": " + p.Message,
+				Detail:      p.Message,
+				FixCommands: fixes,
+			}
+			if p.Severity == state.StatusFail {
+				item.Kind = AttnFail
+				fails = append(fails, item)
+			} else {
+				item.Kind = AttnWarn
+				warns = append(warns, item)
+			}
+		}
+	}
+
+	out := make([]AttentionItem, 0, len(fails)+len(reboots)+len(warns)+len(macos)+len(sparkles))
+	out = append(out, fails...)
+	out = append(out, reboots...)
+	out = append(out, warns...)
+	out = append(out, macos...)
+	out = append(out, sparkles...)
+	return out
+}
+
+// LoadStepLogsFromFile lazily parses `[stepID] <line>` entries from a saved run log
+// so Tab 5 (Logs) works identically on historical `macup report` / `macup --last` sessions.
+func LoadStepLogsFromFile(logPath string) (all []string, byStep map[string][]string) {
+	byStep = make(map[string][]string)
+	if logPath == "" {
+		return nil, byStep
+	}
+	f, err := os.Open(logPath)
+	if err != nil {
+		return nil, byStep
+	}
+	defer f.Close()
+
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := sc.Text()
+		// Stop before the appended static ASCII report card at the bottom of the log.
+		if strings.HasPrefix(line, " +- macup ") || strings.HasPrefix(line, " +--") || strings.HasPrefix(line, " ╭") {
+			break
+		}
+		all = append(all, line)
+		if strings.HasPrefix(line, "[") {
+			if closeIdx := strings.Index(line, "] "); closeIdx > 1 {
+				stepID := line[1:closeIdx]
+				byStep[stepID] = append(byStep[stepID], line[closeIdx+2:])
+			}
+		}
+	}
+	return all, byStep
+}

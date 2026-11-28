@@ -19,10 +19,26 @@ const (
 	ModeMD               // GitHub-flavored Markdown
 )
 
+// Theme defines macup's "Quiet Chrome, Loud Signal" adaptive palette.
 type Theme struct {
 	Mode RenderMode
 
-	Border    lipgloss.Style
+	// Structural chrome (quiet cool slate — never competes with semantic signal)
+	Border       lipgloss.Style
+	BorderFg     lipgloss.TerminalColor
+	BorderFocus  lipgloss.Style
+	BorderFocusC lipgloss.TerminalColor
+	BorderWarn   lipgloss.Style
+	BorderWarnC  lipgloss.TerminalColor
+	BorderDanger lipgloss.Style
+	BorderDangC  lipgloss.TerminalColor
+	Track        lipgloss.Style
+	Subtle       lipgloss.Style
+	Label        lipgloss.Style
+	HeroValue    lipgloss.Style
+	CardTitle    lipgloss.Style
+
+	// Core text & semantic colors
 	Title     lipgloss.Style
 	Bold      lipgloss.Style
 	Dim       lipgloss.Style
@@ -38,72 +54,164 @@ type Theme struct {
 	Blue      lipgloss.Style
 	LaneHdr   lipgloss.Style
 	Selected  lipgloss.Style
-	BadgePar  lipgloss.Style
-	BadgeDry  lipgloss.Style
 	DrawerBox lipgloss.Style
+
+	// Two-tier pill & tab system
+	PillOK      lipgloss.Style
+	PillWarn    lipgloss.Style
+	PillFail    lipgloss.Style
+	PillDry     lipgloss.Style
+	PillPar     lipgloss.Style
+	PillDryTag  lipgloss.Style
+	BadgePar    lipgloss.Style
+	BadgeDry    lipgloss.Style
+	TabActive   lipgloss.Style
+	TabInactive lipgloss.Style
+	ToastOK     lipgloss.Style
+	ToastWarn   lipgloss.Style
 }
 
 func NewTheme(mode RenderMode) Theme {
 	if mode != ModeColor {
 		plain := lipgloss.NewStyle()
+		bold := plain
+		rev := plain
+		if mode == ModeMono {
+			bold = lipgloss.NewStyle().Bold(true)
+			rev = lipgloss.NewStyle().Reverse(true)
+		}
 		return Theme{
-			Mode:      mode,
-			Border:    plain,
-			Title:     plain,
-			Bold:      plain,
-			Dim:       plain,
-			Green:     plain,
-			GreenBold: plain,
-			Yellow:    plain,
-			YellowB:   plain,
-			Red:       plain,
-			RedBold:   plain,
-			Cyan:      plain,
-			CyanBold:  plain,
-			Magenta:   plain,
-			Blue:      plain,
-			LaneHdr:   plain,
-			Selected:  plain,
-			BadgePar:  plain,
-			BadgeDry:  plain,
-			DrawerBox: plain,
+			Mode:        mode,
+			Border:      plain,
+			BorderFocus: bold,
+			BorderWarn:  bold,
+			BorderDanger: bold,
+			Track:       plain,
+			Subtle:      plain,
+			Label:       plain,
+			HeroValue:   bold,
+			CardTitle:   bold,
+			Title:       bold,
+			Bold:        bold,
+			Dim:         plain,
+			Green:       plain,
+			GreenBold:   bold,
+			Yellow:      plain,
+			YellowB:     bold,
+			Red:         plain,
+			RedBold:     bold,
+			Cyan:        plain,
+			CyanBold:    bold,
+			Magenta:     plain,
+			Blue:        plain,
+			LaneHdr:     bold,
+			Selected:    rev,
+			DrawerBox:   plain,
+			PillOK:      bold,
+			PillWarn:    bold,
+			PillFail:    bold,
+			PillDry:     bold,
+			PillPar:     plain,
+			PillDryTag:  plain,
+			BadgePar:    plain,
+			BadgeDry:    plain,
+			TabActive:   rev,
+			TabInactive: plain,
+			ToastOK:     bold,
+			ToastWarn:   bold,
 		}
 	}
 
-	cAccent := lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"}
-	cGreen := lipgloss.AdaptiveColor{Light: "#15803D", Dark: "#4ADE80"}
-	cYellow := lipgloss.AdaptiveColor{Light: "#B45309", Dark: "#FBBF24"}
-	cRed := lipgloss.AdaptiveColor{Light: "#B91C1C", Dark: "#F87171"}
-	cMagenta := lipgloss.AdaptiveColor{Light: "#9333EA", Dark: "#C084FC"}
+	cBorderSubtle := lipgloss.AdaptiveColor{Light: "#CBD5E1", Dark: "#334155"}
+	cBorderFocus := lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"}
+	cBorderWarn := lipgloss.AdaptiveColor{Light: "#F59E0B", Dark: "#92400E"}
+	cBorderDanger := lipgloss.AdaptiveColor{Light: "#FB7185", Dark: "#9F1239"}
+	cTrackMuted := lipgloss.AdaptiveColor{Light: "#CBD5E1", Dark: "#334155"}
+	cSurfaceElev := lipgloss.AdaptiveColor{Light: "#E0F2FE", Dark: "#1E293B"}
+	cTextPrimary := lipgloss.AdaptiveColor{Light: "#0F172A", Dark: "#F8FAFC"}
+	cTextMuted := lipgloss.AdaptiveColor{Light: "#64748B", Dark: "#94A3B8"}
+	cTextSubtle := lipgloss.AdaptiveColor{Light: "#94A3B8", Dark: "#64748B"}
+
+	cBrand := lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"}
+	cSuccess := lipgloss.AdaptiveColor{Light: "#059669", Dark: "#34D399"}
+	cWarning := lipgloss.AdaptiveColor{Light: "#D97706", Dark: "#FBBF24"}
+	cDanger := lipgloss.AdaptiveColor{Light: "#E11D48", Dark: "#FB7185"}
+	cParallel := lipgloss.AdaptiveColor{Light: "#7C3AED", Dark: "#A78BFA"}
 	cBlue := lipgloss.AdaptiveColor{Light: "#1D4ED8", Dark: "#60A5FA"}
-	cDim := lipgloss.AdaptiveColor{Light: "#6B7280", Dark: "#94A3B8"}
-	cSelBg := lipgloss.AdaptiveColor{Light: "#E0F2FE", Dark: "#1E293B"}
+
+	pillPar := lipgloss.NewStyle().Bold(true).
+		Foreground(cParallel).
+		Background(lipgloss.AdaptiveColor{Light: "#EDE9FE", Dark: "#2E1065"})
+	pillDryTag := lipgloss.NewStyle().Bold(true).
+		Foreground(lipgloss.AdaptiveColor{Light: "#B45309", Dark: "#FBBF24"}).
+		Background(lipgloss.AdaptiveColor{Light: "#FEF3C7", Dark: "#451A03"})
 
 	return Theme{
-		Mode:      mode,
-		Border:    lipgloss.NewStyle().Foreground(cAccent),
-		Title:     lipgloss.NewStyle().Bold(true).Foreground(cAccent),
+		Mode:         mode,
+		Border:       lipgloss.NewStyle().Foreground(cBorderSubtle),
+		BorderFg:     cBorderSubtle,
+		BorderFocus:  lipgloss.NewStyle().Foreground(cBorderFocus),
+		BorderFocusC: cBorderFocus,
+		BorderWarn:   lipgloss.NewStyle().Foreground(cBorderWarn),
+		BorderWarnC:  cBorderWarn,
+		BorderDanger: lipgloss.NewStyle().Foreground(cBorderDanger),
+		BorderDangC:  cBorderDanger,
+		Track:        lipgloss.NewStyle().Foreground(cTrackMuted),
+		Subtle:       lipgloss.NewStyle().Foreground(cTextSubtle),
+		Label:        lipgloss.NewStyle().Foreground(cTextMuted),
+		HeroValue:    lipgloss.NewStyle().Bold(true).Foreground(cTextPrimary),
+		CardTitle:    lipgloss.NewStyle().Bold(true).Foreground(cTextPrimary),
+
+		Title:     lipgloss.NewStyle().Bold(true).Foreground(cBrand),
 		Bold:      lipgloss.NewStyle().Bold(true),
-		Dim:       lipgloss.NewStyle().Foreground(cDim),
-		Green:     lipgloss.NewStyle().Foreground(cGreen),
-		GreenBold: lipgloss.NewStyle().Bold(true).Foreground(cGreen),
-		Yellow:    lipgloss.NewStyle().Foreground(cYellow),
-		YellowB:   lipgloss.NewStyle().Bold(true).Foreground(cYellow),
-		Red:       lipgloss.NewStyle().Foreground(cRed),
-		RedBold:   lipgloss.NewStyle().Bold(true).Foreground(cRed),
-		Cyan:      lipgloss.NewStyle().Foreground(cAccent),
-		CyanBold:  lipgloss.NewStyle().Bold(true).Foreground(cAccent),
-		Magenta:   lipgloss.NewStyle().Foreground(cMagenta),
+		Dim:       lipgloss.NewStyle().Foreground(cTextMuted),
+		Green:     lipgloss.NewStyle().Foreground(cSuccess),
+		GreenBold: lipgloss.NewStyle().Bold(true).Foreground(cSuccess),
+		Yellow:    lipgloss.NewStyle().Foreground(cWarning),
+		YellowB:   lipgloss.NewStyle().Bold(true).Foreground(cWarning),
+		Red:       lipgloss.NewStyle().Foreground(cDanger),
+		RedBold:   lipgloss.NewStyle().Bold(true).Foreground(cDanger),
+		Cyan:      lipgloss.NewStyle().Foreground(cBrand),
+		CyanBold:  lipgloss.NewStyle().Bold(true).Foreground(cBrand),
+		Magenta:   lipgloss.NewStyle().Foreground(cParallel),
 		Blue:      lipgloss.NewStyle().Foreground(cBlue),
-		LaneHdr:   lipgloss.NewStyle().Bold(true).Foreground(cAccent),
-		Selected:  lipgloss.NewStyle().Background(cSelBg),
-		BadgePar:  lipgloss.NewStyle().Bold(true).Foreground(cMagenta),
-		BadgeDry:  lipgloss.NewStyle().Bold(true).Foreground(cYellow),
-		DrawerBox: lipgloss.NewStyle().Border(lipgloss.NormalBorder(), false, false, false, true).BorderForeground(cAccent).PaddingLeft(1),
+		LaneHdr:   lipgloss.NewStyle().Bold(true).Foreground(cTextMuted),
+		Selected:  lipgloss.NewStyle().Background(cSurfaceElev),
+		DrawerBox: lipgloss.NewStyle().Border(lipgloss.NormalBorder(), false, false, false, true).BorderForeground(cBorderFocus).PaddingLeft(1),
+
+		PillOK: lipgloss.NewStyle().Bold(true).
+			Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#052E16"}).
+			Background(lipgloss.AdaptiveColor{Light: "#059669", Dark: "#10B981"}),
+		PillWarn: lipgloss.NewStyle().Bold(true).
+			Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#451A03"}).
+			Background(lipgloss.AdaptiveColor{Light: "#D97706", Dark: "#F59E0B"}),
+		PillFail: lipgloss.NewStyle().Bold(true).
+			Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#FFFFFF"}).
+			Background(lipgloss.AdaptiveColor{Light: "#E11D48", Dark: "#F43F5E"}),
+		PillDry: lipgloss.NewStyle().Bold(true).
+			Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#082F49"}).
+			Background(lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"}),
+		PillPar:     pillPar,
+		PillDryTag:  pillDryTag,
+		BadgePar:    pillPar,
+		BadgeDry:    pillDryTag,
+		TabActive:   lipgloss.NewStyle().Bold(true).Foreground(cBrand).Background(cSurfaceElev),
+		TabInactive: lipgloss.NewStyle().Foreground(cTextMuted),
+		ToastOK:     lipgloss.NewStyle().Bold(true).Foreground(cSuccess),
+		ToastWarn:   lipgloss.NewStyle().Bold(true).Foreground(cWarning),
 	}
 }
 
 func (t Theme) IsASCII() bool { return t.Mode == ModeASCII }
+
+// RenderPill formats a badge with solid/tinted padding in color mode, or [brackets] in mono/ASCII.
+func (t Theme) RenderPill(text string, style lipgloss.Style) string {
+	clean := SanitizeText(text, t.IsASCII())
+	if t.Mode == ModeColor {
+		return style.Render(" " + clean + " ")
+	}
+	return style.Render("[" + clean + "]")
+}
 
 func (t Theme) StatusGlyph(st state.Status) (glyph string, style lipgloss.Style) {
 	if t.IsASCII() {
@@ -138,8 +246,7 @@ func (t Theme) StatusGlyph(st state.Status) (glyph string, style lipgloss.Style)
 	}
 }
 
-// SanitizeText normalizes Unicode punctuation and arrows according to render mode.
-// Converts smart/curly quotes cleanly so macOS hostnames never become "Harvey?s MacBook".
+// SanitizeText normalizes smart quotes and glyphs cleanly for the active render mode.
 func SanitizeText(s string, ascii bool) string {
 	s = strings.NewReplacer(
 		"\u2018", "'", "\u2019", "'",
@@ -153,6 +260,22 @@ func SanitizeText(s string, ascii bool) string {
 			"›", ">",
 			"—", "-",
 			"–", "-",
+			"✦", "*",
+			"∥", "||",
+			"×", "x",
+			"▲", "+",
+			"▼", "-",
+			"━", "=",
+			"╸", "-",
+			"─", ".",
+			"═", "#",
+			"✔", "OK",
+			"✘", "XX",
+			"○", "--",
+			"▸", ">",
+			"▾", "v",
+			"◀", "<",
+			"▶", ">",
 		).Replace(s)
 		return strings.Map(func(r rune) rune {
 			if r >= 0x20 && r <= 0x7e {
@@ -197,9 +320,9 @@ func RenderProgressBar(done, total, width int, theme Theme) string {
 	filled := done * width / total
 	onCh, offCh := "━", "─"
 	if theme.IsASCII() {
-		onCh, offCh = "#", "-"
+		onCh, offCh = "=", "."
 	}
-	return theme.Cyan.Render(strings.Repeat(onCh, filled)) + theme.Dim.Render(strings.Repeat(offCh, width-filled))
+	return theme.Cyan.Render(strings.Repeat(onCh, filled)) + theme.Track.Render(strings.Repeat(offCh, width-filled))
 }
 
 // ColorizeArrows highlights the new version token after "->" / "→" in emerald green.
@@ -223,9 +346,11 @@ func ColorizeArrows(s string, theme Theme, baseStyle lipgloss.Style) string {
 			out.WriteString(baseStyle.Render(rest))
 			break
 		}
-		out.WriteString(baseStyle.Render(rest[:idx+len(arrow)]))
+		// Render prefix in baseStyle and arrow in Subtle so the emerald new version pops.
+		out.WriteString(baseStyle.Render(rest[:idx]))
+		out.WriteString(theme.Subtle.Render(arrow))
 		after := rest[idx+len(arrow):]
-		end := strings.IndexAny(after, ", \t")
+		end := strings.IndexAny(after, ", \t)")
 		if end < 0 {
 			out.WriteString(theme.Green.Render(after))
 			break
@@ -271,29 +396,62 @@ func OSCLink(url, label string, mode RenderMode) string {
 	return fmt.Sprintf("\x1b]8;;%s\x1b\\%s\x1b]8;;\x1b\\", url, label)
 }
 
+// ClipRunes truncates plain text cleanly to maxW display cells.
 func ClipRunes(s string, maxW int, ascii bool) string {
 	if maxW <= 0 {
 		return ""
 	}
-	r := []rune(s)
-	if len(r) <= maxW {
+	if lipgloss.Width(s) <= maxW {
 		return s
 	}
 	ell := "…"
 	if ascii {
 		ell = "~"
 	}
-	if maxW == 1 {
-		return ell
+	ellW := lipgloss.Width(ell)
+	if maxW <= ellW {
+		return ell[:maxW]
 	}
-	return string(r[:maxW-1]) + ell
+	var b strings.Builder
+	curW := 0
+	for _, r := range s {
+		rw := lipgloss.Width(string(r))
+		if curW+rw > maxW-ellW {
+			break
+		}
+		b.WriteRune(r)
+		curW += rw
+	}
+	b.WriteString(ell)
+	return b.String()
 }
 
+// PadRightRunes clips or right-pads plain text to exact display cell width.
 func PadRightRunes(s string, width int, ascii bool) string {
 	c := ClipRunes(s, width, ascii)
-	n := len([]rune(c))
-	if n < width {
-		return c + strings.Repeat(" ", width-n)
+	w := lipgloss.Width(c)
+	if w < width {
+		return c + strings.Repeat(" ", width-w)
 	}
 	return c
+}
+
+// PadRightStyled right-pads an already ANSI-styled string to exact display width.
+func PadRightStyled(s string, width int) string {
+	w := lipgloss.Width(s)
+	if w < width {
+		return s + strings.Repeat(" ", width-w)
+	}
+	return s
+}
+
+// FitLineLeftRight places left and right styled segments on one line of exact width.
+func FitLineLeftRight(left, right string, width int) string {
+	lw := lipgloss.Width(left)
+	rw := lipgloss.Width(right)
+	gap := width - lw - rw
+	if gap < 1 {
+		gap = 1
+	}
+	return left + strings.Repeat(" ", gap) + right
 }

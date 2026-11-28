@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -17,6 +16,7 @@ import (
 )
 
 type engineEventMsg engine.Event
+type RunReadyMsg struct{ Run *state.RunRecord }
 type tickMsg time.Time
 
 type filterMode int
@@ -56,10 +56,22 @@ type stepRowState struct {
 	LogLines  []string
 }
 
+type tuiPhase int
+
+const (
+	phaseLive tuiPhase = iota
+	phaseReport
+)
+
+// TUIModel is the unified two-phase Bubble Tea application:
+// Phase 1 (Live DAG Dashboard) -> seamlessly transitions in-place to
+// Phase 2 (Interactive 5-Tab Report Card) inside one alt-screen session!
 type TUIModel struct {
+	phase    tuiPhase
 	theme    Theme
 	spinner  spinner.Model
 	events   <-chan engine.Event
+	readyCh  <-chan *state.RunRecord
 	cancel   context.CancelFunc
 	runStart time.Time
 	host     string
@@ -68,24 +80,24 @@ type TUIModel struct {
 	dryRun   bool
 	parallel bool
 	estTotal int
+	actions  ReportActions
 
-	rows      []*stepRowState
-	rowByID   map[string]*stepRowState
-	cursor    int
-	scrollOff int
-	expanded  map[string]bool
-	fullLog   bool
-	logScroll int
-	filter    filterMode
-	pinAtEnd  bool
+	rows       []*stepRowState
+	rowByID    map[string]*stepRowState
+	cursor     int
+	expanded   map[string]bool
+	fullLog    bool
+	logScroll  int
+	filter     filterMode
+	autoExit   bool
+	finalizing bool
 
-	width  int
-	height int
-
+	width      int
+	height     int
 	done       bool
 	cancelling bool
-	copiedMsg  string
 	runRec     *state.RunRecord
+	report     ReportModel
 	quitting   bool
 }
 
@@ -96,6 +108,7 @@ type TUIConfig struct {
 	Est      map[string]int
 	EstTotal int
 	Events   <-chan engine.Event
+	ReadyCh  <-chan *state.RunRecord
 	Cancel   context.CancelFunc
 	RunStart time.Time
 	Host     string
@@ -103,7 +116,8 @@ type TUIConfig struct {
 	LogShort string
 	DryRun   bool
 	Parallel bool
-	StayOpen bool
+	AutoExit bool
+	Actions  ReportActions
 }
 
 func NewTUIModel(cfg TUIConfig) TUIModel {
@@ -137,9 +151,11 @@ func NewTUIModel(cfg TUIConfig) TUIModel {
 	}
 
 	return TUIModel{
+		phase:    phaseLive,
 		theme:    cfg.Theme,
 		spinner:  sp,
 		events:   cfg.Events,
+		readyCh:  cfg.ReadyCh,
 		cancel:   cfg.Cancel,
 		runStart: cfg.RunStart,
 		host:     cfg.Host,
@@ -148,10 +164,11 @@ func NewTUIModel(cfg TUIConfig) TUIModel {
 		dryRun:   cfg.DryRun,
 		parallel: cfg.Parallel,
 		estTotal: cfg.EstTotal,
+		actions:  cfg.Actions,
 		rows:     rows,
 		rowByID:  byID,
 		expanded: make(map[string]bool),
-		pinAtEnd: cfg.StayOpen,
+		autoExit: cfg.AutoExit,
 		width:    100,
 		height:   36,
 	}
@@ -167,6 +184,19 @@ func waitEvent(ch <-chan engine.Event) tea.Cmd {
 	}
 }
 
+func waitReady(ch <-chan *state.RunRecord) tea.Cmd {
+	if ch == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		rec, ok := <-ch
+		if !ok || rec == nil {
+			return nil
+		}
+		return RunReadyMsg{Run: rec}
+	}
+}
+
 func tickEvery() tea.Cmd {
 	return tea.Tick(250*time.Millisecond, func(t time.Time) tea.Msg {
 		return tickMsg(t)
@@ -174,10 +204,25 @@ func tickEvery() tea.Cmd {
 }
 
 func (m TUIModel) Init() tea.Cmd {
-	return tea.Batch(m.spinner.Tick, waitEvent(m.events), tickEvery())
+	return tea.Batch(m.spinner.Tick, waitEvent(m.events), waitReady(m.readyCh), tickEvery())
 }
 
 func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	// Delegate everything once transitioned into the Interactive Report phase!
+	if m.phase == phaseReport {
+		if ws, ok := msg.(tea.WindowSizeMsg); ok {
+			m.width = ws.Width
+			m.height = ws.Height
+		}
+		rm, cmd := m.report.Update(msg)
+		m.report = rm.(ReportModel)
+		m.runRec = m.report.Record()
+		if m.report.quitting {
+			m.quitting = true
+		}
+		return m, cmd
+	}
+
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -190,10 +235,31 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case tickMsg:
-		if m.done {
+		if m.done && !m.finalizing {
 			return m, nil
 		}
 		return m, tickEvery()
+
+	case RunReadyMsg:
+		m.done = true
+		m.finalizing = false
+		m.cancelling = false
+		m.runRec = msg.Run
+		// Preserve live in-memory LogLines on the finalized record for instant Tab 5 inspection.
+		for i := range m.runRec.Steps {
+			if r := m.rowByID[m.runRec.Steps[i].ID]; r != nil && len(m.runRec.Steps[i].LogLines) == 0 {
+				m.runRec.Steps[i].LogLines = r.LogLines
+			}
+		}
+		EmitOSCProgress(os.Stdout, 0, 0)
+		if m.autoExit || (m.runRec != nil && m.runRec.Result == "interrupted") {
+			m.quitting = true
+			return m, tea.Quit
+		}
+		// Seamless in-place transition to the 5-Tab Interactive Report Card!
+		m.report = NewReportModel(m.runRec, m.theme, m.width, m.height, m.actions)
+		m.phase = phaseReport
+		return m, m.report.Init()
 
 	case engineEventMsg:
 		ev := engine.Event(msg)
@@ -228,21 +294,25 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				r.Problems = ev.Record.Problems
 				r.Progress = nil
 			}
-			// Update native terminal progress bar (OSC 9;4).
 			doneN, selN := m.counts()
 			if selN > 0 {
 				EmitOSCProgress(os.Stdout, 1, doneN*100/selN)
 			}
 		case engine.EventRunDone:
 			m.done = true
-			m.cancelling = false
 			m.runRec = ev.Run
+			if m.readyCh != nil {
+				m.finalizing = true
+				return m, nil
+			}
 			EmitOSCProgress(os.Stdout, 0, 0)
-			if !m.pinAtEnd || (ev.Run != nil && ev.Run.Result == "interrupted") {
+			if m.autoExit || (ev.Run != nil && ev.Run.Result == "interrupted") {
 				m.quitting = true
 				return m, tea.Quit
 			}
-			return m, nil
+			m.report = NewReportModel(m.runRec, m.theme, m.width, m.height, m.actions)
+			m.phase = phaseReport
+			return m, m.report.Init()
 		}
 		return m, waitEvent(m.events)
 
@@ -270,15 +340,6 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.quitting = true
 			EmitOSCProgress(os.Stdout, 0, 0)
 			return m, tea.Quit
-		case "c":
-			if m.done && m.runRec != nil {
-				md := RenderReport(m.runRec, ReportOptions{Mode: ModeMD, Full: true})
-				cmd := exec.Command("pbcopy")
-				cmd.Stdin = strings.NewReader(md)
-				if cmd.Run() == nil {
-					m.copiedMsg = "Copied Markdown report to clipboard!"
-				}
-			}
 		case "up", "k":
 			if m.fullLog {
 				if m.logScroll > 0 {
@@ -309,17 +370,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.filter = (m.filter + 1) % 3
 			m.cursor = 0
 		case "p":
-			m.pinAtEnd = !m.pinAtEnd
-		case "o":
-			// Open macOS Software Update if updates were reported.
-			if m.done && m.runRec != nil {
-				for _, st := range m.runRec.Steps {
-					if len(st.MacOSUpdates) > 0 {
-						_ = exec.Command("open", "x-apple.systempreferences:com.apple.Software-Update-Settings.extension").Start()
-						break
-					}
-				}
-			}
+			m.autoExit = !m.autoExit
 		}
 	}
 	return m, nil
@@ -370,9 +421,13 @@ func (m TUIModel) View() string {
 	if m.quitting {
 		return ""
 	}
+	if m.phase == phaseReport {
+		return m.report.View()
+	}
+
 	w := m.width
-	if w > 122 {
-		w = 122
+	if w > 120 {
+		w = 120
 	}
 	if w < 60 {
 		w = 60
@@ -381,7 +436,6 @@ func (m TUIModel) View() string {
 
 	var b strings.Builder
 
-	// ---- Header box ----
 	doneN, selN := m.counts()
 	runningN := m.runningCount()
 	elapsed := int(time.Since(m.runStart).Seconds())
@@ -399,16 +453,19 @@ func (m TUIModel) View() string {
 	titleLine := m.theme.Title.Render(SanitizeText(strings.Join(titleParts, " · "), m.theme.IsASCII()))
 	badges := ""
 	if m.dryRun {
-		badges += "  " + m.theme.BadgeDry.Render("[DRY RUN]")
+		badges += "  " + m.theme.RenderPill("DRY RUN", m.theme.PillDryTag)
 	}
-	if m.cancelling {
-		badges += "  " + m.theme.YellowB.Render("⏹ stopping…")
-	} else if runningN > 1 {
-		badges += "  " + m.theme.BadgePar.Render(fmt.Sprintf("⚡ %d parallel", runningN))
-	} else if runningN == 1 {
+	switch {
+	case m.cancelling:
+		badges += "  " + m.theme.RenderPill("STOPPING…", m.theme.PillWarn)
+	case m.finalizing:
+		badges += "  " + m.theme.Cyan.Render(m.spinner.View()+" finalizing report…")
+	case runningN > 1:
+		badges += "  " + m.theme.RenderPill(fmt.Sprintf("∥ %d parallel", runningN), m.theme.PillPar)
+	case runningN == 1:
 		badges += "  " + m.theme.Cyan.Render("● 1 running")
-	} else if m.done {
-		badges += "  " + m.theme.GreenBold.Render("✔ finished")
+	case m.done:
+		badges += "  " + m.theme.RenderPill("✔ FINISHED", m.theme.PillOK)
 	}
 
 	bar := RenderProgressBar(doneN, selN, 26, m.theme)
@@ -425,16 +482,16 @@ func (m TUIModel) View() string {
 		m.theme.Dim.Render(fmt.Sprintf("· %s elapsed%s · log %s", FormatDur(elapsed), etaStr, m.logShort)),
 	)
 
-	hdrBox := lipgloss.NewStyle().
+	hdrStyle := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"}).
-		Width(innerW).
-		Padding(0, 1).
-		Render(titleLine + badges + "\n" + progLine)
-	b.WriteString(hdrBox)
+		Width(w - 2).
+		Padding(0, 1)
+	if m.theme.Mode == ModeColor {
+		hdrStyle = hdrStyle.BorderForeground(m.theme.BorderFg)
+	}
+	b.WriteString(hdrStyle.Render(titleLine + badges + "\n" + progLine))
 	b.WriteString("\n")
 
-	// ---- Full-screen log viewer mode ----
 	vis := m.visibleRows()
 	if m.fullLog && len(vis) > 0 {
 		idx := m.cursor
@@ -467,10 +524,9 @@ func (m TUIModel) View() string {
 		return b.String()
 	}
 
-	// ---- Build step + lane lines ----
 	type renderedLine struct {
 		text      string
-		rowCursor int // >=0 if this line corresponds to vis[rowCursor]
+		rowCursor int
 	}
 	var body []renderedLine
 	var lastLane state.Lane
@@ -497,13 +553,11 @@ func (m TUIModel) View() string {
 		}
 
 		var glyph string
-		var gStyle lipgloss.Style
 		if r.Status == state.StatusRunning {
 			glyph = m.spinner.View()
-			gStyle = lipgloss.NewStyle()
 		} else {
-			glyph, gStyle = m.theme.StatusGlyph(r.Status)
-			glyph = gStyle.Render(glyph)
+			g, gStyle := m.theme.StatusGlyph(r.Status)
+			glyph = gStyle.Render(g)
 		}
 
 		nn := m.theme.Dim.Render(fmt.Sprintf("%02d", r.Index))
@@ -559,7 +613,6 @@ func (m TUIModel) View() string {
 		}
 		body = append(body, renderedLine{text: line, rowCursor: idx})
 
-		// Sub-progress bar for active downloads/batches (e.g. Homebrew 6-worker sliding pool!).
 		if r.Status == state.StatusRunning && r.Progress != nil && r.Progress.Total > 0 {
 			p := r.Progress
 			subBar := RenderProgressBar(p.Current, p.Total, 16, m.theme)
@@ -571,7 +624,6 @@ func (m TUIModel) View() string {
 			body = append(body, renderedLine{text: subTxt, rowCursor: -1})
 		}
 
-		// Inline expandable live log drawer!
 		if m.expanded[r.ID] {
 			logs := r.LogLines
 			if len(logs) == 0 {
@@ -594,7 +646,6 @@ func (m TUIModel) View() string {
 		}
 	}
 
-	// ---- Viewport clipping (keeps cursor always visible on any terminal height) ----
 	availH := m.height - 7
 	if availH < 5 {
 		availH = 5
@@ -634,18 +685,16 @@ func (m TUIModel) footerBar(w int) string {
 	if m.cancelling {
 		return m.theme.Yellow.Render(" Stopping running steps cleanly and saving finished results…")
 	}
-	pinTxt := "off"
-	if m.pinAtEnd {
-		pinTxt = "stay"
+	if m.finalizing {
+		return m.theme.Cyan.Render(" Finalizing snapshot & preparing interactive report…")
 	}
-	keys := fmt.Sprintf(" ↑/↓ select · Enter logs · l full-log · f filter[%s] · p pin[%s] · q quit", m.filter.label(), pinTxt)
-	if m.done {
-		if m.copiedMsg != "" {
-			return m.theme.Green.Render(" ✔ " + m.copiedMsg + "  (q exit & print card)")
-		}
-		keys = " ✔ Done! ↑/↓ inspect · Enter/l logs · c copy md · o Software Update · q exit & print card"
+	exitTxt := "report"
+	if m.autoExit {
+		exitTxt = "auto-exit"
 	}
-	return m.theme.Dim.Render(ClipRunes(keys, w, m.theme.IsASCII()))
+	keys := fmt.Sprintf(" ↑/↓ select · Enter logs · l full-log · f filter[%s] · p on-finish[%s] · q cancel", m.filter.label(), exitTxt)
+	return m.theme.Subtle.Render(ClipRunes(keys, w, m.theme.IsASCII()))
 }
 
 func (m TUIModel) Result() *state.RunRecord { return m.runRec }
+func (m TUIModel) OpenedReport() bool       { return m.phase == phaseReport }
