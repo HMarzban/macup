@@ -48,6 +48,13 @@ type batchAdoptDoneMsg struct {
 	err     error
 }
 
+// AdoptTarget describes one selected unmanaged app queued for Homebrew Cask approval.
+type AdoptTarget struct {
+	AppName  string
+	Cask     string
+	Outdated bool
+}
+
 // BatchAdoptExecResult holds the outcome of adopting multiple selected apps from Tab 6.
 type BatchAdoptExecResult struct {
 	Adopted []string
@@ -131,14 +138,63 @@ func (m ReportModel) filteredApps() []state.UnmanagedApp {
 	return out
 }
 
-func (m ReportModel) selectedAppCasks() (names []string, casks []string) {
+func (m ReportModel) selectedAppTargets() []AdoptTarget {
+	var out []AdoptTarget
 	for _, a := range m.appsList {
 		if a.HomebrewCask != "" && m.appsSelected[a.HomebrewCask] && !m.appsAdopted[a.HomebrewCask] {
-			names = append(names, a.Name)
-			casks = append(casks, a.HomebrewCask)
+			out = append(out, AdoptTarget{
+				AppName:  a.Name,
+				Cask:     a.HomebrewCask,
+				Outdated: a.Outdated,
+			})
 		}
 	}
-	return names, casks
+	return out
+}
+
+func (m ReportModel) buildAppsApproveConfirm(apps []state.UnmanagedApp) (ReportModel, tea.Cmd) {
+	targets := m.selectedAppTargets()
+	if len(targets) == 0 && m.appsCursor >= 0 && m.appsCursor < len(apps) {
+		a := apps[m.appsCursor]
+		if a.HomebrewCask != "" && !m.appsAdopted[a.HomebrewCask] {
+			targets = []AdoptTarget{{AppName: a.Name, Cask: a.HomebrewCask, Outdated: a.Outdated}}
+		}
+	}
+	if len(targets) == 0 {
+		return m, m.setToast("Select at least one adoptable app with Space first", true)
+	}
+	if len(targets) == 1 {
+		t := targets[0]
+		prompt := fmt.Sprintf("Approve %s (%s) into Homebrew?  [y] adopt & auto-manage  [f] force update  [n/Esc]", t.AppName, t.Cask)
+		if t.Outdated {
+			prompt = fmt.Sprintf("Approve & update %s (%s) via Homebrew?  [y] update & auto-manage  [a] link only  [n/Esc]", t.AppName, t.Cask)
+		}
+		m.confirm = confirmState{
+			kind:     confirmAdopt,
+			appName:  t.AppName,
+			cask:     t.Cask,
+			outdated: t.Outdated,
+			prompt:   prompt,
+		}
+		return m, nil
+	}
+	outdatedN := 0
+	for _, t := range targets {
+		if t.Outdated {
+			outdatedN++
+		}
+	}
+	detail := ""
+	if outdatedN > 0 {
+		detail = fmt.Sprintf(" (%d outdated)", outdatedN)
+	}
+	m.confirm = confirmState{
+		kind:    confirmBatchAdopt,
+		targets: targets,
+		appName: fmt.Sprintf("%d apps", len(targets)),
+		prompt:  fmt.Sprintf("Approve %d apps into Homebrew%s?  [y] smart update+adopt  [f] force update all  [n/Esc]", len(targets), detail),
+	}
+	return m, nil
 }
 
 func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -156,7 +212,19 @@ func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.appsScroll = 0
 	case "R":
 		return m, m.ensureAppsLoadedCmd(true)
-	case " ", "enter":
+	case " ":
+		if m.appsCursor >= 0 && m.appsCursor < len(apps) {
+			a := apps[m.appsCursor]
+			if a.HomebrewCask != "" && !m.appsAdopted[a.HomebrewCask] {
+				m.appsSelected[a.HomebrewCask] = !m.appsSelected[a.HomebrewCask]
+			}
+		}
+	case "enter":
+		// When >=1 apps are checked, Enter immediately opens Approve & Update (intuitive!);
+		// when 0 are checked, Enter toggles the current row.
+		if len(m.selectedAppTargets()) > 0 {
+			return m.buildAppsApproveConfirm(apps)
+		}
 		if m.appsCursor >= 0 && m.appsCursor < len(apps) {
 			a := apps[m.appsCursor]
 			if a.HomebrewCask != "" && !m.appsAdopted[a.HomebrewCask] {
@@ -182,34 +250,7 @@ func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case "a":
-		names, casks := m.selectedAppCasks()
-		if len(casks) == 0 && m.appsCursor >= 0 && m.appsCursor < len(apps) {
-			a := apps[m.appsCursor]
-			if a.HomebrewCask != "" && !m.appsAdopted[a.HomebrewCask] {
-				names = []string{a.Name}
-				casks = []string{a.HomebrewCask}
-			}
-		}
-		if len(casks) == 0 {
-			return m, m.setToast("Select at least one adoptable app with Space first", true)
-		}
-		if len(casks) == 1 {
-			m.confirm = confirmState{
-				kind:    confirmAdopt,
-				appName: names[0],
-				cask:    casks[0],
-				prompt:  fmt.Sprintf("Adopt %s (%s)?  [y] --adopt  [f] --force  [n/Esc] cancel", names[0], casks[0]),
-			}
-			return m, nil
-		}
-		// Keep confirmation keys compact so they NEVER clip off 80-col terminals!
-		m.confirm = confirmState{
-			kind:    confirmBatchAdopt,
-			casks:   casks,
-			appName: fmt.Sprintf("%d apps", len(casks)),
-			prompt:  fmt.Sprintf("Adopt %d selected apps?  [y] --adopt  [f] --force (upgrade)  [n/Esc] cancel", len(casks)),
-		}
-		return m, nil
+		return m.buildAppsApproveConfirm(apps)
 	case "y":
 		if m.appsCursor >= 0 && m.appsCursor < len(apps) && apps[m.appsCursor].HomebrewCask != "" {
 			cmd := "macup adopt --force " + apps[m.appsCursor].HomebrewCask
@@ -251,7 +292,7 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 			outdatedN++
 		}
 	}
-	_, selCasks := m.selectedAppCasks()
+	selTargets := m.selectedAppTargets()
 
 	var lines []string
 	filterLabel := m.theme.CyanBold.Render(m.appsFilter.label())
@@ -264,9 +305,9 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 	if m.query != "" && !m.searching {
 		filterTxt += "  " + m.theme.Yellow.Render(fmt.Sprintf("%s %q", ic.Search, m.query))
 	}
-	cta := m.theme.Dim.Render("Space select · a adopt")
-	if len(selCasks) > 0 {
-		cta = m.theme.RenderPill(fmt.Sprintf("a  Adopt Selected (%d)", len(selCasks)), m.theme.PillOK)
+	cta := m.theme.Dim.Render("Space select · a approve & update")
+	if len(selTargets) > 0 {
+		cta = m.theme.RenderPill(fmt.Sprintf("Enter/a  Approve & Update (%d)", len(selTargets)), m.theme.PillOK)
 	}
 	lines = append(lines, FitLineLeftRight(filterTxt, cta, iw))
 	lines = append(lines, "")
@@ -361,7 +402,7 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 		spRaw := "—"
 		spSty := m.theme.Subtle
 		if adopted {
-			spRaw = IconPrefix(ic.StatusOK, "managed")
+			spRaw = IconPrefix(ic.StatusOK, "auto-updates")
 			spSty = m.theme.Green
 		} else if a.Outdated && a.Latest != "" {
 			spRaw = IconPrefix(ic.Arrow, a.Latest)

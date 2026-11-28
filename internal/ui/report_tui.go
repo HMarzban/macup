@@ -67,7 +67,7 @@ type DeferredUpgradeExecResult struct {
 // ReportActions injects executable callbacks from cmd/macup without coupling ui to providers/runner.
 type ReportActions struct {
 	BuildAdoptExec           func(appName, cask string, force bool) (tea.ExecCommand, *AdoptExecResult)
-	BuildBatchAdoptExec      func(casks []string, force bool) (tea.ExecCommand, *BatchAdoptExecResult)
+	BuildBatchAdoptExec      func(targets []AdoptTarget, forceAll bool) (tea.ExecCommand, *BatchAdoptExecResult)
 	BuildRetryExec           func(stepIDs []string) (tea.ExecCommand, *RetryExecResult)
 	BuildDeferredUpgradeExec func(appName, cask string) (tea.ExecCommand, *DeferredUpgradeExecResult)
 	PinPackage               func(group, name string) (string, error)
@@ -111,7 +111,8 @@ type confirmState struct {
 	prompt   string
 	appName  string
 	cask     string
-	casks    []string
+	outdated bool
+	targets  []AdoptTarget
 	stepIDs  []string
 	pinGroup string
 	pinPkg   string
@@ -446,10 +447,10 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
 				m.actions.PersistRun(m.rec)
 			}
-			return m, m.setToast("✔ Adopted "+msg.res.AppName+" ("+msg.res.Cask+") into Homebrew Cask", false)
+			return m, m.setToast("✔ Approved "+msg.res.AppName+" into Homebrew — future macup runs will auto-update it", false)
 		}
 		if msg.res.VersionMismatch {
-			return m, m.setToast("Version mismatch for "+msg.res.AppName+" — press [a] then [f] to adopt with --force", true)
+			return m, m.setToast("Version mismatch for "+msg.res.AppName+" — press [a] then [f] to force-update & adopt", true)
 		}
 		return m, m.setToast("Adopt failed for "+msg.res.AppName+": "+msg.res.Err.Error(), true)
 
@@ -461,10 +462,10 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.actions.PersistRun(m.rec)
 		}
 		if len(msg.adopted) > 0 && len(msg.failed) == 0 {
-			return m, m.setToast(fmt.Sprintf("✔ Adopted %d apps into Homebrew Cask", len(msg.adopted)), false)
+			return m, m.setToast(fmt.Sprintf("✔ Approved %d %s into Homebrew — future macup runs will auto-update them", len(msg.adopted), pluralWord(len(msg.adopted), "app", "apps")), false)
 		}
 		if len(msg.adopted) > 0 {
-			return m, m.setToast(fmt.Sprintf("Adopted %d apps; %d failed (%s)", len(msg.adopted), len(msg.failed), strings.Join(msg.failed, ", ")), true)
+			return m, m.setToast(fmt.Sprintf("Approved %d into Homebrew; %d skipped/failed (%s)", len(msg.adopted), len(msg.failed), strings.Join(msg.failed, ", ")), true)
 		}
 		if msg.err != nil {
 			return m, m.setToast("Batch adopt failed: "+msg.err.Error(), true)
@@ -777,7 +778,8 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.actions.BuildAdoptExec == nil {
 				return m, m.setToast("Adopt action unavailable in this mode", true)
 			}
-			execCmd, res := m.actions.BuildAdoptExec(c.appName, c.cask, false)
+			// Smart default: if outdated, update+manage (--force); if current, link cleanly (--adopt).
+			execCmd, res := m.actions.BuildAdoptExec(c.appName, c.cask, c.outdated)
 			return m, tea.Exec(execCmd, func(err error) tea.Msg {
 				if err != nil && res.Err == nil {
 					res.Err = err
@@ -788,7 +790,7 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.actions.BuildBatchAdoptExec == nil {
 				return m, m.setToast("Batch adopt action unavailable in this mode", true)
 			}
-			execCmd, res := m.actions.BuildBatchAdoptExec(c.casks, false)
+			execCmd, res := m.actions.BuildBatchAdoptExec(c.targets, false)
 			return m, tea.Exec(execCmd, func(err error) tea.Msg {
 				if err != nil && res.Err == nil {
 					res.Err = err
@@ -827,6 +829,17 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return pinDoneMsg{msg: out, err: err}
 			}
 		}
+	case "a", "A":
+		if c.kind == confirmAdopt && m.actions.BuildAdoptExec != nil {
+			m.confirm = confirmState{}
+			execCmd, res := m.actions.BuildAdoptExec(c.appName, c.cask, false)
+			return m, tea.Exec(execCmd, func(err error) tea.Msg {
+				if err != nil && res.Err == nil {
+					res.Err = err
+				}
+				return adoptDoneMsg{res: res}
+			})
+		}
 	case "f", "F":
 		if c.kind == confirmAdopt && m.actions.BuildAdoptExec != nil {
 			m.confirm = confirmState{}
@@ -840,7 +853,7 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if c.kind == confirmBatchAdopt && m.actions.BuildBatchAdoptExec != nil {
 			m.confirm = confirmState{}
-			execCmd, res := m.actions.BuildBatchAdoptExec(c.casks, true)
+			execCmd, res := m.actions.BuildBatchAdoptExec(c.targets, true)
 			return m, tea.Exec(execCmd, func(err error) tea.Msg {
 				if err != nil && res.Err == nil {
 					res.Err = err

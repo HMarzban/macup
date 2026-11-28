@@ -160,7 +160,7 @@ func NerdIcons() IconSet {
 		StatusWarn:     "\uF421", // nf-oct-alert
 		StatusFail:     "\uF467", // nf-oct-x
 		StatusRunning:  "\uEA77", // nf-cod-sync
-		StatusPending:  "\uF444", // nf-oct-primitive_dot (v2+v3 universal)
+		StatusPending:  "\uF10C", // nf-fa-circle_o (lightweight hollow ring, v2+v3 universal)
 		StatusSkip:     "\uF517", // nf-oct-skip
 		StatusDeferred: "\uF28C", // nf-fa-pause_circle_o
 		StatusParallel: "\uEB56", // nf-cod-split_horizontal

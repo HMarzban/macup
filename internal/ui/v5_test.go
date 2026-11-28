@@ -356,3 +356,62 @@ func TestV52AllNineUXUpgrades(t *testing.T) {
 		t.Fatalf("expected clicking Live DAG row at Y=9 to focus step 1, got cursor=%d userMoved=%v", tm.cursor, tm.userMovedCursor)
 	}
 }
+
+func TestAdaptiveWarmNeonContrastAndAppsEnterApprove(t *testing.T) {
+	defer SetTerminalBgOverride("")
+	for _, tc := range []struct {
+		name string
+		hex  string
+		dark bool
+	}{
+		{"pitch-black", "#000000", true},
+		{"midnight", "#0B1120", true},
+		{"iterm-slate", "#262A33", true},
+		{"nord-slate", "#2E3440", true},
+		{"light", "#F8FAFC", false},
+	} {
+		SetTerminalBgOverride(tc.hex)
+		bg := DetectTerminalBgRGB(nil)
+		pal := buildAdaptivePalette(bg)
+		bdr, _ := parseHexRGB(string(pal.borderSubtle))
+		hair, _ := parseHexRGB(string(pal.hairline))
+		foc, _ := parseHexRGB(string(pal.borderFocus))
+		row, _ := parseHexRGB(string(pal.surfaceRow))
+
+		if cr := contrastRatio(bdr, bg); cr < 2.1 {
+			t.Errorf("%s: borderSubtle %s vs bg %s contrast %.2f < 2.1", tc.name, bdr.hex(), bg.hex(), cr)
+		}
+		if cr := contrastRatio(hair, bg); cr < 1.48 {
+			t.Errorf("%s: hairline %s vs bg %s contrast %.2f < 1.48", tc.name, hair.hex(), bg.hex(), cr)
+		}
+		if cr := contrastRatio(foc, bg); cr < 4.0 {
+			t.Errorf("%s: borderFocus %s vs bg %s contrast %.2f < 4.0", tc.name, foc.hex(), bg.hex(), cr)
+		}
+		if tc.dark && row.relLuminance() <= bg.relLuminance() {
+			t.Errorf("%s: dark surfaceRow %s must be lighter than bg %s", tc.name, row.hex(), bg.hex())
+		}
+	}
+
+	// Verify Tab 6 Apps: Space selects apps, then Enter immediately triggers Approve & Update!
+	SetTerminalBgOverride("#262A33")
+	theme := NewThemeWithIcons(ModeColor, IconNerd)
+	rec := &state.RunRecord{Version: "5.1.0", Result: "ok", DurationSec: 6}
+	apps := []state.UnmanagedApp{
+		{Name: "Muse", Version: "8.0", Latest: "14.1", Outdated: true, HasSparkle: true, HomebrewCask: "muse"},
+		{Name: "Antigravity", Version: "2.36.0", Latest: "2.36.0", Outdated: false, HomebrewCask: "antigravity"},
+	}
+	rm := NewReportModel(rec, theme, 122, 36, ReportActions{PreloadedApps: apps})
+	var mod tea.Model = rm
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'6'}})
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyDown})
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	rm = mod.(ReportModel)
+	if rm.confirm.kind != confirmBatchAdopt || len(rm.confirm.targets) != 2 {
+		t.Fatalf("expected Enter with 2 selected apps to open confirmBatchAdopt with 2 targets, got kind=%d targets=%d", rm.confirm.kind, len(rm.confirm.targets))
+	}
+	if !rm.confirm.targets[0].Outdated || rm.confirm.targets[1].Outdated {
+		t.Fatalf("expected target Outdated flags [true, false], got %+v", rm.confirm.targets)
+	}
+}

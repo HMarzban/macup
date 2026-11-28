@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"io"
 	"math"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 )
@@ -179,11 +180,14 @@ func parseBinaryPlist(data []byte) (any, bool) {
 				if !isStr {
 					continue
 				}
-				// Only recursively decode keys relevant to iTerm2 font inspection at depth 0/1 to stay sub-ms!
+				// Only recursively decode keys relevant to iTerm2 font & background color inspection to stay sub-ms!
 				if depth == 0 && ks != "Default Bookmark Guid" && ks != "New Bookmarks" {
 					continue
 				}
-				if depth == 2 && ks != "Name" && ks != "Guid" && ks != "Normal Font" && ks != "Non Ascii Font" && ks != "Use Non-ASCII Font" {
+				if depth == 2 && ks != "Name" && ks != "Guid" && ks != "Normal Font" && ks != "Non Ascii Font" && ks != "Use Non-ASCII Font" && ks != "Background Color" {
+					continue
+				}
+				if depth == 3 && ks != "Red Component" && ks != "Green Component" && ks != "Blue Component" {
 					continue
 				}
 				vVal, okV := decode(vRef, depth+1)
@@ -228,6 +232,16 @@ func parseXMLPlist(data []byte) (any, bool) {
 				return "", false
 			}
 			return s, true
+		case "real":
+			var s string
+			if err := dec.DecodeElement(&s, &start); err != nil {
+				return 0.0, false
+			}
+			v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+			if err != nil {
+				return 0.0, false
+			}
+			return v, true
 		case "array":
 			var arr []any
 			for {

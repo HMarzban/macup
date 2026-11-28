@@ -48,11 +48,11 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 			}
 			return cmd, res
 		},
-		BuildBatchAdoptExec: func(casks []string, force bool) (tea.ExecCommand, *ui.BatchAdoptExecResult) {
+		BuildBatchAdoptExec: func(targets []ui.AdoptTarget, forceAll bool) (tea.ExecCommand, *ui.BatchAdoptExecResult) {
 			res := &ui.BatchAdoptExecResult{}
 			cmd := &batchAdoptExecCmd{
 				cfg: cfg, brew: brew, sudoMgr: sudoMgr,
-				casks: append([]string(nil), casks...), force: force, res: res,
+				targets: append([]ui.AdoptTarget(nil), targets...), forceAll: forceAll, res: res,
 			}
 			return cmd, res
 		},
@@ -151,12 +151,12 @@ func primeAndBuildBrewEnv(cfg *config.Config, sudoMgr *runner.SudoManager, out i
 
 type batchAdoptExecCmd struct {
 	execStreams
-	cfg     *config.Config
-	brew    *providers.BrewEnv
-	sudoMgr *runner.SudoManager
-	casks   []string
-	force   bool
-	res     *ui.BatchAdoptExecResult
+	cfg      *config.Config
+	brew     *providers.BrewEnv
+	sudoMgr  *runner.SudoManager
+	targets  []ui.AdoptTarget
+	forceAll bool
+	res      *ui.BatchAdoptExecResult
 }
 
 func (b *batchAdoptExecCmd) Run() error {
@@ -165,35 +165,62 @@ func (b *batchAdoptExecCmd) Run() error {
 		b.res.Err = errors.New("Homebrew not found")
 		return b.res.Err
 	}
-	flag := "--adopt"
-	if b.force {
-		flag = "--force"
+	modeLbl := "smart update + adopt"
+	if b.forceAll {
+		modeLbl = "force update + adopt all"
 	}
-	_, _ = fmt.Fprintf(out, "\n==> Adopting %d selected apps via: brew install --cask %s …\n\n", len(b.casks), flag)
+	_, _ = fmt.Fprintf(out, "\n==> Approving %d apps into Homebrew Cask (%s)…\n    Once approved, future 'macup' runs will automatically update them.\n\n", len(b.targets), modeLbl)
 	runningApps := detectOpenAppSet()
 	env := primeAndBuildBrewEnv(b.cfg, b.sudoMgr, out)
-	for _, cask := range b.casks {
-		if isCaskAppRunning(cask, "", runningApps) {
-			b.res.Failed = append(b.res.Failed, cask+" (open)")
-			_, _ = fmt.Fprintf(out, "! Skipping %s — app is currently open (quit it first, then re-run adopt)\n\n", cask)
-			continue
-		}
-		_, _ = fmt.Fprintf(out, "==> %s\n", cask)
+
+	runBrewCask := func(flag, cask string) (string, error) {
+		var buf bytes.Buffer
+		mw := io.MultiWriter(out, &buf)
 		cmd := exec.Command(b.brew.Bin, "install", "--cask", flag, cask)
 		cmd.Stdin = b.stdin
-		cmd.Stdout = out
-		cmd.Stderr = out
+		cmd.Stdout = mw
+		cmd.Stderr = mw
 		cmd.Env = env
-		if err := cmd.Run(); err != nil {
-			b.res.Failed = append(b.res.Failed, cask)
-			_, _ = fmt.Fprintf(out, "✘ %s failed: %v\n\n", cask, err)
+		err := cmd.Run()
+		return buf.String(), err
+	}
+
+	for _, t := range b.targets {
+		open := isCaskAppRunning(t.Cask, t.AppName, runningApps)
+		wantForce := b.forceAll || t.Outdated
+
+		// Never overwrite a running app's binary; if current & open, --adopt links metadata safely!
+		if open && wantForce {
+			b.res.Failed = append(b.res.Failed, t.Cask+" (open)")
+			_, _ = fmt.Fprintf(out, "! Skipping %s (%s) — app is currently open (quit it first so Homebrew can safely update it)\n\n", t.AppName, t.Cask)
+			continue
+		}
+
+		flag := "--adopt"
+		action := "linking into Homebrew"
+		if wantForce {
+			flag = "--force"
+			action = "updating & managing via Homebrew"
+		}
+		_, _ = fmt.Fprintf(out, "==> %s (%s) — %s\n", t.AppName, t.Cask, action)
+		outStr, err := runBrewCask(flag, t.Cask)
+
+		// Smart fallback: if --adopt hits a version mismatch on a closed app, upgrade it cleanly via --force!
+		if err != nil && flag == "--adopt" && !open && strings.Contains(outStr, "bundle short version") {
+			_, _ = fmt.Fprintf(out, "↻ Version mismatch detected on %s — upgrading to latest via --force…\n", t.AppName)
+			_, err = runBrewCask("--force", t.Cask)
+		}
+
+		if err != nil {
+			b.res.Failed = append(b.res.Failed, t.Cask)
+			_, _ = fmt.Fprintf(out, "✘ %s failed: %v\n\n", t.AppName, err)
 		} else {
-			b.res.Adopted = append(b.res.Adopted, cask)
-			_, _ = fmt.Fprintf(out, "✔ %s adopted\n\n", cask)
+			b.res.Adopted = append(b.res.Adopted, t.Cask)
+			_, _ = fmt.Fprintf(out, "✔ %s approved into Homebrew Cask (future macup runs will auto-update it)\n\n", t.AppName)
 		}
 	}
 	if len(b.res.Failed) > 0 {
-		b.waitEnter(out, fmt.Sprintf("Finished with %d failure(s). Press Enter to return to macup report…", len(b.res.Failed)))
+		b.waitEnter(out, fmt.Sprintf("Finished (%d approved, %d skipped/failed). Press Enter to return to macup report…", len(b.res.Adopted), len(b.res.Failed)))
 	}
 	return nil
 }
@@ -215,9 +242,9 @@ func (a *adoptExecCmd) Run() error {
 		a.res.Err = errors.New("Homebrew not found")
 		return a.res.Err
 	}
-	if isCaskAppRunning(a.cask, a.appName, detectOpenAppSet()) {
-		a.res.Err = fmt.Errorf("%s is currently open — quit it first before adopting", a.appName)
-		a.waitEnter(out, fmt.Sprintf("\n! %s is currently open. Quit it first, then press Enter to return to macup report…", a.appName))
+	if a.force && isCaskAppRunning(a.cask, a.appName, detectOpenAppSet()) {
+		a.res.Err = fmt.Errorf("%s is currently open — quit it first so Homebrew can safely update it", a.appName)
+		a.waitEnter(out, fmt.Sprintf("\n! %s is currently open. Quit it first so Homebrew can safely update it, then press Enter…", a.appName))
 		return nil
 	}
 	flag := "--adopt"

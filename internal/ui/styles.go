@@ -166,106 +166,61 @@ func NewThemeWithIcons(mode RenderMode, iconMode IconMode) Theme {
 		}
 	}
 
-	cBorderSubtle := lipgloss.AdaptiveColor{Light: "#CBD5E1", Dark: "#26354B"}
-	cHairline := lipgloss.AdaptiveColor{Light: "#E2E8F0", Dark: "#1B283C"}
-	cBorderFocus := lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"}
-	cBorderWarn := lipgloss.AdaptiveColor{Light: "#D97706", Dark: "#D97706"}
-	cBorderDanger := lipgloss.AdaptiveColor{Light: "#E11D48", Dark: "#E11D48"}
-	cBorderOK := lipgloss.AdaptiveColor{Light: "#059669", Dark: "#10B981"}
-	cTrackMuted := lipgloss.AdaptiveColor{Light: "#CBD5E1", Dark: "#223047"}
-	cSurfaceElev := lipgloss.AdaptiveColor{Light: "#E0F2FE", Dark: "#15253B"}
-	cTextPrimary := lipgloss.AdaptiveColor{Light: "#0F172A", Dark: "#F8FAFC"}
-	cTextMuted := lipgloss.AdaptiveColor{Light: "#475569", Dark: "#94A3B8"}
-	cTextSubtle := lipgloss.AdaptiveColor{Light: "#64748B", Dark: "#64748B"}
+	pal := buildAdaptivePalette(DetectTerminalBgRGB(nil))
 
-	cBrand := lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"}
-	cSuccess := lipgloss.AdaptiveColor{Light: "#047857", Dark: "#34D399"}
-	cWarning := lipgloss.AdaptiveColor{Light: "#B45309", Dark: "#FBBF24"}
-	cDanger := lipgloss.AdaptiveColor{Light: "#E11D48", Dark: "#FB7185"}
-	cParallel := lipgloss.AdaptiveColor{Light: "#7C3AED", Dark: "#A78BFA"}
-	cBlue := lipgloss.AdaptiveColor{Light: "#1D4ED8", Dark: "#60A5FA"}
-
-	pillPar := lipgloss.NewStyle().Bold(true).
-		Foreground(lipgloss.AdaptiveColor{Light: "#6D28D9", Dark: "#C4B5FD"}).
-		Background(lipgloss.AdaptiveColor{Light: "#EDE9FE", Dark: "#2E1065"})
-	pillDryTag := lipgloss.NewStyle().Bold(true).
-		Foreground(lipgloss.AdaptiveColor{Light: "#B45309", Dark: "#FBBF24"}).
-		Background(lipgloss.AdaptiveColor{Light: "#FEF3C7", Dark: "#3B2206"})
-	pillInfo := lipgloss.NewStyle().Bold(true).
-		Foreground(lipgloss.AdaptiveColor{Light: "#0369A1", Dark: "#7DD3FC"}).
-		Background(lipgloss.AdaptiveColor{Light: "#E0F2FE", Dark: "#0C4A6E"})
-	pillAction := lipgloss.NewStyle().Bold(true).
-		Foreground(lipgloss.AdaptiveColor{Light: "#0369A1", Dark: "#38BDF8"}).
-		Background(lipgloss.AdaptiveColor{Light: "#E0F2FE", Dark: "#0E3A5C"})
-	pillSoftOK := lipgloss.NewStyle().Bold(true).
-		Foreground(cSuccess).
-		Background(lipgloss.AdaptiveColor{Light: "#D1FAE5", Dark: "#063626"})
-	pillSoftWarn := lipgloss.NewStyle().Bold(true).
-		Foreground(cWarning).
-		Background(lipgloss.AdaptiveColor{Light: "#FEF3C7", Dark: "#3B2206"})
-	pillSoftDanger := lipgloss.NewStyle().Bold(true).
-		Foreground(lipgloss.AdaptiveColor{Light: "#BE123C", Dark: "#FDA4AF"}).
-		Background(lipgloss.AdaptiveColor{Light: "#FFE4E6", Dark: "#4C1D24"})
-	pillTag := lipgloss.NewStyle().
-		Foreground(lipgloss.AdaptiveColor{Light: "#475569", Dark: "#94A3B8"}).
-		Background(lipgloss.AdaptiveColor{Light: "#E2E8F0", Dark: "#1E293B"})
-	keyCap := lipgloss.NewStyle().Bold(true).
-		Foreground(lipgloss.AdaptiveColor{Light: "#1E293B", Dark: "#CBD5E1"}).
-		Background(lipgloss.AdaptiveColor{Light: "#E2E8F0", Dark: "#1B283D"})
-	keyCapAccent := lipgloss.NewStyle().Bold(true).
-		Foreground(lipgloss.AdaptiveColor{Light: "#0369A1", Dark: "#7DD3FC"}).
-		Background(lipgloss.AdaptiveColor{Light: "#BAE6FD", Dark: "#0E3A5C"})
+	pillPar := lipgloss.NewStyle().Bold(true).Foreground(pal.pillParFg).Background(pal.surfacePar)
+	pillDryTag := lipgloss.NewStyle().Bold(true).Foreground(pal.warning).Background(pal.surfaceWarn)
+	pillInfo := lipgloss.NewStyle().Bold(true).Foreground(pal.pillInfoFg).Background(pal.surfaceInfo)
+	pillAction := lipgloss.NewStyle().Bold(true).Foreground(pal.pillActionFg).Background(pal.surfaceAction)
+	pillSoftOK := lipgloss.NewStyle().Bold(true).Foreground(pal.success).Background(pal.surfaceOK)
+	pillSoftWarn := lipgloss.NewStyle().Bold(true).Foreground(pal.warning).Background(pal.surfaceWarn)
+	pillSoftDanger := lipgloss.NewStyle().Bold(true).Foreground(pal.pillDangerFg).Background(pal.surfaceDanger)
+	pillTag := lipgloss.NewStyle().Foreground(pal.textMuted).Background(pal.surfaceTag)
+	keyCap := lipgloss.NewStyle().Bold(true).Foreground(pal.keyCapFg).Background(pal.surfaceKey)
+	keyCapAccent := lipgloss.NewStyle().Bold(true).Foreground(pal.keyCapAccFg).Background(pal.surfaceKeyAcc)
 
 	return Theme{
 		Mode:         mode,
 		IconMode:     iconMode,
 		Icons:        icons,
-		Border:       lipgloss.NewStyle().Foreground(cBorderSubtle),
-		BorderFg:     cBorderSubtle,
-		BorderFocus:  lipgloss.NewStyle().Foreground(cBorderFocus),
-		BorderFocusC: cBorderFocus,
-		BorderWarn:   lipgloss.NewStyle().Foreground(cBorderWarn),
-		BorderWarnC:  cBorderWarn,
-		BorderDanger: lipgloss.NewStyle().Foreground(cBorderDanger),
-		BorderDangC:  cBorderDanger,
-		BorderOK:     lipgloss.NewStyle().Foreground(cBorderOK),
-		BorderOKC:    cBorderOK,
-		Hairline:     lipgloss.NewStyle().Foreground(cHairline),
-		Track:        lipgloss.NewStyle().Foreground(cTrackMuted),
-		Subtle:       lipgloss.NewStyle().Foreground(cTextSubtle),
-		Label:        lipgloss.NewStyle().Foreground(cTextMuted),
-		HeroValue:    lipgloss.NewStyle().Bold(true).Foreground(cTextPrimary),
-		CardTitle:    lipgloss.NewStyle().Bold(true).Foreground(cTextPrimary),
+		Border:       lipgloss.NewStyle().Foreground(pal.borderSubtle),
+		BorderFg:     pal.borderSubtle,
+		BorderFocus:  lipgloss.NewStyle().Foreground(pal.borderFocus),
+		BorderFocusC: pal.borderFocus,
+		BorderWarn:   lipgloss.NewStyle().Foreground(pal.borderWarn),
+		BorderWarnC:  pal.borderWarn,
+		BorderDanger: lipgloss.NewStyle().Foreground(pal.borderDanger),
+		BorderDangC:  pal.borderDanger,
+		BorderOK:     lipgloss.NewStyle().Foreground(pal.borderOK),
+		BorderOKC:    pal.borderOK,
+		Hairline:     lipgloss.NewStyle().Foreground(pal.hairline),
+		Track:        lipgloss.NewStyle().Foreground(pal.trackMuted),
+		Subtle:       lipgloss.NewStyle().Foreground(pal.textSubtle),
+		Label:        lipgloss.NewStyle().Foreground(pal.textMuted),
+		HeroValue:    lipgloss.NewStyle().Bold(true).Foreground(pal.textPrimary),
+		CardTitle:    lipgloss.NewStyle().Bold(true).Foreground(pal.textPrimary),
 
-		Title:     lipgloss.NewStyle().Bold(true).Foreground(cBrand),
+		Title:     lipgloss.NewStyle().Bold(true).Foreground(pal.brand),
 		Bold:      lipgloss.NewStyle().Bold(true),
-		Dim:       lipgloss.NewStyle().Foreground(cTextMuted),
-		Green:     lipgloss.NewStyle().Foreground(cSuccess),
-		GreenBold: lipgloss.NewStyle().Bold(true).Foreground(cSuccess),
-		Yellow:    lipgloss.NewStyle().Foreground(cWarning),
-		YellowB:   lipgloss.NewStyle().Bold(true).Foreground(cWarning),
-		Red:       lipgloss.NewStyle().Foreground(cDanger),
-		RedBold:   lipgloss.NewStyle().Bold(true).Foreground(cDanger),
-		Cyan:      lipgloss.NewStyle().Foreground(cBrand),
-		CyanBold:  lipgloss.NewStyle().Bold(true).Foreground(cBrand),
-		Magenta:   lipgloss.NewStyle().Foreground(cParallel),
-		Blue:      lipgloss.NewStyle().Foreground(cBlue),
-		LaneHdr:   lipgloss.NewStyle().Bold(true).Foreground(cTextMuted),
-		Selected:  lipgloss.NewStyle().Background(cSurfaceElev),
-		DrawerBox: lipgloss.NewStyle().Border(lipgloss.NormalBorder(), false, false, false, true).BorderForeground(cBorderFocus).PaddingLeft(1),
+		Dim:       lipgloss.NewStyle().Foreground(pal.textMuted),
+		Green:     lipgloss.NewStyle().Foreground(pal.success),
+		GreenBold: lipgloss.NewStyle().Bold(true).Foreground(pal.success),
+		Yellow:    lipgloss.NewStyle().Foreground(pal.warning),
+		YellowB:   lipgloss.NewStyle().Bold(true).Foreground(pal.warning),
+		Red:       lipgloss.NewStyle().Foreground(pal.danger),
+		RedBold:   lipgloss.NewStyle().Bold(true).Foreground(pal.danger),
+		Cyan:      lipgloss.NewStyle().Foreground(pal.accent),
+		CyanBold:  lipgloss.NewStyle().Bold(true).Foreground(pal.brand),
+		Magenta:   lipgloss.NewStyle().Foreground(pal.parallel),
+		Blue:      lipgloss.NewStyle().Foreground(pal.blue),
+		LaneHdr:   lipgloss.NewStyle().Bold(true).Foreground(pal.textMuted),
+		Selected:  lipgloss.NewStyle().Background(pal.surfaceRow),
+		DrawerBox: lipgloss.NewStyle().Border(lipgloss.NormalBorder(), false, false, false, true).BorderForeground(pal.borderFocus).PaddingLeft(1),
 
-		PillOK: lipgloss.NewStyle().Bold(true).
-			Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#032514"}).
-			Background(lipgloss.AdaptiveColor{Light: "#047857", Dark: "#10B981"}),
-		PillWarn: lipgloss.NewStyle().Bold(true).
-			Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#2A1202"}).
-			Background(lipgloss.AdaptiveColor{Light: "#B45309", Dark: "#F59E0B"}),
-		PillFail: lipgloss.NewStyle().Bold(true).
-			Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#FFFFFF"}).
-			Background(lipgloss.AdaptiveColor{Light: "#E11D48", Dark: "#F43F5E"}),
-		PillDry: lipgloss.NewStyle().Bold(true).
-			Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#082F49"}).
-			Background(lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"}),
+		PillOK:         lipgloss.NewStyle().Bold(true).Foreground(pal.pillOKFg).Background(pal.pillOKBg),
+		PillWarn:       lipgloss.NewStyle().Bold(true).Foreground(pal.pillWarnFg).Background(pal.pillWarnBg),
+		PillFail:       lipgloss.NewStyle().Bold(true).Foreground(pal.pillFailFg).Background(pal.pillFailBg),
+		PillDry:        lipgloss.NewStyle().Bold(true).Foreground(pal.pillDryFg).Background(pal.pillDryBg),
 		PillInfo:       pillInfo,
 		PillAction:     pillAction,
 		PillPar:        pillPar,
@@ -278,10 +233,10 @@ func NewThemeWithIcons(mode RenderMode, iconMode IconMode) Theme {
 		KeyCapAccent:   keyCapAccent,
 		BadgePar:       pillPar,
 		BadgeDry:       pillDryTag,
-		TabActive:      lipgloss.NewStyle().Bold(true).Foreground(cBrand).Background(lipgloss.AdaptiveColor{Light: "#E0F2FE", Dark: "#13263E"}),
-		TabInactive:    lipgloss.NewStyle().Foreground(cTextMuted),
-		ToastOK:        lipgloss.NewStyle().Bold(true).Foreground(cSuccess),
-		ToastWarn:      lipgloss.NewStyle().Bold(true).Foreground(cWarning),
+		TabActive:      lipgloss.NewStyle().Bold(true).Foreground(pal.brand).Background(pal.surfaceTab),
+		TabInactive:    lipgloss.NewStyle().Foreground(pal.textMuted),
+		ToastOK:        lipgloss.NewStyle().Bold(true).Foreground(pal.success),
+		ToastWarn:      lipgloss.NewStyle().Bold(true).Foreground(pal.warning),
 	}
 }
 

@@ -351,7 +351,7 @@ func (m ReportModel) renderBottomBar(w int) string {
 	case tabLogs:
 		hints = []string{kh("[/]", "step"), kh("↑/↓", "scroll"), kh("/", "search"), kh("n/N", "match"), kh("w", "wrap"), kh("e", "pager")}
 	case tabApps:
-		hints = []string{kh("Space", "select"), kh("A", "all"), kha("a", "adopt"), kh("o", "reveal"), kh("f", "filter"), kh("/", "search"), kh("R", "rescan")}
+		hints = []string{kh("Space", "select"), kh("A", "all"), kha("Enter/a", "approve & update"), kh("o", "reveal"), kh("f", "filter"), kh("/", "search"), kh("R", "rescan")}
 	case tabHistory:
 		hints = []string{kh("↑/↓", "nav"), kha("Enter", "load run"), kh("d", "changelog diff"), kh("q", exitLbl)}
 	}
