@@ -1,6 +1,10 @@
 package state
 
-import "time"
+import (
+	"strconv"
+	"strings"
+	"time"
+)
 
 type Status string
 
@@ -68,12 +72,55 @@ func (l Lane) Title() string {
 }
 
 type Change struct {
-	Group   string `json:"group"`
-	Name    string `json:"name,omitempty"`
+	Group     string `json:"group"`
+	Name      string `json:"name,omitempty"`
+	Old       string `json:"old,omitempty"`
+	New       string `json:"new,omitempty"`
+	Display   string `json:"display"` // e.g. "gh 2.105.0 -> 2.106.0"
+	URL       string `json:"url,omitempty"`
+	MajorBump bool   `json:"major_bump,omitempty"`
+}
+
+// DeferredCask records a Homebrew cask whose download was pre-fetched into cache
+// but whose installation was safely deferred (e.g., the GUI app is currently running
+// or a major bump was paused during unattended safe-apply).
+type DeferredCask struct {
+	Cask    string `json:"cask"`
+	AppName string `json:"app_name,omitempty"`
 	Old     string `json:"old,omitempty"`
 	New     string `json:"new,omitempty"`
-	Display string `json:"display"` // e.g. "gh 2.105.0 -> 2.106.0"
-	URL     string `json:"url,omitempty"`
+	Reason  string `json:"reason"`
+	Cached  bool   `json:"cached"`
+}
+
+// IsMajorBump returns true when both versions parse as semver-like numeric versions
+// with strictly increasing major numbers (e.g., 2.2.1 -> 3.0.0, v24.1 -> v26.0, 8.0 -> 14.1),
+// ignoring calendar-versioned years (e.g., 2026.8 -> 2027.1 is still major, while 0.x -> 0.y is minor).
+func IsMajorBump(oldV, newV string) bool {
+	om, ok1 := parseMajorInt(oldV)
+	nm, ok2 := parseMajorInt(newV)
+	if !ok1 || !ok2 {
+		return false
+	}
+	return om > 0 && nm > om
+}
+
+func parseMajorInt(v string) (int, bool) {
+	v = strings.TrimSpace(v)
+	v = strings.TrimPrefix(v, "v")
+	if v == "" {
+		return 0, false
+	}
+	// Require at least one dot so bare git SHAs or single build integers aren't misread.
+	dot := strings.IndexByte(v, '.')
+	if dot <= 0 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(v[:dot])
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
 }
 
 type CurrentItem struct {
@@ -144,6 +191,7 @@ type StepRecord struct {
 	Health         []HealthEntry   `json:"health,omitempty"`
 	MacOSUpdates   []MacOSUpdate   `json:"macos_updates,omitempty"`
 	SparkleUpdates []SparkleUpdate `json:"sparkle_updates,omitempty"`
+	DeferredCasks  []DeferredCask  `json:"deferred_casks,omitempty"`
 	LogLines       []string        `json:"-"`
 }
 

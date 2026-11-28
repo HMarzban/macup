@@ -48,24 +48,32 @@ func nvmStep() *engine.Step {
 				remoteCmd = "nvm version-remote node"
 			}
 
-			target := lastNonEmptyLine(sc.Runner.Run(ctx, runner.CmdSpec{
-				Name:    "bash",
-				Args:    []string{"-c", fmt.Sprintf("export NVM_DIR=%q; . %q --no-use; %s", sc.Config.NVMDir, nvmSh, remoteCmd)},
-				Timeout: 30 * time.Second,
-			}).Output)
+			cacheDir := filepath.Join(sc.Config.StateDir, "cache")
+			// Fast path (~150ms HTTP + ETag): avoid spawning bash + sourcing nvm.sh just to check versions!
+			target, ok := FetchLatestNodeVersion(ctx, cacheDir, sc.Config.NodeChannel)
+			if !ok || target == "" {
+				target = lastNonEmptyLine(sc.Runner.Run(ctx, runner.CmdSpec{
+					Name:    "bash",
+					Args:    []string{"-c", fmt.Sprintf("export NVM_DIR=%q; . %q --no-use; %s", sc.Config.NVMDir, nvmSh, remoteCmd)},
+					Timeout: 30 * time.Second,
+				}).Output)
+			}
 			if target == "" || target == "N/A" {
 				sc.Warn("Couldn't reach Node release list (offline?); nvm left as is")
 				sc.SetHeadline("release list unreachable")
 				return
 			}
 
-			before := lastNonEmptyLine(sc.Runner.Run(ctx, runner.CmdSpec{
-				Name:    "bash",
-				Args:    []string{"-c", fmt.Sprintf("export NVM_DIR=%q; . %q --no-use; nvm version default", sc.Config.NVMDir, nvmSh)},
-				Timeout: 15 * time.Second,
-			}).Output)
-			if before == "N/A" {
-				before = ""
+			before := ResolveNVMDefaultVersion(sc.Config.NVMDir)
+			if before == "" {
+				before = lastNonEmptyLine(sc.Runner.Run(ctx, runner.CmdSpec{
+					Name:    "bash",
+					Args:    []string{"-c", fmt.Sprintf("export NVM_DIR=%q; . %q --no-use; nvm version default", sc.Config.NVMDir, nvmSh)},
+					Timeout: 15 * time.Second,
+				}).Output)
+				if before == "N/A" {
+					before = ""
+				}
 			}
 
 			if sc.DryRun {
@@ -79,61 +87,94 @@ func nvmStep() *engine.Step {
 				return
 			}
 
-			hasTarget := sc.Runner.Run(ctx, runner.CmdSpec{
-				Name:    "bash",
-				Args:    []string{"-c", fmt.Sprintf("export NVM_DIR=%q; . %q --no-use; nvm ls %q", sc.Config.NVMDir, nvmSh, target)},
-				Timeout: 15 * time.Second,
-			}).ExitCode == 0
+			hasTarget := NVMHasVersion(sc.Config.NVMDir, target)
+			if !hasTarget {
+				hasTarget = sc.Runner.Run(ctx, runner.CmdSpec{
+					Name:    "bash",
+					Args:    []string{"-c", fmt.Sprintf("export NVM_DIR=%q; . %q --no-use; nvm ls %q", sc.Config.NVMDir, nvmSh, target)},
+					Timeout: 15 * time.Second,
+				}).ExitCode == 0
+			}
 
 			var hl string
 			installedOK := true
-			if hasTarget {
-				sc.OK(fmt.Sprintf("Node %s already installed", target))
-				sc.AddCurrent("Node (nvm)", target)
-				hl = fmt.Sprintf("%s (%s, default)", target, sc.Config.NodeChannel)
-			} else {
-				res := nvmCmd(fmt.Sprintf("nvm install %q", target), 300*time.Second)
-				if res.ExitCode == 0 {
-					sc.OK("Installed Node " + target)
-					sc.AddChange(state.Change{Group: "Node (nvm)", Old: fallbackStr(before, "none"), New: target})
-					if before != "" {
-						hl = fmt.Sprintf("%s -> %s (%s, default)", before, target, sc.Config.NodeChannel)
-					} else {
-						hl = fmt.Sprintf("%s (%s, default)", target, sc.Config.NodeChannel)
-					}
-				} else {
-					installedOK = false
-					sc.Fail(fmt.Sprintf("nvm install %s failed", target))
-					sc.AddFix("nvm install " + target)
-					hl = fmt.Sprintf("nvm install %s failed", target)
+			fastCurrent := false
+			if hasTarget && before == target {
+				localNPM := ReadLocalNPMVersion(sc.Config.NVMDir, target)
+				if latestNPM, npmOK := FetchLatestNPMVersion(ctx, cacheDir); npmOK && localNPM != "" && localNPM == latestNPM {
+					sc.OK(fmt.Sprintf("Node %s (default) and npm %s already latest", target, localNPM))
+					sc.AddCurrent("Node (nvm)", target)
+					sc.AddCurrent("npm (nvm)", localNPM)
+					hl = fmt.Sprintf("%s (%s, default) · npm %s", target, sc.Config.NodeChannel, localNPM)
+					fastCurrent = true
 				}
 			}
 
-			// Only alias & update npm if the target version is actually installed (fixes v3.1 cascade bug).
-			if installedOK {
-				if res := nvmCmd(fmt.Sprintf("nvm alias default %q", aliasTo), 15*time.Second); res.ExitCode == 0 {
-					sc.OK("nvm default -> " + target)
+			if !fastCurrent {
+				if hasTarget {
+					sc.OK(fmt.Sprintf("Node %s already installed", target))
+					sc.AddCurrent("Node (nvm)", target)
+					hl = fmt.Sprintf("%s (%s, default)", target, sc.Config.NodeChannel)
+				} else if sc.SafeMode && !sc.Config.Schedule.AutoApplyMajor && state.IsMajorBump(before, target) {
+					installedOK = false
+					sc.Note(fmt.Sprintf("Deferred major Node bump %s -> %s in safe-apply", before, target))
+					hl = fmt.Sprintf("%s -> %s deferred (major)", before, target)
 				} else {
-					sc.Fail("Couldn't set nvm default to " + aliasTo)
+					res := nvmCmd(fmt.Sprintf("nvm install %q", target), 300*time.Second)
+					if res.ExitCode == 0 {
+						sc.OK("Installed Node " + target)
+						sc.AddChange(state.Change{Group: "Node (nvm)", Old: fallbackStr(before, "none"), New: target})
+						if before != "" {
+							hl = fmt.Sprintf("%s -> %s (%s, default)", before, target, sc.Config.NodeChannel)
+						} else {
+							hl = fmt.Sprintf("%s (%s, default)", target, sc.Config.NodeChannel)
+						}
+					} else {
+						installedOK = false
+						sc.Fail(fmt.Sprintf("nvm install %s failed", target))
+						sc.AddFix("nvm install " + target)
+						hl = fmt.Sprintf("nvm install %s failed", target)
+					}
 				}
 
-				// Update npm inside target Node in one isolated subshell.
-				npmScript := fmt.Sprintf(`nvm use %q >/dev/null && npm0=$(npm -v 2>/dev/null) && echo "MACUP_NPM0=$npm0" && nvm install-latest-npm && npm1=$(npm -v 2>/dev/null) && echo "MACUP_NPM1=$npm1"`, target)
-				res := nvmCmd(npmScript, 180*time.Second)
-				npm0 := extractKV(res.Output, "MACUP_NPM0=")
-				npm1 := extractKV(res.Output, "MACUP_NPM1=")
-				if res.ExitCode == 0 && npm1 != "" {
-					sc.OK(fmt.Sprintf("npm for Node %s is %s", target, npm1))
-					if npm0 != "" && npm0 != npm1 {
-						sc.AddChange(state.Change{Group: "npm (nvm)", Old: npm0, New: npm1})
-						hl += fmt.Sprintf(" · npm %s -> %s", npm0, npm1)
-					} else {
-						sc.AddCurrent("npm (nvm)", npm1)
-						hl += " · npm " + npm1
+				// Only alias & update npm if the target version is actually installed (fixes v3.1 cascade bug).
+				if installedOK {
+					if before != target {
+						if res := nvmCmd(fmt.Sprintf("nvm alias default %q", aliasTo), 15*time.Second); res.ExitCode == 0 {
+							sc.OK("nvm default -> " + target)
+						} else {
+							sc.Fail("Couldn't set nvm default to " + aliasTo)
+						}
 					}
-				} else {
-					sc.Warn("Couldn't update npm inside nvm's Node " + target)
-					sc.AddFix("nvm use " + target + " && nvm install-latest-npm")
+
+					// Check npm version via fast HTTP before spawning `nvm install-latest-npm`.
+					localNPM := ReadLocalNPMVersion(sc.Config.NVMDir, target)
+					latestNPM, npmOK := FetchLatestNPMVersion(ctx, cacheDir)
+					if localNPM != "" && npmOK && localNPM == latestNPM {
+						sc.OK(fmt.Sprintf("npm for Node %s is %s (latest)", target, localNPM))
+						sc.AddCurrent("npm (nvm)", localNPM)
+						hl += " · npm " + localNPM
+					} else {
+						// Prepend target nvm Node bin dir to PATH so Homebrew's /opt/homebrew/bin/npm
+						// never shadows nvm's own npm during `nvm install-latest-npm`!
+						npmScript := fmt.Sprintf(`nvm use %q >/dev/null && export PATH="$NVM_DIR/versions/node/%s/bin:$PATH" && hash -r && npm0=$(npm -v 2>/dev/null) && echo "MACUP_NPM0=$npm0" && nvm install-latest-npm && npm1=$(npm -v 2>/dev/null) && echo "MACUP_NPM1=$npm1"`, target, target)
+						res := nvmCmd(npmScript, 180*time.Second)
+						npm0 := extractKV(res.Output, "MACUP_NPM0=")
+						npm1 := extractKV(res.Output, "MACUP_NPM1=")
+						if res.ExitCode == 0 && npm1 != "" {
+							sc.OK(fmt.Sprintf("npm for Node %s is %s", target, npm1))
+							if npm0 != "" && npm0 != npm1 {
+								sc.AddChange(state.Change{Group: "npm (nvm)", Old: npm0, New: npm1})
+								hl += fmt.Sprintf(" · npm %s -> %s", npm0, npm1)
+							} else {
+								sc.AddCurrent("npm (nvm)", npm1)
+								hl += " · npm " + npm1
+							}
+						} else {
+							sc.Warn("Couldn't update npm inside nvm's Node " + target)
+							sc.AddFix("nvm use " + target + " && nvm install-latest-npm")
+						}
+					}
 				}
 			}
 
@@ -233,7 +274,7 @@ func rustStep() *engine.Step {
 			}
 
 			var hl string
-			res := sc.RunCmd(ctx, runner.CmdSpec{Name: "rustup", Args: []string{"update"}, Timeout: 300 * time.Second})
+			res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: "rustup", Args: []string{"update"}, Timeout: 300 * time.Second})
 			after := rustcVer()
 			if res.ExitCode == 0 {
 				sc.OK("rustc " + fallbackStr(after, "?"))
@@ -317,7 +358,7 @@ func uvStep() *engine.Step {
 				sc.SetHeadline(fmt.Sprintf("%d uv tools installed", countNonIndented(res.Output)))
 				return
 			}
-			res := sc.RunCmd(ctx, runner.CmdSpec{Name: "uv", Args: []string{"tool", "upgrade", "--all"}, Timeout: 300 * time.Second})
+			res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: "uv", Args: []string{"tool", "upgrade", "--all"}, Timeout: 300 * time.Second})
 			if res.ExitCode != 0 {
 				sc.Warn("uv tool upgrade --all failed: " + firstErrorLine(res.Output, res.ExitCode))
 				sc.AddFix("uv tool upgrade --all")
@@ -424,7 +465,7 @@ func pipxStep() *engine.Step {
 				sc.SetHeadline(fmt.Sprintf("%d installed (dry-run)", len(before)))
 				return
 			}
-			res := sc.RunCmd(ctx, runner.CmdSpec{Name: "pipx", Args: []string{"upgrade-all"}, Timeout: 300 * time.Second})
+			res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: "pipx", Args: []string{"upgrade-all"}, Timeout: 300 * time.Second})
 			if res.ExitCode != 0 {
 				sc.Warn("pipx upgrade-all failed: " + firstErrorLine(res.Output, res.ExitCode))
 				sc.AddFix("pipx upgrade-all")
@@ -510,7 +551,7 @@ func bunStep(brew *BrewEnv) *engine.Step {
 				sc.AddCurrent("bun", before)
 				hl = before + " (brew)"
 			} else {
-				res := sc.RunCmd(ctx, runner.CmdSpec{Name: bunPath, Args: []string{"upgrade"}, Timeout: 180 * time.Second})
+				res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: bunPath, Args: []string{"upgrade"}, Timeout: 180 * time.Second})
 				after := firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: bunPath, Args: []string{"--version"}, Timeout: 10 * time.Second}).Output)
 				switch {
 				case res.ExitCode == 0 && after != "":
@@ -648,12 +689,15 @@ func goToolsStep() *engine.Step {
 				return
 			}
 
-			// Upgrade discovered Go tools concurrently (up to 4 workers).
+			// Check proxy.golang.org/@latest concurrently first (~150ms); only invoke `go install`
+			// when a newer release exists or the module isn't on the public proxy!
+			goPrivate := strings.TrimSpace(sc.Runner.Run(ctx, runner.CmdSpec{Name: "go", Args: []string{"env", "GOPRIVATE"}, Timeout: 5 * time.Second}).Output)
 			type goRes struct {
-				tool   GoToolInfo
-				after  string
-				failed bool
-				errMsg string
+				tool     GoToolInfo
+				after    string
+				failed   bool
+				deferred bool
+				errMsg   string
 			}
 			results := make([]goRes, len(tools))
 			sem := make(chan struct{}, 4)
@@ -667,8 +711,19 @@ func goToolsStep() *engine.Step {
 					if ctx.Err() != nil {
 						return
 					}
+					if latest, ok := FetchGoLatestVersion(ctx, tool.ModPath, goPrivate); ok {
+						if latest == tool.Version {
+							results[idx] = goRes{tool: tool, after: tool.Version}
+							return
+						}
+						if sc.SafeMode && !sc.Config.Schedule.AutoApplyMajor && state.IsMajorBump(tool.Version, latest) {
+							results[idx] = goRes{tool: tool, after: tool.Version, deferred: true}
+							sc.Note(fmt.Sprintf("Deferred major Go tool bump %s %s -> %s (safe-apply)", tool.Binary, tool.Version, latest))
+							return
+						}
+					}
 					sc.SetActivity("go install " + tool.Binary + "@latest")
-					r := sc.RunCmd(ctx, runner.CmdSpec{
+					r := sc.RunCmdSmart(ctx, runner.CmdSpec{
 						Name:    "go",
 						Args:    []string{"install", tool.PkgPath + "@latest"},
 						Timeout: 300 * time.Second,

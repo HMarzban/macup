@@ -37,17 +37,19 @@ func finalCheckStep(brew *BrewEnv) *engine.Step {
 				}
 			}
 
-			// Capture Node/npm versions ONCE each (fixes v3.1 duplicate invocations!).
-			nvmVer := ""
-			nvmSh := filepath.Join(sc.Config.NVMDir, "nvm.sh")
-			if _, err := os.Stat(nvmSh); err == nil {
-				nvmVer = lastNonEmptyLine(sc.Runner.Run(ctx, runner.CmdSpec{
-					Name:    "bash",
-					Args:    []string{"-c", fmt.Sprintf("export NVM_DIR=%q; . %q --no-use; nvm version default", sc.Config.NVMDir, nvmSh)},
-					Timeout: 10 * time.Second,
-				}).Output)
-				if nvmVer == "N/A" {
-					nvmVer = ""
+			// Capture Node/npm versions ONCE each (zero-bash fast path via $NVM_DIR/alias!).
+			nvmVer := ResolveNVMDefaultVersion(sc.Config.NVMDir)
+			if nvmVer == "" {
+				nvmSh := filepath.Join(sc.Config.NVMDir, "nvm.sh")
+				if _, err := os.Stat(nvmSh); err == nil {
+					nvmVer = lastNonEmptyLine(sc.Runner.Run(ctx, runner.CmdSpec{
+						Name:    "bash",
+						Args:    []string{"-c", fmt.Sprintf("export NVM_DIR=%q; . %q --no-use; nvm version default", sc.Config.NVMDir, nvmSh)},
+						Timeout: 10 * time.Second,
+					}).Output)
+					if nvmVer == "N/A" {
+						nvmVer = ""
+					}
 				}
 			}
 			hbNodeVer, hbNpmVer := "", ""
@@ -71,25 +73,31 @@ func finalCheckStep(brew *BrewEnv) *engine.Step {
 			sc.OK(fmt.Sprintf("Node (nvm) %s, Homebrew node %s, npm %s",
 				fallbackStr(nvmVer, "n/a"), fallbackStr(hbNodeVer, "n/a"), fallbackStr(hbNpmVer, "n/a")))
 
-			// Always perform a FRESH Homebrew outdated check (fixes v3.1 stale cache bug!).
+			// Always perform a FRESH Homebrew outdated check (excluding safely deferred running apps).
 			nl := 0
+			deferredCnt := sc.Shared.DeferredCount()
 			if brew != nil {
 				if out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, sc.Config.GreedyCasks == "all"); err == nil {
 					var left []string
 					for _, f := range out.Formulae {
-						if !f.Pinned {
+						if !f.Pinned && !sc.Shared.IsDeferredCask(f.Name) {
 							left = append(left, f.Name)
 						}
 					}
 					for _, c := range out.Casks {
-						if !sc.Config.IsIgnored(sc.Config.IgnoreCasks, c.Name) {
+						if !sc.Config.IsIgnored(sc.Config.IgnoreCasks, c.Name) && !sc.Shared.IsDeferredCask(c.Name) {
 							left = append(left, c.Name)
 						}
 					}
 					nl = len(left)
 					if nl == 0 {
-						sc.OK("Nothing in Homebrew is outdated")
-						sc.AddHealth("Homebrew", "0 outdated")
+						if deferredCnt > 0 {
+							sc.OK(fmt.Sprintf("Nothing unexpected outdated (%d safely deferred while running)", deferredCnt))
+							sc.AddHealth("Homebrew", fmt.Sprintf("0 outdated (%d deferred)", deferredCnt))
+						} else {
+							sc.OK("Nothing in Homebrew is outdated")
+							sc.AddHealth("Homebrew", "0 outdated")
+						}
 					} else {
 						sc.Warn("Still outdated in Homebrew: " + strings.Join(left, ", "))
 						sc.AddFix("brew upgrade --greedy " + strings.Join(left, " "))

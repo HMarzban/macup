@@ -138,7 +138,11 @@ func renderMarkdown(rec *state.RunRecord) string {
 	for _, g := range d.Groups {
 		var items []string
 		for _, ch := range d.ByGroup[g] {
-			items = append(items, strings.ReplaceAll(ch.Display, " -> ", " → "))
+			disp := strings.ReplaceAll(ch.Display, " -> ", " → ")
+			if ch.MajorBump {
+				disp += " `MAJOR`"
+			}
+			items = append(items, disp)
 		}
 		lbl := g
 		if len(items) > 1 {
@@ -159,6 +163,9 @@ func renderMarkdown(rec *state.RunRecord) string {
 			}
 			for _, sp := range st.SparkleUpdates {
 				o = append(o, fmt.Sprintf("  - %s %s → %s", sp.AppName, sp.Current, sp.Latest))
+			}
+			for _, dc := range st.DeferredCasks {
+				o = append(o, fmt.Sprintf("  - Deferred `%s` (%s → %s): %s", dc.Cask, dc.Old, dc.New, dc.Reason))
 			}
 			if fixes := collectFixes(st); len(fixes) > 0 {
 				var q []string

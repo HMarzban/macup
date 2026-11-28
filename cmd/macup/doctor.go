@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/harvey/macup/internal/automate"
 	"github.com/harvey/macup/internal/config"
 	"github.com/harvey/macup/internal/providers"
 	"github.com/harvey/macup/internal/runner"
@@ -21,7 +22,7 @@ import (
 
 func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, brew *providers.BrewEnv) ui.DoctorReport {
 	start := time.Now()
-	checks := make([]ui.DoctorCheck, 8)
+	checks := make([]ui.DoctorCheck, 10)
 	var wg sync.WaitGroup
 
 	// 0. Binary & version
@@ -273,6 +274,66 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 			Name:   "Unmanaged apps",
 			Status: state.StatusOK,
 			Detail: fmt.Sprintf("%d unmanaged apps (%d adoptable into Homebrew Cask)", len(apps), adoptable),
+		}
+	}()
+
+	// 8. Autonomous Background Schedule (launchd)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		info := automate.InspectAgent(ctx, r, cfg.LogDir)
+		switch {
+		case info.Installed && info.Paused:
+			checks[8] = ui.DoctorCheck{
+				Name:   "Background schedule",
+				Status: state.StatusWarn,
+				Detail: fmt.Sprintf("Paused (%s · %s)", info.Mode, info.Schedule),
+				Fix:    "macup schedule resume",
+			}
+		case info.Installed && info.Loaded:
+			checks[8] = ui.DoctorCheck{
+				Name:   "Background schedule",
+				Status: state.StatusOK,
+				Detail: fmt.Sprintf("Active (%s · %s)", info.Mode, info.Schedule),
+			}
+		default:
+			checks[8] = ui.DoctorCheck{
+				Name:   "Background schedule",
+				Status: state.StatusOK,
+				Detail: "Off (optional — run 'macup schedule install' to pre-warm updates)",
+			}
+		}
+	}()
+
+	// 9. Deprecated / disabled Homebrew packages (fast local catalog check, ~25ms)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		depF, depC := providers.CheckDeprecatedBrew(brew)
+		total := len(depF) + len(depC)
+		if total > 0 {
+			var names []string
+			for _, f := range depF {
+				names = append(names, f.Name)
+			}
+			for _, c := range depC {
+				names = append(names, c.Name)
+			}
+			if len(names) > 4 {
+				names = append(names[:4], fmt.Sprintf("+%d more", total-4))
+			}
+			checks[9] = ui.DoctorCheck{
+				Name:   "Brew hygiene",
+				Status: state.StatusWarn,
+				Detail: fmt.Sprintf("%d deprecated/disabled installed (%s)", total, strings.Join(names, ", ")),
+				Fix:    "macup audit --deep",
+			}
+			return
+		}
+		checks[9] = ui.DoctorCheck{
+			Name:   "Brew hygiene",
+			Status: state.StatusOK,
+			Detail: "0 deprecated or disabled Homebrew packages installed",
 		}
 	}()
 

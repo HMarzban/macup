@@ -11,7 +11,7 @@ import (
 )
 
 const zshCompletionScript = `#compdef macup
-# Native Zsh completion for macup v4.1+
+# Native Zsh completion for macup v5.0+
 # Generated via: macup completion zsh
 
 _macup_steps() {
@@ -39,12 +39,17 @@ _macup() {
   commands=(
     'run:Run full DAG-parallel update -> Interactive 7-Tab Report'
     'report:Open Interactive 7-Tab Report for run #N'
+    'status:Instant (<1ms) cached update status or shell prompt badge (--prompt)'
+    'schedule:Manage autonomous launchd background pre-warm / safe-apply agent'
+    'daemon:Execute one background pre-warm or safe-apply pass'
     'check:Fast parallel read-only check of available updates'
-    'audit:Audit unmanaged /Applications, Sparkle updates, and stale nvm versions'
+    'audit:Audit unmanaged apps, Sparkle updates, deprecated brew & Rosetta apps (--deep)'
     'adopt:Adopt unmanaged /Applications apps into Homebrew Cask'
+    'pin:Pin a Homebrew formula or ignore a cask from automatic upgrades'
+    'unpin:Unpin a Homebrew formula or re-enable a cask'
     'diff:Show coalesced changes across runs or --since 7d'
     'doctor:Run macup environment & shell self-check'
-    'snapshot:Export declarative snapshot.json + Brewfile'
+    'snapshot:Export snapshot.json + Brewfile, or diff archived snapshots'
     'providers:Show built-in, auto-discovered, and config.toml providers'
     'history:Show summary table of recent runs'
     'last:Open/print report #N'
@@ -61,6 +66,8 @@ _macup() {
     '--list[List active steps and exit]' \
     '--last[Open/print Nth newest run]::run number:' \
     '--since[Time window for macup diff (e.g. 7d, 2w, 24h)]:duration:(24h 3d 7d 14d 30d)' \
+    '--deep[Deep hygiene audit: deprecated brew, Rosetta apps, orphaned leaves]' \
+    '--prompt[Compact prompt badge for Zsh/Starship (macup status --prompt)]' \
     '--full[Static full Bento report]' \
     '--md[Output GitHub-flavored Markdown]' \
     '--json[Output structured JSON]' \
@@ -72,7 +79,7 @@ _macup() {
     '--serial[Disable DAG parallelism]' \
     '--enable[Enable Touch ID in /etc/pam.d/sudo_local]' \
     '--all[Adopt all adoptable unmanaged apps]' \
-    '--force[Force upgrade when adopting version-mismatched casks]' \
+    '--force[Force upgrade or bypass daemon guards]' \
     '--version[Print version and exit]' \
     '(-h --help)'{-h,--help}'[Show help]' \
     '1:command:->cmd' \
@@ -84,6 +91,35 @@ _macup() {
       ;;
     args)
       case "$words[1]" in
+        schedule)
+          local -a sub
+          sub=(
+            'status:Show launchd agent, environment guards, and pending cache'
+            'install:Install and start launchd background agent (--mode, --every, --at)'
+            'pause:Temporarily pause background runs'
+            'resume:Resume paused background schedule'
+            'uninstall:Remove LaunchAgent plist and stop background runs'
+            'run-now:Trigger an immediate background pass via launchctl'
+          )
+          _describe -t sched-sub 'schedule action' sub
+          ;;
+        status)
+          _arguments '--prompt[Compact badge for shell prompt]' '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
+          ;;
+        daemon)
+          _arguments '--mode[Run mode]:mode:(prefetch safe-apply)' '--force[Bypass power/network/call guards]'
+          ;;
+        audit)
+          _arguments '--deep[Include deprecated brew, Rosetta x86_64 apps, and orphaned leaves]' '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
+          ;;
+        snapshot)
+          local -a sub
+          sub=(
+            'diff:Compare archived snapshots to detect out-of-band machine drift'
+            'list:List archived timestamped snapshots'
+          )
+          _describe -t snap-sub 'snapshot action' sub
+          ;;
         adopt)
           _arguments \
             '--all[Adopt all adoptable apps]' \

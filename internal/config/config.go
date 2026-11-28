@@ -10,7 +10,28 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-const Version = "4.1.0"
+const Version = "5.0.0"
+
+// ScheduleConfig governs the autonomous macOS launchd background agent.
+type ScheduleConfig struct {
+	Mode            string `toml:"mode"`             // "prefetch" (default, zero-disruption) | "safe-apply"
+	IntervalHours   int    `toml:"interval_hours"`   // periodic cadence when Hour < 0 (default 6)
+	Hour            int    `toml:"hour"`             // calendar hour 0..23 when >= 0 (default -1 -> interval)
+	Minute          int    `toml:"minute"`           // calendar minute 0..59
+	MinBatteryPct   int    `toml:"min_battery_pct"`  // skip background work on battery below this % (default 40)
+	SkipOnMetered   bool   `toml:"skip_on_metered"`  // skip on iPhone Personal Hotspot / tethered networks
+	SkipDuringCalls bool   `toml:"skip_during_calls"` // skip while Zoom/Meet/Teams/FaceTime calls are active
+	AutoApplyMajor  bool   `toml:"auto_apply_major"` // false = defer major bumps in unattended safe-apply
+	NotifyOnUpdates bool   `toml:"notify_on_updates"` // macOS notification when actionable updates are cached
+}
+
+// HooksConfig defines optional shell lifecycle hooks and webhook alerts.
+type HooksConfig struct {
+	PreRun     string `toml:"pre_run"`
+	PostRun    string `toml:"post_run"`
+	OnFailure  string `toml:"on_failure"`
+	WebhookURL string `toml:"webhook_url"`
+}
 
 // CustomStep allows users to declaratively register any future tool or repo
 // in ~/.config/macup/config.toml without modifying code or recompiling.
@@ -59,16 +80,22 @@ type Config struct {
 	UVPruneTimeoutSec int  `toml:"uv_prune_timeout_sec"`
 	MASTimeoutSec     int  `toml:"mas_timeout_sec"`
 
-	// Behaviour & UX
-	PreferTouchID   bool `toml:"prefer_touchid"` // default true: Touch ID first, password fallback; offers 1-key setup if off
-	AutoExit        bool `toml:"auto_exit"`      // default false: transition into Interactive Report Card on finish
-	Notify          bool `toml:"notify"`
-	BrewSudoReset   bool `toml:"brew_sudo_reset"`
-	AutoSnapshot    bool `toml:"auto_snapshot"`
-	LogsKeep        int  `toml:"logs_keep"`
-	RunsKeep        int  `toml:"runs_keep"`
-	BackupsKeep     int  `toml:"backups_keep"`
-	SparkleTimeoutS int  `toml:"sparkle_timeout_sec"`
+	// Safety, Behaviour & UX
+	PreferTouchID      bool           `toml:"prefer_touchid"`       // default true: Touch ID first, password fallback
+	DeferRunningApps   bool           `toml:"defer_running_apps"`   // pre-fetch & defer open GUI casks instead of killing active apps
+	AutoRetryTransient bool           `toml:"auto_retry_transient"` // auto-retry transient network/HTTP/lock errors once with backoff
+	AutoRemoveOrphans  bool           `toml:"auto_remove_orphans"`  // opt-in brew autoremove in housekeeping
+	AutoExit           bool           `toml:"auto_exit"`            // default false: transition into Interactive Report on finish
+	Notify             bool           `toml:"notify"`
+	BrewSudoReset      bool           `toml:"brew_sudo_reset"`
+	AutoSnapshot       bool           `toml:"auto_snapshot"`
+	LogsKeep           int            `toml:"logs_keep"`
+	RunsKeep           int            `toml:"runs_keep"`
+	SnapshotsKeep      int            `toml:"snapshots_keep"`
+	BackupsKeep        int            `toml:"backups_keep"`
+	SparkleTimeoutS    int            `toml:"sparkle_timeout_sec"`
+	Schedule           ScheduleConfig `toml:"schedule"`
+	Hooks              HooksConfig    `toml:"hooks"`
 
 	// Paths (derived unless overridden)
 	ConfigPath string `toml:"-"`
@@ -119,14 +146,29 @@ func Default() *Config {
 		UVPruneTimeoutSec: 90,
 		MASTimeoutSec:     600,
 
-		PreferTouchID:   true,
-		Notify:          true,
-		BrewSudoReset:   false,
-		AutoSnapshot:    true,
-		LogsKeep:        15,
-		RunsKeep:        20,
-		BackupsKeep:     5,
-		SparkleTimeoutS: 6,
+		PreferTouchID:      true,
+		DeferRunningApps:   true,
+		AutoRetryTransient: true,
+		AutoRemoveOrphans:  false,
+		Notify:             true,
+		BrewSudoReset:      false,
+		AutoSnapshot:       true,
+		LogsKeep:           15,
+		RunsKeep:           20,
+		SnapshotsKeep:      15,
+		BackupsKeep:        5,
+		SparkleTimeoutS:    6,
+		Schedule: ScheduleConfig{
+			Mode:            "prefetch",
+			IntervalHours:   6,
+			Hour:            -1,
+			Minute:          0,
+			MinBatteryPct:   40,
+			SkipOnMetered:   true,
+			SkipDuringCalls: true,
+			AutoApplyMajor:  false,
+			NotifyOnUpdates: true,
+		},
 
 		ConfigPath: filepath.Join(home, ".config", "macup", "config.toml"),
 		StateDir:   filepath.Join(home, ".local", "share", "macup"),
@@ -250,6 +292,78 @@ func (c *Config) normalize() {
 	if c.GreedyCasks != "none" {
 		c.GreedyCasks = "all"
 	}
+	if c.SnapshotsKeep < 2 {
+		c.SnapshotsKeep = 15
+	}
+	if c.Schedule.Mode != "safe-apply" {
+		c.Schedule.Mode = "prefetch"
+	}
+	if c.Schedule.IntervalHours < 1 {
+		c.Schedule.IntervalHours = 6
+	}
+	if c.Schedule.MinBatteryPct < 0 || c.Schedule.MinBatteryPct > 100 {
+		c.Schedule.MinBatteryPct = 40
+	}
+}
+
+// ToggleIgnoreCask adds or removes a cask token in ~/.config/macup/config.toml's ignore_casks list.
+func ToggleIgnoreCask(cfgPath, cask string, add bool) error {
+	cask = strings.TrimSpace(cask)
+	if cask == "" {
+		return fmt.Errorf("empty cask name")
+	}
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return err
+		}
+		data = []byte(DefaultTOML())
+	}
+	// Parse current ignore_casks via TOML decoder for accurate list manipulation.
+	var cur Config
+	_, _ = toml.Decode(string(data), &cur)
+	var next []string
+	found := false
+	for _, c := range cur.IgnoreCasks {
+		if strings.EqualFold(strings.TrimSpace(c), cask) {
+			found = true
+			if add {
+				next = append(next, c)
+			}
+			continue
+		}
+		next = append(next, c)
+	}
+	if add && !found {
+		next = append(next, cask)
+	}
+	quoted := make([]string, len(next))
+	for i, c := range next {
+		quoted[i] = strconv.Quote(c)
+	}
+	newLine := "ignore_casks = [" + strings.Join(quoted, ", ") + "]"
+
+	lines := strings.Split(string(data), "\n")
+	replaced := false
+	for i, ln := range lines {
+		trim := strings.TrimSpace(ln)
+		if strings.HasPrefix(trim, "ignore_casks") && strings.Contains(trim, "=") {
+			lines[i] = newLine
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		lines = append(lines, newLine)
+	}
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+		return err
+	}
+	tmp := fmt.Sprintf("%s.tmp.%d", cfgPath, os.Getpid())
+	if err := os.WriteFile(tmp, []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, cfgPath)
 }
 
 func (c *Config) IsStepDisabled(id string) bool {
@@ -281,7 +395,7 @@ func expandHome(p string) string {
 
 // DefaultTOML returns a documented starter configuration file.
 func DefaultTOML() string {
-	return `# macup v4 configuration (~/.config/macup/config.toml)
+	return `# macup v5 configuration (~/.config/macup/config.toml)
 # Everything auto-discovers new apps, Homebrew formulae/casks, App Store apps,
 # Go binaries in $GOBIN, Node/Python/Rust/editor/shell ecosystems automatically.
 # Edit below to customize policies or add bespoke custom steps.
@@ -316,13 +430,36 @@ stall_sec = 120
 uv_prune_timeout_sec = 90
 mas_timeout_sec = 600
 
-# ---- Behaviour ----
+# ---- Behaviour & Smart Safety ----
 prefer_touchid = true              # Touch ID first, password fallback (offers 1-key setup if not yet enabled)
+defer_running_apps = true          # pre-fetch & defer open GUI casks instead of killing active apps mid-run
+auto_retry_transient = true        # auto-retry transient network/HTTP/lock errors once with backoff
+auto_remove_orphans = false        # true = run 'brew autoremove' during housekeeping
 auto_exit = false                  # true = exit immediately after live run instead of opening interactive report
 notify = true                      # macOS Notification Center alerts
-auto_snapshot = true               # write ~/.local/share/macup/snapshot.json + Brewfile after each run
+auto_snapshot = true               # archive timestamped snapshots + Brewfile after each run
 logs_keep = 15
 runs_keep = 20
+snapshots_keep = 15
+
+# ---- Autonomous Background Schedule (macup schedule install) ----
+[schedule]
+mode = "prefetch"                  # "prefetch" (zero-disruption pre-warm) | "safe-apply" (auto-apply non-sudo CLIs)
+interval_hours = 6                 # run every N hours (or set hour = 8, minute = 30 for daily schedule)
+hour = -1
+minute = 0
+min_battery_pct = 40               # skip background run on battery below 40% (or in Low Power Mode)
+skip_on_metered = true             # skip on iPhone Personal Hotspot / metered networks
+skip_during_calls = true           # skip during active Zoom/Meet/Teams/FaceTime calls
+auto_apply_major = false           # defer major semver bumps (e.g. 2.x -> 3.x) during safe-apply
+notify_on_updates = true           # notify once when cached updates are ready
+
+# ---- Lifecycle Hooks (optional) ----
+[hooks]
+pre_run = ""                       # shell command executed before DAG run
+post_run = ""                      # shell command executed after run (receives MACUP_RESULT, MACUP_CHANGES, etc.)
+on_failure = ""                    # shell command executed when any step fails
+webhook_url = ""                   # optional HTTP POST JSON summary URL
 
 # ---- Exclusions ----
 disable_steps = []                 # e.g. ["raycast", "apps-audit"]

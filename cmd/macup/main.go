@@ -49,6 +49,9 @@ type cliFlags struct {
 	noStay      bool
 	touchID     bool
 	enable      bool
+	deep        bool
+	prompt      bool
+	force       bool
 	since       string
 	complete    bool
 	version     bool
@@ -96,6 +99,9 @@ func runMain(args []string) int {
 	}
 
 	store := state.NewStore(cfg.StateDir, cfg.LogDir, cfg.RunsKeep, cfg.LogsKeep)
+	if fl.subcmd == "status" {
+		return cmdStatus(cfg, store, fl)
+	}
 	if fl.subcmd == "history" {
 		return cmdHistory(store, fl)
 	}
@@ -113,6 +119,18 @@ func runMain(args []string) int {
 	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
 
+	if fl.subcmd == "schedule" {
+		return cmdSchedule(ctx, cfg, store, execRunner, fl)
+	}
+	if fl.subcmd == "daemon" {
+		return cmdDaemon(ctx, cfg, store, execRunner, brew, fl)
+	}
+	if fl.subcmd == "pin" {
+		return cmdPin(ctx, cfg, execRunner, brew, fl, false)
+	}
+	if fl.subcmd == "unpin" {
+		return cmdPin(ctx, cfg, execRunner, brew, fl, true)
+	}
 	if fl.subcmd == "doctor" {
 		return cmdDoctor(ctx, cfg, store, execRunner, brew, fl)
 	}
@@ -230,6 +248,9 @@ func runMain(args []string) int {
 	go func() {
 		defer close(engDone)
 		defer close(readyCh)
+		if !fl.dryRun {
+			runPreHooks(runCtx, cfg, execRunner, host)
+		}
 		rec := engine.Execute(runCtx, engine.Options{
 			Steps:      steps,
 			Selected:   selected,
@@ -278,6 +299,8 @@ func runMain(args []string) int {
 		mdReport := ui.RenderReport(rec, ui.ReportOptions{Width: 100, Mode: ui.ModeMD, Full: true})
 		if !fl.dryRun {
 			_ = store.SaveRun(rec, summaryASCII, fullASCII, mdReport)
+			_ = store.SavePending(buildPendingFromRun(rec, "manual"))
+			runPostHooks(context.Background(), cfg, execRunner, rec)
 		}
 		_, _ = fmt.Fprintf(logFile, "\n%s", summaryASCII)
 		releaseLock()
@@ -425,6 +448,38 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 				res:        res,
 			}
 			return cmd, res
+		},
+		BuildDeferredUpgradeExec: func(appName, cask string) (tea.ExecCommand, *ui.DeferredUpgradeExecResult) {
+			res := &ui.DeferredUpgradeExecResult{AppName: appName, Cask: cask}
+			cmd := &deferredUpgradeExecCmd{
+				cfg:     cfg,
+				brew:    brew,
+				sudoMgr: sudoMgr,
+				appName: appName,
+				cask:    cask,
+				res:     res,
+			}
+			return cmd, res
+		},
+		PinPackage: func(group, name string) (string, error) {
+			if group == "Formulae" {
+				if brew == nil {
+					return "", errors.New("Homebrew not found")
+				}
+				r := execRunner.Run(context.Background(), runner.CmdSpec{
+					Name:    brew.Bin,
+					Args:    []string{"pin", name},
+					Timeout: 15 * time.Second,
+				})
+				if r.ExitCode != 0 {
+					return "", errors.New(firstErrSummary(r.Output, r.ExitCode))
+				}
+				return fmt.Sprintf("Pinned formula %s (unpin anytime: macup unpin %s)", name, name), nil
+			}
+			if err := config.ToggleIgnoreCask(cfg.ConfigPath, name, true); err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("Pinned cask %s in ignore_casks (unpin anytime: macup unpin %s)", name, name), nil
 		},
 		ScanApps: func(force bool) []state.UnmanagedApp {
 			if !force && shared != nil {
@@ -654,6 +709,65 @@ func (r *retryExecCmd) Run() error {
 	if anyFail {
 		_, _ = fmt.Fprintf(out, "\nFinished with warnings/errors. Press Enter to return to macup report…")
 		_, _ = bufio.NewReader(r.stdin).ReadString('\n')
+	}
+	return nil
+}
+
+type deferredUpgradeExecCmd struct {
+	cfg     *config.Config
+	brew    *providers.BrewEnv
+	sudoMgr *runner.SudoManager
+	appName string
+	cask    string
+	res     *ui.DeferredUpgradeExecResult
+
+	stdin  io.Reader
+	stdout io.Writer
+	stderr io.Writer
+}
+
+func (d *deferredUpgradeExecCmd) SetStdin(in io.Reader)  { d.stdin = in }
+func (d *deferredUpgradeExecCmd) SetStdout(w io.Writer)  { d.stdout = w }
+func (d *deferredUpgradeExecCmd) SetStderr(w io.Writer)  { d.stderr = w }
+
+func (d *deferredUpgradeExecCmd) Run() error {
+	out := d.stdout
+	if out == nil {
+		out = os.Stdout
+	}
+	if d.brew == nil {
+		d.res.Err = errors.New("Homebrew not found")
+		return d.res.Err
+	}
+	reopen := false
+	if d.appName != "" {
+		_, _ = fmt.Fprintf(out, "\n==> Quitting %s cleanly…\n", d.appName)
+		_ = exec.Command("osascript", "-e", fmt.Sprintf("tell application %q to quit", d.appName)).Run()
+		time.Sleep(1500 * time.Millisecond)
+		reopen = true
+	}
+	_, _ = fmt.Fprintf(out, "==> Upgrading cached cask: brew upgrade --cask --greedy %s\n\n", d.cask)
+	if d.sudoMgr != nil && !d.sudoMgr.Valid() {
+		d.sudoMgr.Prime(context.Background(), out)
+	}
+	cmd := exec.Command(d.brew.Bin, "upgrade", "--cask", "--greedy", d.cask)
+	cmd.Stdin = d.stdin
+	cmd.Stdout = out
+	cmd.Stderr = out
+	env := os.Environ()
+	if d.sudoMgr != nil && d.sudoMgr.Valid() && !d.cfg.BrewSudoReset {
+		env = append(env, "HOMEBREW_SUDO_CHECKED=1")
+	}
+	cmd.Env = env
+	if err := cmd.Run(); err != nil {
+		d.res.Err = err
+		_, _ = fmt.Fprintf(out, "\n✘ Upgrade failed (%v). Press Enter to return to macup report…", err)
+		_, _ = bufio.NewReader(d.stdin).ReadString('\n')
+		return nil
+	}
+	if reopen {
+		_, _ = fmt.Fprintf(out, "\n==> Reopening %s in background…\n", d.appName)
+		_ = exec.Command("open", "-ga", d.appName).Start()
 	}
 	return nil
 }
@@ -1019,13 +1133,28 @@ func cmdList(steps []*engine.Step, fl cliFlags) int {
 func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *providers.BrewEnv, fl cliFlags) int {
 	mode := detectRenderMode(fl)
 	theme := ui.NewTheme(mode)
+	deep := fl.deep
+	for _, a := range fl.subArgs {
+		if a == "--deep" {
+			deep = true
+		}
+	}
+
 	apps := providers.ScanUnmanagedApps(ctx, r, cfg, brew, cfg.CheckSparkleUpdates)
-	supersededNvm := providers.FindSupersededNvmVersions(cfg.NVMDir, "")
+	supersededNvm := providers.FindSupersededNvmVersions(cfg.NVMDir, providers.ResolveNVMDefaultVersion(cfg.NVMDir))
+	var hygiene providers.HygieneReport
+	if deep {
+		hygiene = providers.RunDeepHygieneAudit(ctx, r, cfg, brew)
+		supersededNvm = hygiene.StaleNvmVersions
+	}
 
 	if fl.jsonOut {
 		out := map[string]any{
 			"unmanaged_apps":       apps,
 			"superseded_nvm_nodes": supersededNvm,
+		}
+		if deep {
+			out["hygiene"] = hygiene
 		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
@@ -1050,6 +1179,24 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 				cask = "`" + a.HomebrewCask + "`"
 			}
 			fmt.Printf("| %s | %s | %s | %s |\n", a.Name, a.Version, sp, cask)
+		}
+		if deep {
+			fmt.Printf("\n## Deep Hygiene (%d findings)\n\n", hygiene.TotalFindings())
+			if len(hygiene.DeprecatedFormulae) > 0 || len(hygiene.DeprecatedCasks) > 0 {
+				fmt.Println("### Deprecated / Disabled Homebrew")
+				for _, d := range append(hygiene.DeprecatedFormulae, hygiene.DeprecatedCasks...) {
+					fmt.Printf("- `%s` (%s, %s: %s)\n", d.Name, d.Kind, d.Status, d.Reason)
+				}
+			}
+			if len(hygiene.RosettaApps) > 0 {
+				fmt.Println("\n### Rosetta (x86_64-only) Apps")
+				for _, ra := range hygiene.RosettaApps {
+					fmt.Printf("- %s (`%s`)\n", ra.Name, ra.Path)
+				}
+			}
+			if len(hygiene.OrphanedLeaves) > 0 {
+				fmt.Printf("\n### Orphaned Homebrew Leaves (%d)\n%s\n", len(hygiene.OrphanedLeaves), strings.Join(hygiene.OrphanedLeaves, ", "))
+			}
 		}
 		return 0
 	}
@@ -1095,8 +1242,7 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 	}
 	if adoptable > 0 {
 		lines = append(lines, "", theme.Dim.Render("Tip: adopt via ")+theme.Cyan.Render("macup adopt --dry-run")+
-			theme.Dim.Render(ui.SanitizeText(" or press ", ascii))+theme.Cyan.Render("6")+
-			theme.Dim.Render(" inside macup report"))
+			theme.Dim.Render(ui.SanitizeText(" · Deep hygiene: ", ascii))+theme.Cyan.Render("macup audit --deep"))
 	}
 	meta := fmt.Sprintf("%d unmanaged · %d adoptable · %d outdated", len(apps), adoptable, outdated)
 	bdrSty, bdrCol := theme.Border, theme.BorderFg
@@ -1105,6 +1251,62 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 	}
 	fmt.Println()
 	fmt.Println(ui.RenderTitledCard("macup audit", meta, lines, termWidth()-1, 0, bdrSty, bdrCol, theme))
+
+	if deep {
+		var hLines []string
+		depAll := append([]providers.DeprecatedBrewItem(nil), hygiene.DeprecatedFormulae...)
+		depAll = append(depAll, hygiene.DeprecatedCasks...)
+		if len(depAll) == 0 {
+			g, gs := theme.StatusGlyph(state.StatusOK)
+			hLines = append(hLines, gs.Render(g)+" "+theme.Green.Render("0 deprecated or disabled Homebrew packages"))
+		} else {
+			hLines = append(hLines, theme.YellowB.Render(fmt.Sprintf("Deprecated / Disabled Homebrew (%d)", len(depAll))))
+			for _, d := range depAll {
+				extra := d.Status
+				if d.Reason != "" {
+					extra += " · " + d.Reason
+				}
+				if d.Replacement != "" {
+					extra += " -> " + d.Replacement
+				}
+				hLines = append(hLines, fmt.Sprintf("  %-24s  %-8s  %s",
+					theme.Bold.Render(ui.PadRightRunes(d.Name, 24, ascii)),
+					theme.Dim.Render(ui.PadRightRunes(d.Kind, 8, ascii)),
+					theme.Yellow.Render(ui.SanitizeText(extra, ascii))))
+			}
+		}
+
+		hLines = append(hLines, "")
+		if len(hygiene.RosettaApps) == 0 {
+			g, gs := theme.StatusGlyph(state.StatusOK)
+			hLines = append(hLines, gs.Render(g)+" "+theme.Green.Render("0 Rosetta (x86_64-only) apps in /Applications"))
+		} else {
+			hLines = append(hLines, theme.YellowB.Render(fmt.Sprintf("Rosetta x86_64-only Apps (%d)", len(hygiene.RosettaApps))))
+			names := make([]string, len(hygiene.RosettaApps))
+			for i, ra := range hygiene.RosettaApps {
+				names[i] = ra.Name
+			}
+			hLines = append(hLines, "  "+strings.Join(names, ", "))
+		}
+
+		hLines = append(hLines, "")
+		if len(hygiene.OrphanedLeaves) == 0 {
+			g, gs := theme.StatusGlyph(state.StatusOK)
+			hLines = append(hLines, gs.Render(g)+" "+theme.Green.Render("0 orphaned Homebrew leaf dependencies"))
+		} else {
+			hLines = append(hLines, theme.YellowB.Render(fmt.Sprintf("Orphaned Homebrew Leaves (%d)", len(hygiene.OrphanedLeaves))))
+			hLines = append(hLines, "  "+strings.Join(hygiene.OrphanedLeaves, ", "))
+			hLines = append(hLines, "  "+theme.Dim.Render("Clean: ")+theme.Cyan.Render("brew autoremove")+
+				theme.Dim.Render(ui.SanitizeText(" (or set auto_remove_orphans = true in config.toml)", ascii)))
+		}
+
+		hMeta := fmt.Sprintf("%d findings · %.1fs", hygiene.TotalFindings(), float64(hygiene.DurationMs)/1000.0)
+		hb, hc := theme.Border, theme.BorderFg
+		if hygiene.TotalFindings() > 0 {
+			hb, hc = theme.BorderWarn, theme.BorderWarnC
+		}
+		fmt.Println(ui.RenderTitledCard("Deep Hygiene Audit", hMeta, hLines, termWidth()-1, 0, hb, hc, theme))
+	}
 	return 0
 }
 
@@ -1263,6 +1465,105 @@ func firstErrSummary(out string, code int) string {
 }
 
 func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, brew *providers.BrewEnv, r runner.Runner, fl cliFlags) int {
+	mode := detectRenderMode(fl)
+	theme := ui.NewTheme(mode)
+	ascii := theme.IsASCII()
+
+	if len(fl.subArgs) > 0 && fl.subArgs[0] == "list" {
+		files := store.ListSnapshotFiles()
+		if fl.jsonOut {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(files)
+			return 0
+		}
+		var lines []string
+		if len(files) == 0 {
+			lines = append(lines, theme.Dim.Render("No archived snapshots yet. Run 'macup snapshot' to capture one."))
+		} else {
+			for i, f := range files {
+				lines = append(lines, fmt.Sprintf("  %s  %s", theme.Subtle.Render(fmt.Sprintf("#%d", i+1)), state.ShortPath(f)))
+			}
+			lines = append(lines, "", theme.Dim.Render("Compare any two: ")+theme.Cyan.Render("macup snapshot diff 1 2"))
+		}
+		fmt.Println()
+		fmt.Println(ui.RenderTitledCard("macup snapshot list", fmt.Sprintf("%d archived", len(files)), lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+		return 0
+	}
+
+	if len(fl.subArgs) > 0 && fl.subArgs[0] == "diff" {
+		nNew, nOld := 1, 2
+		if len(fl.subArgs) >= 2 {
+			if v, err := strconv.Atoi(fl.subArgs[1]); err == nil && v >= 1 {
+				nNew = v
+			}
+		}
+		if len(fl.subArgs) >= 3 {
+			if v, err := strconv.Atoi(fl.subArgs[2]); err == nil && v >= 1 {
+				nOld = v
+			}
+		}
+		if nNew > nOld {
+			nNew, nOld = nOld, nNew
+		}
+		newer, err1 := store.LoadSnapshot(nNew)
+		older, err2 := store.LoadSnapshot(nOld)
+		if err1 != nil || err2 != nil {
+			fmt.Println("Need at least 2 archived snapshots to diff (run 'macup snapshot' again after changes).")
+			return 0
+		}
+		diff := state.ComputeSnapshotDiff(older, newer)
+		if fl.jsonOut {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(diff)
+			return 0
+		}
+		if fl.md {
+			fmt.Printf("# macup snapshot diff (#%d -> #%d)\n\n", nOld, nNew)
+			fmt.Printf("- **Window:** %s → %s\n", diff.OlderAt.Format("2006-01-02 15:04"), diff.NewerAt.Format("2006-01-02 15:04"))
+			fmt.Printf("- **Delta:** +%d added, -%d removed, ~%d changed\n\n", diff.TotalAdded, diff.TotalRemoved, diff.TotalChanged)
+			for _, sec := range diff.Sections {
+				fmt.Printf("## %s\n", sec.Category)
+				for _, a := range sec.Added {
+					fmt.Printf("- `+` %s\n", a)
+				}
+				for _, rm := range sec.Removed {
+					fmt.Printf("- `-` %s\n", rm)
+				}
+				for _, ch := range sec.Changed {
+					fmt.Printf("- `~` %s\n", strings.ReplaceAll(ch, " -> ", " → "))
+				}
+				fmt.Println()
+			}
+			return 0
+		}
+		var lines []string
+		if len(diff.Sections) == 0 {
+			g, gs := theme.StatusGlyph(state.StatusOK)
+			lines = append(lines, gs.Render(g)+" "+theme.Green.Render("No machine drift between snapshot #"+strconv.Itoa(nOld)+" and #"+strconv.Itoa(nNew)+"."))
+		} else {
+			for _, sec := range diff.Sections {
+				lines = append(lines, theme.LaneHdr.Render(strings.ToUpper(sec.Category)))
+				for _, a := range sec.Added {
+					lines = append(lines, "  "+theme.GreenBold.Render("+")+" "+a)
+				}
+				for _, rm := range sec.Removed {
+					lines = append(lines, "  "+theme.RedBold.Render("-")+" "+rm)
+				}
+				for _, ch := range sec.Changed {
+					lines = append(lines, "  "+theme.Cyan.Render("~")+" "+ui.ColorizeArrows(ui.SanitizeText(ch, ascii), theme, theme.Dim))
+				}
+				lines = append(lines, "")
+			}
+		}
+		meta := fmt.Sprintf("+%d -%d ~%d · %s -> %s", diff.TotalAdded, diff.TotalRemoved, diff.TotalChanged,
+			diff.OlderAt.Format("02 Jan 15:04"), diff.NewerAt.Format("02 Jan 15:04"))
+		fmt.Println()
+		fmt.Println(ui.RenderTitledCard("macup snapshot diff", meta, lines, termWidth()-1, 0, theme.BorderFocus, theme.BorderFocusC, theme))
+		return 0
+	}
+
 	brewBin := ""
 	if brew != nil {
 		brewBin = brew.Bin
@@ -1279,16 +1580,73 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 		_ = enc.Encode(snap)
 		return 0
 	}
-	mode := detectRenderMode(fl)
-	theme := ui.NewTheme(mode)
 	lines := []string{
 		theme.Dim.Render("JSON      ") + theme.Cyan.Render(state.ShortPath(store.SnapshotPath())),
 		theme.Dim.Render("Brewfile  ") + theme.Cyan.Render(state.ShortPath(store.BrewfilePath())),
-		theme.Dim.Render("Summary   ") + fmt.Sprintf("%d formulae · %d casks · %d MAS apps · %d unmanaged apps · %d Go tools",
-			len(snap.BrewFormulae), len(snap.BrewCasks), len(snap.MASApps), len(snap.UnmanagedApps), len(snap.GoBinaries)),
+		theme.Dim.Render("Archive   ") + fmt.Sprintf("%d timestamped snapshots (compare: macup snapshot diff)", len(store.ListSnapshotFiles())),
+		theme.Dim.Render("Summary   ") + ui.SanitizeText(fmt.Sprintf("%d formulae · %d casks · %d MAS apps · %d unmanaged apps · %d Go tools",
+			len(snap.BrewFormulae), len(snap.BrewCasks), len(snap.MASApps), len(snap.UnmanagedApps), len(snap.GoBinaries)), ascii),
 	}
 	fmt.Println()
 	fmt.Println(ui.RenderTitledCard("macup snapshot", snap.GeneratedAt.Format("Mon 02 Jan 15:04"), lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+	return 0
+}
+
+func cmdPin(ctx context.Context, cfg *config.Config, r runner.Runner, brew *providers.BrewEnv, fl cliFlags, unpin bool) int {
+	verb := "pin"
+	if unpin {
+		verb = "unpin"
+	}
+	if len(fl.subArgs) == 0 {
+		fmt.Fprintf(os.Stderr, "Usage: macup %s <formula-or-cask>...\n", verb)
+		return 2
+	}
+	if brew == nil {
+		fmt.Fprintln(os.Stderr, "macup: Homebrew not found")
+		return 1
+	}
+	// Determine installed casks vs formulae cleanly.
+	caskSet := make(map[string]bool)
+	if res := r.Run(ctx, runner.CmdSpec{Name: brew.Bin, Args: []string{"list", "--cask"}, Timeout: 10 * time.Second}); res.ExitCode == 0 {
+		for _, c := range strings.Fields(res.Output) {
+			caskSet[strings.ToLower(c)] = true
+		}
+	}
+	for _, c := range cfg.IgnoreCasks {
+		caskSet[strings.ToLower(c)] = true
+	}
+
+	failed := 0
+	for _, pkg := range fl.subArgs {
+		if strings.HasPrefix(pkg, "-") {
+			continue
+		}
+		if caskSet[strings.ToLower(pkg)] {
+			if err := config.ToggleIgnoreCask(cfg.ConfigPath, pkg, !unpin); err != nil {
+				fmt.Fprintf(os.Stderr, "✘ %s: %v\n", pkg, err)
+				failed++
+			} else if unpin {
+				fmt.Printf("✔ Unpinned cask %s (removed from ignore_casks in %s)\n", pkg, state.ShortPath(cfg.ConfigPath))
+			} else {
+				fmt.Printf("✔ Pinned cask %s (added to ignore_casks in %s)\n", pkg, state.ShortPath(cfg.ConfigPath))
+			}
+			continue
+		}
+		res := r.Run(ctx, runner.CmdSpec{Name: brew.Bin, Args: []string{verb, pkg}, Timeout: 15 * time.Second})
+		if res.ExitCode == 0 {
+			if unpin {
+				fmt.Printf("✔ Unpinned formula %s (brew unpin)\n", pkg)
+			} else {
+				fmt.Printf("✔ Pinned formula %s (brew pin)\n", pkg)
+			}
+		} else {
+			fmt.Fprintf(os.Stderr, "✘ %s: %s\n", pkg, firstErrSummary(res.Output, res.ExitCode))
+			failed++
+		}
+	}
+	if failed > 0 {
+		return 1
+	}
 	return 0
 }
 
@@ -1412,6 +1770,7 @@ func parseFlags(args []string) (cliFlags, error) {
 		"diff": true, "doctor": true, "snapshot": true, "providers": true,
 		"history": true, "last": true, "list": true, "touchid": true,
 		"config": true, "completion": true,
+		"status": true, "schedule": true, "daemon": true, "pin": true, "unpin": true,
 	}
 
 	for i := 0; i < len(args); i++ {
@@ -1488,13 +1847,24 @@ func parseFlags(args []string) (cliFlags, error) {
 			fl.touchID = true
 		case arg == "--enable":
 			fl.enable = true
+		case arg == "--deep":
+			fl.deep = true
+		case arg == "--prompt":
+			fl.prompt = true
+		case arg == "--force":
+			fl.force = true
+			if fl.subcmd == "adopt" {
+				fl.subArgs = append(fl.subArgs, arg)
+			}
 		case arg == "--version":
 			fl.version = true
 		case arg == "-h" || arg == "--help":
 			fl.help = true
 		default:
 			if fl.subcmd == "adopt" || fl.subcmd == "config" || fl.subcmd == "last" || fl.subcmd == "report" ||
-				fl.subcmd == "history" || fl.subcmd == "touchid" || fl.subcmd == "diff" || fl.subcmd == "completion" {
+				fl.subcmd == "history" || fl.subcmd == "touchid" || fl.subcmd == "diff" || fl.subcmd == "completion" ||
+				fl.subcmd == "schedule" || fl.subcmd == "daemon" || fl.subcmd == "snapshot" ||
+				fl.subcmd == "pin" || fl.subcmd == "unpin" || fl.subcmd == "audit" || fl.subcmd == "status" {
 				fl.subArgs = append(fl.subArgs, arg)
 			} else {
 				return fl, fmt.Errorf("unknown option %q", arg)
@@ -1691,12 +2061,18 @@ Usage: macup [command] [options]
 Commands:
   (default)               Run DAG-parallel update -> Interactive 7-Tab Report
   report [N]              Open Interactive 7-Tab Report for run #N (default 1)
+  status [--prompt]       Instant (<1ms) cached update status or shell prompt badge
+  schedule [install|status|pause|resume|uninstall|run-now]
+                          Manage autonomous launchd pre-warm / safe-apply agent
+  daemon [--mode prefetch|safe-apply] [--force]
+                          Run one background pre-warm or safe-apply pass
   check                   Fast parallel read-only check of available updates (--dry-run)
-  audit                   Audit unmanaged /Applications, Sparkle updates, and stale nvm versions
+  audit [--deep]          Audit unmanaged apps, Sparkle feeds (--deep: deprecated brew, Rosetta, orphans)
   adopt [cask...]         Adopt unmanaged /Applications apps into Homebrew Cask (--all|--force|--dry-run)
+  pin / unpin <pkg...>    Pin/unpin a Homebrew formula or ignore/re-enable a cask
   diff [A] [B]            Show coalesced changes across runs or --since 7d
-  doctor                  Run environment & shell self-check (config, Touch ID, Zsh, Brew, Docker)
-  snapshot                Export declarative snapshot.json + Brewfile
+  doctor                  Run environment & shell self-check (config, Touch ID, Zsh, Brew, Docker, schedule)
+  snapshot [diff|list]    Export snapshot.json + Brewfile, or diff archived snapshots
   providers               Show built-in, auto-discovered, and config.toml providers
   history                 Show summary table of recent runs
   last [N]                Open report #N (interactive on TTY; static with --full/--plain/--md/--json)
@@ -1737,19 +2113,22 @@ Logs:    ~/Library/Logs/macup/
 	fmt.Println(ui.RenderShellMasthead(theme, config.Version, "UNIFIED SHELL", theme.TabActive, "", "Usage: macup [command] [options]", w))
 
 	cmds := []string{
-		theme.Cyan.Render(ui.PadRightRunes("(default)", 22, false)) + "Run DAG-parallel update → Interactive 7-Tab Report",
-		theme.Cyan.Render(ui.PadRightRunes("report [N]", 22, false)) + "Open Interactive 7-Tab Report for run #N (incl. Apps, History, : palette)",
-		theme.Cyan.Render(ui.PadRightRunes("check", 22, false)) + "Fast parallel read-only check of available updates (--dry-run)",
-		theme.Cyan.Render(ui.PadRightRunes("audit", 22, false)) + "Audit unmanaged /Applications, Sparkle feeds & stale nvm versions",
-		theme.Cyan.Render(ui.PadRightRunes("adopt [cask...]", 22, false)) + "Adopt unmanaged apps into Homebrew Cask (--all | --force | --dry-run)",
-		theme.Cyan.Render(ui.PadRightRunes("diff [A] [B]", 22, false)) + "Show coalesced changes across runs or --since 7d",
-		theme.Cyan.Render(ui.PadRightRunes("doctor", 22, false)) + "Environment & shell self-check (config, Touch ID, Zsh, Brew, Docker)",
-		theme.Cyan.Render(ui.PadRightRunes("snapshot", 22, false)) + "Export declarative snapshot.json + Brewfile",
-		theme.Cyan.Render(ui.PadRightRunes("providers", 22, false)) + "List built-in, auto-discovered, and config.toml providers",
-		theme.Cyan.Render(ui.PadRightRunes("history / last [N]", 22, false)) + "Browse recent runs or open run #N",
-		theme.Cyan.Render(ui.PadRightRunes("config [show|edit|init]", 22, false)) + "Inspect, create, or edit config.toml with TOML validation",
-		theme.Cyan.Render(ui.PadRightRunes("touchid [--enable]", 22, false)) + "Show or enable Touch ID first (password fallback) for sudo",
-		theme.Cyan.Render(ui.PadRightRunes("completion [zsh|install]", 22, false)) + "Generate or install native Zsh tab completions",
+		theme.Cyan.Render(ui.PadRightRunes("(default)", 24, false)) + "Run DAG-parallel update → Interactive 7-Tab Report",
+		theme.Cyan.Render(ui.PadRightRunes("report [N]", 24, false)) + "Open Interactive 7-Tab Report for run #N (incl. Apps, History, : palette)",
+		theme.Cyan.Render(ui.PadRightRunes("status [--prompt]", 24, false)) + "Instant (<1ms) cached update summary or shell prompt badge",
+		theme.Cyan.Render(ui.PadRightRunes("schedule [install|...]", 24, false)) + "Manage autonomous launchd pre-warm / safe-apply agent",
+		theme.Cyan.Render(ui.PadRightRunes("check", 24, false)) + "Fast parallel read-only check of available updates (--dry-run)",
+		theme.Cyan.Render(ui.PadRightRunes("audit [--deep]", 24, false)) + "Unmanaged apps & Sparkle (--deep: deprecated brew, Rosetta, orphans)",
+		theme.Cyan.Render(ui.PadRightRunes("adopt [cask...]", 24, false)) + "Adopt unmanaged apps into Homebrew Cask (--all | --force | --dry-run)",
+		theme.Cyan.Render(ui.PadRightRunes("pin / unpin <pkg>", 24, false)) + "Pin Homebrew formula or ignore cask from automatic upgrades",
+		theme.Cyan.Render(ui.PadRightRunes("diff [A] [B]", 24, false)) + "Show coalesced changes across runs or --since 7d",
+		theme.Cyan.Render(ui.PadRightRunes("doctor", 24, false)) + "Environment & shell self-check (config, Touch ID, Zsh, Brew, schedule)",
+		theme.Cyan.Render(ui.PadRightRunes("snapshot [diff|list]", 24, false)) + "Export snapshot.json + Brewfile, or diff archived snapshots",
+		theme.Cyan.Render(ui.PadRightRunes("providers", 24, false)) + "List built-in, auto-discovered, and config.toml providers",
+		theme.Cyan.Render(ui.PadRightRunes("history / last [N]", 24, false)) + "Browse recent runs or open run #N",
+		theme.Cyan.Render(ui.PadRightRunes("config [show|edit|init]", 24, false)) + "Inspect, create, or edit config.toml with TOML validation",
+		theme.Cyan.Render(ui.PadRightRunes("touchid [--enable]", 24, false)) + "Show or enable Touch ID first (password fallback) for sudo",
+		theme.Cyan.Render(ui.PadRightRunes("completion [zsh|install]", 24, false)) + "Generate or install native Zsh tab completions",
 	}
 	fmt.Println(ui.RenderTitledCard("Commands", "universal --json · --md · --plain", cmds, w, 0, theme.Border, theme.BorderFg, theme))
 

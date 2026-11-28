@@ -62,6 +62,11 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 		snap.BrewTaps = runLines(brewBin, "tap")
 		snap.BrewFormulae = runLines(brewBin, "list", "--formula", "--versions")
 		snap.BrewCasks = runLines(brewBin, "list", "--cask", "--versions")
+		if len(snap.BrewCasks) == 0 {
+			// Fallback to direct Caskroom scan when one unavailable tap cask makes `brew list --cask --versions` exit 1!
+			prefix := filepath.Dir(filepath.Dir(brewBin))
+			snap.BrewCasks = scanCaskroomVersions(filepath.Join(prefix, "Caskroom"))
+		}
 		// Export declarative Brewfile alongside snapshot.json.
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		_ = exec.CommandContext(cctx, brewBin, "bundle", "dump", "--force", "--file="+store.BrewfilePath()).Run()
@@ -128,5 +133,245 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 		return snap, err
 	}
 	data = append(data, '\n')
-	return snap, WriteAtomic(store.SnapshotPath(), data, 0o644)
+	if err := WriteAtomic(store.SnapshotPath(), data, 0o644); err != nil {
+		return snap, err
+	}
+	// Archive timestamped snapshot for out-of-band drift detection (`macup snapshot diff`).
+	tsFile := filepath.Join(store.SnapshotsDir(), "snapshot-"+snap.GeneratedAt.Format("20060102-150405")+".json")
+	_ = WriteAtomic(tsFile, data, 0o644)
+	store.pruneSnapshots(15)
+	return snap, nil
+}
+
+func scanCaskroomVersions(caskroom string) []string {
+	entries, err := os.ReadDir(caskroom)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		subs, err := os.ReadDir(filepath.Join(caskroom, e.Name()))
+		if err != nil {
+			continue
+		}
+		var vers []string
+		for _, s := range subs {
+			if !strings.HasPrefix(s.Name(), ".") {
+				vers = append(vers, s.Name())
+			}
+		}
+		sort.Strings(vers)
+		if len(vers) > 0 {
+			out = append(out, e.Name()+" "+strings.Join(vers, " "))
+		} else {
+			out = append(out, e.Name())
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (s *Store) pruneSnapshots(keep int) {
+	if keep < 2 {
+		keep = 15
+	}
+	files := s.ListSnapshotFiles()
+	for i := keep; i < len(files); i++ {
+		_ = os.Remove(files[i])
+	}
+}
+
+// ListSnapshotFiles returns archived timestamped snapshot JSON paths newest-first.
+func (s *Store) ListSnapshotFiles() []string {
+	entries, err := os.ReadDir(s.SnapshotsDir())
+	if err != nil {
+		return nil
+	}
+	var files []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "snapshot-") && strings.HasSuffix(e.Name(), ".json") {
+			files = append(files, filepath.Join(s.SnapshotsDir(), e.Name()))
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(files)))
+	return files
+}
+
+// LoadSnapshot loads the Nth newest snapshot (1 = latest snapshot.json or newest archive).
+func (s *Store) LoadSnapshot(n int) (*MachineSnapshot, error) {
+	files := s.ListSnapshotFiles()
+	if n <= 1 {
+		if len(files) > 0 {
+			if snap, err := loadSnapshotFile(files[0]); err == nil {
+				return snap, nil
+			}
+		}
+		return loadSnapshotFile(s.SnapshotPath())
+	}
+	if n > len(files) {
+		return nil, os.ErrNotExist
+	}
+	return loadSnapshotFile(files[n-1])
+}
+
+func loadSnapshotFile(path string) (*MachineSnapshot, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var snap MachineSnapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return nil, err
+	}
+	return &snap, nil
+}
+
+// SnapshotSectionDiff holds added, removed, and version-changed entries for one machine category.
+type SnapshotSectionDiff struct {
+	Category string   `json:"category"`
+	Added    []string `json:"added,omitempty"`
+	Removed  []string `json:"removed,omitempty"`
+	Changed  []string `json:"changed,omitempty"`
+}
+
+// SnapshotDiff captures every install, removal, and version drift between two MachineSnapshots.
+type SnapshotDiff struct {
+	OlderAt      time.Time             `json:"older_at"`
+	NewerAt      time.Time             `json:"newer_at"`
+	Sections     []SnapshotSectionDiff `json:"sections"`
+	TotalAdded   int                   `json:"total_added"`
+	TotalRemoved int                   `json:"total_removed"`
+	TotalChanged int                   `json:"total_changed"`
+}
+
+// ComputeSnapshotDiff compares two snapshots (older -> newer) to reveal out-of-band machine drift.
+func ComputeSnapshotDiff(older, newer *MachineSnapshot) SnapshotDiff {
+	d := SnapshotDiff{}
+	if older == nil || newer == nil {
+		return d
+	}
+	d.OlderAt = older.GeneratedAt
+	d.NewerAt = newer.GeneratedAt
+
+	addSec := func(sec SnapshotSectionDiff) {
+		if len(sec.Added) == 0 && len(sec.Removed) == 0 && len(sec.Changed) == 0 {
+			return
+		}
+		d.Sections = append(d.Sections, sec)
+		d.TotalAdded += len(sec.Added)
+		d.TotalRemoved += len(sec.Removed)
+		d.TotalChanged += len(sec.Changed)
+	}
+
+	addSec(diffVersionedLines("Homebrew formulae", older.BrewFormulae, newer.BrewFormulae))
+	addSec(diffVersionedLines("Homebrew casks", older.BrewCasks, newer.BrewCasks))
+	addSec(diffSetLines("Homebrew taps", older.BrewTaps, newer.BrewTaps))
+	addSec(diffSetLines("Mac App Store", older.MASApps, newer.MASApps))
+	addSec(diffSetLines("Node (nvm) versions", older.NodeVersions, newer.NodeVersions))
+	addSec(diffSetLines("Go binaries", older.GoBinaries, newer.GoBinaries))
+	addSec(diffSetLines("Cargo crates", older.CargoCrates, newer.CargoCrates))
+	addSec(diffSetLines("uv tools", older.UVTools, newer.UVTools))
+	addSec(diffSetLines("pipx packages", older.PipxPackages, newer.PipxPackages))
+	addSec(diffUnmanagedApps("Unmanaged /Applications", older.UnmanagedApps, newer.UnmanagedApps))
+	return d
+}
+
+func diffVersionedLines(cat string, oldLines, newLines []string) SnapshotSectionDiff {
+	parse := func(lines []string) map[string]string {
+		m := make(map[string]string, len(lines))
+		for _, l := range lines {
+			f := strings.Fields(l)
+			if len(f) == 0 {
+				continue
+			}
+			ver := ""
+			if len(f) > 1 {
+				ver = strings.Join(f[1:], " ")
+			}
+			m[f[0]] = ver
+		}
+		return m
+	}
+	om, nm := parse(oldLines), parse(newLines)
+	sec := SnapshotSectionDiff{Category: cat}
+	for k, nv := range nm {
+		if ov, ok := om[k]; !ok {
+			if nv != "" {
+				sec.Added = append(sec.Added, k+" "+nv)
+			} else {
+				sec.Added = append(sec.Added, k)
+			}
+		} else if ov != nv {
+			sec.Changed = append(sec.Changed, k+" "+ov+" -> "+nv)
+		}
+	}
+	for k, ov := range om {
+		if _, ok := nm[k]; !ok {
+			if ov != "" {
+				sec.Removed = append(sec.Removed, k+" "+ov)
+			} else {
+				sec.Removed = append(sec.Removed, k)
+			}
+		}
+	}
+	sort.Strings(sec.Added)
+	sort.Strings(sec.Removed)
+	sort.Strings(sec.Changed)
+	return sec
+}
+
+func diffSetLines(cat string, oldLines, newLines []string) SnapshotSectionDiff {
+	om := make(map[string]bool, len(oldLines))
+	nm := make(map[string]bool, len(newLines))
+	for _, l := range oldLines {
+		om[l] = true
+	}
+	for _, l := range newLines {
+		nm[l] = true
+	}
+	sec := SnapshotSectionDiff{Category: cat}
+	for l := range nm {
+		if !om[l] {
+			sec.Added = append(sec.Added, l)
+		}
+	}
+	for l := range om {
+		if !nm[l] {
+			sec.Removed = append(sec.Removed, l)
+		}
+	}
+	sort.Strings(sec.Added)
+	sort.Strings(sec.Removed)
+	return sec
+}
+
+func diffUnmanagedApps(cat string, oldApps, newApps []UnmanagedApp) SnapshotSectionDiff {
+	om := make(map[string]string, len(oldApps))
+	nm := make(map[string]string, len(newApps))
+	for _, a := range oldApps {
+		om[a.Name] = a.Version
+	}
+	for _, a := range newApps {
+		nm[a.Name] = a.Version
+	}
+	sec := SnapshotSectionDiff{Category: cat}
+	for k, nv := range nm {
+		if ov, ok := om[k]; !ok {
+			sec.Added = append(sec.Added, strings.TrimSpace(k+" "+nv))
+		} else if ov != nv {
+			sec.Changed = append(sec.Changed, k+" "+ov+" -> "+nv)
+		}
+	}
+	for k, ov := range om {
+		if _, ok := nm[k]; !ok {
+			sec.Removed = append(sec.Removed, strings.TrimSpace(k+" "+ov))
+		}
+	}
+	sort.Strings(sec.Added)
+	sort.Strings(sec.Removed)
+	sort.Strings(sec.Changed)
+	return sec
 }

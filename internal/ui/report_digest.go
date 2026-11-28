@@ -18,6 +18,7 @@ const (
 	AttnFail AttentionKind = iota
 	AttnReboot
 	AttnWarn
+	AttnDeferred
 	AttnMacOS
 	AttnSparkle
 )
@@ -122,7 +123,7 @@ func DigestRun(rec *state.RunRecord) RunDigest {
 			d.RanByDur = append(d.RanByDur, st)
 			d.StepSumSec += st.DurationSec
 		}
-		if len(st.Problems) > 0 || len(st.MacOSUpdates) > 0 || len(st.SparkleUpdates) > 0 {
+		if len(st.Problems) > 0 || len(st.MacOSUpdates) > 0 || len(st.SparkleUpdates) > 0 || len(st.DeferredCasks) > 0 {
 			d.AttentionSteps = append(d.AttentionSteps, st)
 		}
 		for _, ch := range st.Changes {
@@ -332,7 +333,7 @@ func DigestRun(rec *state.RunRecord) RunDigest {
 }
 
 func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
-	var fails, reboots, warns, macos, sparkles []AttentionItem
+	var fails, reboots, warns, deferreds, macos, sparkles []AttentionItem
 	seq := 0
 	nextID := func(prefix string) string {
 		seq++
@@ -418,6 +419,38 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 			continue
 		}
 
+		// Safely deferred casks (e.g. open GUI app or major bump in safe-apply).
+		for _, dc := range st.DeferredCasks {
+			label := dc.Cask
+			if dc.AppName != "" && !strings.EqualFold(dc.AppName, dc.Cask) {
+				label = dc.AppName + " (" + dc.Cask + ")"
+			}
+			title := "Deferred: " + label
+			if dc.Old != "" && dc.New != "" {
+				title += fmt.Sprintf(" %s -> %s", dc.Old, dc.New)
+			}
+			det := dc.Reason
+			if dc.Cached {
+				det += " — update is already downloaded in Homebrew cache"
+			}
+			cmdFix := "brew upgrade --cask " + dc.Cask
+			if strings.Contains(strings.ToLower(dc.Reason), "major") {
+				cmdFix = "brew upgrade " + dc.Cask
+			}
+			deferreds = append(deferreds, AttentionItem{
+				ID:           nextID("deferred"),
+				Kind:         AttnDeferred,
+				Severity:     state.StatusWarn,
+				StepID:       st.ID,
+				StepName:     st.ShortName,
+				AppName:      dc.AppName,
+				HomebrewCask: dc.Cask,
+				Title:        title,
+				Detail:       det,
+				FixCommands:  []string{cmdFix},
+			})
+		}
+
 		// Standard step failures & warnings.
 		for _, p := range st.Problems {
 			item := AttentionItem{
@@ -439,10 +472,11 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 		}
 	}
 
-	out := make([]AttentionItem, 0, len(fails)+len(reboots)+len(warns)+len(macos)+len(sparkles))
+	out := make([]AttentionItem, 0, len(fails)+len(reboots)+len(warns)+len(deferreds)+len(macos)+len(sparkles))
 	out = append(out, fails...)
 	out = append(out, reboots...)
 	out = append(out, warns...)
+	out = append(out, deferreds...)
 	out = append(out, macos...)
 	out = append(out, sparkles...)
 	return out

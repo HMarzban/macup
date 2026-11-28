@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,7 @@ type SharedState struct {
 	OutdatedCasks   map[string]bool
 	OutdatedFormula map[string]bool
 	UpgradedBrew    map[string]bool // formulae/casks upgraded in brew-upgrade (dedup supabase/claude)
+	DeferredCasks   map[string]bool // casks/formulae safely deferred (running GUI app / major bump)
 	DockerUp        bool
 	MacOSUpdates    []state.MacOSUpdate
 	UnmanagedApps   []state.UnmanagedApp
@@ -63,8 +65,30 @@ func NewSharedState() *SharedState {
 		OutdatedCasks:   make(map[string]bool),
 		OutdatedFormula: make(map[string]bool),
 		UpgradedBrew:    make(map[string]bool),
+		DeferredCasks:   make(map[string]bool),
 		Extra:           make(map[string]string),
 	}
+}
+
+func (s *SharedState) MarkDeferredCask(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.DeferredCasks == nil {
+		s.DeferredCasks = make(map[string]bool)
+	}
+	s.DeferredCasks[strings.ToLower(name)] = true
+}
+
+func (s *SharedState) IsDeferredCask(name string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.DeferredCasks[strings.ToLower(name)]
+}
+
+func (s *SharedState) DeferredCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.DeferredCasks)
 }
 
 func (s *SharedState) SetOutdated(formulae, casks []string) {
@@ -165,12 +189,13 @@ type Step struct {
 
 // StepContext is passed to a step implementation to record structured outputs and run commands.
 type StepContext struct {
-	Config  *config.Config
-	Runner  runner.Runner
-	Sudo    *runner.SudoManager
-	Shared  *SharedState
-	DryRun  bool
-	Verbose bool
+	Config   *config.Config
+	Runner   runner.Runner
+	Sudo     *runner.SudoManager
+	Shared   *SharedState
+	DryRun   bool
+	Verbose  bool
+	SafeMode bool
 
 	mu       sync.Mutex
 	rec      *state.StepRecord
@@ -257,6 +282,9 @@ func (sc *StepContext) Fail(msg string) {
 }
 
 func (sc *StepContext) AddChange(ch state.Change) {
+	if !ch.MajorBump && state.IsMajorBump(ch.Old, ch.New) {
+		ch.MajorBump = true
+	}
 	if ch.Display == "" {
 		switch {
 		case ch.Name != "" && ch.Old != "" && ch.New != "":
@@ -320,6 +348,12 @@ func (sc *StepContext) AddSparkleUpdate(u state.SparkleUpdate) {
 	sc.mu.Unlock()
 }
 
+func (sc *StepContext) AddDeferredCask(dc state.DeferredCask) {
+	sc.mu.Lock()
+	sc.rec.DeferredCasks = append(sc.rec.DeferredCasks, dc)
+	sc.mu.Unlock()
+}
+
 func (sc *StepContext) SetHeadline(text string) {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -345,6 +379,67 @@ func (sc *StepContext) RunCmd(ctx context.Context, spec runner.CmdSpec) runner.R
 	return sc.Runner.Run(ctx, spec)
 }
 
+var transientPatterns = []string{
+	"timed out",
+	"timeout",
+	"i/o timeout",
+	"etimedout",
+	"econnreset",
+	"connection reset",
+	"connection refused",
+	"tls handshake",
+	"unexpected eof",
+	"could not resolve host",
+	"temporary failure",
+	"502 bad gateway",
+	"503 service unavailable",
+	"504 gateway timeout",
+	"429 too many requests",
+	"another brew process",
+	"lock has already been acquired",
+}
+
+// IsTransientError classifies command failures that are safe and likely to recover on retry.
+func IsTransientError(output string, timedOut bool) bool {
+	if timedOut {
+		return true
+	}
+	low := strings.ToLower(output)
+	for _, pat := range transientPatterns {
+		if strings.Contains(low, pat) {
+			return true
+		}
+	}
+	return false
+}
+
+var retryBackoff = 2 * time.Second
+
+// RunCmdSmart runs a command and automatically retries once after a short backoff
+// when a transient network, HTTP 5xx/429, or lock error occurs.
+func (sc *StepContext) RunCmdSmart(ctx context.Context, spec runner.CmdSpec) runner.Result {
+	res := sc.RunCmd(ctx, spec)
+	if res.ExitCode == 0 || ctx.Err() != nil {
+		return res
+	}
+	if sc.Config != nil && !sc.Config.AutoRetryTransient {
+		return res
+	}
+	if !IsTransientError(res.Output, res.TimedOut) {
+		return res
+	}
+	sc.Log("   transient error detected; retrying once after backoff...")
+	sc.SetActivity("retrying after transient error…")
+	timer := time.NewTimer(retryBackoff)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		return res
+	case <-timer.C:
+	}
+	return sc.RunCmd(ctx, spec)
+}
+
 // Options configures a DAG execution run.
 type Options struct {
 	Steps      []*Step
@@ -354,6 +449,7 @@ type Options struct {
 	MaxWorkers int
 	DryRun     bool
 	Verbose    bool
+	SafeMode   bool
 	LogWriter  io.Writer
 	Events     chan<- Event
 	Shared     *SharedState
@@ -400,6 +496,9 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 		if !sel {
 			r.Status = state.StatusSkip
 			r.Summary = "not selected"
+		} else if opts.SafeMode && st.NeedsSudo && st.ID != "brew-upgrade" {
+			r.Status = state.StatusSkip
+			r.Summary = "skipped (safe-apply: requires sudo)"
 		}
 		records[i] = r
 		recByID[st.ID] = r
@@ -479,18 +578,31 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 	var wg sync.WaitGroup
 	for {
 		mu.Lock()
-		// Launch as many ready steps as maxW allows (when not cancelled).
+		// Critical-path-first (LPT) scheduling: gather all ready steps and launch
+		// longest-estimated steps first so heavy nodes never sit behind tiny steps!
 		launched := false
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && running < maxW {
+			var ready []*Step
 			for _, st := range opts.Steps {
-				if running >= maxW {
-					break
-				}
 				if doneSet[st.ID] || startedSet[st.ID] {
 					continue
 				}
 				if !depsSatisfied(st) {
 					continue
+				}
+				ready = append(ready, st)
+			}
+			sort.SliceStable(ready, func(i, j int) bool {
+				ei := opts.Estimates[ready[i].ID]
+				ej := opts.Estimates[ready[j].ID]
+				if ei != ej {
+					return ei > ej
+				}
+				return recByID[ready[i].ID].Index < recByID[ready[j].ID].Index
+			})
+			for _, st := range ready {
+				if running >= maxW {
+					break
 				}
 				startedSet[st.ID] = true
 				running++
@@ -596,6 +708,7 @@ func runStep(ctx context.Context, st *Step, rec *state.StepRecord, opts Options,
 		Shared:   opts.Shared,
 		DryRun:   opts.DryRun,
 		Verbose:  opts.Verbose,
+		SafeMode: opts.SafeMode,
 		rec:      rec,
 		emit:     emit,
 		logWrite: writeLog,

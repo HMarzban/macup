@@ -188,6 +188,24 @@ func housekeepingStep(brew *BrewEnv, allUpDeps []string) *engine.Step {
 				)
 			}
 
+			if sc.Config.AutoRemoveOrphans && brew != nil {
+				jobs = append(jobs, cleanJob{
+					name: "brew orphans",
+					run: func(ctx context.Context) (bool, int64, string) {
+						res := sc.RunCmd(ctx, runner.CmdSpec{
+							Name:    brew.Bin,
+							Args:    []string{"autoremove"},
+							Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
+							Timeout: 60 * time.Second,
+						})
+						if res.ExitCode != 0 {
+							return false, 0, "brew autoremove failed (harmless)"
+						}
+						return true, 0, ""
+					},
+				})
+			}
+
 			jobs = append(jobs, cleanJob{
 				name: "old backups",
 				run: func(ctx context.Context) (bool, int64, string) {

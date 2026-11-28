@@ -44,6 +44,9 @@ func (s *Store) LastSummaryPath() string { return filepath.Join(s.StateDir, "las
 func (s *Store) LastFullPath() string    { return filepath.Join(s.StateDir, "last-run.txt") }
 func (s *Store) LastMDPath() string      { return filepath.Join(s.StateDir, "last-report.md") }
 func (s *Store) SnapshotPath() string    { return filepath.Join(s.StateDir, "snapshot.json") }
+func (s *Store) SnapshotsDir() string    { return filepath.Join(s.StateDir, "snapshots") }
+func (s *Store) PendingPath() string     { return filepath.Join(s.StateDir, "pending.json") }
+func (s *Store) CacheDir() string        { return filepath.Join(s.StateDir, "cache") }
 func (s *Store) BrewfilePath() string    { return filepath.Join(s.StateDir, "Brewfile") }
 func (s *Store) LockPath() string        { return filepath.Join(s.StateDir, "macup.lock") }
 

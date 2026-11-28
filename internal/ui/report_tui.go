@@ -61,16 +61,25 @@ type RetryExecResult struct {
 	Err     error
 }
 
+// DeferredUpgradeExecResult captures the outcome of quitting, upgrading, and reopening a deferred cask.
+type DeferredUpgradeExecResult struct {
+	AppName string
+	Cask    string
+	Err     error
+}
+
 // ReportActions injects executable callbacks from cmd/macup without coupling ui to providers/runner.
 type ReportActions struct {
-	BuildAdoptExec      func(appName, cask string, force bool) (tea.ExecCommand, *AdoptExecResult)
-	BuildBatchAdoptExec func(casks []string, force bool) (tea.ExecCommand, *BatchAdoptExecResult)
-	BuildRetryExec      func(stepIDs []string) (tea.ExecCommand, *RetryExecResult)
-	ScanApps            func(force bool) []state.UnmanagedApp
-	LoadHistory         func() []*state.RunRecord
-	RunDoctor           func() DoctorReport
-	PersistRun          func(rec *state.RunRecord)
-	PreloadedApps       []state.UnmanagedApp
+	BuildAdoptExec           func(appName, cask string, force bool) (tea.ExecCommand, *AdoptExecResult)
+	BuildBatchAdoptExec      func(casks []string, force bool) (tea.ExecCommand, *BatchAdoptExecResult)
+	BuildRetryExec           func(stepIDs []string) (tea.ExecCommand, *RetryExecResult)
+	BuildDeferredUpgradeExec func(appName, cask string) (tea.ExecCommand, *DeferredUpgradeExecResult)
+	PinPackage               func(group, name string) (string, error)
+	ScanApps                 func(force bool) []state.UnmanagedApp
+	LoadHistory              func() []*state.RunRecord
+	RunDoctor                func() DoctorReport
+	PersistRun               func(rec *state.RunRecord)
+	PreloadedApps            []state.UnmanagedApp
 }
 
 type toastClearMsg struct{ seq int }
@@ -80,6 +89,11 @@ type toastMsg struct {
 }
 type adoptDoneMsg struct{ res *AdoptExecResult }
 type retryDoneMsg struct{ res *RetryExecResult }
+type deferredUpgradeDoneMsg struct{ res *DeferredUpgradeExecResult }
+type pinDoneMsg struct {
+	msg string
+	err error
+}
 type pagerDoneMsg struct{ err error }
 
 type confirmKind int
@@ -90,15 +104,19 @@ const (
 	confirmBatchAdopt
 	confirmRetry
 	confirmRetryAll
+	confirmDeferredUpgrade
+	confirmPin
 )
 
 type confirmState struct {
-	kind    confirmKind
-	prompt  string
-	appName string
-	cask    string
-	casks   []string
-	stepIDs []string
+	kind     confirmKind
+	prompt   string
+	appName  string
+	cask     string
+	casks    []string
+	stepIDs  []string
+	pinGroup string
+	pinPkg   string
 }
 
 type changeRow struct {
@@ -493,6 +511,29 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case deferredUpgradeDoneMsg:
+		if msg.res == nil {
+			return m, nil
+		}
+		if msg.res.Err == nil {
+			m.markDeferredUpgraded(msg.res.Cask)
+			if m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
+				m.actions.PersistRun(m.rec)
+			}
+			lbl := msg.res.Cask
+			if msg.res.AppName != "" {
+				lbl = msg.res.AppName + " (" + msg.res.Cask + ")"
+			}
+			return m, m.setToast("✔ Upgraded cached cask "+lbl, false)
+		}
+		return m, m.setToast("Upgrade failed for "+msg.res.Cask+": "+msg.res.Err.Error(), true)
+
+	case pinDoneMsg:
+		if msg.err != nil {
+			return m, m.setToast("Pin failed: "+msg.err.Error(), true)
+		}
+		return m, m.setToast("✔ "+msg.msg, false)
+
 	case pagerDoneMsg:
 		return m, nil
 
@@ -595,6 +636,29 @@ func (m *ReportModel) markCaskAdopted(cask string) {
 	m.recomputeUnresolved()
 }
 
+func (m *ReportModel) markDeferredUpgraded(cask string) {
+	if cask == "" {
+		return
+	}
+	for i := range m.digest.AttentionItems {
+		it := &m.digest.AttentionItems[i]
+		if it.Kind == AttnDeferred && it.HomebrewCask == cask {
+			it.Resolved = true
+			it.ResolvedNote = "upgraded from cache"
+		}
+	}
+	for si := range m.rec.Steps {
+		var kept []state.DeferredCask
+		for _, dc := range m.rec.Steps[si].DeferredCasks {
+			if dc.Cask != cask {
+				kept = append(kept, dc)
+			}
+		}
+		m.rec.Steps[si].DeferredCasks = kept
+	}
+	m.recomputeUnresolved()
+}
+
 func (m *ReportModel) recomputeUnresolved() {
 	n := 0
 	for _, it := range m.digest.AttentionItems {
@@ -647,6 +711,26 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				return retryDoneMsg{res: res}
 			})
+		case confirmDeferredUpgrade:
+			if m.actions.BuildDeferredUpgradeExec == nil {
+				return m, m.setToast("Upgrade action unavailable in this mode", true)
+			}
+			execCmd, res := m.actions.BuildDeferredUpgradeExec(c.appName, c.cask)
+			return m, tea.Exec(execCmd, func(err error) tea.Msg {
+				if err != nil && res.Err == nil {
+					res.Err = err
+				}
+				return deferredUpgradeDoneMsg{res: res}
+			})
+		case confirmPin:
+			if m.actions.PinPackage == nil {
+				return m, m.setToast("Pin action unavailable in this mode", true)
+			}
+			grp, pkg := c.pinGroup, c.pinPkg
+			return m, func() tea.Msg {
+				out, err := m.actions.PinPackage(grp, pkg)
+				return pinDoneMsg{msg: out, err: err}
+			}
 		}
 	case "f", "F":
 		if c.kind == confirmAdopt && m.actions.BuildAdoptExec != nil {
@@ -867,6 +951,28 @@ func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.chgCursor >= 0 && m.chgCursor < len(m.chgRows) && m.chgRows[m.chgCursor].stepID != "" {
 			m.jumpToStepLogs(m.chgRows[m.chgCursor].stepID)
 		}
+	case "p":
+		if m.chgCursor >= 0 && m.chgCursor < len(m.chgRows) && !m.chgRows[m.chgCursor].isGroup {
+			r := m.chgRows[m.chgCursor]
+			pkg := r.change.Name
+			isBrew := r.group == "Formulae" || r.group == "Casks" || r.group == "Greedy casks"
+			if !isBrew || pkg == "" {
+				return m, m.setToast("Pin is available on Homebrew formulae and casks", true)
+			}
+			if m.actions.PinPackage == nil {
+				return m, m.setToast("Run 'macup pin "+pkg+"' from your shell to pin", false)
+			}
+			kind := "formula (brew pin)"
+			if r.group != "Formulae" {
+				kind = "cask (add to ignore_casks)"
+			}
+			m.confirm = confirmState{
+				kind:     confirmPin,
+				pinGroup: r.group,
+				pinPkg:   pkg,
+				prompt:   fmt.Sprintf("Pin %s as %s?  [y] pin now  [n/Esc] cancel", pkg, kind),
+			}
+		}
 	case "y":
 		if m.chgCursor >= 0 && m.chgCursor < len(m.chgRows) && !m.chgRows[m.chgCursor].isGroup {
 			return m, copyToClipboardCmd(m.chgRows[m.chgCursor].change.Display, "✔ Copied change to clipboard")
@@ -901,6 +1007,25 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					appName: it.AppName,
 					cask:    it.HomebrewCask,
 					prompt:  fmt.Sprintf("Adopt %s (%s)?  [y] --adopt  [f] --force (upgrade)  [n/Esc] cancel", it.AppName, it.HomebrewCask),
+				}
+			}
+		}
+	case "u":
+		if m.attnCursor >= 0 && m.attnCursor < len(items) {
+			it := items[m.attnCursor]
+			if it.Kind == AttnDeferred && it.HomebrewCask != "" && !it.Resolved {
+				if m.actions.BuildDeferredUpgradeExec == nil {
+					return m, m.setToast("Run: brew upgrade --cask "+it.HomebrewCask, false)
+				}
+				prompt := fmt.Sprintf("Upgrade cached '%s' now?  [y] upgrade now  [n/Esc] cancel", it.HomebrewCask)
+				if it.AppName != "" {
+					prompt = fmt.Sprintf("Quit %s, upgrade cached '%s' & reopen?  [y] upgrade now  [n/Esc] cancel", it.AppName, it.HomebrewCask)
+				}
+				m.confirm = confirmState{
+					kind:    confirmDeferredUpgrade,
+					appName: it.AppName,
+					cask:    it.HomebrewCask,
+					prompt:  prompt,
 				}
 			}
 		}
@@ -1397,12 +1522,20 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 			}
 			ln = curMark + m.theme.CyanBold.Render(tri) + " " + m.theme.CardTitle.Render(r.group) + " " + m.theme.Dim.Render(fmt.Sprintf("(%d)", r.count))
 		} else {
-			disp := ColorizeArrows(ClipRunes(r.change.Display, iw-18, ascii), m.theme, lipgloss.NewStyle())
+			disp := ColorizeArrows(ClipRunes(r.change.Display, iw-26, ascii), m.theme, lipgloss.NewStyle())
+			majorTag := ""
+			if r.change.MajorBump {
+				if ascii {
+					majorTag = " [MAJOR]"
+				} else {
+					majorTag = " " + m.theme.RenderPill("MAJOR", m.theme.PillWarn)
+				}
+			}
 			tag := ""
 			if r.stepID != "" {
 				tag = m.theme.Subtle.Render(" [" + r.stepID + "]")
 			}
-			ln = curMark + "  " + disp + tag
+			ln = curMark + "  " + disp + majorTag + tag
 		}
 		if sel && m.theme.Mode == ModeColor {
 			ln = m.theme.Selected.Render(PadRightStyled(ln, iw))
@@ -1467,11 +1600,11 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 			tSty := lipgloss.NewStyle()
 			if it.Resolved {
 				tSty = m.theme.Dim
-			} else if it.Kind == AttnSparkle {
+			} else if it.Kind == AttnSparkle || it.Kind == AttnDeferred {
 				title = ColorizeArrows(title, m.theme, m.theme.Bold)
 			}
 			var row string
-			if it.Kind == AttnSparkle && !it.Resolved {
+			if (it.Kind == AttnSparkle || it.Kind == AttnDeferred) && !it.Resolved {
 				row = cm + gSty.Render(glyph) + " " + title
 			} else {
 				row = cm + gSty.Render(glyph) + " " + tSty.Render(title)
@@ -1508,6 +1641,13 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 			}
 		}
 		rightLines = append(rightLines, "", m.theme.Label.Render("QUICK ACTIONS"))
+		if selItem.Kind == AttnDeferred && selItem.HomebrewCask != "" && !selItem.Resolved {
+			if selItem.AppName != "" {
+				rightLines = append(rightLines, "  "+m.theme.CyanBold.Render("[u]")+" Quit "+selItem.AppName+", upgrade cached cask & reopen")
+			} else {
+				rightLines = append(rightLines, "  "+m.theme.CyanBold.Render("[u]")+" Upgrade cached '"+selItem.HomebrewCask+"' now")
+			}
+		}
 		if selItem.Kind == AttnSparkle && selItem.HomebrewCask != "" && !selItem.Resolved {
 			rightLines = append(rightLines, "  "+m.theme.CyanBold.Render("[a]")+" Adopt / upgrade via Homebrew Cask")
 		}
@@ -1808,6 +1948,8 @@ func (m ReportModel) renderHelpOverlay(w, bodyH int) string {
 		"",
 		m.theme.LaneHdr.Render("INTERACTIVE ACTIONS"),
 		"  a / A             Adopt selected app(s) via Homebrew Cask (Attention, Apps) / select all",
+		"  u                 Quit, upgrade cached deferred cask & reopen (Attention tab)",
+		"  p                 Pin Homebrew formula or ignore cask (Changes tab)",
 		"  r / R             Retry step / retry all issues (Attention, Steps) or rescan Apps",
 		"  d                 Toggle multi-run Changelog Diff (History tab)",
 		"  o                 Open macOS Software Update (or Sparkle download URL)",
@@ -1841,9 +1983,9 @@ func (m ReportModel) renderBottomBar(w int) string {
 	case tabOverview:
 		hints = "1–7 tabs · ↑/↓ scroll · Enter inspect · c copy md · o Software Update · q receipt"
 	case tabChanges:
-		hints = "1–7 tabs · ↑/↓ nav · Enter toggle · E all · / filter · l logs · y copy · q receipt"
+		hints = "1–7 tabs · ↑/↓ nav · Enter toggle · E all · / filter · p pin · l logs · y copy · q receipt"
 	case tabAttention:
-		hints = "1–7 tabs · ↑/↓ nav · a adopt · r retry · o settings · l logs · y copy fix · q receipt"
+		hints = "1–7 tabs · ↑/↓ nav · u upgrade · a adopt · r retry · o settings · l logs · y copy · q receipt"
 	case tabSteps:
 		hints = "1–7 tabs · ↑/↓ nav · Enter drawer · s sort · f filter · r retry · l logs · q receipt"
 	case tabLogs:

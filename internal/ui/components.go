@@ -134,7 +134,11 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 	}
 
 	// 2: SPACE
-	spaceVal := theme.HeroValue.Render("—")
+	spaceDash := "—"
+	if ascii {
+		spaceDash = "-"
+	}
+	spaceVal := theme.HeroValue.Render(spaceDash)
 	spaceSub := "disk unchanged"
 	netKiB := rec.DiskAfterKiB - rec.DiskBeforeKiB
 	brewFreed := d.HealthMap["brewfreed"]
@@ -464,6 +468,22 @@ func RenderAttentionCard(rec *state.RunRecord, d RunDigest, outerW int, maxLines
 				body = append(body, ln)
 			}
 		}
+		for _, dc := range st.DeferredCasks {
+			g, gs := theme.StatusGlyph(state.StatusWarn)
+			lbl := dc.Cask
+			if dc.AppName != "" && !strings.EqualFold(dc.AppName, dc.Cask) {
+				lbl = dc.AppName + " (" + dc.Cask + ")"
+			}
+			verTxt := ""
+			if dc.Old != "" && dc.New != "" {
+				verTxt = "  " + ColorizeArrows(fmt.Sprintf("%s -> %s", dc.Old, dc.New), theme, theme.Dim)
+			}
+			reason := dc.Reason
+			if dc.Cached {
+				reason += " · cached"
+			}
+			body = append(body, gs.Render(g)+" "+theme.Bold.Render("Deferred")+"  "+theme.Bold.Render(lbl)+verTxt+"  "+theme.Dim.Render("("+SanitizeText(reason, ascii)+")"))
+		}
 		if fixes := collectFixes(st); len(fixes) > 0 {
 			cmdStr := strings.Join(fixes, theme.Subtle.Render(" · "))
 			if theme.Mode == ModeColor {
@@ -538,7 +558,11 @@ func BuildWhatChangedLines(rec *state.RunRecord, d RunDigest, innerW int, full b
 		for _, g := range d.Groups {
 			items := make([]string, 0, len(d.ByGroup[g]))
 			for _, ch := range d.ByGroup[g] {
-				items = append(items, ch.Display)
+				disp := ch.Display
+				if ch.MajorBump {
+					disp += " [MAJOR]"
+				}
+				items = append(items, disp)
 			}
 			n := len(items)
 			if !full && maxGroupItems > 0 && n > maxGroupItems {
@@ -1058,7 +1082,7 @@ func RenderScrollbackReceipt(rec *state.RunRecord, d RunDigest, outerW int, them
 	var body []string
 	verdictLine := theme.RenderPill(vGlyph+" "+d.VerdictPillText, pillStyle) + "  " +
 		theme.Bold.Render(FormatDur(rec.DurationSec)) +
-		theme.Dim.Render(" · "+SanitizeText(d.CountsText, ascii))
+		theme.Dim.Render(SanitizeText(" · "+d.CountsText, ascii))
 	if d.SpeedupRatio >= 1.15 {
 		sp := fmt.Sprintf("  ∥ %.1f×", d.SpeedupRatio)
 		if ascii {
