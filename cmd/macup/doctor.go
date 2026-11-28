@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -360,9 +359,7 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 func cmdDoctor(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, brew *providers.BrewEnv, fl cliFlags) int {
 	rep := runDoctorReport(ctx, cfg, store, r, brew)
 	if fl.jsonOut {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(rep)
+		printJSON(rep)
 		if rep.Failures > 0 {
 			return 1
 		}
@@ -385,13 +382,16 @@ func cmdDoctor(ctx context.Context, cfg *config.Config, store *state.Store, r ru
 	mode := detectRenderMode(fl)
 	theme := ui.NewTheme(mode)
 	w := termWidth() - 1
-	pillTxt := fmt.Sprintf("✔ %d/%d HEALTHY", rep.Healthy, len(rep.Checks))
+	okG, _ := theme.StatusGlyph(state.StatusOK)
+	failG, _ := theme.StatusGlyph(state.StatusFail)
+	warnG, _ := theme.StatusGlyph(state.StatusWarn)
+	pillTxt := fmt.Sprintf("%s %d/%d HEALTHY", okG, rep.Healthy, len(rep.Checks))
 	pillSty := theme.PillOK
 	if rep.Failures > 0 {
-		pillTxt = fmt.Sprintf("✘ %d FAILURES", rep.Failures)
+		pillTxt = fmt.Sprintf("%s %d FAILURES", failG, rep.Failures)
 		pillSty = theme.PillFail
 	} else if rep.Warnings > 0 {
-		pillTxt = fmt.Sprintf("! %d WARNINGS", rep.Warnings)
+		pillTxt = fmt.Sprintf("%s %d WARNINGS", warnG, rep.Warnings)
 		pillSty = theme.PillWarn
 	}
 	meta := fmt.Sprintf("%s · macOS %s", readHostName(), readMacOSVersion())

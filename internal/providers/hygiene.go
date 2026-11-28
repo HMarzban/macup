@@ -91,31 +91,35 @@ func CheckDeprecatedBrew(brew *BrewEnv) (formulae, casks []DeprecatedBrewItem) {
 	if cat == nil {
 		return nil, nil
 	}
+	addDep := func(dst *[]DeprecatedBrewItem, kind, name string, deprecated, disabled bool, depDate, disDate, reason, repl string) {
+		if !deprecated && !disabled {
+			return
+		}
+		status := "deprecated"
+		date := depDate
+		if disabled {
+			status = "disabled"
+			if disDate != "" {
+				date = disDate
+			}
+		}
+		*dst = append(*dst, DeprecatedBrewItem{
+			Kind:        kind,
+			Name:        name,
+			Status:      status,
+			Date:        date,
+			Reason:      reason,
+			Replacement: repl,
+		})
+	}
 	if entries, err := os.ReadDir(filepath.Join(brew.Prefix, "Cellar")); err == nil {
 		for _, e := range entries {
 			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 				continue
 			}
-			meta, ok := cat.Formulae[e.Name()]
-			if !ok || (!meta.Deprecated && !meta.Disabled) {
-				continue
+			if meta, ok := cat.Formulae[e.Name()]; ok {
+				addDep(&formulae, "formula", e.Name(), meta.Deprecated, meta.Disabled, meta.DeprecateDate, meta.DisableDate, meta.Reason, meta.Replacement)
 			}
-			status := "deprecated"
-			date := meta.DeprecateDate
-			if meta.Disabled {
-				status = "disabled"
-				if meta.DisableDate != "" {
-					date = meta.DisableDate
-				}
-			}
-			formulae = append(formulae, DeprecatedBrewItem{
-				Kind:        "formula",
-				Name:        e.Name(),
-				Status:      status,
-				Date:        date,
-				Reason:      meta.Reason,
-				Replacement: meta.Replacement,
-			})
 		}
 	}
 	if entries, err := os.ReadDir(filepath.Join(brew.Prefix, "Caskroom")); err == nil {
@@ -123,26 +127,9 @@ func CheckDeprecatedBrew(brew *BrewEnv) (formulae, casks []DeprecatedBrewItem) {
 			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 				continue
 			}
-			meta, ok := cat.Casks[e.Name()]
-			if !ok || (!meta.Deprecated && !meta.Disabled) {
-				continue
+			if meta, ok := cat.Casks[e.Name()]; ok {
+				addDep(&casks, "cask", e.Name(), meta.Deprecated, meta.Disabled, meta.DeprecateDate, meta.DisableDate, meta.Reason, meta.Replacement)
 			}
-			status := "deprecated"
-			date := meta.DeprecateDate
-			if meta.Disabled {
-				status = "disabled"
-				if meta.DisableDate != "" {
-					date = meta.DisableDate
-				}
-			}
-			casks = append(casks, DeprecatedBrewItem{
-				Kind:        "cask",
-				Name:        e.Name(),
-				Status:      status,
-				Date:        date,
-				Reason:      meta.Reason,
-				Replacement: meta.Replacement,
-			})
 		}
 	}
 	sort.Slice(formulae, func(i, j int) bool { return formulae[i].Name < formulae[j].Name })

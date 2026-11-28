@@ -92,3 +92,33 @@ func TestParseSinceDuration(t *testing.T) {
 		}
 	}
 }
+
+func TestComputeRunDiffUnnamedToolAndMalformedArrowNoPanic(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	rNew := &RunRecord{
+		Version: "5.1.0",
+		Start:   now,
+		Steps: []StepRecord{{
+			ID: "brew-update", ShortName: "Homebrew update",
+			Changes: []Change{
+				{Group: "Homebrew", Old: "4.1.0", New: "4.2.0", Display: "4.1.0 -> 4.2.0"},
+				{Group: "Custom", Display: "weird-tool 1.0 ->"}, // malformed trailing arrow must not panic
+			},
+		}},
+	}
+	rOld := &RunRecord{
+		Version: "5.1.0",
+		Start:   now.Add(-24 * time.Hour),
+		Steps: []StepRecord{{
+			ID: "brew-update", ShortName: "Homebrew update",
+			Changes: []Change{
+				{Group: "Homebrew", Old: "4.0.0", New: "4.1.0", Display: "4.0.0 -> 4.1.0"},
+			},
+		}},
+	}
+	d := ComputeRunDiff([]*RunRecord{rNew, rOld}, 1, 2)
+	hb := d.ByGroup["Homebrew"]
+	if len(hb) != 1 || hb[0].Old != "4.0.0" || hb[0].New != "4.2.0" || hb[0].Display != "4.0.0 -> 4.2.0" || hb[0].Runs != 2 {
+		t.Fatalf("expected unnamed Homebrew coalesced 4.0.0 -> 4.2.0 across 2 runs, got %+v", hb)
+	}
+}

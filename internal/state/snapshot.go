@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -58,24 +59,122 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 		return lines
 	}
 
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	runAsync := func(fn func()) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fn()
+		}()
+	}
+
 	if brewBin != "" {
-		snap.BrewTaps = runLines(brewBin, "tap")
-		snap.BrewFormulae = runLines(brewBin, "list", "--formula", "--versions")
-		snap.BrewCasks = runLines(brewBin, "list", "--cask", "--versions")
-		if len(snap.BrewCasks) == 0 {
-			// Fallback to direct Caskroom scan when one unavailable tap cask makes `brew list --cask --versions` exit 1!
-			prefix := filepath.Dir(filepath.Dir(brewBin))
-			snap.BrewCasks = scanCaskroomVersions(filepath.Join(prefix, "Caskroom"))
-		}
-		// Export declarative Brewfile alongside snapshot.json.
-		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		_ = exec.CommandContext(cctx, brewBin, "bundle", "dump", "--force", "--file="+store.BrewfilePath()).Run()
-		cancel()
+		runAsync(func() {
+			taps := runLines(brewBin, "tap")
+			mu.Lock()
+			snap.BrewTaps = taps
+			mu.Unlock()
+		})
+		runAsync(func() {
+			formulae := runLines(brewBin, "list", "--formula", "--versions")
+			mu.Lock()
+			snap.BrewFormulae = formulae
+			mu.Unlock()
+		})
+		runAsync(func() {
+			casks := runLines(brewBin, "list", "--cask", "--versions")
+			if len(casks) == 0 {
+				// Fallback to direct Caskroom scan when one unavailable tap cask makes `brew list --cask --versions` exit 1!
+				prefix := filepath.Dir(filepath.Dir(brewBin))
+				casks = scanCaskroomVersions(filepath.Join(prefix, "Caskroom"))
+			}
+			mu.Lock()
+			snap.BrewCasks = casks
+			mu.Unlock()
+		})
+		runAsync(func() {
+			// Export declarative Brewfile alongside snapshot.json.
+			cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			_ = exec.CommandContext(cctx, brewBin, "bundle", "dump", "--force", "--file="+store.BrewfilePath()).Run()
+		})
 	}
 
 	if _, err := exec.LookPath("mas"); err == nil {
-		snap.MASApps = runLines("mas", "list")
+		runAsync(func() {
+			apps := runLines("mas", "list")
+			mu.Lock()
+			snap.MASApps = apps
+			mu.Unlock()
+		})
 	}
+	if _, err := exec.LookPath("cargo"); err == nil {
+		runAsync(func() {
+			var crates []string
+			for _, l := range runLines("cargo", "install", "--list") {
+				if strings.HasSuffix(l, ":") {
+					crates = append(crates, strings.TrimSuffix(l, ":"))
+				}
+			}
+			mu.Lock()
+			snap.CargoCrates = crates
+			mu.Unlock()
+		})
+	}
+	if _, err := exec.LookPath("uv"); err == nil {
+		runAsync(func() {
+			var tools []string
+			for _, l := range runLines("uv", "tool", "list") {
+				if !strings.HasPrefix(l, "-") {
+					tools = append(tools, l)
+				}
+			}
+			mu.Lock()
+			snap.UVTools = tools
+			mu.Unlock()
+		})
+	}
+	if _, err := exec.LookPath("pipx"); err == nil {
+		runAsync(func() {
+			pkgs := runLines("pipx", "list", "--short")
+			mu.Lock()
+			snap.PipxPackages = pkgs
+			mu.Unlock()
+		})
+	}
+	if _, err := exec.LookPath("go"); err == nil {
+		runAsync(func() {
+			gopath := strings.TrimSpace(strings.Join(runLines("go", "env", "GOPATH"), ""))
+			if first, _, _ := strings.Cut(gopath, ":"); first != "" {
+				if entries, err := os.ReadDir(filepath.Join(first, "bin")); err == nil {
+					var bins []string
+					for _, e := range entries {
+						if !e.IsDir() {
+							bins = append(bins, e.Name())
+						}
+					}
+					sort.Strings(bins)
+					mu.Lock()
+					snap.GoBinaries = bins
+					mu.Unlock()
+				}
+			}
+		})
+	}
+	for _, ed := range []string{"code", "cursor", "windsurf", "antigravity"} {
+		if _, err := exec.LookPath(ed); err == nil {
+			editor := ed
+			runAsync(func() {
+				if exts := runLines(editor, "--list-extensions"); len(exts) > 0 {
+					mu.Lock()
+					snap.EditorExts[editor] = len(exts)
+					mu.Unlock()
+				}
+			})
+		}
+	}
+
 	if entries, err := os.ReadDir(filepath.Join(nvmDir, "versions", "node")); err == nil {
 		for _, e := range entries {
 			if e.IsDir() {
@@ -84,42 +183,6 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 		}
 		sort.Strings(snap.NodeVersions)
 	}
-	if _, err := exec.LookPath("cargo"); err == nil {
-		for _, l := range runLines("cargo", "install", "--list") {
-			if strings.HasSuffix(l, ":") {
-				snap.CargoCrates = append(snap.CargoCrates, strings.TrimSuffix(l, ":"))
-			}
-		}
-	}
-	if _, err := exec.LookPath("uv"); err == nil {
-		for _, l := range runLines("uv", "tool", "list") {
-			if !strings.HasPrefix(l, "-") {
-				snap.UVTools = append(snap.UVTools, l)
-			}
-		}
-	}
-	if _, err := exec.LookPath("pipx"); err == nil {
-		snap.PipxPackages = runLines("pipx", "list", "--short")
-	}
-	if _, err := exec.LookPath("go"); err == nil {
-		gopath := strings.TrimSpace(strings.Join(runLines("go", "env", "GOPATH"), ""))
-		if first, _, _ := strings.Cut(gopath, ":"); first != "" {
-			if entries, err := os.ReadDir(filepath.Join(first, "bin")); err == nil {
-				for _, e := range entries {
-					if !e.IsDir() {
-						snap.GoBinaries = append(snap.GoBinaries, e.Name())
-					}
-				}
-			}
-		}
-	}
-	for _, ed := range []string{"code", "cursor", "windsurf", "antigravity"} {
-		if _, err := exec.LookPath(ed); err == nil {
-			if exts := runLines(ed, "--list-extensions"); len(exts) > 0 {
-				snap.EditorExts[ed] = len(exts)
-			}
-		}
-	}
 	home, _ := os.UserHomeDir()
 	if entries, err := os.ReadDir(filepath.Join(home, ".local", "bin")); err == nil {
 		for _, e := range entries {
@@ -127,6 +190,8 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 		}
 		sort.Strings(snap.LocalBinaries)
 	}
+
+	wg.Wait()
 
 	data, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
@@ -139,7 +204,7 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 	// Archive timestamped snapshot for out-of-band drift detection (`macup snapshot diff`).
 	tsFile := filepath.Join(store.SnapshotsDir(), "snapshot-"+snap.GeneratedAt.Format("20060102-150405")+".json")
 	_ = WriteAtomic(tsFile, data, 0o644)
-	store.pruneSnapshots(15)
+	store.pruneSnapshots(store.SnapshotsKeep)
 	return snap, nil
 }
 

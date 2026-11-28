@@ -142,21 +142,11 @@ func (m ReportModel) selectedAppCasks() (names []string, casks []string) {
 
 func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	apps := m.filteredApps()
-	switch msg.String() {
-	case "up", "k":
-		if m.appsCursor > 0 {
-			m.appsCursor--
-		}
-	case "down", "j":
-		if m.appsCursor < len(apps)-1 {
-			m.appsCursor++
-		}
-	case "g", "home":
-		m.appsCursor = 0
-	case "G", "end":
-		if len(apps) > 0 {
-			m.appsCursor = len(apps) - 1
-		}
+	key := msg.String()
+	if moveCursor(&m.appsCursor, len(apps), key) {
+		return m, nil
+	}
+	switch key {
 	case "f":
 		m.appsFilter = (m.appsFilter + 1) % 3
 		m.appsCursor = 0
@@ -394,21 +384,11 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 
 func (m ReportModel) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	runs := m.histRuns
-	switch msg.String() {
-	case "up", "k":
-		if m.histCursor > 0 {
-			m.histCursor--
-		}
-	case "down", "j":
-		if m.histCursor < len(runs)-1 {
-			m.histCursor++
-		}
-	case "g", "home":
-		m.histCursor = 0
-	case "G", "end":
-		if len(runs) > 0 {
-			m.histCursor = len(runs) - 1
-		}
+	key := msg.String()
+	if moveCursor(&m.histCursor, len(runs), key) {
+		return m, nil
+	}
+	switch key {
 	case "d":
 		m.histDiffMode = !m.histDiffMode
 	case "enter", " ":
@@ -526,12 +506,11 @@ func (m ReportModel) renderHistoryTab(w, bodyH int) string {
 			st = state.StatusWarn
 		}
 		g, gs := m.theme.StatusGlyph(st)
-		d := DigestRun(r)
 		spd := ""
-		if r.Parallel && d.SpeedupRatio >= 1.15 {
-			spd = fmt.Sprintf(" %.1f×", d.SpeedupRatio)
+		if ratio := runSpeedupRatio(r); r.Parallel && ratio >= 1.15 {
+			spd = fmt.Sprintf(" %.1f×", ratio)
 			if ascii {
-				spd = fmt.Sprintf(" %.1fx", d.SpeedupRatio)
+				spd = fmt.Sprintf(" %.1fx", ratio)
 			}
 		}
 		diskTxt := "—"
@@ -564,4 +543,20 @@ func (m ReportModel) renderHistoryTab(w, bodyH int) string {
 
 	topCard := RenderTitledCard("Run History", fmt.Sprintf("last %d runs", len(runs)), rows, w, listInnerH, m.theme.Border, m.theme.BorderFg, m.theme)
 	return padToHeight(topCard+"\n"+bottomCard, bodyH)
+}
+
+func runSpeedupRatio(rec *state.RunRecord) float64 {
+	if rec == nil || rec.DurationSec <= 0 {
+		return 0
+	}
+	sum := 0
+	for _, st := range rec.Steps {
+		if st.Status != state.StatusSkip && st.Status != state.StatusPending {
+			sum += st.DurationSec
+		}
+	}
+	if sum <= rec.DurationSec+5 {
+		return 0
+	}
+	return float64(sum) / float64(rec.DurationSec)
 }

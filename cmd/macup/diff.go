@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
@@ -14,7 +13,7 @@ import (
 func cmdDiff(store *state.Store, fl cliFlags) int {
 	runs := store.LoadRecentRuns(0)
 	if len(runs) == 0 {
-		fmt.Println("No macup v4 runs recorded yet.")
+		fmt.Println("No macup runs recorded yet.")
 		return 0
 	}
 
@@ -54,10 +53,7 @@ func cmdDiff(store *state.Store, fl cliFlags) int {
 	}
 
 	if fl.jsonOut {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(diff)
-		return 0
+		return printJSON(diff)
 	}
 	if fl.md {
 		fmt.Print(ui.RenderDiffMarkdown(diff))

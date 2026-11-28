@@ -1,0 +1,410 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/BurntSushi/toml"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/engine"
+	"github.com/HMarzban/macup/internal/providers"
+	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/ui"
+	"golang.org/x/term"
+)
+
+func cmdConfig(cfg *config.Config, fl cliFlags) int {
+	sub := "show"
+	if len(fl.subArgs) > 0 {
+		sub = fl.subArgs[0]
+	}
+	mode := detectRenderMode(fl)
+	theme := ui.NewTheme(mode)
+	switch sub {
+	case "path":
+		fmt.Println(cfg.ConfigPath)
+		return 0
+	case "init":
+		if _, err := os.Stat(cfg.ConfigPath); err == nil {
+			fmt.Printf("Config already exists at %s\n", state.ShortPath(cfg.ConfigPath))
+			return 0
+		}
+		if err := state.WriteAtomic(cfg.ConfigPath, []byte(config.DefaultTOML()), 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "macup: couldn't write %s: %v\n", cfg.ConfigPath, err)
+			return 1
+		}
+		g, gs := theme.StatusGlyph(state.StatusOK)
+		lines := []string{
+			gs.Render(g) + " Created " + theme.Cyan.Render(state.ShortPath(cfg.ConfigPath)),
+			theme.Dim.Render("Edit anytime with: ") + theme.Cyan.Render("macup config edit"),
+		}
+		fmt.Println(ui.RenderTitledCard("macup config init", "TOML", lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+		return 0
+	case "edit":
+		if _, err := os.Stat(cfg.ConfigPath); os.IsNotExist(err) {
+			if werr := state.WriteAtomic(cfg.ConfigPath, []byte(config.DefaultTOML()), 0o644); werr != nil {
+				fmt.Fprintf(os.Stderr, "macup: couldn't create %s: %v\n", cfg.ConfigPath, werr)
+				return 1
+			}
+		}
+		editor := os.Getenv("VISUAL")
+		if editor == "" {
+			editor = os.Getenv("EDITOR")
+		}
+		if editor == "" {
+			if _, err := exec.LookPath("nano"); err == nil {
+				editor = "nano"
+			} else {
+				editor = "vi"
+			}
+		}
+		for {
+			parts := strings.Fields(editor)
+			edCmd := exec.Command(parts[0], append(parts[1:], cfg.ConfigPath)...)
+			edCmd.Stdin = os.Stdin
+			edCmd.Stdout = os.Stdout
+			edCmd.Stderr = os.Stderr
+			if err := edCmd.Run(); err != nil {
+				fmt.Fprintf(os.Stderr, "macup config edit: editor failed: %v\n", err)
+				return 1
+			}
+			var check config.Config
+			if _, err := toml.DecodeFile(cfg.ConfigPath, &check); err != nil {
+				fg, fgs := theme.StatusGlyph(state.StatusFail)
+				fmt.Fprintf(os.Stderr, "\n%s Invalid TOML in %s:\n  %v\n", fgs.Render(fg), state.ShortPath(cfg.ConfigPath), err)
+				if !term.IsTerminal(int(os.Stdin.Fd())) {
+					return 1
+				}
+				fmt.Print("Re-edit now? [Y/n] ")
+				ans, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+				ans = strings.TrimSpace(strings.ToLower(ans))
+				if ans == "" || ans == "y" || ans == "yes" || ans == "e" {
+					continue
+				}
+				return 1
+			}
+			og, ogs := theme.StatusGlyph(state.StatusOK)
+			fmt.Printf("%s Saved and validated %s\n", ogs.Render(og), state.ShortPath(cfg.ConfigPath))
+			return 0
+		}
+	default:
+		if fl.jsonOut {
+			return printJSON(cfg)
+		}
+		if data, err := os.ReadFile(cfg.ConfigPath); err == nil {
+			if mode == ui.ModeASCII {
+				fmt.Print(string(data))
+				return 0
+			}
+			rawLines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+			styled := make([]string, 0, len(rawLines))
+			for _, ln := range rawLines {
+				t := strings.TrimSpace(ln)
+				if strings.HasPrefix(t, "#") {
+					styled = append(styled, theme.Subtle.Render(ln))
+				} else if strings.HasPrefix(t, "[") {
+					styled = append(styled, theme.CyanBold.Render(ln))
+				} else {
+					styled = append(styled, ln)
+				}
+			}
+			fmt.Println()
+			fmt.Println(ui.RenderTitledCard("macup config", state.ShortPath(cfg.ConfigPath), styled, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+		} else {
+			fmt.Printf("# No config file at %s yet (using built-in defaults).\n# Run 'macup config init' or 'macup config edit' to create one.\n\n%s", cfg.ConfigPath, config.DefaultTOML())
+		}
+		return 0
+	}
+}
+
+func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, fl cliFlags) int {
+	n := fl.lastN
+	if n < 1 {
+		n = 1
+	}
+	if len(fl.subArgs) > 0 {
+		if parsed, err := strconv.Atoi(fl.subArgs[0]); err == nil && parsed >= 1 {
+			n = parsed
+		}
+	}
+	rec, err := store.LoadRun(n)
+	if err != nil {
+		if n == 1 {
+			if legacy, lerr := os.ReadFile(store.LastSummaryPath()); lerr == nil && len(legacy) > 0 {
+				fmt.Print(string(legacy))
+				return 0
+			}
+			fmt.Println("No macup runs recorded yet.")
+		} else {
+			fmt.Printf("No run #%d recorded (macup keeps the last %d).\n", n, store.RunsKeep)
+		}
+		return 0
+	}
+	if fl.jsonOut {
+		return printJSON(rec)
+	}
+	if fl.md {
+		fmt.Print(ui.RenderReport(rec, ui.ReportOptions{Width: 100, Mode: ui.ModeMD, Full: true}))
+		return 0
+	}
+
+	mode := detectRenderMode(fl)
+	staticRequested := fl.plain || fl.full || fl.noStay || fl.cardMode != "auto"
+	canInteractive := mode != ui.ModeASCII && !staticRequested &&
+		term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+
+	if canInteractive {
+		sudoMgr := runner.NewSudoManager(cfg.PAMDir, cfg.BrewSudoReset, cfg.PreferTouchID, false)
+		defer sudoMgr.Stop()
+		actions := buildReportActions(cfg, store, execRunner, brew, nil, sudoMgr, nil)
+		if n != 1 {
+			// Historical run #2+: allow adopt/retry without clobbering last-run.json.
+			actions.PersistRun = nil
+		}
+		w, h, _ := term.GetSize(int(os.Stdout.Fd()))
+		rm := ui.NewReportModel(rec, ui.NewTheme(mode), w, h, actions)
+		prog := tea.NewProgram(rm, tea.WithAltScreen())
+		_, _ = prog.Run()
+		return 0
+	}
+
+	fmt.Print(ui.RenderReport(rec, ui.ReportOptions{
+		Width:    termWidth() - 1,
+		Mode:     mode,
+		Full:     fl.full,
+		CardMode: fl.cardMode,
+	}))
+	return 0
+}
+
+func cmdHistory(store *state.Store, fl cliFlags) int {
+	runs := store.LoadRecentRuns(0)
+	if len(runs) == 0 {
+		fmt.Println("No macup runs recorded yet.")
+		return 0
+	}
+	if fl.jsonOut {
+		type histRow struct {
+			Number   int       `json:"n"`
+			Start    time.Time `json:"start"`
+			Result   string    `json:"result"`
+			Duration int       `json:"duration_secs"`
+			Changes  int       `json:"total_changes"`
+			Warnings int       `json:"warnings"`
+			Failures int       `json:"failures"`
+		}
+		out := make([]histRow, 0, len(runs))
+		for i, r := range runs {
+			out = append(out, histRow{
+				Number: i + 1, Start: r.Start, Result: r.Result,
+				Duration: r.DurationSec, Changes: r.TotalChanges,
+				Warnings: len(r.Warnings), Failures: len(r.Failures),
+			})
+		}
+		return printJSON(out)
+	}
+	if fl.md {
+		fmt.Printf("# macup history (last %d runs)\n\n", len(runs))
+		fmt.Println("| # | When | Result | Time | Changes | Issues |")
+		fmt.Println("|---|---|---|---|---|---|")
+		for i, rec := range runs {
+			issues := "-"
+			if len(rec.Failures) > 0 || len(rec.Warnings) > 0 {
+				issues = fmt.Sprintf("%d fail, %d warn", len(rec.Failures), len(rec.Warnings))
+			}
+			fmt.Printf("| #%d | %s | %s | %s | %d | %s |\n",
+				i+1, rec.Start.Format("2006-01-02 15:04"), rec.Result, ui.FormatDur(rec.DurationSec), rec.TotalChanges, issues)
+		}
+		return 0
+	}
+
+	mode := detectRenderMode(fl)
+	theme := ui.NewTheme(mode)
+	ascii := theme.IsASCII()
+	var lines []string
+	lines = append(lines, theme.Label.Render(fmt.Sprintf("%-3s  %-17s  %-11s  %-7s  %-8s  %s", "#", "When", "Result", "Time", "Changes", "Issues")))
+	for i, rec := range runs {
+		st := state.StatusOK
+		if rec.Result == "failed" || rec.Result == "interrupted" {
+			st = state.StatusFail
+		} else if rec.Result == "warnings" {
+			st = state.StatusWarn
+		}
+		g, gs := theme.StatusGlyph(st)
+		issues := "-"
+		if len(rec.Failures) > 0 || len(rec.Warnings) > 0 {
+			issues = fmt.Sprintf("%d fail, %d warn", len(rec.Failures), len(rec.Warnings))
+		}
+		lines = append(lines, fmt.Sprintf("%-3s  %-17s  %s %-9s %-7s  %-8d  %s",
+			theme.Subtle.Render(fmt.Sprintf("#%d", i+1)),
+			rec.Start.Format("2006-01-02 15:04"),
+			gs.Render(g), ui.PadRightRunes(rec.Result, 9, ascii),
+			ui.FormatDur(rec.DurationSec), rec.TotalChanges, theme.Dim.Render(issues)))
+	}
+	lines = append(lines, "", theme.Dim.Render("Inspect any run: ")+theme.Cyan.Render("macup report 2")+
+		theme.Dim.Render(ui.SanitizeText(" · Diff changes: ", ascii))+theme.Cyan.Render("macup diff --since 7d"))
+	fmt.Println()
+	fmt.Println(ui.RenderTitledCard("macup history", fmt.Sprintf("last %d runs", len(runs)), lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+	return 0
+}
+
+func cmdProviders(catalog []providers.ProviderInfo, fl cliFlags) int {
+	if fl.jsonOut {
+		return printJSON(catalog)
+	}
+	if fl.md {
+		fmt.Println("# macup providers")
+		fmt.Println("\n| ID | Status | Origin | Name |")
+		fmt.Println("|---|---|---|---|")
+		for _, p := range catalog {
+			st := "dormant"
+			if p.Active {
+				st = "active"
+			}
+			origin := "built-in"
+			if p.AutoDiscovered {
+				origin = "auto-discovered"
+			} else if p.Custom {
+				origin = "config.toml"
+			}
+			fmt.Printf("| `%s` | %s | %s | %s |\n", p.ID, st, origin, p.Name)
+		}
+		return 0
+	}
+
+	mode := detectRenderMode(fl)
+	theme := ui.NewTheme(mode)
+	ascii := theme.IsASCII()
+	activeN := 0
+	for _, p := range catalog {
+		if p.Active {
+			activeN++
+		}
+	}
+	var lines []string
+	lines = append(lines, theme.Label.Render(fmt.Sprintf("%-20s  %-10s  %-16s  %s", "ID", "Status", "Origin", "Name")))
+	for _, p := range catalog {
+		st := theme.Green.Render(ui.PadRightRunes("active", 10, ascii))
+		if !p.Active {
+			st = theme.Dim.Render(ui.PadRightRunes("dormant", 10, ascii))
+		}
+		origin := "built-in"
+		if p.AutoDiscovered {
+			origin = "auto-discovered"
+		} else if p.Custom {
+			origin = "config.toml"
+		}
+		lines = append(lines, fmt.Sprintf("%-20s  %s  %-16s  %s",
+			theme.Bold.Render(ui.PadRightRunes(p.ID, 20, ascii)),
+			st,
+			theme.Dim.Render(ui.PadRightRunes(origin, 16, ascii)),
+			p.Name))
+	}
+	lines = append(lines, "", theme.Dim.Render("Add any custom CLI or git repo via [[custom_steps]] in ~/.config/macup/config.toml (macup config edit)"))
+	fmt.Println()
+	fmt.Println(ui.RenderTitledCard("macup providers", fmt.Sprintf("%d active · %d total", activeN, len(catalog)), lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+	return 0
+}
+
+func cmdList(steps []*engine.Step, fl cliFlags) int {
+	if fl.jsonOut {
+		type stepItem struct {
+			Index     int    `json:"n"`
+			ID        string `json:"id"`
+			Name      string `json:"name"`
+			ShortName string `json:"short"`
+			Lane      string `json:"lane"`
+			NeedsSudo bool   `json:"needs_sudo"`
+		}
+		out := make([]stepItem, 0, len(steps))
+		for i, st := range steps {
+			out = append(out, stepItem{Index: i + 1, ID: st.ID, Name: st.Name, ShortName: st.ShortName, Lane: string(st.Lane), NeedsSudo: st.NeedsSudo})
+		}
+		return printJSON(out)
+	}
+	mode := detectRenderMode(fl)
+	if mode == ui.ModeASCII {
+		// Exact machine-friendly tabular format used by scripts and shell completion!
+		for i, st := range steps {
+			fmt.Printf("%2d  %-20s  %s\n", i+1, st.ID, st.Name)
+		}
+		return 0
+	}
+	theme := ui.NewTheme(mode)
+	var lines []string
+	var lastLane state.Lane
+	for i, st := range steps {
+		if st.Lane != lastLane {
+			if lastLane != "" {
+				lines = append(lines, "")
+			}
+			lastLane = st.Lane
+			lines = append(lines, theme.LaneHdr.Render(st.Lane.Title()))
+		}
+		lines = append(lines, fmt.Sprintf("  %s  %s  %s",
+			theme.Subtle.Render(fmt.Sprintf("%02d", i+1)),
+			theme.Cyan.Render(ui.PadRightRunes(st.ID, 20, false)),
+			st.Name))
+	}
+	fmt.Println()
+	fmt.Println(ui.RenderTitledCard("macup steps", fmt.Sprintf("%d active", len(steps)), lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+	return 0
+}
+
+func cmdTouchID(cfg *config.Config, fl cliFlags) int {
+	mode := detectRenderMode(fl)
+	theme := ui.NewTheme(mode)
+	okGlyph, _ := theme.StatusGlyph(state.StatusOK)
+
+	doEnable := fl.enable
+	for _, a := range fl.subArgs {
+		if a == "enable" || a == "--enable" {
+			doEnable = true
+		}
+	}
+	if doEnable {
+		if runner.TouchIDEnabled(cfg.PAMDir) {
+			fmt.Printf("%s Touch ID for sudo is already enabled (Touch ID first, password fallback).\n", okGlyph)
+			return 0
+		}
+		fmt.Println("Enabling Touch ID for sudo in /etc/pam.d/sudo_local (Touch ID first, password fallback)...")
+		if err := runner.EnableTouchID(context.Background(), cfg.PAMDir, os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "macup: couldn't enable Touch ID: %v\n", err)
+			return 1
+		}
+		fmt.Printf("%s Touch ID enabled! Next time macup (or sudo) needs admin auth, Touch ID will prompt first with password as fallback.\n", okGlyph)
+		if os.Getenv("TMUX") != "" {
+			fmt.Println("  Note: inside tmux you may also want 'brew install pam-reattach'.")
+		}
+		return 0
+	}
+	enabled := runner.TouchIDEnabled(cfg.PAMDir)
+	if fl.jsonOut {
+		return printJSON(map[string]any{
+			"enabled":        enabled,
+			"prefer_touchid": cfg.PreferTouchID,
+			"pam_dir":        cfg.PAMDir,
+			"enable_cmd":     "macup touchid --enable",
+		})
+	}
+	statusStr := theme.YellowB.Render("off")
+	if enabled {
+		statusStr = theme.GreenBold.Render("on (Touch ID first, password fallback)")
+	}
+	lines := []string{
+		theme.Dim.Render("Status     ") + statusStr,
+		theme.Dim.Render("Quick fix  ") + theme.Cyan.Render("macup touchid --enable"),
+		theme.Dim.Render("Safety     ") + "Writes /etc/pam.d/sudo_local safely (survives macOS updates)",
+	}
+	fmt.Println()
+	fmt.Println(ui.RenderTitledCard("macup touchid", "sudo authentication", lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+	return 0
+}

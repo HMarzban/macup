@@ -1,0 +1,103 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/BurntSushi/toml"
+)
+
+func TestToggleIgnoreCaskRootTableAndMultiline(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+
+	// Case 1: ignore_casks absent when [schedule] and [hooks] sections exist — MUST insert into root table!
+	initial := `# starter config
+node_channel = "lts"
+
+[schedule]
+mode = "prefetch"
+
+[hooks]
+post_run = ""
+`
+	if err := os.WriteFile(cfgPath, []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ToggleIgnoreCask(cfgPath, "firefox", true); err != nil {
+		t.Fatalf("ToggleIgnoreCask add failed: %v", err)
+	}
+	var loaded Config
+	if _, err := toml.DecodeFile(cfgPath, &loaded); err != nil {
+		t.Fatalf("resulting TOML invalid: %v", err)
+	}
+	if len(loaded.IgnoreCasks) != 1 || loaded.IgnoreCasks[0] != "firefox" {
+		t.Fatalf("expected [firefox] in root ignore_casks, got %#v", loaded.IgnoreCasks)
+	}
+	if loaded.Schedule.Mode != "prefetch" {
+		t.Fatalf("schedule section corrupted: %#v", loaded.Schedule)
+	}
+
+	// Case 2: multi-line ignore_casks array must be replaced cleanly without leaving dangling lines!
+	multiline := `node_channel = "lts"
+ignore_casks = [
+  "firefox",
+  "slack",
+]
+
+[schedule]
+mode = "safe-apply"
+`
+	if err := os.WriteFile(cfgPath, []byte(multiline), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ToggleIgnoreCask(cfgPath, "slack", false); err != nil {
+		t.Fatalf("ToggleIgnoreCask remove multiline failed: %v", err)
+	}
+	var afterMulti Config
+	if _, err := toml.DecodeFile(cfgPath, &afterMulti); err != nil {
+		t.Fatalf("multiline TOML corrupted: %v", err)
+	}
+	if len(afterMulti.IgnoreCasks) != 1 || afterMulti.IgnoreCasks[0] != "firefox" {
+		t.Fatalf("expected [firefox] after removing slack, got %#v", afterMulti.IgnoreCasks)
+	}
+	if afterMulti.Schedule.Mode != "safe-apply" {
+		t.Fatalf("schedule mode lost after multiline edit: %q", afterMulti.Schedule.Mode)
+	}
+}
+
+func TestEffectiveContainerFilterAndNormalize(t *testing.T) {
+	cfg := Default()
+	cfg.SupabaseFilter = "_legacy_proj"
+	if got := cfg.EffectiveContainerFilter(); got != "_legacy_proj" {
+		t.Fatalf("expected legacy alias, got %q", got)
+	}
+	cfg.ContainerFilter = "new_filter"
+	if got := cfg.EffectiveContainerFilter(); got != "new_filter" {
+		t.Fatalf("expected container_filter precedence, got %q", got)
+	}
+
+	cfg.LogsKeep = 0
+	cfg.RunsKeep = -1
+	cfg.SnapshotsKeep = 1
+	cfg.FetchJobs = 99
+	cfg.normalize()
+	if cfg.LogsKeep != 15 || cfg.RunsKeep != 20 || cfg.SnapshotsKeep != 15 || cfg.FetchJobs != 16 {
+		t.Fatalf("normalize failed to clamp bounds: %+v", cfg)
+	}
+}
+
+func TestBuildVersionString(t *testing.T) {
+	origV, origC, origD := Version, Commit, BuildDate
+	t.Cleanup(func() { Version, Commit, BuildDate = origV, origC, origD })
+
+	Version, Commit, BuildDate = "5.1.0", "dev", ""
+	if got := BuildVersionString(); got != "5.1.0" {
+		t.Fatalf("dev version mismatch: %q", got)
+	}
+	Commit, BuildDate = "abc1234", "2026-11-28"
+	if got := BuildVersionString(); got != "5.1.0 (abc1234, 2026-11-28)" {
+		t.Fatalf("stamped version mismatch: %q", got)
+	}
+}

@@ -16,11 +16,12 @@ import (
 )
 
 type Store struct {
-	StateDir string
-	LogDir   string
-	RunsDir  string
-	RunsKeep int
-	LogsKeep int
+	StateDir      string
+	LogDir        string
+	RunsDir       string
+	RunsKeep      int
+	LogsKeep      int
+	SnapshotsKeep int
 }
 
 func NewStore(stateDir, logDir string, runsKeep, logsKeep int) *Store {
@@ -31,11 +32,12 @@ func NewStore(stateDir, logDir string, runsKeep, logsKeep int) *Store {
 		logsKeep = 15
 	}
 	return &Store{
-		StateDir: stateDir,
-		LogDir:   logDir,
-		RunsDir:  filepath.Join(stateDir, "runs"),
-		RunsKeep: runsKeep,
-		LogsKeep: logsKeep,
+		StateDir:      stateDir,
+		LogDir:        logDir,
+		RunsDir:       filepath.Join(stateDir, "runs"),
+		RunsKeep:      runsKeep,
+		LogsKeep:      logsKeep,
+		SnapshotsKeep: 15,
 	}
 }
 
@@ -264,7 +266,7 @@ func loadRunJSON(path string) (*RunRecord, error) {
 		return nil, err
 	}
 	if rec.Version == "" || rec.Start.IsZero() {
-		return nil, fmt.Errorf("not a v4 run record")
+		return nil, fmt.Errorf("not a valid macup run record")
 	}
 	return &rec, nil
 }
@@ -323,8 +325,7 @@ var legacyLabelToID = map[string]string{
 	"oh-my-zsh and custom plugins":           "shell-plugins",
 	"macOS updates (report only)":            "macos-updates",
 	"Mac App Store":                          "mas",
-	"OrbStack engine":                        "orbstack",
-	"docsplus Supabase containers":           "supabase-containers",
+	"OrbStack engine":                        "docker",
 	"Raycast":                                "raycast",
 	"Housekeeping":                           "housekeeping",
 	"Final check":                            "final-check",
@@ -369,11 +370,27 @@ func (s *Store) loadLegacyHistoryTSV() map[string]int {
 }
 
 func WriteAtomic(path string, data []byte, perm os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp := fmt.Sprintf("%s.tmp.%d", path, os.Getpid())
-	if err := os.WriteFile(tmp, data, perm); err != nil {
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {

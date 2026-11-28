@@ -186,31 +186,22 @@ func (m ReportModel) handlePaletteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m ReportModel) executePaletteCmd(id string) (tea.Model, tea.Cmd) {
 	switch id {
 	case "tab-1":
-		m.activeTab = tabOverview
-		return m, nil
+		return m, m.switchTab(tabOverview)
 	case "tab-2":
-		m.activeTab = tabChanges
-		return m, nil
+		return m, m.switchTab(tabChanges)
 	case "tab-3":
-		m.activeTab = tabAttention
-		return m, nil
+		return m, m.switchTab(tabAttention)
 	case "tab-4":
-		m.activeTab = tabSteps
-		return m, nil
+		return m, m.switchTab(tabSteps)
 	case "tab-5":
-		m.ensureLogsLoaded()
-		m.activeTab = tabLogs
-		return m, nil
+		return m, m.switchTab(tabLogs)
 	case "tab-6":
-		m.activeTab = tabApps
-		return m, m.ensureAppsLoadedCmd(false)
+		return m, m.switchTab(tabApps)
 	case "tab-7":
-		m.activeTab = tabHistory
-		return m, m.ensureHistoryLoadedCmd()
+		return m, m.switchTab(tabHistory)
 	case "diff-7d":
-		m.activeTab = tabHistory
 		m.histDiffMode = true
-		return m, m.ensureHistoryLoadedCmd()
+		return m, m.switchTab(tabHistory)
 	case "doctor":
 		if m.actions.RunDoctor == nil {
 			return m, m.setToast("Run 'macup doctor' from your shell for full diagnostics", false)

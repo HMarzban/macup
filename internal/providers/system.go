@@ -308,6 +308,17 @@ func DetectDockerRuntime(r runner.Runner) DockerRuntime {
 	}
 }
 
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 func dockerUp(ctx context.Context, r runner.Runner) bool {
 	if _, err := r.LookPath("docker"); err == nil {
 		return r.Run(ctx, runner.CmdSpec{Name: "docker", Args: []string{"info"}, Timeout: 10 * time.Second}).ExitCode == 0
@@ -386,7 +397,9 @@ func dockerEngineStep(r runner.Runner) *engine.Step {
 					sc.SetHeadline("engine started")
 					return
 				}
-				time.Sleep(3 * time.Second)
+				if !sleepCtx(ctx, 3*time.Second) {
+					return
+				}
 			}
 			sc.Fail(curRT.Name + " engine didn't start within 90s (skip_docker = true skips this)")
 			if curRT.FixHint != "" {
@@ -448,7 +461,9 @@ func containersStep() *engine.Step {
 						return
 					}
 					sc.SetActivity(fmt.Sprintf("waiting for %d restarting containers…", len(restarting)))
-					time.Sleep(5 * time.Second)
+					if !sleepCtx(ctx, 5*time.Second) {
+						return
+					}
 				}
 			}
 

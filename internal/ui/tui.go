@@ -65,7 +65,7 @@ const (
 
 // TUIModel is the unified two-phase Bubble Tea application:
 // Phase 1 (Live DAG Dashboard) -> seamlessly transitions in-place to
-// Phase 2 (Interactive 5-Tab Report Card) inside one alt-screen session!
+// Phase 2 (Interactive 7-Tab Report Card) inside one alt-screen session!
 type TUIModel struct {
 	phase    tuiPhase
 	theme    Theme
@@ -256,7 +256,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.quitting = true
 			return m, tea.Quit
 		}
-		// Seamless in-place transition to the 5-Tab Interactive Report Card!
+		// Seamless in-place transition to the 7-Tab Interactive Report Card!
 		m.report = NewReportModel(m.runRec, m.theme, m.width, m.height, m.actions)
 		m.phase = phaseReport
 		return m, m.report.Init()
@@ -319,7 +319,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "ctrl+c":
-			if !m.done && m.cancel != nil {
+			if !m.done && !m.cancelling && m.cancel != nil {
 				m.cancelling = true
 				m.cancel()
 				return m, nil
@@ -332,7 +332,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.fullLog = false
 				return m, nil
 			}
-			if !m.done && m.cancel != nil {
+			if !m.done && !m.cancelling && m.cancel != nil {
 				m.cancelling = true
 				m.cancel()
 				return m, nil

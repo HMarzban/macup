@@ -105,14 +105,22 @@ func ComputeRunDiff(runsNewestFirst []*RunRecord, fromIdx, toIdx int) RunDiff {
 					}
 					existing.Runs++
 					if existing.Old != "" && existing.New != "" {
-						existing.Display = fmt.Sprintf("%s %s -> %s", existing.Name, existing.Old, existing.New)
+						if existing.Name != "" {
+							existing.Display = fmt.Sprintf("%s %s -> %s", existing.Name, existing.Old, existing.New)
+						} else {
+							existing.Display = fmt.Sprintf("%s -> %s", existing.Old, existing.New)
+						}
 					} else {
 						existing.Display = ch.Display
 					}
 				} else {
 					disp := ch.Display
-					if name != "" && oldV != "" && newV != "" {
-						disp = fmt.Sprintf("%s %s -> %s", name, oldV, newV)
+					if oldV != "" && newV != "" {
+						if name != "" {
+							disp = fmt.Sprintf("%s %s -> %s", name, oldV, newV)
+						} else {
+							disp = fmt.Sprintf("%s -> %s", oldV, newV)
+						}
 					}
 					byKey[k] = &PackageDiff{
 						Group:   grp,
@@ -186,19 +194,21 @@ func ParseSinceDuration(raw string) (time.Duration, error) {
 }
 
 func parseChangeTriple(ch Change) (name, oldV, newV string) {
-	if ch.Name != "" && (ch.Old != "" || ch.New != "") {
+	if ch.Old != "" || ch.New != "" {
 		return ch.Name, ch.Old, ch.New
 	}
 	disp := strings.TrimSpace(strings.ReplaceAll(ch.Display, "→", "->"))
 	if left, right, ok := strings.Cut(disp, "->"); ok {
 		left = strings.TrimSpace(left)
-		right = strings.TrimSpace(right)
-		fields := strings.Fields(left)
-		if len(fields) >= 2 {
-			return strings.Join(fields[:len(fields)-1], " "), fields[len(fields)-1], strings.Fields(right)[0]
-		}
-		if len(fields) == 1 {
-			return fields[0], "", strings.Fields(right)[0]
+		rightFields := strings.Fields(strings.TrimSpace(right))
+		if len(rightFields) > 0 {
+			fields := strings.Fields(left)
+			if len(fields) >= 2 {
+				return strings.Join(fields[:len(fields)-1], " "), fields[len(fields)-1], rightFields[0]
+			}
+			if len(fields) == 1 {
+				return "", fields[0], rightFields[0]
+			}
 		}
 	}
 	if ch.Name != "" {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 const AgentLabel = "dev.macup.agent"
@@ -117,18 +118,11 @@ func serviceTarget() string {
 // InstallAgent writes the LaunchAgent plist and registers it with launchctl.
 func InstallAgent(ctx context.Context, r runner.Runner, binPath string, sc config.ScheduleConfig, logDir string) error {
 	plist := PlistPath()
-	if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
-		return err
-	}
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
 		return err
 	}
 	content := BuildLaunchdPlist(binPath, sc, logDir)
-	tmp := fmt.Sprintf("%s.tmp.%d", plist, os.Getpid())
-	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, plist); err != nil {
+	if err := state.WriteAtomic(plist, []byte(content), 0o644); err != nil {
 		return err
 	}
 

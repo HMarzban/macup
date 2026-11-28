@@ -1,0 +1,472 @@
+package ui
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"sort"
+	"strings"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/HMarzban/macup/internal/state"
+)
+
+func moveCursor(cur *int, count int, key string) bool {
+	switch key {
+	case "up", "k":
+		if *cur > 0 {
+			*cur--
+		}
+		return true
+	case "down", "j":
+		if *cur < count-1 {
+			*cur++
+		}
+		return true
+	case "g", "home":
+		*cur = 0
+		return true
+	case "G", "end":
+		if count > 0 {
+			*cur = count - 1
+		}
+		return true
+	}
+	return false
+}
+
+func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "q", "ctrl+c":
+		m.quitting = true
+		return m, tea.Quit
+	case "esc":
+		if m.query != "" {
+			m.query = ""
+			m.searchIn.SetValue("")
+			m.rebuildChangeRows()
+			m.recomputeLogMatches()
+			return m, nil
+		}
+		m.quitting = true
+		return m, tea.Quit
+	case "?":
+		m.showHelp = true
+		return m, nil
+	case ":":
+		m.showPalette = true
+		m.paletteCur = 0
+		m.paletteIn.SetValue("")
+		m.paletteIn.Focus()
+		return m, textinput.Blink
+
+	// Direct tab jumps (1-7)
+	case "1":
+		return m, m.switchTab(tabOverview)
+	case "2":
+		return m, m.switchTab(tabChanges)
+	case "3":
+		return m, m.switchTab(tabAttention)
+	case "4":
+		return m, m.switchTab(tabSteps)
+	case "5":
+		return m, m.switchTab(tabLogs)
+	case "6":
+		return m, m.switchTab(tabApps)
+	case "7":
+		return m, m.switchTab(tabHistory)
+	case "tab", "right":
+		return m, m.switchTab((m.activeTab + 1) % tabCount)
+	case "shift+tab", "left":
+		return m, m.switchTab((m.activeTab + tabCount - 1) % tabCount)
+
+	// Global actions
+	case "/":
+		if m.activeTab == tabChanges || m.activeTab == tabSteps || m.activeTab == tabLogs || m.activeTab == tabApps {
+			m.searching = true
+			m.searchIn.Focus()
+			return m, textinput.Blink
+		}
+		return m, nil
+	case "c":
+		md := RenderReport(m.rec, ReportOptions{Mode: ModeMD, Full: true})
+		return m, copyToClipboardCmd(md, "✔ Copied Markdown report to clipboard")
+	case "o":
+		return m, m.openExternalCmd()
+	case "e":
+		if m.rec.LogPath != "" {
+			pager := os.Getenv("PAGER")
+			if pager == "" {
+				pager = "less"
+			}
+			args := []string{m.rec.LogPath}
+			if strings.HasSuffix(pager, "less") {
+				args = []string{"-R", "+G", m.rec.LogPath}
+			}
+			return m, tea.ExecProcess(exec.Command(pager, args...), func(err error) tea.Msg {
+				return pagerDoneMsg{err: err}
+			})
+		}
+		return m, nil
+	}
+
+	// Tab-specific navigation & contextual actions
+	switch m.activeTab {
+	case tabOverview:
+		return m.handleOverviewKey(msg)
+	case tabChanges:
+		return m.handleChangesKey(msg)
+	case tabAttention:
+		return m.handleAttentionKey(msg)
+	case tabSteps:
+		return m.handleStepsKey(msg)
+	case tabLogs:
+		return m.handleLogsKey(msg)
+	case tabApps:
+		return m.handleAppsKey(msg)
+	case tabHistory:
+		return m.handleHistoryKey(msg)
+	}
+	return m, nil
+}
+
+func (m ReportModel) handleOverviewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "up", "k":
+		if m.overScroll > 0 {
+			m.overScroll--
+		}
+	case "down", "j":
+		m.overScroll++
+	case "pgup", "ctrl+u":
+		m.overScroll = maxInt(0, m.overScroll-8)
+	case "pgdown", "ctrl+d":
+		m.overScroll += 8
+	case "g", "home":
+		m.overScroll = 0
+	case "enter", " ":
+		if m.digest.UnresolvedAttn > 0 {
+			m.activeTab = tabAttention
+		} else if m.digest.TotalChanges > 0 {
+			m.activeTab = tabChanges
+		} else {
+			m.activeTab = tabSteps
+		}
+	case "R":
+		ids := m.retryableStepIDs()
+		if len(ids) > 0 && m.actions.BuildRetryExec != nil {
+			m.confirm = confirmState{
+				kind:    confirmRetryAll,
+				prompt:  fmt.Sprintf("Retry %d steps (%s)?  [y] run now  [n/Esc] cancel", len(ids), strings.Join(ids, ", ")),
+				stepIDs: ids,
+			}
+		}
+	}
+	return m, nil
+}
+
+func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	if moveCursor(&m.chgCursor, len(m.chgRows), key) {
+		return m, nil
+	}
+	switch key {
+	case "enter", " ":
+		if m.chgCursor >= 0 && m.chgCursor < len(m.chgRows) {
+			r := m.chgRows[m.chgCursor]
+			if r.isGroup {
+				m.chgCollapsed[r.group] = !m.chgCollapsed[r.group]
+				m.rebuildChangeRows()
+			}
+		}
+	case "E":
+		anyCollapsed := false
+		for _, g := range m.digest.Groups {
+			if m.chgCollapsed[g] {
+				anyCollapsed = true
+				break
+			}
+		}
+		for _, g := range m.digest.Groups {
+			m.chgCollapsed[g] = !anyCollapsed
+		}
+		m.rebuildChangeRows()
+	case "l":
+		if m.chgCursor >= 0 && m.chgCursor < len(m.chgRows) && m.chgRows[m.chgCursor].stepID != "" {
+			m.jumpToStepLogs(m.chgRows[m.chgCursor].stepID)
+		}
+	case "p":
+		if m.chgCursor >= 0 && m.chgCursor < len(m.chgRows) && !m.chgRows[m.chgCursor].isGroup {
+			r := m.chgRows[m.chgCursor]
+			pkg := r.change.Name
+			isBrew := r.group == "Formulae" || r.group == "Casks" || r.group == "Greedy casks"
+			if !isBrew || pkg == "" {
+				return m, m.setToast("Pin is available on Homebrew formulae and casks", true)
+			}
+			if m.actions.PinPackage == nil {
+				return m, m.setToast("Run 'macup pin "+pkg+"' from your shell to pin", false)
+			}
+			kind := "formula (brew pin)"
+			if r.group != "Formulae" {
+				kind = "cask (add to ignore_casks)"
+			}
+			m.confirm = confirmState{
+				kind:     confirmPin,
+				pinGroup: r.group,
+				pinPkg:   pkg,
+				prompt:   fmt.Sprintf("Pin %s as %s?  [y] pin now  [n/Esc] cancel", pkg, kind),
+			}
+		}
+	case "y":
+		if m.chgCursor >= 0 && m.chgCursor < len(m.chgRows) && !m.chgRows[m.chgCursor].isGroup {
+			return m, copyToClipboardCmd(m.chgRows[m.chgCursor].change.Display, "✔ Copied change to clipboard")
+		}
+	}
+	return m, nil
+}
+
+func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	items := m.digest.AttentionItems
+	key := msg.String()
+	if moveCursor(&m.attnCursor, len(items), key) {
+		return m, nil
+	}
+	switch key {
+	case "a":
+		if m.attnCursor >= 0 && m.attnCursor < len(items) {
+			it := items[m.attnCursor]
+			if it.Kind == AttnSparkle && it.HomebrewCask != "" && !it.Resolved {
+				m.confirm = confirmState{
+					kind:    confirmAdopt,
+					appName: it.AppName,
+					cask:    it.HomebrewCask,
+					prompt:  fmt.Sprintf("Adopt %s (%s)?  [y] --adopt  [f] --force (upgrade)  [n/Esc] cancel", it.AppName, it.HomebrewCask),
+				}
+			}
+		}
+	case "u":
+		if m.attnCursor >= 0 && m.attnCursor < len(items) {
+			it := items[m.attnCursor]
+			if it.Kind == AttnDeferred && it.HomebrewCask != "" && !it.Resolved {
+				if m.actions.BuildDeferredUpgradeExec == nil {
+					return m, m.setToast("Run: brew upgrade --cask "+it.HomebrewCask, false)
+				}
+				prompt := fmt.Sprintf("Upgrade cached '%s' now?  [y] upgrade now  [n/Esc] cancel", it.HomebrewCask)
+				if it.AppName != "" {
+					prompt = fmt.Sprintf("Quit %s, upgrade cached '%s' & reopen?  [y] upgrade now  [n/Esc] cancel", it.AppName, it.HomebrewCask)
+				}
+				m.confirm = confirmState{
+					kind:    confirmDeferredUpgrade,
+					appName: it.AppName,
+					cask:    it.HomebrewCask,
+					prompt:  prompt,
+				}
+			}
+		}
+	case "r":
+		if m.attnCursor >= 0 && m.attnCursor < len(items) {
+			it := items[m.attnCursor]
+			if it.StepID != "" && m.actions.BuildRetryExec != nil {
+				m.confirm = confirmState{
+					kind:    confirmRetry,
+					stepIDs: []string{it.StepID},
+					prompt:  fmt.Sprintf("Retry step '%s'?  [y] run now  [n/Esc] cancel", it.StepID),
+				}
+			}
+		}
+	case "R":
+		ids := m.retryableStepIDs()
+		if len(ids) > 0 && m.actions.BuildRetryExec != nil {
+			m.confirm = confirmState{
+				kind:    confirmRetryAll,
+				stepIDs: ids,
+				prompt:  fmt.Sprintf("Retry %d steps (%s)?  [y] run now  [n/Esc] cancel", len(ids), strings.Join(ids, ", ")),
+			}
+		}
+	case "l":
+		if m.attnCursor >= 0 && m.attnCursor < len(items) && items[m.attnCursor].StepID != "" {
+			m.jumpToStepLogs(items[m.attnCursor].StepID)
+		}
+	case "y":
+		if m.attnCursor >= 0 && m.attnCursor < len(items) && len(items[m.attnCursor].FixCommands) > 0 {
+			cmd := items[m.attnCursor].FixCommands[0]
+			return m, copyToClipboardCmd(cmd, "✔ Copied fix command: "+cmd)
+		}
+	}
+	return m, nil
+}
+
+func (m ReportModel) filteredSteps() []state.StepRecord {
+	q := strings.ToLower(strings.TrimSpace(m.query))
+	var out []state.StepRecord
+	for _, s := range m.rec.Steps {
+		switch m.stepFilter {
+		case filterActiveChanged:
+			if len(s.Changes) == 0 && len(s.Problems) == 0 {
+				continue
+			}
+		case filterProblems:
+			if len(s.Problems) == 0 && s.Status != state.StatusWarn && s.Status != state.StatusFail {
+				continue
+			}
+		}
+		if q != "" && !strings.Contains(strings.ToLower(s.ShortName+" "+s.ID+" "+s.Summary), q) {
+			continue
+		}
+		out = append(out, s)
+	}
+	switch m.stepSort {
+	case sortSlowest:
+		sort.SliceStable(out, func(i, j int) bool { return out[i].DurationSec > out[j].DurationSec })
+	case sortStatus:
+		sort.SliceStable(out, func(i, j int) bool { return out[i].Status.Rank() > out[j].Status.Rank() })
+	}
+	return out
+}
+
+func (m ReportModel) handleStepsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	steps := m.filteredSteps()
+	key := msg.String()
+	if moveCursor(&m.stepCursor, len(steps), key) {
+		return m, nil
+	}
+	switch key {
+	case "s":
+		m.stepSort = (m.stepSort + 1) % 3
+		m.stepCursor = 0
+	case "f":
+		m.stepFilter = (m.stepFilter + 1) % 3
+		m.stepCursor = 0
+	case "enter", " ":
+		if m.stepCursor >= 0 && m.stepCursor < len(steps) {
+			id := steps[m.stepCursor].ID
+			m.stepExpanded[id] = !m.stepExpanded[id]
+		}
+	case "l":
+		if m.stepCursor >= 0 && m.stepCursor < len(steps) {
+			m.jumpToStepLogs(steps[m.stepCursor].ID)
+		}
+	case "r":
+		if m.stepCursor >= 0 && m.stepCursor < len(steps) && m.actions.BuildRetryExec != nil {
+			st := steps[m.stepCursor]
+			m.confirm = confirmState{
+				kind:    confirmRetry,
+				stepIDs: []string{st.ID},
+				prompt:  fmt.Sprintf("Retry step '%s'?  [y] run now  [n/Esc] cancel", st.ID),
+			}
+		}
+	}
+	return m, nil
+}
+
+func (m ReportModel) currentLogLines() []string {
+	if m.logStepIdx <= 0 || m.logStepIdx >= len(m.logStepList) {
+		return m.allLogs
+	}
+	return m.logsByStep[m.logStepList[m.logStepIdx]]
+}
+
+func (m *ReportModel) recomputeLogMatches() {
+	m.logMatchIdx = nil
+	q := strings.ToLower(strings.TrimSpace(m.query))
+	if q == "" {
+		return
+	}
+	for i, ln := range m.currentLogLines() {
+		if strings.Contains(strings.ToLower(ln), q) {
+			m.logMatchIdx = append(m.logMatchIdx, i)
+		}
+	}
+}
+
+func (m ReportModel) handleLogsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	lines := m.currentLogLines()
+	switch msg.String() {
+	case "up", "k":
+		if m.logScroll > 0 {
+			m.logScroll--
+		}
+	case "down", "j":
+		if m.logScroll < len(lines)-1 {
+			m.logScroll++
+		}
+	case "pgup", "ctrl+u":
+		m.logScroll = maxInt(0, m.logScroll-12)
+	case "pgdown", "ctrl+d":
+		m.logScroll = minInt(maxInt(0, len(lines)-1), m.logScroll+12)
+	case "g", "home":
+		m.logScroll = 0
+	case "G", "end":
+		m.logScroll = maxInt(0, len(lines)-1)
+	case "[":
+		if m.logStepIdx > 0 {
+			m.logStepIdx--
+		} else {
+			m.logStepIdx = len(m.logStepList) - 1
+		}
+		m.logScroll = 0
+		m.recomputeLogMatches()
+	case "]":
+		m.logStepIdx = (m.logStepIdx + 1) % len(m.logStepList)
+		m.logScroll = 0
+		m.recomputeLogMatches()
+	case "w":
+		m.logWrap = !m.logWrap
+	case "n":
+		if len(m.logMatchIdx) > 0 {
+			m.logCurMatch = (m.logCurMatch + 1) % len(m.logMatchIdx)
+			m.logScroll = m.logMatchIdx[m.logCurMatch]
+		}
+	case "N":
+		if len(m.logMatchIdx) > 0 {
+			m.logCurMatch = (m.logCurMatch + len(m.logMatchIdx) - 1) % len(m.logMatchIdx)
+			m.logScroll = m.logMatchIdx[m.logCurMatch]
+		}
+	}
+	return m, nil
+}
+
+func (m ReportModel) retryableStepIDs() []string {
+	seen := make(map[string]bool)
+	var ids []string
+	for _, it := range m.digest.AttentionItems {
+		if it.Resolved || it.StepID == "" || it.StepID == "macos-updates" || it.StepID == "apps-audit" {
+			continue
+		}
+		if !seen[it.StepID] {
+			seen[it.StepID] = true
+			ids = append(ids, it.StepID)
+		}
+	}
+	return ids
+}
+
+func (m ReportModel) openExternalCmd() tea.Cmd {
+	// If on Attention tab with a Sparkle URL and no cask, open its download URL.
+	if m.activeTab == tabAttention && m.attnCursor >= 0 && m.attnCursor < len(m.digest.AttentionItems) {
+		it := m.digest.AttentionItems[m.attnCursor]
+		if it.Kind == AttnSparkle && it.DownloadURL != "" {
+			return func() tea.Msg {
+				_ = exec.Command("open", it.DownloadURL).Start()
+				return toastMsg{text: "Opened download link for " + it.AppName}
+			}
+		}
+	}
+	// Otherwise open macOS Software Update settings.
+	return func() tea.Msg {
+		_ = exec.Command("open", "x-apple.systempreferences:com.apple.Software-Update-Settings.extension").Start()
+		return toastMsg{text: "Opened macOS Software Update"}
+	}
+}
+
+func copyToClipboardCmd(content, okMsg string) tea.Cmd {
+	return func() tea.Msg {
+		cmd := exec.Command("pbcopy")
+		cmd.Stdin = strings.NewReader(content)
+		if err := cmd.Run(); err != nil {
+			return toastMsg{text: "Couldn't copy to clipboard", warn: true}
+		}
+		return toastMsg{text: okMsg}
+	}
+}

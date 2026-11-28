@@ -2,7 +2,6 @@ package providers
 
 import (
 	"context"
-	"strings"
 	"sync"
 	"time"
 
@@ -153,12 +152,7 @@ func RunPrefetchScan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 				Args:    []string{"-l", "--no-scan"},
 				Timeout: 20 * time.Second,
 			})
-			cnt := 0
-			for _, ln := range strings.Split(res.Output, "\n") {
-				if strings.HasPrefix(strings.TrimSpace(ln), "* Label:") || strings.HasPrefix(strings.TrimSpace(ln), "* ") {
-					cnt++
-				}
-			}
+			cnt := len(ParseMacOSUpdates(res.Output))
 			mu.Lock()
 			p.MacOSUpdates = cnt
 			mu.Unlock()

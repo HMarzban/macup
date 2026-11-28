@@ -15,7 +15,9 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 var fastHTTPClient = &http.Client{Timeout: 6 * time.Second}
@@ -143,7 +145,7 @@ func fetchWithETag(ctx context.Context, url, cacheDir, key string) ([]byte, bool
 	if err != nil {
 		return nil, false
 	}
-	req.Header.Set("User-Agent", "macup/5.0")
+	req.Header.Set("User-Agent", "macup/"+config.Version)
 	req.Header.Set("Accept", "application/json")
 	if savedETag != "" {
 		req.Header.Set("If-None-Match", savedETag)
@@ -168,11 +170,9 @@ func fetchWithETag(ctx context.Context, url, cacheDir, key string) ([]byte, bool
 		return nil, false
 	}
 	if bodyPath != "" {
-		if os.MkdirAll(cacheDir, 0o755) == nil {
-			_ = os.WriteFile(bodyPath, data, 0o644)
-			if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {
-				_ = os.WriteFile(etagPath, []byte(etag), 0o644)
-			}
+		_ = state.WriteAtomic(bodyPath, data, 0o644)
+		if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {
+			_ = state.WriteAtomic(etagPath, []byte(etag), 0o644)
 		}
 	}
 	return data, true
@@ -237,7 +237,7 @@ func FetchGoLatestVersion(ctx context.Context, modPath, goPrivate string) (strin
 	if err != nil {
 		return "", false
 	}
-	req.Header.Set("User-Agent", "macup/5.0")
+	req.Header.Set("User-Agent", "macup/"+config.Version)
 	resp, err := fastHTTPClient.Do(req)
 	if err != nil {
 		return "", false

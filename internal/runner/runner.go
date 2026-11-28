@@ -121,9 +121,11 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 
 	// Watch context cancellation/timeout and terminate entire process group cleanly.
 	doneCh := make(chan struct{})
+	watchDone := make(chan struct{})
 	timedOut := false
 	var watchMu sync.Mutex
 	go func() {
+		defer close(watchDone)
 		select {
 		case <-doneCh:
 			return
@@ -133,7 +135,7 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 				timedOut = true
 			}
 			watchMu.Unlock()
-			killProcessGroup(cmd.Process.Pid, !spec.AttachTTY)
+			killProcessGroup(cmd.Process.Pid, !spec.AttachTTY, doneCh)
 		}
 	}()
 
@@ -157,6 +159,7 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 
 	waitErr := cmd.Wait()
 	close(doneCh)
+	<-watchDone
 	_ = pw.Close()
 	<-readDone
 	_ = pr.Close()
@@ -185,7 +188,7 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 	}
 }
 
-func killProcessGroup(pid int, isGroup bool) {
+func killProcessGroup(pid int, isGroup bool, doneCh <-chan struct{}) {
 	target := pid
 	if isGroup {
 		target = -pid
@@ -193,8 +196,12 @@ func killProcessGroup(pid int, isGroup bool) {
 	_ = syscall.Kill(target, syscall.SIGTERM)
 	timer := time.NewTimer(3 * time.Second)
 	defer timer.Stop()
-	<-timer.C
-	_ = syscall.Kill(target, syscall.SIGKILL)
+	select {
+	case <-doneCh:
+		return
+	case <-timer.C:
+		_ = syscall.Kill(target, syscall.SIGKILL)
+	}
 }
 
 func scanCRorLF(data []byte, atEOF bool) (advance int, token []byte, err error) {

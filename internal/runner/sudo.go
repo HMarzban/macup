@@ -182,7 +182,11 @@ func (s *SudoManager) Prime(ctx context.Context, out io.Writer) {
 				ans = strings.TrimSpace(strings.ToLower(ans))
 				if ans == "" || ans == "y" || ans == "yes" {
 					if err := EnableTouchID(ctx, s.pamDir, out); err == nil {
-						_, _ = fmt.Fprintf(out, "✔ Touch ID enabled in /etc/pam.d/sudo_local (Touch ID first, password fallback).\n")
+						okMark := "✔"
+						if s.ascii {
+							okMark = "OK"
+						}
+						_, _ = fmt.Fprintf(out, "%s Touch ID enabled in /etc/pam.d/sudo_local (Touch ID first, password fallback).\n", okMark)
 					} else {
 						_, _ = fmt.Fprintf(out, "Couldn't enable Touch ID automatically (%v); run 'macup touchid --enable' later.\n", err)
 					}

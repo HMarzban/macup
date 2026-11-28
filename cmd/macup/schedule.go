@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -43,10 +42,7 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	}
 
 	if fl.jsonOut {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(p)
-		return 0
+		return printJSON(p)
 	}
 
 	if fl.md {
@@ -83,7 +79,7 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 			theme.Dim.Render("Enable schedule    ")+theme.Cyan.Render("macup schedule install"),
 		)
 	} else {
-		checked := fmt.Sprintf("%s ago (%s · %s)", humanAge(time.Since(p.CheckedAt)), p.CheckedAt.Format("15:04"), p.Mode)
+		checked := ui.SanitizeText(fmt.Sprintf("%s ago (%s · %s)", humanAge(time.Since(p.CheckedAt)), p.CheckedAt.Format("15:04"), p.Mode), ascii)
 		lines = append(lines, theme.Dim.Render("Last check    ")+checked)
 		if p.SkippedReason != "" {
 			lines = append(lines, theme.Dim.Render("Guard status  ")+theme.Yellow.Render("paused: "+p.SkippedReason))
@@ -180,6 +176,8 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 	theme := ui.NewTheme(mode)
 	ascii := theme.IsASCII()
 
+	okG, _ := theme.StatusGlyph(state.StatusOK)
+
 	switch sub {
 	case "install":
 		binPath, _ := os.Executable()
@@ -216,7 +214,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			fmt.Fprintf(os.Stderr, "macup schedule pause: %v\n", err)
 			return 1
 		}
-		fmt.Println("✔ Background schedule paused (run 'macup schedule resume' to re-enable).")
+		fmt.Printf("%s Background schedule paused (run 'macup schedule resume' to re-enable).\n", okG)
 		return 0
 
 	case "resume":
@@ -224,7 +222,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			fmt.Fprintf(os.Stderr, "macup schedule resume: %v\n", err)
 			return 1
 		}
-		fmt.Println("✔ Background schedule resumed.")
+		fmt.Printf("%s Background schedule resumed.\n", okG)
 		return 0
 
 	case "uninstall":
@@ -232,7 +230,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			fmt.Fprintf(os.Stderr, "macup schedule uninstall: %v\n", err)
 			return 1
 		}
-		fmt.Println("✔ Removed LaunchAgent " + automate.AgentLabel + ".")
+		fmt.Printf("%s Removed LaunchAgent %s.\n", okG, automate.AgentLabel)
 		return 0
 
 	case "run-now":
@@ -240,7 +238,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			fmt.Fprintf(os.Stderr, "macup schedule run-now: %v (tip: run 'macup daemon --force' directly)\n", err)
 			return 1
 		}
-		fmt.Println("✔ Triggered LaunchAgent " + automate.AgentLabel + " in background.")
+		fmt.Printf("%s Triggered LaunchAgent %s in background.\n", okG, automate.AgentLabel)
 		return 0
 
 	default:
@@ -248,14 +246,11 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 		guard := automate.EvaluateGuards(ctx, r, cfg.Schedule)
 		pending, _ := store.LoadPending()
 		if fl.jsonOut {
-			enc := json.NewEncoder(os.Stdout)
-			enc.SetIndent("", "  ")
-			_ = enc.Encode(map[string]any{
+			return printJSON(map[string]any{
 				"agent":   info,
 				"guards":  guard,
 				"pending": pending,
 			})
-			return 0
 		}
 		stateStr := theme.Dim.Render("not installed")
 		switch {
@@ -283,8 +278,8 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			theme.Dim.Render("Log       ") + theme.Dim.Render(state.ShortPath(info.LogPath)),
 		}
 		if pending != nil && !pending.CheckedAt.IsZero() {
-			lines = append(lines, theme.Dim.Render("Last run  ")+fmt.Sprintf("%s ago · %d pending (%d cached)",
-				humanAge(time.Since(pending.CheckedAt)), pending.TotalPending, pending.PrefetchedCount))
+			lines = append(lines, theme.Dim.Render("Last run  ")+ui.SanitizeText(fmt.Sprintf("%s ago · %d pending (%d cached)",
+				humanAge(time.Since(pending.CheckedAt)), pending.TotalPending, pending.PrefetchedCount), ascii))
 		}
 		if !info.Installed {
 			lines = append(lines, "",
@@ -397,10 +392,7 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 		rec.MDPath = state.ShortPath(store.LastMDPath())
 		rec.DiskAfterKiB = state.FreeDiskKiB()
 
-		summaryASCII := ui.RenderReport(rec, ui.ReportOptions{Width: 100, Mode: ui.ModeASCII, Full: false, CardMode: "auto"})
-		fullASCII := ui.RenderReport(rec, ui.ReportOptions{Width: 100, Mode: ui.ModeASCII, Full: true, CardMode: "full"})
-		mdReport := ui.RenderReport(rec, ui.ReportOptions{Width: 100, Mode: ui.ModeMD, Full: true})
-		_ = store.SaveRun(rec, summaryASCII, fullASCII, mdReport)
+		persistRunRecord(store, rec, true)
 		runPostHooks(ctx, cfg, execRunner, rec)
 
 		// Build remaining pending status from deferred casks, Sparkle, and macOS updates.
@@ -494,9 +486,12 @@ func runPostHooks(ctx context.Context, cfg *config.Config, r runner.Runner, rec 
 
 func parseEveryHours(s string) int {
 	s = strings.TrimSpace(strings.ToLower(s))
-	s = strings.TrimSuffix(s, "h")
-	s = strings.TrimSuffix(s, "hr")
-	s = strings.TrimSuffix(s, "hrs")
+	for _, suf := range []string{"hrs", "hr", "h"} {
+		if strings.HasSuffix(s, suf) {
+			s = strings.TrimSuffix(s, suf)
+			break
+		}
+	}
 	n, err := strconv.Atoi(s)
 	if err != nil || n < 1 {
 		return 0

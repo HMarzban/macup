@@ -155,15 +155,14 @@ func readPlistMeta(ctx context.Context, r runner.Runner, path string) plistMeta 
 	}
 }
 
-// installedBrewCaskApps scans Homebrew's Caskroom metadata JSON to find every .app
+// installedBrewCaskApps scans Homebrew's Caskroom metadata to find every .app
 // currently managed by a Homebrew cask (fast local read, zero brew invocation!).
 func installedBrewCaskApps(brew *BrewEnv) map[string]bool {
 	out := make(map[string]bool)
 	if brew == nil {
 		return out
 	}
-	caskroom := filepath.Join(brew.Prefix, "Caskroom")
-	casks, err := os.ReadDir(caskroom)
+	casks, err := os.ReadDir(filepath.Join(brew.Prefix, "Caskroom"))
 	if err != nil {
 		return out
 	}
@@ -171,33 +170,8 @@ func installedBrewCaskApps(brew *BrewEnv) map[string]bool {
 		if !c.IsDir() {
 			continue
 		}
-		// Match direct .app inside Caskroom/<token>/<ver>/*.app or metadata JSON.
-		metaGlob := filepath.Join(caskroom, c.Name(), ".metadata", "*", "*", "Casks", "*.json")
-		if files, _ := filepath.Glob(metaGlob); len(files) > 0 {
-			for _, mf := range files {
-				if data, err := os.ReadFile(mf); err == nil {
-					for _, app := range extractAppsFromCaskJSON(data) {
-						out[strings.ToLower(app)] = true
-					}
-				}
-			}
-		}
-		// Also check direct version subdirs for *.app bundles (works even for rb casks).
-		if appMatches, _ := filepath.Glob(filepath.Join(caskroom, c.Name(), "*", "*.app")); len(appMatches) > 0 {
-			for _, am := range appMatches {
-				out[strings.ToLower(filepath.Base(am))] = true
-			}
-		}
-		// Also read .rb cask definitions for `app "Foo.app"` lines.
-		rbGlob := filepath.Join(caskroom, c.Name(), ".metadata", "*", "*", "Casks", "*.rb")
-		if rbs, _ := filepath.Glob(rbGlob); len(rbs) > 0 {
-			for _, rf := range rbs {
-				if data, err := os.ReadFile(rf); err == nil {
-					for _, app := range extractAppsFromCaskRB(string(data)) {
-						out[strings.ToLower(app)] = true
-					}
-				}
-			}
+		for _, app := range installedCaskAppsByToken(brew, c.Name()) {
+			out[strings.ToLower(app)] = true
 		}
 	}
 	return out
@@ -266,17 +240,17 @@ func extractQuoted(s string) string {
 	return ""
 }
 
-// loadHomebrewCaskAppMap reads Homebrew's local cached API (Homebrew 7's
-// api/internal/packages.*.jws.json.payload or legacy api/cask.jws.json)
-// to map lowercased "foo.app" -> cask token (e.g. "iterm.app" -> "iterm2") offline!
+// loadHomebrewCaskAppMap maps lowercased "foo.app" -> canonical cask token
+// (e.g. "iterm.app" -> "iterm2") offline via the cached Homebrew catalog.
 func loadHomebrewCaskAppMap() map[string]string {
 	out := make(map[string]string)
-	home, _ := os.UserHomeDir()
-	apiDir := filepath.Join(home, "Library", "Caches", "Homebrew", "api")
-
-	addMapping := func(token string, appNames []string) {
+	cat := LoadBrew7Catalog()
+	if cat == nil {
+		return out
+	}
+	for token, meta := range cat.Casks {
 		isVariant := isCaskVariant(token)
-		for _, app := range appNames {
+		for _, app := range meta.AppNames {
 			key := strings.ToLower(app)
 			existing, exists := out[key]
 			if !exists {
@@ -285,39 +259,6 @@ func loadHomebrewCaskAppMap() map[string]string {
 				out[key] = token
 			}
 		}
-	}
-
-	// 1. Homebrew 7+: api/internal/packages.*.jws.json.payload (+ optional .index for fast seek!)
-	if matches, _ := filepath.Glob(filepath.Join(apiDir, "internal", "packages.*.jws.json.payload")); len(matches) > 0 {
-		if casks := loadBrew7Casks(matches[0]); len(casks) > 0 {
-			for token, rawArtifacts := range casks {
-				addMapping(token, extractAppNamesFromRawArtifacts(rawArtifacts))
-			}
-			return out
-		}
-	}
-
-	// 2. Legacy Homebrew 4/5/6: api/cask.jws.json
-	jwsPath := filepath.Join(apiDir, "cask.jws.json")
-	data, err := os.ReadFile(jwsPath)
-	if err != nil {
-		return out
-	}
-	var env struct {
-		Payload string `json:"payload"`
-	}
-	if json.Unmarshal(data, &env) != nil || env.Payload == "" {
-		return out
-	}
-	var casks []struct {
-		Token     string                   `json:"token"`
-		Artifacts []map[string]interface{} `json:"artifacts"`
-	}
-	if json.Unmarshal([]byte(env.Payload), &casks) != nil {
-		return out
-	}
-	for _, c := range casks {
-		addMapping(c.Token, extractAppNamesFromArtifacts(c.Artifacts))
 	}
 	return out
 }
@@ -329,69 +270,6 @@ func isCaskVariant(token string) bool {
 		strings.HasSuffix(token, "-dev") ||
 		strings.HasSuffix(token, "-canary") ||
 		strings.HasSuffix(token, "-ea")
-}
-
-func loadBrew7Casks(payloadPath string) map[string][][]interface{} {
-	type caskEntry struct {
-		RawArtifacts [][]interface{} `json:"raw_artifacts"`
-	}
-	// Fast path: read only the "casks" byte range using Homebrew 7's .index file.
-	var casksBytes []byte
-	if idxData, err := os.ReadFile(payloadPath + ".index"); err == nil {
-		var idx struct {
-			TopLevel map[string][2]int64 `json:"top_level"`
-		}
-		if json.Unmarshal(idxData, &idx) == nil {
-			if span, ok := idx.TopLevel["casks"]; ok && span[1] > 0 {
-				if f, err := os.Open(payloadPath); err == nil {
-					defer f.Close()
-					// Find line 2 offset (line 1 is the JWS header JSON).
-					hdr := make([]byte, 2048)
-					n, _ := f.Read(hdr)
-					if nl := strings.IndexByte(string(hdr[:n]), '\n'); nl >= 0 {
-						base := int64(nl + 1)
-						buf := make([]byte, span[1])
-						if rn, rerr := f.ReadAt(buf, base+span[0]); rerr == nil && int64(rn) == span[1] {
-							casksBytes = buf
-						}
-					}
-				}
-			}
-		}
-	}
-
-	var parsed map[string]caskEntry
-	if len(casksBytes) > 0 && json.Unmarshal(casksBytes, &parsed) == nil {
-		res := make(map[string][][]interface{}, len(parsed))
-		for k, v := range parsed {
-			res[k] = v.RawArtifacts
-		}
-		return res
-	}
-
-	// Fallback: decode line 2 of the payload file directly.
-	data, err := os.ReadFile(payloadPath)
-	if err != nil {
-		return nil
-	}
-	lines := strings.Split(string(data), "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
-		if !strings.HasPrefix(line, "{") {
-			continue
-		}
-		var doc struct {
-			Casks map[string]caskEntry `json:"casks"`
-		}
-		if json.Unmarshal([]byte(line), &doc) == nil && len(doc.Casks) > 0 {
-			res := make(map[string][][]interface{}, len(doc.Casks))
-			for k, v := range doc.Casks {
-				res[k] = v.RawArtifacts
-			}
-			return res
-		}
-	}
-	return nil
 }
 
 // extractAppNamesFromRawArtifacts parses Homebrew 7 raw_artifacts like [":app", ["iTerm.app"]]
@@ -498,7 +376,7 @@ func fetchSparkleLatest(ctx context.Context, client *http.Client, feedURL string
 	if err != nil {
 		return "", false
 	}
-	req.Header.Set("User-Agent", "macup/4.0 Sparkle")
+	req.Header.Set("User-Agent", "macup/"+config.Version+" Sparkle")
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", false

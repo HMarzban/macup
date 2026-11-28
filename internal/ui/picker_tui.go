@@ -91,24 +91,14 @@ func (m PickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
-		switch msg.String() {
+		key := msg.String()
+		if moveCursor(&m.cursor, len(m.steps), key) {
+			return m, nil
+		}
+		switch key {
 		case "ctrl+c", "q", "esc":
 			m.cancelled = true
 			return m, tea.Quit
-		case "up", "k":
-			if m.cursor > 0 {
-				m.cursor--
-			}
-		case "down", "j":
-			if m.cursor < len(m.steps)-1 {
-				m.cursor++
-			}
-		case "g", "home":
-			m.cursor = 0
-		case "G", "end":
-			if len(m.steps) > 0 {
-				m.cursor = len(m.steps) - 1
-			}
 		case " ":
 			if m.cursor >= 0 && m.cursor < len(m.steps) {
 				id := m.steps[m.cursor].ID
@@ -324,7 +314,20 @@ func (m PickerModel) View() string {
 		bodyH = 8
 	}
 	allLines := strings.Split(strings.Join(blocks, "\n"), "\n")
-	b.WriteString(sliceViewport(allLines, 0, bodyH, m.theme))
+	// Keep the highlighted cursor line inside the visible viewport on short/narrow terminals.
+	cursorLine := 0
+	marker := "▸ "
+	if ascii {
+		marker = "> "
+	}
+	for i, ln := range allLines {
+		if strings.Contains(ln, marker) {
+			cursorLine = i
+			break
+		}
+	}
+	scroll := keepCursorVisible(cursorLine, 0, maxInt(1, bodyH-1))
+	b.WriteString(sliceViewport(allLines, scroll, bodyH, m.theme))
 	b.WriteString("\n")
 	hints := "↑/↓ move · Space toggle · 1–5 toggle lane · a all · n none · Enter launch DAG · q cancel"
 	right := m.theme.Subtle.Render("[Enter] launch")

@@ -310,6 +310,15 @@ func (c *Config) normalize() {
 	if c.GreedyCasks != "none" {
 		c.GreedyCasks = "all"
 	}
+	if c.LogsKeep < 1 {
+		c.LogsKeep = 15
+	}
+	if c.RunsKeep < 1 {
+		c.RunsKeep = 20
+	}
+	if c.BackupsKeep < 1 {
+		c.BackupsKeep = 5
+	}
 	if c.SnapshotsKeep < 2 {
 		c.SnapshotsKeep = 15
 	}
@@ -362,26 +371,75 @@ func ToggleIgnoreCask(cfgPath, cask string, add bool) error {
 	newLine := "ignore_casks = [" + strings.Join(quoted, ", ") + "]"
 
 	lines := strings.Split(string(data), "\n")
-	replaced := false
+	// Scan ONLY the root TOML table (before the first [section] header) so we never
+	// accidentally match or append ignore_casks inside [schedule] or [hooks].
+	firstSection := len(lines)
+	replaceStart, replaceEnd := -1, -1
 	for i, ln := range lines {
 		trim := strings.TrimSpace(ln)
-		if strings.HasPrefix(trim, "ignore_casks") && strings.Contains(trim, "=") {
-			lines[i] = newLine
-			replaced = true
+		if strings.HasPrefix(trim, "[") {
+			firstSection = i
+			break
+		}
+		if k, rhs, ok := strings.Cut(trim, "="); ok && strings.TrimSpace(k) == "ignore_casks" {
+			replaceStart = i
+			replaceEnd = i
+			// Consume multi-line array definitions through their closing ']'.
+			if strings.Contains(rhs, "[") && !strings.Contains(rhs, "]") {
+				for j := i + 1; j < len(lines); j++ {
+					replaceEnd = j
+					if strings.Contains(lines[j], "]") {
+						break
+					}
+				}
+			}
 			break
 		}
 	}
-	if !replaced {
-		lines = append(lines, newLine)
+
+	var outLines []string
+	if replaceStart >= 0 {
+		outLines = append(outLines, lines[:replaceStart]...)
+		outLines = append(outLines, newLine)
+		outLines = append(outLines, lines[replaceEnd+1:]...)
+	} else {
+		// Insert at the end of the root table (immediately before the first [section] header).
+		outLines = append(outLines, lines[:firstSection]...)
+		outLines = append(outLines, newLine)
+		if firstSection < len(lines) {
+			outLines = append(outLines, "")
+			outLines = append(outLines, lines[firstSection:]...)
+		}
 	}
-	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+
+	dir := filepath.Dir(cfgPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp := fmt.Sprintf("%s.tmp.%d", cfgPath, os.Getpid())
-	if err := os.WriteFile(tmp, []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+	tmpFile, err := os.CreateTemp(dir, ".config.toml.tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, cfgPath)
+	tmpName := tmpFile.Name()
+	if _, err := tmpFile.WriteString(strings.Join(outLines, "\n")); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmpFile.Chmod(0o644); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, cfgPath); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 // EffectiveContainerFilter returns container_filter or the legacy supabase_filter alias.
