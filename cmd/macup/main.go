@@ -312,7 +312,7 @@ func runMain(args []string) int {
 			AutoExit: autoExit,
 			Actions:  actions,
 		})
-		prog := tea.NewProgram(model, tea.WithAltScreen())
+		prog := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
 		sudoMgr.SetTUIHooks(
 			func() { _ = prog.ReleaseTerminal() },
 			func() { _ = prog.RestoreTerminal() },

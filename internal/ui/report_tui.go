@@ -386,7 +386,8 @@ func (m *ReportModel) switchTab(t reportTab) tea.Cmd {
 }
 
 func (m ReportModel) bodyHeight() int {
-	h := m.height - 5
+	// 3 top bar lines + 1 top breathing + 1 bottom breathing + 2 footer + 1 alt-screen buffer = 8.
+	h := m.height - 8
 	if h < 8 {
 		h = 8
 	}
@@ -422,6 +423,9 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		return m, nil
+
+	case tea.MouseMsg:
+		return m.handleMouse(msg)
 
 	case toastClearMsg:
 		if msg.seq == m.toastSeq {

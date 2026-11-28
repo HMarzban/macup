@@ -44,6 +44,30 @@ func moveCursor(cur *int, count int, key string) bool {
 	return false
 }
 
+// handleMouse adds responsive trackpad/mouse wheel scrolling and 1-click tab switching
+// across the connected underline tab bar without interfering with keyboard-first flow.
+func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelUp {
+		return m.handleKey(tea.KeyMsg{Type: tea.KeyUp})
+	}
+	if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelDown {
+		return m.handleKey(tea.KeyMsg{Type: tea.KeyDown})
+	}
+	if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+		// Row 1 (0-indexed) is the Tab Bar; Row 2 is its underline rail.
+		if !m.showPalette && !m.showDoctor && !m.showHelp && (msg.Y == 1 || msg.Y == 2) {
+			relX := msg.X - ShellMarginCols(m.width)
+			tb := m.computeTabBar(ShellWidth(m.width))
+			for _, sp := range tb.spans {
+				if relX >= sp.startCol && relX < sp.endCol {
+					return m, m.switchTab(sp.id)
+				}
+			}
+		}
+	}
+	return m, nil
+}
+
 func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "q", "ctrl+c":
@@ -177,6 +201,23 @@ func (m ReportModel) handleOverviewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.switchTab(tabChanges)
 		} else {
 			return m, m.switchTab(tabSteps)
+		}
+	case "u":
+		// Direct 1-keystroke deferred cask upgrade from Overview!
+		for i, it := range m.digest.AttentionItems {
+			if it.Kind == AttnDeferred && !it.Resolved && it.HomebrewCask != "" {
+				m.attnCursor = i
+				if m.actions.BuildDeferredUpgradeExec == nil {
+					return m, m.switchTab(tabAttention)
+				}
+				m.confirm = confirmState{
+					kind:    confirmDeferredUpgrade,
+					appName: fallbackStr(it.AppName, it.HomebrewCask),
+					cask:    it.HomebrewCask,
+					prompt:  fmt.Sprintf("Quit %s, upgrade cached cask '%s' & reopen?  [y] run now  [n/Esc] cancel", fallbackStr(it.AppName, it.HomebrewCask), it.HomebrewCask),
+				}
+				return m, nil
+			}
 		}
 	case "R":
 		ids := m.retryableStepIDs()

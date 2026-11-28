@@ -227,11 +227,12 @@ func (m *TUIModel) clampCursor() {
 }
 
 func (m TUIModel) cardInnerHeight() int {
-	bodyH := m.height - 5
+	// 3 top rows + 1 top breathing + 1 bottom breathing + 2 footer + 1 alt-screen buffer = 8.
+	bodyH := m.height - 8
 	if bodyH < 8 {
 		bodyH = 8
 	}
-	h := bodyH - 2
+	h := bodyH - CardChromeRows(m.theme)
 	if h < 5 {
 		h = 5
 	}
@@ -273,6 +274,15 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		return m, nil
+
+	case tea.MouseMsg:
+		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelUp {
+			return m.Update(tea.KeyMsg{Type: tea.KeyUp})
+		}
+		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelDown {
+			return m.Update(tea.KeyMsg{Type: tea.KeyDown})
+		}
 		return m, nil
 
 	case spinner.TickMsg:
@@ -628,7 +638,7 @@ func (m TUIModel) View() string {
 	b.WriteString(RenderShellMasthead(m.theme, config.Version, statusPill, statusStyle, extra, strings.Join(metaParts, " · "), w))
 	b.WriteString("\n")
 
-	// Full-width Progress Rail with live signal tallies (drops verbose log path <110 cols so bar stays >=24 cells!)
+	// Full-width Progress Rail with soft signal pills + continuous baseline rail + breathing gap!
 	etaStr := ""
 	if !m.done && m.estTotal > 0 {
 		rem := m.estTotal - elapsed
@@ -638,24 +648,41 @@ func (m TUIModel) View() string {
 	}
 	var tallyParts []string
 	if chgN > 0 {
-		tallyParts = append(tallyParts, m.theme.Green.Render(fmt.Sprintf("%d upd", chgN)))
+		if m.theme.Mode == ModeColor {
+			tallyParts = append(tallyParts, m.theme.RenderPill(fmt.Sprintf("%d upd", chgN), m.theme.PillSoftOK))
+		} else {
+			tallyParts = append(tallyParts, fmt.Sprintf("%d upd", chgN))
+		}
 	}
 	if warnN > 0 {
-		tallyParts = append(tallyParts, m.theme.Yellow.Render(fmt.Sprintf("%d warn", warnN)))
+		if m.theme.Mode == ModeColor {
+			tallyParts = append(tallyParts, m.theme.RenderPill(fmt.Sprintf("%d warn", warnN), m.theme.PillSoftWarn))
+		} else {
+			tallyParts = append(tallyParts, fmt.Sprintf("%d warn", warnN))
+		}
 	}
 	if failN > 0 {
-		tallyParts = append(tallyParts, m.theme.Red.Render(fmt.Sprintf("%d fail", failN)))
+		if m.theme.Mode == ModeColor {
+			tallyParts = append(tallyParts, m.theme.RenderPill(fmt.Sprintf("%d fail", failN), m.theme.PillSoftDanger))
+		} else {
+			tallyParts = append(tallyParts, fmt.Sprintf("%d fail", failN))
+		}
 	}
 	tallyStr := ""
 	if len(tallyParts) > 0 {
-		tallyStr = "  " + strings.Join(tallyParts, m.theme.Subtle.Render(" · "))
+		tallyStr = "  " + strings.Join(tallyParts, " ")
 	}
 	logSuffix := ""
-	if w >= 114 && m.logShort != "" {
+	if w >= 122 && m.logShort != "" {
 		logDisplay := leftClipPath(m.logShort, maxInt(18, w/4), ascii)
 		logSuffix = " · log " + logDisplay
 	}
-	rightProg := m.theme.Bold.Render(fmt.Sprintf("%d/%d", doneN, selN)) +
+	pct := 0
+	if selN > 0 {
+		pct = doneN * 100 / selN
+	}
+	rightProg := m.theme.Bold.Render(fmt.Sprintf("%d%%", pct)) + "  " +
+		m.theme.Dim.Render(fmt.Sprintf("%d/%d", doneN, selN)) +
 		tallyStr + "  " +
 		m.theme.Dim.Render(SanitizeText(fmt.Sprintf("%s%s%s", FormatDur(elapsed), etaStr, logSuffix), ascii))
 
@@ -665,16 +692,9 @@ func (m TUIModel) View() string {
 	}
 	bar := RenderProgressBar(doneN, selN, barW, m.theme)
 	b.WriteString(FitLineLeftRight(bar, rightProg, w))
-	b.WriteString("\n")
+	b.WriteString("\n" + RenderRule(m.theme, w) + "\n\n")
 
-	bodyH := m.height - 5
-	if bodyH < 8 {
-		bodyH = 8
-	}
-	cardInnerH := bodyH - 2
-	if cardInnerH < 5 {
-		cardInnerH = 5
-	}
+	cardInnerH := m.cardInnerHeight()
 
 	vis := m.visibleRows()
 	curIdx := m.cursor
@@ -698,31 +718,36 @@ func (m TUIModel) View() string {
 			start = 0
 		}
 		end := minInt(len(lines), start+cardInnerH)
-		innerW := w - 4
+		innerW := CardInnerWidth(w, m.theme)
 		logView := make([]string, 0, cardInnerH)
 		for _, ln := range lines[start:end] {
-			logView = append(logView, m.theme.Dim.Render(ClipRunes(SanitizeText(ln, ascii), innerW, ascii)))
+			logView = append(logView, ColorizeLogLine(ln, innerW, "", m.theme))
 		}
 		if len(logView) == 0 {
 			logView = append(logView, m.theme.Dim.Render("(waiting for log output…)"))
 		}
-		followTag := "FOLLOW"
+		followMeta := m.theme.RenderPill("FOLLOW", m.theme.PillSoftOK)
 		if !m.logFollow {
-			followTag = "PAUSED · G to follow"
+			followMeta = m.theme.RenderPill("PAUSED · G follow", m.theme.PillSoftWarn)
 		}
 		title := IconPrefix(ic.Step(r.ID, r.Lane), fmt.Sprintf("Live Logs: %s", r.Name))
-		meta := fmt.Sprintf("%d lines · %s · l/Esc back", len(lines), followTag)
+		meta := fmt.Sprintf("%d lines", len(lines))
+		if m.theme.Mode == ModeColor {
+			meta = followMeta + "  " + m.theme.Dim.Render(meta)
+		} else {
+			meta = fmt.Sprintf("%d lines · %s", len(lines), SanitizeText(followMeta, ascii))
+		}
 		b.WriteString(RenderTitledCard(title, meta, logView, w, cardInnerH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme))
-		b.WriteString("\n" + m.footerBar(w))
+		b.WriteString("\n\n" + m.footerBar(w))
 		return ShellMargin(b.String(), m.width)
 	}
 
-	// Wide desktop split (>=130 cols): 62% Live DAG | 38% Live Step Log Inspector!
+	// Wide desktop split (>=130 cols): 60% Live DAG | 40% Live Step Log Inspector!
 	splitWide := w >= BPWide && len(vis) > 0
 	dagW := w
 	inspectorW := 0
 	if splitWide {
-		dagW = (w - BentoGap) * 62 / 100
+		dagW = (w - BentoGap) * 60 / 100
 		inspectorW = w - BentoGap - dagW
 	}
 
@@ -733,7 +758,7 @@ func (m TUIModel) View() string {
 	} else {
 		b.WriteString(dagCard)
 	}
-	b.WriteString("\n" + m.footerBar(w))
+	b.WriteString("\n\n" + m.footerBar(w))
 	return ShellMargin(b.String(), m.width)
 }
 

@@ -12,7 +12,7 @@ import (
 func (m TUIModel) renderDAGCard(vis []*stepRowState, curIdx, cardW, cardInnerH int, splitWide bool) string {
 	ascii := m.theme.IsASCII()
 	ic := m.theme.Icons
-	innerW := cardW - 4
+	innerW := CardInnerWidth(cardW, m.theme)
 
 	// Compute live done/total counts per lane for crisp lane headers.
 	laneDone := make(map[state.Lane]int)
@@ -203,12 +203,19 @@ func (m TUIModel) renderDAGCard(vis []*stepRowState, curIdx, cardW, cardInnerH i
 		cardLines = append(cardLines, rl.text)
 	}
 
-	cardMeta := fmt.Sprintf("filter:%s", m.filter.label())
-	if !splitWide {
-		cardMeta += " · Enter drawer"
-	}
-	if len(body) > cardInnerH {
-		cardMeta = fmt.Sprintf("%d-%d/%d · %s", start+1, end, len(body), cardMeta)
+	cardMeta := fmt.Sprintf("filter: %s", m.filter.label())
+	if m.theme.Mode == ModeColor {
+		cardMeta = m.theme.RenderPill(cardMeta, m.theme.PillTag)
+		if len(body) > cardInnerH {
+			cardMeta = m.theme.Subtle.Render(fmt.Sprintf("%d-%d/%d", start+1, end, len(body))) + "  " + cardMeta
+		}
+	} else {
+		if !splitWide {
+			cardMeta += " · Enter drawer"
+		}
+		if len(body) > cardInnerH {
+			cardMeta = fmt.Sprintf("%d-%d/%d · %s", start+1, end, len(body), cardMeta)
+		}
 	}
 	return RenderTitledCard(IconPrefix(ic.TabSteps, "DAG Execution"), cardMeta, cardLines, cardW, cardInnerH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 }
@@ -216,7 +223,7 @@ func (m TUIModel) renderDAGCard(vis []*stepRowState, curIdx, cardW, cardInnerH i
 func (m TUIModel) renderLiveInspectorCard(r *stepRowState, cardW, cardInnerH int) string {
 	ascii := m.theme.IsASCII()
 	ic := m.theme.Icons
-	iw := cardW - 4
+	iw := CardInnerWidth(cardW, m.theme)
 
 	var lines []string
 	g, gs := m.theme.StatusGlyph(r.Status)
@@ -234,7 +241,7 @@ func (m TUIModel) renderLiveInspectorCard(r *stepRowState, cardW, cardInnerH int
 		pg, ps := m.theme.StatusGlyph(prob.Severity)
 		lines = append(lines, ps.Render(pg+" "+ClipRunes(SanitizeText(prob.Message, ascii), iw-3, ascii)))
 	}
-	lines = append(lines, RenderRule(m.theme, maxInt(1, iw)))
+	lines = append(lines, RenderHairline(m.theme, maxInt(1, iw)))
 
 	remH := cardInnerH - len(lines)
 	if remH < 1 {
@@ -245,17 +252,22 @@ func (m TUIModel) renderLiveInspectorCard(r *stepRowState, cardW, cardInnerH int
 	} else {
 		stIdx := maxInt(0, len(r.LogLines)-remH)
 		for _, ln := range r.LogLines[stIdx:] {
-			lines = append(lines, m.theme.Dim.Render(ClipRunes(SanitizeText(ln, ascii), iw, ascii)))
+			lines = append(lines, ColorizeLogLine(ln, iw, "", m.theme))
 		}
 	}
 	title := IconPrefix(ic.TabLogs, "Step Inspector")
 	meta := fmt.Sprintf("%d lines · l full", len(r.LogLines))
+	if m.theme.Mode == ModeColor {
+		meta = m.theme.RenderPill("FOLLOW", m.theme.PillSoftOK) + "  " + m.theme.Dim.Render(fmt.Sprintf("%d lines", len(r.LogLines)))
+	}
 	return RenderTitledCard(title, meta, lines, cardW, cardInnerH, m.theme.Border, m.theme.BorderFg, m.theme)
 }
 
 func (m TUIModel) footerBar(w int) string {
-	ascii := m.theme.IsASCII()
 	ic := m.theme.Icons
+	kh := func(k, l string) string { return m.theme.RenderKeyHint(k, l, false) }
+	kha := func(k, l string) string { return m.theme.RenderKeyHint(k, l, true) }
+
 	if m.confirmCancel {
 		return RenderShellFooter(m.theme, m.theme.YellowB.Render("Cancel running update?  [y/Ctrl+C] stop  [n/Esc] continue"), "", w)
 	}
@@ -266,20 +278,21 @@ func (m TUIModel) footerBar(w int) string {
 		return RenderShellFooter(m.theme, m.theme.Cyan.Render("Finalizing snapshot & preparing interactive report…"), "", w)
 	}
 	if m.fullLog {
-		keys := "↑/↓ scroll · PgUp/PgDn page · g top · G follow tail · l/Esc back"
-		return RenderShellFooter(m.theme, m.theme.Subtle.Render(SanitizeText(keys, ascii)), m.theme.Cyan.Render("[l] back"), w)
+		right := kha("l", "back")
+		left := FitKeyHints([]string{kh("↑/↓", "scroll"), kh("PgUp/Dn", "page"), kh("g", "top"), kh("G", "follow tail")}, w-lipgloss.Width(right)-3)
+		return RenderShellFooter(m.theme, left, right, w)
 	}
 
 	exitTxt := "report"
 	if m.autoExit {
 		exitTxt = "auto-exit"
 	}
-	keys := fmt.Sprintf("↑/↓ select · Enter drawer · l full-log · f filter[%s] · q stop", m.filter.label())
-	rightParts := []string{m.theme.Cyan.Render("[p] " + IconPrefix(ic.Arrow, exitTxt))}
+	rightParts := []string{kha("p", exitTxt)}
 	if runN := m.runningCount(); runN > 0 {
-		rightParts = append(rightParts, m.theme.Magenta.Render(fmt.Sprintf("%s %d active", ic.StatusParallel, runN)))
+		rightParts = append(rightParts, m.theme.RenderPill(fmt.Sprintf("%s %d active", ic.StatusParallel, runN), m.theme.PillPar))
 	}
 	right := strings.Join(rightParts, "  ")
-	left := m.theme.Subtle.Render(ClipRunes(SanitizeText(keys, ascii), maxInt(20, w-lipgloss.Width(right)-2), ascii))
+	hints := []string{kh("↑/↓", "select"), kh("Enter", "drawer"), kh("l", "full-log"), kh("f", "filter["+m.filter.label()+"]"), kh("q", "stop")}
+	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
 	return RenderShellFooter(m.theme, left, right, w)
 }

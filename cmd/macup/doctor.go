@@ -449,6 +449,7 @@ func cmdDoctor(ctx context.Context, cfg *config.Config, store *state.Store, r ru
 	fmt.Println()
 	banner := ui.RenderBrandBanner(theme, config.Version, pillTxt, pillSty, "Environment & shell self-check", meta, w)
 	fmt.Println(ui.ShellMargin(banner, cols))
+	fmt.Println()
 	fmt.Println(ui.ShellMargin(ui.RenderDoctorCard(rep, w, theme), cols))
 
 	// Dynamic next-step tips: respect user's actual shell and skip redundant box when spotless!

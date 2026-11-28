@@ -185,7 +185,7 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 		}
 		tw, th, _ := term.GetSize(int(os.Stdout.Fd()))
 		rm := ui.NewReportModel(rec, theme, tw, th, actions)
-		prog := tea.NewProgram(rm, tea.WithAltScreen())
+		prog := tea.NewProgram(rm, tea.WithAltScreen(), tea.WithMouseCellMotion())
 		_, _ = prog.Run()
 		return 0
 	}

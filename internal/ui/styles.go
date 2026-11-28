@@ -35,6 +35,9 @@ type Theme struct {
 	BorderWarnC  lipgloss.TerminalColor
 	BorderDanger lipgloss.Style
 	BorderDangC  lipgloss.TerminalColor
+	BorderOK     lipgloss.Style
+	BorderOKC    lipgloss.TerminalColor
+	Hairline     lipgloss.Style
 	Track        lipgloss.Style
 	Subtle       lipgloss.Style
 	Label        lipgloss.Style
@@ -59,21 +62,27 @@ type Theme struct {
 	Selected  lipgloss.Style
 	DrawerBox lipgloss.Style
 
-	// Two-tier pill & tab system
-	PillOK      lipgloss.Style
-	PillWarn    lipgloss.Style
-	PillFail    lipgloss.Style
-	PillDry     lipgloss.Style
-	PillInfo    lipgloss.Style
-	PillAction  lipgloss.Style
-	PillPar     lipgloss.Style
-	PillDryTag  lipgloss.Style
-	BadgePar    lipgloss.Style
-	BadgeDry    lipgloss.Style
-	TabActive   lipgloss.Style
-	TabInactive lipgloss.Style
-	ToastOK     lipgloss.Style
-	ToastWarn   lipgloss.Style
+	// Two-tier pill, badge, keycap & tab system
+	PillOK         lipgloss.Style
+	PillWarn       lipgloss.Style
+	PillFail       lipgloss.Style
+	PillDry        lipgloss.Style
+	PillInfo       lipgloss.Style
+	PillAction     lipgloss.Style
+	PillPar        lipgloss.Style
+	PillDryTag     lipgloss.Style
+	PillSoftOK     lipgloss.Style
+	PillSoftWarn   lipgloss.Style
+	PillSoftDanger lipgloss.Style
+	PillTag        lipgloss.Style
+	KeyCap         lipgloss.Style
+	KeyCapAccent   lipgloss.Style
+	BadgePar       lipgloss.Style
+	BadgeDry       lipgloss.Style
+	TabActive      lipgloss.Style
+	TabInactive    lipgloss.Style
+	ToastOK        lipgloss.Style
+	ToastWarn      lipgloss.Style
 }
 
 // NewTheme builds a deterministic Theme (Unicode in Color/Mono, pure ASCII in ModeASCII).
@@ -104,60 +113,70 @@ func NewThemeWithIcons(mode RenderMode, iconMode IconMode) Theme {
 			rev = lipgloss.NewStyle().Reverse(true)
 		}
 		return Theme{
-			Mode:         mode,
-			IconMode:     iconMode,
-			Icons:        icons,
-			Border:       plain,
-			BorderFocus:  bold,
-			BorderWarn:   bold,
-			BorderDanger: bold,
-			Track:        plain,
-			Subtle:       plain,
-			Label:        plain,
-			HeroValue:    bold,
-			CardTitle:    bold,
-			Title:        bold,
-			Bold:         bold,
-			Dim:          plain,
-			Green:        plain,
-			GreenBold:    bold,
-			Yellow:       plain,
-			YellowB:      bold,
-			Red:          plain,
-			RedBold:      bold,
-			Cyan:         plain,
-			CyanBold:     bold,
-			Magenta:      plain,
-			Blue:         plain,
-			LaneHdr:      bold,
-			Selected:     rev,
-			DrawerBox:    plain,
-			PillOK:       bold,
-			PillWarn:     bold,
-			PillFail:     bold,
-			PillDry:      bold,
-			PillInfo:     bold,
-			PillAction:   rev,
-			PillPar:      plain,
-			PillDryTag:   plain,
-			BadgePar:     plain,
-			BadgeDry:     plain,
-			TabActive:    rev,
-			TabInactive:  plain,
-			ToastOK:      bold,
-			ToastWarn:    bold,
+			Mode:           mode,
+			IconMode:       iconMode,
+			Icons:          icons,
+			Border:         plain,
+			BorderFocus:    bold,
+			BorderWarn:     bold,
+			BorderDanger:   bold,
+			BorderOK:       bold,
+			Hairline:       plain,
+			Track:          plain,
+			Subtle:         plain,
+			Label:          plain,
+			HeroValue:      bold,
+			CardTitle:      bold,
+			Title:          bold,
+			Bold:           bold,
+			Dim:            plain,
+			Green:          plain,
+			GreenBold:      bold,
+			Yellow:         plain,
+			YellowB:        bold,
+			Red:            plain,
+			RedBold:        bold,
+			Cyan:           plain,
+			CyanBold:       bold,
+			Magenta:        plain,
+			Blue:           plain,
+			LaneHdr:        bold,
+			Selected:       rev,
+			DrawerBox:      plain,
+			PillOK:         bold,
+			PillWarn:       bold,
+			PillFail:       bold,
+			PillDry:        bold,
+			PillInfo:       bold,
+			PillAction:     rev,
+			PillPar:        plain,
+			PillDryTag:     plain,
+			PillSoftOK:     bold,
+			PillSoftWarn:   bold,
+			PillSoftDanger: bold,
+			PillTag:        plain,
+			KeyCap:         bold,
+			KeyCapAccent:   bold,
+			BadgePar:       plain,
+			BadgeDry:       plain,
+			TabActive:      rev,
+			TabInactive:    plain,
+			ToastOK:        bold,
+			ToastWarn:      bold,
 		}
 	}
 
-	cBorderSubtle := lipgloss.AdaptiveColor{Light: "#CBD5E1", Dark: "#334155"}
+	cBorderSubtle := lipgloss.AdaptiveColor{Light: "#CBD5E1", Dark: "#26354B"}
+	cHairline := lipgloss.AdaptiveColor{Light: "#E2E8F0", Dark: "#1B283C"}
 	cBorderFocus := lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"}
 	cBorderWarn := lipgloss.AdaptiveColor{Light: "#D97706", Dark: "#D97706"}
 	cBorderDanger := lipgloss.AdaptiveColor{Light: "#E11D48", Dark: "#E11D48"}
-	cTrackMuted := lipgloss.AdaptiveColor{Light: "#CBD5E1", Dark: "#334155"}
-	cSurfaceElev := lipgloss.AdaptiveColor{Light: "#E0F2FE", Dark: "#1E293B"}
+	cBorderOK := lipgloss.AdaptiveColor{Light: "#059669", Dark: "#10B981"}
+	cTrackMuted := lipgloss.AdaptiveColor{Light: "#CBD5E1", Dark: "#223047"}
+	cSurfaceElev := lipgloss.AdaptiveColor{Light: "#E0F2FE", Dark: "#15253B"}
 	cTextPrimary := lipgloss.AdaptiveColor{Light: "#0F172A", Dark: "#F8FAFC"}
 	cTextMuted := lipgloss.AdaptiveColor{Light: "#475569", Dark: "#94A3B8"}
-	cTextSubtle := lipgloss.AdaptiveColor{Light: "#64748B", Dark: "#7C8EA6"}
+	cTextSubtle := lipgloss.AdaptiveColor{Light: "#64748B", Dark: "#64748B"}
 
 	cBrand := lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"}
 	cSuccess := lipgloss.AdaptiveColor{Light: "#047857", Dark: "#34D399"}
@@ -167,17 +186,35 @@ func NewThemeWithIcons(mode RenderMode, iconMode IconMode) Theme {
 	cBlue := lipgloss.AdaptiveColor{Light: "#1D4ED8", Dark: "#60A5FA"}
 
 	pillPar := lipgloss.NewStyle().Bold(true).
-		Foreground(cParallel).
+		Foreground(lipgloss.AdaptiveColor{Light: "#6D28D9", Dark: "#C4B5FD"}).
 		Background(lipgloss.AdaptiveColor{Light: "#EDE9FE", Dark: "#2E1065"})
 	pillDryTag := lipgloss.NewStyle().Bold(true).
 		Foreground(lipgloss.AdaptiveColor{Light: "#B45309", Dark: "#FBBF24"}).
-		Background(lipgloss.AdaptiveColor{Light: "#FEF3C7", Dark: "#451A03"})
+		Background(lipgloss.AdaptiveColor{Light: "#FEF3C7", Dark: "#3B2206"})
 	pillInfo := lipgloss.NewStyle().Bold(true).
-		Foreground(cBrand).
+		Foreground(lipgloss.AdaptiveColor{Light: "#0369A1", Dark: "#7DD3FC"}).
 		Background(lipgloss.AdaptiveColor{Light: "#E0F2FE", Dark: "#0C4A6E"})
 	pillAction := lipgloss.NewStyle().Bold(true).
-		Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#082F49"}).
-		Background(lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"})
+		Foreground(lipgloss.AdaptiveColor{Light: "#0369A1", Dark: "#38BDF8"}).
+		Background(lipgloss.AdaptiveColor{Light: "#E0F2FE", Dark: "#0E3A5C"})
+	pillSoftOK := lipgloss.NewStyle().Bold(true).
+		Foreground(cSuccess).
+		Background(lipgloss.AdaptiveColor{Light: "#D1FAE5", Dark: "#063626"})
+	pillSoftWarn := lipgloss.NewStyle().Bold(true).
+		Foreground(cWarning).
+		Background(lipgloss.AdaptiveColor{Light: "#FEF3C7", Dark: "#3B2206"})
+	pillSoftDanger := lipgloss.NewStyle().Bold(true).
+		Foreground(lipgloss.AdaptiveColor{Light: "#BE123C", Dark: "#FDA4AF"}).
+		Background(lipgloss.AdaptiveColor{Light: "#FFE4E6", Dark: "#4C1D24"})
+	pillTag := lipgloss.NewStyle().
+		Foreground(lipgloss.AdaptiveColor{Light: "#475569", Dark: "#94A3B8"}).
+		Background(lipgloss.AdaptiveColor{Light: "#E2E8F0", Dark: "#1E293B"})
+	keyCap := lipgloss.NewStyle().Bold(true).
+		Foreground(lipgloss.AdaptiveColor{Light: "#1E293B", Dark: "#CBD5E1"}).
+		Background(lipgloss.AdaptiveColor{Light: "#E2E8F0", Dark: "#1B283D"})
+	keyCapAccent := lipgloss.NewStyle().Bold(true).
+		Foreground(lipgloss.AdaptiveColor{Light: "#0369A1", Dark: "#7DD3FC"}).
+		Background(lipgloss.AdaptiveColor{Light: "#BAE6FD", Dark: "#0E3A5C"})
 
 	return Theme{
 		Mode:         mode,
@@ -191,6 +228,9 @@ func NewThemeWithIcons(mode RenderMode, iconMode IconMode) Theme {
 		BorderWarnC:  cBorderWarn,
 		BorderDanger: lipgloss.NewStyle().Foreground(cBorderDanger),
 		BorderDangC:  cBorderDanger,
+		BorderOK:     lipgloss.NewStyle().Foreground(cBorderOK),
+		BorderOKC:    cBorderOK,
+		Hairline:     lipgloss.NewStyle().Foreground(cHairline),
 		Track:        lipgloss.NewStyle().Foreground(cTrackMuted),
 		Subtle:       lipgloss.NewStyle().Foreground(cTextSubtle),
 		Label:        lipgloss.NewStyle().Foreground(cTextMuted),
@@ -215,10 +255,10 @@ func NewThemeWithIcons(mode RenderMode, iconMode IconMode) Theme {
 		DrawerBox: lipgloss.NewStyle().Border(lipgloss.NormalBorder(), false, false, false, true).BorderForeground(cBorderFocus).PaddingLeft(1),
 
 		PillOK: lipgloss.NewStyle().Bold(true).
-			Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#052E16"}).
+			Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#032514"}).
 			Background(lipgloss.AdaptiveColor{Light: "#047857", Dark: "#10B981"}),
 		PillWarn: lipgloss.NewStyle().Bold(true).
-			Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#451A03"}).
+			Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#2A1202"}).
 			Background(lipgloss.AdaptiveColor{Light: "#B45309", Dark: "#F59E0B"}),
 		PillFail: lipgloss.NewStyle().Bold(true).
 			Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#FFFFFF"}).
@@ -226,16 +266,22 @@ func NewThemeWithIcons(mode RenderMode, iconMode IconMode) Theme {
 		PillDry: lipgloss.NewStyle().Bold(true).
 			Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#082F49"}).
 			Background(lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"}),
-		PillInfo:    pillInfo,
-		PillAction:  pillAction,
-		PillPar:     pillPar,
-		PillDryTag:  pillDryTag,
-		BadgePar:    pillPar,
-		BadgeDry:    pillDryTag,
-		TabActive:   lipgloss.NewStyle().Bold(true).Foreground(cBrand).Background(cSurfaceElev),
-		TabInactive: lipgloss.NewStyle().Foreground(cTextMuted),
-		ToastOK:     lipgloss.NewStyle().Bold(true).Foreground(cSuccess),
-		ToastWarn:   lipgloss.NewStyle().Bold(true).Foreground(cWarning),
+		PillInfo:       pillInfo,
+		PillAction:     pillAction,
+		PillPar:        pillPar,
+		PillDryTag:     pillDryTag,
+		PillSoftOK:     pillSoftOK,
+		PillSoftWarn:   pillSoftWarn,
+		PillSoftDanger: pillSoftDanger,
+		PillTag:        pillTag,
+		KeyCap:         keyCap,
+		KeyCapAccent:   keyCapAccent,
+		BadgePar:       pillPar,
+		BadgeDry:       pillDryTag,
+		TabActive:      lipgloss.NewStyle().Bold(true).Foreground(cBrand).Background(lipgloss.AdaptiveColor{Light: "#E0F2FE", Dark: "#13263E"}),
+		TabInactive:    lipgloss.NewStyle().Foreground(cTextMuted),
+		ToastOK:        lipgloss.NewStyle().Bold(true).Foreground(cSuccess),
+		ToastWarn:      lipgloss.NewStyle().Bold(true).Foreground(cWarning),
 	}
 }
 
@@ -277,6 +323,58 @@ func (t Theme) RenderPill(text string, style lipgloss.Style) string {
 		return style.Render(" " + clean + " ")
 	}
 	return style.Render("[" + clean + "]")
+}
+
+// RenderKeyHint renders a two-tone keycap pill paired with a contextual action label.
+func (t Theme) RenderKeyHint(key, label string, accent bool) string {
+	k := SanitizeText(key, t.IsASCII())
+	l := SanitizeText(label, t.IsASCII())
+	if t.Mode != ModeColor {
+		if l == "" {
+			return "[" + k + "]"
+		}
+		return "[" + k + "] " + l
+	}
+	if accent {
+		capStr := t.KeyCapAccent.Render(" " + k + " ")
+		if l == "" {
+			return capStr
+		}
+		return capStr + " " + t.CyanBold.Render(l)
+	}
+	capStr := t.KeyCap.Render(" " + k + " ")
+	if l == "" {
+		return capStr
+	}
+	return capStr + " " + t.Dim.Render(l)
+}
+
+// ColorizeLogLine applies semantic highlighting to subprocess log output (==> headers,
+// CHANGED/✓ success, WARN amber, ERROR/FAIL red, or search match cyan).
+func ColorizeLogLine(line string, maxW int, query string, theme Theme) string {
+	clean := SanitizeText(line, theme.IsASCII())
+	if maxW > 0 {
+		clean = ClipRunes(clean, maxW, theme.IsASCII())
+	}
+	if theme.Mode != ModeColor {
+		return clean
+	}
+	trim := strings.TrimSpace(clean)
+	low := strings.ToLower(clean)
+	switch {
+	case query != "" && strings.Contains(low, strings.ToLower(query)):
+		return theme.CyanBold.Render(clean)
+	case strings.Contains(low, "fail:") || strings.Contains(low, "error:") || strings.HasPrefix(trim, "✗") || strings.HasPrefix(trim, "✘"):
+		return theme.Red.Render(clean)
+	case strings.Contains(low, "warn:") || strings.Contains(low, "warning:") || strings.Contains(low, "deferred"):
+		return theme.Yellow.Render(clean)
+	case strings.Contains(low, "changed:") || strings.HasPrefix(trim, "✓") || strings.HasPrefix(trim, "✔"):
+		return theme.Green.Render(clean)
+	case strings.HasPrefix(trim, "==>") || strings.HasPrefix(trim, "↻"):
+		return theme.Cyan.Render(clean)
+	default:
+		return theme.Dim.Render(clean)
+	}
 }
 
 func (t Theme) StatusGlyph(st state.Status) (glyph string, style lipgloss.Style) {

@@ -71,20 +71,20 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 	}
 
 	if w >= TwoColBreakpoint && len(d.HealthRows) > 0 {
-		leftW := (w - BentoGap) * 58 / 100
+		leftW := (w - BentoGap) * 56 / 100
 		rightW := w - BentoGap - leftW
-		lLines := BuildWhatChangedLines(rec, d, leftW-4, opts.Full, 12, theme)
-		rLines := BuildHealthLines(d, rightW-4, theme)
+		lLines := BuildWhatChangedLines(rec, d, CardInnerWidth(leftW, theme), opts.Full, 12, theme)
+		rLines := BuildHealthLines(d, CardInnerWidth(rightW, theme), theme)
 		h := maxInt(len(lLines), len(rLines))
 		leftCard := RenderTitledCard(IconPrefix(theme.Icons.TabChanges, "What changed"), chgMeta, lLines, leftW, h, theme.Border, theme.BorderFg, theme)
-		rightCard := RenderTitledCard(IconPrefix(theme.Icons.KPIHealth, "Health"), hlMeta, rLines, rightW, h, theme.Border, theme.BorderFg, theme)
+		rightCard := RenderTitledCard(IconPrefix(theme.Icons.KPIHealth, "System health"), hlMeta, rLines, rightW, h, theme.Border, theme.BorderFg, theme)
 		sections = append(sections, lipgloss.JoinHorizontal(lipgloss.Top, leftCard, strings.Repeat(" ", BentoGap), rightCard))
 	} else {
-		lLines := BuildWhatChangedLines(rec, d, w-4, opts.Full, 12, theme)
+		lLines := BuildWhatChangedLines(rec, d, CardInnerWidth(w, theme), opts.Full, 12, theme)
 		sections = append(sections, RenderTitledCard(IconPrefix(theme.Icons.TabChanges, "What changed"), chgMeta, lLines, w, 0, theme.Border, theme.BorderFg, theme))
 		if len(d.HealthRows) > 0 {
-			rLines := BuildHealthLines(d, w-4, theme)
-			sections = append(sections, RenderTitledCard(IconPrefix(theme.Icons.KPIHealth, "Health"), hlMeta, rLines, w, 0, theme.Border, theme.BorderFg, theme))
+			rLines := BuildHealthLines(d, CardInnerWidth(w, theme), theme)
+			sections = append(sections, RenderTitledCard(IconPrefix(theme.Icons.KPIHealth, "System health"), hlMeta, rLines, w, 0, theme.Border, theme.BorderFg, theme))
 		}
 	}
 
@@ -97,18 +97,18 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 		if w >= TwoColBreakpoint && hasWaterfall && !opts.Full {
 			leftW := (w - BentoGap) / 2
 			rightW := w - BentoGap - leftW
-			wfLines := BuildWaterfallLines(rec, leftW-4, "", theme)
-			slLines := BuildSlowestLines(rec, d, rightW-4, false, theme)
+			wfLines := BuildWaterfallLines(rec, CardInnerWidth(leftW, theme), "", theme)
+			slLines := BuildSlowestLines(rec, d, CardInnerWidth(rightW, theme), false, theme)
 			h := maxInt(len(wfLines), len(slLines))
 			leftCard := RenderTitledCard(IconPrefix(theme.Icons.KPIDuration, "Timeline"), wfMeta, wfLines, leftW, h, theme.Border, theme.BorderFg, theme)
 			rightCard := RenderTitledCard(IconPrefix(theme.Icons.Clock, "Slowest steps"), timeMeta, slLines, rightW, h, theme.Border, theme.BorderFg, theme)
 			sections = append(sections, lipgloss.JoinHorizontal(lipgloss.Top, leftCard, strings.Repeat(" ", BentoGap), rightCard))
 		} else {
 			if hasWaterfall {
-				wfLines := BuildWaterfallLines(rec, w-4, "", theme)
+				wfLines := BuildWaterfallLines(rec, CardInnerWidth(w, theme), "", theme)
 				sections = append(sections, RenderTitledCard(IconPrefix(theme.Icons.KPIDuration, "Timeline"), wfMeta, wfLines, w, 0, theme.Border, theme.BorderFg, theme))
 			}
-			slLines := BuildSlowestLines(rec, d, w-4, opts.Full, theme)
+			slLines := BuildSlowestLines(rec, d, CardInnerWidth(w, theme), opts.Full, theme)
 			sections = append(sections, RenderTitledCard(IconPrefix(theme.Icons.Clock, "Slowest steps"), timeMeta, slLines, w, 0, theme.Border, theme.BorderFg, theme))
 		}
 	}

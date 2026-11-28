@@ -190,9 +190,13 @@ func DigestRun(rec *state.RunRecord) RunDigest {
 		if len(rec.Warnings) > 0 {
 			d.VerdictText += ", " + pluralStr(len(rec.Warnings), "warning", "warnings")
 		}
-	case len(rec.Warnings) > 0 || rec.Result == "warnings":
+	case len(rec.Warnings) > 0 || rec.Result == "warnings" || d.UnresolvedAttn > 0:
 		d.VerdictStatus = state.StatusWarn
-		d.VerdictText = pluralStr(max1(len(rec.Warnings)), "warning", "warnings")
+		if d.UnresolvedAttn > 0 {
+			d.VerdictText = pluralStr(d.UnresolvedAttn, "action", "actions")
+		} else {
+			d.VerdictText = pluralStr(max1(len(rec.Warnings)), "warning", "warnings")
+		}
 		d.VerdictPillText = strings.ToUpper(d.VerdictText)
 	default:
 		d.VerdictStatus = state.StatusOK
@@ -451,8 +455,11 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 			})
 		}
 
-		// Standard step failures & warnings.
+		// Standard step failures & warnings (skip redundant summary warnings already represented by structured DeferredCasks).
 		for _, p := range st.Problems {
+			if p.Severity == state.StatusWarn && len(st.DeferredCasks) > 0 && strings.Contains(strings.ToLower(p.Message), "deferred") {
+				continue
+			}
 			item := AttentionItem{
 				ID:          nextID(string(p.Severity)),
 				Severity:    p.Severity,

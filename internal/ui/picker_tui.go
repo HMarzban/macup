@@ -179,6 +179,18 @@ func (m PickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		return m, nil
 
+	case tea.MouseMsg:
+		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelUp {
+			if moveCursor(&m.cursor, len(m.steps), "up") {
+				m.syncScroll()
+			}
+		} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelDown {
+			if moveCursor(&m.cursor, len(m.steps), "down") {
+				m.syncScroll()
+			}
+		}
+		return m, nil
+
 	case tea.KeyMsg:
 		key := msg.String()
 		if moveCursor(&m.cursor, len(m.steps), key) {
@@ -212,6 +224,16 @@ func (m PickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Fast non-sudo preset: select every step that doesn't require Touch ID / admin password.
 			for _, st := range m.steps {
 				m.selected[st.ID] = !st.NeedsSudo
+			}
+		case "b":
+			// Homebrew-only quick preset.
+			for _, st := range m.steps {
+				m.selected[st.ID] = st.Lane == state.LaneBrew
+			}
+		case "t":
+			// Toolchains & Editors quick preset.
+			for _, st := range m.steps {
+				m.selected[st.ID] = st.Lane == state.LaneToolchains
 			}
 		case "x":
 			for _, st := range m.steps {
@@ -247,7 +269,7 @@ func (m PickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *PickerModel) syncScroll() {
-	bodyH := m.height - 5
+	bodyH := m.height - 8
 	if bodyH < 8 {
 		bodyH = 8
 	}
@@ -276,7 +298,11 @@ func (m PickerModel) renderGridLines(w int) (allLines []string, cursorLine int) 
 
 	renderLaneCard := func(displayIdx int, lane state.Lane, cardW int, minH int) (string, int) {
 		items := byLane[lane]
-		iw := cardW - 4
+		iw := CardInnerWidth(cardW, m.theme)
+		hdrOff := 1
+		if !ascii {
+			hdrOff = 3 // top border + inner header + hairline
+		}
 		onCount := 0
 		for _, it := range items {
 			if m.selected[it.step.ID] {
@@ -288,7 +314,7 @@ func (m PickerModel) renderGridLines(w int) (allLines []string, cursorLine int) 
 		for i, it := range items {
 			isCur := it.idx == m.cursor
 			if isCur {
-				localCur = i + 1 // +1 for top card border
+				localCur = i + hdrOff
 			}
 			on := m.selected[it.step.ID]
 			box := ic.Unchecked
@@ -305,7 +331,7 @@ func (m PickerModel) renderGridLines(w int) (allLines []string, cursorLine int) 
 				if ascii {
 					rightBits = append(rightBits, "[sudo]")
 				} else {
-					rightBits = append(rightBits, m.theme.Yellow.Render(IconPrefix(ic.Lock, "sudo")))
+					rightBits = append(rightBits, m.theme.RenderPill(IconPrefix(ic.Lock, "sudo"), m.theme.PillSoftWarn))
 				}
 			}
 			if estTxt := FormatEst(m.est[it.step.ID]); estTxt != "" {
@@ -330,7 +356,11 @@ func (m PickerModel) renderGridLines(w int) (allLines []string, cursorLine int) 
 
 			var core string
 			if stepIcon != "" {
-				core = boxSty.Render(box) + " " + m.theme.Subtle.Render(stepIcon) + " " + nmSty.Render(nameClean)
+				icSty := m.theme.Subtle
+				if isCur {
+					icSty = m.theme.Cyan
+				}
+				core = boxSty.Render(box) + " " + icSty.Render(stepIcon) + " " + nmSty.Render(nameClean)
 			} else {
 				core = boxSty.Render(box) + " " + nmSty.Render(nameClean)
 			}
@@ -351,6 +381,12 @@ func (m PickerModel) renderGridLines(w int) (allLines []string, cursorLine int) 
 		bdrSty, bdrCol := m.theme.Border, m.theme.BorderFg
 		if lane == curLane {
 			bdrSty, bdrCol = m.theme.BorderFocus, m.theme.BorderFocusC
+			if m.theme.Mode == ModeColor {
+				title = m.theme.CyanBold.Render(fmt.Sprintf("%d", displayIdx+1)) + "  " + m.theme.CardTitle.Render(IconPrefix(ic.Lane(lane), lane.Title()))
+				meta = m.theme.RenderPill(meta, m.theme.PillInfo)
+			}
+		} else if m.theme.Mode == ModeColor {
+			title = m.theme.Subtle.Render(fmt.Sprintf("%d", displayIdx+1)) + "  " + m.theme.CardTitle.Render(IconPrefix(ic.Lane(lane), lane.Title()))
 		}
 		return RenderTitledCard(title, meta, lines, cardW, minH, bdrSty, bdrCol, m.theme), localCur
 	}
@@ -456,43 +492,49 @@ func (m PickerModel) View() string {
 	b.WriteString(RenderShellMasthead(m.theme, config.Version, IconPrefix(ic.TabSteps, "INTERACTIVE PICKER"), m.theme.PillInfo, extra, strings.Join(metaParts, " · "), w))
 	b.WriteString("\n")
 
-	// Sub-header action rail (no redundant double rule below — cards provide their own crisp top border!)
-	subBits := []string{fmt.Sprintf("%d/%d selected", selN, len(m.steps))}
+	// Sub-header selection & CTA rail + continuous hairline rail + 1 breathing row!
+	subBits := []string{m.theme.Bold.Render(fmt.Sprintf("%d/%d selected", selN, len(m.steps)))}
 	if estTxt := FormatEst(estSec); estTxt != "" {
-		subBits = append(subBits, IconPrefix(ic.Clock, estTxt+" est"))
+		subBits = append(subBits, m.theme.Dim.Render(IconPrefix(ic.Clock, estTxt+" est")))
 	}
 	if sudoN > 0 {
-		subBits = append(subBits, IconPrefix(ic.TouchID, "Touch ID/sudo"))
+		subBits = append(subBits, m.theme.Green.Render(IconPrefix(ic.TouchID, "Touch ID/sudo")))
 	} else if selN > 0 {
-		subBits = append(subBits, "no sudo")
+		subBits = append(subBits, m.theme.Green.Render("no sudo"))
 	}
-	leftSub := m.theme.Dim.Render(SanitizeText(strings.Join(subBits, " · "), ascii))
+	sep := m.theme.Subtle.Render(SanitizeText("  ·  ", ascii))
+	leftSub := strings.Join(subBits, sep)
 
 	verb := "Run"
 	if m.dryRun {
 		verb = "Check"
 	}
-	runPill := m.theme.RenderPill(fmt.Sprintf("%s %d %s [Enter]", verb, selN, pluralWord(selN, "Step", "Steps")), m.theme.PillOK)
+	runPill := m.theme.RenderPill(fmt.Sprintf("Enter  %s %d %s", verb, selN, pluralWord(selN, "Step", "Steps")), m.theme.PillOK)
 	if selN == 0 {
 		runPill = m.theme.RenderPill("Select at least 1 step", m.theme.PillWarn)
 	}
 	b.WriteString(FitLineLeftRight(leftSub, runPill, w))
-	b.WriteString("\n")
+	b.WriteString("\n" + RenderRule(m.theme, w) + "\n\n")
 
-	bodyH := m.height - 5
+	bodyH := m.height - 8
 	if bodyH < 8 {
 		bodyH = 8
 	}
 	allLines, cursorLine := m.renderGridLines(w)
 	scroll := keepCursorVisible(cursorLine, m.scroll, maxInt(1, bodyH-1))
 	b.WriteString(sliceNeutralViewport(allLines, scroll, bodyH, m.theme))
-	b.WriteString("\n")
+	b.WriteString("\n\n")
 
+	kh := func(k, l string) string { return m.theme.RenderKeyHint(k, l, false) }
+	kha := func(k, l string) string { return m.theme.RenderKeyHint(k, l, true) }
 	laneMax := len(m.activeLanes())
-	laneHint := fmt.Sprintf("1–%d lane", max1(laneMax))
-	hints := fmt.Sprintf("↑/↓ move · ←/→ lane · Space toggle · %s · a all · n none · f no-sudo · x invert · q cancel", laneHint)
-	right := m.theme.Cyan.Render("[Enter] " + strings.ToLower(verb))
-	left := m.theme.Subtle.Render(ClipRunes(SanitizeText(hints, ascii), maxInt(20, w-lipgloss.Width(right)-2), ascii))
+	right := kha("Enter", strings.ToLower(verb))
+	hints := []string{
+		kh("↑/↓", "move"), kh("←/→", "lane"), kh("Space", "toggle"),
+		kh(fmt.Sprintf("1–%d", max1(laneMax)), "lane"),
+		kh("f", "no-sudo"), kh("b/t", "brew/tools"), kh("a/n", "all/none"), kh("q", "cancel"),
+	}
+	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
 	b.WriteString(RenderShellFooter(m.theme, left, right, w))
 	return ShellMargin(b.String(), m.width)
 }

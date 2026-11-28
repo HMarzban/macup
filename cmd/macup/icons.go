@@ -159,6 +159,7 @@ func cmdIconsStatus(cfg *config.Config, res ui.IconResolution, theme ui.Theme, f
 			"Zero-breakage terminal iconography (Nerd Font / Unicode / ASCII)",
 			fmt.Sprintf("%s · %s", det.Terminal, state.ShortPath(cfg.ConfigPath)), w)
 		fmt.Println(ui.ShellMargin(banner, termWidth()))
+		fmt.Println()
 	}
 	card := ui.RenderTitledCard(ui.IconPrefix(ic.Brand, "macup icons"), res.Effective.String(), lines, w, 0, theme.Border, theme.BorderFg, theme)
 	fmt.Println(ui.ShellMargin(card, termWidth()))
@@ -197,7 +198,9 @@ func cmdIconsPreview(res ui.IconResolution, theme ui.Theme, fl cliFlags) int {
 		}
 		lines = append(lines, "", "Run without --plain on an interactive TTY to preview Nerd Font and Unicode tiers.")
 	} else {
-		lines = append(lines, theme.Label.Render(fmt.Sprintf("%-28s  %-18s  %-18s  %s", "Category", "Nerd Font", "Unicode (safe)", "ASCII")))
+		iw := ui.CardInnerWidth(w, theme)
+		lines = append(lines, theme.Subtle.Render(fmt.Sprintf("%-28s  %-18s  %-18s  %s", "CATEGORY", "NERD FONT", "UNICODE (SAFE)", "ASCII")))
+		lines = append(lines, ui.RenderHairline(theme, iw))
 		for _, r := range rows {
 			lines = append(lines, fmt.Sprintf("%s  %s  %s  %s",
 				theme.Bold.Render(ui.PadRightRunes(r.cat, 28, false)),
@@ -206,13 +209,24 @@ func cmdIconsPreview(res ui.IconResolution, theme ui.Theme, fl cliFlags) int {
 				theme.Dim.Render(r.a),
 			))
 		}
-		lines = append(lines, "",
-			theme.Dim.Render("Active: ")+theme.Bold.Render(res.Effective.String())+
-				theme.Dim.Render("  ·  Configure: ")+theme.Cyan.Render("macup icons setup"))
+		lines = append(lines, ui.RenderHairline(theme, iw),
+			theme.Dim.Render("Active: ")+theme.RenderPill(res.Effective.String(), theme.PillInfo)+
+				theme.Dim.Render("   ·   Configure: ")+theme.Cyan.Render("macup icons setup"))
 	}
 
 	fmt.Println()
-	card := ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Brand, "macup icons preview"), "active: "+res.Effective.String(), lines, w, 0, theme.Border, theme.BorderFg, theme)
+	if !ascii {
+		banner := ui.RenderBrandBanner(theme, config.Version, strings.ToUpper(res.Effective.String())+" ICONS", theme.PillInfo,
+			"Zero-breakage 3-tier terminal iconography (Nerd Font / Unicode / ASCII)",
+			fmt.Sprintf("active: %s · ~/.config/macup/config.toml", res.Effective.String()), w)
+		fmt.Println(ui.ShellMargin(banner, termWidth()))
+		fmt.Println()
+	}
+	meta := "active: " + res.Effective.String()
+	if !ascii {
+		meta = theme.RenderPill(meta, theme.PillInfo)
+	}
+	card := ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Brand, "macup icons preview"), meta, lines, w, 0, theme.Border, theme.BorderFg, theme)
 	fmt.Println(ui.ShellMargin(card, termWidth()))
 	return 0
 }

@@ -10,8 +10,35 @@ import (
 
 const (
 	TwoColBreakpoint = 94
-	BentoGap         = 2
+	BentoGap         = 1
 )
+
+// CardPadX returns the horizontal inner padding per side inside RenderTitledCard:
+// 2 cols on normal/wide cards (>=44 cols in Color/Mono), 1 col on tight cards or ASCII.
+func CardPadX(outerW int, theme Theme) int {
+	if theme.IsASCII() || outerW < 44 {
+		return 1
+	}
+	return 2
+}
+
+// CardInnerWidth returns the exact usable text width inside a RenderTitledCard of width outerW.
+func CardInnerWidth(outerW int, theme Theme) int {
+	iw := outerW - 2 - CardPadX(outerW, theme)*2
+	if iw < 12 {
+		iw = 12
+	}
+	return iw
+}
+
+// CardChromeRows returns the vertical rows consumed by card chrome (borders + inner header/hairline).
+// Color/Mono titled cards use 4 rows (top + header + hairline + bottom); ASCII uses 2 rows.
+func CardChromeRows(theme Theme) int {
+	if theme.IsASCII() {
+		return 2
+	}
+	return 4
+}
 
 func verdictPillStyle(dryRun bool, status state.Status, theme Theme) lipgloss.Style {
 	switch {
@@ -26,72 +53,120 @@ func verdictPillStyle(dryRun bool, status state.Status, theme Theme) lipgloss.St
 	}
 }
 
-// RenderTitledCard draws a rounded card with its title and optional right-aligned meta
-// embedded cleanly in the top border cap, guaranteeing exact outerW width and minInnerH height.
+// RenderTitledCard draws a unified rounded card with consistent inner padding, clean inner
+// header row + quiet hairline divider (in Color/Mono), or compact +- title -+ frame in ModeASCII.
+// When both title and meta are empty, renders a compact headerless rounded card (used by KPI tiles).
 func RenderTitledCard(title, meta string, bodyLines []string, outerW, minInnerH int, borderStyle lipgloss.Style, borderColor lipgloss.TerminalColor, theme Theme) string {
-	if outerW < 24 {
-		outerW = 24
+	if outerW < 20 {
+		outerW = 20
 	}
 	ascii := theme.IsASCII()
-	tl, h, tr := "╭", "─", "╮"
+	padX := CardPadX(outerW, theme)
+	innerW := outerW - 2 - padX*2
+	if innerW < 8 {
+		innerW = 8
+	}
+
+	// Compact ASCII card format (preserves 100% 7-bit ASCII purity and existing script/pipe layouts).
 	if ascii {
-		tl, h, tr = "+", "-", "+"
-	}
-
-	tClean := SanitizeText(title, ascii)
-	mClean := SanitizeText(meta, ascii)
-	innerW := outerW - 4
-
-	// Construct top border cap with embedded title + right-aligned meta.
-	leftPart := borderStyle.Render(tl+h+" ") + theme.CardTitle.Render(tClean) + " "
-	rightPart := borderStyle.Render(tr)
-	if mClean != "" {
-		// Truncate meta if card is narrow so fill >= 1.
-		maxMeta := outerW - lipgloss.Width(leftPart) - 5
-		if maxMeta > 4 {
-			mClipped := ClipRunes(mClean, maxMeta, ascii)
-			rightPart = " " + theme.Dim.Render(mClipped) + " " + borderStyle.Render(h+tr)
+		tl, h, tr := "+", "-", "+"
+		tClean := SanitizeText(title, true)
+		mClean := SanitizeText(meta, true)
+		var topCap string
+		if tClean == "" && mClean == "" {
+			topCap = borderStyle.Render(tl + strings.Repeat(h, outerW-2) + tr)
+		} else {
+			leftPart := borderStyle.Render(tl+h+" ") + theme.CardTitle.Render(tClean) + " "
+			rightPart := borderStyle.Render(tr)
+			if mClean != "" {
+				maxMeta := outerW - lipgloss.Width(leftPart) - 5
+				if maxMeta > 4 {
+					rightPart = " " + theme.Dim.Render(ClipRunes(mClean, maxMeta, true)) + " " + borderStyle.Render(h+tr)
+				}
+			}
+			fillW := outerW - lipgloss.Width(leftPart) - lipgloss.Width(rightPart)
+			if fillW < 1 {
+				leftPart = borderStyle.Render(tl+h+" ") + theme.CardTitle.Render(ClipRunes(tClean, maxInt(4, outerW-6), true)) + " "
+				rightPart = borderStyle.Render(tr)
+				fillW = maxInt(1, outerW-lipgloss.Width(leftPart)-lipgloss.Width(rightPart))
+			}
+			topCap = leftPart + borderStyle.Render(strings.Repeat(h, fillW)) + rightPart
 		}
-	}
-	fillW := outerW - lipgloss.Width(leftPart) - lipgloss.Width(rightPart)
-	if fillW < 1 {
-		maxT := outerW - 6
-		leftPart = borderStyle.Render(tl+h+" ") + theme.CardTitle.Render(ClipRunes(tClean, maxT, ascii)) + " "
-		rightPart = borderStyle.Render(tr)
-		fillW = outerW - lipgloss.Width(leftPart) - lipgloss.Width(rightPart)
-		if fillW < 1 {
-			fillW = 1
-		}
-	}
-	topCap := leftPart + borderStyle.Render(strings.Repeat(h, fillW)) + rightPart
-
-	// Clip/normalize every body line to innerW so borders never wrap or drift.
-	padded := make([]string, 0, maxInt(len(bodyLines), minInnerH))
-	for _, ln := range bodyLines {
-		if ascii {
+		padded := make([]string, 0, maxInt(len(bodyLines), minInnerH))
+		for _, ln := range bodyLines {
 			ln = SanitizeText(ln, true)
+			if lipgloss.Width(ln) > innerW {
+				ln = TruncateStyled(ln, innerW, true)
+			}
+			padded = append(padded, ln)
 		}
-		if innerW > 0 && lipgloss.Width(ln) > innerW {
-			ln = TruncateStyled(ln, innerW, ascii)
+		for len(padded) < minInnerH {
+			padded = append(padded, "")
 		}
-		padded = append(padded, ln)
-	}
-	for len(padded) < minInnerH {
-		padded = append(padded, "")
+		box := lipgloss.NewStyle().
+			Border(lipgloss.ASCIIBorder(), false, true, true, true).
+			Padding(0, padX).
+			Width(outerW - 2)
+		return lipgloss.JoinVertical(lipgloss.Left, topCap, box.Render(strings.Join(padded, "\n")))
 	}
 
-	b := lipgloss.RoundedBorder()
-	if ascii {
-		b = lipgloss.ASCIIBorder()
+	// Unified v5.2 Rounded Panel (Color / Mono): clean inner header + quiet hairline divider!
+	hasHeader := title != "" || meta != ""
+	content := make([]string, 0, len(bodyLines)+2)
+	if hasHeader {
+		var leftHdr string
+		if strings.Contains(title, "\x1b[") {
+			leftHdr = title
+		} else {
+			leftHdr = theme.CardTitle.Render(SanitizeText(title, false))
+		}
+		var rightHdr string
+		if meta != "" {
+			if strings.Contains(meta, "\x1b[") {
+				rightHdr = meta
+			} else {
+				rightHdr = theme.Dim.Render(SanitizeText(meta, false))
+			}
+		}
+		if rightHdr != "" {
+			rw := lipgloss.Width(rightHdr)
+			if rw+6 >= innerW {
+				rightHdr = TruncateStyled(rightHdr, maxInt(4, innerW/3), false)
+				rw = lipgloss.Width(rightHdr)
+			}
+			maxLeft := maxInt(8, innerW-rw-2)
+			if lipgloss.Width(leftHdr) > maxLeft {
+				leftHdr = TruncateStyled(leftHdr, maxLeft, false)
+			}
+			content = append(content, FitLineLeftRight(leftHdr, rightHdr, innerW))
+		} else {
+			content = append(content, TruncateStyled(leftHdr, innerW, false))
+		}
+		content = append(content, RenderHairline(theme, innerW))
 	}
+
+	for _, ln := range bodyLines {
+		if lipgloss.Width(ln) > innerW {
+			ln = TruncateStyled(ln, innerW, false)
+		}
+		content = append(content, ln)
+	}
+	targetBody := minInnerH
+	if hasHeader {
+		targetBody += 2
+	}
+	for len(content) < targetBody {
+		content = append(content, "")
+	}
+
 	box := lipgloss.NewStyle().
-		Border(b, false, true, true, true).
-		Padding(0, 1).
+		Border(lipgloss.RoundedBorder()).
+		Padding(0, padX).
 		Width(outerW - 2)
 	if theme.Mode == ModeColor && borderColor != nil {
 		box = box.BorderForeground(borderColor)
 	}
-	return lipgloss.JoinVertical(lipgloss.Left, topCap, box.Render(strings.Join(padded, "\n")))
+	return box.Render(strings.Join(content, "\n"))
 }
 
 type kpiCell struct {
@@ -195,7 +270,7 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 		hlVal = theme.YellowB.Render("Restart needed")
 		hlSub = fallbackStr("Homebrew "+hb, "reboot required")
 	case d.UnresolvedAttn > 0:
-		hlVal = theme.YellowB.Render(pluralStr(d.UnresolvedAttn, "issue", "issues"))
+		hlVal = theme.YellowB.Render(fmt.Sprintf("%d open", d.UnresolvedAttn))
 		if strings.HasPrefix(hb, "0 ") {
 			hlSub = "Homebrew 0 outdated"
 		} else if hb != "" {
@@ -297,10 +372,54 @@ func RenderHeroAndKPI(rec *state.RunRecord, d RunDigest, outerW int, theme Theme
 	return strings.Join(lines, "\n")
 }
 
-// RenderKPIStripOnly renders a standalone rounded 4-col (wide) or 2x2 (narrow) KPI strip
-// for the Interactive Report Overview tab (avoids repeating the Masthead already in the top bar!).
+// RenderKPIStripOnly renders 4 distinct rounded KPI tiles side-by-side (>=94 cols) or as a
+// crisp 2x2 rounded tile grid (<94 cols) in Color/Mono, or an ASCII grid in ModeASCII.
 func RenderKPIStripOnly(rec *state.RunRecord, d RunDigest, outerW int, theme Theme) string {
-	return renderKPIGrid(rec, d, outerW, false, theme)
+	if theme.IsASCII() {
+		return renderKPIGrid(rec, d, outerW, false, theme)
+	}
+	cells := buildKPICells(rec, d, theme)
+	healthBdrSty, healthBdrCol := theme.Border, theme.BorderFg
+	if len(rec.Failures) > 0 || rec.Result == "failed" {
+		healthBdrSty, healthBdrCol = theme.BorderDanger, theme.BorderDangC
+	} else if d.UnresolvedAttn > 0 || rec.RebootNotice != "" {
+		healthBdrSty, healthBdrCol = theme.BorderWarn, theme.BorderWarnC
+	}
+	renderTile := func(idx int, tw int) string {
+		c := cells[idx]
+		iw := CardInnerWidth(tw, theme)
+		body := []string{
+			theme.Label.Render(ClipRunes(c.label, iw, false)),
+			TruncateStyled(c.val, iw, false),
+			theme.Subtle.Render(ClipRunes(c.sub, iw, false)),
+		}
+		bSty, bCol := theme.Border, theme.BorderFg
+		if idx == 3 {
+			bSty, bCol = healthBdrSty, healthBdrCol
+		}
+		return RenderTitledCard("", "", body, tw, 3, bSty, bCol, theme)
+	}
+
+	gap := strings.Repeat(" ", BentoGap)
+	if outerW >= TwoColBreakpoint {
+		avail := outerW - BentoGap*3
+		base, rem := avail/4, avail%4
+		tw := [4]int{base, base, base, base}
+		for i := 0; i < rem; i++ {
+			tw[3-i]++
+		}
+		return lipgloss.JoinHorizontal(lipgloss.Top,
+			renderTile(0, tw[0]), gap,
+			renderTile(1, tw[1]), gap,
+			renderTile(2, tw[2]), gap,
+			renderTile(3, tw[3]),
+		)
+	}
+	leftW := (outerW - BentoGap) / 2
+	rightW := outerW - BentoGap - leftW
+	topRow := lipgloss.JoinHorizontal(lipgloss.Top, renderTile(0, leftW), gap, renderTile(1, rightW))
+	botRow := lipgloss.JoinHorizontal(lipgloss.Top, renderTile(2, leftW), gap, renderTile(3, rightW))
+	return topRow + "\n" + botRow
 }
 
 func renderKPIGrid(rec *state.RunRecord, d RunDigest, outerW int, attachedToHero bool, theme Theme) string {
@@ -382,7 +501,7 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 		return ""
 	}
 	ascii := theme.IsASCII()
-	iw := outerW - 4
+	iw := CardInnerWidth(outerW, theme)
 	hasFail := len(rec.Failures) > 0 || rec.Result == "failed" || rec.Result == "interrupted"
 	bdrStyle := theme.BorderWarn
 	bdrColor := theme.BorderWarnC
@@ -391,7 +510,7 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 		bdrColor = theme.BorderDangC
 	}
 
-	// Interactive TUI Overview: crisp, vertically capped summary pointing cleanly to Tab 3 [3].
+	// Interactive TUI Overview: crisp, vertically capped summary with semantic action pills.
 	if interactive && maxItems > 0 && len(d.AttentionItems) > 0 {
 		var body []string
 		shown := 0
@@ -422,17 +541,19 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			tag := ""
 			switch it.Kind {
 			case AttnDeferred:
-				tag = theme.Cyan.Render("[u] upgrade")
+				tag = theme.RenderPill("u upgrade", theme.PillAction)
 			case AttnSparkle:
 				if it.HomebrewCask != "" {
-					tag = theme.Cyan.Render("[a] adopt")
+					tag = theme.RenderPill("a adopt", theme.PillAction)
 				} else {
-					tag = theme.Dim.Render("[in-app]")
+					tag = theme.RenderPill("in-app", theme.PillTag)
 				}
 			case AttnFail:
-				tag = theme.Yellow.Render("[r] retry")
+				tag = theme.RenderPill("r retry", theme.PillSoftWarn)
 			case AttnMacOS:
-				tag = theme.Cyan.Render("[o] settings")
+				tag = theme.RenderPill("o settings", theme.PillAction)
+			case AttnWarn:
+				tag = theme.RenderPill("l logs", theme.PillTag)
 			}
 			tagW := lipgloss.Width(tag)
 			leftW := iw - tagW - 2
@@ -443,7 +564,10 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			if it.StepName != "" && !strings.HasPrefix(it.Title, it.StepName) {
 				stepTag = theme.Dim.Render(it.StepName) + "  "
 			}
-			head := gs.Render(g) + " " + stepTag + ColorizeArrows(SanitizeText(it.Title, ascii), theme, theme.Bold)
+			head := gs.Render(g) + "  " + stepTag + ColorizeArrows(SanitizeText(it.Title, ascii), theme, theme.Bold)
+			if it.Kind == AttnDeferred && strings.Contains(strings.ToLower(it.Detail), "cache") && lipgloss.Width(head)+10 <= leftW {
+				head += "  " + theme.RenderPill("cached", theme.PillTag)
+			}
 			if lipgloss.Width(head) > leftW {
 				head = TruncateStyled(head, leftW, ascii)
 			}
@@ -454,13 +578,24 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			}
 		}
 		if unresolved > shown {
-			body = append(body, theme.Cyan.Render(fmt.Sprintf("  +%d more %s — press [3] to triage", unresolved-shown, pluralWord(unresolved-shown, "issue", "issues"))))
+			body = append(body, theme.Cyan.Render(fmt.Sprintf("   +%d more %s — press [3] to triage", unresolved-shown, pluralWord(unresolved-shown, "action", "actions"))))
 		}
 		if len(body) == 0 {
 			return ""
 		}
-		meta := fmt.Sprintf("%s · [3] triage", pluralStr(unresolved, "open", "open"))
+		// Keep header count calm/subtle; reserve accent pill for [3] triage cue!
+		meta := fmt.Sprintf("%d open · [3] triage", unresolved)
+		if theme.Mode == ModeColor {
+			meta = theme.Dim.Render(fmt.Sprintf("%d open", unresolved)) + "  " + theme.RenderKeyHint("3", "triage", true)
+		}
 		title := IconPrefix(theme.Icons.TabAttention, "Needs attention")
+		if theme.Mode == ModeColor {
+			titleSty := theme.YellowB
+			if hasFail {
+				titleSty = theme.RedBold
+			}
+			title = titleSty.Render(IconPrefix(theme.Icons.TabAttention, " Needs attention"))
+		}
 		return RenderTitledCard(title, meta, body, outerW, 0, bdrStyle, bdrColor, theme)
 	}
 
@@ -704,7 +839,11 @@ func BuildWhatChangedLinesEx(rec *state.RunRecord, d RunDigest, innerW int, full
 				if i == 0 && lipgloss.Width(lStr) >= lw {
 					lPad = ClipRunes(lStr, lw-1, ascii) + " "
 				}
-				lines = append(lines, theme.Bold.Render(lPad)+ColorizeArrows(ln, theme, lipgloss.NewStyle()))
+				rendered := ColorizeArrows(ln, theme, lipgloss.NewStyle())
+				if theme.Mode == ModeColor && strings.Contains(ln, "[MAJOR]") {
+					rendered = strings.ReplaceAll(rendered, "[MAJOR]", theme.RenderPill("MAJOR", theme.PillSoftDanger))
+				}
+				lines = append(lines, theme.Bold.Render(lPad)+rendered)
 			}
 		}
 	}

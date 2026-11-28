@@ -31,7 +31,7 @@ type DoctorReport struct {
 func RenderDoctorCard(rep DoctorReport, outerW int, theme Theme) string {
 	ascii := theme.IsASCII()
 	ic := theme.Icons
-	iw := outerW - 4
+	iw := CardInnerWidth(outerW, theme)
 	nameW := 23
 	if outerW < 70 {
 		nameW = 18
@@ -64,11 +64,31 @@ func RenderDoctorCard(rep DoctorReport, outerW int, theme Theme) string {
 			lines = append(lines, pad+valSty.Render(extra))
 		}
 		if c.Fix != "" && c.Status != state.StatusOK {
-			lines = append(lines, pad+theme.Subtle.Render("fix: ")+theme.Cyan.Render(ClipRunes(SanitizeText(c.Fix, ascii), detW-5, ascii)))
+			fixBadge := theme.Subtle.Render("fix: ")
+			fixAvail := detW - 5
+			if theme.Mode == ModeColor {
+				fixBadge = theme.RenderPill("fix", theme.PillAction) + "  "
+				fixAvail = detW - 7
+			}
+			lines = append(lines, pad+fixBadge+theme.Cyan.Render(ClipRunes(SanitizeText(c.Fix, ascii), maxInt(10, fixAvail), ascii)))
 		}
 	}
 
 	meta := fmt.Sprintf("%d checks · %.1fs", len(rep.Checks), float64(rep.DurationMs)/1000.0)
+	if theme.Mode == ModeColor {
+		var pills []string
+		if rep.Healthy > 0 {
+			pills = append(pills, theme.RenderPill(fmt.Sprintf("%d ok", rep.Healthy), theme.PillSoftOK))
+		}
+		if rep.Warnings > 0 {
+			pills = append(pills, theme.RenderPill(fmt.Sprintf("%d warn", rep.Warnings), theme.PillSoftWarn))
+		}
+		if rep.Failures > 0 {
+			pills = append(pills, theme.RenderPill(fmt.Sprintf("%d fail", rep.Failures), theme.PillSoftDanger))
+		}
+		pills = append(pills, theme.Subtle.Render(fmt.Sprintf("%.1fs", float64(rep.DurationMs)/1000.0)))
+		meta = strings.Join(pills, "  ")
+	}
 	bdrSty, bdrCol := theme.Border, theme.BorderFg
 	if rep.Failures > 0 {
 		bdrSty, bdrCol = theme.BorderDanger, theme.BorderDangC
@@ -261,17 +281,29 @@ func (m ReportModel) renderPaletteOverlay(w, bodyH int) string {
 	ascii := m.theme.IsASCII()
 	ic := m.theme.Icons
 	cmds := m.filteredPaletteCmds()
-	iw := w - 4
+
+	// Centered floating modal on standard/wide terminals (>=86 cols); full-width on narrow panes!
+	mw := w
+	if w >= 86 {
+		mw = minInt(80, w-8)
+	}
+	iw := CardInnerWidth(mw, m.theme)
+	chromeH := CardChromeRows(m.theme)
 
 	var lines []string
 	lines = append(lines, m.paletteIn.View())
-	lines = append(lines, RenderRule(m.theme, iw))
+	lines = append(lines, RenderHairline(m.theme, iw))
 
-	maxRows := maxInt(4, bodyH-5)
+	maxRows := maxInt(4, bodyH-chromeH-4)
 	scroll := keepCursorVisible(m.paletteCur, m.paletteScroll, maxRows)
 	end := minInt(len(cmds), scroll+maxRows)
+	unfiltered := strings.TrimSpace(m.paletteIn.Value()) == ""
 	for i := scroll; i < end; i++ {
 		c := cmds[i]
+		// Subtle section divider between Tab jumps (0..6) and Tool actions (7+) when unfiltered.
+		if unfiltered && i == 7 && i > scroll && len(lines) < maxRows+2 {
+			lines = append(lines, RenderHairline(m.theme, iw))
+		}
 		sel := i == m.paletteCur
 		lblSty := m.theme.Bold
 		if !sel {
@@ -279,23 +311,55 @@ func (m ReportModel) renderPaletteOverlay(w, bodyH int) string {
 		}
 		prefix := ""
 		if c.icon != "" {
-			prefix = m.theme.Cyan.Render(c.icon) + " "
+			icSty := m.theme.Subtle
+			if sel {
+				icSty = m.theme.Cyan
+			}
+			prefix = icSty.Render(c.icon) + "  "
 		}
 		right := m.theme.Subtle.Render(SanitizeText(c.hint, ascii))
-		leftMax := maxInt(16, iw-lipgloss.Width(right)-lipgloss.Width(prefix)-5)
+		if sel && m.theme.Mode == ModeColor {
+			right = m.theme.RenderPill(c.hint, m.theme.KeyCapAccent)
+		}
+		leftMax := maxInt(14, iw-lipgloss.Width(right)-lipgloss.Width(prefix)-5)
 		left := prefix + lblSty.Render(ClipRunes(SanitizeText(c.label, ascii), leftMax, ascii))
 		if sel {
-			row := FitLineLeftRight(left, right, maxInt(16, iw-2))
+			row := FitLineLeftRight(left, right, maxInt(14, iw-2))
 			lines = append(lines, m.theme.RenderHighlightRow(iw, true, row))
 		} else {
-			lines = append(lines, "  "+FitLineLeftRight(left, right, maxInt(16, iw-2)))
+			lines = append(lines, "  "+FitLineLeftRight(left, right, maxInt(14, iw-2)))
 		}
 	}
 	if len(cmds) == 0 {
 		lines = append(lines, m.theme.Dim.Render("  No matching commands. Press Esc to close."))
 	}
-	card := RenderTitledCard(IconPrefix(ic.Palette, "Command Palette"), "↑/↓ select · Enter run · Esc close", lines, w, bodyH-2, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
-	return padToHeight(card, bodyH)
+	meta := fmt.Sprintf("%d commands", len(cmds))
+	card := RenderTitledCard(IconPrefix(ic.Palette, "Command Palette"), meta, lines, mw, 0, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
+
+	// Center horizontally and vertically cleanly inside bodyH!
+	cardLines := strings.Split(card, "\n")
+	padLeft := ""
+	if mw < w {
+		padLeft = strings.Repeat(" ", (w-mw)/2)
+	}
+	topPad := 0
+	if len(cardLines) < bodyH {
+		topPad = (bodyH - len(cardLines)) / 2
+		if topPad > 4 {
+			topPad = 3
+		}
+	}
+	var out []string
+	for i := 0; i < topPad; i++ {
+		out = append(out, "")
+	}
+	for _, cl := range cardLines {
+		if len(out) >= bodyH {
+			break
+		}
+		out = append(out, padLeft+cl)
+	}
+	return padToHeight(strings.Join(out, "\n"), bodyH)
 }
 
 func (m ReportModel) renderDoctorOverlay(w, bodyH int) string {
@@ -305,7 +369,7 @@ func (m ReportModel) renderDoctorOverlay(w, bodyH int) string {
 			"",
 			"  " + m.theme.Cyan.Render("Running environment & shell diagnostics…"),
 		}
-		return padToHeight(RenderTitledCard(IconPrefix(ic.Shield, "macup doctor"), "scanning", lines, w, bodyH-2, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme), bodyH)
+		return padToHeight(RenderTitledCard(IconPrefix(ic.Shield, "macup doctor"), "scanning", lines, w, maxInt(4, bodyH-CardChromeRows(m.theme)), m.theme.BorderFocus, m.theme.BorderFocusC, m.theme), bodyH)
 	}
 	card := RenderDoctorCard(m.doctorRep, w, m.theme)
 	all := strings.Split(card, "\n")

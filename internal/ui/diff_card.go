@@ -12,7 +12,7 @@ import (
 // `macup diff` CLI and Tab 7 History inside the Interactive Report).
 func RenderDiffCard(d state.RunDiff, title string, outerW int, full bool, theme Theme) string {
 	ascii := theme.IsASCII()
-	iw := outerW - 4
+	iw := CardInnerWidth(outerW, theme)
 
 	if d.RunCount == 0 {
 		body := []string{theme.Dim.Render("No runs found in the requested window.")}

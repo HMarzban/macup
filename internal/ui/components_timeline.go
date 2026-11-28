@@ -353,7 +353,7 @@ func BuildSlowestLines(rec *state.RunRecord, d RunDigest, innerW int, full bool,
 // RenderEveryStepCard renders the full step-by-step table grouped by lane (`--full`).
 func RenderEveryStepCard(rec *state.RunRecord, outerW int, theme Theme) string {
 	ascii := theme.IsASCII()
-	iw := outerW - 4
+	iw := CardInnerWidth(outerW, theme)
 	mw := 1
 	if ascii {
 		mw = 2
@@ -456,7 +456,7 @@ func RenderFooterRail(rec *state.RunRecord, outerW int, full bool, theme Theme) 
 // after exiting the Interactive Report TUI.
 func RenderScrollbackReceipt(rec *state.RunRecord, d RunDigest, outerW int, theme Theme) string {
 	ascii := theme.IsASCII()
-	iw := outerW - 4
+	iw := CardInnerWidth(outerW, theme)
 	vGlyph, _ := theme.StatusGlyph(d.VerdictStatus)
 	pillStyle := verdictPillStyle(rec.DryRun, d.VerdictStatus, theme)
 

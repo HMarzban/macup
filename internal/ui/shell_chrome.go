@@ -18,16 +18,25 @@ const (
 	BPWide     = 130
 )
 
-// ShellWidth computes the responsive full-terminal layout width with symmetric 1-col outer
-// margins on normal/wide terminals.
+// ShellMarginCols returns the symmetric outer horizontal margin per side for a terminal width:
+// 2 cols on standard/wide terminals (>=80), 1 col on compact (64..79), 0 on ultra-narrow (<64).
+func ShellMarginCols(termW int) int {
+	if termW >= BPNarrow {
+		return 2
+	}
+	if termW >= 64 {
+		return 1
+	}
+	return 0
+}
+
+// ShellWidth computes the responsive full-terminal layout width with symmetric outer margins.
 func ShellWidth(termW int) int {
 	if termW <= 0 {
 		return 100
 	}
-	w := termW - 2
-	if termW < 64 {
-		w = termW
-	}
+	m := ShellMarginCols(termW)
+	w := termW - m*2
 	if w < 58 {
 		w = 58
 	}
@@ -46,15 +55,18 @@ func StaticWidth(termW int) int {
 	return w
 }
 
-// ShellMargin indents every line of a rendered full-screen shell by 1 cell when the terminal
-// has breathing room, keeping left and right outer margins symmetrically balanced.
+// ShellMargin indents every line of a rendered shell symmetrically matching ShellMarginCols.
 func ShellMargin(view string, termW int) string {
-	if termW < 64 || view == "" {
+	m := ShellMarginCols(termW)
+	if m <= 0 || view == "" {
 		return view
 	}
+	pad := strings.Repeat(" ", m)
 	lines := strings.Split(view, "\n")
 	for i, ln := range lines {
-		lines[i] = " " + ln
+		if ln != "" {
+			lines[i] = pad + ln
+		}
 	}
 	return strings.Join(lines, "\n")
 }
@@ -167,4 +179,48 @@ func RenderRule(theme Theme, w int) string {
 		w = 1
 	}
 	return theme.Border.Render(strings.Repeat(ch, w))
+}
+
+// RenderHairline draws an extra-quiet inner divider separating card headers from card bodies.
+func RenderHairline(theme Theme, w int) string {
+	ch := "─"
+	if theme.IsASCII() {
+		ch = "-"
+	}
+	if w < 1 {
+		w = 1
+	}
+	return theme.Hairline.Render(strings.Repeat(ch, w))
+}
+
+// FitKeyHints joins keycap hints with comfortable spacing, dropping trailing hints if width is tight.
+func FitKeyHints(hints []string, maxW int) string {
+	if len(hints) == 0 || maxW <= 0 {
+		return ""
+	}
+	sep := "   "
+	if maxW < 70 {
+		sep = "  "
+	}
+	var out strings.Builder
+	curW := 0
+	for i, h := range hints {
+		hw := lipgloss.Width(h)
+		need := hw
+		if i > 0 {
+			need += len(sep)
+		}
+		if curW+need > maxW {
+			if i == 0 {
+				return TruncateStyled(h, maxW, false)
+			}
+			break
+		}
+		if i > 0 {
+			out.WriteString(sep)
+		}
+		out.WriteString(h)
+		curW += need
+	}
+	return out.String()
 }

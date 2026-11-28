@@ -222,8 +222,8 @@ func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m ReportModel) renderAppsTab(w, bodyH int) string {
 	ascii := m.theme.IsASCII()
 	ic := m.theme.Icons
-	iw := w - 4
-	viewH := bodyH - 2
+	iw := CardInnerWidth(w, m.theme)
+	viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
 
 	if m.appsLoading {
 		lines := []string{
@@ -254,17 +254,22 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 	_, selCasks := m.selectedAppCasks()
 
 	var lines []string
-	filterTxt := fmt.Sprintf("%s %s  (%d outdated · %d adoptable)",
-		IconPrefix(ic.Filter, "Filter:"), m.theme.CyanBold.Render(m.appsFilter.label()), outdatedN, adoptableN)
-	if m.query != "" {
+	filterLabel := m.theme.CyanBold.Render(m.appsFilter.label())
+	if m.theme.Mode == ModeColor {
+		filterLabel = m.theme.RenderPill(m.appsFilter.label(), m.theme.PillInfo)
+	}
+	filterTxt := fmt.Sprintf("%s %s  %s",
+		m.theme.Dim.Render(IconPrefix(ic.Filter, "Filter:")), filterLabel,
+		m.theme.Dim.Render(SanitizeText(fmt.Sprintf("%d outdated · %d adoptable", outdatedN, adoptableN), ascii)))
+	if m.query != "" && !m.searching {
 		filterTxt += "  " + m.theme.Yellow.Render(fmt.Sprintf("%s %q", ic.Search, m.query))
 	}
 	cta := m.theme.Dim.Render("Space select · a adopt")
 	if len(selCasks) > 0 {
-		cta = m.theme.RenderPill(fmt.Sprintf("Adopt Selected (%d) [a]", len(selCasks)), m.theme.PillOK)
+		cta = m.theme.RenderPill(fmt.Sprintf("a  Adopt Selected (%d)", len(selCasks)), m.theme.PillOK)
 	}
 	lines = append(lines, FitLineLeftRight(filterTxt, cta, iw))
-	lines = append(lines, RenderRule(m.theme, iw))
+	lines = append(lines, "")
 
 	// Responsive columns: hide Installed version on <80 cols so rows NEVER wrap!
 	showVer := w >= BPNarrow
@@ -272,7 +277,7 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 	if boxColW < 1 {
 		boxColW = 1
 	}
-	prefixW := 2 + boxColW + 1 // focusBar/spaces + box + space
+	prefixW := 2 + boxColW + 2 // focusBar/spaces + box + 2 spaces
 
 	var nameW, verW, spW, caskW int
 	if showVer {
@@ -291,11 +296,12 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 		}
 		caskW = maxInt(10, availCols-nameW-verW-spW)
 		hdr := strings.Repeat(" ", prefixW) +
-			PadRightRunes("Application", nameW, ascii) + "  " +
-			PadRightRunes("Installed", verW, ascii) + "  " +
-			PadRightRunes("Sparkle", spW, ascii) + "  " +
-			PadRightRunes("Homebrew Cask", caskW, ascii)
-		lines = append(lines, m.theme.Label.Render(hdr))
+			PadRightRunes("APPLICATION", nameW, ascii) + "  " +
+			PadRightRunes("INSTALLED", verW, ascii) + "  " +
+			PadRightRunes("SPARKLE", spW, ascii) + "  " +
+			PadRightRunes("HOMEBREW CASK", caskW, ascii)
+		lines = append(lines, m.theme.Subtle.Render(hdr))
+		lines = append(lines, RenderHairline(m.theme, iw))
 	} else {
 		availCols := iw - prefixW - 4 // 2 double-space gaps
 		nameW = availCols * 44 / 100
@@ -308,10 +314,11 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 		}
 		caskW = maxInt(10, availCols-nameW-spW)
 		hdr := strings.Repeat(" ", prefixW) +
-			PadRightRunes("Application", nameW, ascii) + "  " +
-			PadRightRunes("Sparkle", spW, ascii) + "  " +
-			PadRightRunes("Homebrew Cask", caskW, ascii)
-		lines = append(lines, m.theme.Label.Render(hdr))
+			PadRightRunes("APPLICATION", nameW, ascii) + "  " +
+			PadRightRunes("SPARKLE", spW, ascii) + "  " +
+			PadRightRunes("HOMEBREW CASK", caskW, ascii)
+		lines = append(lines, m.theme.Subtle.Render(hdr))
+		lines = append(lines, RenderHairline(m.theme, iw))
 	}
 
 	var rowLines []string
@@ -333,13 +340,22 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 			box = m.theme.Subtle.Render(PadRightRunes(ic.Unchecked, boxColW, ascii))
 		}
 
-		nameDisp := a.Name
-		if m.appsRunning[strings.ToLower(a.Name)] && !adopted {
-			nameDisp += " (open)"
-		}
 		nmSty := m.theme.Bold
 		if adopted {
 			nmSty = m.theme.Dim
+		}
+		isOpen := m.appsRunning[strings.ToLower(a.Name)] && !adopted
+		var nameCell string
+		if isOpen && m.theme.Mode == ModeColor && nameW >= 18 {
+			openTag := m.theme.RenderPill("open", m.theme.PillTag)
+			maxNm := maxInt(8, nameW-lipgloss.Width(openTag)-2)
+			nameCell = PadRightStyled(nmSty.Render(ClipRunes(SanitizeText(a.Name, ascii), maxNm, ascii))+"  "+openTag, nameW)
+		} else {
+			nameDisp := a.Name
+			if isOpen {
+				nameDisp += " (open)"
+			}
+			nameCell = nmSty.Render(PadRightRunes(SanitizeText(nameDisp, ascii), nameW, ascii))
 		}
 
 		spRaw := "—"
@@ -368,16 +384,16 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 
 		var core string
 		if showVer {
-			core = fmt.Sprintf("%s %s  %s  %s  %s",
+			core = fmt.Sprintf("%s  %s  %s  %s  %s",
 				box,
-				nmSty.Render(PadRightRunes(SanitizeText(nameDisp, ascii), nameW, ascii)),
+				nameCell,
 				m.theme.Dim.Render(PadRightRunes(SanitizeText(a.Version, ascii), verW, ascii)),
 				spCell, caskCell,
 			)
 		} else {
-			core = fmt.Sprintf("%s %s  %s  %s",
+			core = fmt.Sprintf("%s  %s  %s  %s",
 				box,
-				nmSty.Render(PadRightRunes(SanitizeText(nameDisp, ascii), nameW, ascii)),
+				nameCell,
 				spCell, caskCell,
 			)
 		}
@@ -399,11 +415,14 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 		rowLines = append(rowLines, m.theme.Dim.Render(msg))
 	}
 
-	availRows := maxInt(4, bodyH-6)
+	availRows := maxInt(4, viewH-4)
 	scroll := keepCursorVisible(m.appsCursor, m.appsScroll, availRows)
 	lines = append(lines, slicePlain(rowLines, scroll, availRows)...)
 
 	meta := fmt.Sprintf("%d unmanaged · %d adoptable", unmanagedN, adoptableN)
+	if m.searching {
+		meta = m.theme.Cyan.Render(IconPrefix(ic.Search, "")) + " " + m.searchIn.View()
+	}
 	card := RenderTitledCard(IconPrefix(ic.TabApps, "Apps Audit & Homebrew Adoption"), meta, lines, w, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 	return padToHeight(card, bodyH)
 }
@@ -465,7 +484,7 @@ func (m *ReportModel) loadRunIntoReport(rec *state.RunRecord, isLatest bool, run
 func (m ReportModel) renderHistoryTab(w, bodyH int) string {
 	ascii := m.theme.IsASCII()
 	ic := m.theme.Icons
-	iw := w - 4
+	iw := CardInnerWidth(w, m.theme)
 	runs := m.histRuns
 	if len(runs) == 0 {
 		body := []string{
@@ -473,7 +492,7 @@ func (m ReportModel) renderHistoryTab(w, bodyH int) string {
 			"  " + m.theme.Dim.Render("No saved run history yet."),
 			"  " + m.theme.Subtle.Render("Note: dry-runs (macup check) aren't saved — run 'macup' to record your first snapshot."),
 		}
-		return padToHeight(RenderTitledCard(IconPrefix(ic.TabHistory, "Run History"), "0 runs", body, w, bodyH-2, m.theme.Border, m.theme.BorderFg, m.theme), bodyH)
+		return padToHeight(RenderTitledCard(IconPrefix(ic.TabHistory, "Run History"), "0 runs", body, w, maxInt(4, bodyH-CardChromeRows(m.theme)), m.theme.Border, m.theme.BorderFg, m.theme), bodyH)
 	}
 
 	if m.histCursor >= len(runs) {
@@ -513,7 +532,7 @@ func (m ReportModel) renderHistoryTab(w, bodyH int) string {
 	}
 
 	bottomH := strings.Count(bottomCard, "\n") + 1
-	listInnerH := bodyH - bottomH - 3
+	listInnerH := bodyH - bottomH - CardChromeRows(m.theme)
 	if listInnerH < 4 {
 		listInnerH = 4
 	}

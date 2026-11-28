@@ -306,12 +306,12 @@ func TestBorderWidthsZeroDriftAcrossIconModes(t *testing.T) {
 				}
 			}
 
-			// Verify Interactive Report TUI top bar never wraps onto extra lines!
+			// Verify Interactive Report TUI 3-line top bar (masthead + tabs + underline rail) never wraps!
 			theme := NewThemeWithIcons(m.rm, m.im)
-			rm := NewReportModel(rec, theme, w+2, 34, ReportActions{Standalone: true})
+			rm := NewReportModel(rec, theme, w+4, 34, ReportActions{Standalone: true})
 			topBar := rm.renderTopBar(w)
-			if gotLines := strings.Count(topBar, "\n") + 1; gotLines != 2 {
-				t.Errorf("renderTopBar(mode=%v,icons=%v,w=%d) produced %d lines, want 2", m.rm, m.im, w, gotLines)
+			if gotLines := strings.Count(topBar, "\n") + 1; gotLines != 3 {
+				t.Errorf("renderTopBar(mode=%v,icons=%v,w=%d) produced %d lines, want 3", m.rm, m.im, w, gotLines)
 			}
 
 			// Verify PickerModel renders cleanly without panic or overflow.

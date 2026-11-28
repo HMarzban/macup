@@ -138,7 +138,7 @@ func selectSteps(steps []*engine.Step, est map[string]int, host, macos string, t
 			Width:  w,
 			Height: h,
 		})
-		prog := tea.NewProgram(pm, tea.WithAltScreen())
+		prog := tea.NewProgram(pm, tea.WithAltScreen(), tea.WithMouseCellMotion())
 		finalModel, err := prog.Run()
 		if err != nil {
 			return nil, err
@@ -614,6 +614,7 @@ Logs:    ~/Library/Logs/macup/
 		"fast, parallel, auto-discovering macOS update orchestrator",
 		fmt.Sprintf("Usage: macup [command] [options] · icons: %s", theme.IconMode.String()), w)
 	fmt.Println(ui.ShellMargin(banner, termWidth()))
+	fmt.Println()
 
 	row := func(cmd, desc string) string {
 		return "  " + theme.Cyan.Render(ui.PadRightRunes(cmd, 26, false)) + "  " + desc

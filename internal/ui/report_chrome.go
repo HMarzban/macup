@@ -7,8 +7,217 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// renderTopBar renders the 2-line persistent Masthead + Zero-Wrap 7-Tab Bar
-// (no redundant 3rd horizontal rule — cards provide their own crisp top border).
+type tabSpan struct {
+	id       reportTab
+	startCol int
+	endCol   int
+	active   bool
+}
+
+type tabBarLayout struct {
+	tabLine  string
+	railLine string
+	spans    []tabSpan
+}
+
+func (m ReportModel) computeTabBar(w int) tabBarLayout {
+	ascii := m.theme.IsASCII()
+	ic := m.theme.Icons
+
+	appsBadgeN := 0
+	if m.appsLoaded && len(m.appsList) > 0 {
+		outdatedN, unmanagedN := 0, 0
+		for _, a := range m.appsList {
+			if a.HomebrewCask == "" || !m.appsAdopted[a.HomebrewCask] {
+				unmanagedN++
+				if a.Outdated {
+					outdatedN++
+				}
+			}
+		}
+		if outdatedN > 0 {
+			appsBadgeN = outdatedN
+		} else {
+			appsBadgeN = unmanagedN
+		}
+	}
+
+	attnPill := m.theme.PillSoftWarn
+	if len(m.rec.Failures) > 0 {
+		attnPill = m.theme.PillSoftDanger
+	}
+
+	type tabItem struct {
+		id       reportTab
+		icon     string
+		num      string
+		wide     string
+		short    string
+		badge    string
+		critical bool
+		bPill    lipgloss.Style
+		bText    lipgloss.Style
+	}
+	nzBadge := func(n int) string {
+		if n <= 0 {
+			return ""
+		}
+		return fmt.Sprintf("%d", n)
+	}
+	specs := []tabItem{
+		{tabOverview, ic.TabOverview, "1", "Overview", "Over", "", false, m.theme.PillTag, m.theme.Dim},
+		{tabChanges, ic.TabChanges, "2", "Changes", "Chg", nzBadge(m.digest.TotalChanges), false, m.theme.PillSoftOK, m.theme.GreenBold},
+		{tabAttention, ic.TabAttention, "3", "Attention", "Attn", nzBadge(m.digest.UnresolvedAttn), m.digest.UnresolvedAttn > 0, attnPill, m.theme.YellowB},
+		{tabSteps, ic.TabSteps, "4", "Steps", "Step", "", false, m.theme.PillTag, m.theme.Dim},
+		{tabLogs, ic.TabLogs, "5", "Logs", "Logs", "", false, m.theme.PillTag, m.theme.Dim},
+		{tabApps, ic.TabApps, "6", "Apps", "Apps", nzBadge(appsBadgeN), false, m.theme.PillInfo, m.theme.CyanBold},
+		{tabHistory, ic.TabHistory, "7", "History", "Hist", "", false, m.theme.PillTag, m.theme.Dim},
+	}
+
+	buildStrip := func(useWide, showIcons, showAllBadges, showCriticalOnly, compactInactive bool, gapW int) (string, []tabSpan) {
+		var parts []string
+		spans := make([]tabSpan, 0, len(specs))
+		cur := 0
+		for _, ts := range specs {
+			isAct := ts.id == m.activeTab
+			lbl := ts.short
+			if useWide || (compactInactive && isAct) {
+				lbl = ts.wide
+			}
+			showB := ts.badge != "" && (showAllBadges || (showCriticalOnly && ts.critical))
+
+			var seg string
+			if m.theme.Mode != ModeColor {
+				head := ts.num
+				if !(compactInactive && !isAct) {
+					head += " " + lbl
+				}
+				if showIcons && ts.icon != "" && !ascii {
+					head = ts.num + " " + ts.icon + " " + lbl
+					if compactInactive && !isAct {
+						head = ts.num + " " + ts.icon
+					}
+				}
+				if showB {
+					head += " (" + ts.badge + ")"
+				}
+				if isAct {
+					seg = m.theme.RenderPill(head, m.theme.TabActive)
+				} else {
+					seg = " " + m.theme.TabInactive.Render(head) + " "
+				}
+			} else if isAct {
+				labelPart := ts.num + " " + lbl
+				if showIcons && ts.icon != "" {
+					labelPart = ts.num + " " + ts.icon + " " + lbl
+				}
+				if showB {
+					seg = m.theme.TabActive.Render(" "+labelPart+" ") + ts.bText.Background(m.theme.TabActive.GetBackground()).Render(ts.badge+" ")
+				} else {
+					seg = m.theme.TabActive.Render(" " + labelPart + " ")
+				}
+			} else {
+				iconLbl := lbl
+				if compactInactive {
+					iconLbl = ""
+				}
+				if showIcons && ts.icon != "" {
+					if iconLbl != "" {
+						iconLbl = ts.icon + " " + iconLbl
+					} else {
+						iconLbl = ts.icon
+					}
+				}
+				seg = " " + m.theme.Subtle.Render(ts.num)
+				if iconLbl != "" {
+					seg += " " + m.theme.TabInactive.Render(iconLbl)
+				}
+				if showB {
+					seg += " " + ts.bPill.Render(" "+ts.badge+" ")
+				}
+				seg += " "
+			}
+			sw := lipgloss.Width(seg)
+			spans = append(spans, tabSpan{id: ts.id, startCol: cur, endCol: cur + sw, active: isAct})
+			parts = append(parts, seg)
+			cur += sw + gapW
+		}
+		return strings.Join(parts, strings.Repeat(" ", gapW)), spans
+	}
+
+	type variant struct {
+		wide, icons, allB, critB, compact bool
+		gap                               int
+	}
+	variants := []variant{
+		{true, true, true, true, false, 1},
+		{true, true, true, true, false, 0},
+		{true, false, true, true, false, 1},
+		{false, true, true, true, false, 1},
+		{false, true, false, true, false, 1},
+		{false, false, false, true, false, 0},
+		{false, true, false, true, true, 1},
+	}
+
+	tabLine, spans := buildStrip(false, true, false, true, true, 0)
+	for _, v := range variants {
+		cand, sp := buildStrip(v.wide, v.icons, v.allB, v.critB, v.compact, v.gap)
+		if lipgloss.Width(cand) <= w {
+			tabLine, spans = cand, sp
+			break
+		}
+	}
+	if lipgloss.Width(tabLine) > w {
+		tabLine = TruncateStyled(tabLine, w, ascii)
+	}
+
+	// Build continuous baseline rail with bright cyan active underline indicator!
+	railCh, actCh := "─", "━"
+	if ascii {
+		railCh, actCh = "-", "="
+	}
+	var rail strings.Builder
+	pos := 0
+	for _, sp := range spans {
+		if sp.startCol >= w {
+			break
+		}
+		if sp.startCol > pos {
+			rail.WriteString(m.theme.Border.Render(strings.Repeat(railCh, sp.startCol-pos)))
+			pos = sp.startCol
+		}
+		end := minInt(w, sp.endCol)
+		if end > pos {
+			if sp.active {
+				rail.WriteString(m.theme.CyanBold.Render(strings.Repeat(actCh, end-pos)))
+			} else {
+				rail.WriteString(m.theme.Border.Render(strings.Repeat(railCh, end-pos)))
+			}
+			pos = end
+		}
+	}
+	if pos < w {
+		rail.WriteString(m.theme.Border.Render(strings.Repeat(railCh, w-pos)))
+	}
+
+	// Optional subtle right cue on the tab line when ample space remains (never causes wrap).
+	rightHint := ""
+	if !m.viewingLatest {
+		rightHint = m.theme.RenderPill(fmt.Sprintf("RUN #%d · [7] switch", m.viewingRunNum), m.theme.PillSoftWarn)
+	} else if m.query != "" && !m.searching {
+		rightHint = m.theme.RenderPill(IconPrefix(ic.Search, ClipRunes(m.query, 18, ascii)), m.theme.PillInfo)
+	}
+	if rightHint != "" && lipgloss.Width(tabLine)+lipgloss.Width(rightHint)+3 <= w {
+		tabLine = FitLineLeftRight(tabLine, rightHint, w)
+	}
+
+	return tabBarLayout{tabLine: tabLine, railLine: rail.String(), spans: spans}
+}
+
+// renderTopBar renders the unified 3-line Top Chrome:
+//   Row 1: Persistent Masthead (brand + status pill + parallel pill | metadata)
+//   Row 2: Connected 7-Tab Menu with semantic icons & soft count pills
+//   Row 3: Continuous baseline rail with cyan active tab indicator
 func (m ReportModel) renderTopBar(w int) string {
 	ascii := m.theme.IsASCII()
 	ic := m.theme.Icons
@@ -40,126 +249,8 @@ func (m ReportModel) renderTopBar(w int) string {
 		meta += " · " + IconPrefix(ic.Apple, "macOS "+m.rec.MacOS)
 	}
 	line1 := RenderShellMasthead(m.theme, m.rec.Version, vGlyph+" "+m.digest.VerdictPillText, pillSty, extra, meta, w)
-
-	// Unified 7-Tab Bar with semantic icons and compact non-zero bare count badges
-	// (automatically selects the richest tier that fits strictly in <= w cols with ZERO wrap!).
-	appsCnt := 0
-	if m.appsLoaded && len(m.appsList) > 0 {
-		for _, a := range m.appsList {
-			if a.HomebrewCask == "" || !m.appsAdopted[a.HomebrewCask] {
-				appsCnt++
-			}
-		}
-	}
-	histCnt := 0
-	if m.histLoaded {
-		histCnt = len(m.histRuns)
-	}
-
-	chgStyle := m.theme.Dim
-	if m.digest.TotalChanges > 0 {
-		chgStyle = m.theme.Green
-	}
-	attnStyle := m.theme.Dim
-	if len(m.rec.Failures) > 0 {
-		attnStyle = m.theme.RedBold
-	} else if m.digest.UnresolvedAttn > 0 {
-		attnStyle = m.theme.YellowB
-	}
-
-	type tabItem struct {
-		id       reportTab
-		icon     string
-		num      string
-		wide     string
-		short    string
-		badge    string
-		critical bool
-		bSty     lipgloss.Style
-	}
-	nzBadge := func(n int) string {
-		if n <= 0 {
-			return ""
-		}
-		return fmt.Sprintf("%d", n)
-	}
-	specs := []tabItem{
-		{tabOverview, ic.TabOverview, "1", "Overview", "Over", "", false, m.theme.Dim},
-		{tabChanges, ic.TabChanges, "2", "Changes", "Chg", nzBadge(m.digest.TotalChanges), false, chgStyle},
-		{tabAttention, ic.TabAttention, "3", "Attention", "Attn", nzBadge(m.digest.UnresolvedAttn), m.digest.UnresolvedAttn > 0, attnStyle},
-		{tabSteps, ic.TabSteps, "4", "Steps", "Step", nzBadge(len(m.rec.Steps)), false, m.theme.Dim},
-		{tabLogs, ic.TabLogs, "5", "Logs", "Logs", "", false, m.theme.Dim},
-		{tabApps, ic.TabApps, "6", "Apps", "Apps", nzBadge(appsCnt), false, m.theme.Cyan},
-		{tabHistory, ic.TabHistory, "7", "History", "Hist", nzBadge(histCnt), false, m.theme.Dim},
-	}
-
-	buildStrip := func(useWide, showIcons, showAllBadges, showCriticalOnly, compactInactive bool, gap string) string {
-		parts := make([]string, 0, len(specs))
-		for _, ts := range specs {
-			isAct := ts.id == m.activeTab
-			lbl := ts.short
-			if useWide || (compactInactive && isAct) {
-				lbl = ts.wide
-			}
-			var head string
-			if compactInactive && !isAct {
-				head = ts.num
-				if showIcons && ts.icon != "" {
-					head = ts.icon + " " + ts.num
-				}
-			} else {
-				head = ts.num + " " + lbl
-				if showIcons && ts.icon != "" {
-					head = ts.icon + " " + head
-				}
-			}
-			showB := ts.badge != "" && (showAllBadges || (showCriticalOnly && ts.critical))
-			if isAct {
-				if showB {
-					head += " " + ts.badge
-				}
-				parts = append(parts, m.theme.RenderPill(head, m.theme.TabActive))
-			} else if showB {
-				parts = append(parts, " "+m.theme.TabInactive.Render(head)+" "+ts.bSty.Render(ts.badge))
-			} else {
-				parts = append(parts, " "+m.theme.TabInactive.Render(head))
-			}
-		}
-		return strings.Join(parts, gap)
-	}
-
-	// Pick the richest tab bar variant guaranteed to stay strictly within w columns.
-	candidates := []string{
-		buildStrip(true, true, true, true, false, "  "),  // Wide icons + full labels + all counts + generous gap
-		buildStrip(true, true, true, true, false, " "),   // Standard icons + full labels + all counts
-		buildStrip(true, false, true, true, false, " "),  // Full labels + all counts (no icons)
-		buildStrip(false, true, true, true, false, " "),  // Icons + short labels + all counts
-		buildStrip(false, true, false, true, false, " "), // Icons + short labels + critical Attention count only
-		buildStrip(false, false, false, true, false, ""), // Short labels + critical Attention count
-		buildStrip(false, true, false, true, true, " "),  // Ultra-narrow: icon+num for inactive, full label for active
-	}
-	leftTabs := candidates[len(candidates)-1]
-	for _, cand := range candidates {
-		if lipgloss.Width(cand) <= w {
-			leftTabs = cand
-			break
-		}
-	}
-	if lipgloss.Width(leftTabs) > w {
-		leftTabs = TruncateStyled(leftTabs, w, ascii)
-	}
-
-	// Optional subtle right cue when ample space remains (never causes wrap).
-	rightHint := ""
-	if !m.viewingLatest {
-		rightHint = m.theme.Yellow.Render(SanitizeText("[7] switch run", ascii))
-	} else if m.query != "" {
-		rightHint = m.theme.Cyan.Render(IconPrefix(ic.Search, ClipRunes(m.query, 18, ascii)))
-	}
-	if rightHint != "" && lipgloss.Width(leftTabs)+lipgloss.Width(rightHint)+3 <= w {
-		return line1 + "\n" + FitLineLeftRight(leftTabs, rightHint, w)
-	}
-	return line1 + "\n" + leftTabs
+	tb := m.computeTabBar(w)
+	return line1 + "\n" + tb.tabLine + "\n" + tb.railLine
 }
 
 func (m ReportModel) renderHelpOverlay(w, bodyH int) string {
@@ -187,7 +278,7 @@ func (m ReportModel) renderHelpOverlay(w, bodyH int) string {
 		"  s / f             Sort / filter (Steps, Apps); [ / ] switch step (Logs); E toggle all (Changes)",
 		"  q / Ctrl+C        Exit report",
 	}
-	viewH := bodyH - 2
+	viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
 	maxOff := maxInt(0, len(lines)-viewH)
 	scroll := minInt(m.helpScroll, maxOff)
 	vis := slicePlain(lines, scroll, viewH)
@@ -200,22 +291,23 @@ func (m ReportModel) renderHelpOverlay(w, bodyH int) string {
 
 func (m ReportModel) renderBottomBar(w int) string {
 	ascii := m.theme.IsASCII()
-	ic := m.theme.Icons
+	kh := func(k, l string) string { return m.theme.RenderKeyHint(k, l, false) }
+	kha := func(k, l string) string { return m.theme.RenderKeyHint(k, l, true) }
 
-	// Overlay-specific footers so bottom bar NEVER shows stale tab hints while an overlay is open!
+	// Overlay-specific keycap footers so bottom bar NEVER shows stale tab hints!
 	if m.showPalette {
-		left := m.theme.Subtle.Render(SanitizeText("↑/↓ select · Enter run command · type to filter · Esc close", ascii))
-		right := m.theme.Cyan.Render("[Esc] close")
+		right := kh("Esc", "close")
+		left := FitKeyHints([]string{kh("↑/↓", "select"), kha("Enter", "run command"), kh("type", "fuzzy filter")}, w-lipgloss.Width(right)-3)
 		return RenderShellFooter(m.theme, left, right, w)
 	}
 	if m.showDoctor {
-		left := m.theme.Subtle.Render(SanitizeText("↑/↓ scroll · r re-run checks · y copy first fix · Esc return", ascii))
-		right := m.theme.Cyan.Render("[Esc] return")
+		right := kh("Esc", "return")
+		left := FitKeyHints([]string{kh("↑/↓", "scroll"), kh("r", "re-run"), kh("y", "copy fix")}, w-lipgloss.Width(right)-3)
 		return RenderShellFooter(m.theme, left, right, w)
 	}
 	if m.showHelp {
-		left := m.theme.Subtle.Render(SanitizeText("↑/↓ scroll · ? or Esc close shortcuts", ascii))
-		right := m.theme.Cyan.Render("[Esc] close")
+		right := kh("Esc", "close")
+		left := FitKeyHints([]string{kh("↑/↓", "scroll"), kh("?", "toggle")}, w-lipgloss.Width(right)-3)
 		return RenderShellFooter(m.theme, left, right, w)
 	}
 
@@ -223,7 +315,9 @@ func (m ReportModel) renderBottomBar(w int) string {
 		return RenderShellFooter(m.theme, m.theme.YellowB.Render(ClipRunes(SanitizeText(m.confirm.prompt, ascii), w, ascii)), "", w)
 	}
 	if m.searching {
-		return RenderShellFooter(m.theme, m.searchIn.View()+m.theme.Dim.Render("   (Enter apply · Esc clear)"), "", w)
+		right := kh("Esc", "clear")
+		left := FitKeyHints([]string{kha("Enter", "apply filter"), kh("type", "live search")}, w-lipgloss.Width(right)-3)
+		return RenderShellFooter(m.theme, left, right, w)
 	}
 	if m.toastText != "" {
 		sty := m.theme.ToastOK
@@ -233,29 +327,29 @@ func (m ReportModel) renderBottomBar(w int) string {
 		return RenderShellFooter(m.theme, sty.Render(ClipRunes(SanitizeText(m.toastText, ascii), w, ascii)), "", w)
 	}
 
-	exitHint := "q receipt"
+	exitLbl := "receipt"
 	if m.actions.Standalone {
-		exitHint = "q quit"
+		exitLbl = "quit"
 	}
-	var hints string
+	var hints []string
 	switch m.activeTab {
 	case tabOverview:
-		hints = "↑/↓ scroll · Enter inspect · c copy md · o Software Update · " + exitHint
+		hints = []string{kh("↑/↓", "scroll"), kha("Enter", "inspect"), kh("c", "copy md"), kh("o", "Software Update"), kh("q", exitLbl)}
 	case tabChanges:
-		hints = "↑/↓ nav · Enter toggle · E all · / filter · p pin · l logs · y copy · " + exitHint
+		hints = []string{kh("↑/↓", "nav"), kh("Enter", "toggle"), kh("E", "all"), kh("/", "filter"), kh("p", "pin"), kh("l", "logs"), kh("y", "copy"), kh("q", exitLbl)}
 	case tabAttention:
-		hints = "↑/↓ nav · Enter act · u upgrade · a adopt · r retry · o open · l logs · y copy · " + exitHint
+		hints = []string{kh("↑/↓", "nav"), kha("Enter", "act"), kh("u", "upgrade"), kh("a", "adopt"), kh("r", "retry"), kh("l", "logs"), kh("y", "copy")}
 	case tabSteps:
-		hints = "↑/↓ nav · Enter drawer · s sort · f filter · / search · r retry · l logs · " + exitHint
+		hints = []string{kh("↑/↓", "nav"), kh("Enter", "drawer"), kh("s", "sort"), kh("f", "filter"), kh("/", "search"), kh("r", "retry"), kh("l", "logs")}
 	case tabLogs:
-		hints = "[/] step · ↑/↓ scroll · / search · n/N match · w wrap · e pager · " + exitHint
+		hints = []string{kh("[/]", "step"), kh("↑/↓", "scroll"), kh("/", "search"), kh("n/N", "match"), kh("w", "wrap"), kh("e", "pager")}
 	case tabApps:
-		hints = "Space select · A all · a adopt · o open/reveal · f filter · / search · R rescan · " + exitHint
+		hints = []string{kh("Space", "select"), kh("A", "all"), kha("a", "adopt"), kh("o", "reveal"), kh("f", "filter"), kh("/", "search"), kh("R", "rescan")}
 	case tabHistory:
-		hints = "↑/↓ nav · Enter load run · d changelog diff · " + exitHint
+		hints = []string{kh("↑/↓", "nav"), kha("Enter", "load run"), kh("d", "changelog diff"), kh("q", exitLbl)}
 	}
-	right := m.theme.Cyan.Render(IconPrefix(ic.Palette, "[:] palette")) + "  " + m.theme.Subtle.Render("[?] help")
-	left := m.theme.Subtle.Render(ClipRunes(SanitizeText(hints, ascii), maxInt(20, w-lipgloss.Width(right)-2), ascii))
+	right := kha(":", "palette") + "   " + kh("?", "help")
+	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
 	return RenderShellFooter(m.theme, left, right, w)
 }
 
