@@ -1,0 +1,140 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/harvey/macup/internal/state"
+)
+
+// RenderDiffCard renders a state.RunDiff using the shared Bento card chrome (used by both
+// `macup diff` CLI and Tab 7 History inside the Interactive Report).
+func RenderDiffCard(d state.RunDiff, title string, outerW int, full bool, theme Theme) string {
+	ascii := theme.IsASCII()
+	iw := outerW - 4
+
+	if d.RunCount == 0 {
+		body := []string{theme.Dim.Render("No runs found in the requested window.")}
+		return RenderTitledCard(fallbackStr(title, "macup diff"), "0 runs", body, outerW, 0, theme.Border, theme.BorderFg, theme)
+	}
+
+	if title == "" {
+		if d.FromRun == d.ToRun {
+			title = fmt.Sprintf("macup diff · Run #%d (%s)", d.FromRun, d.ToTime.Format("Mon 02 Jan"))
+		} else {
+			title = fmt.Sprintf("macup diff · Since %s (%d runs)", d.FromTime.Format("Mon 02 Jan"), d.RunCount)
+		}
+	}
+
+	metaParts := []string{pluralStr(d.TotalUpdates, "update", "updates")}
+	if d.NetDiskKiB >= 51200 {
+		metaParts = append(metaParts, "+"+formatGB(d.NetDiskKiB)+" freed")
+	} else if d.NetDiskKiB <= -51200 {
+		metaParts = append(metaParts, "-"+formatGB(-d.NetDiskKiB))
+	}
+	meta := strings.Join(metaParts, " · ")
+
+	var body []string
+	if len(d.Groups) == 0 {
+		g, gs := theme.StatusGlyph(state.StatusOK)
+		body = append(body, gs.Render(g)+" "+theme.Green.Render("No package changes recorded across this window."))
+	} else {
+		lw := 14
+		for _, grp := range d.Groups {
+			lab := grp
+			if n := len(d.ByGroup[grp]); n > 1 {
+				lab += fmt.Sprintf(" (%d)", n)
+			}
+			if len(lab)+2 > lw {
+				lw = len(lab) + 2
+			}
+		}
+		if lw > 24 {
+			lw = 24
+		}
+		avail := iw - lw
+		if avail < 16 {
+			avail = 16
+		}
+		for _, grp := range d.Groups {
+			items := d.ByGroup[grp]
+			displays := make([]string, 0, len(items))
+			for _, it := range items {
+				displays = append(displays, it.Display)
+			}
+			if !full && len(displays) > 6 {
+				displays = append(displays[:6], fmt.Sprintf("+%d more", len(displays)-6))
+			}
+			lab := grp
+			if len(items) > 1 {
+				lab += fmt.Sprintf(" (%d)", len(items))
+			}
+			packed := packCSV(displays, avail, ascii)
+			if !full && len(packed) > 2 {
+				packed = append(packed[:2], fmt.Sprintf("+more in %s", grp))
+			}
+			rowIdx := 0
+			for _, ln := range packed {
+				for _, sub := range wrapText(ln, avail, ascii) {
+					lStr := ""
+					if rowIdx == 0 {
+						lStr = lab
+					}
+					lPad := PadRightRunes(lStr, lw, ascii)
+					if rowIdx == 0 && len([]rune(lStr)) >= lw {
+						lPad = ClipRunes(lStr, lw-1, ascii) + " "
+					}
+					body = append(body, theme.Bold.Render(lPad)+ColorizeArrows(sub, theme, lipgloss.NewStyle()))
+					rowIdx++
+				}
+			}
+		}
+	}
+
+	summaryBits := []string{
+		fmt.Sprintf("%d unique packages", d.UniqueItems),
+		fmt.Sprintf("runs #%d..#%d", d.FromRun, d.ToRun),
+	}
+	if d.TotalWarnings > 0 {
+		summaryBits = append(summaryBits, pluralStr(d.TotalWarnings, "warning", "warnings"))
+	}
+	if d.TotalFailures > 0 {
+		summaryBits = append(summaryBits, pluralStr(d.TotalFailures, "failure", "failures"))
+	}
+	body = append(body, theme.Dim.Render(SanitizeText(strings.Join(summaryBits, " · "), ascii)))
+
+	return RenderTitledCard(title, meta, body, outerW, 0, theme.BorderFocus, theme.BorderFocusC, theme)
+}
+
+// RenderDiffMarkdown formats a RunDiff as GitHub-flavored Markdown.
+func RenderDiffMarkdown(d state.RunDiff) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# macup diff (%d runs · %d updates)\n\n", d.RunCount, d.TotalUpdates)
+	if d.RunCount == 0 {
+		b.WriteString("No runs found in window.\n")
+		return b.String()
+	}
+	fmt.Fprintf(&b, "- **Window:** %s → %s (runs #%d..#%d)\n",
+		d.FromTime.Format("2006-01-02 15:04"), d.ToTime.Format("2006-01-02 15:04"), d.FromRun, d.ToRun)
+	fmt.Fprintf(&b, "- **Unique packages updated:** %d (%d total updates)\n", d.UniqueItems, d.TotalUpdates)
+	if d.NetDiskKiB != 0 {
+		sign := "+"
+		val := d.NetDiskKiB
+		if val < 0 {
+			sign = "-"
+			val = -val
+		}
+		fmt.Fprintf(&b, "- **Net disk change:** %s%s\n", sign, formatGB(val))
+	}
+	b.WriteString("\n")
+	for _, g := range d.Groups {
+		items := d.ByGroup[g]
+		fmt.Fprintf(&b, "## %s (%d)\n", g, len(items))
+		for _, it := range items {
+			fmt.Fprintf(&b, "- %s\n", strings.ReplaceAll(it.Display, " -> ", " → "))
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}

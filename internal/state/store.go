@@ -235,6 +235,22 @@ func (s *Store) LoadRun(n int) (*RunRecord, error) {
 	return loadRunJSON(files[n-1])
 }
 
+// LoadRecentRuns loads up to limit newest valid runs (newest-first).
+// If limit <= 0, loads all retained runs.
+func (s *Store) LoadRecentRuns(limit int) []*RunRecord {
+	files := s.ListRunFiles()
+	if limit > 0 && len(files) > limit {
+		files = files[:limit]
+	}
+	out := make([]*RunRecord, 0, len(files))
+	for _, f := range files {
+		if rec, err := loadRunJSON(f); err == nil {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
 func loadRunJSON(path string) (*RunRecord, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

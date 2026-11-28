@@ -18,8 +18,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/harvey/macup/internal/config"
 	"github.com/harvey/macup/internal/engine"
 	"github.com/harvey/macup/internal/providers"
@@ -49,6 +49,8 @@ type cliFlags struct {
 	noStay      bool
 	touchID     bool
 	enable      bool
+	since       string
+	complete    bool
 	version     bool
 	help        bool
 }
@@ -64,33 +66,44 @@ func runMain(args []string) int {
 		return 2
 	}
 	if fl.help {
-		printUsage()
+		printUsage(detectRenderMode(fl))
 		return 0
 	}
 	if fl.version {
 		fmt.Printf("macup %s\n", config.Version)
 		return 0
 	}
+	if fl.subcmd == "completion" {
+		return cmdCompletion(fl)
+	}
 
 	cfg, err := config.Load()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "macup: %v\n", err)
-		return 2
+		if fl.subcmd == "config" && len(fl.subArgs) > 0 && (fl.subArgs[0] == "edit" || fl.subArgs[0] == "path") {
+			// Allow editing or printing path even if config.toml has a syntax error!
+			cfg = config.Default()
+		} else {
+			fmt.Fprintf(os.Stderr, "macup: %v (run 'macup config edit' to fix)\n", err)
+			return 2
+		}
 	}
 
 	if fl.touchID || fl.subcmd == "touchid" {
 		return cmdTouchID(cfg, fl)
 	}
 	if fl.subcmd == "config" {
-		return cmdConfig(cfg, fl.subArgs)
+		return cmdConfig(cfg, fl)
 	}
 
 	store := state.NewStore(cfg.StateDir, cfg.LogDir, cfg.RunsKeep, cfg.LogsKeep)
 	if fl.subcmd == "history" {
 		return cmdHistory(store, fl)
 	}
+	if fl.subcmd == "diff" {
+		return cmdDiff(store, fl)
+	}
 
-	// Build runner + find Homebrew (needed by run, check, audit, adopt, snapshot, and interactive report actions).
+	// Build runner + find Homebrew (needed by run, check, doctor, audit, adopt, snapshot, and interactive report actions).
 	execRunner := runner.NewExecRunner(nil)
 	brew, baseEnv, brewErr := providers.FindBrew(cfg, execRunner)
 	if brewErr == nil {
@@ -100,6 +113,9 @@ func runMain(args []string) int {
 	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
 
+	if fl.subcmd == "doctor" {
+		return cmdDoctor(ctx, cfg, store, execRunner, brew, fl)
+	}
 	if fl.last || fl.subcmd == "last" || fl.subcmd == "report" {
 		return cmdLastOrReport(ctx, cfg, store, execRunner, brew, fl)
 	}
@@ -119,18 +135,19 @@ func runMain(args []string) int {
 		return cmdProviders(catalog, fl)
 	}
 	if fl.list || fl.subcmd == "list" {
-		for i, st := range steps {
-			fmt.Printf("%2d  %-20s  %s\n", i+1, st.ID, st.Name)
-		}
-		return 0
+		return cmdList(steps, fl)
 	}
 
 	if fl.subcmd == "check" {
 		fl.dryRun = true
 	}
 
-	// Select steps (--only, -i, or all).
-	selected, err := selectSteps(steps, fl)
+	estMap := store.LoadEstimates()
+	host := readHostName()
+	macosVer := readMacOSVersion()
+
+	// Select steps (--only, native -i Step Picker, or all).
+	selected, err := selectSteps(steps, estMap, host, macosVer, fl)
 	if err != nil {
 		if errors.Is(err, errCancelled) {
 			fmt.Println("Cancelled.")
@@ -189,9 +206,6 @@ func runMain(args []string) int {
 	}
 	defer logFile.Close()
 
-	host := readHostName()
-	macosVer := readMacOSVersion()
-	estMap := store.LoadEstimates()
 	estTotal := calcDAGTotalEst(steps, selected, estMap, !fl.serial)
 	diskBefore := state.FreeDiskKiB()
 	shared := engine.NewSharedState()
@@ -283,7 +297,7 @@ func runMain(args []string) int {
 
 	openedReport := false
 	if useTUI {
-		actions := buildReportActions(cfg, store, execRunner, brew, steps, sudoMgr)
+		actions := buildReportActions(cfg, store, execRunner, brew, steps, sudoMgr, shared)
 		model := ui.NewTUIModel(ui.TUIConfig{
 			Theme:    ui.NewTheme(mode),
 			Steps:    steps,
@@ -367,8 +381,13 @@ func runMain(args []string) int {
 
 // ---- Interactive Report Actions (tea.ExecCommand wrappers) ----
 
-func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, allSteps []*engine.Step, sudoMgr *runner.SudoManager) ui.ReportActions {
+func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, allSteps []*engine.Step, sudoMgr *runner.SudoManager, shared *engine.SharedState) ui.ReportActions {
+	var preloaded []state.UnmanagedApp
+	if shared != nil {
+		preloaded = shared.GetUnmanagedApps()
+	}
 	return ui.ReportActions{
+		PreloadedApps: preloaded,
 		BuildAdoptExec: func(appName, cask string, force bool) (tea.ExecCommand, *ui.AdoptExecResult) {
 			res := &ui.AdoptExecResult{AppName: appName, Cask: cask}
 			cmd := &adoptExecCmd{
@@ -377,6 +396,18 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 				sudoMgr: sudoMgr,
 				appName: appName,
 				cask:    cask,
+				force:   force,
+				res:     res,
+			}
+			return cmd, res
+		},
+		BuildBatchAdoptExec: func(casks []string, force bool) (tea.ExecCommand, *ui.BatchAdoptExecResult) {
+			res := &ui.BatchAdoptExecResult{}
+			cmd := &batchAdoptExecCmd{
+				cfg:     cfg,
+				brew:    brew,
+				sudoMgr: sudoMgr,
+				casks:   append([]string(nil), casks...),
 				force:   force,
 				res:     res,
 			}
@@ -395,6 +426,20 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 			}
 			return cmd, res
 		},
+		ScanApps: func(force bool) []state.UnmanagedApp {
+			if !force && shared != nil {
+				if cached := shared.GetUnmanagedApps(); len(cached) > 0 {
+					return cached
+				}
+			}
+			return providers.ScanUnmanagedApps(context.Background(), execRunner, cfg, brew, cfg.CheckSparkleUpdates)
+		},
+		LoadHistory: func() []*state.RunRecord {
+			return store.LoadRecentRuns(0)
+		},
+		RunDoctor: func() ui.DoctorReport {
+			return runDoctorReport(context.Background(), cfg, store, execRunner, brew)
+		},
 		PersistRun: func(rec *state.RunRecord) {
 			summaryASCII := ui.RenderReport(rec, ui.ReportOptions{Width: 100, Mode: ui.ModeASCII, Full: false, CardMode: "auto"})
 			fullASCII := ui.RenderReport(rec, ui.ReportOptions{Width: 100, Mode: ui.ModeASCII, Full: true, CardMode: "full"})
@@ -402,6 +447,66 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 			_ = store.SaveRun(rec, summaryASCII, fullASCII, mdReport)
 		},
 	}
+}
+
+type batchAdoptExecCmd struct {
+	cfg     *config.Config
+	brew    *providers.BrewEnv
+	sudoMgr *runner.SudoManager
+	casks   []string
+	force   bool
+	res     *ui.BatchAdoptExecResult
+
+	stdin  io.Reader
+	stdout io.Writer
+	stderr io.Writer
+}
+
+func (b *batchAdoptExecCmd) SetStdin(r io.Reader)  { b.stdin = r }
+func (b *batchAdoptExecCmd) SetStdout(w io.Writer) { b.stdout = w }
+func (b *batchAdoptExecCmd) SetStderr(w io.Writer) { b.stderr = w }
+
+func (b *batchAdoptExecCmd) Run() error {
+	out := b.stdout
+	if out == nil {
+		out = os.Stdout
+	}
+	if b.brew == nil {
+		b.res.Err = errors.New("Homebrew not found")
+		return b.res.Err
+	}
+	flag := "--adopt"
+	if b.force {
+		flag = "--force"
+	}
+	_, _ = fmt.Fprintf(out, "\n==> Adopting %d selected apps via: brew install --cask %s …\n\n", len(b.casks), flag)
+	if b.sudoMgr != nil && !b.sudoMgr.Valid() {
+		b.sudoMgr.Prime(context.Background(), out)
+	}
+	env := os.Environ()
+	if b.sudoMgr != nil && b.sudoMgr.Valid() && !b.cfg.BrewSudoReset {
+		env = append(env, "HOMEBREW_SUDO_CHECKED=1")
+	}
+	for _, cask := range b.casks {
+		_, _ = fmt.Fprintf(out, "==> %s\n", cask)
+		cmd := exec.Command(b.brew.Bin, "install", "--cask", flag, cask)
+		cmd.Stdin = b.stdin
+		cmd.Stdout = out
+		cmd.Stderr = out
+		cmd.Env = env
+		if err := cmd.Run(); err != nil {
+			b.res.Failed = append(b.res.Failed, cask)
+			_, _ = fmt.Fprintf(out, "✘ %s failed: %v\n\n", cask, err)
+		} else {
+			b.res.Adopted = append(b.res.Adopted, cask)
+			_, _ = fmt.Fprintf(out, "✔ %s adopted\n\n", cask)
+		}
+	}
+	if len(b.res.Failed) > 0 {
+		_, _ = fmt.Fprintf(out, "Finished with %d failure(s). Press Enter to return to macup report…", len(b.res.Failed))
+		_, _ = bufio.NewReader(b.stdin).ReadString('\n')
+	}
+	return nil
 }
 
 type adoptExecCmd struct {
@@ -555,31 +660,108 @@ func (r *retryExecCmd) Run() error {
 
 // ---- Subcommands ----
 
-func cmdConfig(cfg *config.Config, args []string) int {
+func cmdConfig(cfg *config.Config, fl cliFlags) int {
 	sub := "show"
-	if len(args) > 0 {
-		sub = args[0]
+	if len(fl.subArgs) > 0 {
+		sub = fl.subArgs[0]
 	}
+	mode := detectRenderMode(fl)
+	theme := ui.NewTheme(mode)
 	switch sub {
 	case "path":
 		fmt.Println(cfg.ConfigPath)
 		return 0
 	case "init":
 		if _, err := os.Stat(cfg.ConfigPath); err == nil {
-			fmt.Printf("Config already exists at %s\n", cfg.ConfigPath)
+			fmt.Printf("Config already exists at %s\n", state.ShortPath(cfg.ConfigPath))
 			return 0
 		}
 		if err := state.WriteAtomic(cfg.ConfigPath, []byte(config.DefaultTOML()), 0o644); err != nil {
 			fmt.Fprintf(os.Stderr, "macup: couldn't write %s: %v\n", cfg.ConfigPath, err)
 			return 1
 		}
-		fmt.Printf("Created %s\n", cfg.ConfigPath)
+		g, gs := theme.StatusGlyph(state.StatusOK)
+		lines := []string{
+			gs.Render(g) + " Created " + theme.Cyan.Render(state.ShortPath(cfg.ConfigPath)),
+			theme.Dim.Render("Edit anytime with: ") + theme.Cyan.Render("macup config edit"),
+		}
+		fmt.Println(ui.RenderTitledCard("macup config init", "TOML", lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
 		return 0
+	case "edit":
+		if _, err := os.Stat(cfg.ConfigPath); os.IsNotExist(err) {
+			if werr := state.WriteAtomic(cfg.ConfigPath, []byte(config.DefaultTOML()), 0o644); werr != nil {
+				fmt.Fprintf(os.Stderr, "macup: couldn't create %s: %v\n", cfg.ConfigPath, werr)
+				return 1
+			}
+		}
+		editor := os.Getenv("VISUAL")
+		if editor == "" {
+			editor = os.Getenv("EDITOR")
+		}
+		if editor == "" {
+			if _, err := exec.LookPath("nano"); err == nil {
+				editor = "nano"
+			} else {
+				editor = "vi"
+			}
+		}
+		for {
+			parts := strings.Fields(editor)
+			edCmd := exec.Command(parts[0], append(parts[1:], cfg.ConfigPath)...)
+			edCmd.Stdin = os.Stdin
+			edCmd.Stdout = os.Stdout
+			edCmd.Stderr = os.Stderr
+			if err := edCmd.Run(); err != nil {
+				fmt.Fprintf(os.Stderr, "macup config edit: editor failed: %v\n", err)
+				return 1
+			}
+			var check config.Config
+			if _, err := toml.DecodeFile(cfg.ConfigPath, &check); err != nil {
+				fg, fgs := theme.StatusGlyph(state.StatusFail)
+				fmt.Fprintf(os.Stderr, "\n%s Invalid TOML in %s:\n  %v\n", fgs.Render(fg), state.ShortPath(cfg.ConfigPath), err)
+				if !term.IsTerminal(int(os.Stdin.Fd())) {
+					return 1
+				}
+				fmt.Print("Re-edit now? [Y/n] ")
+				ans, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+				ans = strings.TrimSpace(strings.ToLower(ans))
+				if ans == "" || ans == "y" || ans == "yes" || ans == "e" {
+					continue
+				}
+				return 1
+			}
+			og, ogs := theme.StatusGlyph(state.StatusOK)
+			fmt.Printf("%s Saved and validated %s\n", ogs.Render(og), state.ShortPath(cfg.ConfigPath))
+			return 0
+		}
 	default:
+		if fl.jsonOut {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(cfg)
+			return 0
+		}
 		if data, err := os.ReadFile(cfg.ConfigPath); err == nil {
-			fmt.Print(string(data))
+			if mode == ui.ModeASCII {
+				fmt.Print(string(data))
+				return 0
+			}
+			rawLines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+			styled := make([]string, 0, len(rawLines))
+			for _, ln := range rawLines {
+				t := strings.TrimSpace(ln)
+				if strings.HasPrefix(t, "#") {
+					styled = append(styled, theme.Subtle.Render(ln))
+				} else if strings.HasPrefix(t, "[") {
+					styled = append(styled, theme.CyanBold.Render(ln))
+				} else {
+					styled = append(styled, ln)
+				}
+			}
+			fmt.Println()
+			fmt.Println(ui.RenderTitledCard("macup config", state.ShortPath(cfg.ConfigPath), styled, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
 		} else {
-			fmt.Printf("# No config file at %s yet (using built-in defaults).\n# Run 'macup config init' to create one.\n\n%s", cfg.ConfigPath, config.DefaultTOML())
+			fmt.Printf("# No config file at %s yet (using built-in defaults).\n# Run 'macup config init' or 'macup config edit' to create one.\n\n%s", cfg.ConfigPath, config.DefaultTOML())
 		}
 		return 0
 	}
@@ -629,10 +811,10 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 		defer sudoMgr.Stop()
 		var actions ui.ReportActions
 		if n == 1 {
-			actions = buildReportActions(cfg, store, execRunner, brew, nil, sudoMgr)
+			actions = buildReportActions(cfg, store, execRunner, brew, nil, sudoMgr, nil)
 		} else {
 			// Historical run #2+: allow adopt/retry without clobbering last-run.json.
-			actions = buildReportActions(cfg, store, execRunner, brew, nil, sudoMgr)
+			actions = buildReportActions(cfg, store, execRunner, brew, nil, sudoMgr, nil)
 			actions.PersistRun = nil
 		}
 		w, h, _ := term.GetSize(int(os.Stdout.Fd()))
@@ -652,20 +834,55 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 }
 
 func cmdHistory(store *state.Store, fl cliFlags) int {
-	files := store.ListRunFiles()
-	if len(files) == 0 {
+	runs := store.LoadRecentRuns(0)
+	if len(runs) == 0 {
 		fmt.Println("No macup v4 runs recorded yet.")
 		return 0
 	}
+	if fl.jsonOut {
+		type histRow struct {
+			Number   int       `json:"n"`
+			Start    time.Time `json:"start"`
+			Result   string    `json:"result"`
+			Duration int       `json:"duration_secs"`
+			Changes  int       `json:"total_changes"`
+			Warnings int       `json:"warnings"`
+			Failures int       `json:"failures"`
+		}
+		out := make([]histRow, 0, len(runs))
+		for i, r := range runs {
+			out = append(out, histRow{
+				Number: i + 1, Start: r.Start, Result: r.Result,
+				Duration: r.DurationSec, Changes: r.TotalChanges,
+				Warnings: len(r.Warnings), Failures: len(r.Failures),
+			})
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(out)
+		return 0
+	}
+	if fl.md {
+		fmt.Printf("# macup history (last %d runs)\n\n", len(runs))
+		fmt.Println("| # | When | Result | Time | Changes | Issues |")
+		fmt.Println("|---|---|---|---|---|---|")
+		for i, rec := range runs {
+			issues := "-"
+			if len(rec.Failures) > 0 || len(rec.Warnings) > 0 {
+				issues = fmt.Sprintf("%d fail, %d warn", len(rec.Failures), len(rec.Warnings))
+			}
+			fmt.Printf("| #%d | %s | %s | %s | %d | %s |\n",
+				i+1, rec.Start.Format("2006-01-02 15:04"), rec.Result, ui.FormatDur(rec.DurationSec), rec.TotalChanges, issues)
+		}
+		return 0
+	}
+
 	mode := detectRenderMode(fl)
 	theme := ui.NewTheme(mode)
-	fmt.Printf(" %s\n", theme.Title.Render(fmt.Sprintf("macup history (last %d runs)", len(files))))
-	fmt.Printf(" %s\n", theme.Dim.Render(fmt.Sprintf(" %-3s  %-18s  %-11s  %-7s  %-8s  %s", "#", "When", "Result", "Time", "Changes", "Issues")))
-	for i := 1; i <= len(files); i++ {
-		rec, err := store.LoadRun(i)
-		if err != nil {
-			continue
-		}
+	ascii := theme.IsASCII()
+	var lines []string
+	lines = append(lines, theme.Label.Render(fmt.Sprintf("%-3s  %-17s  %-11s  %-7s  %-8s  %s", "#", "When", "Result", "Time", "Changes", "Issues")))
+	for i, rec := range runs {
 		st := state.StatusOK
 		if rec.Result == "failed" || rec.Result == "interrupted" {
 			st = state.StatusFail
@@ -677,22 +894,61 @@ func cmdHistory(store *state.Store, fl cliFlags) int {
 		if len(rec.Failures) > 0 || len(rec.Warnings) > 0 {
 			issues = fmt.Sprintf("%d fail, %d warn", len(rec.Failures), len(rec.Warnings))
 		}
-		fmt.Printf("  %-3d %-18s  %s %-9s %-7s  %-8d  %s\n",
-			i, rec.Start.Format("2006-01-02 15:04"),
-			gs.Render(g), rec.Result, ui.FormatDur(rec.DurationSec), rec.TotalChanges, theme.Dim.Render(issues))
+		lines = append(lines, fmt.Sprintf("%-3s  %-17s  %s %-9s %-7s  %-8d  %s",
+			theme.Subtle.Render(fmt.Sprintf("#%d", i+1)),
+			rec.Start.Format("2006-01-02 15:04"),
+			gs.Render(g), ui.PadRightRunes(rec.Result, 9, ascii),
+			ui.FormatDur(rec.DurationSec), rec.TotalChanges, theme.Dim.Render(issues)))
 	}
+	lines = append(lines, "", theme.Dim.Render("Inspect any run: ")+theme.Cyan.Render("macup report 2")+
+		theme.Dim.Render(ui.SanitizeText(" · Diff changes: ", ascii))+theme.Cyan.Render("macup diff --since 7d"))
+	fmt.Println()
+	fmt.Println(ui.RenderTitledCard("macup history", fmt.Sprintf("last %d runs", len(runs)), lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
 	return 0
 }
 
 func cmdProviders(catalog []providers.ProviderInfo, fl cliFlags) int {
+	if fl.jsonOut {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(catalog)
+		return 0
+	}
+	if fl.md {
+		fmt.Println("# macup providers")
+		fmt.Println("\n| ID | Status | Origin | Name |")
+		fmt.Println("|---|---|---|---|")
+		for _, p := range catalog {
+			st := "dormant"
+			if p.Active {
+				st = "active"
+			}
+			origin := "built-in"
+			if p.AutoDiscovered {
+				origin = "auto-discovered"
+			} else if p.Custom {
+				origin = "config.toml"
+			}
+			fmt.Printf("| `%s` | %s | %s | %s |\n", p.ID, st, origin, p.Name)
+		}
+		return 0
+	}
+
 	mode := detectRenderMode(fl)
 	theme := ui.NewTheme(mode)
-	fmt.Println(" " + theme.Title.Render("macup v4 providers (auto-discovered + declarative)"))
-	fmt.Printf(" %s\n", theme.Dim.Render(fmt.Sprintf(" %-20s  %-10s  %-15s  %s", "ID", "Status", "Origin", "Name")))
+	ascii := theme.IsASCII()
+	activeN := 0
 	for _, p := range catalog {
-		st := theme.Green.Render("active ")
+		if p.Active {
+			activeN++
+		}
+	}
+	var lines []string
+	lines = append(lines, theme.Label.Render(fmt.Sprintf("%-20s  %-10s  %-16s  %s", "ID", "Status", "Origin", "Name")))
+	for _, p := range catalog {
+		st := theme.Green.Render(ui.PadRightRunes("active", 10, ascii))
 		if !p.Active {
-			st = theme.Dim.Render("dormant")
+			st = theme.Dim.Render(ui.PadRightRunes("dormant", 10, ascii))
 		}
 		origin := "built-in"
 		if p.AutoDiscovered {
@@ -700,9 +956,63 @@ func cmdProviders(catalog []providers.ProviderInfo, fl cliFlags) int {
 		} else if p.Custom {
 			origin = "config.toml"
 		}
-		fmt.Printf("  %-20s  %s     %-15s  %s\n", p.ID, st, theme.Dim.Render(origin), p.Name)
+		lines = append(lines, fmt.Sprintf("%-20s  %s  %-16s  %s",
+			theme.Bold.Render(ui.PadRightRunes(p.ID, 20, ascii)),
+			st,
+			theme.Dim.Render(ui.PadRightRunes(origin, 16, ascii)),
+			p.Name))
 	}
-	fmt.Println("\n " + theme.Dim.Render("Add any future custom CLI or git repo via [[custom_steps]] in ~/.config/macup/config.toml"))
+	lines = append(lines, "", theme.Dim.Render("Add any custom CLI or git repo via [[custom_steps]] in ~/.config/macup/config.toml (macup config edit)"))
+	fmt.Println()
+	fmt.Println(ui.RenderTitledCard("macup providers", fmt.Sprintf("%d active · %d total", activeN, len(catalog)), lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+	return 0
+}
+
+func cmdList(steps []*engine.Step, fl cliFlags) int {
+	if fl.jsonOut {
+		type stepItem struct {
+			Index     int    `json:"n"`
+			ID        string `json:"id"`
+			Name      string `json:"name"`
+			ShortName string `json:"short"`
+			Lane      string `json:"lane"`
+			NeedsSudo bool   `json:"needs_sudo"`
+		}
+		out := make([]stepItem, 0, len(steps))
+		for i, st := range steps {
+			out = append(out, stepItem{Index: i + 1, ID: st.ID, Name: st.Name, ShortName: st.ShortName, Lane: string(st.Lane), NeedsSudo: st.NeedsSudo})
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(out)
+		return 0
+	}
+	mode := detectRenderMode(fl)
+	if mode == ui.ModeASCII {
+		// Exact machine-friendly tabular format used by scripts and Zsh completion!
+		for i, st := range steps {
+			fmt.Printf("%2d  %-20s  %s\n", i+1, st.ID, st.Name)
+		}
+		return 0
+	}
+	theme := ui.NewTheme(mode)
+	var lines []string
+	var lastLane state.Lane
+	for i, st := range steps {
+		if st.Lane != lastLane {
+			if lastLane != "" {
+				lines = append(lines, "")
+			}
+			lastLane = st.Lane
+			lines = append(lines, theme.LaneHdr.Render(st.Lane.Title()))
+		}
+		lines = append(lines, fmt.Sprintf("  %s  %s  %s",
+			theme.Subtle.Render(fmt.Sprintf("%02d", i+1)),
+			theme.Cyan.Render(ui.PadRightRunes(st.ID, 20, false)),
+			st.Name))
+	}
+	fmt.Println()
+	fmt.Println(ui.RenderTitledCard("macup steps", fmt.Sprintf("%d active", len(steps)), lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
 	return 0
 }
 
@@ -722,6 +1032,27 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		_ = enc.Encode(out)
 		return 0
 	}
+	if fl.md {
+		fmt.Printf("# macup audit (%d unmanaged apps)\n\n", len(apps))
+		fmt.Println("| Application | Version | Sparkle | Homebrew Cask |")
+		fmt.Println("|---|---|---|---|")
+		for _, a := range apps {
+			sp := "-"
+			if a.Outdated {
+				sp = "→ " + a.Latest
+			} else if a.Latest != "" {
+				sp = "latest"
+			} else if a.HasSparkle {
+				sp = "no feed"
+			}
+			cask := "-"
+			if a.HomebrewCask != "" {
+				cask = "`" + a.HomebrewCask + "`"
+			}
+			fmt.Printf("| %s | %s | %s | %s |\n", a.Name, a.Version, sp, cask)
+		}
+		return 0
+	}
 
 	adoptable := 0
 	outdated := 0
@@ -734,9 +1065,9 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		}
 	}
 
-	fmt.Println(" " + theme.Title.Render(fmt.Sprintf("macup audit · %d unmanaged apps (%d adoptable into Homebrew, %d outdated via Sparkle)", len(apps), adoptable, outdated)))
-	fmt.Println()
-	fmt.Printf(" %s\n", theme.Dim.Render(fmt.Sprintf("%-26s  %-14s  %-18s  %s", "Application", "Version", "Sparkle", "Homebrew Adopt")))
+	ascii := theme.IsASCII()
+	var lines []string
+	lines = append(lines, theme.Label.Render(fmt.Sprintf("%-26s  %-14s  %-18s  %s", "Application", "Version", "Sparkle", "Homebrew Adopt")))
 	for _, a := range apps {
 		spRaw := "-"
 		spSty := theme.Dim
@@ -749,23 +1080,31 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		} else if a.HasSparkle {
 			spRaw = "sparkle (no feed)"
 		}
-		sp := spSty.Render(ui.PadRightRunes(spRaw, 18, theme.IsASCII()))
+		sp := spSty.Render(ui.PadRightRunes(ui.SanitizeText(spRaw, ascii), 18, ascii))
 		cask := theme.Dim.Render("-")
 		if a.HomebrewCask != "" {
 			cask = theme.Cyan.Render(a.HomebrewCask)
 		}
-		fmt.Printf(" %-26s  %-14s  %s  %s\n",
-			ui.PadRightRunes(a.Name, 26, theme.IsASCII()),
-			ui.PadRightRunes(a.Version, 14, theme.IsASCII()),
-			sp, cask)
+		lines = append(lines, fmt.Sprintf("%-26s  %-14s  %s  %s",
+			ui.PadRightRunes(a.Name, 26, ascii),
+			ui.PadRightRunes(a.Version, 14, ascii),
+			sp, cask))
 	}
 	if len(supersededNvm) > 0 {
-		fmt.Printf("\n %s %s\n", theme.Yellow.Render("Superseded nvm Node installs:"), strings.Join(supersededNvm, ", "))
-		fmt.Printf(" %s\n", theme.Dim.Render("Set nvm_prune_old = true in ~/.config/macup/config.toml to auto-prune old patch versions."))
+		lines = append(lines, "", theme.Yellow.Render("Superseded nvm Node installs: ")+strings.Join(supersededNvm, ", "))
 	}
 	if adoptable > 0 {
-		fmt.Printf("\n %s %s\n", theme.Dim.Render("Tip: adopt unmanaged apps into Homebrew with:"), theme.Cyan.Render("macup adopt --dry-run"))
+		lines = append(lines, "", theme.Dim.Render("Tip: adopt via ")+theme.Cyan.Render("macup adopt --dry-run")+
+			theme.Dim.Render(ui.SanitizeText(" or press ", ascii))+theme.Cyan.Render("6")+
+			theme.Dim.Render(" inside macup report"))
 	}
+	meta := fmt.Sprintf("%d unmanaged · %d adoptable · %d outdated", len(apps), adoptable, outdated)
+	bdrSty, bdrCol := theme.Border, theme.BorderFg
+	if outdated > 0 {
+		bdrSty, bdrCol = theme.BorderWarn, theme.BorderWarnC
+	}
+	fmt.Println()
+	fmt.Println(ui.RenderTitledCard("macup audit", meta, lines, termWidth()-1, 0, bdrSty, bdrCol, theme))
 	return 0
 }
 
@@ -777,6 +1116,16 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 	mode := detectRenderMode(fl)
 	theme := ui.NewTheme(mode)
 	apps := providers.ScanUnmanagedApps(ctx, r, cfg, brew, false)
+
+	// Fast offline completion mode for Zsh `_macup_adoptable_casks`.
+	if fl.complete {
+		for _, a := range apps {
+			if a.HomebrewCask != "" {
+				fmt.Printf("%s\t%s %s\n", a.HomebrewCask, a.Name, a.Version)
+			}
+		}
+		return 0
+	}
 
 	wantAll := false
 	wantForce := false
@@ -808,13 +1157,24 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 	}
 
 	if fl.dryRun || (!wantAll && len(wantTokens) == 0) {
-		fmt.Println(" " + theme.Title.Render(fmt.Sprintf("%d unmanaged apps can be adopted into Homebrew Cask:", len(adoptable))))
+		if fl.jsonOut {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(adoptable)
+			return 0
+		}
+		var lines []string
 		for _, a := range adoptable {
-			fmt.Printf("   %-26s  ->  %s\n", a.Name, theme.Cyan.Render("brew install --cask --adopt "+a.HomebrewCask))
+			lines = append(lines, fmt.Sprintf("%-26s  %s  %s",
+				theme.Bold.Render(ui.PadRightRunes(a.Name, 26, theme.IsASCII())),
+				theme.Subtle.Render(ui.SanitizeText("→", theme.IsASCII())),
+				theme.Cyan.Render("brew install --cask --adopt "+a.HomebrewCask)))
 		}
 		if !fl.dryRun {
-			fmt.Println("\n " + theme.Dim.Render("Run 'macup adopt <cask>...' to adopt specific apps, '--all' for all, or add '--force' to upgrade version-mismatched apps."))
+			lines = append(lines, "", theme.Dim.Render("Run 'macup adopt <cask>...' to adopt specific apps, '--all' for all, or '--force' to upgrade version-mismatched apps."))
 		}
+		fmt.Println()
+		fmt.Println(ui.RenderTitledCard("macup adopt", fmt.Sprintf("%d adoptable", len(adoptable)), lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
 		return 0
 	}
 
@@ -919,9 +1279,16 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 		_ = enc.Encode(snap)
 		return 0
 	}
-	fmt.Printf("Snapshot written:\n  JSON:     %s\n  Brewfile: %s\n  Summary:  %d formulae, %d casks, %d MAS apps, %d unmanaged apps, %d Go tools\n",
-		state.ShortPath(store.SnapshotPath()), state.ShortPath(store.BrewfilePath()),
-		len(snap.BrewFormulae), len(snap.BrewCasks), len(snap.MASApps), len(snap.UnmanagedApps), len(snap.GoBinaries))
+	mode := detectRenderMode(fl)
+	theme := ui.NewTheme(mode)
+	lines := []string{
+		theme.Dim.Render("JSON      ") + theme.Cyan.Render(state.ShortPath(store.SnapshotPath())),
+		theme.Dim.Render("Brewfile  ") + theme.Cyan.Render(state.ShortPath(store.BrewfilePath())),
+		theme.Dim.Render("Summary   ") + fmt.Sprintf("%d formulae · %d casks · %d MAS apps · %d unmanaged apps · %d Go tools",
+			len(snap.BrewFormulae), len(snap.BrewCasks), len(snap.MASApps), len(snap.UnmanagedApps), len(snap.GoBinaries)),
+	}
+	fmt.Println()
+	fmt.Println(ui.RenderTitledCard("macup snapshot", snap.GeneratedAt.Format("Mon 02 Jan 15:04"), lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
 	return 0
 }
 
@@ -929,7 +1296,7 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 
 var errCancelled = errors.New("cancelled")
 
-func selectSteps(steps []*engine.Step, fl cliFlags) (map[string]bool, error) {
+func selectSteps(steps []*engine.Step, est map[string]int, host, macos string, fl cliFlags) (map[string]bool, error) {
 	sel := make(map[string]bool, len(steps))
 	if fl.only != "" {
 		tokens := strings.Split(fl.only, ",")
@@ -967,35 +1334,31 @@ func selectSteps(steps []*engine.Step, fl cliFlags) (map[string]bool, error) {
 		return sel, nil
 	}
 
-	if fl.interactive {
-		if _, err := exec.LookPath("gum"); err == nil && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) {
-			labels := make([]string, len(steps))
-			for i, st := range steps {
-				labels[i] = fmt.Sprintf("%02d %s", i+1, st.Name)
-			}
-			cmd := exec.Command("gum", "choose", "--no-limit", "--height", "24",
-				"--header", "Which steps should macup run? (space = toggle, enter = go, ctrl-a = all)",
-				"--selected", strings.Join(labels, ","))
-			cmd.Stdin = strings.NewReader(strings.Join(labels, "\n") + "\n")
-			cmd.Stderr = os.Stderr
-			out, err := cmd.Output()
-			if err != nil {
-				return nil, errCancelled
-			}
-			picked := strings.TrimSpace(string(out))
-			if picked == "" {
-				return nil, errCancelled
-			}
-			for _, line := range strings.Split(picked, "\n") {
-				f := strings.Fields(line)
-				if len(f) > 0 {
-					if idx, err := strconv.Atoi(f[0]); err == nil && idx >= 1 && idx <= len(steps) {
-						sel[steps[idx-1].ID] = true
-					}
-				}
-			}
-			return sel, nil
+	// Native Bubble Tea lane-grouped Step Picker (zero external `gum` dependency!).
+	if fl.interactive && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) {
+		w, h, _ := term.GetSize(int(os.Stdout.Fd()))
+		pm := ui.NewPickerModel(ui.PickerConfig{
+			Theme:  ui.NewTheme(detectRenderMode(fl)),
+			Steps:  steps,
+			Est:    est,
+			Host:   host,
+			MacOS:  macos,
+			DryRun: fl.dryRun,
+			Width:  w,
+			Height: h,
+		})
+		prog := tea.NewProgram(pm, tea.WithAltScreen())
+		finalModel, err := prog.Run()
+		if err != nil {
+			return nil, err
 		}
+		if res, ok := finalModel.(ui.PickerModel); ok {
+			if res.Cancelled() || !res.Confirmed() {
+				return nil, errCancelled
+			}
+			return res.Selected(), nil
+		}
+		return nil, errCancelled
 	}
 
 	for _, st := range steps {
@@ -1046,8 +1409,9 @@ func parseFlags(args []string) (cliFlags, error) {
 
 	knownSubcmds := map[string]bool{
 		"run": true, "check": true, "report": true, "audit": true, "adopt": true,
-		"snapshot": true, "providers": true, "history": true,
-		"last": true, "list": true, "touchid": true, "config": true,
+		"diff": true, "doctor": true, "snapshot": true, "providers": true,
+		"history": true, "last": true, "list": true, "touchid": true,
+		"config": true, "completion": true,
 	}
 
 	for i := 0; i < len(args); i++ {
@@ -1072,6 +1436,16 @@ func parseFlags(args []string) (cliFlags, error) {
 			if strings.TrimSpace(fl.only) == "" {
 				return fl, fmt.Errorf("--only requires a non-empty step list")
 			}
+		case arg == "--since":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				return fl, fmt.Errorf("--since requires a duration (e.g. --since 7d)")
+			}
+			i++
+			fl.since = args[i]
+		case strings.HasPrefix(arg, "--since="):
+			fl.since = strings.TrimPrefix(arg, "--since=")
+		case arg == "--complete":
+			fl.complete = true
 		case arg == "--list":
 			fl.list = true
 		case arg == "--last":
@@ -1119,7 +1493,8 @@ func parseFlags(args []string) (cliFlags, error) {
 		case arg == "-h" || arg == "--help":
 			fl.help = true
 		default:
-			if fl.subcmd == "adopt" || fl.subcmd == "config" || fl.subcmd == "last" || fl.subcmd == "report" || fl.subcmd == "history" || fl.subcmd == "touchid" {
+			if fl.subcmd == "adopt" || fl.subcmd == "config" || fl.subcmd == "last" || fl.subcmd == "report" ||
+				fl.subcmd == "history" || fl.subcmd == "touchid" || fl.subcmd == "diff" || fl.subcmd == "completion" {
 				fl.subArgs = append(fl.subArgs, arg)
 			} else {
 				return fl, fmt.Errorf("unknown option %q", arg)
@@ -1279,64 +1654,113 @@ func cmdTouchID(cfg *config.Config, fl cliFlags) int {
 		}
 		return 0
 	}
-	status := "off"
-	if runner.TouchIDEnabled(cfg.PAMDir) {
-		status = "on"
+	enabled := runner.TouchIDEnabled(cfg.PAMDir)
+	if fl.jsonOut {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(map[string]any{
+			"enabled":        enabled,
+			"prefer_touchid": cfg.PreferTouchID,
+			"pam_dir":        cfg.PAMDir,
+			"enable_cmd":     "macup touchid --enable",
+		})
+		return 0
 	}
-	fmt.Printf(`Touch ID for sudo (Touch ID first, password automatically as fallback).
-
-Quick enable (writes /etc/pam.d/sudo_local safely, survives macOS updates):
-  macup touchid --enable
-
-Or run manually:
-  %s
-
-Safe: preserves any existing entries in /etc/pam.d/sudo_local.
-Touch ID for sudo is currently %s on this Mac.
-`, runner.TouchIDCmd, status)
+	mode := detectRenderMode(fl)
+	theme := ui.NewTheme(mode)
+	statusStr := theme.YellowB.Render("off")
+	if enabled {
+		statusStr = theme.GreenBold.Render("on (Touch ID first, password fallback)")
+	}
+	lines := []string{
+		theme.Dim.Render("Status     ") + statusStr,
+		theme.Dim.Render("Quick fix  ") + theme.Cyan.Render("macup touchid --enable"),
+		theme.Dim.Render("Safety     ") + "Writes /etc/pam.d/sudo_local safely (survives macOS updates)",
+	}
+	fmt.Println()
+	fmt.Println(ui.RenderTitledCard("macup touchid", "sudo authentication", lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
 	return 0
 }
 
-func printUsage() {
-	title := lipgloss.NewStyle().Bold(true).Render("macup " + config.Version)
-	fmt.Printf(`%s - fast, parallel, auto-discovering Mac update orchestrator
+func printUsage(mode ui.RenderMode) {
+	if mode == ui.ModeASCII {
+		fmt.Printf(`macup %s - fast, parallel, auto-discovering Mac update orchestrator
 
 Usage: macup [command] [options]
 
 Commands:
-  (default)          Run full DAG-parallel update -> Interactive 5-Tab Report Card
-  report [N]         Open the Interactive 5-Tab Report Card for run #N (default 1)
-  check              Fast parallel read-only check of available updates (--dry-run)
-  audit              Audit unmanaged /Applications, Sparkle updates, and stale nvm versions
-  adopt [cask...]    Adopt unmanaged /Applications apps into Homebrew Cask (--all | --force | --dry-run)
-  snapshot           Export declarative snapshot.json + Brewfile
-  providers          Show built-in, auto-discovered, and config.toml custom providers
-  history            Show summary table of recent runs
-  last [N]           Open report #N (interactive on TTY; static with --full/--plain/--md/--json)
-  config [init|path] Create or inspect ~/.config/macup/config.toml
-  touchid [--enable] Show or enable Touch ID first (with password fallback) for sudo
+  (default)               Run DAG-parallel update -> Interactive 7-Tab Report
+  report [N]              Open Interactive 7-Tab Report for run #N (default 1)
+  check                   Fast parallel read-only check of available updates (--dry-run)
+  audit                   Audit unmanaged /Applications, Sparkle updates, and stale nvm versions
+  adopt [cask...]         Adopt unmanaged /Applications apps into Homebrew Cask (--all|--force|--dry-run)
+  diff [A] [B]            Show coalesced changes across runs or --since 7d
+  doctor                  Run environment & shell self-check (config, Touch ID, Zsh, Brew, Docker)
+  snapshot                Export declarative snapshot.json + Brewfile
+  providers               Show built-in, auto-discovered, and config.toml providers
+  history                 Show summary table of recent runs
+  last [N]                Open report #N (interactive on TTY; static with --full/--plain/--md/--json)
+  list                    List active steps in execution order
+  config [show|init|edit|path]  Inspect, initialize, or edit ~/.config/macup/config.toml (validates TOML)
+  touchid [--enable]      Show or enable Touch ID first (password fallback) for sudo
+  completion [zsh|install]      Output or install native Zsh shell completions
 
 Options:
-  -n, --dry-run      Preview what would be updated without making changes
-  -i, --interactive  Pick steps with gum, then open the interactive report
-      --only LIST    Run only matching step numbers or IDs/names (comma-separated)
-      --list         List active steps in order and exit
-      --last [N]     Open/print the Nth newest run report (default 1)
-      --full         Static full Bento report (every step, every change, full timings)
-      --md           Output report as GitHub-flavored Markdown
-      --json         Output structured JSON
-      --compact      Force compact Hero+KPI summary card
-      --full-card    Force full Bento summary card
-      --no-stay      Auto-exit after live run and print static Bento card (skip interactive report)
-  -v, --verbose      Stream raw command output directly to terminal
-      --plain        Pure 7-bit ASCII, no color, no TUI animation
-      --serial       Disable DAG parallelism (run one step at a time)
-      --touchid      Show Touch ID setup (add --enable to configure now)
-      --version      Print version and exit
-  -h, --help         Show this help
+  -n, --dry-run           Preview what would be updated without making changes
+  -i, --interactive       Launch native lane-grouped Step Picker, then interactive report
+      --only LIST         Run only matching step numbers or IDs/names (comma-separated)
+      --since DUR         Window for 'macup diff' (e.g. 7d, 2w, 24h)
+      --list              List active steps in order and exit
+      --last [N]          Open/print the Nth newest run report (default 1)
+      --full              Static full Bento report (every step, every change, full timings)
+      --md                Output GitHub-flavored Markdown
+      --json              Output structured JSON (works across subcommands)
+      --compact           Force compact Hero+KPI summary card
+      --full-card         Force full Bento summary card
+      --no-stay           Auto-exit after live run and print static Bento card
+  -v, --verbose           Stream raw command output directly to terminal
+      --plain             Pure 7-bit ASCII, no color, no TUI animation
+      --serial            Disable DAG parallelism
+      --version           Print version and exit
+  -h, --help              Show this help
 
-Config:  ~/.config/macup/config.toml  (add future custom tools via [[custom_steps]])
+Config:  ~/.config/macup/config.toml  (add custom tools via [[custom_steps]])
 State:   ~/.local/share/macup/        (runs/*.json, snapshot.json, Brewfile)
 Logs:    ~/Library/Logs/macup/
-`, title)
+`, config.Version)
+		return
+	}
+
+	theme := ui.NewTheme(mode)
+	w := termWidth() - 1
+	fmt.Println()
+	fmt.Println(ui.RenderShellMasthead(theme, config.Version, "UNIFIED SHELL", theme.TabActive, "", "Usage: macup [command] [options]", w))
+
+	cmds := []string{
+		theme.Cyan.Render(ui.PadRightRunes("(default)", 22, false)) + "Run DAG-parallel update → Interactive 7-Tab Report",
+		theme.Cyan.Render(ui.PadRightRunes("report [N]", 22, false)) + "Open Interactive 7-Tab Report for run #N (incl. Apps, History, : palette)",
+		theme.Cyan.Render(ui.PadRightRunes("check", 22, false)) + "Fast parallel read-only check of available updates (--dry-run)",
+		theme.Cyan.Render(ui.PadRightRunes("audit", 22, false)) + "Audit unmanaged /Applications, Sparkle feeds & stale nvm versions",
+		theme.Cyan.Render(ui.PadRightRunes("adopt [cask...]", 22, false)) + "Adopt unmanaged apps into Homebrew Cask (--all | --force | --dry-run)",
+		theme.Cyan.Render(ui.PadRightRunes("diff [A] [B]", 22, false)) + "Show coalesced changes across runs or --since 7d",
+		theme.Cyan.Render(ui.PadRightRunes("doctor", 22, false)) + "Environment & shell self-check (config, Touch ID, Zsh, Brew, Docker)",
+		theme.Cyan.Render(ui.PadRightRunes("snapshot", 22, false)) + "Export declarative snapshot.json + Brewfile",
+		theme.Cyan.Render(ui.PadRightRunes("providers", 22, false)) + "List built-in, auto-discovered, and config.toml providers",
+		theme.Cyan.Render(ui.PadRightRunes("history / last [N]", 22, false)) + "Browse recent runs or open run #N",
+		theme.Cyan.Render(ui.PadRightRunes("config [show|edit|init]", 22, false)) + "Inspect, create, or edit config.toml with TOML validation",
+		theme.Cyan.Render(ui.PadRightRunes("touchid [--enable]", 22, false)) + "Show or enable Touch ID first (password fallback) for sudo",
+		theme.Cyan.Render(ui.PadRightRunes("completion [zsh|install]", 22, false)) + "Generate or install native Zsh tab completions",
+	}
+	fmt.Println(ui.RenderTitledCard("Commands", "universal --json · --md · --plain", cmds, w, 0, theme.Border, theme.BorderFg, theme))
+
+	opts := []string{
+		theme.Bold.Render(ui.PadRightRunes("-i, --interactive", 22, false)) + "Native lane-grouped Step Picker → Live DAG → 7-Tab Report",
+		theme.Bold.Render(ui.PadRightRunes("-n, --dry-run", 22, false)) + "Preview updates without making changes",
+		theme.Bold.Render(ui.PadRightRunes("--only LIST", 22, false)) + "Run only matching step numbers or IDs/names (comma-separated)",
+		theme.Bold.Render(ui.PadRightRunes("--since DUR", 22, false)) + "Time window for 'macup diff' (e.g. 7d, 2w, 24h)",
+		theme.Bold.Render(ui.PadRightRunes("--full | --md | --json", 22, false)) + "Full Bento card, Markdown report, or structured JSON",
+		theme.Bold.Render(ui.PadRightRunes("--plain | --no-stay", 22, false)) + "Pure 7-bit ASCII mode or auto-exit after live run",
+		theme.Bold.Render(ui.PadRightRunes("-v | --serial", 22, false)) + "Stream raw command output or disable DAG parallelism",
+	}
+	fmt.Println(ui.RenderTitledCard("Options", "macup.toml · ~/.local/share/macup", opts, w, 0, theme.Border, theme.BorderFg, theme))
 }

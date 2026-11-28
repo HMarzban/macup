@@ -22,6 +22,9 @@ const (
 	tabAttention
 	tabSteps
 	tabLogs
+	tabApps
+	tabHistory
+	tabCount
 )
 
 type stepsSortMode int
@@ -60,9 +63,14 @@ type RetryExecResult struct {
 
 // ReportActions injects executable callbacks from cmd/macup without coupling ui to providers/runner.
 type ReportActions struct {
-	BuildAdoptExec func(appName, cask string, force bool) (tea.ExecCommand, *AdoptExecResult)
-	BuildRetryExec func(stepIDs []string) (tea.ExecCommand, *RetryExecResult)
-	PersistRun     func(rec *state.RunRecord)
+	BuildAdoptExec      func(appName, cask string, force bool) (tea.ExecCommand, *AdoptExecResult)
+	BuildBatchAdoptExec func(casks []string, force bool) (tea.ExecCommand, *BatchAdoptExecResult)
+	BuildRetryExec      func(stepIDs []string) (tea.ExecCommand, *RetryExecResult)
+	ScanApps            func(force bool) []state.UnmanagedApp
+	LoadHistory         func() []*state.RunRecord
+	RunDoctor           func() DoctorReport
+	PersistRun          func(rec *state.RunRecord)
+	PreloadedApps       []state.UnmanagedApp
 }
 
 type toastClearMsg struct{ seq int }
@@ -79,6 +87,7 @@ type confirmKind int
 const (
 	confirmNone confirmKind = iota
 	confirmAdopt
+	confirmBatchAdopt
 	confirmRetry
 	confirmRetryAll
 )
@@ -88,6 +97,7 @@ type confirmState struct {
 	prompt  string
 	appName string
 	cask    string
+	casks   []string
 	stepIDs []string
 }
 
@@ -99,19 +109,26 @@ type changeRow struct {
 	stepID  string
 }
 
-// ReportModel is the interactive 5-tab Bubble Tea report explorer.
+// ReportModel is the interactive 7-tab Bubble Tea report workspace.
 type ReportModel struct {
-	theme   Theme
-	rec     *state.RunRecord
-	digest  RunDigest
-	actions ReportActions
+	theme         Theme
+	rec           *state.RunRecord
+	digest        RunDigest
+	actions       ReportActions
+	viewingLatest bool
 
 	width  int
 	height int
 
-	activeTab reportTab
-	showHelp  bool
-	quitting  bool
+	activeTab   reportTab
+	showHelp    bool
+	showPalette bool
+	paletteIn   textinput.Model
+	paletteCur  int
+	showDoctor  bool
+	doctorLoading bool
+	doctorRep   DoctorReport
+	quitting    bool
 
 	// Toast & inline confirmation & search
 	toastText string
@@ -144,15 +161,33 @@ type ReportModel struct {
 	stepExpanded map[string]bool
 
 	// Tab 5: Logs
-	logsLoaded   bool
-	allLogs      []string
-	logsByStep   map[string][]string
-	logStepList  []string // "" for All steps, then each step.ID
-	logStepIdx   int
-	logScroll    int
-	logWrap      bool
-	logMatchIdx  []int
-	logCurMatch  int
+	logsLoaded  bool
+	allLogs     []string
+	logsByStep  map[string][]string
+	logStepList []string // "" for All steps, then each step.ID
+	logStepIdx  int
+	logScroll   int
+	logWrap     bool
+	logMatchIdx []int
+	logCurMatch int
+
+	// Tab 6: Apps Audit & Multi-Select Adopt
+	appsLoaded   bool
+	appsLoading  bool
+	appsList     []state.UnmanagedApp
+	appsRunning  map[string]bool
+	appsSelected map[string]bool
+	appsAdopted  map[string]bool
+	appsFilter   appsFilterMode
+	appsCursor   int
+	appsScroll   int
+
+	// Tab 7: History & Run Diff
+	histLoaded   bool
+	histRuns     []*state.RunRecord
+	histCursor   int
+	histScroll   int
+	histDiffMode bool
 }
 
 func NewReportModel(rec *state.RunRecord, theme Theme, width, height int, actions ReportActions) ReportModel {
@@ -200,21 +235,31 @@ func NewReportModel(rec *state.RunRecord, theme Theme, width, height int, action
 	}
 
 	m := ReportModel{
-		theme:        theme,
-		rec:          rec,
-		digest:       d,
-		actions:      actions,
-		width:        width,
-		height:       height,
-		activeTab:    tabOverview,
-		searchIn:     ti,
-		chgCollapsed: collapsed,
-		chgStepMap:   stepMap,
-		stepExpanded: make(map[string]bool),
-		logsLoaded:   hasInMem,
-		allLogs:      inMemAll,
-		logsByStep:   inMemByStep,
-		logStepList:  stepList,
+		theme:         theme,
+		rec:           rec,
+		digest:        d,
+		actions:       actions,
+		viewingLatest: true,
+		width:         width,
+		height:        height,
+		activeTab:     tabOverview,
+		paletteIn:     newPaletteInput(),
+		searchIn:      ti,
+		chgCollapsed:  collapsed,
+		chgStepMap:    stepMap,
+		stepExpanded:  make(map[string]bool),
+		logsLoaded:    hasInMem,
+		allLogs:       inMemAll,
+		logsByStep:    inMemByStep,
+		logStepList:   stepList,
+		appsLoaded:    len(actions.PreloadedApps) > 0,
+		appsList:      append([]state.UnmanagedApp(nil), actions.PreloadedApps...),
+		appsRunning:   make(map[string]bool),
+		appsSelected:  make(map[string]bool),
+		appsAdopted:   make(map[string]bool),
+	}
+	if m.appsLoaded {
+		m.appsRunning = detectRunningAppNames()
 	}
 	m.rebuildChangeRows()
 	return m
@@ -341,25 +386,8 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.res.Err == nil {
-			for i := range m.digest.AttentionItems {
-				it := &m.digest.AttentionItems[i]
-				if it.Kind == AttnSparkle && it.HomebrewCask == msg.res.Cask {
-					it.Resolved = true
-					it.ResolvedNote = "adopted into Homebrew Cask"
-				}
-			}
-			// Also remove from RunRecord's SparkleUpdates so scrollback receipt reflects resolution.
-			for si := range m.rec.Steps {
-				var kept []state.SparkleUpdate
-				for _, sp := range m.rec.Steps[si].SparkleUpdates {
-					if sp.HomebrewCask != msg.res.Cask {
-						kept = append(kept, sp)
-					}
-				}
-				m.rec.Steps[si].SparkleUpdates = kept
-			}
-			m.recomputeUnresolved()
-			if m.actions.PersistRun != nil && !m.rec.DryRun {
+			m.markCaskAdopted(msg.res.Cask)
+			if m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
 				m.actions.PersistRun(m.rec)
 			}
 			return m, m.setToast("✔ Adopted "+msg.res.AppName+" ("+msg.res.Cask+") into Homebrew Cask", false)
@@ -368,6 +396,43 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.setToast("Version mismatch for "+msg.res.AppName+" — press [a] then [f] to adopt with --force", true)
 		}
 		return m, m.setToast("Adopt failed for "+msg.res.AppName+": "+msg.res.Err.Error(), true)
+
+	case batchAdoptDoneMsg:
+		for _, cask := range msg.adopted {
+			m.markCaskAdopted(cask)
+		}
+		if len(msg.adopted) > 0 && m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
+			m.actions.PersistRun(m.rec)
+		}
+		if len(msg.adopted) > 0 && len(msg.failed) == 0 {
+			return m, m.setToast(fmt.Sprintf("✔ Adopted %d apps into Homebrew Cask", len(msg.adopted)), false)
+		}
+		if len(msg.adopted) > 0 {
+			return m, m.setToast(fmt.Sprintf("Adopted %d apps; %d failed (%s)", len(msg.adopted), len(msg.failed), strings.Join(msg.failed, ", ")), true)
+		}
+		if msg.err != nil {
+			return m, m.setToast("Batch adopt failed: "+msg.err.Error(), true)
+		}
+		return m, m.setToast("No apps were adopted", true)
+
+	case appsLoadedMsg:
+		m.appsLoading = false
+		m.appsLoaded = true
+		m.appsList = msg.apps
+		if msg.running != nil {
+			m.appsRunning = msg.running
+		}
+		return m, nil
+
+	case historyLoadedMsg:
+		m.histLoaded = true
+		m.histRuns = msg.runs
+		return m, nil
+
+	case doctorLoadedMsg:
+		m.doctorLoading = false
+		m.doctorRep = msg.report
+		return m, nil
 
 	case retryDoneMsg:
 		if msg.res == nil {
@@ -411,7 +476,7 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.rec.Result = "ok"
 			}
 			m.refreshDigestPreserveResolved()
-			if m.actions.PersistRun != nil && !m.rec.DryRun {
+			if m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
 				m.actions.PersistRun(m.rec)
 			}
 			if len(msg.res.Records) == 1 {
@@ -432,6 +497,23 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
+		// 0. Command Palette overlay mode (:)
+		if m.showPalette {
+			return m.handlePaletteKey(msg)
+		}
+
+		// 0b. Inline Doctor overlay mode
+		if m.showDoctor {
+			switch msg.String() {
+			case "esc", "q", "enter":
+				m.showDoctor = false
+			case "ctrl+c":
+				m.quitting = true
+				return m, tea.Quit
+			}
+			return m, nil
+		}
+
 		// 1. Help overlay mode
 		if m.showHelp {
 			switch msg.String() {
@@ -485,6 +567,34 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *ReportModel) markCaskAdopted(cask string) {
+	if cask == "" {
+		return
+	}
+	if m.appsAdopted == nil {
+		m.appsAdopted = make(map[string]bool)
+	}
+	m.appsAdopted[cask] = true
+	delete(m.appsSelected, cask)
+	for i := range m.digest.AttentionItems {
+		it := &m.digest.AttentionItems[i]
+		if it.Kind == AttnSparkle && it.HomebrewCask == cask {
+			it.Resolved = true
+			it.ResolvedNote = "adopted into Homebrew Cask"
+		}
+	}
+	for si := range m.rec.Steps {
+		var kept []state.SparkleUpdate
+		for _, sp := range m.rec.Steps[si].SparkleUpdates {
+			if sp.HomebrewCask != cask {
+				kept = append(kept, sp)
+			}
+		}
+		m.rec.Steps[si].SparkleUpdates = kept
+	}
+	m.recomputeUnresolved()
+}
+
 func (m *ReportModel) recomputeUnresolved() {
 	n := 0
 	for _, it := range m.digest.AttentionItems {
@@ -515,6 +625,17 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				return adoptDoneMsg{res: res}
 			})
+		case confirmBatchAdopt:
+			if m.actions.BuildBatchAdoptExec == nil {
+				return m, m.setToast("Batch adopt action unavailable in this mode", true)
+			}
+			execCmd, res := m.actions.BuildBatchAdoptExec(c.casks, false)
+			return m, tea.Exec(execCmd, func(err error) tea.Msg {
+				if err != nil && res.Err == nil {
+					res.Err = err
+				}
+				return batchAdoptDoneMsg{adopted: res.Adopted, failed: res.Failed, err: res.Err}
+			})
 		case confirmRetry, confirmRetryAll:
 			if m.actions.BuildRetryExec == nil {
 				return m, m.setToast("Retry action unavailable in this mode", true)
@@ -536,6 +657,16 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					res.Err = err
 				}
 				return adoptDoneMsg{res: res}
+			})
+		}
+		if c.kind == confirmBatchAdopt && m.actions.BuildBatchAdoptExec != nil {
+			m.confirm = confirmState{}
+			execCmd, res := m.actions.BuildBatchAdoptExec(c.casks, true)
+			return m, tea.Exec(execCmd, func(err error) tea.Msg {
+				if err != nil && res.Err == nil {
+					res.Err = err
+				}
+				return batchAdoptDoneMsg{adopted: res.Adopted, failed: res.Failed, err: res.Err}
 			})
 		}
 	}
@@ -560,8 +691,14 @@ func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "?":
 		m.showHelp = true
 		return m, nil
+	case ":":
+		m.showPalette = true
+		m.paletteCur = 0
+		m.paletteIn.SetValue("")
+		m.paletteIn.Focus()
+		return m, textinput.Blink
 
-	// Direct tab jumps
+	// Direct tab jumps (1-7)
 	case "1":
 		m.activeTab = tabOverview
 		return m, nil
@@ -578,22 +715,36 @@ func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.ensureLogsLoaded()
 		m.activeTab = tabLogs
 		return m, nil
+	case "6":
+		m.activeTab = tabApps
+		return m, m.ensureAppsLoadedCmd(false)
+	case "7":
+		m.activeTab = tabHistory
+		return m, m.ensureHistoryLoadedCmd()
 	case "tab", "right":
-		m.activeTab = (m.activeTab + 1) % 5
+		m.activeTab = (m.activeTab + 1) % tabCount
 		if m.activeTab == tabLogs {
 			m.ensureLogsLoaded()
+		} else if m.activeTab == tabApps {
+			return m, m.ensureAppsLoadedCmd(false)
+		} else if m.activeTab == tabHistory {
+			return m, m.ensureHistoryLoadedCmd()
 		}
 		return m, nil
 	case "shift+tab", "left":
-		m.activeTab = (m.activeTab + 4) % 5
+		m.activeTab = (m.activeTab + tabCount - 1) % tabCount
 		if m.activeTab == tabLogs {
 			m.ensureLogsLoaded()
+		} else if m.activeTab == tabApps {
+			return m, m.ensureAppsLoadedCmd(false)
+		} else if m.activeTab == tabHistory {
+			return m, m.ensureHistoryLoadedCmd()
 		}
 		return m, nil
 
 	// Global actions
 	case "/":
-		if m.activeTab == tabChanges || m.activeTab == tabSteps || m.activeTab == tabLogs {
+		if m.activeTab == tabChanges || m.activeTab == tabSteps || m.activeTab == tabLogs || m.activeTab == tabApps {
 			m.searching = true
 			m.searchIn.Focus()
 			return m, textinput.Blink
@@ -633,6 +784,10 @@ func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleStepsKey(msg)
 	case tabLogs:
 		return m.handleLogsKey(msg)
+	case tabApps:
+		return m.handleAppsKey(msg)
+	case tabHistory:
+		return m.handleHistoryKey(msg)
 	}
 	return m, nil
 }
@@ -991,7 +1146,11 @@ func (m ReportModel) View() string {
 		bodyH = 8
 	}
 
-	if m.showHelp {
+	if m.showPalette {
+		b.WriteString(m.renderPaletteOverlay(w, bodyH))
+	} else if m.showDoctor {
+		b.WriteString(m.renderDoctorOverlay(w, bodyH))
+	} else if m.showHelp {
 		b.WriteString(m.renderHelpOverlay(w, bodyH))
 	} else {
 		var body string
@@ -1006,6 +1165,10 @@ func (m ReportModel) View() string {
 			body = m.renderStepsTab(w, bodyH)
 		case tabLogs:
 			body = m.renderLogsTab(w, bodyH)
+		case tabApps:
+			body = m.renderAppsTab(w, bodyH)
+		case tabHistory:
+			body = m.renderHistoryTab(w, bodyH)
 		}
 		b.WriteString(body)
 	}
@@ -1018,13 +1181,9 @@ func (m ReportModel) View() string {
 
 func (m ReportModel) renderTopBar(w int) string {
 	ascii := m.theme.IsASCII()
-	narrow := w < 90
+	narrow := w < 102
 
-	// Line 1: Compact Hero Masthead with Verdict Pill + Duration + Host/macOS
-	brandGlyph := "✦"
-	if ascii {
-		brandGlyph = "*"
-	}
+	// Line 1: Shared persistent Masthead (identical to Step Picker & Live DAG Run!)
 	vGlyph, _ := m.theme.StatusGlyph(m.digest.VerdictStatus)
 	var pillSty lipgloss.Style
 	switch {
@@ -1038,23 +1197,39 @@ func (m ReportModel) renderTopBar(w int) string {
 		pillSty = m.theme.PillOK
 	}
 
-	left := " " + m.theme.Title.Render(brandGlyph+" macup "+m.rec.Version) + "  " +
-		m.theme.RenderPill(vGlyph+" "+m.digest.VerdictPillText, pillSty)
+	extra := ""
 	if m.rec.Parallel && m.digest.SpeedupRatio >= 1.15 && !narrow {
 		pTxt := fmt.Sprintf("∥ %.1f×", m.digest.SpeedupRatio)
 		if ascii {
 			pTxt = fmt.Sprintf("%.1fx", m.digest.SpeedupRatio)
 		}
-		left += " " + m.theme.RenderPill(pTxt, m.theme.PillPar)
+		extra = m.theme.RenderPill(pTxt, m.theme.PillPar)
 	}
 	meta := m.rec.Start.Format("Mon 02 Jan 15:04")
-	if m.rec.MacOS != "" && !narrow {
+	if m.rec.Host != "" && w >= 104 {
+		meta += " · " + m.rec.Host
+	}
+	if m.rec.MacOS != "" && w >= 86 {
 		meta += " · macOS " + m.rec.MacOS
 	}
-	right := m.theme.Dim.Render(SanitizeText(meta, ascii)) + " "
-	line1 := FitLineLeftRight(left, right, w)
+	line1 := RenderShellMasthead(m.theme, m.rec.Version, vGlyph+" "+m.digest.VerdictPillText, pillSty, extra, meta, w)
 
-	// Line 2: 5-Tab Bar with semantic badge counts
+	// Line 2: Unified 7-Tab Bar with semantic badge counts
+	appsBadge := ""
+	if m.appsLoaded && len(m.appsList) > 0 {
+		rem := 0
+		for _, a := range m.appsList {
+			if a.HomebrewCask == "" || !m.appsAdopted[a.HomebrewCask] {
+				rem++
+			}
+		}
+		appsBadge = fmt.Sprintf("(%d)", rem)
+	}
+	histBadge := ""
+	if m.histLoaded && len(m.histRuns) > 0 {
+		histBadge = fmt.Sprintf("(%d)", len(m.histRuns))
+	}
+
 	tabSpec := []struct {
 		id    reportTab
 		wide  string
@@ -1078,39 +1253,35 @@ func (m ReportModel) renderTopBar(w int) string {
 			}
 			return m.theme.Green
 		}()},
-		{tabSteps, "4 Steps", "4 Steps", fmt.Sprintf("(%d)", len(m.rec.Steps)), m.theme.Dim},
+		{tabSteps, "4 Steps", "4 Step", fmt.Sprintf("(%d)", len(m.rec.Steps)), m.theme.Dim},
 		{tabLogs, "5 Logs", "5 Log", "", m.theme.Dim},
+		{tabApps, "6 Apps", "6 Apps", appsBadge, m.theme.Cyan},
+		{tabHistory, "7 History", "7 Hist", histBadge, m.theme.Dim},
 	}
 
+	compact := w < 82
 	var tabs []string
 	for _, ts := range tabSpec {
 		lbl := ts.wide
 		if narrow {
 			lbl = ts.short
 		}
-		if ts.badge != "" {
-			lbl += " " + ts.badge
-		}
+		showBadge := ts.badge != "" && !compact
 		if ts.id == m.activeTab {
+			if showBadge {
+				lbl += " " + ts.badge
+			}
 			tabs = append(tabs, m.theme.RenderPill(lbl, m.theme.TabActive))
 		} else {
-			base := ts.wide
-			if narrow {
-				base = ts.short
-			}
-			if ts.badge != "" {
-				tabs = append(tabs, " "+m.theme.TabInactive.Render(base)+" "+ts.bSty.Render(ts.badge)+" ")
+			if showBadge {
+				tabs = append(tabs, " "+m.theme.TabInactive.Render(lbl)+" "+ts.bSty.Render(ts.badge))
 			} else {
-				tabs = append(tabs, " "+m.theme.TabInactive.Render(base)+" ")
+				tabs = append(tabs, " "+m.theme.TabInactive.Render(lbl))
 			}
 		}
 	}
 	line2 := " " + strings.Join(tabs, " ")
-	hCh := "─"
-	if ascii {
-		hCh = "-"
-	}
-	line3 := m.theme.Border.Render(strings.Repeat(hCh, w))
+	line3 := RenderRule(m.theme, w)
 	return line1 + "\n" + line2 + "\n" + line3
 }
 
@@ -1608,26 +1779,26 @@ func (m ReportModel) renderLogsTab(w, bodyH int) string {
 
 func (m ReportModel) renderHelpOverlay(w, bodyH int) string {
 	lines := []string{
-		m.theme.LaneHdr.Render("NAVIGATION"),
-		"  1–5 / Tab         Switch report tabs (Overview, Changes, Attention, Steps, Logs)",
+		m.theme.LaneHdr.Render("GLOBAL NAVIGATION"),
+		"  1–7 / Tab         Switch tabs (Overview, Changes, Attention, Steps, Logs, Apps, History)",
 		"  ↑/↓ or j/k        Move cursor or scroll viewport",
 		"  PgUp/PgDn, g/G    Page scroll or jump to top / bottom",
-		"  Enter / Space     Drill in, expand drawer, or collapse group",
-		"  /                 Live filter (Changes, Steps, Logs); Esc clears",
+		"  Enter / Space     Inspect, expand drawer, toggle group, or select app",
+		"  /                 Live filter (Changes, Steps, Logs, Apps); Esc clears",
+		"  :                 Open fuzzy Command Palette (jump to doctor, diff, tabs, actions)",
 		"",
 		m.theme.LaneHdr.Render("INTERACTIVE ACTIONS"),
-		"  a                 Adopt / upgrade selected Sparkle app via Homebrew Cask (Attention)",
-		"  r / R             Retry selected step / retry all failed steps (Attention, Steps)",
+		"  a / A             Adopt selected app(s) via Homebrew Cask (Attention, Apps) / select all",
+		"  r / R             Retry step / retry all issues (Attention, Steps) or rescan Apps",
+		"  d                 Toggle multi-run Changelog Diff (History tab)",
 		"  o                 Open macOS Software Update (or Sparkle download URL)",
 		"  l                 Jump directly to the selected step's logs",
-		"  c                 Copy full Markdown report to clipboard (pbcopy)",
-		"  y                 Copy selected fix command or change line",
+		"  c / y             Copy full Markdown report / copy selected fix command",
 		"  e                 Open full log file in $PAGER (less)",
-		"  s / f             Sort / filter steps (Steps tab); [ / ] switch step (Logs tab)",
-		"  E                 Expand / collapse all groups (Changes tab)",
-		"  q / Esc           Exit and print compact summary receipt",
+		"  s / f             Sort / filter (Steps, Apps); [ / ] switch step (Logs); E toggle all (Changes)",
+		"  q / Esc           Exit to compact 7-line Scrollback Receipt",
 	}
-	return padToHeight(RenderTitledCard("Keyboard Shortcuts", "press ? or Esc to close", lines, w, bodyH-2, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme), bodyH)
+	return padToHeight(RenderTitledCard("Unified macup Shell — Keyboard Shortcuts", "press ? or Esc to close", lines, w, bodyH-2, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme), bodyH)
 }
 
 func (m ReportModel) renderBottomBar(w int) string {
@@ -1649,15 +1820,19 @@ func (m ReportModel) renderBottomBar(w int) string {
 	var hints string
 	switch m.activeTab {
 	case tabOverview:
-		hints = "1-5 tabs · ↑/↓ scroll · Enter inspect · c copy md · o Software Update · ? help · q quit"
+		hints = "1–7 tabs · ↑/↓ scroll · Enter inspect · : palette · c copy md · ? help · q receipt"
 	case tabChanges:
-		hints = "1-5 tabs · ↑/↓ nav · Enter toggle · E all · / filter · l logs · y copy · q quit"
+		hints = "1–7 tabs · ↑/↓ nav · Enter toggle · E all · / filter · l logs · : palette · q receipt"
 	case tabAttention:
-		hints = "1-5 tabs · ↑/↓ nav · a adopt · r retry · o settings · l logs · y copy fix · q quit"
+		hints = "1–7 tabs · ↑/↓ nav · a adopt · r retry · o settings · l logs · : palette · q receipt"
 	case tabSteps:
-		hints = "1-5 tabs · ↑/↓ nav · Enter drawer · s sort · f filter · r retry · l logs · q quit"
+		hints = "1–7 tabs · ↑/↓ nav · Enter drawer · s sort · f filter · r retry · : palette · q receipt"
 	case tabLogs:
-		hints = "1-5 tabs · [/] step · ↑/↓ scroll · / search · n/N match · w wrap · e pager · q quit"
+		hints = "1–7 tabs · [/] step · ↑/↓ scroll · / search · n/N match · w wrap · e pager · q receipt"
+	case tabApps:
+		hints = "1–7 tabs · Space select · A all · a adopt · f filter · / search · R rescan · : palette · q receipt"
+	case tabHistory:
+		hints = "1–7 tabs · ↑/↓ nav · Enter open run · d changelog diff · : palette · q receipt"
 	}
 	return " " + m.theme.Subtle.Render(ClipRunes(SanitizeText(hints, ascii), w-2, ascii))
 }

@@ -10,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/harvey/macup/internal/engine"
 	"github.com/harvey/macup/internal/state"
 )
 
@@ -168,5 +169,159 @@ func TestRenderReportMarkdownAndValidJSON(t *testing.T) {
 	var roundtrip state.RunRecord
 	if err := json.Unmarshal(raw, &roundtrip); err != nil {
 		t.Fatalf("json unmarshal failed: %v", err)
+	}
+}
+
+func TestPickerModelNavigationAndSelection(t *testing.T) {
+	steps := []*engine.Step{
+		{ID: "brew-update", Name: "Homebrew update", ShortName: "Homebrew update", Lane: state.LaneBrew},
+		{ID: "brew-upgrade", Name: "Homebrew upgrade", ShortName: "Homebrew upgrade", Lane: state.LaneBrew},
+		{ID: "rust", Name: "Rust", ShortName: "Rust", Lane: state.LaneToolchains},
+		{ID: "apps-audit", Name: "Apps audit", ShortName: "Apps audit", Lane: state.LaneSystem},
+	}
+	pm := NewPickerModel(PickerConfig{
+		Theme:  NewTheme(ModeASCII),
+		Steps:  steps,
+		Est:    map[string]int{"brew-upgrade": 60, "rust": 12},
+		Host:   "MacBook Pro",
+		MacOS:  "27.2.1",
+		Width:  104,
+		Height: 34,
+	})
+	// View renders cleanly at wide and narrow widths with pure ASCII
+	v := pm.View()
+	if !strings.Contains(v, "INTERACTIVE PICKER") || strings.Contains(v, "\x1b") {
+		t.Fatalf("unexpected ASCII picker render:\n%s", v)
+	}
+	// Toggle step 0 off via Space
+	nm, _ := pm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	pm = nm.(PickerModel)
+	if pm.Selected()["brew-update"] {
+		t.Fatalf("expected brew-update toggled off")
+	}
+	// Toggle lane 1 (Brew) on via '1'
+	nm, _ = pm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
+	pm = nm.(PickerModel)
+	if !pm.Selected()["brew-update"] || !pm.Selected()["brew-upgrade"] {
+		t.Fatalf("expected brew lane toggled back on")
+	}
+	// Press 'n' (none) -> Enter should NOT confirm with 0 selected
+	nm, _ = pm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	pm = nm.(PickerModel)
+	nm, _ = pm.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	pm = nm.(PickerModel)
+	if pm.Confirmed() {
+		t.Fatalf("picker must not confirm when 0 steps are selected")
+	}
+	// Press 'a' (all) -> Enter confirms
+	nm, _ = pm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	pm = nm.(PickerModel)
+	nm, _ = pm.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	pm = nm.(PickerModel)
+	if !pm.Confirmed() || len(pm.Selected()) != 4 {
+		t.Fatalf("expected picker confirmed with 4 steps, got confirmed=%v sel=%v", pm.Confirmed(), pm.Selected())
+	}
+}
+
+func TestSevenTabReportAppsHistoryAndCommandPalette(t *testing.T) {
+	rec := sampleRunRecord()
+	older := sampleRunRecord()
+	older.Start = rec.Start.Add(-24 * time.Hour)
+	older.TotalChanges = 1
+
+	apps := []state.UnmanagedApp{
+		{Name: "iTerm", Version: "3.7.7", Latest: "3.7.9", Outdated: true, HasSparkle: true, HomebrewCask: "iterm2"},
+		{Name: "Blender", Version: "5.2.2", HomebrewCask: "blender"},
+	}
+
+	actions := ReportActions{
+		PreloadedApps: apps,
+		LoadHistory:   func() []*state.RunRecord { return []*state.RunRecord{rec, older} },
+		RunDoctor: func() DoctorReport {
+			return DoctorReport{
+				Checks:  []DoctorCheck{{Name: "Config", Status: state.StatusOK, Detail: "Valid TOML"}},
+				Healthy: 1,
+			}
+		},
+	}
+
+	m := NewReportModel(rec, NewTheme(ModeColor), 104, 36, actions)
+
+	// Tab 6 (Apps): select first app, verify view and batchAdoptDoneMsg syncs Attention!
+	nm, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'6'}})
+	m = nm.(ReportModel)
+	if !strings.Contains(m.View(), "Apps Audit & Homebrew Adoption") || !strings.Contains(m.View(), "iterm2") {
+		t.Fatalf("expected Tab 6 Apps view with iterm2:\n%s", m.View())
+	}
+	nm, _ = m.Update(batchAdoptDoneMsg{adopted: []string{"iterm2"}})
+	m = nm.(ReportModel)
+	if m.digest.UnresolvedAttn != 0 || !m.appsAdopted["iterm2"] {
+		t.Fatalf("expected batch adopt to resolve attention & mark app adopted (unres=%d)", m.digest.UnresolvedAttn)
+	}
+
+	// Tab 7 (History): load runs, toggle diff ('d'), verify RenderDiffCard renders!
+	nm, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'7'}})
+	m = nm.(ReportModel)
+	if cmd != nil {
+		nm, _ = m.Update(cmd())
+		m = nm.(ReportModel)
+	}
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	m = nm.(ReportModel)
+	if !strings.Contains(m.View(), "macup diff") {
+		t.Fatalf("expected Tab 7 History diff card after pressing 'd':\n%s", m.View())
+	}
+
+	// Command Palette (:) -> type "doctor" -> Enter -> doctorLoadedMsg renders Doctor overlay!
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{':'}})
+	m = nm.(ReportModel)
+	if !m.showPalette || !strings.Contains(m.View(), "Command Palette") {
+		t.Fatalf("expected Command Palette overlay after ':'")
+	}
+	for _, r := range "doctor" {
+		nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = nm.(ReportModel)
+	}
+	nm, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = nm.(ReportModel)
+	if cmd != nil {
+		nm, _ = m.Update(cmd())
+		m = nm.(ReportModel)
+	}
+	if !m.showDoctor || !strings.Contains(m.View(), "macup doctor") {
+		t.Fatalf("expected inline Doctor overlay from Command Palette:\n%s", m.View())
+	}
+}
+
+func TestDoctorAndDiffCardASCIIPurityAndWidths(t *testing.T) {
+	rep := DoctorReport{
+		Checks: []DoctorCheck{
+			{Name: "Touch ID for sudo", Status: state.StatusWarn, Detail: "Off — sudo prompts for password", Fix: "macup touchid --enable"},
+			{Name: "Homebrew", Status: state.StatusOK, Detail: "7.0.17 · 276 formulae · 20 casks"},
+		},
+		DurationMs: 420,
+		Healthy:    1,
+		Warnings:   1,
+	}
+	diff := state.ComputeRunDiff([]*state.RunRecord{sampleRunRecord()}, 1, 1)
+	for _, w := range []int{60, 76, 100} {
+		for _, out := range []string{
+			RenderDoctorCard(rep, w, NewTheme(ModeASCII)),
+			RenderDiffCard(diff, "", w, true, NewTheme(ModeASCII)),
+		} {
+			if strings.Contains(out, "\x1b") {
+				t.Fatalf("width=%d: ASCII card contained ANSI escapes", w)
+			}
+			for i, r := range out {
+				if r != '\n' && (r < 0x20 || r > 0x7e) {
+					t.Fatalf("width=%d: non-ASCII rune %U at byte %d", w, r, i)
+				}
+			}
+			for lnIdx, ln := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+				if gotW := lipgloss.Width(ln); gotW != w {
+					t.Errorf("width=%d line %d: got %d cols, want %d:\n%s", w, lnIdx, gotW, w, ln)
+				}
+			}
+		}
 	}
 }

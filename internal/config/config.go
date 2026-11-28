@@ -10,7 +10,7 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-const Version = "4.0.0"
+const Version = "4.1.0"
 
 // CustomStep allows users to declaratively register any future tool or repo
 // in ~/.config/macup/config.toml without modifying code or recompiling.

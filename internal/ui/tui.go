@@ -443,32 +443,40 @@ func (m TUIModel) View() string {
 		elapsed = m.runRec.DurationSec
 	}
 
-	titleParts := []string{"✦ macup " + config.Version, m.runStart.Format("Mon 02 Jan 15:04")}
-	if m.host != "" {
-		titleParts = append(titleParts, m.host)
+	var metaParts []string
+	metaParts = append(metaParts, m.runStart.Format("Mon 02 Jan 15:04"))
+	if m.host != "" && w >= 92 {
+		metaParts = append(metaParts, m.host)
 	}
 	if m.macos != "" {
-		titleParts = append(titleParts, "macOS "+m.macos)
-	}
-	titleLine := m.theme.Title.Render(SanitizeText(strings.Join(titleParts, " · "), m.theme.IsASCII()))
-	badges := ""
-	if m.dryRun {
-		badges += "  " + m.theme.RenderPill("DRY RUN", m.theme.PillDryTag)
-	}
-	switch {
-	case m.cancelling:
-		badges += "  " + m.theme.RenderPill("STOPPING…", m.theme.PillWarn)
-	case m.finalizing:
-		badges += "  " + m.theme.Cyan.Render(m.spinner.View()+" finalizing report…")
-	case runningN > 1:
-		badges += "  " + m.theme.RenderPill(fmt.Sprintf("∥ %d parallel", runningN), m.theme.PillPar)
-	case runningN == 1:
-		badges += "  " + m.theme.Cyan.Render("● 1 running")
-	case m.done:
-		badges += "  " + m.theme.RenderPill("✔ FINISHED", m.theme.PillOK)
+		metaParts = append(metaParts, "macOS "+m.macos)
 	}
 
-	bar := RenderProgressBar(doneN, selN, 26, m.theme)
+	var statusPill string
+	var statusStyle lipgloss.Style
+	switch {
+	case m.cancelling:
+		statusPill, statusStyle = "STOPPING…", m.theme.PillWarn
+	case m.finalizing:
+		statusPill, statusStyle = m.spinner.View()+" FINALIZING…", m.theme.TabActive
+	case runningN > 1:
+		statusPill, statusStyle = fmt.Sprintf("∥ %d PARALLEL", runningN), m.theme.PillPar
+	case runningN == 1:
+		statusPill, statusStyle = "● 1 RUNNING", m.theme.TabActive
+	case m.done:
+		statusPill, statusStyle = "✔ FINISHED", m.theme.PillOK
+	default:
+		statusPill, statusStyle = "STARTING…", m.theme.TabActive
+	}
+	extra := ""
+	if m.dryRun {
+		extra = m.theme.RenderPill("DRY RUN", m.theme.PillDryTag)
+	}
+
+	b.WriteString(RenderShellMasthead(m.theme, config.Version, statusPill, statusStyle, extra, strings.Join(metaParts, " · "), w))
+	b.WriteString("\n")
+
+	// Unified Progress Rail right beneath Masthead (matches Report's Tab Rail height for zero-jump transition!)
 	etaStr := ""
 	if !m.done && m.estTotal > 0 {
 		rem := m.estTotal - elapsed
@@ -476,20 +484,21 @@ func (m TUIModel) View() string {
 			etaStr = " · " + FormatEst(rem) + " left"
 		}
 	}
-	progLine := fmt.Sprintf("%s  %s  %s",
-		bar,
+	rightProg := fmt.Sprintf("%s  %s ",
 		m.theme.Bold.Render(fmt.Sprintf("%d/%d", doneN, selN)),
-		m.theme.Dim.Render(fmt.Sprintf("· %s elapsed%s · log %s", FormatDur(elapsed), etaStr, m.logShort)),
+		m.theme.Dim.Render(SanitizeText(fmt.Sprintf("· %s elapsed%s · log %s", FormatDur(elapsed), etaStr, m.logShort), m.theme.IsASCII())),
 	)
-
-	hdrStyle := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		Width(w - 2).
-		Padding(0, 1)
-	if m.theme.Mode == ModeColor {
-		hdrStyle = hdrStyle.BorderForeground(m.theme.BorderFg)
+	barW := w - lipgloss.Width(rightProg) - 4
+	if barW < 12 {
+		barW = 12
 	}
-	b.WriteString(hdrStyle.Render(titleLine + badges + "\n" + progLine))
+	if barW > 46 {
+		barW = 46
+	}
+	bar := RenderProgressBar(doneN, selN, barW, m.theme)
+	b.WriteString(FitLineLeftRight(" "+bar, rightProg, w))
+	b.WriteString("\n")
+	b.WriteString(RenderRule(m.theme, w))
 	b.WriteString("\n")
 
 	vis := m.visibleRows()

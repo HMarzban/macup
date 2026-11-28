@@ -1,0 +1,388 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/BurntSushi/toml"
+	"github.com/harvey/macup/internal/config"
+	"github.com/harvey/macup/internal/providers"
+	"github.com/harvey/macup/internal/runner"
+	"github.com/harvey/macup/internal/state"
+	"github.com/harvey/macup/internal/ui"
+)
+
+func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, brew *providers.BrewEnv) ui.DoctorReport {
+	start := time.Now()
+	checks := make([]ui.DoctorCheck, 8)
+	var wg sync.WaitGroup
+
+	// 0. Binary & version
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		exe, _ := os.Executable()
+		if exe == "" {
+			exe = "macup"
+		}
+		checks[0] = ui.DoctorCheck{
+			Name:   "Binary & version",
+			Status: state.StatusOK,
+			Detail: fmt.Sprintf("v%s · %s", config.Version, state.ShortPath(exe)),
+		}
+	}()
+
+	// 1. Config TOML
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if _, err := os.Stat(cfg.ConfigPath); os.IsNotExist(err) {
+			checks[1] = ui.DoctorCheck{
+				Name:   "Config (config.toml)",
+				Status: state.StatusOK,
+				Detail: fmt.Sprintf("Built-in defaults (no file at %s)", state.ShortPath(cfg.ConfigPath)),
+				Fix:    "macup config init",
+			}
+			return
+		}
+		var tmp config.Config
+		if _, err := toml.DecodeFile(cfg.ConfigPath, &tmp); err != nil {
+			checks[1] = ui.DoctorCheck{
+				Name:   "Config (config.toml)",
+				Status: state.StatusFail,
+				Detail: fmt.Sprintf("Invalid TOML: %v", err),
+				Fix:    "macup config edit",
+			}
+			return
+		}
+		checks[1] = ui.DoctorCheck{
+			Name:   "Config (config.toml)",
+			Status: state.StatusOK,
+			Detail: fmt.Sprintf("Valid TOML · fetch_jobs=%d · max_parallel=%d · nvm_prune=%v · touchid=%v",
+				cfg.FetchJobs, cfg.MaxParallelSteps, cfg.NvmPruneOld, cfg.PreferTouchID),
+		}
+	}()
+
+	// 2. Touch ID for sudo
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if runner.TouchIDEnabled(cfg.PAMDir) {
+			checks[2] = ui.DoctorCheck{
+				Name:   "Touch ID for sudo",
+				Status: state.StatusOK,
+				Detail: "Active in /etc/pam.d/sudo_local (Touch ID first, password fallback)",
+			}
+		} else {
+			checks[2] = ui.DoctorCheck{
+				Name:   "Touch ID for sudo",
+				Status: state.StatusWarn,
+				Detail: "Off — sudo prompts for password instead of Touch ID",
+				Fix:    "macup touchid --enable",
+			}
+		}
+	}()
+
+	// 3. Shell PATH & Zsh completion
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		pathEntries := strings.Split(os.Getenv("PATH"), ":")
+		seen := make(map[string]int)
+		dups := 0
+		for _, p := range pathEntries {
+			if p == "" {
+				continue
+			}
+			seen[p]++
+			if seen[p] == 2 {
+				dups++
+			}
+		}
+		compPath, compOK := findZshCompletion()
+		switch {
+		case dups == 0 && compOK:
+			checks[3] = ui.DoctorCheck{
+				Name:   "PATH & Zsh completion",
+				Status: state.StatusOK,
+				Detail: fmt.Sprintf("PATH clean (%d entries) · completion installed (%s)", len(seen), state.ShortPath(compPath)),
+			}
+		case !compOK && dups > 0:
+			checks[3] = ui.DoctorCheck{
+				Name:   "PATH & Zsh completion",
+				Status: state.StatusWarn,
+				Detail: fmt.Sprintf("%d duplicate PATH entries · _macup zsh completion not installed", dups),
+				Fix:    "macup completion install",
+			}
+		case !compOK:
+			checks[3] = ui.DoctorCheck{
+				Name:   "PATH & Zsh completion",
+				Status: state.StatusWarn,
+				Detail: fmt.Sprintf("PATH clean (%d entries) · _macup zsh completion not installed yet", len(seen)),
+				Fix:    "macup completion install",
+			}
+		default:
+			checks[3] = ui.DoctorCheck{
+				Name:   "PATH & Zsh completion",
+				Status: state.StatusWarn,
+				Detail: fmt.Sprintf("%d duplicate PATH entries (add 'typeset -U path PATH' to ~/.zshrc)", dups),
+			}
+		}
+	}()
+
+	// 4. Homebrew & Caskroom
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if brew == nil {
+			checks[4] = ui.DoctorCheck{
+				Name:   "Homebrew & Caskroom",
+				Status: state.StatusFail,
+				Detail: "brew binary not found in PATH or standard prefixes",
+			}
+			return
+		}
+		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		ver := "installed"
+		if out, err := exec.CommandContext(cctx, brew.Bin, "--version").Output(); err == nil {
+			first := strings.SplitN(strings.TrimSpace(string(out)), "\n", 2)[0]
+			ver = strings.TrimPrefix(first, "Homebrew ")
+		}
+		cellarN := countDirEntries(filepath.Join(brew.Prefix, "Cellar"))
+		caskN := countDirEntries(filepath.Join(brew.Prefix, "Caskroom"))
+		checks[4] = ui.DoctorCheck{
+			Name:   "Homebrew & Caskroom",
+			Status: state.StatusOK,
+			Detail: fmt.Sprintf("Homebrew %s · %d formulae · %d casks (%s)", ver, cellarN, caskN, brew.Prefix),
+		}
+	}()
+
+	// 5. Docker / OrbStack & Containers
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if cfg.SkipDocker {
+			checks[5] = ui.DoctorCheck{
+				Name:   "Docker / OrbStack",
+				Status: state.StatusOK,
+				Detail: "Skipped (skip_docker = true)",
+			}
+			return
+		}
+		if _, err := exec.LookPath("docker"); err != nil {
+			checks[5] = ui.DoctorCheck{
+				Name:   "Docker / OrbStack",
+				Status: state.StatusOK,
+				Detail: "Docker CLI not installed (optional)",
+			}
+			return
+		}
+		cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		if err := exec.CommandContext(cctx, "docker", "info", "--format", "{{.Name}}").Run(); err != nil {
+			checks[5] = ui.DoctorCheck{
+				Name:   "Docker / OrbStack",
+				Status: state.StatusWarn,
+				Detail: "Docker daemon is not running",
+				Fix:    "open -a OrbStack",
+			}
+			return
+		}
+		det := "Engine up"
+		if cfg.SupabaseFilter != "" {
+			if out, err := exec.CommandContext(cctx, "docker", "ps", "-a", "--filter", "name="+cfg.SupabaseFilter, "--format", "{{.State}}").Output(); err == nil {
+				lines := nonEmptyLines(string(out))
+				running := 0
+				for _, l := range lines {
+					if strings.EqualFold(l, "running") {
+						running++
+					}
+				}
+				if len(lines) > 0 {
+					det = fmt.Sprintf("Engine up · %d/%d %s containers running", running, len(lines), cfg.SupabaseFilter)
+				}
+			}
+		}
+		checks[5] = ui.DoctorCheck{
+			Name:   "Docker / OrbStack",
+			Status: state.StatusOK,
+			Detail: det,
+		}
+	}()
+
+	// 6. State, Snapshot & Lock health
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		runs := store.ListRunFiles()
+		snapAge := "not generated yet"
+		if info, err := os.Stat(store.SnapshotPath()); err == nil {
+			snapAge = fmt.Sprintf("updated %s ago", humanAge(time.Since(info.ModTime())))
+		}
+		if _, err := os.Stat(store.LockPath()); err == nil {
+			checks[6] = ui.DoctorCheck{
+				Name:   "State & snapshot",
+				Status: state.StatusWarn,
+				Detail: fmt.Sprintf("macup.lock present · %d saved runs · snapshot %s", len(runs), snapAge),
+			}
+			return
+		}
+		checks[6] = ui.DoctorCheck{
+			Name:   "State & snapshot",
+			Status: state.StatusOK,
+			Detail: fmt.Sprintf("%d saved runs · snapshot.json %s · no stale lock", len(runs), snapAge),
+		}
+	}()
+
+	// 7. Unmanaged /Applications drift (fast local check — no network stall!)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		apps := providers.ScanUnmanagedApps(ctx, r, cfg, brew, false)
+		adoptable := 0
+		for _, a := range apps {
+			if a.HomebrewCask != "" {
+				adoptable++
+			}
+		}
+		// Check latest run for cached Sparkle outdated count so doctor stays sub-second!
+		outdated := 0
+		if lastRec, err := store.LoadRun(1); err == nil {
+			for _, st := range lastRec.Steps {
+				outdated += len(st.SparkleUpdates)
+			}
+		}
+		if outdated > 0 {
+			checks[7] = ui.DoctorCheck{
+				Name:   "Unmanaged apps",
+				Status: state.StatusWarn,
+				Detail: fmt.Sprintf("%d outdated Sparkle apps · %d unmanaged (%d adoptable via Homebrew)", outdated, len(apps), adoptable),
+				Fix:    "macup adopt --dry-run (or press 6 in macup report)",
+			}
+			return
+		}
+		checks[7] = ui.DoctorCheck{
+			Name:   "Unmanaged apps",
+			Status: state.StatusOK,
+			Detail: fmt.Sprintf("%d unmanaged apps (%d adoptable into Homebrew Cask)", len(apps), adoptable),
+		}
+	}()
+
+	wg.Wait()
+
+	rep := ui.DoctorReport{
+		Checks:     checks,
+		DurationMs: time.Since(start).Milliseconds(),
+	}
+	for _, c := range checks {
+		switch c.Status {
+		case state.StatusFail:
+			rep.Failures++
+		case state.StatusWarn:
+			rep.Warnings++
+		default:
+			rep.Healthy++
+		}
+	}
+	return rep
+}
+
+func cmdDoctor(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, brew *providers.BrewEnv, fl cliFlags) int {
+	rep := runDoctorReport(ctx, cfg, store, r, brew)
+	if fl.jsonOut {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(rep)
+		if rep.Failures > 0 {
+			return 1
+		}
+		return 0
+	}
+	if fl.md {
+		var b strings.Builder
+		fmt.Fprintf(&b, "# macup doctor (%d/%d healthy)\n\n", rep.Healthy, len(rep.Checks))
+		b.WriteString("| Check | Status | Details |\n|---|---|---|\n")
+		for _, c := range rep.Checks {
+			fmt.Fprintf(&b, "| %s | %s | %s |\n", c.Name, c.Status, c.Detail)
+		}
+		fmt.Print(b.String())
+		if rep.Failures > 0 {
+			return 1
+		}
+		return 0
+	}
+
+	mode := detectRenderMode(fl)
+	theme := ui.NewTheme(mode)
+	w := termWidth() - 1
+	pillTxt := fmt.Sprintf("✔ %d/%d HEALTHY", rep.Healthy, len(rep.Checks))
+	pillSty := theme.PillOK
+	if rep.Failures > 0 {
+		pillTxt = fmt.Sprintf("✘ %d FAILURES", rep.Failures)
+		pillSty = theme.PillFail
+	} else if rep.Warnings > 0 {
+		pillTxt = fmt.Sprintf("! %d WARNINGS", rep.Warnings)
+		pillSty = theme.PillWarn
+	}
+	meta := fmt.Sprintf("%s · macOS %s", readHostName(), readMacOSVersion())
+	fmt.Println()
+	fmt.Println(ui.RenderShellMasthead(theme, config.Version, pillTxt, pillSty, "", meta, w))
+	fmt.Println(ui.RenderDoctorCard(rep, w, theme))
+	shellTip := []string{
+		theme.Dim.Render("Zsh completion  ") + theme.Cyan.Render("macup completion install") +
+			theme.Dim.Render(ui.SanitizeText("  ·  Config: ", theme.IsASCII())) + theme.Cyan.Render("macup config edit"),
+		theme.Dim.Render("Changelog diff  ") + theme.Cyan.Render("macup diff --since 7d") +
+			theme.Dim.Render(ui.SanitizeText("     ·  Report: ", theme.IsASCII())) + theme.Cyan.Render("macup report"),
+	}
+	fmt.Println(ui.RenderTitledCard("Shell Integration", "v"+config.Version, shellTip, w, 0, theme.Border, theme.BorderFg, theme))
+
+	if rep.Failures > 0 {
+		return 1
+	}
+	return 0
+}
+
+func countDirEntries(dir string) int {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), ".") {
+			n++
+		}
+	}
+	return n
+}
+
+func nonEmptyLines(s string) []string {
+	var out []string
+	for _, l := range strings.Split(s, "\n") {
+		if t := strings.TrimSpace(l); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func humanAge(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	}
+	if d < 24*time.Hour {
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	return fmt.Sprintf("%dd", int(d.Hours()/24))
+}
