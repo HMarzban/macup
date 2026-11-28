@@ -500,7 +500,8 @@ func LoadStepLogsFromFile(logPath string) (all []string, byStep map[string][]str
 	for sc.Scan() {
 		line := sc.Text()
 		// Stop before the appended static ASCII report card at the bottom of the log.
-		if strings.HasPrefix(line, " +- macup ") || strings.HasPrefix(line, " +--") || strings.HasPrefix(line, " ╭") {
+		trimL := strings.TrimLeft(line, " ")
+		if strings.HasPrefix(trimL, "+- macup ") || strings.HasPrefix(trimL, "+--") || strings.HasPrefix(trimL, "╭") {
 			break
 		}
 		all = append(all, line)

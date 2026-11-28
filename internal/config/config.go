@@ -97,6 +97,7 @@ type Config struct {
 	MASTimeoutSec     int  `toml:"mas_timeout_sec"`
 
 	// Safety, Behaviour & UX
+	Icons              string         `toml:"icons"`                // "auto" | "nerd" | "unicode" | "ascii"
 	PreferTouchID      bool           `toml:"prefer_touchid"`       // default true: Touch ID first, password fallback
 	DeferRunningApps   bool           `toml:"defer_running_apps"`   // pre-fetch & defer open GUI casks instead of killing active apps
 	AutoRetryTransient bool           `toml:"auto_retry_transient"` // auto-retry transient network/HTTP/lock errors once with backoff
@@ -163,6 +164,7 @@ func Default() *Config {
 		UVPruneTimeoutSec: 90,
 		MASTimeoutSec:     600,
 
+		Icons:              "auto",
 		PreferTouchID:      true,
 		DeferRunningApps:   true,
 		AutoRetryTransient: true,
@@ -262,6 +264,9 @@ func (c *Config) applyEnv() {
 	envInt("MACUP_UV_PRUNE_SECS", &c.UVPruneTimeoutSec, 5)
 	envInt("MACUP_MAS_SECS", &c.MASTimeoutSec, 30)
 
+	if v := strings.TrimSpace(strings.ToLower(os.Getenv("MACUP_ICONS"))); isValidIconMode(v) {
+		c.Icons = v
+	}
 	envBool("MACUP_NOTIFY", &c.Notify)
 	envBool("MACUP_NO_STAY", &c.AutoExit)
 	envBool("MACUP_BREW_SUDO_RESET", &c.BrewSudoReset)
@@ -303,6 +308,10 @@ func (c *Config) normalize() {
 	}
 	if c.SparkleTimeoutS < 2 {
 		c.SparkleTimeoutS = 6
+	}
+	c.Icons = strings.TrimSpace(strings.ToLower(c.Icons))
+	if !isValidIconMode(c.Icons) {
+		c.Icons = "auto"
 	}
 	if c.NodeChannel != "current" {
 		c.NodeChannel = "lts"
@@ -442,6 +451,122 @@ func ToggleIgnoreCask(cfgPath, cask string, add bool) error {
 	return nil
 }
 
+func isValidIconMode(v string) bool {
+	switch v {
+	case "auto", "nerd", "unicode", "ascii":
+		return true
+	default:
+		return false
+	}
+}
+
+// SetTOMLString atomically sets or inserts a root-table string key = "value"
+// in cfgPath without disturbing [schedule], [hooks], or [[custom_steps]].
+func SetTOMLString(cfgPath, key, val string) error {
+	return setRootTOMLRaw(cfgPath, key, strconv.Quote(val))
+}
+
+// SetTOMLBool atomically sets or inserts a root-table boolean key = true|false
+// in cfgPath without disturbing [schedule], [hooks], or [[custom_steps]].
+func SetTOMLBool(cfgPath, key string, val bool) error {
+	return setRootTOMLRaw(cfgPath, key, strconv.FormatBool(val))
+}
+
+func isValidTOMLKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	for i, r := range key {
+		if i == 0 && !(r >= 'a' && r <= 'z') {
+			return false
+		}
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func setRootTOMLRaw(cfgPath, key, rawVal string) error {
+	if !isValidTOMLKey(key) {
+		return fmt.Errorf("invalid config key %q", key)
+	}
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return err
+		}
+		data = []byte(DefaultTOML())
+	}
+	newLine := key + " = " + rawVal
+	lines := strings.Split(string(data), "\n")
+	firstSection := len(lines)
+	replaceIdx := -1
+	for i, ln := range lines {
+		trim := strings.TrimSpace(ln)
+		if strings.HasPrefix(trim, "[") {
+			firstSection = i
+			break
+		}
+		if strings.HasPrefix(trim, "#") {
+			continue
+		}
+		if k, _, ok := strings.Cut(trim, "="); ok && strings.TrimSpace(k) == key {
+			replaceIdx = i
+			break
+		}
+	}
+
+	var outLines []string
+	if replaceIdx >= 0 {
+		outLines = append(outLines, lines[:replaceIdx]...)
+		outLines = append(outLines, newLine)
+		outLines = append(outLines, lines[replaceIdx+1:]...)
+	} else {
+		outLines = append(outLines, lines[:firstSection]...)
+		outLines = append(outLines, newLine)
+		if firstSection < len(lines) {
+			outLines = append(outLines, "")
+			outLines = append(outLines, lines[firstSection:]...)
+		}
+	}
+
+	out := strings.Join(outLines, "\n")
+	var verify Config
+	if _, err := toml.Decode(out, &verify); err != nil {
+		return fmt.Errorf("validate updated config: %w", err)
+	}
+
+	dir := filepath.Dir(cfgPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmpFile, err := os.CreateTemp(dir, ".config.toml.tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmpFile.Name()
+	if _, err := tmpFile.WriteString(out); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmpFile.Chmod(0o644); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, cfgPath); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
 // EffectiveContainerFilter returns container_filter or the legacy supabase_filter alias.
 func (c *Config) EffectiveContainerFilter() string {
 	if s := strings.TrimSpace(c.ContainerFilter); s != "" {
@@ -515,6 +640,7 @@ uv_prune_timeout_sec = 90
 mas_timeout_sec = 600
 
 # ---- Behaviour & Smart Safety ----
+icons = "auto"                     # "auto" | "nerd" | "unicode" | "ascii" (run 'macup icons setup' for Nerd Fonts)
 prefer_touchid = true              # Touch ID first, password fallback (offers 1-key setup if not yet enabled)
 defer_running_apps = true          # pre-fetch & defer open GUI casks instead of killing active apps mid-run
 auto_retry_transient = true        # auto-retry transient network/HTTP/lock errors once with backoff
@@ -525,6 +651,12 @@ auto_snapshot = true               # archive timestamped snapshots + Brewfile af
 logs_keep = 15
 runs_keep = 20
 snapshots_keep = 15
+
+# ---- Exclusions ----
+disable_steps = []                 # e.g. ["raycast", "apps-audit"]
+ignore_casks = []                  # e.g. ["some-pinned-app"]
+ignore_go_tools = []               # e.g. ["local-dev-bin"]
+ignore_apps = []                   # e.g. ["SomeLegacyApp.app"]
 
 # ---- Autonomous Background Schedule (macup schedule install) ----
 [schedule]
@@ -544,12 +676,6 @@ pre_run = ""                       # shell command executed before DAG run
 post_run = ""                      # shell command executed after run (receives MACUP_RESULT, MACUP_CHANGES, etc.)
 on_failure = ""                    # shell command executed when any step fails
 webhook_url = ""                   # optional HTTP POST JSON summary URL
-
-# ---- Exclusions ----
-disable_steps = []                 # e.g. ["raycast", "apps-audit"]
-ignore_casks = []                  # e.g. ["some-pinned-app"]
-ignore_go_tools = []               # e.g. ["local-dev-bin"]
-ignore_apps = []                   # e.g. ["SomeLegacyApp.app"]
 
 # ---- Custom Steps (add any future bespoke CLI or git repo here) ----
 # [[custom_steps]]

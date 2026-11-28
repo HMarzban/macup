@@ -159,8 +159,14 @@ func (b *batchAdoptExecCmd) Run() error {
 		flag = "--force"
 	}
 	_, _ = fmt.Fprintf(out, "\n==> Adopting %d selected apps via: brew install --cask %s …\n\n", len(b.casks), flag)
+	runningApps := detectOpenAppSet()
 	env := primeAndBuildBrewEnv(b.cfg, b.sudoMgr, out)
 	for _, cask := range b.casks {
+		if isCaskAppRunning(cask, "", runningApps) {
+			b.res.Failed = append(b.res.Failed, cask+" (open)")
+			_, _ = fmt.Fprintf(out, "! Skipping %s — app is currently open (quit it first, then re-run adopt)\n\n", cask)
+			continue
+		}
 		_, _ = fmt.Fprintf(out, "==> %s\n", cask)
 		cmd := exec.Command(b.brew.Bin, "install", "--cask", flag, cask)
 		cmd.Stdin = b.stdin
@@ -197,6 +203,11 @@ func (a *adoptExecCmd) Run() error {
 	if a.brew == nil {
 		a.res.Err = errors.New("Homebrew not found")
 		return a.res.Err
+	}
+	if isCaskAppRunning(a.cask, a.appName, detectOpenAppSet()) {
+		a.res.Err = fmt.Errorf("%s is currently open — quit it first before adopting", a.appName)
+		a.waitEnter(out, fmt.Sprintf("\n! %s is currently open. Quit it first, then press Enter to return to macup report…", a.appName))
+		return nil
 	}
 	flag := "--adopt"
 	if a.force {
@@ -345,4 +356,40 @@ func (d *deferredUpgradeExecCmd) Run() error {
 		_ = exec.Command("open", "-ga", d.appName).Start()
 	}
 	return nil
+}
+
+func detectOpenAppSet() map[string]bool {
+	out, err := exec.Command("ps", "-axo", "comm=").Output()
+	if err != nil {
+		return nil
+	}
+	res := make(map[string]bool)
+	for _, line := range strings.Split(string(out), "\n") {
+		idx := strings.Index(line, ".app/")
+		if idx < 0 {
+			continue
+		}
+		prefix := line[:idx]
+		if slash := strings.LastIndex(prefix, "/"); slash >= 0 {
+			name := strings.ToLower(prefix[slash+1:])
+			if name != "" {
+				res[name] = true
+			}
+		}
+	}
+	return res
+}
+
+func isCaskAppRunning(cask, appName string, open map[string]bool) bool {
+	if len(open) == 0 {
+		return false
+	}
+	if appName != "" && open[strings.ToLower(strings.TrimSuffix(appName, ".app"))] {
+		return true
+	}
+	norm := strings.ToLower(strings.ReplaceAll(cask, "-", " "))
+	if open[strings.ToLower(cask)] || open[norm] {
+		return true
+	}
+	return false
 }

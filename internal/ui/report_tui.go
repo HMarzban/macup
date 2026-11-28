@@ -76,6 +76,7 @@ type ReportActions struct {
 	RunDoctor                func() DoctorReport
 	PersistRun               func(rec *state.RunRecord)
 	PreloadedApps            []state.UnmanagedApp
+	Standalone               bool // true when opened via `macup report` / `macup last` (no scrollback receipt printed on exit)
 }
 
 type toastClearMsg struct{ seq int }
@@ -130,19 +131,23 @@ type ReportModel struct {
 	digest        RunDigest
 	actions       ReportActions
 	viewingLatest bool
+	viewingRunNum int // 1-based index when viewing a historical run from Tab 7
 
 	width  int
 	height int
 
-	activeTab   reportTab
-	showHelp    bool
-	showPalette bool
-	paletteIn   textinput.Model
-	paletteCur  int
-	showDoctor  bool
+	activeTab     reportTab
+	showHelp      bool
+	helpScroll    int
+	showPalette   bool
+	paletteIn     textinput.Model
+	paletteCur    int
+	paletteScroll int
+	showDoctor    bool
+	docScroll     int
 	doctorLoading bool
-	doctorRep   DoctorReport
-	quitting    bool
+	doctorRep     DoctorReport
+	quitting      bool
 
 	// Toast & inline confirmation & search
 	toastText string
@@ -254,10 +259,11 @@ func NewReportModel(rec *state.RunRecord, theme Theme, width, height int, action
 		digest:        d,
 		actions:       actions,
 		viewingLatest: true,
+		viewingRunNum: 1,
 		width:         width,
 		height:        height,
 		activeTab:     tabOverview,
-		paletteIn:     newPaletteInput(),
+		paletteIn:     newPaletteInput(theme),
 		searchIn:      ti,
 		chgCollapsed:  collapsed,
 		chgStepMap:    stepMap,
@@ -279,7 +285,10 @@ func NewReportModel(rec *state.RunRecord, theme Theme, width, height int, action
 	return m
 }
 
-func (m ReportModel) Init() tea.Cmd { return nil }
+func (m ReportModel) Init() tea.Cmd {
+	// Pre-load local run history (<1ms file stat) so Tab 7 badge count appears immediately.
+	return m.ensureHistoryLoadedCmd()
+}
 
 func (m ReportModel) Record() *state.RunRecord { return m.rec }
 
@@ -356,8 +365,14 @@ func (m *ReportModel) ensureLogsLoaded() {
 	m.logsByStep = byStep
 }
 
-// switchTab activates a tab and triggers its lazy data loader when needed.
+// switchTab activates a tab, clears cross-tab search filters, and triggers lazy loaders.
 func (m *ReportModel) switchTab(t reportTab) tea.Cmd {
+	if m.activeTab != t && m.query != "" {
+		m.query = ""
+		m.searchIn.SetValue("")
+		m.rebuildChangeRows()
+		m.recomputeLogMatches()
+	}
 	m.activeTab = t
 	switch t {
 	case tabLogs:
@@ -368,6 +383,14 @@ func (m *ReportModel) switchTab(t reportTab) tea.Cmd {
 		return m.ensureHistoryLoadedCmd()
 	}
 	return nil
+}
+
+func (m ReportModel) bodyHeight() int {
+	h := m.height - 5
+	if h < 8 {
+		h = 8
+	}
+	return h
 }
 
 func (m *ReportModel) jumpToStepLogs(stepID string) {
@@ -553,11 +576,38 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.handlePaletteKey(msg)
 		}
 
-		// 0b. Inline Doctor overlay mode
+		// 0b. Inline Doctor overlay mode (scrollable + r rescan + y copy first fix)
 		if m.showDoctor {
 			switch msg.String() {
 			case "esc", "q", "enter":
 				m.showDoctor = false
+				m.docScroll = 0
+			case "up", "k":
+				if m.docScroll > 0 {
+					m.docScroll--
+				}
+			case "down", "j":
+				m.docScroll++
+			case "pgup", "ctrl+u":
+				m.docScroll = maxInt(0, m.docScroll-8)
+			case "pgdown", "ctrl+d":
+				m.docScroll += 8
+			case "g", "home":
+				m.docScroll = 0
+			case "r":
+				if m.actions.RunDoctor != nil {
+					m.doctorLoading = true
+					m.docScroll = 0
+					return m, func() tea.Msg {
+						return doctorLoadedMsg{report: m.actions.RunDoctor()}
+					}
+				}
+			case "y":
+				for _, c := range m.doctorRep.Checks {
+					if c.Fix != "" && c.Status != state.StatusOK {
+						return m, copyToClipboardCmd(c.Fix, "✔ Copied doctor fix: "+c.Fix)
+					}
+				}
 			case "ctrl+c":
 				m.quitting = true
 				return m, tea.Quit
@@ -565,11 +615,24 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		// 1. Help overlay mode
+		// 1. Help overlay mode (scrollable)
 		if m.showHelp {
 			switch msg.String() {
 			case "?", "esc", "q", "enter":
 				m.showHelp = false
+				m.helpScroll = 0
+			case "up", "k":
+				if m.helpScroll > 0 {
+					m.helpScroll--
+				}
+			case "down", "j":
+				m.helpScroll++
+			case "pgup", "ctrl+u":
+				m.helpScroll = maxInt(0, m.helpScroll-8)
+			case "pgdown", "ctrl+d":
+				m.helpScroll += 8
+			case "g", "home":
+				m.helpScroll = 0
 			case "ctrl+c":
 				m.quitting = true
 				return m, tea.Quit

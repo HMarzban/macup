@@ -26,9 +26,10 @@
   - **One-Key Pinning (`macup pin` / `unpin` & TUI `[p]`):** Pins Homebrew formulae (`brew pin`) or ignores casks (`ignore_casks` in `config.toml`).
   - **Touch ID-First Sudo:** Primes `sudo` once upfront (before the run clock starts) with Touch ID first and password fallback (`macup touchid --enable`).
 
-- **Unified Persistent Terminal Shell**
+- **Unified Persistent Terminal Shell & Zero-Breakage Iconography**
   - Seamless transition across **Step Picker (`macup -i`) → Live DAG Run → 7-Tab Interactive Report (`macup report`) → Compact Scrollback Receipt**.
-  - Full-terminal responsive layout (60–220 columns) with pinned bottom footers, 5-lane DAG waterfall timeline, `:` fuzzy Command Palette, inline `macup doctor`, multi-select Homebrew Cask adoption (Tab 6), and run history / changelog diff (Tab 7).
+  - **3-Tier Icon System (`icons = "auto" | "nerd" | "unicode" | "ascii"`):** Automatically enables 1-cell Nerd Font Mono glyphs on Ghostty, WezTerm, and configured Kitty/Alacritty/VS Code/Cursor terminals, falls back cleanly to standard Unicode (zero tofu `□` boxes) on stock Apple Terminal/iTerm2/Warp/SSH/tmux, and enforces pure 7-bit ASCII under `--plain`. Run `macup icons setup` for a live visual test and optional 1-key `Symbols Nerd Font Mono` (~1.9 MB) fallback install.
+  - Full-terminal responsive layout across 4 canonical breakpoints (`<80`, `80–93`, `94–129`, `130+` wide split-pane Live Step Log Inspector) with pinned bottom footers, unbroken full-width highlight bars, 5-lane DAG waterfall timeline, `:` fuzzy Command Palette, inline `macup doctor`, multi-select Homebrew Cask adoption (Tab 6), and run history / changelog diff (Tab 7).
   - Universal output modes across commands: adaptive color TUI, `--plain` (pure 7-bit ASCII), `--json`, and `--md` (GitHub-flavored Markdown).
 
 - **Autonomous `launchd` Background Agent & Instant Shell Prompt Status**
@@ -126,7 +127,8 @@ macup_badge() { local b="$(macup status --prompt 2>/dev/null)"; [[ -n "$b" ]] &&
 | Command | Description |
 |---|---|
 | `macup` | Run full DAG-parallel update → 7-Tab Interactive Report |
-| `macup init` | Interactive first-run setup (config, completions, Touch ID, schedule) |
+| `macup init` | Interactive first-run setup (config, icons, completions, Touch ID, schedule) |
+| `macup icons [status\|preview\|setup]` | Inspect, preview, or set up Nerd Font / Unicode / ASCII terminal icons |
 | `macup -i` | Open native lane-grouped Step Picker before running |
 | `macup check` | Fast parallel read-only check of available updates (`--dry-run`) |
 | `macup report [N]` | Open 7-Tab Interactive Report for run `#N` (default `1`) |
@@ -138,7 +140,7 @@ macup_badge() { local b="$(macup status --prompt 2>/dev/null)"; [[ -n "$b" ]] &&
 | `macup pin / unpin <pkg...>` | Pin/unpin Homebrew formulae (`brew pin`) or casks (`ignore_casks`) |
 | `macup diff [A] [B]` | Coalesced package changelog across runs or `--since 7d` (`24h`, `2w`, `30d`) |
 | `macup snapshot [diff\|list]` | Export `snapshot.json` + `Brewfile`, list archive, or diff archived snapshots |
-| `macup doctor` | 10-check environment, shell, Homebrew hygiene, Docker, and schedule diagnostics |
+| `macup doctor` | 11-check environment, terminal icons, shell, Homebrew hygiene, Docker, and schedule diagnostics |
 | `macup providers` | List built-in, auto-discovered, and `config.toml` custom providers |
 | `macup history` / `last [N]` | Browse recent runs table or inspect past run `#N` |
 | `macup list` | List active steps grouped by execution lane |
@@ -153,6 +155,7 @@ macup_badge() { local b="$(macup status --prompt 2>/dev/null)"; [[ -n "$b" ]] &&
 -i, --interactive   Select steps in the native Bubble Tea Step Picker
     --only LIST     Run only matching step numbers, IDs, or names (comma-separated)
     --since DUR     Window for 'macup diff' (e.g. 24h, 7d, 2w, 30d)
+    --icons MODE    Icon tier override: auto | nerd | unicode | ascii
     --deep          Enable deep hygiene checks in 'macup audit'
     --full          Static full Bento report (every step, every change, full timings)
     --compact       Force compact Hero + KPI card
@@ -201,6 +204,7 @@ greedy_casks = "all"               # "all" | "none"
 auto_discover_ecosystems = true    # pnpm, gh ext, composer, mise, deno, flutter, gcloud, agy, lazy.nvim
 
 # Performance & Smart Safety
+icons = "auto"                     # "auto" | "nerd" | "unicode" | "ascii" (macup icons setup)
 fetch_jobs = 6
 max_parallel_steps = 8
 batch_brew_formulae = true

@@ -32,7 +32,12 @@ func runMain(args []string) int {
 		return 2
 	}
 	if fl.help {
-		printUsage(detectRenderMode(fl))
+		cfg, _ := config.Load()
+		mode, _, theme := resolveUI(cfg, fl)
+		if fl.subcmd != "" && printSubcmdUsage(fl.subcmd, theme) {
+			return 0
+		}
+		printUsage(mode, theme)
 		return 0
 	}
 	if fl.version {
@@ -60,6 +65,11 @@ func runMain(args []string) int {
 	if fl.subcmd == "config" {
 		return cmdConfig(cfg, fl)
 	}
+	if fl.subcmd == "icons" {
+		ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stopSignals()
+		return cmdIcons(ctx, cfg, fl)
+	}
 
 	store := state.NewStore(cfg.StateDir, cfg.LogDir, cfg.RunsKeep, cfg.LogsKeep)
 	store.SnapshotsKeep = cfg.SnapshotsKeep
@@ -67,9 +77,9 @@ func runMain(args []string) int {
 	case "status":
 		return cmdStatus(cfg, store, fl)
 	case "history":
-		return cmdHistory(store, fl)
+		return cmdHistory(cfg, store, fl)
 	case "diff":
-		return cmdDiff(store, fl)
+		return cmdDiff(cfg, store, fl)
 	}
 
 	// Build runner + find Homebrew (needed by run, check, doctor, audit, adopt, snapshot, and interactive report actions).
@@ -109,10 +119,10 @@ func runMain(args []string) int {
 	steps, catalog := providers.BuildSteps(ctx, cfg, execRunner, brew)
 
 	if fl.subcmd == "providers" {
-		return cmdProviders(catalog, fl)
+		return cmdProviders(cfg, catalog, fl)
 	}
 	if fl.list || fl.subcmd == "list" {
-		return cmdList(steps, fl)
+		return cmdList(cfg, steps, fl)
 	}
 
 	if fl.subcmd == "check" {
@@ -122,9 +132,10 @@ func runMain(args []string) int {
 	estMap := store.LoadEstimates()
 	host := readHostName()
 	macosVer := readMacOSVersion()
+	mode, iconRes, theme := resolveUI(cfg, fl)
 
 	// Select steps (--only, native -i Step Picker, or all).
-	selected, err := selectSteps(steps, estMap, host, macosVer, fl)
+	selected, err := selectSteps(steps, estMap, host, macosVer, theme, fl)
 	if err != nil {
 		if errors.Is(err, errCancelled) {
 			fmt.Println("Cancelled.")
@@ -153,7 +164,6 @@ func runMain(args []string) int {
 		defer releaseLock()
 	}
 
-	mode := detectRenderMode(fl)
 	ascii := mode == ui.ModeASCII
 	isInteractiveTTY := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 	useTUI := mode != ui.ModeASCII && !fl.verbose && !fl.jsonOut && !fl.md && isInteractiveTTY
@@ -170,6 +180,10 @@ func runMain(args []string) int {
 		}
 	}
 	sudoMgr := runner.NewSudoManager(cfg.PAMDir, cfg.BrewSudoReset, cfg.PreferTouchID, ascii)
+	sudoMgr.SetOnDeclineTouchID(func() {
+		cfg.PreferTouchID = false
+		_ = config.SetTOMLBool(cfg.ConfigPath, "prefer_touchid", false)
+	})
 	if sudoNeeded {
 		sudoMgr.Prime(ctx, os.Stdout)
 		defer sudoMgr.Stop()
@@ -257,6 +271,9 @@ func runMain(args []string) int {
 		if !fl.dryRun {
 			_ = store.SavePending(buildPendingFromRun(rec, "manual"))
 			runPostHooks(context.Background(), cfg, execRunner, rec)
+		} else if rec.SelectedSteps == rec.TotalSteps {
+			// Persist read-only check findings so `macup status` works right after `macup check`!
+			_ = store.SavePending(buildPendingFromRun(rec, "check"))
 		}
 		_, _ = fmt.Fprintf(logFile, "\n%s", summaryASCII)
 		releaseLock()
@@ -278,7 +295,7 @@ func runMain(args []string) int {
 	if useTUI {
 		actions := buildReportActions(cfg, store, execRunner, brew, steps, sudoMgr, shared)
 		model := ui.NewTUIModel(ui.TUIConfig{
-			Theme:    ui.NewTheme(mode),
+			Theme:    theme,
 			Steps:    steps,
 			Selected: selected,
 			Est:      estMap,
@@ -318,7 +335,7 @@ func runMain(args []string) int {
 			}
 		}
 	} else {
-		streamPlainEvents(events, mode, fl.verbose, fl.jsonOut)
+		streamPlainEvents(events, theme, fl.verbose, fl.jsonOut)
 		<-engDone
 	}
 
@@ -339,17 +356,17 @@ func runMain(args []string) int {
 			cardMode = "receipt" // cohesive compact scrollback receipt after exploring the Interactive Report!
 		}
 		card := ui.RenderReport(runRec, ui.ReportOptions{
-			Width:    cols - 1,
+			Width:    ui.StaticWidth(cols),
 			Mode:     mode,
+			Icons:    iconRes.Effective,
 			Full:     fl.full,
 			CardMode: cardMode,
 		})
-		fmt.Print("\n" + card)
+		fmt.Print("\n" + ui.ShellMargin(card, cols))
 	}
 
 	asked, _, _ := sudoMgr.Stats()
-	if asked && sudoMgr.IsTTY() && !sudoMgr.TouchIDOn() && !fl.jsonOut && !fl.md {
-		theme := ui.NewTheme(mode)
+	if asked && cfg.PreferTouchID && sudoMgr.IsTTY() && !sudoMgr.TouchIDOn() && !fl.jsonOut && !fl.md {
 		fmt.Println(" " + theme.Dim.Render("Tip: enable Touch ID as default (password fallback): macup touchid --enable"))
 	}
 

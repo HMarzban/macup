@@ -66,16 +66,17 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 		return 0
 	}
 
-	mode := detectRenderMode(fl)
-	theme := ui.NewTheme(mode)
+	_, _, theme := resolveUI(cfg, fl)
 	ascii := theme.IsASCII()
+	cols := termWidth()
+	w := ui.StaticWidth(cols)
 	var lines []string
 
 	if p.CheckedAt.IsZero() {
 		lines = append(lines,
-			theme.Dim.Render("No background check cached yet."),
+			theme.Dim.Render("No update check cached yet."),
 			"",
-			theme.Dim.Render("Pre-warm now       ")+theme.Cyan.Render("macup daemon --mode prefetch --force"),
+			theme.Dim.Render("Check now          ")+theme.Cyan.Render("macup check"),
 			theme.Dim.Render("Enable schedule    ")+theme.Cyan.Render("macup schedule install"),
 		)
 	} else {
@@ -112,6 +113,7 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 			if len(p.DeferredRunning) > 0 {
 				lines = append(lines, theme.Dim.Render("Running apps  ")+theme.Yellow.Render(strings.Join(p.DeferredRunning, ", ")))
 			}
+			lines = append(lines, theme.Dim.Render("Apply now     ")+theme.Cyan.Render("macup"))
 		}
 		lines = append(lines, "",
 			theme.Dim.Render("Shell prompt  ")+theme.Cyan.Render("$(macup status --prompt)")+
@@ -124,7 +126,7 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 		bdr, col = theme.BorderWarn, theme.BorderWarnC
 	}
 	fmt.Println()
-	fmt.Println(ui.RenderTitledCard("macup status", meta, lines, termWidth()-1, 0, bdr, col, theme))
+	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.KPIUpdates, "macup status"), meta, lines, w, 0, bdr, col, theme), cols))
 	return 0
 }
 
@@ -133,50 +135,86 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 	sub := "status"
 	sc := cfg.Schedule
 
-	// Parse schedule subcommand and options (--mode, --every, --at).
+	// Parse & validate schedule subcommand and options (--mode, --every, --at).
 	for i := 0; i < len(fl.subArgs); i++ {
 		a := fl.subArgs[i]
 		switch {
 		case a == "status" || a == "install" || a == "pause" || a == "resume" || a == "uninstall" || a == "run-now":
 			sub = a
-		case a == "--mode" && i+1 < len(fl.subArgs):
+		case a == "--mode":
+			if i+1 >= len(fl.subArgs) {
+				fmt.Fprintln(os.Stderr, "macup schedule: --mode requires 'prefetch' or 'safe-apply'")
+				return 2
+			}
 			i++
 			sc.Mode = fl.subArgs[i]
+			if sc.Mode != "prefetch" && sc.Mode != "safe-apply" {
+				fmt.Fprintf(os.Stderr, "macup schedule: invalid --mode %q (supported: prefetch, safe-apply)\n", sc.Mode)
+				return 2
+			}
 		case strings.HasPrefix(a, "--mode="):
 			sc.Mode = strings.TrimPrefix(a, "--mode=")
-		case a == "--every" && i+1 < len(fl.subArgs):
-			i++
-			if hrs := parseEveryHours(fl.subArgs[i]); hrs > 0 {
-				sc.IntervalHours = hrs
-				sc.Hour = -1
+			if sc.Mode != "prefetch" && sc.Mode != "safe-apply" {
+				fmt.Fprintf(os.Stderr, "macup schedule: invalid --mode %q (supported: prefetch, safe-apply)\n", sc.Mode)
+				return 2
 			}
+		case a == "--every":
+			if i+1 >= len(fl.subArgs) {
+				fmt.Fprintln(os.Stderr, "macup schedule: --every requires a positive hour interval (e.g. 6h)")
+				return 2
+			}
+			i++
+			hrs := parseEveryHours(fl.subArgs[i])
+			if hrs <= 0 {
+				fmt.Fprintf(os.Stderr, "macup schedule: invalid --every %q (expected e.g. 4h, 6h, 12h)\n", fl.subArgs[i])
+				return 2
+			}
+			sc.IntervalHours = hrs
+			sc.Hour = -1
 		case strings.HasPrefix(a, "--every="):
-			if hrs := parseEveryHours(strings.TrimPrefix(a, "--every=")); hrs > 0 {
-				sc.IntervalHours = hrs
-				sc.Hour = -1
+			val := strings.TrimPrefix(a, "--every=")
+			hrs := parseEveryHours(val)
+			if hrs <= 0 {
+				fmt.Fprintf(os.Stderr, "macup schedule: invalid --every %q (expected e.g. 4h, 6h, 12h)\n", val)
+				return 2
 			}
-		case a == "--at" && i+1 < len(fl.subArgs):
+			sc.IntervalHours = hrs
+			sc.Hour = -1
+		case a == "--at":
+			if i+1 >= len(fl.subArgs) {
+				fmt.Fprintln(os.Stderr, "macup schedule: --at requires 24h time HH:MM (e.g. 08:30)")
+				return 2
+			}
 			i++
-			if h, m, ok := parseClockHHMM(fl.subArgs[i]); ok {
-				sc.Hour = h
-				sc.Minute = m
+			h, m, ok := parseClockHHMM(fl.subArgs[i])
+			if !ok {
+				fmt.Fprintf(os.Stderr, "macup schedule: invalid --at %q (expected 24h HH:MM, e.g. 08:30)\n", fl.subArgs[i])
+				return 2
 			}
+			sc.Hour = h
+			sc.Minute = m
 		case strings.HasPrefix(a, "--at="):
-			if h, m, ok := parseClockHHMM(strings.TrimPrefix(a, "--at=")); ok {
-				sc.Hour = h
-				sc.Minute = m
+			val := strings.TrimPrefix(a, "--at=")
+			h, m, ok := parseClockHHMM(val)
+			if !ok {
+				fmt.Fprintf(os.Stderr, "macup schedule: invalid --at %q (expected 24h HH:MM, e.g. 08:30)\n", val)
+				return 2
 			}
+			sc.Hour = h
+			sc.Minute = m
+		default:
+			fmt.Fprintf(os.Stderr, "macup schedule: unknown argument %q (try 'macup schedule --help')\n", a)
+			return 2
 		}
 	}
-	if sc.Mode != "safe-apply" {
-		sc.Mode = "prefetch"
-	}
 
-	mode := detectRenderMode(fl)
-	theme := ui.NewTheme(mode)
+	_, _, theme := resolveUI(cfg, fl)
 	ascii := theme.IsASCII()
+	cols := termWidth()
+	w := ui.StaticWidth(cols)
 
-	okG, _ := theme.StatusGlyph(state.StatusOK)
+	okG, okSty := theme.StatusGlyph(state.StatusOK)
+	okMark := okSty.Render(okG)
 
 	switch sub {
 	case "install":
@@ -192,9 +230,8 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 		if sc.Hour >= 0 {
 			cadence = fmt.Sprintf("daily at %02d:%02d", sc.Hour, sc.Minute)
 		}
-		g, gs := theme.StatusGlyph(state.StatusOK)
 		lines := []string{
-			gs.Render(g) + " Installed LaunchAgent " + theme.Cyan.Render(automate.AgentLabel),
+			okMark + " Installed LaunchAgent " + theme.Cyan.Render(automate.AgentLabel),
 			theme.Dim.Render("Mode      ") + theme.Bold.Render(sc.Mode) + theme.Dim.Render(" ("+cadence+")"),
 			theme.Dim.Render("Guards    ") + fmt.Sprintf("AC or battery >= %d%% · skip Low Power · skip metered=%v · skip calls=%v",
 				sc.MinBatteryPct, sc.SkipOnMetered, sc.SkipDuringCalls),
@@ -206,7 +243,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 				theme.Dim.Render(ui.SanitizeText(" · ", ascii)) + theme.Cyan.Render("macup schedule uninstall"),
 		}
 		fmt.Println()
-		fmt.Println(ui.RenderTitledCard("macup schedule install", sc.Mode, lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+		fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Clock, "macup schedule install"), sc.Mode, lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 		return 0
 
 	case "pause":
@@ -214,7 +251,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			fmt.Fprintf(os.Stderr, "macup schedule pause: %v\n", err)
 			return 1
 		}
-		fmt.Printf("%s Background schedule paused (run 'macup schedule resume' to re-enable).\n", okG)
+		fmt.Printf("%s Background schedule paused (run 'macup schedule resume' to re-enable).\n", okMark)
 		return 0
 
 	case "resume":
@@ -222,7 +259,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			fmt.Fprintf(os.Stderr, "macup schedule resume: %v\n", err)
 			return 1
 		}
-		fmt.Printf("%s Background schedule resumed.\n", okG)
+		fmt.Printf("%s Background schedule resumed.\n", okMark)
 		return 0
 
 	case "uninstall":
@@ -230,7 +267,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			fmt.Fprintf(os.Stderr, "macup schedule uninstall: %v\n", err)
 			return 1
 		}
-		fmt.Printf("%s Removed LaunchAgent %s.\n", okG, automate.AgentLabel)
+		fmt.Printf("%s Removed LaunchAgent %s.\n", okMark, automate.AgentLabel)
 		return 0
 
 	case "run-now":
@@ -238,7 +275,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			fmt.Fprintf(os.Stderr, "macup schedule run-now: %v (tip: run 'macup daemon --force' directly)\n", err)
 			return 1
 		}
-		fmt.Printf("%s Triggered LaunchAgent %s in background.\n", okG, automate.AgentLabel)
+		fmt.Printf("%s Triggered LaunchAgent %s in background.\n", okMark, automate.AgentLabel)
 		return 0
 
 	default:
@@ -286,15 +323,18 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, r 
 				theme.Dim.Render("Enable pre-warm (zero disruption):  ")+theme.Cyan.Render("macup schedule install --mode prefetch --every 6h"),
 				theme.Dim.Render("Enable safe auto-apply (CLI only):  ")+theme.Cyan.Render("macup schedule install --mode safe-apply --at 08:30"))
 		} else {
+			toggleAction := "pause"
+			if info.Paused {
+				toggleAction = "resume"
+			}
 			lines = append(lines, "",
 				theme.Dim.Render("Actions   ")+theme.Cyan.Render("macup schedule run-now")+
-					theme.Dim.Render(ui.SanitizeText(" · ", ascii))+theme.Cyan.Render("pause")+
-					theme.Dim.Render(ui.SanitizeText(" · ", ascii))+theme.Cyan.Render("resume")+
+					theme.Dim.Render(ui.SanitizeText(" · ", ascii))+theme.Cyan.Render(toggleAction)+
 					theme.Dim.Render(ui.SanitizeText(" · ", ascii))+theme.Cyan.Render("uninstall"))
 		}
 		meta := automate.AgentLabel
 		fmt.Println()
-		fmt.Println(ui.RenderTitledCard("macup schedule", meta, lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+		fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Clock, "macup schedule"), meta, lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 		return 0
 	}
 }

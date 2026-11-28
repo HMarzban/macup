@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/HMarzban/macup/internal/state"
 )
 
@@ -21,7 +22,9 @@ const (
 
 // Theme defines macup's "Quiet Chrome, Loud Signal" adaptive palette.
 type Theme struct {
-	Mode RenderMode
+	Mode     RenderMode
+	IconMode IconMode
+	Icons    IconSet
 
 	// Structural chrome (quiet cool slate — never competes with semantic signal)
 	Border       lipgloss.Style
@@ -61,6 +64,8 @@ type Theme struct {
 	PillWarn    lipgloss.Style
 	PillFail    lipgloss.Style
 	PillDry     lipgloss.Style
+	PillInfo    lipgloss.Style
+	PillAction  lipgloss.Style
 	PillPar     lipgloss.Style
 	PillDryTag  lipgloss.Style
 	BadgePar    lipgloss.Style
@@ -71,7 +76,25 @@ type Theme struct {
 	ToastWarn   lipgloss.Style
 }
 
+// NewTheme builds a deterministic Theme (Unicode in Color/Mono, pure ASCII in ModeASCII).
+// Existing callers and unit tests keep zero env/filesystem side effects.
 func NewTheme(mode RenderMode) Theme {
+	if mode == ModeASCII {
+		return NewThemeWithIcons(mode, IconASCII)
+	}
+	return NewThemeWithIcons(mode, IconUnicode)
+}
+
+// NewThemeWithIcons builds a Theme with an explicit IconMode.
+// ModeASCII unconditionally forces IconASCII to preserve 7-bit ASCII purity.
+func NewThemeWithIcons(mode RenderMode, iconMode IconMode) Theme {
+	if mode == ModeASCII {
+		iconMode = IconASCII
+	} else if iconMode == IconAuto {
+		iconMode = IconUnicode
+	}
+	icons := IconsFor(iconMode)
+
 	if mode != ModeColor {
 		plain := lipgloss.NewStyle()
 		bold := plain
@@ -81,60 +104,64 @@ func NewTheme(mode RenderMode) Theme {
 			rev = lipgloss.NewStyle().Reverse(true)
 		}
 		return Theme{
-			Mode:        mode,
-			Border:      plain,
-			BorderFocus: bold,
-			BorderWarn:  bold,
+			Mode:         mode,
+			IconMode:     iconMode,
+			Icons:        icons,
+			Border:       plain,
+			BorderFocus:  bold,
+			BorderWarn:   bold,
 			BorderDanger: bold,
-			Track:       plain,
-			Subtle:      plain,
-			Label:       plain,
-			HeroValue:   bold,
-			CardTitle:   bold,
-			Title:       bold,
-			Bold:        bold,
-			Dim:         plain,
-			Green:       plain,
-			GreenBold:   bold,
-			Yellow:      plain,
-			YellowB:     bold,
-			Red:         plain,
-			RedBold:     bold,
-			Cyan:        plain,
-			CyanBold:    bold,
-			Magenta:     plain,
-			Blue:        plain,
-			LaneHdr:     bold,
-			Selected:    rev,
-			DrawerBox:   plain,
-			PillOK:      bold,
-			PillWarn:    bold,
-			PillFail:    bold,
-			PillDry:     bold,
-			PillPar:     plain,
-			PillDryTag:  plain,
-			BadgePar:    plain,
-			BadgeDry:    plain,
-			TabActive:   rev,
-			TabInactive: plain,
-			ToastOK:     bold,
-			ToastWarn:   bold,
+			Track:        plain,
+			Subtle:       plain,
+			Label:        plain,
+			HeroValue:    bold,
+			CardTitle:    bold,
+			Title:        bold,
+			Bold:         bold,
+			Dim:          plain,
+			Green:        plain,
+			GreenBold:    bold,
+			Yellow:       plain,
+			YellowB:      bold,
+			Red:          plain,
+			RedBold:      bold,
+			Cyan:         plain,
+			CyanBold:     bold,
+			Magenta:      plain,
+			Blue:         plain,
+			LaneHdr:      bold,
+			Selected:     rev,
+			DrawerBox:    plain,
+			PillOK:       bold,
+			PillWarn:     bold,
+			PillFail:     bold,
+			PillDry:      bold,
+			PillInfo:     bold,
+			PillAction:   rev,
+			PillPar:      plain,
+			PillDryTag:   plain,
+			BadgePar:     plain,
+			BadgeDry:     plain,
+			TabActive:    rev,
+			TabInactive:  plain,
+			ToastOK:      bold,
+			ToastWarn:    bold,
 		}
 	}
 
 	cBorderSubtle := lipgloss.AdaptiveColor{Light: "#CBD5E1", Dark: "#334155"}
 	cBorderFocus := lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"}
-	cBorderWarn := lipgloss.AdaptiveColor{Light: "#F59E0B", Dark: "#92400E"}
-	cBorderDanger := lipgloss.AdaptiveColor{Light: "#FB7185", Dark: "#9F1239"}
+	cBorderWarn := lipgloss.AdaptiveColor{Light: "#D97706", Dark: "#D97706"}
+	cBorderDanger := lipgloss.AdaptiveColor{Light: "#E11D48", Dark: "#E11D48"}
 	cTrackMuted := lipgloss.AdaptiveColor{Light: "#CBD5E1", Dark: "#334155"}
 	cSurfaceElev := lipgloss.AdaptiveColor{Light: "#E0F2FE", Dark: "#1E293B"}
 	cTextPrimary := lipgloss.AdaptiveColor{Light: "#0F172A", Dark: "#F8FAFC"}
-	cTextMuted := lipgloss.AdaptiveColor{Light: "#64748B", Dark: "#94A3B8"}
-	cTextSubtle := lipgloss.AdaptiveColor{Light: "#94A3B8", Dark: "#64748B"}
+	cTextMuted := lipgloss.AdaptiveColor{Light: "#475569", Dark: "#94A3B8"}
+	cTextSubtle := lipgloss.AdaptiveColor{Light: "#64748B", Dark: "#7C8EA6"}
 
 	cBrand := lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"}
-	cSuccess := lipgloss.AdaptiveColor{Light: "#059669", Dark: "#34D399"}
-	cWarning := lipgloss.AdaptiveColor{Light: "#D97706", Dark: "#FBBF24"}
+	cSuccess := lipgloss.AdaptiveColor{Light: "#047857", Dark: "#34D399"}
+	cWarning := lipgloss.AdaptiveColor{Light: "#B45309", Dark: "#FBBF24"}
 	cDanger := lipgloss.AdaptiveColor{Light: "#E11D48", Dark: "#FB7185"}
 	cParallel := lipgloss.AdaptiveColor{Light: "#7C3AED", Dark: "#A78BFA"}
 	cBlue := lipgloss.AdaptiveColor{Light: "#1D4ED8", Dark: "#60A5FA"}
@@ -145,9 +172,17 @@ func NewTheme(mode RenderMode) Theme {
 	pillDryTag := lipgloss.NewStyle().Bold(true).
 		Foreground(lipgloss.AdaptiveColor{Light: "#B45309", Dark: "#FBBF24"}).
 		Background(lipgloss.AdaptiveColor{Light: "#FEF3C7", Dark: "#451A03"})
+	pillInfo := lipgloss.NewStyle().Bold(true).
+		Foreground(cBrand).
+		Background(lipgloss.AdaptiveColor{Light: "#E0F2FE", Dark: "#0C4A6E"})
+	pillAction := lipgloss.NewStyle().Bold(true).
+		Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#082F49"}).
+		Background(lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"})
 
 	return Theme{
 		Mode:         mode,
+		IconMode:     iconMode,
+		Icons:        icons,
 		Border:       lipgloss.NewStyle().Foreground(cBorderSubtle),
 		BorderFg:     cBorderSubtle,
 		BorderFocus:  lipgloss.NewStyle().Foreground(cBorderFocus),
@@ -181,16 +216,18 @@ func NewTheme(mode RenderMode) Theme {
 
 		PillOK: lipgloss.NewStyle().Bold(true).
 			Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#052E16"}).
-			Background(lipgloss.AdaptiveColor{Light: "#059669", Dark: "#10B981"}),
+			Background(lipgloss.AdaptiveColor{Light: "#047857", Dark: "#10B981"}),
 		PillWarn: lipgloss.NewStyle().Bold(true).
 			Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#451A03"}).
-			Background(lipgloss.AdaptiveColor{Light: "#D97706", Dark: "#F59E0B"}),
+			Background(lipgloss.AdaptiveColor{Light: "#B45309", Dark: "#F59E0B"}),
 		PillFail: lipgloss.NewStyle().Bold(true).
 			Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#FFFFFF"}).
 			Background(lipgloss.AdaptiveColor{Light: "#E11D48", Dark: "#F43F5E"}),
 		PillDry: lipgloss.NewStyle().Bold(true).
 			Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#082F49"}).
 			Background(lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"}),
+		PillInfo:    pillInfo,
+		PillAction:  pillAction,
 		PillPar:     pillPar,
 		PillDryTag:  pillDryTag,
 		BadgePar:    pillPar,
@@ -202,7 +239,36 @@ func NewTheme(mode RenderMode) Theme {
 	}
 }
 
-func (t Theme) IsASCII() bool { return t.Mode == ModeASCII }
+func (t Theme) IsASCII() bool     { return t.Mode == ModeASCII }
+func (t Theme) IsNerdIcons() bool { return t.IconMode == IconNerd }
+
+// RenderHighlightRow paints a full-width selected list row without Lipgloss inner-reset
+// background bleed, optionally prepending a crisp 1-cell cyan focus accent bar.
+func (t Theme) RenderHighlightRow(width int, leftBar bool, content string) string {
+	if width < 1 {
+		return content
+	}
+	if leftBar {
+		bar := t.CyanBold.Render(t.Icons.FocusBar)
+		content = bar + " " + content
+	}
+	padded := PadRightStyled(content, width)
+	if t.Mode == ModeASCII {
+		return padded
+	}
+	sample := t.Selected.Render("X")
+	prefix, suffix, ok := strings.Cut(sample, "X")
+	if !ok || prefix == "" {
+		return t.Selected.Render(padded)
+	}
+	// Re-apply the row's selection background immediately after every inner SGR reset.
+	repaired := strings.ReplaceAll(padded, "\x1b[0m", "\x1b[0m"+prefix)
+	repaired = strings.ReplaceAll(repaired, "\x1b[m", "\x1b[m"+prefix)
+	if suffix == "" {
+		suffix = "\x1b[0m"
+	}
+	return prefix + repaired + suffix
+}
 
 // RenderPill formats a badge with solid/tinted padding in color mode, or [brackets] in mono/ASCII.
 func (t Theme) RenderPill(text string, style lipgloss.Style) string {
@@ -214,35 +280,23 @@ func (t Theme) RenderPill(text string, style lipgloss.Style) string {
 }
 
 func (t Theme) StatusGlyph(st state.Status) (glyph string, style lipgloss.Style) {
-	if t.IsASCII() {
-		switch st {
-		case state.StatusOK:
-			return "OK", t.GreenBold
-		case state.StatusWarn:
-			return "!!", t.YellowB
-		case state.StatusFail:
-			return "XX", t.RedBold
-		case state.StatusSkip:
-			return "--", t.Dim
-		case state.StatusRunning:
-			return ">>", t.CyanBold
-		default:
-			return "..", t.Dim
-		}
+	ic := t.Icons
+	if ic.StatusOK == "" {
+		ic = IconsFor(t.IconMode)
 	}
 	switch st {
 	case state.StatusOK:
-		return "✔", t.GreenBold
+		return ic.StatusOK, t.GreenBold
 	case state.StatusWarn:
-		return "!", t.YellowB
+		return ic.StatusWarn, t.YellowB
 	case state.StatusFail:
-		return "✘", t.RedBold
+		return ic.StatusFail, t.RedBold
 	case state.StatusSkip:
-		return "○", t.Dim
+		return ic.StatusSkip, t.Dim
 	case state.StatusRunning:
-		return "⠋", t.CyanBold
+		return ic.StatusRunning, t.CyanBold
 	default:
-		return "·", t.Dim
+		return ic.StatusPending, t.Dim
 	}
 }
 
@@ -255,6 +309,7 @@ func SanitizeText(s string, ascii bool) string {
 	if ascii {
 		s = strings.NewReplacer(
 			"→", "->",
+			"←", "<-",
 			"·", "|",
 			"…", "...",
 			"›", ">",
@@ -265,21 +320,49 @@ func SanitizeText(s string, ascii bool) string {
 			"×", "x",
 			"▲", "+",
 			"▼", "-",
+			"↑", "^",
+			"↓", "v",
 			"━", "=",
 			"╸", "-",
 			"─", ".",
 			"═", "#",
 			"✔", "OK",
+			"✓", "OK",
 			"✘", "XX",
-			"○", "--",
+			"○", "[ ]",
+			"◉", "[x]",
+			"⊘", "--",
 			"▸", ">",
 			"▾", "v",
 			"◀", "<",
 			"▶", ">",
+			"▎", "|",
+			"◈", "*",
+			"◆", "*",
+			"◇", "*",
+			"△", "!",
+			"⌘", "#",
+			"⊞", "@",
+			"≡", "#",
+			"≣", ":",
+			"↻", "~",
+			"◷", "@",
+			"■", "#",
+			"✚", "+",
+			"◫", "#",
+			"▣", "#",
+			"◎", "o",
+			"❯", ">",
+			"↗", "->",
+			"Δ", "+",
 		).Replace(s)
 		return strings.Map(func(r rune) rune {
 			if r >= 0x20 && r <= 0x7e {
 				return r
+			}
+			// Defense-in-depth: strip any Private Use Area Nerd glyphs cleanly instead of emitting '?'.
+			if (r >= 0xE000 && r <= 0xF8FF) || (r >= 0xF0000 && r <= 0xFFFFD) || (r >= 0x100000 && r <= 0x10FFFD) {
+				return -1
 			}
 			return '?'
 		}, s)
@@ -409,8 +492,11 @@ func ClipRunes(s string, maxW int, ascii bool) string {
 		ell = "~"
 	}
 	ellW := lipgloss.Width(ell)
-	if maxW <= ellW {
-		return ell[:maxW]
+	if maxW < ellW {
+		return ""
+	}
+	if maxW == ellW {
+		return ell
 	}
 	var b strings.Builder
 	curW := 0
@@ -436,13 +522,37 @@ func PadRightRunes(s string, width int, ascii bool) string {
 	return c
 }
 
-// PadRightStyled right-pads an already ANSI-styled string to exact display width.
+// PadRightStyled clips or right-pads an already ANSI-styled string to exact display width.
 func PadRightStyled(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
 	w := lipgloss.Width(s)
+	if w > width {
+		return ansi.Truncate(s, width, "")
+	}
 	if w < width {
 		return s + strings.Repeat(" ", width-w)
 	}
 	return s
+}
+
+// TruncateStyled clips an ANSI-styled string cleanly to maxW display cells with ellipsis.
+func TruncateStyled(s string, maxW int, ascii bool) string {
+	if maxW <= 0 {
+		return ""
+	}
+	if lipgloss.Width(s) <= maxW {
+		return s
+	}
+	ell := "…"
+	if ascii {
+		ell = "~"
+	}
+	if maxW <= lipgloss.Width(ell) {
+		return ansi.Truncate(s, maxW, "")
+	}
+	return ansi.Truncate(s, maxW, ell)
 }
 
 // FitLineLeftRight places left and right styled segments on one line of exact width.

@@ -32,7 +32,10 @@ func BuildWaterfallLines(rec *state.RunRecord, innerW int, highlightStepID strin
 		byLane[s.Lane] = append(byLane[s.Lane], s)
 	}
 
-	const laneW = 10
+	laneW := 12
+	if ascii {
+		laneW = 10
+	}
 	const durW = 6
 	trackW := innerW - laneW - 2 - 1 - durW
 	if trackW < 12 {
@@ -144,8 +147,22 @@ func BuildWaterfallLines(rec *state.RunRecord, innerW int, highlightStepID strin
 		if name == "" {
 			name = string(lane)
 		}
+		laneHasHighlight := false
+		if highlightStepID != "" {
+			for _, s := range steps {
+				if s.ID == highlightStepID {
+					laneHasHighlight = true
+					break
+				}
+			}
+		}
+		laneLabel := PadRightRunes(IconPrefix(theme.Icons.Lane(lane), name), laneW, ascii)
+		lblStyled := theme.Dim.Render(laneLabel)
+		if laneHasHighlight {
+			lblStyled = theme.CyanBold.Render(laneLabel)
+		}
 		lines = append(lines, fmt.Sprintf("%s  %s %s",
-			theme.Dim.Render(PadRightRunes(name, laneW, ascii)),
+			lblStyled,
 			bar.String(),
 			theme.Dim.Render(fmt.Sprintf("%*s", durW, FormatDur(span))),
 		))
@@ -255,9 +272,15 @@ func BuildSlowestLines(rec *state.RunRecord, d RunDigest, innerW int, full bool,
 	}
 
 	wideMode := innerW >= 64
-	nameW := 17
+	nameW := 19
+	if ascii {
+		nameW = 17
+	}
 	if innerW >= 54 {
-		nameW = 19
+		nameW = 21
+		if ascii {
+			nameW = 19
+		}
 	}
 	var bw int
 	if wideMode {
@@ -298,7 +321,7 @@ func BuildSlowestLines(rec *state.RunRecord, d RunDigest, innerW int, full bool,
 		}
 		barStr := barStyle.Render(strings.Repeat(fullCh, fc)+strings.Repeat(halfCh, hc)) + theme.Track.Render(strings.Repeat(emptyCh, ec))
 		durStr := theme.Dim.Render(fmt.Sprintf("%6s", FormatDur(s.DurationSec)))
-		nm := PadRightRunes(s.ShortName, nameW, ascii)
+		nm := PadRightRunes(IconPrefix(theme.Icons.Step(s.ID, s.Lane), s.ShortName), nameW, ascii)
 
 		row := nm + " " + barStr + " " + durStr
 		if wideMode {
@@ -335,7 +358,8 @@ func RenderEveryStepCard(rec *state.RunRecord, outerW int, theme Theme) string {
 	if ascii {
 		mw = 2
 	}
-	sw := iw - mw - 1 - 3 - 20 - 7
+	// Layout: "%s %s %s %s%s" -> glyph(mw) + sp(1) + prefix(2) + sp(1) + name(20) + sp(1) + summary(sw) + dur(7)
+	sw := iw - mw - 32
 	if sw < 14 {
 		sw = 14
 	}
@@ -348,7 +372,7 @@ func RenderEveryStepCard(rec *state.RunRecord, outerW int, theme Theme) string {
 				body = append(body, "")
 			}
 			lastLane = st.Lane
-			body = append(body, theme.LaneHdr.Render(st.Lane.Title()))
+			body = append(body, theme.LaneHdr.Render(IconPrefix(theme.Icons.Lane(st.Lane), st.Lane.Title())))
 		}
 		g, gs := theme.StatusGlyph(st.Status)
 		sumTxt := st.Summary
@@ -371,9 +395,16 @@ func RenderEveryStepCard(rec *state.RunRecord, outerW int, theme Theme) string {
 			sumStyle = theme.Dim
 			nmStyle = theme.Dim
 		}
+		var prefixCol string
+		if ascii {
+			prefixCol = theme.Dim.Render(fmt.Sprintf("%02d", st.Index))
+		} else {
+			stepIcon := theme.Icons.Step(st.ID, st.Lane)
+			prefixCol = theme.Subtle.Render(PadRightRunes(stepIcon, 2, false))
+		}
 		body = append(body, fmt.Sprintf("%s %s %s %s%s",
 			gs.Render(g),
-			theme.Dim.Render(fmt.Sprintf("%02d", st.Index)),
+			prefixCol,
 			nmStyle.Render(PadRightRunes(st.ShortName, 20, ascii)),
 			ColorizeArrows(PadRightRunes(wrapped[0], sw, ascii), theme, sumStyle),
 			theme.Dim.Render(fmt.Sprintf("%7s", durTxt)),
@@ -430,13 +461,13 @@ func RenderScrollbackReceipt(rec *state.RunRecord, d RunDigest, outerW int, them
 	pillStyle := verdictPillStyle(rec.DryRun, d.VerdictStatus, theme)
 
 	when := rec.Start.Format("Mon 02 Jan 15:04")
-	title := fmt.Sprintf("macup %s", rec.Version)
+	title := IconPrefix(theme.Icons.Brand, fmt.Sprintf("macup %s", rec.Version))
 	if rec.DryRun {
 		title += " (dry-run)"
 	}
 	meta := when
 	if rec.MacOS != "" {
-		meta += " · macOS " + rec.MacOS
+		meta += " · " + IconPrefix(theme.Icons.Apple, "macOS "+rec.MacOS)
 	}
 
 	var body []string
@@ -444,7 +475,7 @@ func RenderScrollbackReceipt(rec *state.RunRecord, d RunDigest, outerW int, them
 		theme.Bold.Render(FormatDur(rec.DurationSec)) +
 		theme.Dim.Render(SanitizeText(" · "+d.CountsText, ascii))
 	if d.SpeedupRatio >= 1.15 {
-		sp := fmt.Sprintf("  ∥ %.1f×", d.SpeedupRatio)
+		sp := fmt.Sprintf("  %s %.1f×", theme.Icons.StatusParallel, d.SpeedupRatio)
 		if ascii {
 			sp = fmt.Sprintf("  %.1fx", d.SpeedupRatio)
 		}
@@ -452,6 +483,10 @@ func RenderScrollbackReceipt(rec *state.RunRecord, d RunDigest, outerW int, them
 	}
 	body = append(body, verdictLine)
 
+	lblW := 14
+	if ascii {
+		lblW = 13
+	}
 	if d.TotalChanges > 0 {
 		var flat []string
 		for _, g := range d.Groups {
@@ -459,8 +494,8 @@ func RenderScrollbackReceipt(rec *state.RunRecord, d RunDigest, outerW int, them
 				flat = append(flat, ch.Display)
 			}
 		}
-		pre := fmt.Sprintf("Updated (%d)  ", d.TotalChanges)
-		one := oneLineItems(iw-len(pre), flat, ascii)
+		pre := PadRightRunes(IconPrefix(theme.Icons.KPIUpdates, fmt.Sprintf("Updated (%d)", d.TotalChanges)), lblW, ascii)
+		one := oneLineItems(iw-lipgloss.Width(pre), flat, ascii)
 		body = append(body, theme.Bold.Render(pre)+ColorizeArrows(one, theme, lipgloss.NewStyle()))
 	} else if rec.DryRun {
 		body = append(body, theme.Dim.Render("Dry-run complete: no changes were applied."))
@@ -483,26 +518,29 @@ func RenderScrollbackReceipt(rec *state.RunRecord, d RunDigest, outerW int, them
 		if d.UnresolvedAttn > len(bits) {
 			bits = append(bits, fmt.Sprintf("+%d more", d.UnresolvedAttn-len(bits)))
 		}
-		body = append(body, theme.Yellow.Render("Attention    "+ClipRunes(SanitizeText(strings.Join(bits, " · "), ascii), iw-13, ascii)))
+		attnLbl := PadRightRunes(IconPrefix(theme.Icons.TabAttention, "Attention"), lblW, ascii)
+		body = append(body, theme.Yellow.Render(attnLbl+ClipRunes(SanitizeText(strings.Join(bits, " · "), ascii), iw-lblW, ascii)))
 	}
 
 	var hp []string
 	if rec.DiskAfterKiB > 0 {
-		hp = append(hp, formatGB(rec.DiskAfterKiB)+" free")
+		hp = append(hp, IconPrefix(theme.Icons.Disk, formatGB(rec.DiskAfterKiB)+" free"))
 	}
 	if v := d.HealthMap["Homebrew"]; v != "" {
-		hp = append(hp, "Homebrew "+v)
+		hp = append(hp, IconPrefix(theme.Icons.LaneBrew, "Homebrew "+v))
 	}
 	if v := d.HealthMap["Supabase"]; v != "" {
 		hp = append(hp, v)
 	}
 	if len(hp) > 0 {
-		body = append(body, theme.Dim.Render("Health       ")+ClipRunes(SanitizeText(strings.Join(hp, " · "), ascii), iw-13, ascii))
+		hlLbl := PadRightRunes(IconPrefix(theme.Icons.KPIHealth, "Health"), lblW, ascii)
+		body = append(body, theme.Dim.Render(hlLbl)+ClipRunes(SanitizeText(strings.Join(hp, " · "), ascii), iw-lblW, ascii))
 	}
 
+	moreLbl := PadRightRunes(IconPrefix(theme.Icons.Palette, "More"), lblW, ascii)
 	moreTxt := theme.Cyan.Render("macup report") + theme.Dim.Render(SanitizeText(" (interactive) · ", ascii)) +
 		theme.Cyan.Render("macup --last --full")
-	body = append(body, theme.Dim.Render("More         ")+moreTxt)
+	body = append(body, theme.Dim.Render(moreLbl)+moreTxt)
 
 	bdrStyle, bdrColor := theme.Border, theme.BorderFg
 	if d.VerdictStatus == state.StatusFail {

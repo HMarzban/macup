@@ -101,3 +101,64 @@ func TestBuildVersionString(t *testing.T) {
 		t.Fatalf("stamped version mismatch: %q", got)
 	}
 }
+
+func TestSetTOMLStringAndBoolRootTable(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+
+	// Missing file seeds from DefaultTOML() and sets key cleanly in root table.
+	if err := SetTOMLString(cfgPath, "icons", "nerd"); err != nil {
+		t.Fatalf("SetTOMLString on missing file failed: %v", err)
+	}
+	if err := SetTOMLBool(cfgPath, "prefer_touchid", false); err != nil {
+		t.Fatalf("SetTOMLBool failed: %v", err)
+	}
+
+	var loaded Config
+	if _, err := toml.DecodeFile(cfgPath, &loaded); err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+	if loaded.Icons != "nerd" {
+		t.Fatalf("expected icons=nerd, got %q", loaded.Icons)
+	}
+	if loaded.PreferTouchID {
+		t.Fatalf("expected prefer_touchid=false")
+	}
+	if loaded.Schedule.Mode != "prefetch" {
+		t.Fatalf("schedule section corrupted: %+v", loaded.Schedule)
+	}
+
+	// Update in place and verify invalid keys are rejected.
+	if err := SetTOMLString(cfgPath, "icons", "unicode"); err != nil {
+		t.Fatalf("update failed: %v", err)
+	}
+	var loaded2 Config
+	if _, err := toml.DecodeFile(cfgPath, &loaded2); err != nil {
+		t.Fatalf("decode2 failed: %v", err)
+	}
+	if loaded2.Icons != "unicode" {
+		t.Fatalf("expected updated icons=unicode, got %q", loaded2.Icons)
+	}
+	if err := SetTOMLString(cfgPath, "BAD-KEY", "nerd"); err == nil {
+		t.Fatal("expected invalid TOML key error")
+	}
+
+	// Verify MACUP_ICONS env override + invalid env ignored cleanly.
+	t.Setenv("MACUP_CONFIG", cfgPath)
+	t.Setenv("MACUP_ICONS", "invalid-mode")
+	c1, err := Load()
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if c1.Icons != "unicode" {
+		t.Fatalf("invalid MACUP_ICONS should not clobber config.toml, got %q", c1.Icons)
+	}
+	t.Setenv("MACUP_ICONS", "nerd")
+	c2, err := Load()
+	if err != nil {
+		t.Fatalf("Load2 failed: %v", err)
+	}
+	if c2.Icons != "nerd" {
+		t.Fatalf("valid MACUP_ICONS should override config.toml, got %q", c2.Icons)
+	}
+}

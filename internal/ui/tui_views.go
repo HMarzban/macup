@@ -1,0 +1,285 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/HMarzban/macup/internal/state"
+)
+
+func (m TUIModel) renderDAGCard(vis []*stepRowState, curIdx, cardW, cardInnerH int, splitWide bool) string {
+	ascii := m.theme.IsASCII()
+	ic := m.theme.Icons
+	innerW := cardW - 4
+
+	// Compute live done/total counts per lane for crisp lane headers.
+	laneDone := make(map[state.Lane]int)
+	laneTotal := make(map[state.Lane]int)
+	for _, r := range m.rows {
+		if r.Status == state.StatusSkip && r.Summary == "not selected" {
+			continue
+		}
+		laneTotal[r.Lane]++
+		if r.Status.Done() {
+			laneDone[r.Lane]++
+		}
+	}
+
+	type renderedLine struct {
+		text      string
+		rowCursor int
+		running   bool
+	}
+	var body []renderedLine
+	var lastLane state.Lane
+
+	nameW := 18
+	if cardW >= 100 {
+		nameW = 20
+	}
+	timeW := 11
+	detW := innerW - 2 - 2 - 3 - nameW - 2 - timeW - 2
+	if detW < 14 {
+		detW = 14
+	}
+
+	for idx, r := range vis {
+		if r.Lane != lastLane {
+			if lastLane != "" {
+				body = append(body, renderedLine{text: "", rowCursor: -1})
+			}
+			lastLane = r.Lane
+			lTitle := IconPrefix(ic.Lane(r.Lane), r.Lane.Title())
+			lCnt := ""
+			if tot := laneTotal[r.Lane]; tot > 0 {
+				lCnt = fmt.Sprintf("  %d/%d", laneDone[r.Lane], tot)
+			}
+			body = append(body, renderedLine{
+				text:      m.theme.LaneHdr.Render(lTitle) + m.theme.Subtle.Render(lCnt),
+				rowCursor: -1,
+			})
+		}
+
+		isCur := idx == curIdx
+		var glyph string
+		if r.Status == state.StatusRunning {
+			glyph = m.spinner.View()
+		} else {
+			g, gStyle := m.theme.StatusGlyph(r.Status)
+			glyph = gStyle.Render(g)
+		}
+
+		var prefixCell string
+		if ascii {
+			prefixCell = m.theme.Dim.Render(fmt.Sprintf("%02d", r.Index))
+		} else {
+			prefixCell = m.theme.Subtle.Render(PadRightRunes(ic.Step(r.ID, r.Lane), 2, false))
+		}
+
+		nmStyle := m.theme.Bold
+		if r.Status == state.StatusPending || r.Status == state.StatusSkip {
+			nmStyle = m.theme.Dim
+		}
+		nm := nmStyle.Render(PadRightRunes(r.ShortName, nameW, ascii))
+
+		detRaw := r.Summary
+		detStyle := lipgloss.NewStyle()
+		switch r.Status {
+		case state.StatusRunning:
+			detRaw = r.Activity
+			if detRaw == "" {
+				detRaw = "working…"
+			}
+			detStyle = m.theme.Dim
+		case state.StatusWarn:
+			detStyle = m.theme.Yellow
+		case state.StatusFail:
+			detStyle = m.theme.Red
+		case state.StatusSkip, state.StatusPending:
+			detStyle = m.theme.Dim
+		}
+		detClipped := PadRightRunes(SanitizeText(detRaw, ascii), detW, ascii)
+		det := ColorizeArrows(detClipped, m.theme, detStyle)
+
+		var ts string
+		tsStyle := m.theme.Dim
+		switch r.Status {
+		case state.StatusRunning:
+			el := int(time.Since(r.StartedAt).Seconds())
+			ts = FormatDur(el)
+			if r.EstSec > 0 {
+				ts += "/" + FormatEst(r.EstSec)
+				if el > r.EstSec {
+					tsStyle = m.theme.Yellow
+				}
+			}
+		case state.StatusOK, state.StatusWarn, state.StatusFail:
+			ts = FormatDur(r.Duration)
+		case state.StatusPending:
+			if r.EstSec > 0 {
+				ts = FormatEst(r.EstSec)
+			}
+		}
+		tsCell := tsStyle.Render(fmt.Sprintf("%*s", timeW, ts))
+
+		core := fmt.Sprintf("%s %s %s %s %s", glyph, prefixCell, nm, det, tsCell)
+		var line string
+		if isCur {
+			line = m.theme.RenderHighlightRow(innerW, true, core)
+		} else {
+			line = "  " + core
+		}
+		body = append(body, renderedLine{text: line, rowCursor: idx, running: r.Status == state.StatusRunning})
+
+		if r.Status == state.StatusRunning && r.Progress != nil && r.Progress.Total > 0 {
+			p := r.Progress
+			pBarW := 18
+			if cardW >= 100 {
+				pBarW = 24
+			}
+			pct := p.Current * 100 / p.Total
+			subBar := RenderProgressBar(p.Current, p.Total, pBarW, m.theme)
+			actStr := strings.Join(p.Active, ", ")
+			subTxt := fmt.Sprintf("     %s %s %d/%d (%d%%)  %s",
+				m.theme.Cyan.Render(p.Label), subBar, p.Current, p.Total, pct,
+				m.theme.Dim.Render(ClipRunes(SanitizeText(actStr, ascii), maxInt(10, innerW-pBarW-30), ascii)),
+			)
+			body = append(body, renderedLine{text: subTxt, rowCursor: -1, running: true})
+		}
+
+		if !splitWide && m.expanded[r.ID] {
+			var drawerLines []string
+			for _, prob := range r.Problems {
+				pg, ps := m.theme.StatusGlyph(prob.Severity)
+				drawerLines = append(drawerLines, ps.Render(pg)+" "+ps.Render(ClipRunes(SanitizeText(prob.Message, ascii), innerW-14, ascii)))
+			}
+			logs := r.LogLines
+			if len(logs) == 0 && len(drawerLines) == 0 {
+				drawerLines = append(drawerLines, m.theme.Dim.Render("(no output yet)"))
+			} else if len(logs) > 0 {
+				tailN := 6
+				stIdx := maxInt(0, len(logs)-tailN)
+				for _, ln := range logs[stIdx:] {
+					drawerLines = append(drawerLines, m.theme.Dim.Render(ClipRunes(SanitizeText(ln, ascii), innerW-12, ascii)))
+				}
+			}
+			renderedDrawer := m.theme.DrawerBox.Render(strings.Join(drawerLines, "\n"))
+			for _, dl := range strings.Split(renderedDrawer, "\n") {
+				body = append(body, renderedLine{text: "     " + dl, rowCursor: -1})
+			}
+		}
+	}
+
+	if len(body) == 0 {
+		body = append(body, renderedLine{text: m.theme.Dim.Render("No steps match filter '" + m.filter.label() + "'. Press f to cycle."), rowCursor: -1})
+	}
+
+	// Auto-follow active running step on short terminals until the user manually moves the cursor.
+	focusLine := 0
+	if !m.userMovedCursor {
+		for i, rl := range body {
+			if rl.running {
+				focusLine = i
+			}
+		}
+	} else {
+		for i, rl := range body {
+			if rl.rowCursor == curIdx {
+				focusLine = i
+				break
+			}
+		}
+	}
+
+	start := keepCursorVisible(focusLine, m.dagScroll, maxInt(1, cardInnerH-2))
+	if start+cardInnerH > len(body) {
+		start = maxInt(0, len(body)-cardInnerH)
+	}
+	end := minInt(len(body), start+cardInnerH)
+	cardLines := make([]string, 0, cardInnerH)
+	for _, rl := range body[start:end] {
+		cardLines = append(cardLines, rl.text)
+	}
+
+	cardMeta := fmt.Sprintf("filter:%s", m.filter.label())
+	if !splitWide {
+		cardMeta += " · Enter drawer"
+	}
+	if len(body) > cardInnerH {
+		cardMeta = fmt.Sprintf("%d-%d/%d · %s", start+1, end, len(body), cardMeta)
+	}
+	return RenderTitledCard(IconPrefix(ic.TabSteps, "DAG Execution"), cardMeta, cardLines, cardW, cardInnerH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
+}
+
+func (m TUIModel) renderLiveInspectorCard(r *stepRowState, cardW, cardInnerH int) string {
+	ascii := m.theme.IsASCII()
+	ic := m.theme.Icons
+	iw := cardW - 4
+
+	var lines []string
+	g, gs := m.theme.StatusGlyph(r.Status)
+	if r.Status == state.StatusRunning {
+		g = m.spinner.View()
+		gs = m.theme.CyanBold
+	}
+	lines = append(lines, gs.Render(g)+" "+m.theme.CardTitle.Render(ClipRunes(SanitizeText(r.Name, ascii), iw-4, ascii)))
+	if r.Status == state.StatusRunning && r.Activity != "" {
+		lines = append(lines, m.theme.Cyan.Render(ClipRunes(SanitizeText(r.Activity, ascii), iw, ascii)))
+	} else if r.Summary != "" {
+		lines = append(lines, m.theme.Dim.Render(ClipRunes(SanitizeText(r.Summary, ascii), iw, ascii)))
+	}
+	for _, prob := range r.Problems {
+		pg, ps := m.theme.StatusGlyph(prob.Severity)
+		lines = append(lines, ps.Render(pg+" "+ClipRunes(SanitizeText(prob.Message, ascii), iw-3, ascii)))
+	}
+	lines = append(lines, RenderRule(m.theme, maxInt(1, iw)))
+
+	remH := cardInnerH - len(lines)
+	if remH < 1 {
+		remH = 1
+	}
+	if len(r.LogLines) == 0 {
+		lines = append(lines, m.theme.Dim.Render("(waiting for step output…)"))
+	} else {
+		stIdx := maxInt(0, len(r.LogLines)-remH)
+		for _, ln := range r.LogLines[stIdx:] {
+			lines = append(lines, m.theme.Dim.Render(ClipRunes(SanitizeText(ln, ascii), iw, ascii)))
+		}
+	}
+	title := IconPrefix(ic.TabLogs, "Step Inspector")
+	meta := fmt.Sprintf("%d lines · l full", len(r.LogLines))
+	return RenderTitledCard(title, meta, lines, cardW, cardInnerH, m.theme.Border, m.theme.BorderFg, m.theme)
+}
+
+func (m TUIModel) footerBar(w int) string {
+	ascii := m.theme.IsASCII()
+	ic := m.theme.Icons
+	if m.confirmCancel {
+		return RenderShellFooter(m.theme, m.theme.YellowB.Render("Cancel running update?  [y/Ctrl+C] stop  [n/Esc] continue"), "", w)
+	}
+	if m.cancelling {
+		return RenderShellFooter(m.theme, m.theme.Yellow.Render("Stopping running steps cleanly and saving finished results…"), "", w)
+	}
+	if m.finalizing {
+		return RenderShellFooter(m.theme, m.theme.Cyan.Render("Finalizing snapshot & preparing interactive report…"), "", w)
+	}
+	if m.fullLog {
+		keys := "↑/↓ scroll · PgUp/PgDn page · g top · G follow tail · l/Esc back"
+		return RenderShellFooter(m.theme, m.theme.Subtle.Render(SanitizeText(keys, ascii)), m.theme.Cyan.Render("[l] back"), w)
+	}
+
+	exitTxt := "report"
+	if m.autoExit {
+		exitTxt = "auto-exit"
+	}
+	keys := fmt.Sprintf("↑/↓ select · Enter drawer · l full-log · f filter[%s] · q stop", m.filter.label())
+	rightParts := []string{m.theme.Cyan.Render("[p] " + IconPrefix(ic.Arrow, exitTxt))}
+	if runN := m.runningCount(); runN > 0 {
+		rightParts = append(rightParts, m.theme.Magenta.Render(fmt.Sprintf("%s %d active", ic.StatusParallel, runN)))
+	}
+	right := strings.Join(rightParts, "  ")
+	left := m.theme.Subtle.Render(ClipRunes(SanitizeText(keys, ascii), maxInt(20, w-lipgloss.Width(right)-2), ascii))
+	return RenderShellFooter(m.theme, left, right, w)
+}

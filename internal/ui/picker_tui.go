@@ -13,14 +13,14 @@ import (
 )
 
 // PickerModel is macup's native Bubble Tea lane-grouped step picker (`macup -i`),
-// replacing any external `gum` dependency while sharing the exact persistent Masthead
-// and Bento card language of Live Run and Interactive Report.
+// sharing the exact persistent Masthead and Bento card language of Live Run and Report.
 type PickerModel struct {
 	theme     Theme
-	steps     []*engine.Step
+	steps     []*engine.Step // ordered by canonical state.LaneOrder so visual order == cursor order
 	est       map[string]int
 	selected  map[string]bool
 	cursor    int
+	scroll    int
 	host      string
 	macos     string
 	dryRun    bool
@@ -50,13 +50,34 @@ func NewPickerModel(cfg PickerConfig) PickerModel {
 	if h <= 0 {
 		h = 34
 	}
-	sel := make(map[string]bool, len(cfg.Steps))
+	// Group steps into canonical LaneOrder so visual Bento cards always match cursor order
+	// (prevents custom_steps from causing backwards cursor jumps).
+	byLane := make(map[state.Lane][]*engine.Step)
+	var extra []*engine.Step
+	known := make(map[state.Lane]bool, len(state.LaneOrder))
+	for _, l := range state.LaneOrder {
+		known[l] = true
+	}
 	for _, st := range cfg.Steps {
+		if known[st.Lane] {
+			byLane[st.Lane] = append(byLane[st.Lane], st)
+		} else {
+			extra = append(extra, st)
+		}
+	}
+	ordered := make([]*engine.Step, 0, len(cfg.Steps))
+	for _, l := range state.LaneOrder {
+		ordered = append(ordered, byLane[l]...)
+	}
+	ordered = append(ordered, extra...)
+
+	sel := make(map[string]bool, len(ordered))
+	for _, st := range ordered {
 		sel[st.ID] = true
 	}
 	return PickerModel{
 		theme:    cfg.Theme,
-		steps:    cfg.Steps,
+		steps:    ordered,
 		est:      cfg.Est,
 		selected: sel,
 		host:     cfg.Host,
@@ -83,6 +104,74 @@ func (m PickerModel) selectedCount() int {
 	return n
 }
 
+func (m PickerModel) selectedMeta() (estSec int, sudoCount int) {
+	laneMax := make(map[state.Lane]int)
+	wrapSum := 0
+	for _, st := range m.steps {
+		if !m.selected[st.ID] {
+			continue
+		}
+		if st.NeedsSudo {
+			sudoCount++
+		}
+		e := m.est[st.ID]
+		if e <= 0 {
+			continue
+		}
+		if st.Lane == state.LaneWrapup {
+			wrapSum += e
+		} else if st.Lane == state.LaneBrew {
+			laneMax[st.Lane] += e
+		} else if e > laneMax[st.Lane] {
+			laneMax[st.Lane] = e
+		}
+	}
+	maxParallel := 0
+	for _, v := range laneMax {
+		if v > maxParallel {
+			maxParallel = v
+		}
+	}
+	return maxParallel + wrapSum, sudoCount
+}
+
+func (m PickerModel) activeLanes() []state.Lane {
+	seen := make(map[state.Lane]bool)
+	for _, st := range m.steps {
+		seen[st.Lane] = true
+	}
+	var out []state.Lane
+	for _, l := range state.LaneOrder {
+		if seen[l] {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func (m *PickerModel) jumpLane(delta int) {
+	lanes := m.activeLanes()
+	if len(lanes) == 0 || len(m.steps) == 0 {
+		return
+	}
+	curLane := m.steps[m.cursor].Lane
+	curIdx := 0
+	for i, l := range lanes {
+		if l == curLane {
+			curIdx = i
+			break
+		}
+	}
+	nextIdx := (curIdx + delta + len(lanes)) % len(lanes)
+	targetLane := lanes[nextIdx]
+	for i, st := range m.steps {
+		if st.Lane == targetLane {
+			m.cursor = i
+			return
+		}
+	}
+}
+
 func (m PickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -93,12 +182,19 @@ func (m PickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		key := msg.String()
 		if moveCursor(&m.cursor, len(m.steps), key) {
+			m.syncScroll()
 			return m, nil
 		}
 		switch key {
 		case "ctrl+c", "q", "esc":
 			m.cancelled = true
 			return m, tea.Quit
+		case "left", "h", "shift+tab":
+			m.jumpLane(-1)
+			m.syncScroll()
+		case "right", "tab":
+			m.jumpLane(1)
+			m.syncScroll()
 		case " ":
 			if m.cursor >= 0 && m.cursor < len(m.steps) {
 				id := m.steps[m.cursor].ID
@@ -112,25 +208,30 @@ func (m PickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			for _, st := range m.steps {
 				m.selected[st.ID] = false
 			}
+		case "f":
+			// Fast non-sudo preset: select every step that doesn't require Touch ID / admin password.
+			for _, st := range m.steps {
+				m.selected[st.ID] = !st.NeedsSudo
+			}
+		case "x":
+			for _, st := range m.steps {
+				m.selected[st.ID] = !m.selected[st.ID]
+			}
 		case "1", "2", "3", "4", "5":
-			idx := int(msg.String()[0] - '1')
-			if idx >= 0 && idx < len(state.LaneOrder) {
-				lane := state.LaneOrder[idx]
+			idx := int(key[0] - '1')
+			lanes := m.activeLanes()
+			if idx >= 0 && idx < len(lanes) {
+				lane := lanes[idx]
 				allOn := true
-				hasAny := false
 				for _, st := range m.steps {
-					if st.Lane == lane {
-						hasAny = true
-						if !m.selected[st.ID] {
-							allOn = false
-						}
+					if st.Lane == lane && !m.selected[st.ID] {
+						allOn = false
+						break
 					}
 				}
-				if hasAny {
-					for _, st := range m.steps {
-						if st.Lane == lane {
-							m.selected[st.ID] = !allOn
-						}
+				for _, st := range m.steps {
+					if st.Lane == lane {
+						m.selected[st.ID] = !allOn
 					}
 				}
 			}
@@ -145,43 +246,19 @@ func (m PickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m PickerModel) View() string {
-	if m.confirmed || m.cancelled {
-		return ""
+func (m *PickerModel) syncScroll() {
+	bodyH := m.height - 5
+	if bodyH < 8 {
+		bodyH = 8
 	}
+	_, cursorLine := m.renderGridLines(ShellWidth(m.width))
+	m.scroll = keepCursorVisible(cursorLine, m.scroll, maxInt(1, bodyH-2))
+}
+
+func (m PickerModel) renderGridLines(w int) (allLines []string, cursorLine int) {
 	ascii := m.theme.IsASCII()
-	w := ShellWidth(m.width)
+	ic := m.theme.Icons
 
-	var metaParts []string
-	metaParts = append(metaParts, time.Now().Format("Mon 02 Jan 15:04"))
-	if m.host != "" && w >= 90 {
-		metaParts = append(metaParts, m.host)
-	}
-	if m.macos != "" {
-		metaParts = append(metaParts, "macOS "+m.macos)
-	}
-	extra := ""
-	if m.dryRun {
-		extra = m.theme.RenderPill("DRY RUN", m.theme.PillDryTag)
-	}
-
-	selN := m.selectedCount()
-	var b strings.Builder
-	b.WriteString(RenderShellMasthead(m.theme, config.Version, "INTERACTIVE PICKER", m.theme.TabActive, extra, strings.Join(metaParts, " · "), w))
-	b.WriteString("\n")
-
-	// Sub-header action rail
-	leftSub := m.theme.Dim.Render(fmt.Sprintf("Select steps to run (%d/%d selected)", selN, len(m.steps)))
-	runPill := m.theme.RenderPill(fmt.Sprintf("Run %d Steps [Enter]", selN), m.theme.PillOK)
-	if selN == 0 {
-		runPill = m.theme.RenderPill("Select at least 1 step", m.theme.PillWarn)
-	}
-	b.WriteString(FitLineLeftRight(leftSub, runPill, w))
-	b.WriteString("\n")
-	b.WriteString(RenderRule(m.theme, w))
-	b.WriteString("\n")
-
-	// Group steps by lane while keeping their global index for cursor highlight.
 	type indexedStep struct {
 		idx  int
 		step *engine.Step
@@ -190,8 +267,14 @@ func (m PickerModel) View() string {
 	for i, st := range m.steps {
 		byLane[st.Lane] = append(byLane[st.Lane], indexedStep{idx: i, step: st})
 	}
+	lanes := m.activeLanes()
 
-	renderLaneCard := func(laneIdx int, lane state.Lane, cardW int, minH int) string {
+	curLane := state.Lane("")
+	if m.cursor >= 0 && m.cursor < len(m.steps) {
+		curLane = m.steps[m.cursor].Lane
+	}
+
+	renderLaneCard := func(displayIdx int, lane state.Lane, cardW int, minH int) (string, int) {
 		items := byLane[lane]
 		iw := cardW - 4
 		onCount := 0
@@ -201,137 +284,234 @@ func (m PickerModel) View() string {
 			}
 		}
 		var lines []string
-		for _, it := range items {
+		localCur := -1
+		for i, it := range items {
 			isCur := it.idx == m.cursor
-			on := m.selected[it.step.ID]
-			cm := "  "
 			if isCur {
-				cm = m.theme.CyanBold.Render("▸ ")
-				if ascii {
-					cm = "> "
-				}
+				localCur = i + 1 // +1 for top card border
 			}
-			box := "[ ]"
+			on := m.selected[it.step.ID]
+			box := ic.Unchecked
 			boxSty := m.theme.Subtle
 			nmSty := m.theme.Dim
 			if on {
-				box = "[✔]"
-				if ascii {
-					box = "[x]"
-				}
+				box = ic.Checked
 				boxSty = m.theme.GreenBold
 				nmSty = m.theme.Bold
 			}
-			estTxt := FormatEst(m.est[it.step.ID])
-			nameMax := iw - 2 - 4 - len(estTxt) - 2
-			if nameMax < 12 {
-				nameMax = 12
-			}
-			rowLeft := cm + boxSty.Render(box) + " " + nmSty.Render(ClipRunes(SanitizeText(it.step.Name, ascii), nameMax, ascii))
-			rowRight := m.theme.Subtle.Render(estTxt)
-			row := FitLineLeftRight(rowLeft, rowRight, iw)
-			if isCur && m.theme.Mode == ModeColor {
-				row = m.theme.Selected.Render(PadRightStyled(row, iw))
-			}
-			lines = append(lines, row)
-		}
-		title := fmt.Sprintf("[%d] %s", laneIdx+1, lane.Title())
-		meta := fmt.Sprintf("%d/%d", onCount, len(items))
-		return RenderTitledCard(title, meta, lines, cardW, minH, m.theme.Border, m.theme.BorderFg, m.theme)
-	}
 
-	var activeLanes []struct {
-		idx  int
-		lane state.Lane
-	}
-	for i, l := range state.LaneOrder {
-		if len(byLane[l]) > 0 {
-			activeLanes = append(activeLanes, struct {
-				idx  int
-				lane state.Lane
-			}{idx: i, lane: l})
+			var rightBits []string
+			if it.step.NeedsSudo {
+				if ascii {
+					rightBits = append(rightBits, "[sudo]")
+				} else {
+					rightBits = append(rightBits, m.theme.Yellow.Render(IconPrefix(ic.Lock, "sudo")))
+				}
+			}
+			if estTxt := FormatEst(m.est[it.step.ID]); estTxt != "" {
+				rightBits = append(rightBits, m.theme.Subtle.Render(estTxt))
+			}
+			rowRight := strings.Join(rightBits, " ")
+
+			stepIcon := ic.Step(it.step.ID, it.step.Lane)
+			prefixW := lipgloss.Width(box) + 1
+			if stepIcon != "" {
+				prefixW += lipgloss.Width(stepIcon) + 1
+			}
+			leadW := 2
+			if isCur && m.theme.Mode != ModeColor {
+				leadW = lipgloss.Width(ic.Cursor) + 1
+			}
+			nameMax := iw - leadW - prefixW - lipgloss.Width(rowRight) - 2
+			if nameMax < 10 {
+				nameMax = 10
+			}
+			nameClean := ClipRunes(SanitizeText(it.step.Name, ascii), nameMax, ascii)
+
+			var core string
+			if stepIcon != "" {
+				core = boxSty.Render(box) + " " + m.theme.Subtle.Render(stepIcon) + " " + nmSty.Render(nameClean)
+			} else {
+				core = boxSty.Render(box) + " " + nmSty.Render(nameClean)
+			}
+
+			if isCur {
+				innerCurW := iw - 2 // RenderHighlightRow prepends FocusBar + " " (2 cells)
+				row := FitLineLeftRight(core, rowRight, maxInt(12, innerCurW))
+				row = m.theme.RenderHighlightRow(iw, true, row)
+				lines = append(lines, row)
+			} else {
+				row := FitLineLeftRight("  "+core, rowRight, iw)
+				lines = append(lines, row)
+			}
 		}
+
+		title := fmt.Sprintf("[%d] %s", displayIdx+1, IconPrefix(ic.Lane(lane), lane.Title()))
+		meta := fmt.Sprintf("%d/%d", onCount, len(items))
+		bdrSty, bdrCol := m.theme.Border, m.theme.BorderFg
+		if lane == curLane {
+			bdrSty, bdrCol = m.theme.BorderFocus, m.theme.BorderFocusC
+		}
+		return RenderTitledCard(title, meta, lines, cardW, minH, bdrSty, bdrCol, m.theme), localCur
 	}
 
 	var blocks []string
-	switch {
-	case w >= 152 && len(activeLanes) >= 3:
-		// 3-column ultrawide Bento layout
-		colW := (w - BentoGap*2) / 3
-		colW3 := w - BentoGap*2 - colW*2
-		for i := 0; i < len(activeLanes); i += 3 {
-			rem := len(activeLanes) - i
-			if rem >= 3 {
-				lA, lB, lC := activeLanes[i], activeLanes[i+1], activeLanes[i+2]
-				h := maxInt(len(byLane[lA.lane]), maxInt(len(byLane[lB.lane]), len(byLane[lC.lane])))
-				blocks = append(blocks, lipgloss.JoinHorizontal(lipgloss.Top,
-					renderLaneCard(lA.idx, lA.lane, colW, h),
-					strings.Repeat(" ", BentoGap),
-					renderLaneCard(lB.idx, lB.lane, colW, h),
-					strings.Repeat(" ", BentoGap),
-					renderLaneCard(lC.idx, lC.lane, colW3, h),
-				))
-			} else if rem == 2 {
-				lA, lB := activeLanes[i], activeLanes[i+1]
-				lw := (w - BentoGap) / 2
-				rw := w - BentoGap - lw
-				h := maxInt(len(byLane[lA.lane]), len(byLane[lB.lane]))
-				blocks = append(blocks, lipgloss.JoinHorizontal(lipgloss.Top,
-					renderLaneCard(lA.idx, lA.lane, lw, h),
-					strings.Repeat(" ", BentoGap),
-					renderLaneCard(lB.idx, lB.lane, rw, h),
-				))
-			} else {
-				lA := activeLanes[i]
-				blocks = append(blocks, renderLaneCard(lA.idx, lA.lane, w, 0))
+	lineOffset := 0
+	foundCursor := 0
+
+	appendRow := func(cards []string, cursors []int) {
+		block := cards[0]
+		if len(cards) > 1 {
+			parts := make([]string, 0, len(cards)*2-1)
+			for i, c := range cards {
+				if i > 0 {
+					parts = append(parts, strings.Repeat(" ", BentoGap))
+				}
+				parts = append(parts, c)
+			}
+			block = lipgloss.JoinHorizontal(lipgloss.Top, parts...)
+		}
+		for _, lc := range cursors {
+			if lc >= 0 {
+				foundCursor = lineOffset + lc
 			}
 		}
-	case w >= TwoColBreakpoint:
+		blocks = append(blocks, block)
+		lineOffset += strings.Count(block, "\n") + 1
+	}
+
+	switch {
+	case w >= BPWide && len(lanes) >= 3:
+		colW := (w - BentoGap*2) / 3
+		colW3 := w - BentoGap*2 - colW*2
+		for i := 0; i < len(lanes); i += 3 {
+			rem := len(lanes) - i
+			if rem >= 3 {
+				h := maxInt(len(byLane[lanes[i]]), maxInt(len(byLane[lanes[i+1]]), len(byLane[lanes[i+2]])))
+				c0, l0 := renderLaneCard(i, lanes[i], colW, h)
+				c1, l1 := renderLaneCard(i+1, lanes[i+1], colW, h)
+				c2, l2 := renderLaneCard(i+2, lanes[i+2], colW3, h)
+				appendRow([]string{c0, c1, c2}, []int{l0, l1, l2})
+			} else if rem == 2 {
+				lw := (w - BentoGap) / 2
+				rw := w - BentoGap - lw
+				h := maxInt(len(byLane[lanes[i]]), len(byLane[lanes[i+1]]))
+				c0, l0 := renderLaneCard(i, lanes[i], lw, h)
+				c1, l1 := renderLaneCard(i+1, lanes[i+1], rw, h)
+				appendRow([]string{c0, c1}, []int{l0, l1})
+			} else {
+				c0, l0 := renderLaneCard(i, lanes[i], w, 0)
+				appendRow([]string{c0}, []int{l0})
+			}
+		}
+	case w >= BPStandard:
 		leftW := (w - BentoGap) / 2
 		rightW := w - BentoGap - leftW
-		for i := 0; i < len(activeLanes); i += 2 {
-			if i+1 < len(activeLanes) {
-				lA, lB := activeLanes[i], activeLanes[i+1]
-				h := maxInt(len(byLane[lA.lane]), len(byLane[lB.lane]))
-				blocks = append(blocks, lipgloss.JoinHorizontal(lipgloss.Top,
-					renderLaneCard(lA.idx, lA.lane, leftW, h),
-					strings.Repeat(" ", BentoGap),
-					renderLaneCard(lB.idx, lB.lane, rightW, h),
-				))
+		for i := 0; i < len(lanes); i += 2 {
+			if i+1 < len(lanes) {
+				h := maxInt(len(byLane[lanes[i]]), len(byLane[lanes[i+1]]))
+				c0, l0 := renderLaneCard(i, lanes[i], leftW, h)
+				c1, l1 := renderLaneCard(i+1, lanes[i+1], rightW, h)
+				appendRow([]string{c0, c1}, []int{l0, l1})
 			} else {
-				lA := activeLanes[i]
-				blocks = append(blocks, renderLaneCard(lA.idx, lA.lane, w, 0))
+				c0, l0 := renderLaneCard(i, lanes[i], w, 0)
+				appendRow([]string{c0}, []int{l0})
 			}
 		}
 	default:
-		for _, al := range activeLanes {
-			blocks = append(blocks, renderLaneCard(al.idx, al.lane, w, 0))
+		for i, l := range lanes {
+			c0, l0 := renderLaneCard(i, l, w, 0)
+			appendRow([]string{c0}, []int{l0})
 		}
 	}
 
-	bodyH := m.height - 6
+	return strings.Split(strings.Join(blocks, "\n"), "\n"), foundCursor
+}
+
+func (m PickerModel) View() string {
+	if m.confirmed || m.cancelled {
+		return ""
+	}
+	ascii := m.theme.IsASCII()
+	ic := m.theme.Icons
+	w := ShellWidth(m.width)
+
+	var metaParts []string
+	metaParts = append(metaParts, time.Now().Format("Mon 02 Jan 15:04"))
+	if m.host != "" && w >= BPStandard {
+		metaParts = append(metaParts, m.host)
+	}
+	if m.macos != "" {
+		metaParts = append(metaParts, IconPrefix(ic.Apple, "macOS "+m.macos))
+	}
+	extra := ""
+	if m.dryRun {
+		extra = m.theme.RenderPill("DRY RUN", m.theme.PillDryTag)
+	}
+
+	selN := m.selectedCount()
+	estSec, sudoN := m.selectedMeta()
+
+	var b strings.Builder
+	b.WriteString(RenderShellMasthead(m.theme, config.Version, IconPrefix(ic.TabSteps, "INTERACTIVE PICKER"), m.theme.PillInfo, extra, strings.Join(metaParts, " · "), w))
+	b.WriteString("\n")
+
+	// Sub-header action rail (no redundant double rule below — cards provide their own crisp top border!)
+	subBits := []string{fmt.Sprintf("%d/%d selected", selN, len(m.steps))}
+	if estTxt := FormatEst(estSec); estTxt != "" {
+		subBits = append(subBits, IconPrefix(ic.Clock, estTxt+" est"))
+	}
+	if sudoN > 0 {
+		subBits = append(subBits, IconPrefix(ic.TouchID, "Touch ID/sudo"))
+	} else if selN > 0 {
+		subBits = append(subBits, "no sudo")
+	}
+	leftSub := m.theme.Dim.Render(SanitizeText(strings.Join(subBits, " · "), ascii))
+
+	verb := "Run"
+	if m.dryRun {
+		verb = "Check"
+	}
+	runPill := m.theme.RenderPill(fmt.Sprintf("%s %d %s [Enter]", verb, selN, pluralWord(selN, "Step", "Steps")), m.theme.PillOK)
+	if selN == 0 {
+		runPill = m.theme.RenderPill("Select at least 1 step", m.theme.PillWarn)
+	}
+	b.WriteString(FitLineLeftRight(leftSub, runPill, w))
+	b.WriteString("\n")
+
+	bodyH := m.height - 5
 	if bodyH < 8 {
 		bodyH = 8
 	}
-	allLines := strings.Split(strings.Join(blocks, "\n"), "\n")
-	// Keep the highlighted cursor line inside the visible viewport on short/narrow terminals.
-	cursorLine := 0
-	marker := "▸ "
-	if ascii {
-		marker = "> "
-	}
-	for i, ln := range allLines {
-		if strings.Contains(ln, marker) {
-			cursorLine = i
-			break
-		}
-	}
-	scroll := keepCursorVisible(cursorLine, 0, maxInt(1, bodyH-1))
-	b.WriteString(sliceViewport(allLines, scroll, bodyH, m.theme))
+	allLines, cursorLine := m.renderGridLines(w)
+	scroll := keepCursorVisible(cursorLine, m.scroll, maxInt(1, bodyH-1))
+	b.WriteString(sliceNeutralViewport(allLines, scroll, bodyH, m.theme))
 	b.WriteString("\n")
-	hints := "↑/↓ move · Space toggle · 1–5 toggle lane · a all · n none · Enter launch DAG · q cancel"
-	right := m.theme.Subtle.Render("[Enter] launch")
+
+	laneMax := len(m.activeLanes())
+	laneHint := fmt.Sprintf("1–%d lane", max1(laneMax))
+	hints := fmt.Sprintf("↑/↓ move · ←/→ lane · Space toggle · %s · a all · n none · f no-sudo · x invert · q cancel", laneHint)
+	right := m.theme.Cyan.Render("[Enter] " + strings.ToLower(verb))
 	left := m.theme.Subtle.Render(ClipRunes(SanitizeText(hints, ascii), maxInt(20, w-lipgloss.Width(right)-2), ascii))
 	b.WriteString(RenderShellFooter(m.theme, left, right, w))
 	return ShellMargin(b.String(), m.width)
+}
+
+func sliceNeutralViewport(lines []string, scroll, height int, theme Theme) string {
+	if len(lines) <= height {
+		return padToHeight(strings.Join(lines, "\n"), height)
+	}
+	maxOff := len(lines) - height
+	if scroll > maxOff {
+		scroll = maxOff
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	vis := append([]string(nil), lines[scroll:scroll+height]...)
+	if scroll < maxOff && len(vis) > 0 {
+		msg := fmt.Sprintf("  ↓ %d more lines (scroll with ↑/↓)", maxOff-scroll)
+		vis[len(vis)-1] = theme.Subtle.Render(SanitizeText(msg, theme.IsASCII()))
+	}
+	return strings.Join(vis, "\n")
 }

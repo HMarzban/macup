@@ -13,11 +13,13 @@ import (
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
+	"golang.org/x/term"
 )
 
 func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *providers.BrewEnv, fl cliFlags) int {
-	mode := detectRenderMode(fl)
-	theme := ui.NewTheme(mode)
+	_, _, theme := resolveUI(cfg, fl)
+	cols := termWidth()
+	w := ui.StaticWidth(cols)
 	deep := fl.deep
 	for _, a := range fl.subArgs {
 		if a == "--deep" {
@@ -25,12 +27,23 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		}
 	}
 
+	showProgress := !fl.jsonOut && !fl.md && !fl.plain && term.IsTerminal(int(os.Stderr.Fd()))
+	if showProgress {
+		msg := "Scanning /Applications & Sparkle feeds…"
+		if deep {
+			msg = "Running deep audit (/Applications, Sparkle, Brew hygiene, Rosetta)…"
+		}
+		fmt.Fprintf(os.Stderr, "\r%s", theme.Dim.Render(msg))
+	}
 	apps := providers.ScanUnmanagedApps(ctx, r, cfg, brew, cfg.CheckSparkleUpdates)
 	supersededNvm := providers.FindSupersededNvmVersions(cfg.NVMDir, providers.ResolveNVMDefaultVersion(cfg.NVMDir))
 	var hygiene providers.HygieneReport
 	if deep {
 		hygiene = providers.RunDeepHygieneAudit(ctx, r, cfg, brew)
 		supersededNvm = hygiene.StaleNvmVersions
+	}
+	if showProgress {
+		fmt.Fprint(os.Stderr, "\r\033[K")
 	}
 
 	if fl.jsonOut {
@@ -123,8 +136,11 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		lines = append(lines, "", theme.Yellow.Render("Superseded nvm Node installs: ")+strings.Join(supersededNvm, ", "))
 	}
 	if adoptable > 0 {
-		lines = append(lines, "", theme.Dim.Render("Tip: adopt via ")+theme.Cyan.Render("macup adopt --dry-run")+
-			theme.Dim.Render(ui.SanitizeText(" · Deep hygiene: ", ascii))+theme.Cyan.Render("macup audit --deep"))
+		tip := theme.Dim.Render("Tip: adopt via ") + theme.Cyan.Render("macup adopt --dry-run")
+		if !deep {
+			tip += theme.Dim.Render(ui.SanitizeText(" · Deep hygiene: ", ascii)) + theme.Cyan.Render("macup audit --deep")
+		}
+		lines = append(lines, "", tip)
 	}
 	meta := fmt.Sprintf("%d unmanaged · %d adoptable · %d outdated", len(apps), adoptable, outdated)
 	bdrSty, bdrCol := theme.Border, theme.BorderFg
@@ -132,7 +148,7 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		bdrSty, bdrCol = theme.BorderWarn, theme.BorderWarnC
 	}
 	fmt.Println()
-	fmt.Println(ui.RenderTitledCard("macup audit", meta, lines, termWidth()-1, 0, bdrSty, bdrCol, theme))
+	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.TabApps, "macup audit"), meta, lines, w, 0, bdrSty, bdrCol, theme), cols))
 
 	if deep {
 		var hLines []string
@@ -151,7 +167,7 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 				if d.Replacement != "" {
 					extra += " -> " + d.Replacement
 				}
-				hLines = append(hLines, fmt.Sprintf("  %-24s  %-8s  %s",
+				hLines = append(hLines, fmt.Sprintf("  %s  %s  %s",
 					theme.Bold.Render(ui.PadRightRunes(d.Name, 24, ascii)),
 					theme.Dim.Render(ui.PadRightRunes(d.Kind, 8, ascii)),
 					theme.Yellow.Render(ui.SanitizeText(extra, ascii))))
@@ -187,7 +203,7 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		if hygiene.TotalFindings() > 0 {
 			hb, hc = theme.BorderWarn, theme.BorderWarnC
 		}
-		fmt.Println(ui.RenderTitledCard("Deep Hygiene Audit", hMeta, hLines, termWidth()-1, 0, hb, hc, theme))
+		fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Shield, "Deep Hygiene Audit"), hMeta, hLines, w, 0, hb, hc, theme), cols))
 	}
 	return 0
 }
@@ -197,9 +213,10 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		fmt.Fprintln(os.Stderr, "macup: Homebrew not found")
 		return 1
 	}
-	mode := detectRenderMode(fl)
-	theme := ui.NewTheme(mode)
+	_, _, theme := resolveUI(cfg, fl)
 	ascii := theme.IsASCII()
+	cols := termWidth()
+	w := ui.StaticWidth(cols)
 	apps := providers.ScanUnmanagedApps(ctx, r, cfg, brew, false)
 
 	// Fast offline completion mode for Zsh `_macup_adoptable_casks`.
@@ -237,6 +254,9 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		adoptable = append(adoptable, a)
 	}
 	if len(adoptable) == 0 {
+		if fl.jsonOut {
+			return printJSON([]state.UnmanagedApp{})
+		}
 		fmt.Println("No matching adoptable unmanaged apps found.")
 		return 0
 	}
@@ -247,16 +267,16 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		}
 		var lines []string
 		for _, a := range adoptable {
-			lines = append(lines, fmt.Sprintf("%-26s  %s  %s",
+			lines = append(lines, fmt.Sprintf("%s  %s  %s",
 				theme.Bold.Render(ui.PadRightRunes(a.Name, 26, ascii)),
-				theme.Subtle.Render(ui.SanitizeText("→", ascii)),
+				theme.Subtle.Render(theme.Icons.Arrow),
 				theme.Cyan.Render("brew install --cask --adopt "+a.HomebrewCask)))
 		}
 		if !fl.dryRun {
 			lines = append(lines, "", theme.Dim.Render("Run 'macup adopt <cask>...' to adopt specific apps, '--all' for all, or '--force' to upgrade version-mismatched apps."))
 		}
 		fmt.Println()
-		fmt.Println(ui.RenderTitledCard("macup adopt", fmt.Sprintf("%d adoptable", len(adoptable)), lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+		fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.TabApps, "macup adopt"), fmt.Sprintf("%d adoptable", len(adoptable)), lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 		return 0
 	}
 
@@ -336,9 +356,10 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 }
 
 func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, brew *providers.BrewEnv, r runner.Runner, fl cliFlags) int {
-	mode := detectRenderMode(fl)
-	theme := ui.NewTheme(mode)
+	_, _, theme := resolveUI(cfg, fl)
 	ascii := theme.IsASCII()
+	cols := termWidth()
+	w := ui.StaticWidth(cols)
 
 	if len(fl.subArgs) > 0 && fl.subArgs[0] == "list" {
 		files := store.ListSnapshotFiles()
@@ -355,7 +376,7 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 			lines = append(lines, "", theme.Dim.Render("Compare any two: ")+theme.Cyan.Render("macup snapshot diff 1 2"))
 		}
 		fmt.Println()
-		fmt.Println(ui.RenderTitledCard("macup snapshot list", fmt.Sprintf("%d archived", len(files)), lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+		fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Package, "macup snapshot list"), fmt.Sprintf("%d archived", len(files)), lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 		return 0
 	}
 
@@ -377,6 +398,9 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 		newer, err1 := store.LoadSnapshot(nNew)
 		older, err2 := store.LoadSnapshot(nOld)
 		if err1 != nil || err2 != nil {
+			if fl.jsonOut {
+				return printJSON(state.SnapshotDiff{})
+			}
 			fmt.Println("Need at least 2 archived snapshots to diff (run 'macup snapshot' again after changes).")
 			return 0
 		}
@@ -425,7 +449,7 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 		meta := fmt.Sprintf("+%d -%d ~%d · %s -> %s", diff.TotalAdded, diff.TotalRemoved, diff.TotalChanged,
 			diff.OlderAt.Format("02 Jan 15:04"), diff.NewerAt.Format("02 Jan 15:04"))
 		fmt.Println()
-		fmt.Println(ui.RenderTitledCard("macup snapshot diff", meta, lines, termWidth()-1, 0, theme.BorderFocus, theme.BorderFocusC, theme))
+		fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.TabChanges, "macup snapshot diff"), meta, lines, w, 0, theme.BorderFocus, theme.BorderFocusC, theme), cols))
 		return 0
 	}
 
@@ -450,7 +474,7 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 			len(snap.BrewFormulae), len(snap.BrewCasks), len(snap.MASApps), len(snap.UnmanagedApps), len(snap.GoBinaries)), ascii),
 	}
 	fmt.Println()
-	fmt.Println(ui.RenderTitledCard("macup snapshot", snap.GeneratedAt.Format("Mon 02 Jan 15:04"), lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Package, "macup snapshot"), snap.GeneratedAt.Format("Mon 02 Jan 15:04"), lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 	return 0
 }
 
@@ -467,9 +491,11 @@ func cmdPin(ctx context.Context, cfg *config.Config, r runner.Runner, brew *prov
 		fmt.Fprintln(os.Stderr, "macup: Homebrew not found")
 		return 1
 	}
-	theme := ui.NewTheme(detectRenderMode(fl))
-	okGlyph, _ := theme.StatusGlyph(state.StatusOK)
-	failGlyph, _ := theme.StatusGlyph(state.StatusFail)
+	_, _, theme := resolveUI(cfg, fl)
+	okGlyph, okSty := theme.StatusGlyph(state.StatusOK)
+	failGlyph, failSty := theme.StatusGlyph(state.StatusFail)
+	okMark := okSty.Render(okGlyph)
+	failMark := failSty.Render(failGlyph)
 
 	// Determine installed casks vs formulae cleanly.
 	caskSet := make(map[string]bool)
@@ -489,24 +515,24 @@ func cmdPin(ctx context.Context, cfg *config.Config, r runner.Runner, brew *prov
 		}
 		if caskSet[strings.ToLower(pkg)] {
 			if err := config.ToggleIgnoreCask(cfg.ConfigPath, pkg, !unpin); err != nil {
-				fmt.Fprintf(os.Stderr, "%s %s: %v\n", failGlyph, pkg, err)
+				fmt.Fprintf(os.Stderr, "%s %s: %v\n", failMark, pkg, err)
 				failed++
 			} else if unpin {
-				fmt.Printf("%s Unpinned cask %s (removed from ignore_casks in %s)\n", okGlyph, pkg, state.ShortPath(cfg.ConfigPath))
+				fmt.Printf("%s Unpinned cask %s (removed from ignore_casks in %s)\n", okMark, pkg, state.ShortPath(cfg.ConfigPath))
 			} else {
-				fmt.Printf("%s Pinned cask %s (added to ignore_casks in %s)\n", okGlyph, pkg, state.ShortPath(cfg.ConfigPath))
+				fmt.Printf("%s Pinned cask %s (added to ignore_casks in %s)\n", okMark, pkg, state.ShortPath(cfg.ConfigPath))
 			}
 			continue
 		}
 		res := r.Run(ctx, runner.CmdSpec{Name: brew.Bin, Args: []string{verb, pkg}, Timeout: 15 * time.Second})
 		if res.ExitCode == 0 {
 			if unpin {
-				fmt.Printf("%s Unpinned formula %s (brew unpin)\n", okGlyph, pkg)
+				fmt.Printf("%s Unpinned formula %s (brew unpin)\n", okMark, pkg)
 			} else {
-				fmt.Printf("%s Pinned formula %s (brew pin)\n", okGlyph, pkg)
+				fmt.Printf("%s Pinned formula %s (brew pin)\n", okMark, pkg)
 			}
 		} else {
-			fmt.Fprintf(os.Stderr, "%s %s: %s\n", failGlyph, pkg, firstErrSummary(res.Output, res.ExitCode))
+			fmt.Fprintf(os.Stderr, "%s %s: %s\n", failMark, pkg, firstErrSummary(res.Output, res.ExitCode))
 			failed++
 		}
 	}

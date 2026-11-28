@@ -46,14 +46,23 @@ type SudoManager struct {
 	isTTY         bool
 	ascii         bool
 
-	mu            sync.Mutex
-	ttyMu         sync.Mutex
-	asked         bool
-	promptCount   int
-	maybeReasked  []string
-	keepaliveStop context.CancelFunc
-	pauseTUI      func()
-	resumeTUI     func()
+	mu               sync.Mutex
+	ttyMu            sync.Mutex
+	asked            bool
+	promptCount      int
+	maybeReasked     []string
+	keepaliveStop    context.CancelFunc
+	pauseTUI         func()
+	resumeTUI        func()
+	onDeclineTouchID func()
+}
+
+// SetOnDeclineTouchID registers a callback fired if the user explicitly declines
+// enabling Touch ID during sudo priming (so config can persist prefer_touchid = false).
+func (s *SudoManager) SetOnDeclineTouchID(fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onDeclineTouchID = fn
 }
 
 func NewSudoManager(pamDir string, brewSudoReset, preferTouchID, ascii bool) *SudoManager {
@@ -158,7 +167,7 @@ func (s *SudoManager) Prime(ctx context.Context, out io.Writer) {
 		s.promptCount++
 		s.mu.Unlock()
 
-		prefix := "🔑 "
+		prefix := "⌘ "
 		if s.ascii {
 			prefix = "[sudo] "
 		}
@@ -189,6 +198,13 @@ func (s *SudoManager) Prime(ctx context.Context, out io.Writer) {
 						_, _ = fmt.Fprintf(out, "%s Touch ID enabled in /etc/pam.d/sudo_local (Touch ID first, password fallback).\n", okMark)
 					} else {
 						_, _ = fmt.Fprintf(out, "Couldn't enable Touch ID automatically (%v); run 'macup touchid --enable' later.\n", err)
+					}
+				} else {
+					s.mu.Lock()
+					cb := s.onDeclineTouchID
+					s.mu.Unlock()
+					if cb != nil {
+						cb()
 					}
 				}
 			}
@@ -268,7 +284,7 @@ func (s *SudoManager) RefreshIfNeeded(ctx context.Context, out io.Writer) bool {
 		s.promptCount++
 		s.mu.Unlock()
 
-		prefix := "🔑 "
+		prefix := "⌘ "
 		if s.ascii {
 			prefix = "[sudo] "
 		}

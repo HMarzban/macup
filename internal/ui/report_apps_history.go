@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/HMarzban/macup/internal/state"
 )
 
@@ -143,13 +144,16 @@ func (m ReportModel) selectedAppCasks() (names []string, casks []string) {
 func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	apps := m.filteredApps()
 	key := msg.String()
+	availRows := maxInt(4, m.bodyHeight()-6)
 	if moveCursor(&m.appsCursor, len(apps), key) {
+		m.appsScroll = keepCursorVisible(m.appsCursor, m.appsScroll, availRows)
 		return m, nil
 	}
 	switch key {
 	case "f":
 		m.appsFilter = (m.appsFilter + 1) % 3
 		m.appsCursor = 0
+		m.appsScroll = 0
 	case "R":
 		return m, m.ensureAppsLoadedCmd(true)
 	case " ", "enter":
@@ -160,7 +164,6 @@ func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case "A":
-		// Select all visible adoptable apps (or clear if all already selected).
 		allSel := true
 		hasAny := false
 		for _, a := range apps {
@@ -195,15 +198,16 @@ func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				kind:    confirmAdopt,
 				appName: names[0],
 				cask:    casks[0],
-				prompt:  fmt.Sprintf("Adopt %s (%s)?  [y] --adopt  [f] --force (upgrade)  [n/Esc] cancel", names[0], casks[0]),
+				prompt:  fmt.Sprintf("Adopt %s (%s)?  [y] --adopt  [f] --force  [n/Esc] cancel", names[0], casks[0]),
 			}
 			return m, nil
 		}
+		// Keep confirmation keys compact so they NEVER clip off 80-col terminals!
 		m.confirm = confirmState{
 			kind:    confirmBatchAdopt,
 			casks:   casks,
 			appName: fmt.Sprintf("%d apps", len(casks)),
-			prompt:  fmt.Sprintf("Adopt %d selected apps (%s)?  [y] --adopt  [f] --force (upgrade)  [n/Esc] cancel", len(casks), strings.Join(casks, ", ")),
+			prompt:  fmt.Sprintf("Adopt %d selected apps?  [y] --adopt  [f] --force (upgrade)  [n/Esc] cancel", len(casks)),
 		}
 		return m, nil
 	case "y":
@@ -217,14 +221,16 @@ func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m ReportModel) renderAppsTab(w, bodyH int) string {
 	ascii := m.theme.IsASCII()
+	ic := m.theme.Icons
 	iw := w - 4
+	viewH := bodyH - 2
 
 	if m.appsLoading {
 		lines := []string{
 			"",
 			"  " + m.theme.Cyan.Render("Scanning /Applications, Caskroom, and Sparkle feeds…"),
 		}
-		return padToHeight(RenderTitledCard("Apps Audit & Homebrew Adoption", "scanning", lines, w, bodyH-2, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme), bodyH)
+		return padToHeight(RenderTitledCard(IconPrefix(ic.TabApps, "Apps Audit & Homebrew Adoption"), "scanning", lines, w, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme), bodyH)
 	}
 
 	apps := m.filteredApps()
@@ -248,40 +254,65 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 	_, selCasks := m.selectedAppCasks()
 
 	var lines []string
-	// Filter & CTA bar
-	filterBar := fmt.Sprintf("Filter: %s  (%d outdated · %d adoptable)   ",
-		m.theme.CyanBold.Render(m.appsFilter.label()), outdatedN, adoptableN)
+	filterTxt := fmt.Sprintf("%s %s  (%d outdated · %d adoptable)",
+		IconPrefix(ic.Filter, "Filter:"), m.theme.CyanBold.Render(m.appsFilter.label()), outdatedN, adoptableN)
+	if m.query != "" {
+		filterTxt += "  " + m.theme.Yellow.Render(fmt.Sprintf("%s %q", ic.Search, m.query))
+	}
 	cta := m.theme.Dim.Render("Space select · a adopt")
 	if len(selCasks) > 0 {
 		cta = m.theme.RenderPill(fmt.Sprintf("Adopt Selected (%d) [a]", len(selCasks)), m.theme.PillOK)
 	}
-	lines = append(lines, FitLineLeftRight(filterBar, cta, iw))
+	lines = append(lines, FitLineLeftRight(filterTxt, cta, iw))
 	lines = append(lines, RenderRule(m.theme, iw))
 
-	// Fluid column widths scaling cleanly across narrow, standard, and ultrawide terminals
-	availCols := iw - 6 - 6 // marker/box + 3 double-space gaps
-	nameW := availCols * 40 / 100
-	verW := availCols * 16 / 100
-	spW := availCols * 18 / 100
-	if nameW < 18 {
-		nameW = 18
+	// Responsive columns: hide Installed version on <80 cols so rows NEVER wrap!
+	showVer := w >= BPNarrow
+	boxColW := lipgloss.Width(ic.Checked)
+	if boxColW < 1 {
+		boxColW = 1
 	}
-	if verW < 10 {
-		verW = 10
+	prefixW := 2 + boxColW + 1 // focusBar/spaces + box + space
+
+	var nameW, verW, spW, caskW int
+	if showVer {
+		availCols := iw - prefixW - 6 // 3 double-space gaps
+		nameW = availCols * 38 / 100
+		verW = availCols * 15 / 100
+		spW = availCols * 19 / 100
+		if nameW < 16 {
+			nameW = 16
+		}
+		if verW < 8 {
+			verW = 8
+		}
+		if spW < 11 {
+			spW = 11
+		}
+		caskW = maxInt(10, availCols-nameW-verW-spW)
+		hdr := strings.Repeat(" ", prefixW) +
+			PadRightRunes("Application", nameW, ascii) + "  " +
+			PadRightRunes("Installed", verW, ascii) + "  " +
+			PadRightRunes("Sparkle", spW, ascii) + "  " +
+			PadRightRunes("Homebrew Cask", caskW, ascii)
+		lines = append(lines, m.theme.Label.Render(hdr))
+	} else {
+		availCols := iw - prefixW - 4 // 2 double-space gaps
+		nameW = availCols * 44 / 100
+		spW = availCols * 24 / 100
+		if nameW < 14 {
+			nameW = 14
+		}
+		if spW < 10 {
+			spW = 10
+		}
+		caskW = maxInt(10, availCols-nameW-spW)
+		hdr := strings.Repeat(" ", prefixW) +
+			PadRightRunes("Application", nameW, ascii) + "  " +
+			PadRightRunes("Sparkle", spW, ascii) + "  " +
+			PadRightRunes("Homebrew Cask", caskW, ascii)
+		lines = append(lines, m.theme.Label.Render(hdr))
 	}
-	if spW < 12 {
-		spW = 12
-	}
-	caskW := availCols - nameW - verW - spW
-	if caskW < 10 {
-		caskW = 10
-	}
-	hdr := fmt.Sprintf("      %s  %s  %s  %s",
-		PadRightRunes("Application", nameW, ascii),
-		PadRightRunes("Installed", verW, ascii),
-		PadRightRunes("Sparkle", spW, ascii),
-		PadRightRunes("Homebrew Cask", caskW, ascii))
-	lines = append(lines, m.theme.Label.Render(hdr))
 
 	var rowLines []string
 	for i, a := range apps {
@@ -289,35 +320,17 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 		adopted := a.HomebrewCask != "" && m.appsAdopted[a.HomebrewCask]
 		checked := a.HomebrewCask != "" && m.appsSelected[a.HomebrewCask] && !adopted
 
-		cm := "  "
-		if sel {
-			cm = m.theme.CyanBold.Render("▸ ")
-			if ascii {
-				cm = "> "
-			}
-		}
-
+		// Distinct iconography for Adopted (green OK) vs Selected (cyan Checked) vs Adoptable (subtle Unchecked).
 		var box string
 		switch {
 		case adopted:
-			b := "[✔]"
-			if ascii {
-				b = "[x]"
-			}
-			box = m.theme.GreenBold.Render(b)
+			box = m.theme.GreenBold.Render(PadRightRunes(ic.StatusOK, boxColW, ascii))
 		case a.HomebrewCask == "":
-			box = m.theme.Subtle.Render(" · ")
-			if ascii {
-				box = m.theme.Subtle.Render(" . ")
-			}
+			box = m.theme.Subtle.Render(PadRightRunes(ic.StatusPending, boxColW, ascii))
 		case checked:
-			b := "[✔]"
-			if ascii {
-				b = "[x]"
-			}
-			box = m.theme.CyanBold.Render(b)
+			box = m.theme.CyanBold.Render(PadRightRunes(ic.Checked, boxColW, ascii))
 		default:
-			box = m.theme.Subtle.Render("[ ]")
+			box = m.theme.Subtle.Render(PadRightRunes(ic.Unchecked, boxColW, ascii))
 		}
 
 		nameDisp := a.Name
@@ -332,10 +345,10 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 		spRaw := "—"
 		spSty := m.theme.Subtle
 		if adopted {
-			spRaw = "✔ managed"
+			spRaw = IconPrefix(ic.StatusOK, "managed")
 			spSty = m.theme.Green
 		} else if a.Outdated && a.Latest != "" {
-			spRaw = "→ " + a.Latest
+			spRaw = IconPrefix(ic.Arrow, a.Latest)
 			spSty = m.theme.YellowB
 		} else if a.Latest != "" {
 			spRaw = "latest"
@@ -353,30 +366,45 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 		}
 		caskCell := caskSty.Render(PadRightRunes(SanitizeText(caskRaw, ascii), caskW, ascii))
 
-		row := fmt.Sprintf("%s%s %s  %s  %s  %s",
-			cm, box,
-			nmSty.Render(PadRightRunes(SanitizeText(nameDisp, ascii), nameW, ascii)),
-			m.theme.Dim.Render(PadRightRunes(SanitizeText(a.Version, ascii), verW, ascii)),
-			spCell, caskCell,
-		)
-		if sel && m.theme.Mode == ModeColor {
-			row = m.theme.Selected.Render(PadRightStyled(row, iw))
+		var core string
+		if showVer {
+			core = fmt.Sprintf("%s %s  %s  %s  %s",
+				box,
+				nmSty.Render(PadRightRunes(SanitizeText(nameDisp, ascii), nameW, ascii)),
+				m.theme.Dim.Render(PadRightRunes(SanitizeText(a.Version, ascii), verW, ascii)),
+				spCell, caskCell,
+			)
+		} else {
+			core = fmt.Sprintf("%s %s  %s  %s",
+				box,
+				nmSty.Render(PadRightRunes(SanitizeText(nameDisp, ascii), nameW, ascii)),
+				spCell, caskCell,
+			)
 		}
-		rowLines = append(rowLines, row)
+		if sel {
+			rowLines = append(rowLines, m.theme.RenderHighlightRow(iw, true, core))
+		} else {
+			rowLines = append(rowLines, "  "+core)
+		}
 	}
 	if len(rowLines) == 0 {
-		rowLines = append(rowLines, m.theme.Dim.Render("  No matching unmanaged apps found."))
+		msg := "  All /Applications apps are managed by Homebrew or App Store."
+		if len(m.appsList) > 0 {
+			if m.query != "" {
+				msg = fmt.Sprintf("  No apps match %q under filter '%s'. Press Esc to clear or f to switch.", m.query, m.appsFilter.label())
+			} else {
+				msg = fmt.Sprintf("  No apps match filter '%s'. Press f to cycle filters.", m.appsFilter.label())
+			}
+		}
+		rowLines = append(rowLines, m.theme.Dim.Render(msg))
 	}
 
-	availRows := bodyH - 6
-	if availRows < 4 {
-		availRows = 4
-	}
+	availRows := maxInt(4, bodyH-6)
 	scroll := keepCursorVisible(m.appsCursor, m.appsScroll, availRows)
 	lines = append(lines, slicePlain(rowLines, scroll, availRows)...)
 
 	meta := fmt.Sprintf("%d unmanaged · %d adoptable", unmanagedN, adoptableN)
-	card := RenderTitledCard("Apps Audit & Homebrew Adoption", meta, lines, w, bodyH-2, m.theme.Border, m.theme.BorderFg, m.theme)
+	card := RenderTitledCard(IconPrefix(ic.TabApps, "Apps Audit & Homebrew Adoption"), meta, lines, w, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 	return padToHeight(card, bodyH)
 }
 
@@ -385,7 +413,9 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 func (m ReportModel) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	runs := m.histRuns
 	key := msg.String()
+	listRows := maxInt(4, m.bodyHeight()-10)
 	if moveCursor(&m.histCursor, len(runs), key) {
+		m.histScroll = keepCursorVisible(m.histCursor, m.histScroll, listRows)
 		return m, nil
 	}
 	switch key {
@@ -394,7 +424,7 @@ func (m ReportModel) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter", " ":
 		if m.histCursor >= 0 && m.histCursor < len(runs) {
 			chosen := runs[m.histCursor]
-			m.loadRunIntoReport(chosen, m.histCursor == 0)
+			m.loadRunIntoReport(chosen, m.histCursor == 0, m.histCursor+1)
 			m.activeTab = tabOverview
 			return m, m.setToast(fmt.Sprintf("Loaded Run #%d (%s)", m.histCursor+1, chosen.Start.Format("Mon 02 Jan 15:04")), false)
 		}
@@ -402,14 +432,18 @@ func (m ReportModel) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *ReportModel) loadRunIntoReport(rec *state.RunRecord, isLatest bool) {
+func (m *ReportModel) loadRunIntoReport(rec *state.RunRecord, isLatest bool, runNum int) {
 	m.rec = rec
 	m.digest = DigestRun(rec)
 	m.viewingLatest = isLatest
+	m.viewingRunNum = runNum
 	m.overScroll = 0
 	m.chgCursor = 0
+	m.chgScroll = 0
 	m.attnCursor = 0
+	m.attnScroll = 0
 	m.stepCursor = 0
+	m.stepScroll = 0
 	m.logsLoaded = false
 	m.allLogs = nil
 	m.logsByStep = make(map[string][]string)
@@ -418,6 +452,7 @@ func (m *ReportModel) loadRunIntoReport(rec *state.RunRecord, isLatest bool) {
 		m.logStepList = append(m.logStepList, st.ID)
 	}
 	m.logStepIdx = 0
+	m.logScroll = 0
 	m.chgStepMap = make(map[string]string)
 	for _, st := range rec.Steps {
 		for _, ch := range st.Changes {
@@ -429,21 +464,22 @@ func (m *ReportModel) loadRunIntoReport(rec *state.RunRecord, isLatest bool) {
 
 func (m ReportModel) renderHistoryTab(w, bodyH int) string {
 	ascii := m.theme.IsASCII()
+	ic := m.theme.Icons
 	iw := w - 4
 	runs := m.histRuns
 	if len(runs) == 0 {
 		body := []string{
 			"",
-			"  " + m.theme.Dim.Render("No saved run history available yet."),
+			"  " + m.theme.Dim.Render("No saved run history yet."),
+			"  " + m.theme.Subtle.Render("Note: dry-runs (macup check) aren't saved — run 'macup' to record your first snapshot."),
 		}
-		return padToHeight(RenderTitledCard("Run History", "0 runs", body, w, bodyH-2, m.theme.Border, m.theme.BorderFg, m.theme), bodyH)
+		return padToHeight(RenderTitledCard(IconPrefix(ic.TabHistory, "Run History"), "0 runs", body, w, bodyH-2, m.theme.Border, m.theme.BorderFg, m.theme), bodyH)
 	}
 
 	if m.histCursor >= len(runs) {
 		m.histCursor = len(runs) - 1
 	}
 
-	// Build bottom panel first so we know exact height available for top list.
 	var bottomCard string
 	if m.histDiffMode {
 		toIdx := m.histCursor + 1
@@ -469,9 +505,9 @@ func (m ReportModel) renderHistoryTab(w, bodyH int) string {
 		}
 		summary := "Everything was already up to date."
 		if len(sumBits) > 0 {
-			summary = oneLineItems(iw-22, sumBits, ascii)
+			summary = oneLineItems(iw-24, sumBits, ascii)
 		}
-		cta := m.theme.RenderPill(fmt.Sprintf("Open Run #%d [Enter]", m.histCursor+1), m.theme.TabActive)
+		cta := m.theme.RenderPill(fmt.Sprintf("Open Run #%d [Enter]", m.histCursor+1), m.theme.PillAction)
 		line := FitLineLeftRight(ColorizeArrows(summary, m.theme, m.theme.Dim), cta, iw)
 		bottomCard = RenderTitledCard(fmt.Sprintf("Run #%d Summary", m.histCursor+1), sel.Start.Format("Mon 02 Jan 15:04"), []string{line}, w, 0, m.theme.Border, m.theme.BorderFg, m.theme)
 	}
@@ -482,23 +518,27 @@ func (m ReportModel) renderHistoryTab(w, bodyH int) string {
 		listInnerH = 4
 	}
 
-	var rows []string
-	diffBtn := m.theme.Dim.Render("[d] Toggle Changelog Diff")
-	if m.histDiffMode {
-		diffBtn = m.theme.RenderPill("✔ Showing Changelog Diff [d]", m.theme.TabActive)
+	showDisk := w >= 78
+	showSpeed := w >= 88
+	var hdrCols string
+	if showDisk && showSpeed {
+		hdrCols = "  #    When              Status      Duration     Updates    Disk"
+	} else if showDisk {
+		hdrCols = "  #    When              Status      Dur     Updates    Disk"
+	} else {
+		hdrCols = "  #    When              Status      Dur     Updates"
 	}
-	rows = append(rows, FitLineLeftRight(m.theme.Label.Render("  #   When               Status      Duration      Updates    Disk"), diffBtn, iw))
+	var rows []string
+	diffBtn := m.theme.Dim.Render("[d] Changelog Diff")
+	if m.histDiffMode {
+		diffBtn = m.theme.RenderPill(IconPrefix(ic.StatusOK, "Changelog Diff [d]"), m.theme.PillInfo)
+	}
+	rows = append(rows, FitLineLeftRight(m.theme.Label.Render(hdrCols), diffBtn, iw))
 
 	var runLines []string
 	for i, r := range runs {
 		sel := i == m.histCursor
-		cm := "  "
-		if sel {
-			cm = m.theme.CyanBold.Render("▸ ")
-			if ascii {
-				cm = "> "
-			}
-		}
+		isLoaded := m.rec != nil && r.Start.Equal(m.rec.Start)
 		st := state.StatusOK
 		if r.Result == "failed" || r.Result == "interrupted" {
 			st = state.StatusFail
@@ -507,10 +547,12 @@ func (m ReportModel) renderHistoryTab(w, bodyH int) string {
 		}
 		g, gs := m.theme.StatusGlyph(st)
 		spd := ""
-		if ratio := runSpeedupRatio(r); r.Parallel && ratio >= 1.15 {
-			spd = fmt.Sprintf(" %.1f×", ratio)
-			if ascii {
-				spd = fmt.Sprintf(" %.1fx", ratio)
+		if showSpeed {
+			if ratio := runSpeedupRatio(r); r.Parallel && ratio >= 1.15 {
+				spd = fmt.Sprintf(" %.1f×", ratio)
+				if ascii {
+					spd = fmt.Sprintf(" %.1fx", ratio)
+				}
 			}
 		}
 		diskTxt := "—"
@@ -522,26 +564,40 @@ func (m ReportModel) renderHistoryTab(w, bodyH int) string {
 				diskTxt = "-" + formatGB(-net)
 			}
 		}
-		row := fmt.Sprintf("%s%-3s %-17s  %s %-8s  %s%s  %-10s %s",
-			cm,
-			m.theme.Subtle.Render(fmt.Sprintf("#%d", i+1)),
+		// Pad plain "#10" BEFORE styling so #1..#9 and #10+ align identically!
+		numCell := m.theme.Subtle.Render(PadRightRunes(fmt.Sprintf("#%d", i+1), 4, ascii))
+		if isLoaded {
+			numCell = m.theme.CyanBold.Render(PadRightRunes(fmt.Sprintf("#%d*", i+1), 4, ascii))
+		}
+		updSty := m.theme.Dim
+		if r.TotalChanges > 0 {
+			updSty = m.theme.Green
+		}
+		durPart := m.theme.Bold.Render(PadRightRunes(FormatDur(r.DurationSec), 6, ascii))
+		if showSpeed {
+			durPart += m.theme.Magenta.Render(PadRightRunes(spd, 6, ascii))
+		}
+		core := fmt.Sprintf("%s %-16s  %s %-8s  %s  %s",
+			numCell,
 			r.Start.Format("Mon 02 Jan 15:04"),
 			gs.Render(g),
 			PadRightRunes(r.Result, 8, ascii),
-			m.theme.Bold.Render(PadRightRunes(FormatDur(r.DurationSec), 6, ascii)),
-			m.theme.Magenta.Render(PadRightRunes(spd, 6, ascii)),
-			m.theme.Green.Render(PadRightRunes(fmt.Sprintf("%d upd", r.TotalChanges), 10, ascii)),
-			m.theme.Dim.Render(diskTxt),
+			durPart,
+			updSty.Render(PadRightRunes(fmt.Sprintf("%d upd", r.TotalChanges), 9, ascii)),
 		)
-		if sel && m.theme.Mode == ModeColor {
-			row = m.theme.Selected.Render(PadRightStyled(row, iw))
+		if showDisk {
+			core += " " + m.theme.Dim.Render(SanitizeText(diskTxt, ascii))
 		}
-		runLines = append(runLines, row)
+		if sel {
+			runLines = append(runLines, m.theme.RenderHighlightRow(iw, true, core))
+		} else {
+			runLines = append(runLines, "  "+core)
+		}
 	}
 	scroll := keepCursorVisible(m.histCursor, m.histScroll, maxInt(1, listInnerH-1))
 	rows = append(rows, slicePlain(runLines, scroll, maxInt(1, listInnerH-1))...)
 
-	topCard := RenderTitledCard("Run History", fmt.Sprintf("last %d runs", len(runs)), rows, w, listInnerH, m.theme.Border, m.theme.BorderFg, m.theme)
+	topCard := RenderTitledCard(IconPrefix(ic.TabHistory, "Run History"), fmt.Sprintf("last %d runs · * loaded", len(runs)), rows, w, listInnerH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 	return padToHeight(topCard+"\n"+bottomCard, bodyH)
 }
 

@@ -30,6 +30,7 @@ type DoctorReport struct {
 // RenderDoctorCard renders a DoctorReport using the exact shared Bento card language.
 func RenderDoctorCard(rep DoctorReport, outerW int, theme Theme) string {
 	ascii := theme.IsASCII()
+	ic := theme.Icons
 	iw := outerW - 4
 	nameW := 23
 	if outerW < 70 {
@@ -74,39 +75,44 @@ func RenderDoctorCard(rep DoctorReport, outerW int, theme Theme) string {
 	} else if rep.Warnings > 0 {
 		bdrSty, bdrCol = theme.BorderWarn, theme.BorderWarnC
 	}
-	return RenderTitledCard("macup doctor — Environment & Shell Self-Check", meta, lines, outerW, 0, bdrSty, bdrCol, theme)
+	title := IconPrefix(ic.Shield, "macup doctor — Environment & Shell Self-Check")
+	return RenderTitledCard(title, meta, lines, outerW, 0, bdrSty, bdrCol, theme)
 }
 
 type paletteCmd struct {
 	id    string
+	icon  string
 	label string
 	hint  string
 }
 
-func defaultPaletteCmds() []paletteCmd {
+func defaultPaletteCmds(ic IconSet) []paletteCmd {
 	return []paletteCmd{
-		{id: "tab-1", label: "Jump to Tab 1: Overview Bento", hint: "1 · Overview"},
-		{id: "tab-2", label: "Jump to Tab 2: Changes & Verified Versions", hint: "2 · Changes"},
-		{id: "tab-3", label: "Jump to Tab 3: Attention Triage Queue", hint: "3 · Attention"},
-		{id: "tab-4", label: "Jump to Tab 4: Steps & Synchronized Waterfall", hint: "4 · Steps"},
-		{id: "tab-5", label: "Jump to Tab 5: Step-Scoped Logs", hint: "5 · Logs"},
-		{id: "tab-6", label: "Jump to Tab 6: Apps Audit & Multi-Select Adopt", hint: "6 · macup audit"},
-		{id: "tab-7", label: "Jump to Tab 7: Run History & Changelog Diff", hint: "7 · macup history"},
-		{id: "diff-7d", label: "Open 7-Day Changelog Diff (macup diff)", hint: "d · History"},
-		{id: "doctor", label: "Run macup doctor (environment self-check)", hint: "macup doctor"},
-		{id: "rescan-apps", label: "Refresh unmanaged /Applications & Sparkle scan", hint: "Apps tab"},
-		{id: "retry-all", label: "Retry all failed / warned steps", hint: "R · retry"},
-		{id: "copy-md", label: "Copy full Markdown report to clipboard", hint: "c · pbcopy"},
-		{id: "open-swu", label: "Open macOS Software Update settings", hint: "o · System Settings"},
-		{id: "open-pager", label: "Open full run log in $PAGER (less)", hint: "e · pager"},
-		{id: "help", label: "Show keyboard shortcuts", hint: "? · help"},
-		{id: "quit", label: "Exit to compact Scrollback Receipt", hint: "q · receipt"},
+		{id: "tab-1", icon: ic.TabOverview, label: "Jump to Tab 1: Overview Bento", hint: "1 · Overview"},
+		{id: "tab-2", icon: ic.TabChanges, label: "Jump to Tab 2: Changes & Verified Versions", hint: "2 · Changes"},
+		{id: "tab-3", icon: ic.TabAttention, label: "Jump to Tab 3: Attention Triage Queue", hint: "3 · Attention"},
+		{id: "tab-4", icon: ic.TabSteps, label: "Jump to Tab 4: Steps & Synchronized Waterfall", hint: "4 · Steps"},
+		{id: "tab-5", icon: ic.TabLogs, label: "Jump to Tab 5: Step-Scoped Logs", hint: "5 · Logs"},
+		{id: "tab-6", icon: ic.TabApps, label: "Jump to Tab 6: Apps Audit & Multi-Select Adopt", hint: "6 · macup audit"},
+		{id: "tab-7", icon: ic.TabHistory, label: "Jump to Tab 7: Run History & Changelog Diff", hint: "7 · macup history"},
+		{id: "diff-runs", icon: ic.TabChanges, label: "Open Multi-Run Changelog Diff (last runs)", hint: "d · History"},
+		{id: "doctor", icon: ic.Shield, label: "Run macup doctor (environment self-check)", hint: "macup doctor"},
+		{id: "rescan-apps", icon: ic.TabApps, label: "Refresh unmanaged /Applications & Sparkle scan", hint: "Apps tab"},
+		{id: "retry-all", icon: ic.StatusRunning, label: "Retry all failed / warned steps", hint: "R · retry"},
+		{id: "copy-md", icon: ic.TabLogs, label: "Copy full Markdown report to clipboard", hint: "c · pbcopy"},
+		{id: "open-swu", icon: ic.Apple, label: "Open macOS Software Update settings", hint: "System Settings"},
+		{id: "open-pager", icon: ic.Terminal, label: "Open full run log in $PAGER (less)", hint: "e · pager"},
+		{id: "help", icon: ic.Palette, label: "Show keyboard shortcuts", hint: "? · help"},
+		{id: "quit", icon: ic.StatusFail, label: "Exit interactive report", hint: "q · quit"},
 	}
 }
 
-func newPaletteInput() textinput.Model {
+func newPaletteInput(theme Theme) textinput.Model {
 	ti := textinput.New()
-	ti.Prompt = ": "
+	ti.Prompt = IconPrefix(theme.Icons.Palette, "") + " "
+	if theme.IsASCII() {
+		ti.Prompt = ": "
+	}
 	ti.Placeholder = "type command (e.g. doctor, apps, diff, logs, copy)…"
 	ti.CharLimit = 64
 	return ti
@@ -114,7 +120,7 @@ func newPaletteInput() textinput.Model {
 
 func (m ReportModel) filteredPaletteCmds() []paletteCmd {
 	q := strings.ToLower(strings.TrimSpace(m.paletteIn.Value()))
-	all := defaultPaletteCmds()
+	all := defaultPaletteCmds(m.theme.Icons)
 	if q == "" {
 		return all
 	}
@@ -149,6 +155,7 @@ func fuzzySubseqMatch(hay, needle string) bool {
 
 func (m ReportModel) handlePaletteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	cmds := m.filteredPaletteCmds()
+	maxRows := maxInt(4, m.bodyHeight()-5)
 	switch msg.String() {
 	case "esc", "ctrl+c":
 		m.showPalette = false
@@ -157,11 +164,13 @@ func (m ReportModel) handlePaletteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "up", "ctrl+p":
 		if m.paletteCur > 0 {
 			m.paletteCur--
+			m.paletteScroll = keepCursorVisible(m.paletteCur, m.paletteScroll, maxRows)
 		}
 		return m, nil
 	case "down", "ctrl+n":
 		if m.paletteCur < len(cmds)-1 {
 			m.paletteCur++
+			m.paletteScroll = keepCursorVisible(m.paletteCur, m.paletteScroll, maxRows)
 		}
 		return m, nil
 	case "enter":
@@ -179,6 +188,7 @@ func (m ReportModel) handlePaletteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.paletteIn, cmd = m.paletteIn.Update(msg)
 		m.paletteCur = 0
+		m.paletteScroll = 0
 		return m, cmd
 	}
 }
@@ -199,7 +209,7 @@ func (m ReportModel) executePaletteCmd(id string) (tea.Model, tea.Cmd) {
 		return m, m.switchTab(tabApps)
 	case "tab-7":
 		return m, m.switchTab(tabHistory)
-	case "diff-7d":
+	case "diff-runs":
 		m.histDiffMode = true
 		return m, m.switchTab(tabHistory)
 	case "doctor":
@@ -207,6 +217,7 @@ func (m ReportModel) executePaletteCmd(id string) (tea.Model, tea.Cmd) {
 			return m, m.setToast("Run 'macup doctor' from your shell for full diagnostics", false)
 		}
 		m.showDoctor = true
+		m.docScroll = 0
 		m.doctorLoading = true
 		return m, func() tea.Msg {
 			return doctorLoadedMsg{report: m.actions.RunDoctor()}
@@ -232,11 +243,12 @@ func (m ReportModel) executePaletteCmd(id string) (tea.Model, tea.Cmd) {
 		md := RenderReport(m.rec, ReportOptions{Mode: ModeMD, Full: true})
 		return m, copyToClipboardCmd(md, "✔ Copied Markdown report to clipboard")
 	case "open-swu":
-		return m, m.openExternalCmd()
+		return m, m.openSoftwareUpdateCmd()
 	case "open-pager":
 		return m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
 	case "help":
 		m.showHelp = true
+		m.helpScroll = 0
 		return m, nil
 	case "quit":
 		m.quitting = true
@@ -247,6 +259,7 @@ func (m ReportModel) executePaletteCmd(id string) (tea.Model, tea.Cmd) {
 
 func (m ReportModel) renderPaletteOverlay(w, bodyH int) string {
 	ascii := m.theme.IsASCII()
+	ic := m.theme.Icons
 	cmds := m.filteredPaletteCmds()
 	iw := w - 4
 
@@ -254,51 +267,49 @@ func (m ReportModel) renderPaletteOverlay(w, bodyH int) string {
 	lines = append(lines, m.paletteIn.View())
 	lines = append(lines, RenderRule(m.theme, iw))
 
-	maxRows := bodyH - 5
-	if maxRows < 4 {
-		maxRows = 4
-	}
-	scroll := keepCursorVisible(m.paletteCur, 0, maxRows)
+	maxRows := maxInt(4, bodyH-5)
+	scroll := keepCursorVisible(m.paletteCur, m.paletteScroll, maxRows)
 	end := minInt(len(cmds), scroll+maxRows)
 	for i := scroll; i < end; i++ {
 		c := cmds[i]
 		sel := i == m.paletteCur
-		cm := "  "
-		if sel {
-			cm = m.theme.CyanBold.Render("▸ ")
-			if ascii {
-				cm = "> "
-			}
-		}
 		lblSty := m.theme.Bold
 		if !sel {
 			lblSty = lipgloss.NewStyle()
 		}
-		left := cm + lblSty.Render(ClipRunes(SanitizeText(c.label, ascii), iw-24, ascii))
-		right := m.theme.Subtle.Render(SanitizeText(c.hint, ascii))
-		row := FitLineLeftRight(left, right, iw)
-		if sel && m.theme.Mode == ModeColor {
-			row = m.theme.Selected.Render(PadRightStyled(row, iw))
+		prefix := ""
+		if c.icon != "" {
+			prefix = m.theme.Cyan.Render(c.icon) + " "
 		}
-		lines = append(lines, row)
+		right := m.theme.Subtle.Render(SanitizeText(c.hint, ascii))
+		leftMax := maxInt(16, iw-lipgloss.Width(right)-lipgloss.Width(prefix)-5)
+		left := prefix + lblSty.Render(ClipRunes(SanitizeText(c.label, ascii), leftMax, ascii))
+		if sel {
+			row := FitLineLeftRight(left, right, maxInt(16, iw-2))
+			lines = append(lines, m.theme.RenderHighlightRow(iw, true, row))
+		} else {
+			lines = append(lines, "  "+FitLineLeftRight(left, right, maxInt(16, iw-2)))
+		}
 	}
 	if len(cmds) == 0 {
 		lines = append(lines, m.theme.Dim.Render("  No matching commands. Press Esc to close."))
 	}
-	card := RenderTitledCard("Command Palette", "↑/↓ select · Enter run · Esc close", lines, w, bodyH-2, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
+	card := RenderTitledCard(IconPrefix(ic.Palette, "Command Palette"), "↑/↓ select · Enter run · Esc close", lines, w, bodyH-2, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 	return padToHeight(card, bodyH)
 }
 
 func (m ReportModel) renderDoctorOverlay(w, bodyH int) string {
+	ic := m.theme.Icons
 	if m.doctorLoading {
 		lines := []string{
 			"",
 			"  " + m.theme.Cyan.Render("Running environment & shell diagnostics…"),
 		}
-		return padToHeight(RenderTitledCard("macup doctor", "scanning", lines, w, bodyH-2, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme), bodyH)
+		return padToHeight(RenderTitledCard(IconPrefix(ic.Shield, "macup doctor"), "scanning", lines, w, bodyH-2, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme), bodyH)
 	}
 	card := RenderDoctorCard(m.doctorRep, w, m.theme)
 	all := strings.Split(card, "\n")
-	all = append(all, "", "  "+m.theme.Dim.Render("Press Esc or Enter to return to Interactive Report."))
-	return padToHeight(strings.Join(slicePlain(all, 0, bodyH), "\n"), bodyH)
+	maxOff := maxInt(0, len(all)-bodyH)
+	scroll := minInt(m.docScroll, maxOff)
+	return padToHeight(strings.Join(slicePlain(all, scroll, bodyH), "\n"), bodyH)
 }

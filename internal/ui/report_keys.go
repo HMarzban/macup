@@ -13,6 +13,10 @@ import (
 )
 
 func moveCursor(cur *int, count int, key string) bool {
+	if count <= 0 {
+		*cur = 0
+		return false
+	}
 	switch key {
 	case "up", "k":
 		if *cur > 0 {
@@ -24,13 +28,17 @@ func moveCursor(cur *int, count int, key string) bool {
 			*cur++
 		}
 		return true
+	case "pgup", "ctrl+u":
+		*cur = maxInt(0, *cur-10)
+		return true
+	case "pgdown", "ctrl+d":
+		*cur = minInt(count-1, *cur+10)
+		return true
 	case "g", "home":
 		*cur = 0
 		return true
 	case "G", "end":
-		if count > 0 {
-			*cur = count - 1
-		}
+		*cur = count - 1
 		return true
 	}
 	return false
@@ -42,6 +50,7 @@ func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.quitting = true
 		return m, tea.Quit
 	case "esc":
+		// Layered non-destructive Esc: clear search -> clear Apps multi-select -> return to Overview.
 		if m.query != "" {
 			m.query = ""
 			m.searchIn.SetValue("")
@@ -49,14 +58,22 @@ func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.recomputeLogMatches()
 			return m, nil
 		}
-		m.quitting = true
-		return m, tea.Quit
+		if m.activeTab == tabApps && len(m.appsSelected) > 0 {
+			m.appsSelected = make(map[string]bool)
+			return m, m.setToast("Cleared app selection", false)
+		}
+		if m.activeTab != tabOverview {
+			return m, m.switchTab(tabOverview)
+		}
+		return m, nil
 	case "?":
 		m.showHelp = true
+		m.helpScroll = 0
 		return m, nil
 	case ":":
 		m.showPalette = true
 		m.paletteCur = 0
+		m.paletteScroll = 0
 		m.paletteIn.SetValue("")
 		m.paletteIn.Focus()
 		return m, textinput.Blink
@@ -132,26 +149,34 @@ func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m ReportModel) handleOverviewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	bodyH := m.bodyHeight()
+	totalLines := len(m.overviewLines(ShellWidth(m.width), bodyH))
+	maxOff := maxInt(0, totalLines-bodyH)
+
 	switch msg.String() {
 	case "up", "k":
 		if m.overScroll > 0 {
 			m.overScroll--
 		}
 	case "down", "j":
-		m.overScroll++
+		if m.overScroll < maxOff {
+			m.overScroll++
+		}
 	case "pgup", "ctrl+u":
 		m.overScroll = maxInt(0, m.overScroll-8)
 	case "pgdown", "ctrl+d":
-		m.overScroll += 8
+		m.overScroll = minInt(maxOff, m.overScroll+8)
 	case "g", "home":
 		m.overScroll = 0
+	case "G", "end":
+		m.overScroll = maxOff
 	case "enter", " ":
 		if m.digest.UnresolvedAttn > 0 {
-			m.activeTab = tabAttention
+			return m, m.switchTab(tabAttention)
 		} else if m.digest.TotalChanges > 0 {
-			m.activeTab = tabChanges
+			return m, m.switchTab(tabChanges)
 		} else {
-			m.activeTab = tabSteps
+			return m, m.switchTab(tabSteps)
 		}
 	case "R":
 		ids := m.retryableStepIDs()
@@ -168,7 +193,24 @@ func (m ReportModel) handleOverviewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	viewH := maxInt(1, m.bodyHeight()-3)
+	if m.digest.TotalChanges == 0 {
+		switch key {
+		case "up", "k":
+			m.chgScroll = maxInt(0, m.chgScroll-1)
+		case "down", "j":
+			m.chgScroll++
+		case "pgup", "ctrl+u":
+			m.chgScroll = maxInt(0, m.chgScroll-8)
+		case "pgdown", "ctrl+d":
+			m.chgScroll += 8
+		case "g", "home":
+			m.chgScroll = 0
+		}
+		return m, nil
+	}
 	if moveCursor(&m.chgCursor, len(m.chgRows), key) {
+		m.chgScroll = keepCursorVisible(m.chgCursor, m.chgScroll, viewH)
 		return m, nil
 	}
 	switch key {
@@ -178,6 +220,7 @@ func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if r.isGroup {
 				m.chgCollapsed[r.group] = !m.chgCollapsed[r.group]
 				m.rebuildChangeRows()
+				m.chgScroll = keepCursorVisible(m.chgCursor, m.chgScroll, viewH)
 			}
 		}
 	case "E":
@@ -192,6 +235,7 @@ func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.chgCollapsed[g] = !anyCollapsed
 		}
 		m.rebuildChangeRows()
+		m.chgScroll = keepCursorVisible(m.chgCursor, m.chgScroll, viewH)
 	case "l":
 		if m.chgCursor >= 0 && m.chgCursor < len(m.chgRows) && m.chgRows[m.chgCursor].stepID != "" {
 			m.jumpToStepLogs(m.chgRows[m.chgCursor].stepID)
@@ -229,8 +273,30 @@ func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	items := m.digest.AttentionItems
 	key := msg.String()
+	viewH := maxInt(1, m.bodyHeight()-3)
 	if moveCursor(&m.attnCursor, len(items), key) {
+		m.attnScroll = keepCursorVisible(m.attnCursor, m.attnScroll, viewH)
 		return m, nil
+	}
+	// Enter / Space dispatches the selected item's primary action!
+	if (key == "enter" || key == " ") && m.attnCursor >= 0 && m.attnCursor < len(items) {
+		it := items[m.attnCursor]
+		if !it.Resolved {
+			switch {
+			case it.Kind == AttnDeferred && it.HomebrewCask != "":
+				key = "u"
+			case it.Kind == AttnSparkle && it.HomebrewCask != "":
+				key = "a"
+			case it.Kind == AttnMacOS || (it.Kind == AttnSparkle && it.DownloadURL != ""):
+				return m, m.openExternalCmd()
+			case it.StepID != "" && m.actions.BuildRetryExec != nil:
+				key = "r"
+			case it.StepID != "":
+				key = "l"
+			}
+		} else if it.StepID != "" {
+			key = "l"
+		}
 	}
 	switch key {
 	case "a":
@@ -328,16 +394,20 @@ func (m ReportModel) filteredSteps() []state.StepRecord {
 func (m ReportModel) handleStepsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	steps := m.filteredSteps()
 	key := msg.String()
+	listH := maxInt(5, m.bodyHeight()-11)
 	if moveCursor(&m.stepCursor, len(steps), key) {
+		m.stepScroll = keepCursorVisible(m.stepCursor, m.stepScroll, listH)
 		return m, nil
 	}
 	switch key {
 	case "s":
 		m.stepSort = (m.stepSort + 1) % 3
 		m.stepCursor = 0
+		m.stepScroll = 0
 	case "f":
 		m.stepFilter = (m.stepFilter + 1) % 3
 		m.stepCursor = 0
+		m.stepScroll = 0
 	case "enter", " ":
 		if m.stepCursor >= 0 && m.stepCursor < len(steps) {
 			id := steps[m.stepCursor].ID
@@ -382,23 +452,25 @@ func (m *ReportModel) recomputeLogMatches() {
 
 func (m ReportModel) handleLogsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	lines := m.currentLogLines()
+	viewH := maxInt(1, m.bodyHeight()-2)
+	maxOff := maxInt(0, len(lines)-viewH)
 	switch msg.String() {
 	case "up", "k":
 		if m.logScroll > 0 {
 			m.logScroll--
 		}
 	case "down", "j":
-		if m.logScroll < len(lines)-1 {
+		if m.logScroll < maxOff {
 			m.logScroll++
 		}
 	case "pgup", "ctrl+u":
 		m.logScroll = maxInt(0, m.logScroll-12)
 	case "pgdown", "ctrl+d":
-		m.logScroll = minInt(maxInt(0, len(lines)-1), m.logScroll+12)
+		m.logScroll = minInt(maxOff, m.logScroll+12)
 	case "g", "home":
 		m.logScroll = 0
 	case "G", "end":
-		m.logScroll = maxInt(0, len(lines)-1)
+		m.logScroll = maxOff
 	case "[":
 		if m.logStepIdx > 0 {
 			m.logStepIdx--
@@ -416,12 +488,12 @@ func (m ReportModel) handleLogsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "n":
 		if len(m.logMatchIdx) > 0 {
 			m.logCurMatch = (m.logCurMatch + 1) % len(m.logMatchIdx)
-			m.logScroll = m.logMatchIdx[m.logCurMatch]
+			m.logScroll = minInt(maxOff, m.logMatchIdx[m.logCurMatch])
 		}
 	case "N":
 		if len(m.logMatchIdx) > 0 {
 			m.logCurMatch = (m.logCurMatch + len(m.logMatchIdx) - 1) % len(m.logMatchIdx)
-			m.logScroll = m.logMatchIdx[m.logCurMatch]
+			m.logScroll = minInt(maxOff, m.logMatchIdx[m.logCurMatch])
 		}
 	}
 	return m, nil
@@ -442,8 +514,15 @@ func (m ReportModel) retryableStepIDs() []string {
 	return ids
 }
 
+func (m ReportModel) openSoftwareUpdateCmd() tea.Cmd {
+	return func() tea.Msg {
+		_ = exec.Command("open", "x-apple.systempreferences:com.apple.Software-Update-Settings.extension").Start()
+		return toastMsg{text: "Opened macOS Software Update"}
+	}
+}
+
 func (m ReportModel) openExternalCmd() tea.Cmd {
-	// If on Attention tab with a Sparkle URL and no cask, open its download URL.
+	// Tab 3 Attention: open Sparkle download URL when focused on a Sparkle item.
 	if m.activeTab == tabAttention && m.attnCursor >= 0 && m.attnCursor < len(m.digest.AttentionItems) {
 		it := m.digest.AttentionItems[m.attnCursor]
 		if it.Kind == AttnSparkle && it.DownloadURL != "" {
@@ -453,11 +532,22 @@ func (m ReportModel) openExternalCmd() tea.Cmd {
 			}
 		}
 	}
-	// Otherwise open macOS Software Update settings.
-	return func() tea.Msg {
-		_ = exec.Command("open", "x-apple.systempreferences:com.apple.Software-Update-Settings.extension").Start()
-		return toastMsg{text: "Opened macOS Software Update"}
+	// Tab 6 Apps: reveal the .app in Finder!
+	if m.activeTab == tabApps {
+		apps := m.filteredApps()
+		if m.appsCursor >= 0 && m.appsCursor < len(apps) {
+			a := apps[m.appsCursor]
+			if a.Path != "" {
+				p := a.Path
+				name := a.Name
+				return func() tea.Msg {
+					_ = exec.Command("open", "-R", p).Start()
+					return toastMsg{text: "Revealed " + name + " in Finder"}
+				}
+			}
+		}
 	}
+	return m.openSoftwareUpdateCmd()
 }
 
 func copyToClipboardCmd(content, okMsg string) tea.Cmd {

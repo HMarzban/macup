@@ -26,8 +26,9 @@ func cmdConfig(cfg *config.Config, fl cliFlags) int {
 	if len(fl.subArgs) > 0 {
 		sub = fl.subArgs[0]
 	}
-	mode := detectRenderMode(fl)
-	theme := ui.NewTheme(mode)
+	mode, _, theme := resolveUI(cfg, fl)
+	cols := termWidth()
+	w := ui.StaticWidth(cols)
 	switch sub {
 	case "path":
 		fmt.Println(cfg.ConfigPath)
@@ -46,7 +47,7 @@ func cmdConfig(cfg *config.Config, fl cliFlags) int {
 			gs.Render(g) + " Created " + theme.Cyan.Render(state.ShortPath(cfg.ConfigPath)),
 			theme.Dim.Render("Edit anytime with: ") + theme.Cyan.Render("macup config edit"),
 		}
-		fmt.Println(ui.RenderTitledCard("macup config init", "TOML", lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+		fmt.Println(ui.ShellMargin(ui.RenderTitledCard("macup config init", "TOML", lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 		return 0
 	case "edit":
 		if _, err := os.Stat(cfg.ConfigPath); os.IsNotExist(err) {
@@ -117,7 +118,7 @@ func cmdConfig(cfg *config.Config, fl cliFlags) int {
 				}
 			}
 			fmt.Println()
-			fmt.Println(ui.RenderTitledCard("macup config", state.ShortPath(cfg.ConfigPath), styled, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+			fmt.Println(ui.ShellMargin(ui.RenderTitledCard("macup config", state.ShortPath(cfg.ConfigPath), styled, w, 0, theme.Border, theme.BorderFg, theme), cols))
 		} else {
 			fmt.Printf("# No config file at %s yet (using built-in defaults).\n# Run 'macup config init' or 'macup config edit' to create one.\n\n%s", cfg.ConfigPath, config.DefaultTOML())
 		}
@@ -135,14 +136,28 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 			n = parsed
 		}
 	}
+	mode, iconRes, theme := resolveUI(cfg, fl)
+	cols := termWidth()
+	w := ui.StaticWidth(cols)
+
 	rec, err := store.LoadRun(n)
 	if err != nil {
+		if fl.jsonOut {
+			return printJSON(map[string]any{"runs": 0, "record": nil})
+		}
 		if n == 1 {
 			if legacy, lerr := os.ReadFile(store.LastSummaryPath()); lerr == nil && len(legacy) > 0 {
 				fmt.Print(string(legacy))
 				return 0
 			}
-			fmt.Println("No macup runs recorded yet.")
+			lines := []string{
+				theme.Dim.Render("No macup runs recorded yet."),
+				"",
+				theme.Dim.Render("Preview updates  ") + theme.Cyan.Render("macup check"),
+				theme.Dim.Render("Run full update  ") + theme.Cyan.Render("macup"),
+			}
+			fmt.Println()
+			fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.TabOverview, "macup report"), "0 runs", lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 		} else {
 			fmt.Printf("No run #%d recorded (macup keeps the last %d).\n", n, store.RunsKeep)
 		}
@@ -156,7 +171,6 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 		return 0
 	}
 
-	mode := detectRenderMode(fl)
 	staticRequested := fl.plain || fl.full || fl.noStay || fl.cardMode != "auto"
 	canInteractive := mode != ui.ModeASCII && !staticRequested &&
 		term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
@@ -165,32 +179,30 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 		sudoMgr := runner.NewSudoManager(cfg.PAMDir, cfg.BrewSudoReset, cfg.PreferTouchID, false)
 		defer sudoMgr.Stop()
 		actions := buildReportActions(cfg, store, execRunner, brew, nil, sudoMgr, nil)
+		actions.Standalone = true
 		if n != 1 {
-			// Historical run #2+: allow adopt/retry without clobbering last-run.json.
 			actions.PersistRun = nil
 		}
-		w, h, _ := term.GetSize(int(os.Stdout.Fd()))
-		rm := ui.NewReportModel(rec, ui.NewTheme(mode), w, h, actions)
+		tw, th, _ := term.GetSize(int(os.Stdout.Fd()))
+		rm := ui.NewReportModel(rec, theme, tw, th, actions)
 		prog := tea.NewProgram(rm, tea.WithAltScreen())
 		_, _ = prog.Run()
 		return 0
 	}
 
-	fmt.Print(ui.RenderReport(rec, ui.ReportOptions{
-		Width:    termWidth() - 1,
+	card := ui.RenderReport(rec, ui.ReportOptions{
+		Width:    w,
 		Mode:     mode,
+		Icons:    iconRes.Effective,
 		Full:     fl.full,
 		CardMode: fl.cardMode,
-	}))
+	})
+	fmt.Print(ui.ShellMargin(card, cols))
 	return 0
 }
 
-func cmdHistory(store *state.Store, fl cliFlags) int {
+func cmdHistory(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	runs := store.LoadRecentRuns(0)
-	if len(runs) == 0 {
-		fmt.Println("No macup runs recorded yet.")
-		return 0
-	}
 	if fl.jsonOut {
 		type histRow struct {
 			Number   int       `json:"n"`
@@ -211,6 +223,19 @@ func cmdHistory(store *state.Store, fl cliFlags) int {
 		}
 		return printJSON(out)
 	}
+	_, _, theme := resolveUI(cfg, fl)
+	cols := termWidth()
+	w := ui.StaticWidth(cols)
+	if len(runs) == 0 {
+		lines := []string{
+			theme.Dim.Render("No macup runs recorded yet (dry-runs with 'macup check' are not saved to history)."),
+			"",
+			theme.Dim.Render("Start your first update  ") + theme.Cyan.Render("macup"),
+		}
+		fmt.Println()
+		fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.TabHistory, "macup history"), "0 runs", lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
+		return 0
+	}
 	if fl.md {
 		fmt.Printf("# macup history (last %d runs)\n\n", len(runs))
 		fmt.Println("| # | When | Result | Time | Changes | Issues |")
@@ -226,11 +251,9 @@ func cmdHistory(store *state.Store, fl cliFlags) int {
 		return 0
 	}
 
-	mode := detectRenderMode(fl)
-	theme := ui.NewTheme(mode)
 	ascii := theme.IsASCII()
 	var lines []string
-	lines = append(lines, theme.Label.Render(fmt.Sprintf("%-3s  %-17s  %-11s  %-7s  %-8s  %s", "#", "When", "Result", "Time", "Changes", "Issues")))
+	lines = append(lines, theme.Label.Render(fmt.Sprintf("%-4s  %-16s  %-11s  %-7s  %-8s  %s", "#", "When", "Result", "Time", "Changes", "Issues")))
 	for i, rec := range runs {
 		st := state.StatusOK
 		if rec.Result == "failed" || rec.Result == "interrupted" {
@@ -243,20 +266,26 @@ func cmdHistory(store *state.Store, fl cliFlags) int {
 		if len(rec.Failures) > 0 || len(rec.Warnings) > 0 {
 			issues = fmt.Sprintf("%d fail, %d warn", len(rec.Failures), len(rec.Warnings))
 		}
-		lines = append(lines, fmt.Sprintf("%-3s  %-17s  %s %-9s %-7s  %-8d  %s",
-			theme.Subtle.Render(fmt.Sprintf("#%d", i+1)),
+		updSty := theme.Dim
+		if rec.TotalChanges > 0 {
+			updSty = theme.Green
+		}
+		lines = append(lines, fmt.Sprintf("%s  %-16s  %s %-9s %-7s  %s  %s",
+			theme.Subtle.Render(ui.PadRightRunes(fmt.Sprintf("#%d", i+1), 4, ascii)),
 			rec.Start.Format("2006-01-02 15:04"),
 			gs.Render(g), ui.PadRightRunes(rec.Result, 9, ascii),
-			ui.FormatDur(rec.DurationSec), rec.TotalChanges, theme.Dim.Render(issues)))
+			ui.PadRightRunes(ui.FormatDur(rec.DurationSec), 7, ascii),
+			updSty.Render(ui.PadRightRunes(fmt.Sprintf("%d", rec.TotalChanges), 8, ascii)),
+			theme.Dim.Render(issues)))
 	}
 	lines = append(lines, "", theme.Dim.Render("Inspect any run: ")+theme.Cyan.Render("macup report 2")+
 		theme.Dim.Render(ui.SanitizeText(" · Diff changes: ", ascii))+theme.Cyan.Render("macup diff --since 7d"))
 	fmt.Println()
-	fmt.Println(ui.RenderTitledCard("macup history", fmt.Sprintf("last %d runs", len(runs)), lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.TabHistory, "macup history"), fmt.Sprintf("last %d runs", len(runs)), lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 	return 0
 }
 
-func cmdProviders(catalog []providers.ProviderInfo, fl cliFlags) int {
+func cmdProviders(cfg *config.Config, catalog []providers.ProviderInfo, fl cliFlags) int {
 	if fl.jsonOut {
 		return printJSON(catalog)
 	}
@@ -280,9 +309,10 @@ func cmdProviders(catalog []providers.ProviderInfo, fl cliFlags) int {
 		return 0
 	}
 
-	mode := detectRenderMode(fl)
-	theme := ui.NewTheme(mode)
+	_, _, theme := resolveUI(cfg, fl)
 	ascii := theme.IsASCII()
+	cols := termWidth()
+	w := ui.StaticWidth(cols)
 	activeN := 0
 	for _, p := range catalog {
 		if p.Active {
@@ -290,7 +320,11 @@ func cmdProviders(catalog []providers.ProviderInfo, fl cliFlags) int {
 		}
 	}
 	var lines []string
-	lines = append(lines, theme.Label.Render(fmt.Sprintf("%-20s  %-10s  %-16s  %s", "ID", "Status", "Origin", "Name")))
+	idColW := 22
+	if ascii {
+		idColW = 20
+	}
+	lines = append(lines, theme.Label.Render(fmt.Sprintf("%s  %-10s  %-16s  %s", ui.PadRightRunes("ID", idColW, ascii), "Status", "Origin", "Name")))
 	for _, p := range catalog {
 		st := theme.Green.Render(ui.PadRightRunes("active", 10, ascii))
 		if !p.Active {
@@ -302,19 +336,20 @@ func cmdProviders(catalog []providers.ProviderInfo, fl cliFlags) int {
 		} else if p.Custom {
 			origin = "config.toml"
 		}
-		lines = append(lines, fmt.Sprintf("%-20s  %s  %-16s  %s",
-			theme.Bold.Render(ui.PadRightRunes(p.ID, 20, ascii)),
+		idDisp := ui.IconPrefix(theme.Icons.Step(p.ID, state.LaneToolchains), p.ID)
+		lines = append(lines, fmt.Sprintf("%s  %s  %s  %s",
+			theme.Bold.Render(ui.PadRightRunes(idDisp, idColW, ascii)),
 			st,
 			theme.Dim.Render(ui.PadRightRunes(origin, 16, ascii)),
 			p.Name))
 	}
 	lines = append(lines, "", theme.Dim.Render("Add any custom CLI or git repo via [[custom_steps]] in ~/.config/macup/config.toml (macup config edit)"))
 	fmt.Println()
-	fmt.Println(ui.RenderTitledCard("macup providers", fmt.Sprintf("%d active · %d total", activeN, len(catalog)), lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.LaneToolchains, "macup providers"), fmt.Sprintf("%d active · %d total", activeN, len(catalog)), lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 	return 0
 }
 
-func cmdList(steps []*engine.Step, fl cliFlags) int {
+func cmdList(cfg *config.Config, steps []*engine.Step, fl cliFlags) int {
 	if fl.jsonOut {
 		type stepItem struct {
 			Index     int    `json:"n"`
@@ -330,7 +365,7 @@ func cmdList(steps []*engine.Step, fl cliFlags) int {
 		}
 		return printJSON(out)
 	}
-	mode := detectRenderMode(fl)
+	mode, _, theme := resolveUI(cfg, fl)
 	if mode == ui.ModeASCII {
 		// Exact machine-friendly tabular format used by scripts and shell completion!
 		for i, st := range steps {
@@ -338,7 +373,9 @@ func cmdList(steps []*engine.Step, fl cliFlags) int {
 		}
 		return 0
 	}
-	theme := ui.NewTheme(mode)
+	cols := termWidth()
+	w := ui.StaticWidth(cols)
+	ic := theme.Icons
 	var lines []string
 	var lastLane state.Lane
 	for i, st := range steps {
@@ -347,22 +384,28 @@ func cmdList(steps []*engine.Step, fl cliFlags) int {
 				lines = append(lines, "")
 			}
 			lastLane = st.Lane
-			lines = append(lines, theme.LaneHdr.Render(st.Lane.Title()))
+			lines = append(lines, theme.LaneHdr.Render(ui.IconPrefix(ic.Lane(st.Lane), st.Lane.Title())))
 		}
-		lines = append(lines, fmt.Sprintf("  %s  %s  %s",
+		sudoTag := ""
+		if st.NeedsSudo {
+			sudoTag = "  " + theme.Yellow.Render(ui.IconPrefix(ic.Lock, "sudo"))
+		}
+		lines = append(lines, fmt.Sprintf("  %s  %s  %s  %s%s",
 			theme.Subtle.Render(fmt.Sprintf("%02d", i+1)),
+			theme.Subtle.Render(ui.PadRightRunes(ic.Step(st.ID, st.Lane), 2, false)),
 			theme.Cyan.Render(ui.PadRightRunes(st.ID, 20, false)),
-			st.Name))
+			st.Name, sudoTag))
 	}
 	fmt.Println()
-	fmt.Println(ui.RenderTitledCard("macup steps", fmt.Sprintf("%d active", len(steps)), lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(ic.TabSteps, "macup steps"), fmt.Sprintf("%d active", len(steps)), lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 	return 0
 }
 
 func cmdTouchID(cfg *config.Config, fl cliFlags) int {
-	mode := detectRenderMode(fl)
-	theme := ui.NewTheme(mode)
-	okGlyph, _ := theme.StatusGlyph(state.StatusOK)
+	_, _, theme := resolveUI(cfg, fl)
+	cols := termWidth()
+	w := ui.StaticWidth(cols)
+	okGlyph, okSty := theme.StatusGlyph(state.StatusOK)
 
 	doEnable := fl.enable
 	for _, a := range fl.subArgs {
@@ -372,7 +415,7 @@ func cmdTouchID(cfg *config.Config, fl cliFlags) int {
 	}
 	if doEnable {
 		if runner.TouchIDEnabled(cfg.PAMDir) {
-			fmt.Printf("%s Touch ID for sudo is already enabled (Touch ID first, password fallback).\n", okGlyph)
+			fmt.Printf("%s Touch ID for sudo is already enabled (Touch ID first, password fallback).\n", okSty.Render(okGlyph))
 			return 0
 		}
 		fmt.Println("Enabling Touch ID for sudo in /etc/pam.d/sudo_local (Touch ID first, password fallback)...")
@@ -380,7 +423,7 @@ func cmdTouchID(cfg *config.Config, fl cliFlags) int {
 			fmt.Fprintf(os.Stderr, "macup: couldn't enable Touch ID: %v\n", err)
 			return 1
 		}
-		fmt.Printf("%s Touch ID enabled! Next time macup (or sudo) needs admin auth, Touch ID will prompt first with password as fallback.\n", okGlyph)
+		fmt.Printf("%s Touch ID enabled! Next time macup (or sudo) needs admin auth, Touch ID will prompt first with password as fallback.\n", okSty.Render(okGlyph))
 		if os.Getenv("TMUX") != "" {
 			fmt.Println("  Note: inside tmux you may also want 'brew install pam-reattach'.")
 		}
@@ -405,6 +448,6 @@ func cmdTouchID(cfg *config.Config, fl cliFlags) int {
 		theme.Dim.Render("Safety     ") + "Writes /etc/pam.d/sudo_local safely (survives macOS updates)",
 	}
 	fmt.Println()
-	fmt.Println(ui.RenderTitledCard("macup touchid", "sudo authentication", lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.TouchID, "macup touchid"), "sudo authentication", lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 	return 0
 }

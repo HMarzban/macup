@@ -65,18 +65,20 @@ func RenderTitledCard(title, meta string, bodyLines []string, outerW, minInnerH 
 	}
 	topCap := leftPart + borderStyle.Render(strings.Repeat(h, fillW)) + rightPart
 
-	// Clip/normalize every body line to innerW so borders never drift.
+	// Clip/normalize every body line to innerW so borders never wrap or drift.
 	padded := make([]string, 0, maxInt(len(bodyLines), minInnerH))
 	for _, ln := range bodyLines {
 		if ascii {
 			ln = SanitizeText(ln, true)
+		}
+		if innerW > 0 && lipgloss.Width(ln) > innerW {
+			ln = TruncateStyled(ln, innerW, ascii)
 		}
 		padded = append(padded, ln)
 	}
 	for len(padded) < minInnerH {
 		padded = append(padded, "")
 	}
-	_ = innerW
 
 	b := lipgloss.RoundedBorder()
 	if ascii {
@@ -193,7 +195,7 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 		hlVal = theme.YellowB.Render("Restart needed")
 		hlSub = fallbackStr("Homebrew "+hb, "reboot required")
 	case d.UnresolvedAttn > 0:
-		hlVal = theme.YellowB.Render(pluralStr(d.UnresolvedAttn, "attention", "attention"))
+		hlVal = theme.YellowB.Render(pluralStr(d.UnresolvedAttn, "issue", "issues"))
 		if strings.HasPrefix(hb, "0 ") {
 			hlSub = "Homebrew 0 outdated"
 		} else if hb != "" {
@@ -213,11 +215,12 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 		hlSub = "all checks passed"
 	}
 
+	ic := theme.Icons
 	return [4]kpiCell{
-		{label: "UPDATES", val: upVal, sub: SanitizeText(upSub, ascii)},
-		{label: "DURATION", val: durVal, sub: SanitizeText(durSub, ascii)},
-		{label: "SPACE", val: spaceVal, sub: SanitizeText(spaceSub, ascii)},
-		{label: "HEALTH", val: hlVal, sub: SanitizeText(hlSub, ascii)},
+		{label: IconPrefix(ic.KPIUpdates, "UPDATES"), val: upVal, sub: SanitizeText(upSub, ascii)},
+		{label: IconPrefix(ic.KPIDuration, "DURATION"), val: durVal, sub: SanitizeText(durSub, ascii)},
+		{label: IconPrefix(ic.KPISpace, "SPACE"), val: spaceVal, sub: SanitizeText(spaceSub, ascii)},
+		{label: IconPrefix(ic.KPIHealth, "HEALTH"), val: hlVal, sub: SanitizeText(hlSub, ascii)},
 	}
 }
 
@@ -235,11 +238,7 @@ func RenderHeroAndKPI(rec *state.RunRecord, d RunDigest, outerW int, theme Theme
 	lines = append(lines, bdr.Render(tl+strings.Repeat(h, outerW-2)+tr))
 
 	// Row 1: Brand mark + metadata (right-aligned)
-	brandGlyph := "✦"
-	if ascii {
-		brandGlyph = "*"
-	}
-	brand := theme.Title.Render(brandGlyph+" macup "+rec.Version)
+	brand := theme.Title.Render(IconPrefix(theme.Icons.Brand, "macup "+rec.Version))
 	if rec.DryRun {
 		brand += " " + theme.RenderPill("DRY RUN", theme.PillDryTag)
 	}
@@ -255,7 +254,7 @@ func RenderHeroAndKPI(rec *state.RunRecord, d RunDigest, outerW int, theme Theme
 		metaParts = append(metaParts, rec.Host)
 	}
 	if rec.MacOS != "" {
-		metaParts = append(metaParts, "macOS "+rec.MacOS)
+		metaParts = append(metaParts, IconPrefix(theme.Icons.Apple, "macOS "+rec.MacOS))
 	}
 	maxMetaW := innerW - lipgloss.Width(brand) - 2
 	for len(metaParts) > 1 && lipgloss.Width(SanitizeText(strings.Join(metaParts, " · "), ascii)) > maxMetaW {
@@ -268,16 +267,13 @@ func RenderHeroAndKPI(rec *state.RunRecord, d RunDigest, outerW int, theme Theme
 	metaStr := theme.Dim.Render(ClipRunes(SanitizeText(strings.Join(metaParts, " · "), ascii), maxMetaW, ascii))
 	lines = append(lines, bdr.Render(v)+" "+FitLineLeftRight(brand, metaStr, innerW)+" "+bdr.Render(v))
 
-	// Breathing row
-	lines = append(lines, bdr.Render(v)+strings.Repeat(" ", outerW-2)+bdr.Render(v))
-
-	// Row 3: Tier-1 Verdict Pill + Step Counts + optional Tier-2 Parallel Pill
+	// Row 2: Tier-1 Verdict Pill + Step Counts + optional Tier-2 Parallel Pill
 	vGlyph, _ := theme.StatusGlyph(d.VerdictStatus)
 	verdictPill := theme.RenderPill(vGlyph+" "+d.VerdictPillText, verdictPillStyle(rec.DryRun, d.VerdictStatus, theme))
 
 	parPill := ""
 	if rec.Parallel && d.SpeedupRatio >= 1.15 {
-		pTxt := fmt.Sprintf("∥ %.1f× parallel", d.SpeedupRatio)
+		pTxt := fmt.Sprintf("%s %.1f× parallel", theme.Icons.StatusParallel, d.SpeedupRatio)
 		if ascii {
 			pTxt = fmt.Sprintf("%.1fx parallel", d.SpeedupRatio)
 		}
@@ -322,7 +318,7 @@ func renderKPIGrid(rec *state.RunRecord, d RunDigest, outerW int, attachedToHero
 	cells := buildKPICells(rec, d, theme)
 	renderCellLine := func(txt string, cellW int) string {
 		inner := cellW - 2
-		return " " + PadRightStyled(txt, inner) + " "
+		return " " + PadRightStyled(TruncateStyled(txt, inner, ascii), inner) + " "
 	}
 
 	var lines []string
@@ -376,6 +372,12 @@ func renderKPIGrid(rec *state.RunRecord, d RunDigest, outerW int, attachedToHero
 
 // RenderAttentionCard renders the full-width priority callout card when problems/updates exist.
 func RenderAttentionCard(rec *state.RunRecord, d RunDigest, outerW int, maxLines int, theme Theme) string {
+	return RenderAttentionCardEx(rec, d, outerW, maxLines, 0, false, theme)
+}
+
+// RenderAttentionCardEx renders the Needs Attention callout card with optional item capping
+// and interactive TUI jump cues ([3] triage) when shown on the Overview tab.
+func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLines, maxItems int, interactive bool, theme Theme) string {
 	if len(d.AttentionSteps) == 0 && rec.RebootNotice == "" {
 		return ""
 	}
@@ -387,6 +389,79 @@ func RenderAttentionCard(rec *state.RunRecord, d RunDigest, outerW int, maxLines
 	if hasFail {
 		bdrStyle = theme.BorderDanger
 		bdrColor = theme.BorderDangC
+	}
+
+	// Interactive TUI Overview: crisp, vertically capped summary pointing cleanly to Tab 3 [3].
+	if interactive && maxItems > 0 && len(d.AttentionItems) > 0 {
+		var body []string
+		shown := 0
+		unresolved := 0
+		for _, it := range d.AttentionItems {
+			if it.Resolved {
+				continue
+			}
+			unresolved++
+			if shown >= maxItems {
+				continue
+			}
+			shown++
+			var g string
+			var gs lipgloss.Style
+			switch it.Kind {
+			case AttnFail:
+				g, gs = theme.Icons.StatusFail, theme.RedBold
+			case AttnDeferred:
+				g, gs = theme.Icons.StatusDeferred, theme.YellowB
+			case AttnMacOS:
+				g, gs = firstIcon(theme.Icons.Apple, theme.Icons.StatusWarn), theme.YellowB
+			case AttnSparkle:
+				g, gs = firstIcon(theme.Icons.TabApps, theme.Icons.StatusWarn), theme.CyanBold
+			default:
+				g, gs = theme.StatusGlyph(it.Severity)
+			}
+			tag := ""
+			switch it.Kind {
+			case AttnDeferred:
+				tag = theme.Cyan.Render("[u] upgrade")
+			case AttnSparkle:
+				if it.HomebrewCask != "" {
+					tag = theme.Cyan.Render("[a] adopt")
+				} else {
+					tag = theme.Dim.Render("[in-app]")
+				}
+			case AttnFail:
+				tag = theme.Yellow.Render("[r] retry")
+			case AttnMacOS:
+				tag = theme.Cyan.Render("[o] settings")
+			}
+			tagW := lipgloss.Width(tag)
+			leftW := iw - tagW - 2
+			if tagW == 0 {
+				leftW = iw
+			}
+			stepTag := ""
+			if it.StepName != "" && !strings.HasPrefix(it.Title, it.StepName) {
+				stepTag = theme.Dim.Render(it.StepName) + "  "
+			}
+			head := gs.Render(g) + " " + stepTag + ColorizeArrows(SanitizeText(it.Title, ascii), theme, theme.Bold)
+			if lipgloss.Width(head) > leftW {
+				head = TruncateStyled(head, leftW, ascii)
+			}
+			if tag != "" {
+				body = append(body, FitLineLeftRight(head, tag, iw))
+			} else {
+				body = append(body, head)
+			}
+		}
+		if unresolved > shown {
+			body = append(body, theme.Cyan.Render(fmt.Sprintf("  +%d more %s — press [3] to triage", unresolved-shown, pluralWord(unresolved-shown, "issue", "issues"))))
+		}
+		if len(body) == 0 {
+			return ""
+		}
+		meta := fmt.Sprintf("%s · [3] triage", pluralStr(unresolved, "open", "open"))
+		title := IconPrefix(theme.Icons.TabAttention, "Needs attention")
+		return RenderTitledCard(title, meta, body, outerW, 0, bdrStyle, bdrColor, theme)
 	}
 
 	var body []string
@@ -422,7 +497,7 @@ func RenderAttentionCard(rec *state.RunRecord, d RunDigest, outerW int, maxLines
 			if u.Version != "" && !strings.Contains(nm, u.Version) {
 				nm += " " + u.Version
 			}
-			ln := "  " + theme.Bold.Render(nm)
+			ln := "  " + theme.Bold.Render(IconPrefix(theme.Icons.Apple, nm))
 			if u.SizeKiB > 0 {
 				ln += "  " + theme.Dim.Render(formatGB(u.SizeKiB))
 			}
@@ -432,7 +507,6 @@ func RenderAttentionCard(rec *state.RunRecord, d RunDigest, outerW int, maxLines
 			body = append(body, ln)
 		}
 		if outerW >= 112 && len(st.SparkleUpdates) >= 2 {
-			// Crisp 2-column Sparkle grid on wide terminals!
 			colW := (iw - 4) / 2
 			renderSpCell := func(sp state.SparkleUpdate) string {
 				verRaw := fmt.Sprintf("%s -> %s", sp.Current, sp.Latest)
@@ -467,13 +541,18 @@ func RenderAttentionCard(rec *state.RunRecord, d RunDigest, outerW int, maxLines
 					hint := fmt.Sprintf("  (adopt: macup adopt --force %s)", sp.HomebrewCask)
 					if lipgloss.Width(ln)+len(hint) <= iw {
 						ln += theme.Dim.Render(hint)
+					} else {
+						tag := theme.Cyan.Render("[" + sp.HomebrewCask + "]")
+						if lipgloss.Width(ln)+lipgloss.Width(tag)+2 <= iw {
+							ln = FitLineLeftRight(ln, tag, iw)
+						}
 					}
 				}
 				body = append(body, ln)
 			}
 		}
 		for _, dc := range st.DeferredCasks {
-			g, gs := theme.StatusGlyph(state.StatusWarn)
+			g, gs := theme.Icons.StatusDeferred, theme.YellowB
 			lbl := dc.Cask
 			if dc.AppName != "" && !strings.EqualFold(dc.AppName, dc.Cask) {
 				lbl = dc.AppName + " (" + dc.Cask + ")"
@@ -526,15 +605,39 @@ func RenderAttentionCard(rec *state.RunRecord, d RunDigest, outerW int, maxLines
 	}
 
 	meta := pluralStr(max1(d.UnresolvedAttn), "issue", "issues")
-	return RenderTitledCard("Needs attention", meta, body, outerW, 0, bdrStyle, bdrColor, theme)
+	title := IconPrefix(theme.Icons.TabAttention, "Needs attention")
+	return RenderTitledCard(title, meta, body, outerW, 0, bdrStyle, bdrColor, theme)
 }
 
-// BuildWhatChangedLines generates body lines for the What Changed card (used in both Bento static & TUI Overview).
+func firstIcon(primary, fallback string) string {
+	if primary != "" {
+		return primary
+	}
+	return fallback
+}
+
+func pluralWord(n int, s, p string) string {
+	if n == 1 {
+		return s
+	}
+	return p
+}
+
+// BuildWhatChangedLines generates body lines for the What Changed card (static Bento).
 func BuildWhatChangedLines(rec *state.RunRecord, d RunDigest, innerW int, full bool, maxGroupItems int, theme Theme) []string {
+	return BuildWhatChangedLinesEx(rec, d, innerW, full, maxGroupItems, false, theme)
+}
+
+// BuildWhatChangedLinesEx generates body lines for What Changed with ecosystem icons and
+// optional interactive jump hints (+N more [2]) for the TUI Overview tab.
+func BuildWhatChangedLinesEx(rec *state.RunRecord, d RunDigest, innerW int, full bool, maxGroupItems int, interactive bool, theme Theme) []string {
 	ascii := theme.IsASCII()
 	var lines []string
 
-	lw := 13
+	lw := 14
+	if ascii {
+		lw = 13
+	}
 	if d.TotalChanges == 0 {
 		if rec.DryRun {
 			lines = append(lines, theme.Dim.Render("Dry-run complete: no changes were applied."))
@@ -544,17 +647,17 @@ func BuildWhatChangedLines(rec *state.RunRecord, d RunDigest, innerW int, full b
 		}
 	} else {
 		for _, g := range d.Groups {
-			lab := g
+			lab := IconPrefix(theme.Icons.Group(g), g)
 			if n := len(d.ByGroup[g]); n > 1 {
 				lab += fmt.Sprintf(" (%d)", n)
 			}
-			if len(lab)+2 > lw {
-				lw = len(lab) + 2
+			if w := lipgloss.Width(lab) + 2; w > lw {
+				lw = w
 			}
 		}
-		capW := 20
+		capW := 22
 		if innerW >= 72 {
-			capW = 26
+			capW = 28
 		}
 		if lw > capW {
 			lw = capW
@@ -570,9 +673,13 @@ func BuildWhatChangedLines(rec *state.RunRecord, d RunDigest, innerW int, full b
 			}
 			n := len(items)
 			if !full && maxGroupItems > 0 && n > maxGroupItems {
-				items = append(items[:maxGroupItems], fmt.Sprintf("+%d more", n-maxGroupItems))
+				moreTag := fmt.Sprintf("+%d more", n-maxGroupItems)
+				if interactive {
+					moreTag += " [2]"
+				}
+				items = append(items[:maxGroupItems], moreTag)
 			}
-			lab := g
+			lab := IconPrefix(theme.Icons.Group(g), g)
 			if n > 1 {
 				lab += fmt.Sprintf(" (%d)", n)
 			}
@@ -582,7 +689,11 @@ func BuildWhatChangedLines(rec *state.RunRecord, d RunDigest, innerW int, full b
 			}
 			packed := packCSV(items, avail, ascii)
 			if !full && len(packed) > 3 {
-				packed = append(packed[:2], fmt.Sprintf("+more in %s (macup --last --full)", g))
+				if interactive {
+					packed = append(packed[:2], fmt.Sprintf("+more in %s [2]", g))
+				} else {
+					packed = append(packed[:2], fmt.Sprintf("+more in %s (macup --last --full)", g))
+				}
 			}
 			for i, ln := range packed {
 				lStr := ""
@@ -590,7 +701,7 @@ func BuildWhatChangedLines(rec *state.RunRecord, d RunDigest, innerW int, full b
 					lStr = lab
 				}
 				lPad := PadRightRunes(lStr, lw, ascii)
-				if i == 0 && len([]rune(lStr)) >= lw {
+				if i == 0 && lipgloss.Width(lStr) >= lw {
 					lPad = ClipRunes(lStr, lw-1, ascii) + " "
 				}
 				lines = append(lines, theme.Bold.Render(lPad)+ColorizeArrows(ln, theme, lipgloss.NewStyle()))
@@ -599,6 +710,10 @@ func BuildWhatChangedLines(rec *state.RunRecord, d RunDigest, innerW int, full b
 	}
 
 	if len(d.CurrentFiltered) > 0 {
+		curLbl := IconPrefix(theme.Icons.StatusOK, "Current")
+		if ascii {
+			curLbl = "Current"
+		}
 		if full {
 			curItems := make([]string, 0, len(d.CurrentFiltered))
 			for _, c := range d.CurrentFiltered {
@@ -607,7 +722,7 @@ func BuildWhatChangedLines(rec *state.RunRecord, d RunDigest, innerW int, full b
 			for i, ln := range packCSV(curItems, innerW-lw, ascii) {
 				lbl := ""
 				if i == 0 {
-					lbl = "Current"
+					lbl = curLbl
 				}
 				lines = append(lines, theme.Dim.Render(PadRightRunes(lbl, lw, ascii)+ln))
 			}
@@ -616,25 +731,29 @@ func BuildWhatChangedLines(rec *state.RunRecord, d RunDigest, innerW int, full b
 			for _, c := range d.CurrentFiltered {
 				names = append(names, c.Name)
 			}
-			pre := PadRightRunes("Current", lw, ascii)
+			pre := PadRightRunes(curLbl, lw, ascii)
 			lines = append(lines, theme.Dim.Render(pre+oneLineItems(innerW-lw, names, ascii)))
 		}
 	}
 	return lines
 }
 
-// BuildHealthLines generates body lines for the System Health card.
+// BuildHealthLines generates body lines for the System Health card with aligned 1-cell icons.
 func BuildHealthLines(d RunDigest, innerW int, theme Theme) []string {
 	ascii := theme.IsASCII()
+	lblW := 12
+	if ascii {
+		lblW = 10
+	}
 	var lines []string
 	for _, hr := range d.HealthRows {
-		wrapped := wrapText(hr.Val, innerW-10, ascii)
+		wrapped := wrapText(hr.Val, innerW-lblW, ascii)
 		for i, ln := range wrapped {
 			lbl := ""
 			if i == 0 {
-				lbl = hr.Label
+				lbl = IconPrefix(theme.Icons.HealthIcon(hr.Label), hr.Label)
 			}
-			lines = append(lines, theme.Dim.Render(fmt.Sprintf("%-10s", lbl))+hr.Style(theme).Render(ln))
+			lines = append(lines, theme.Dim.Render(PadRightRunes(lbl, lblW, ascii))+hr.Style(theme).Render(ln))
 		}
 	}
 	return lines

@@ -6,14 +6,32 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
 )
 
-func cmdDiff(store *state.Store, fl cliFlags) int {
+func cmdDiff(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	runs := store.LoadRecentRuns(0)
 	if len(runs) == 0 {
-		fmt.Println("No macup runs recorded yet.")
+		if fl.jsonOut {
+			return printJSON(state.RunDiff{})
+		}
+		if fl.md {
+			fmt.Print(ui.RenderDiffMarkdown(state.RunDiff{}))
+			return 0
+		}
+		_, _, theme := resolveUI(cfg, fl)
+		cols := termWidth()
+		w := ui.StaticWidth(cols)
+		lines := []string{
+			theme.Dim.Render("No macup runs recorded yet."),
+			"",
+			theme.Dim.Render("Preview updates  ") + theme.Cyan.Render("macup check"),
+			theme.Dim.Render("Run full update  ") + theme.Cyan.Render("macup"),
+		}
+		fmt.Println()
+		fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.TabChanges, "macup diff"), "0 runs", lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 		return 0
 	}
 
@@ -60,9 +78,15 @@ func cmdDiff(store *state.Store, fl cliFlags) int {
 		return 0
 	}
 
-	mode := detectRenderMode(fl)
-	theme := ui.NewTheme(mode)
+	_, _, theme := resolveUI(cfg, fl)
+	cols := termWidth()
+	w := ui.StaticWidth(cols)
 	fmt.Println()
-	fmt.Println(ui.RenderDiffCard(diff, title, termWidth()-1, true, theme))
+	fmt.Println(ui.ShellMargin(ui.RenderDiffCard(diff, title, w, true, theme), cols))
+	sep := ui.SanitizeText("  ·  ", theme.IsASCII())
+	hint := "  " + theme.Subtle.Render("more: ") + theme.Cyan.Render("macup diff --since 7d") +
+		theme.Subtle.Render(sep) + theme.Cyan.Render("macup history") +
+		theme.Subtle.Render(sep) + theme.Cyan.Render("macup report")
+	fmt.Println(ui.ShellMargin(hint, cols))
 	return 0
 }

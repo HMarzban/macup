@@ -21,9 +21,9 @@ func RenderDiffCard(d state.RunDiff, title string, outerW int, full bool, theme 
 
 	if title == "" {
 		if d.FromRun == d.ToRun {
-			title = fmt.Sprintf("macup diff · Run #%d (%s)", d.FromRun, d.ToTime.Format("Mon 02 Jan"))
+			title = IconPrefix(theme.Icons.TabChanges, fmt.Sprintf("macup diff · Run #%d (%s)", d.FromRun, d.ToTime.Format("Mon 02 Jan")))
 		} else {
-			title = fmt.Sprintf("macup diff · Since %s (%d runs)", d.FromTime.Format("Mon 02 Jan"), d.RunCount)
+			title = IconPrefix(theme.Icons.TabChanges, fmt.Sprintf("macup diff · Since %s (%d runs)", d.FromTime.Format("Mon 02 Jan"), d.RunCount))
 		}
 	}
 
@@ -40,18 +40,21 @@ func RenderDiffCard(d state.RunDiff, title string, outerW int, full bool, theme 
 		g, gs := theme.StatusGlyph(state.StatusOK)
 		body = append(body, gs.Render(g)+" "+theme.Green.Render("No package changes recorded across this window."))
 	} else {
-		lw := 14
+		lw := 16
+		if ascii {
+			lw = 14
+		}
 		for _, grp := range d.Groups {
-			lab := grp
+			lab := IconPrefix(theme.Icons.Group(grp), grp)
 			if n := len(d.ByGroup[grp]); n > 1 {
 				lab += fmt.Sprintf(" (%d)", n)
 			}
-			if len(lab)+2 > lw {
-				lw = len(lab) + 2
+			if w := lipgloss.Width(lab) + 2; w > lw {
+				lw = w
 			}
 		}
-		if lw > 24 {
-			lw = 24
+		if lw > 26 {
+			lw = 26
 		}
 		avail := iw - lw
 		if avail < 16 {
@@ -66,7 +69,7 @@ func RenderDiffCard(d state.RunDiff, title string, outerW int, full bool, theme 
 			if !full && len(displays) > 6 {
 				displays = append(displays[:6], fmt.Sprintf("+%d more", len(displays)-6))
 			}
-			lab := grp
+			lab := IconPrefix(theme.Icons.Group(grp), grp)
 			if len(items) > 1 {
 				lab += fmt.Sprintf(" (%d)", len(items))
 			}
@@ -82,7 +85,7 @@ func RenderDiffCard(d state.RunDiff, title string, outerW int, full bool, theme 
 						lStr = lab
 					}
 					lPad := PadRightRunes(lStr, lw, ascii)
-					if rowIdx == 0 && len([]rune(lStr)) >= lw {
+					if rowIdx == 0 && lipgloss.Width(lStr) >= lw {
 						lPad = ClipRunes(lStr, lw-1, ascii) + " "
 					}
 					body = append(body, theme.Bold.Render(lPad)+ColorizeArrows(sub, theme, lipgloss.NewStyle()))

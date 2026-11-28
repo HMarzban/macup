@@ -11,6 +11,7 @@ import (
 type ReportOptions struct {
 	Width    int
 	Mode     RenderMode
+	Icons    IconMode
 	Full     bool
 	CardMode string // "auto" | "compact" | "full" | "receipt"
 }
@@ -30,7 +31,7 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 	if w < 60 {
 		w = 60
 	}
-	theme := NewTheme(opts.Mode)
+	theme := NewThemeWithIcons(opts.Mode, opts.Icons)
 	d := DigestRun(rec)
 
 	if opts.CardMode == "receipt" {
@@ -75,15 +76,15 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 		lLines := BuildWhatChangedLines(rec, d, leftW-4, opts.Full, 12, theme)
 		rLines := BuildHealthLines(d, rightW-4, theme)
 		h := maxInt(len(lLines), len(rLines))
-		leftCard := RenderTitledCard("What changed", chgMeta, lLines, leftW, h, theme.Border, theme.BorderFg, theme)
-		rightCard := RenderTitledCard("Health", hlMeta, rLines, rightW, h, theme.Border, theme.BorderFg, theme)
+		leftCard := RenderTitledCard(IconPrefix(theme.Icons.TabChanges, "What changed"), chgMeta, lLines, leftW, h, theme.Border, theme.BorderFg, theme)
+		rightCard := RenderTitledCard(IconPrefix(theme.Icons.KPIHealth, "Health"), hlMeta, rLines, rightW, h, theme.Border, theme.BorderFg, theme)
 		sections = append(sections, lipgloss.JoinHorizontal(lipgloss.Top, leftCard, strings.Repeat(" ", BentoGap), rightCard))
 	} else {
 		lLines := BuildWhatChangedLines(rec, d, w-4, opts.Full, 12, theme)
-		sections = append(sections, RenderTitledCard("What changed", chgMeta, lLines, w, 0, theme.Border, theme.BorderFg, theme))
+		sections = append(sections, RenderTitledCard(IconPrefix(theme.Icons.TabChanges, "What changed"), chgMeta, lLines, w, 0, theme.Border, theme.BorderFg, theme))
 		if len(d.HealthRows) > 0 {
 			rLines := BuildHealthLines(d, w-4, theme)
-			sections = append(sections, RenderTitledCard("Health", hlMeta, rLines, w, 0, theme.Border, theme.BorderFg, theme))
+			sections = append(sections, RenderTitledCard(IconPrefix(theme.Icons.KPIHealth, "Health"), hlMeta, rLines, w, 0, theme.Border, theme.BorderFg, theme))
 		}
 	}
 
@@ -99,16 +100,16 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 			wfLines := BuildWaterfallLines(rec, leftW-4, "", theme)
 			slLines := BuildSlowestLines(rec, d, rightW-4, false, theme)
 			h := maxInt(len(wfLines), len(slLines))
-			leftCard := RenderTitledCard("Timeline", wfMeta, wfLines, leftW, h, theme.Border, theme.BorderFg, theme)
-			rightCard := RenderTitledCard("Slowest steps", timeMeta, slLines, rightW, h, theme.Border, theme.BorderFg, theme)
+			leftCard := RenderTitledCard(IconPrefix(theme.Icons.KPIDuration, "Timeline"), wfMeta, wfLines, leftW, h, theme.Border, theme.BorderFg, theme)
+			rightCard := RenderTitledCard(IconPrefix(theme.Icons.Clock, "Slowest steps"), timeMeta, slLines, rightW, h, theme.Border, theme.BorderFg, theme)
 			sections = append(sections, lipgloss.JoinHorizontal(lipgloss.Top, leftCard, strings.Repeat(" ", BentoGap), rightCard))
 		} else {
 			if hasWaterfall {
 				wfLines := BuildWaterfallLines(rec, w-4, "", theme)
-				sections = append(sections, RenderTitledCard("Timeline", wfMeta, wfLines, w, 0, theme.Border, theme.BorderFg, theme))
+				sections = append(sections, RenderTitledCard(IconPrefix(theme.Icons.KPIDuration, "Timeline"), wfMeta, wfLines, w, 0, theme.Border, theme.BorderFg, theme))
 			}
 			slLines := BuildSlowestLines(rec, d, w-4, opts.Full, theme)
-			sections = append(sections, RenderTitledCard("Slowest steps", timeMeta, slLines, w, 0, theme.Border, theme.BorderFg, theme))
+			sections = append(sections, RenderTitledCard(IconPrefix(theme.Icons.Clock, "Slowest steps"), timeMeta, slLines, w, 0, theme.Border, theme.BorderFg, theme))
 		}
 	}
 

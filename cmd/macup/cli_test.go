@@ -5,6 +5,7 @@ import (
 
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/ui"
 )
 
 func TestParseFlags(t *testing.T) {
@@ -53,14 +54,14 @@ func TestSelectStepsByNumberAndName(t *testing.T) {
 		{ID: "rust", Name: "Rust & Cargo", ShortName: "Rust", Lane: state.LaneToolchains},
 		{ID: "housekeeping", Name: "Housekeeping", ShortName: "Housekeeping", Lane: state.LaneWrapup},
 	}
-	sel, err := selectSteps(steps, nil, "mac", "15.0", cliFlags{only: "1,rust"})
+	sel, err := selectSteps(steps, nil, "mac", "15.0", ui.NewTheme(ui.ModeASCII), cliFlags{only: "1,rust"})
 	if err != nil {
 		t.Fatalf("selectSteps failed: %v", err)
 	}
 	if !sel["brew-update"] || !sel["rust"] || sel["housekeeping"] {
 		t.Fatalf("unexpected selection: %#v", sel)
 	}
-	if _, err := selectSteps(steps, nil, "mac", "15.0", cliFlags{only: "does-not-exist"}); err == nil {
+	if _, err := selectSteps(steps, nil, "mac", "15.0", ui.NewTheme(ui.ModeASCII), cliFlags{only: "does-not-exist"}); err == nil {
 		t.Fatal("expected error for unknown step token")
 	}
 }

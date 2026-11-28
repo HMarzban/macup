@@ -38,7 +38,8 @@ _macup() {
   local -a commands
   commands=(
     'run:Run full DAG-parallel update -> Interactive 7-Tab Report'
-    'init:Interactive first-run setup (config, completions, Touch ID, schedule)'
+    'init:Interactive first-run setup (config, icons, completions, Touch ID, schedule)'
+    'icons:Inspect, preview, or set up Nerd Font / Unicode / ASCII terminal icons'
     'report:Open Interactive 7-Tab Report for run #N'
     'status:Instant (<10ms) cached update status or shell prompt badge (--prompt)'
     'schedule:Manage autonomous launchd background pre-warm / safe-apply agent'
@@ -77,6 +78,7 @@ _macup() {
     '--no-stay[Auto-exit after live run and print static Bento card]' \
     '(-v --verbose)'{-v,--verbose}'[Stream raw command output]' \
     '--plain[Pure 7-bit ASCII, no color, no TUI]' \
+    '--icons[Icon tier override]:mode:(auto nerd unicode ascii)' \
     '--serial[Disable DAG parallelism]' \
     '--enable[Enable Touch ID in /etc/pam.d/sudo_local]' \
     '--all[Adopt all adoptable unmanaged apps]' \
@@ -92,6 +94,15 @@ _macup() {
       ;;
     args)
       case "$words[1]" in
+        icons)
+          local -a sub
+          sub=(
+            'status:Show detected terminal, effective icon tier, and installed Nerd Fonts'
+            'preview:Compare Nerd Font, Unicode, and ASCII icon tiers side-by-side'
+            'setup:Guided live visual test and optional Symbols Nerd Font Mono setup'
+          )
+          _describe -t icons-sub 'icons action' sub
+          ;;
         schedule)
           local -a sub
           sub=(
@@ -181,8 +192,8 @@ _macup_complete() {
   prev="${COMP_WORDS[COMP_CWORD-1]}"
   cmd="${COMP_WORDS[1]}"
 
-  local commands="run init report status schedule daemon check audit adopt pin unpin diff doctor snapshot providers history last list config touchid completion"
-  local global_flags="-n --dry-run -i --interactive --only --list --last --since --deep --prompt --full --md --json --compact --full-card --no-stay -v --verbose --plain --serial --enable --all --force --version -h --help"
+  local commands="run init icons report status schedule daemon check audit adopt pin unpin diff doctor snapshot providers history last list config touchid completion"
+  local global_flags="-n --dry-run -i --interactive --only --list --last --since --icons --deep --prompt --full --md --json --compact --full-card --stay --no-stay -v --verbose --plain --serial --enable --all --force --version -h --help"
 
   if [[ $COMP_CWORD -eq 1 ]]; then
     if [[ "$cur" == -* ]]; then
@@ -204,13 +215,24 @@ _macup_complete() {
       COMPREPLY=( $(compgen -W "24h 3d 7d 14d 30d" -- "$cur") )
       return 0
       ;;
+    --icons)
+      COMPREPLY=( $(compgen -W "auto nerd unicode ascii" -- "$cur") )
+      return 0
+      ;;
     --mode)
-      COMPREPLY=( $(compgen -W "prefetch safe-apply" -- "$cur") )
+      if [[ "$cmd" == "icons" ]]; then
+        COMPREPLY=( $(compgen -W "auto nerd unicode ascii" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "prefetch safe-apply" -- "$cur") )
+      fi
       return 0
       ;;
   esac
 
   case "$cmd" in
+    icons)
+      COMPREPLY=( $(compgen -W "status preview setup --mode --json --md --plain --icons" -- "$cur") )
+      ;;
     schedule)
       COMPREPLY=( $(compgen -W "status install pause resume uninstall run-now --mode --every --at --json --plain" -- "$cur") )
       ;;
@@ -258,6 +280,7 @@ complete -c macup -f
 # Subcommands
 complete -c macup -n "__fish_use_subcommand" -a "run" -d "Run full DAG-parallel update -> Interactive 7-Tab Report"
 complete -c macup -n "__fish_use_subcommand" -a "init" -d "Interactive first-run setup wizard"
+complete -c macup -n "__fish_use_subcommand" -a "icons" -d "Inspect, preview, or set up terminal icons"
 complete -c macup -n "__fish_use_subcommand" -a "report" -d "Open Interactive 7-Tab Report for run #N"
 complete -c macup -n "__fish_use_subcommand" -a "status" -d "Instant cached status or prompt badge (--prompt)"
 complete -c macup -n "__fish_use_subcommand" -a "schedule" -d "Manage launchd background agent"
@@ -279,6 +302,7 @@ complete -c macup -n "__fish_use_subcommand" -a "touchid" -d "Show or enable Tou
 complete -c macup -n "__fish_use_subcommand" -a "completion" -d "Generate or install shell completions"
 
 # Subcommand arguments
+complete -c macup -n "__fish_seen_subcommand_from icons" -a "status preview setup"
 complete -c macup -n "__fish_seen_subcommand_from schedule" -a "status install pause resume uninstall run-now"
 complete -c macup -n "__fish_seen_subcommand_from snapshot" -a "diff list"
 complete -c macup -n "__fish_seen_subcommand_from config" -a "show init edit path"
@@ -296,6 +320,7 @@ complete -c macup -l full -d "Static full Bento report"
 complete -c macup -l md -d "Output GitHub-flavored Markdown"
 complete -c macup -l json -d "Output structured JSON"
 complete -c macup -l plain -d "Pure 7-bit ASCII, no color"
+complete -c macup -l icons -d "Icon tier override" -xa "auto nerd unicode ascii"
 complete -c macup -s v -l verbose -d "Stream raw command output"
 complete -c macup -l serial -d "Disable DAG parallelism"
 complete -c macup -l enable -d "Enable Touch ID in /etc/pam.d/sudo_local"
@@ -431,8 +456,9 @@ func cmdCompletion(fl cliFlags) int {
 			fmt.Fprintf(os.Stderr, "macup completion install: %v\n", err)
 			return 1
 		}
-		mode := detectRenderMode(fl)
-		theme := ui.NewTheme(mode)
+		_, _, theme := resolveUI(nil, fl)
+		cols := termWidth()
+		w := ui.StaticWidth(cols)
 		g, gs := theme.StatusGlyph(state.StatusOK)
 		lines := []string{
 			gs.Render(g) + fmt.Sprintf(" Installed %s completion to ", target) + theme.Cyan.Render(state.ShortPath(destPath)),
@@ -442,7 +468,7 @@ func cmdCompletion(fl cliFlags) int {
 			lines = append(lines, theme.Dim.Render("Reload your shell: ")+theme.Cyan.Render("exec zsh"))
 		}
 		fmt.Println()
-		fmt.Println(ui.RenderTitledCard("macup completion install", target, lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+		fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Terminal, "macup completion install"), target, lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "macup completion: unsupported target %q (supported: zsh, bash, fish, install)\n", sub)

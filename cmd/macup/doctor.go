@@ -6,8 +6,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -17,11 +19,12 @@ import (
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
+	"golang.org/x/term"
 )
 
 func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, brew *providers.BrewEnv) ui.DoctorReport {
 	start := time.Now()
-	checks := make([]ui.DoctorCheck, 10)
+	checks := make([]ui.DoctorCheck, 11)
 	var wg sync.WaitGroup
 
 	// 0. Binary & version
@@ -228,11 +231,22 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 		if info, err := os.Stat(store.SnapshotPath()); err == nil {
 			snapAge = fmt.Sprintf("updated %s ago", humanAge(time.Since(info.ModTime())))
 		}
-		if _, err := os.Stat(store.LockPath()); err == nil {
-			checks[6] = ui.DoctorCheck{
-				Name:   "State & snapshot",
-				Status: state.StatusWarn,
-				Detail: fmt.Sprintf("macup.lock present · %d saved runs · snapshot %s", len(runs), snapAge),
+		if lockBytes, err := os.ReadFile(store.LockPath()); err == nil {
+			pid, perr := strconv.Atoi(strings.TrimSpace(string(lockBytes)))
+			alive := perr == nil && pid > 0 && syscall.Kill(pid, 0) == nil
+			if alive {
+				checks[6] = ui.DoctorCheck{
+					Name:   "State & snapshot",
+					Status: state.StatusWarn,
+					Detail: fmt.Sprintf("macup.lock active (PID %d running) · %d saved runs · snapshot %s", pid, len(runs), snapAge),
+				}
+			} else {
+				checks[6] = ui.DoctorCheck{
+					Name:   "State & snapshot",
+					Status: state.StatusWarn,
+					Detail: fmt.Sprintf("stale macup.lock (PID not running) · %d saved runs · snapshot %s", len(runs), snapAge),
+					Fix:    "rm " + state.ShortPath(store.LockPath()),
+				}
 			}
 			return
 		}
@@ -337,6 +351,43 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 		}
 	}()
 
+	// 10. Terminal & icon font readiness (zero subprocesses, <1ms)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		isTTY := term.IsTerminal(int(os.Stdout.Fd()))
+		res := ui.ResolveIconMode(ui.IconResolveInput{
+			RenderMode: ui.ModeColor,
+			EnvVar:     os.Getenv("MACUP_ICONS"),
+			ConfigVal:  cfg.Icons,
+			StdoutTTY:  isTTY,
+		})
+		det := res.Detection
+		fontTxt := "no local Nerd Fonts"
+		if det.BuiltinNerd {
+			fontTxt = "built-in Nerd symbols"
+		} else if det.SymbolsMonoInstalled {
+			fontTxt = fmt.Sprintf("Symbols Nerd Font Mono installed (%d total)", det.TotalNerdFonts)
+		} else if det.TotalNerdFonts > 0 {
+			fontTxt = fmt.Sprintf("%d Nerd fonts installed", det.TotalNerdFonts)
+		}
+		// Only warn when user explicitly forced icons="nerd" on a local non-builtin terminal with 0 Nerd Fonts!
+		if res.Effective == ui.IconNerd && !det.BuiltinNerd && !det.IsSSH && det.TotalNerdFonts == 0 {
+			checks[10] = ui.DoctorCheck{
+				Name:   "Terminal & icons",
+				Status: state.StatusWarn,
+				Detail: fmt.Sprintf("%s · nerd forced (%s), but no Nerd Font found in ~/Library/Fonts", det.Terminal, res.Source),
+				Fix:    "macup icons setup",
+			}
+			return
+		}
+		checks[10] = ui.DoctorCheck{
+			Name:   "Terminal & icons",
+			Status: state.StatusOK,
+			Detail: fmt.Sprintf("%s · %s (%s) · %s", det.Terminal, res.Effective.String(), res.Source, fontTxt),
+		}
+	}()
+
 	wg.Wait()
 
 	rep := ui.DoctorReport{
@@ -379,9 +430,9 @@ func cmdDoctor(ctx context.Context, cfg *config.Config, store *state.Store, r ru
 		return 0
 	}
 
-	mode := detectRenderMode(fl)
-	theme := ui.NewTheme(mode)
-	w := termWidth() - 1
+	_, _, theme := resolveUI(cfg, fl)
+	cols := termWidth()
+	w := ui.StaticWidth(cols)
 	okG, _ := theme.StatusGlyph(state.StatusOK)
 	failG, _ := theme.StatusGlyph(state.StatusFail)
 	warnG, _ := theme.StatusGlyph(state.StatusWarn)
@@ -394,17 +445,27 @@ func cmdDoctor(ctx context.Context, cfg *config.Config, store *state.Store, r ru
 		pillTxt = fmt.Sprintf("%s %d WARNINGS", warnG, rep.Warnings)
 		pillSty = theme.PillWarn
 	}
-	meta := fmt.Sprintf("%s · macOS %s", readHostName(), readMacOSVersion())
+	meta := fmt.Sprintf("%s · macOS %s · icons: %s", readHostName(), readMacOSVersion(), theme.IconMode.String())
 	fmt.Println()
-	fmt.Println(ui.RenderShellMasthead(theme, config.Version, pillTxt, pillSty, "", meta, w))
-	fmt.Println(ui.RenderDoctorCard(rep, w, theme))
-	shellTip := []string{
-		theme.Dim.Render("Zsh completion  ") + theme.Cyan.Render("macup completion install") +
-			theme.Dim.Render(ui.SanitizeText("  ·  Config: ", theme.IsASCII())) + theme.Cyan.Render("macup config edit"),
-		theme.Dim.Render("Changelog diff  ") + theme.Cyan.Render("macup diff --since 7d") +
-			theme.Dim.Render(ui.SanitizeText("     ·  Report: ", theme.IsASCII())) + theme.Cyan.Render("macup report"),
+	banner := ui.RenderBrandBanner(theme, config.Version, pillTxt, pillSty, "Environment & shell self-check", meta, w)
+	fmt.Println(ui.ShellMargin(banner, cols))
+	fmt.Println(ui.ShellMargin(ui.RenderDoctorCard(rep, w, theme), cols))
+
+	// Dynamic next-step tips: respect user's actual shell and skip redundant box when spotless!
+	var tips []string
+	sh := detectUserShell()
+	if _, _, compOK := findShellCompletion(); !compOK {
+		tips = append(tips, theme.Dim.Render(fmt.Sprintf("%-18s", sh+" completion"))+theme.Cyan.Render("macup completion install "+sh))
 	}
-	fmt.Println(ui.RenderTitledCard("Shell Integration", "v"+config.Version, shellTip, w, 0, theme.Border, theme.BorderFg, theme))
+	if theme.IconMode != ui.IconNerd && !theme.IsASCII() {
+		tips = append(tips, theme.Dim.Render(fmt.Sprintf("%-18s", "Nerd Font icons"))+theme.Cyan.Render("macup icons setup"))
+	}
+	if len(tips) > 0 {
+		tips = append(tips, theme.Dim.Render(fmt.Sprintf("%-18s", "More commands"))+theme.Cyan.Render("macup diff --since 7d")+
+			theme.Dim.Render(ui.SanitizeText(" · ", theme.IsASCII()))+theme.Cyan.Render("macup report")+
+			theme.Dim.Render(ui.SanitizeText(" · ", theme.IsASCII()))+theme.Cyan.Render("macup config edit"))
+		fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Terminal, "Quick Actions"), "v"+config.Version, tips, w, 0, theme.Border, theme.BorderFg, theme), cols))
+	}
 
 	if rep.Failures > 0 {
 		return 1
