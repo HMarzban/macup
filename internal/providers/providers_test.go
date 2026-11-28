@@ -52,7 +52,7 @@ func TestParseMASOutdatedHandlesLeadingSpaces(t *testing.T) {
 }
 
 func TestParseGoVersionM(t *testing.T) {
-	sample := `/Users/macbook/go/bin/gopls: go1.27.4
+	sample := `/Users/test/go/bin/gopls: go1.27.4
 	path	golang.org/x/tools/gopls
 	mod	golang.org/x/tools/gopls	v0.24.0	h1:abc=
 `
@@ -61,7 +61,7 @@ func TestParseGoVersionM(t *testing.T) {
 		t.Fatalf("unexpected GoToolInfo: %+v ok=%v", info, ok)
 	}
 
-	develSample := `/Users/macbook/go/bin/localtool: go1.27.4
+	develSample := `/Users/test/go/bin/localtool: go1.27.4
 	path	example.com/localtool
 	mod	example.com/localtool	(devel)
 `

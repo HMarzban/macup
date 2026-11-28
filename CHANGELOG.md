@@ -26,7 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - Updated Go module path to `github.com/HMarzban/macup` for standard `go install` compatibility.
-- Removed hardcoded personal default `supabase_filter = "_docsplus_supabase"` (defaults to `""`).
+- Removed hardcoded personal default for `supabase_filter` (defaults to `""`).
 - `final-check` now reports only runtimes actually installed on the machine and handles Homebrew-less Macs cleanly.
 - `macup touchid --enable` verifies macOS 14 Sonoma+ before modifying `/etc/pam.d/sudo_local`.
 
