@@ -11,7 +11,7 @@ import (
 )
 
 const zshCompletionScript = `#compdef macup
-# Native Zsh completion for macup v5.0+
+# Native Zsh completion for macup v5.1+
 # Generated via: macup completion zsh
 
 _macup_steps() {
@@ -38,8 +38,9 @@ _macup() {
   local -a commands
   commands=(
     'run:Run full DAG-parallel update -> Interactive 7-Tab Report'
+    'init:Interactive first-run setup (config, completions, Touch ID, schedule)'
     'report:Open Interactive 7-Tab Report for run #N'
-    'status:Instant (<1ms) cached update status or shell prompt badge (--prompt)'
+    'status:Instant (<10ms) cached update status or shell prompt badge (--prompt)'
     'schedule:Manage autonomous launchd background pre-warm / safe-apply agent'
     'daemon:Execute one background pre-warm or safe-apply pass'
     'check:Fast parallel read-only check of available updates'
@@ -56,7 +57,7 @@ _macup() {
     'list:List active steps in execution order'
     'config:Show, init, edit, or print path of config.toml'
     'touchid:Show or enable Touch ID first (password fallback) for sudo'
-    'completion:Generate or install Zsh shell completions'
+    'completion:Generate or install Zsh, Bash, or Fish shell completions'
   )
 
   _arguments -C \
@@ -67,7 +68,7 @@ _macup() {
     '--last[Open/print Nth newest run]::run number:' \
     '--since[Time window for macup diff (e.g. 7d, 2w, 24h)]:duration:(24h 3d 7d 14d 30d)' \
     '--deep[Deep hygiene audit: deprecated brew, Rosetta apps, orphaned leaves]' \
-    '--prompt[Compact prompt badge for Zsh/Starship (macup status --prompt)]' \
+    '--prompt[Compact prompt badge for shell prompt (macup status --prompt)]' \
     '--full[Static full Bento report]' \
     '--md[Output GitHub-flavored Markdown]' \
     '--json[Output structured JSON]' \
@@ -141,7 +142,9 @@ _macup() {
           local -a sub
           sub=(
             'zsh:Print Zsh completion script to stdout'
-            'install:Install _macup completion into ~/.zsh/completions'
+            'bash:Print Bash completion script to stdout'
+            'fish:Print Fish completion script to stdout'
+            'install:Install completion for detected shell (or specify zsh/bash/fish)'
           )
           _describe -t comp-sub 'completion action' sub
           ;;
@@ -168,53 +171,215 @@ _macup() {
 compdef _macup macup
 `
 
-func findZshCompletion() (string, bool) {
-	home, _ := os.UserHomeDir()
-	candidates := []string{
-		filepath.Join(home, ".zsh", "completions", "_macup"),
-		filepath.Join(home, ".local", "share", "zsh", "site-functions", "_macup"),
-		filepath.Join(home, ".oh-my-zsh", "custom", "completions", "_macup"),
-		"/opt/homebrew/share/zsh/site-functions/_macup",
-		"/usr/local/share/zsh/site-functions/_macup",
-	}
-	for _, p := range candidates {
-		if _, err := os.Stat(p); err == nil {
-			return p, true
-		}
-	}
-	return "", false
+const bashCompletionScript = `# Native Bash completion for macup v5.1+
+# Generated via: macup completion bash
+
+_macup_complete() {
+  local cur prev cmd
+  COMPREPLY=()
+  cur="${COMP_WORDS[COMP_CWORD]}"
+  prev="${COMP_WORDS[COMP_CWORD-1]}"
+  cmd="${COMP_WORDS[1]}"
+
+  local commands="run init report status schedule daemon check audit adopt pin unpin diff doctor snapshot providers history last list config touchid completion"
+  local global_flags="-n --dry-run -i --interactive --only --list --last --since --deep --prompt --full --md --json --compact --full-card --no-stay -v --verbose --plain --serial --enable --all --force --version -h --help"
+
+  if [[ $COMP_CWORD -eq 1 ]]; then
+    if [[ "$cur" == -* ]]; then
+      COMPREPLY=( $(compgen -W "$global_flags" -- "$cur") )
+    else
+      COMPREPLY=( $(compgen -W "$commands" -- "$cur") )
+    fi
+    return 0
+  fi
+
+  case "$prev" in
+    --only)
+      local steps
+      steps="$(macup --list --plain 2>/dev/null | awk '{print $2}')"
+      COMPREPLY=( $(compgen -W "$steps" -- "$cur") )
+      return 0
+      ;;
+    --since)
+      COMPREPLY=( $(compgen -W "24h 3d 7d 14d 30d" -- "$cur") )
+      return 0
+      ;;
+    --mode)
+      COMPREPLY=( $(compgen -W "prefetch safe-apply" -- "$cur") )
+      return 0
+      ;;
+  esac
+
+  case "$cmd" in
+    schedule)
+      COMPREPLY=( $(compgen -W "status install pause resume uninstall run-now --mode --every --at --json --plain" -- "$cur") )
+      ;;
+    status)
+      COMPREPLY=( $(compgen -W "--prompt --json --md --plain" -- "$cur") )
+      ;;
+    daemon)
+      COMPREPLY=( $(compgen -W "--mode --force" -- "$cur") )
+      ;;
+    audit)
+      COMPREPLY=( $(compgen -W "--deep --json --md --plain" -- "$cur") )
+      ;;
+    snapshot)
+      COMPREPLY=( $(compgen -W "diff list --json --md --plain" -- "$cur") )
+      ;;
+    config)
+      COMPREPLY=( $(compgen -W "show init edit path --json" -- "$cur") )
+      ;;
+    completion)
+      COMPREPLY=( $(compgen -W "zsh bash fish install" -- "$cur") )
+      ;;
+    adopt)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--all --force --dry-run --json" -- "$cur") )
+      else
+        local casks
+        casks="$(macup adopt --complete 2>/dev/null | cut -f1)"
+        COMPREPLY=( $(compgen -W "$casks" -- "$cur") )
+      fi
+      ;;
+    *)
+      COMPREPLY=( $(compgen -W "$global_flags" -- "$cur") )
+      ;;
+  esac
 }
 
-func cmdCompletion(fl cliFlags) int {
-	sub := "zsh"
-	if len(fl.subArgs) > 0 {
-		sub = fl.subArgs[0]
-	}
-	switch sub {
-	case "zsh":
-		fmt.Print(zshCompletionScript)
-		return 0
-	case "install":
-		home, err := os.UserHomeDir()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "macup completion install: %v\n", err)
-			return 1
-		}
-		compDir := filepath.Join(home, ".zsh", "completions")
-		compPath := filepath.Join(compDir, "_macup")
-		if err := state.WriteAtomic(compPath, []byte(zshCompletionScript), 0o644); err != nil {
-			fmt.Fprintf(os.Stderr, "macup completion install: couldn't write %s: %v\n", compPath, err)
-			return 1
-		}
+complete -F _macup_complete macup
+`
 
-		// Check whether ~/.zshrc already mentions ~/.zsh/completions in fpath.
+const fishCompletionScript = `# Native Fish completion for macup v5.1+
+# Generated via: macup completion fish
+
+complete -c macup -f
+
+# Subcommands
+complete -c macup -n "__fish_use_subcommand" -a "run" -d "Run full DAG-parallel update -> Interactive 7-Tab Report"
+complete -c macup -n "__fish_use_subcommand" -a "init" -d "Interactive first-run setup wizard"
+complete -c macup -n "__fish_use_subcommand" -a "report" -d "Open Interactive 7-Tab Report for run #N"
+complete -c macup -n "__fish_use_subcommand" -a "status" -d "Instant cached status or prompt badge (--prompt)"
+complete -c macup -n "__fish_use_subcommand" -a "schedule" -d "Manage launchd background agent"
+complete -c macup -n "__fish_use_subcommand" -a "daemon" -d "Execute one background pre-warm or safe-apply pass"
+complete -c macup -n "__fish_use_subcommand" -a "check" -d "Fast parallel read-only update check"
+complete -c macup -n "__fish_use_subcommand" -a "audit" -d "Audit unmanaged apps & deep hygiene (--deep)"
+complete -c macup -n "__fish_use_subcommand" -a "adopt" -d "Adopt unmanaged apps into Homebrew Cask"
+complete -c macup -n "__fish_use_subcommand" -a "pin" -d "Pin Homebrew formula or ignore cask"
+complete -c macup -n "__fish_use_subcommand" -a "unpin" -d "Unpin Homebrew formula or re-enable cask"
+complete -c macup -n "__fish_use_subcommand" -a "diff" -d "Show coalesced changes across runs or --since 7d"
+complete -c macup -n "__fish_use_subcommand" -a "doctor" -d "Environment & shell self-check"
+complete -c macup -n "__fish_use_subcommand" -a "snapshot" -d "Export snapshot.json + Brewfile, or diff snapshots"
+complete -c macup -n "__fish_use_subcommand" -a "providers" -d "List built-in, auto-discovered, and custom providers"
+complete -c macup -n "__fish_use_subcommand" -a "history" -d "Show summary table of recent runs"
+complete -c macup -n "__fish_use_subcommand" -a "last" -d "Open/print report #N"
+complete -c macup -n "__fish_use_subcommand" -a "list" -d "List active steps in execution order"
+complete -c macup -n "__fish_use_subcommand" -a "config" -d "Show, init, edit, or print path of config.toml"
+complete -c macup -n "__fish_use_subcommand" -a "touchid" -d "Show or enable Touch ID first for sudo"
+complete -c macup -n "__fish_use_subcommand" -a "completion" -d "Generate or install shell completions"
+
+# Subcommand arguments
+complete -c macup -n "__fish_seen_subcommand_from schedule" -a "status install pause resume uninstall run-now"
+complete -c macup -n "__fish_seen_subcommand_from snapshot" -a "diff list"
+complete -c macup -n "__fish_seen_subcommand_from config" -a "show init edit path"
+complete -c macup -n "__fish_seen_subcommand_from completion" -a "zsh bash fish install"
+complete -c macup -n "__fish_seen_subcommand_from adopt" -a "(macup adopt --complete 2>/dev/null)"
+
+# Common flags
+complete -c macup -s n -l dry-run -d "Preview updates without making changes"
+complete -c macup -s i -l interactive -d "Open native Step Picker"
+complete -c macup -l only -d "Run only matching steps" -xa "(macup --list --plain 2>/dev/null | awk '{print \$2}')"
+complete -c macup -l since -d "Time window for diff" -xa "24h 3d 7d 14d 30d"
+complete -c macup -l deep -d "Deep hygiene audit (deprecated brew, Rosetta, orphans)"
+complete -c macup -l prompt -d "Compact shell prompt badge"
+complete -c macup -l full -d "Static full Bento report"
+complete -c macup -l md -d "Output GitHub-flavored Markdown"
+complete -c macup -l json -d "Output structured JSON"
+complete -c macup -l plain -d "Pure 7-bit ASCII, no color"
+complete -c macup -s v -l verbose -d "Stream raw command output"
+complete -c macup -l serial -d "Disable DAG parallelism"
+complete -c macup -l enable -d "Enable Touch ID in /etc/pam.d/sudo_local"
+complete -c macup -l all -d "Adopt all adoptable apps"
+complete -c macup -l force -d "Force upgrade or bypass daemon guards"
+complete -c macup -l version -d "Print version and exit"
+complete -c macup -s h -l help -d "Show help"
+`
+
+func detectUserShell() string {
+	sh := filepath.Base(strings.TrimSpace(os.Getenv("SHELL")))
+	switch sh {
+	case "bash", "fish", "zsh":
+		return sh
+	default:
+		return "zsh"
+	}
+}
+
+func findZshCompletion() (string, bool) {
+	p, _, ok := findShellCompletion()
+	return p, ok
+}
+
+func findShellCompletion() (path string, shellName string, ok bool) {
+	home, _ := os.UserHomeDir()
+	type cand struct {
+		path  string
+		shell string
+	}
+	candidates := []cand{
+		{filepath.Join(home, ".zsh", "completions", "_macup"), "zsh"},
+		{filepath.Join(home, ".local", "share", "zsh", "site-functions", "_macup"), "zsh"},
+		{filepath.Join(home, ".oh-my-zsh", "custom", "completions", "_macup"), "zsh"},
+		{"/opt/homebrew/share/zsh/site-functions/_macup", "zsh"},
+		{"/usr/local/share/zsh/site-functions/_macup", "zsh"},
+		{filepath.Join(home, ".config", "fish", "completions", "macup.fish"), "fish"},
+		{"/opt/homebrew/share/fish/vendor_completions.d/macup.fish", "fish"},
+		{"/usr/local/share/fish/vendor_completions.d/macup.fish", "fish"},
+		{filepath.Join(home, ".local", "share", "bash-completion", "completions", "macup"), "bash"},
+		{"/opt/homebrew/etc/bash_completion.d/macup", "bash"},
+		{"/usr/local/etc/bash_completion.d/macup", "bash"},
+	}
+	for _, c := range candidates {
+		if _, err := os.Stat(c.path); err == nil {
+			return c.path, c.shell, true
+		}
+	}
+	return "", "", false
+}
+
+// installShellCompletion writes the completion file for zsh, bash, or fish and returns
+// the destination path, any profile update note, and any error.
+func installShellCompletion(targetShell string) (destPath string, rcNote string, err error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", "", err
+	}
+	switch targetShell {
+	case "bash":
+		destPath = filepath.Join(home, ".local", "share", "bash-completion", "completions", "macup")
+		if err := state.WriteAtomic(destPath, []byte(bashCompletionScript), 0o644); err != nil {
+			return "", "", err
+		}
+		return destPath, "Ensure bash-completion is sourced in ~/.bashrc (or source " + state.ShortPath(destPath) + ")", nil
+
+	case "fish":
+		destPath = filepath.Join(home, ".config", "fish", "completions", "macup.fish")
+		if err := state.WriteAtomic(destPath, []byte(fishCompletionScript), 0o644); err != nil {
+			return "", "", err
+		}
+		return destPath, "Fish auto-loads ~/.config/fish/completions/macup.fish immediately", nil
+
+	default: // zsh
+		destPath = filepath.Join(home, ".zsh", "completions", "_macup")
+		if err := state.WriteAtomic(destPath, []byte(zshCompletionScript), 0o644); err != nil {
+			return "", "", err
+		}
 		zshrcPath := filepath.Join(home, ".zshrc")
-		zshrcUpdated := false
-		if data, err := os.ReadFile(zshrcPath); err == nil {
+		rcNote = "fpath already configured in ~/.zshrc"
+		if data, rerr := os.ReadFile(zshrcPath); rerr == nil {
 			txt := string(data)
 			if !strings.Contains(txt, ".zsh/completions") {
 				snippet := "\n# macup zsh completions\nfpath=(~/.zsh/completions $fpath)\n"
-				// Insert before oh-my-zsh.sh or compinit so compinit picks it up automatically!
 				if idx := strings.Index(txt, "source $ZSH/oh-my-zsh.sh"); idx >= 0 {
 					txt = txt[:idx] + snippet + "\n" + txt[idx:]
 				} else if idx := strings.Index(txt, "compinit"); idx >= 0 {
@@ -226,29 +391,61 @@ func cmdCompletion(fl cliFlags) int {
 				} else {
 					txt = strings.TrimRight(txt, "\n") + snippet + "autoload -Uz compinit && compinit\n"
 				}
-				if err := state.WriteAtomic(zshrcPath, []byte(txt), 0o644); err == nil {
-					zshrcUpdated = true
+				if werr := state.WriteAtomic(zshrcPath, []byte(txt), 0o644); werr == nil {
+					rcNote = "Added ~/.zsh/completions to fpath in ~/.zshrc"
 				}
 			}
 		}
+		return destPath, rcNote, nil
+	}
+}
 
+func cmdCompletion(fl cliFlags) int {
+	sub := detectUserShell()
+	if len(fl.subArgs) > 0 {
+		sub = strings.ToLower(fl.subArgs[0])
+	}
+	switch sub {
+	case "zsh":
+		fmt.Print(zshCompletionScript)
+		return 0
+	case "bash":
+		fmt.Print(bashCompletionScript)
+		return 0
+	case "fish":
+		fmt.Print(fishCompletionScript)
+		return 0
+	case "install":
+		target := detectUserShell()
+		if len(fl.subArgs) > 1 {
+			cand := strings.ToLower(fl.subArgs[1])
+			if cand == "zsh" || cand == "bash" || cand == "fish" {
+				target = cand
+			} else {
+				fmt.Fprintf(os.Stderr, "macup completion install: unsupported shell %q (supported: zsh, bash, fish)\n", cand)
+				return 2
+			}
+		}
+		destPath, rcNote, err := installShellCompletion(target)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "macup completion install: %v\n", err)
+			return 1
+		}
 		mode := detectRenderMode(fl)
 		theme := ui.NewTheme(mode)
 		g, gs := theme.StatusGlyph(state.StatusOK)
 		lines := []string{
-			gs.Render(g) + " Installed Zsh completion to " + theme.Cyan.Render(state.ShortPath(compPath)),
+			gs.Render(g) + fmt.Sprintf(" Installed %s completion to ", target) + theme.Cyan.Render(state.ShortPath(destPath)),
+			theme.Dim.Render(rcNote),
 		}
-		if zshrcUpdated {
-			lines = append(lines, gs.Render(g)+" Added ~/.zsh/completions to fpath in "+theme.Cyan.Render("~/.zshrc"))
-		} else {
-			lines = append(lines, theme.Dim.Render("fpath already configured in ~/.zshrc"))
+		if target == "zsh" {
+			lines = append(lines, theme.Dim.Render("Reload your shell: ")+theme.Cyan.Render("exec zsh"))
 		}
-		lines = append(lines, theme.Dim.Render("Reload your shell: ")+theme.Cyan.Render("exec zsh"))
 		fmt.Println()
-		fmt.Println(ui.RenderTitledCard("macup completion install", "zsh", lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
+		fmt.Println(ui.RenderTitledCard("macup completion install", target, lines, termWidth()-1, 0, theme.Border, theme.BorderFg, theme))
 		return 0
 	default:
-		fmt.Fprintf(os.Stderr, "macup completion: unsupported target %q (supported: zsh, install)\n", sub)
+		fmt.Fprintf(os.Stderr, "macup completion: unsupported target %q (supported: zsh, bash, fish, install)\n", sub)
 		return 2
 	}
 }

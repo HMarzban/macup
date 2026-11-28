@@ -204,6 +204,7 @@ type StepContext struct {
 }
 
 func (sc *StepContext) Log(line string) {
+	line = runner.RedactSecrets(line)
 	sc.mu.Lock()
 	sc.rec.LogLines = append(sc.rec.LogLines, line)
 	if len(sc.rec.LogLines) > 500 {

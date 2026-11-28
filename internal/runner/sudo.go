@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -87,11 +88,44 @@ func (s *SudoManager) isLocalSession() bool {
 	return os.Getenv("SSH_CONNECTION") == "" && os.Getenv("SSH_TTY") == ""
 }
 
+// MacOSMajorVersion parses the leading major version integer from `sw_vers -productVersion` (e.g. "14.6.1" -> 14).
+func MacOSMajorVersion(ver string) int {
+	ver = strings.TrimSpace(ver)
+	if ver == "" {
+		return 0
+	}
+	head, _, _ := strings.Cut(ver, ".")
+	n, err := strconv.Atoi(head)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// SupportsSudoLocal returns true on macOS 14 Sonoma and newer where /etc/pam.d/sudo_local is supported.
+func SupportsSudoLocal() (bool, string) {
+	out, err := exec.Command("sw_vers", "-productVersion").Output()
+	if err != nil {
+		return true, ""
+	}
+	ver := strings.TrimSpace(string(out))
+	maj := MacOSMajorVersion(ver)
+	if maj > 0 && maj < 14 {
+		return false, ver
+	}
+	return true, ver
+}
+
 // EnableTouchID configures /etc/pam.d/sudo_local so macOS sudo uses Touch ID first
 // and automatically falls back to password as the second option.
 func EnableTouchID(ctx context.Context, pamDir string, out io.Writer) error {
 	if TouchIDEnabled(pamDir) {
 		return nil
+	}
+	if pamDir == "" || pamDir == "/etc/pam.d" {
+		if ok, ver := SupportsSudoLocal(); !ok {
+			return fmt.Errorf("/etc/pam.d/sudo_local requires macOS 14 Sonoma or later (detected macOS %s)", ver)
+		}
 	}
 	cmd := exec.CommandContext(ctx, "sh", "-c", TouchIDCmd)
 	cmd.Stdin = os.Stdin
@@ -140,16 +174,18 @@ func (s *SudoManager) Prime(ctx context.Context, out io.Writer) {
 		if err := cmd.Run(); err != nil {
 			_, _ = fmt.Fprintf(out, "No auth given; steps needing sudo may fail.\n")
 		} else if s.preferTouchID && !s.TouchIDOn() && s.isLocalSession() {
-			// Sudo ticket is already warm — offer 1-key Touch ID setup so future runs default to Touch ID!
-			_, _ = fmt.Fprintf(out, "Enable Touch ID as default for sudo (password as fallback)? [Y/n] ")
-			rd := bufio.NewReader(os.Stdin)
-			ans, _ := rd.ReadString('\n')
-			ans = strings.TrimSpace(strings.ToLower(ans))
-			if ans == "" || ans == "y" || ans == "yes" {
-				if err := EnableTouchID(ctx, s.pamDir, out); err == nil {
-					_, _ = fmt.Fprintf(out, "✔ Touch ID enabled in /etc/pam.d/sudo_local (Touch ID first, password fallback).\n")
-				} else {
-					_, _ = fmt.Fprintf(out, "Couldn't enable Touch ID automatically (%v); run 'macup touchid --enable' later.\n", err)
+			if ok, _ := SupportsSudoLocal(); ok {
+				// Sudo ticket is already warm — offer 1-key Touch ID setup so future runs default to Touch ID!
+				_, _ = fmt.Fprintf(out, "Enable Touch ID as default for sudo (password as fallback)? [Y/n] ")
+				rd := bufio.NewReader(os.Stdin)
+				ans, _ := rd.ReadString('\n')
+				ans = strings.TrimSpace(strings.ToLower(ans))
+				if ans == "" || ans == "y" || ans == "yes" {
+					if err := EnableTouchID(ctx, s.pamDir, out); err == nil {
+						_, _ = fmt.Fprintf(out, "✔ Touch ID enabled in /etc/pam.d/sudo_local (Touch ID first, password fallback).\n")
+					} else {
+						_, _ = fmt.Fprintf(out, "Couldn't enable Touch ID automatically (%v); run 'macup touchid --enable' later.\n", err)
+					}
 				}
 			}
 		}

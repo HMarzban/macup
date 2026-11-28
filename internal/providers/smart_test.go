@@ -1,9 +1,13 @@
 package providers
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/runner"
 )
 
 func TestResolveNVMDefaultAndLocalNPM(t *testing.T) {
@@ -146,5 +150,60 @@ func TestEscapeGoModulePathAndPrivate(t *testing.T) {
 	}
 	if isGoPrivate("golang.org/x/tools", "github.com/mycorp/*") {
 		t.Errorf("unexpected private match for golang.org/x/tools")
+	}
+}
+
+func TestParseLegacyBrewJWS(t *testing.T) {
+	casks := []byte(`[
+		{"token":"iterm2","auto_updates":true,"artifacts":[{"app":["iTerm.app"]}],"deprecated":false,"disabled":false},
+		{"token":"legacy-pkg","auto_updates":false,"artifacts":[{"pkg":["Legacy.pkg"]}],"deprecated":true,"deprecation_reason":"unmaintained","disabled":false}
+	]`)
+	formulae := []byte(`[
+		{"name":"old-tool","deprecated":false,"disabled":true,"disable_reason":"unsupported"},
+		{"name":"gh","deprecated":false,"disabled":false}
+	]`)
+	cat := ParseLegacyBrewJWS(casks, formulae)
+	it := cat.Casks["iterm2"]
+	if !it.AutoUpdates || it.NeedsSudo || len(it.AppNames) != 1 || it.AppNames[0] != "iTerm.app" {
+		t.Errorf("unexpected legacy iterm2: %+v", it)
+	}
+	lp := cat.Casks["legacy-pkg"]
+	if !lp.NeedsSudo || !lp.Deprecated || lp.Reason != "unmaintained" {
+		t.Errorf("unexpected legacy-pkg: %+v", lp)
+	}
+	ot := cat.Formulae["old-tool"]
+	if !ot.Disabled || ot.Reason != "unsupported" {
+		t.Errorf("unexpected old-tool: %+v", ot)
+	}
+}
+
+type emptyEnvRunner struct{}
+
+func (emptyEnvRunner) Run(_ context.Context, _ runner.CmdSpec) runner.Result {
+	return runner.Result{ExitCode: 1}
+}
+func (emptyEnvRunner) LookPath(_ string) (string, error) { return "", os.ErrNotExist }
+func (emptyEnvRunner) BaseEnv() []string                 { return nil }
+
+func TestBuildStepsWithoutHomebrewOrOptionalTools(t *testing.T) {
+	cfg := config.Default()
+	cfg.NVMDir = filepath.Join(t.TempDir(), "no-nvm")
+	cfg.ZSHDir = filepath.Join(t.TempDir(), "no-omz")
+	cfg.AutoDiscoverEcosystems = false
+
+	steps, _ := BuildSteps(context.Background(), cfg, emptyEnvRunner{}, nil)
+	ids := make(map[string]bool)
+	for _, st := range steps {
+		ids[st.ID] = true
+	}
+	for _, want := range []string{"macos-updates", "apps-audit", "housekeeping", "final-check"} {
+		if !ids[want] {
+			t.Errorf("expected baseline step %q even without Homebrew, got %v", want, ids)
+		}
+	}
+	for _, unwanted := range []string{"brew-update", "brew-upgrade", "nvm", "rust", "uv", "pipx", "bun", "go-tools", "containers"} {
+		if ids[unwanted] {
+			t.Errorf("did not expect uninstalled step %q on bare Mac, got %v", unwanted, ids)
+		}
 	}
 }

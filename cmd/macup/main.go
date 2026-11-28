@@ -119,6 +119,9 @@ func runMain(args []string) int {
 	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
 
+	if fl.subcmd == "init" {
+		return cmdInit(ctx, cfg, execRunner, brew, fl)
+	}
 	if fl.subcmd == "schedule" {
 		return cmdSchedule(ctx, cfg, store, execRunner, fl)
 	}
@@ -1766,7 +1769,7 @@ func parseFlags(args []string) (cliFlags, error) {
 	}
 
 	knownSubcmds := map[string]bool{
-		"run": true, "check": true, "report": true, "audit": true, "adopt": true,
+		"run": true, "init": true, "check": true, "report": true, "audit": true, "adopt": true,
 		"diff": true, "doctor": true, "snapshot": true, "providers": true,
 		"history": true, "last": true, "list": true, "touchid": true,
 		"config": true, "completion": true,
@@ -2060,6 +2063,7 @@ Usage: macup [command] [options]
 
 Commands:
   (default)               Run DAG-parallel update -> Interactive 7-Tab Report
+  init                    Interactive first-run setup (config, completions, Touch ID, schedule)
   report [N]              Open Interactive 7-Tab Report for run #N (default 1)
   status [--prompt]       Instant (<1ms) cached update status or shell prompt badge
   schedule [install|status|pause|resume|uninstall|run-now]
@@ -2079,7 +2083,7 @@ Commands:
   list                    List active steps in execution order
   config [show|init|edit|path]  Inspect, initialize, or edit ~/.config/macup/config.toml (validates TOML)
   touchid [--enable]      Show or enable Touch ID first (password fallback) for sudo
-  completion [zsh|install]      Output or install native Zsh shell completions
+  completion [zsh|bash|fish|install]  Output or install native shell completions
 
 Options:
   -n, --dry-run           Preview what would be updated without making changes
@@ -2114,6 +2118,7 @@ Logs:    ~/Library/Logs/macup/
 
 	cmds := []string{
 		theme.Cyan.Render(ui.PadRightRunes("(default)", 24, false)) + "Run DAG-parallel update → Interactive 7-Tab Report",
+		theme.Cyan.Render(ui.PadRightRunes("init", 24, false)) + "Interactive first-run setup (config, completions, Touch ID, schedule)",
 		theme.Cyan.Render(ui.PadRightRunes("report [N]", 24, false)) + "Open Interactive 7-Tab Report for run #N (incl. Apps, History, : palette)",
 		theme.Cyan.Render(ui.PadRightRunes("status [--prompt]", 24, false)) + "Instant (<1ms) cached update summary or shell prompt badge",
 		theme.Cyan.Render(ui.PadRightRunes("schedule [install|...]", 24, false)) + "Manage autonomous launchd pre-warm / safe-apply agent",
@@ -2128,7 +2133,7 @@ Logs:    ~/Library/Logs/macup/
 		theme.Cyan.Render(ui.PadRightRunes("history / last [N]", 24, false)) + "Browse recent runs or open run #N",
 		theme.Cyan.Render(ui.PadRightRunes("config [show|edit|init]", 24, false)) + "Inspect, create, or edit config.toml with TOML validation",
 		theme.Cyan.Render(ui.PadRightRunes("touchid [--enable]", 24, false)) + "Show or enable Touch ID first (password fallback) for sudo",
-		theme.Cyan.Render(ui.PadRightRunes("completion [zsh|install]", 24, false)) + "Generate or install native Zsh tab completions",
+		theme.Cyan.Render(ui.PadRightRunes("completion [zsh|bash|fish]", 26, false)) + "Generate or install native shell tab completions",
 	}
 	fmt.Println(ui.RenderTitledCard("Commands", "universal --json · --md · --plain", cmds, w, 0, theme.Border, theme.BorderFg, theme))
 

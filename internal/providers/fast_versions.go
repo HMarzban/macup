@@ -327,24 +327,115 @@ var (
 	brew7Catalog *Brew7Catalog
 )
 
-// LoadBrew7Catalog loads Homebrew 7's local packages.*.jws.json.payload (+ .index)
-// once per process in ~25ms with zero network or Ruby subprocesses.
+// LoadBrew7Catalog loads Homebrew's local package catalog once per process (~25ms, zero network/Ruby):
+// first Homebrew 7+'s api/internal/packages.*.jws.json.payload (+ .index), falling back cleanly
+// to legacy Homebrew 4/5/6 api/cask.jws.json + api/formula.jws.json.
 func LoadBrew7Catalog() *Brew7Catalog {
 	brew7Once.Do(func() {
 		home, _ := os.UserHomeDir()
-		apiDir := filepath.Join(home, "Library", "Caches", "Homebrew", "api", "internal")
-		matches, _ := filepath.Glob(filepath.Join(apiDir, "packages.*.jws.json.payload"))
-		if len(matches) == 0 {
-			return
+		apiRoot := filepath.Join(home, "Library", "Caches", "Homebrew", "api")
+		if matches, _ := filepath.Glob(filepath.Join(apiRoot, "internal", "packages.*.jws.json.payload")); len(matches) > 0 {
+			casksBytes, formulaeBytes := readBrew7Sections(matches[0])
+			if len(casksBytes) > 0 || len(formulaeBytes) > 0 {
+				today := time.Now().Format("2006-01-02")
+				brew7Catalog = ParseBrew7CatalogSections(casksBytes, formulaeBytes, today)
+				return
+			}
 		}
-		casksBytes, formulaeBytes := readBrew7Sections(matches[0])
-		if len(casksBytes) == 0 && len(formulaeBytes) == 0 {
-			return
-		}
-		today := time.Now().Format("2006-01-02")
-		brew7Catalog = ParseBrew7CatalogSections(casksBytes, formulaeBytes, today)
+		brew7Catalog = loadLegacyBrewCatalog(apiRoot)
 	})
 	return brew7Catalog
+}
+
+func loadLegacyBrewCatalog(apiRoot string) *Brew7Catalog {
+	readPayload := func(file string) []byte {
+		data, err := os.ReadFile(filepath.Join(apiRoot, file))
+		if err != nil {
+			return nil
+		}
+		var env struct {
+			Payload string `json:"payload"`
+		}
+		if json.Unmarshal(data, &env) != nil || env.Payload == "" {
+			return nil
+		}
+		return []byte(env.Payload)
+	}
+	casksPayload := readPayload("cask.jws.json")
+	formulaePayload := readPayload("formula.jws.json")
+	if len(casksPayload) == 0 && len(formulaePayload) == 0 {
+		return nil
+	}
+	return ParseLegacyBrewJWS(casksPayload, formulaePayload)
+}
+
+// ParseLegacyBrewJWS parses Homebrew 4/5/6 cask.jws.json & formula.jws.json payloads
+// into the unified Brew7Catalog format so older Homebrew installs work identically.
+func ParseLegacyBrewJWS(casksPayload, formulaePayload []byte) *Brew7Catalog {
+	cat := &Brew7Catalog{
+		Casks:    make(map[string]Brew7CaskMeta),
+		Formulae: make(map[string]Brew7FormulaMeta),
+	}
+	if len(casksPayload) > 0 {
+		var casks []struct {
+			Token             string                   `json:"token"`
+			AutoUpdates       bool                     `json:"auto_updates"`
+			Artifacts         []map[string]interface{} `json:"artifacts"`
+			Deprecated        bool                     `json:"deprecated"`
+			DeprecationDate   string                   `json:"deprecation_date"`
+			DeprecationReason string                   `json:"deprecation_reason"`
+			Disabled          bool                     `json:"disabled"`
+			DisableDate       string                   `json:"disable_date"`
+			DisableReason     string                   `json:"disable_reason"`
+		}
+		if json.Unmarshal(casksPayload, &casks) == nil {
+			for _, c := range casks {
+				reason := c.DisableReason
+				if reason == "" {
+					reason = c.DeprecationReason
+				}
+				cat.Casks[c.Token] = Brew7CaskMeta{
+					Token:         c.Token,
+					AppNames:      extractAppNamesFromArtifacts(c.Artifacts),
+					NeedsSudo:     caskArtifactsNeedSudo(c.Artifacts),
+					AutoUpdates:   c.AutoUpdates,
+					Deprecated:    c.Deprecated,
+					Disabled:      c.Disabled,
+					DeprecateDate: c.DeprecationDate,
+					DisableDate:   c.DisableDate,
+					Reason:        reason,
+				}
+			}
+		}
+	}
+	if len(formulaePayload) > 0 {
+		var formulae []struct {
+			Name              string `json:"name"`
+			Deprecated        bool   `json:"deprecated"`
+			DeprecationDate   string `json:"deprecation_date"`
+			DeprecationReason string `json:"deprecation_reason"`
+			Disabled          bool   `json:"disabled"`
+			DisableDate       string `json:"disable_date"`
+			DisableReason     string `json:"disable_reason"`
+		}
+		if json.Unmarshal(formulaePayload, &formulae) == nil {
+			for _, f := range formulae {
+				reason := f.DisableReason
+				if reason == "" {
+					reason = f.DeprecationReason
+				}
+				cat.Formulae[f.Name] = Brew7FormulaMeta{
+					Name:          f.Name,
+					Deprecated:    f.Deprecated,
+					Disabled:      f.Disabled,
+					DeprecateDate: f.DeprecationDate,
+					DisableDate:   f.DisableDate,
+					Reason:        reason,
+				}
+			}
+		}
+	}
+	return cat
 }
 
 func readBrew7Sections(payloadPath string) (casksBytes, formulaeBytes []byte) {

@@ -107,31 +107,31 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 				dups++
 			}
 		}
-		compPath, compOK := findZshCompletion()
+		compPath, compSh, compOK := findShellCompletion()
 		switch {
 		case dups == 0 && compOK:
 			checks[3] = ui.DoctorCheck{
-				Name:   "PATH & Zsh completion",
+				Name:   "PATH & completions",
 				Status: state.StatusOK,
-				Detail: fmt.Sprintf("PATH clean (%d entries) · completion installed (%s)", len(seen), state.ShortPath(compPath)),
+				Detail: fmt.Sprintf("PATH clean (%d entries) · %s completion installed (%s)", len(seen), compSh, state.ShortPath(compPath)),
 			}
 		case !compOK && dups > 0:
 			checks[3] = ui.DoctorCheck{
-				Name:   "PATH & Zsh completion",
+				Name:   "PATH & completions",
 				Status: state.StatusWarn,
-				Detail: fmt.Sprintf("%d duplicate PATH entries · _macup zsh completion not installed", dups),
+				Detail: fmt.Sprintf("%d duplicate PATH entries · shell completion not installed", dups),
 				Fix:    "macup completion install",
 			}
 		case !compOK:
 			checks[3] = ui.DoctorCheck{
-				Name:   "PATH & Zsh completion",
+				Name:   "PATH & completions",
 				Status: state.StatusWarn,
-				Detail: fmt.Sprintf("PATH clean (%d entries) · _macup zsh completion not installed yet", len(seen)),
+				Detail: fmt.Sprintf("PATH clean (%d entries) · shell completion not installed yet", len(seen)),
 				Fix:    "macup completion install",
 			}
 		default:
 			checks[3] = ui.DoctorCheck{
-				Name:   "PATH & Zsh completion",
+				Name:   "PATH & completions",
 				Status: state.StatusWarn,
 				Detail: fmt.Sprintf("%d duplicate PATH entries (add 'typeset -U path PATH' to ~/.zshrc)", dups),
 			}
