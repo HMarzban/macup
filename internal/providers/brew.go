@@ -540,8 +540,10 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 						nCaskUp++
 					} else {
 						failed = append(failed, c.Name)
-						sc.Warn(fmt.Sprintf("%s upgrade failed: %s", c.Name, firstErrorLine(res.Output, res.ExitCode)))
-						sc.AddFix("brew " + strings.Join(args, " "))
+						if res.Output != "no terminal for sudo" {
+							sc.Warn(fmt.Sprintf("%s upgrade failed: %s", c.Name, firstErrorLine(res.Output, res.ExitCode)))
+							sc.AddFix("brew " + strings.Join(args, " "))
+						}
 					}
 				}
 			}

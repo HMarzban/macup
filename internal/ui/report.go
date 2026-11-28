@@ -208,8 +208,8 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 			lw = len(lab) + 2
 		}
 	}
-	if lw > 20 {
-		lw = 20
+	if lw > 26 {
+		lw = 26
 	}
 
 	for _, g := range d.groups {
@@ -231,6 +231,9 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 				lStr = lab
 			}
 			lPad := fmt.Sprintf("%-*s", lw, lStr)
+			if i == 0 && len([]rune(lStr)) >= lw {
+				lPad = lStr + "  "
+			}
 			rowRaw(theme.Bold.Render(lPad)+ColorizeArrows(ln, theme, lipgloss.NewStyle()), len([]rune(lPad))+len([]rune(SanitizeText(ln, ascii))))
 		}
 	}
