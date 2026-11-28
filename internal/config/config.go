@@ -60,6 +60,7 @@ type Config struct {
 	MASTimeoutSec     int  `toml:"mas_timeout_sec"`
 
 	// Behaviour & UX
+	PreferTouchID   bool `toml:"prefer_touchid"` // default true: Touch ID first, password fallback; offers 1-key setup if off
 	Notify          bool `toml:"notify"`
 	BrewSudoReset   bool `toml:"brew_sudo_reset"`
 	AutoSnapshot    bool `toml:"auto_snapshot"`
@@ -117,6 +118,7 @@ func Default() *Config {
 		UVPruneTimeoutSec: 90,
 		MASTimeoutSec:     600,
 
+		PreferTouchID:   true,
 		Notify:          true,
 		BrewSudoReset:   false,
 		AutoSnapshot:    true,
@@ -313,6 +315,7 @@ uv_prune_timeout_sec = 90
 mas_timeout_sec = 600
 
 # ---- Behaviour ----
+prefer_touchid = true              # Touch ID first, password fallback (offers 1-key setup if not yet enabled)
 notify = true                      # macOS Notification Center alerts
 auto_snapshot = true               # write ~/.local/share/macup/snapshot.json + Brewfile after each run
 logs_keep = 15

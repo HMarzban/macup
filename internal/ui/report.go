@@ -494,7 +494,7 @@ func renderAttention(rec *state.RunRecord, d runDigest, maxLines, iw int, ascii 
 				{sp.Current + " -> " + sp.Latest, theme.Green},
 			}
 			if sp.HomebrewCask != "" {
-				segs = append(segs, seg{"  (adopt: brew install --cask --adopt " + sp.HomebrewCask + ")", theme.Dim})
+				segs = append(segs, seg{"  (adopt: macup adopt --force " + sp.HomebrewCask + ")", theme.Dim})
 			}
 			rowStyled(segs...)
 		}

@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -8,14 +9,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/term"
 )
 
-// TouchIDCmd safely appends pam_tid.so without clobbering existing entries (like pam_reattach.so).
-const TouchIDCmd = `sudo sh -c 'grep -qs pam_tid.so /etc/pam.d/sudo_local || echo "auth sufficient pam_tid.so" >> /etc/pam.d/sudo_local'`
+// TouchIDCmd safely enables pam_tid.so in /etc/pam.d/sudo_local (using Apple's template when creating
+// the file, or appending without clobbering existing entries like pam_reattach.so).
+const TouchIDCmd = `sudo sh -c 'if [ ! -f /etc/pam.d/sudo_local ] && [ -f /etc/pam.d/sudo_local.template ]; then sed "s/^#auth/auth/" /etc/pam.d/sudo_local.template > /etc/pam.d/sudo_local; else grep -qs pam_tid.so /etc/pam.d/sudo_local || echo "auth       sufficient     pam_tid.so" >> /etc/pam.d/sudo_local; fi'`
 
 var pamTidRe = regexp.MustCompile(`(?m)^\s*auth\s+.*pam_tid\.so`)
 
@@ -38,6 +41,7 @@ func TouchIDEnabled(pamDir string) bool {
 type SudoManager struct {
 	pamDir        string
 	brewSudoReset bool
+	preferTouchID bool
 	isTTY         bool
 	ascii         bool
 
@@ -51,10 +55,11 @@ type SudoManager struct {
 	resumeTUI     func()
 }
 
-func NewSudoManager(pamDir string, brewSudoReset, ascii bool) *SudoManager {
+func NewSudoManager(pamDir string, brewSudoReset, preferTouchID, ascii bool) *SudoManager {
 	return &SudoManager{
 		pamDir:        pamDir,
 		brewSudoReset: brewSudoReset,
+		preferTouchID: preferTouchID,
 		isTTY:         term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())),
 		ascii:         ascii,
 	}
@@ -73,9 +78,32 @@ func (s *SudoManager) TouchIDOn() bool     { return TouchIDEnabled(s.pamDir) }
 
 func (s *SudoManager) Hint() string {
 	if s.TouchIDOn() {
-		return "password or Touch ID"
+		return "Touch ID (or password fallback)"
 	}
 	return "password"
+}
+
+func (s *SudoManager) isLocalSession() bool {
+	return os.Getenv("SSH_CONNECTION") == "" && os.Getenv("SSH_TTY") == ""
+}
+
+// EnableTouchID configures /etc/pam.d/sudo_local so macOS sudo uses Touch ID first
+// and automatically falls back to password as the second option.
+func EnableTouchID(ctx context.Context, pamDir string, out io.Writer) error {
+	if TouchIDEnabled(pamDir) {
+		return nil
+	}
+	cmd := exec.CommandContext(ctx, "sh", "-c", TouchIDCmd)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = out
+	cmd.Stderr = out
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	if !TouchIDEnabled(pamDir) {
+		return fmt.Errorf("pam_tid.so was not detected in %s/sudo_local after write", pamDir)
+	}
+	return nil
 }
 
 func (s *SudoManager) Valid() bool {
@@ -83,6 +111,8 @@ func (s *SudoManager) Valid() bool {
 }
 
 // Prime asks for sudo once before launching the DAG (when needed and on a TTY),
+// prefers Touch ID when configured (with automatic password fallback), offers
+// one-key Touch ID setup if prefer_touchid is enabled and Touch ID isn't on yet,
 // and starts a context-bound keepalive goroutine.
 func (s *SudoManager) Prime(ctx context.Context, out io.Writer) {
 	if !s.isTTY {
@@ -98,13 +128,30 @@ func (s *SudoManager) Prime(ctx context.Context, out io.Writer) {
 		if s.ascii {
 			prefix = "[sudo] "
 		}
-		_, _ = fmt.Fprintf(out, "%smacup needs your admin %s once (for cask/App Store updates):\n", prefix, s.Hint())
+		if s.TouchIDOn() {
+			_, _ = fmt.Fprintf(out, "%smacup needs admin auth once — Touch ID (or enter password as fallback):\n", prefix)
+		} else {
+			_, _ = fmt.Fprintf(out, "%smacup needs your admin password once (for cask/App Store updates):\n", prefix)
+		}
 		cmd := exec.CommandContext(ctx, "sudo", "-v")
 		cmd.Stdin = os.Stdin
 		cmd.Stdout = out
 		cmd.Stderr = out
 		if err := cmd.Run(); err != nil {
-			_, _ = fmt.Fprintf(out, "No password given; steps needing sudo may fail.\n")
+			_, _ = fmt.Fprintf(out, "No auth given; steps needing sudo may fail.\n")
+		} else if s.preferTouchID && !s.TouchIDOn() && s.isLocalSession() {
+			// Sudo ticket is already warm — offer 1-key Touch ID setup so future runs default to Touch ID!
+			_, _ = fmt.Fprintf(out, "Enable Touch ID as default for sudo (password as fallback)? [Y/n] ")
+			rd := bufio.NewReader(os.Stdin)
+			ans, _ := rd.ReadString('\n')
+			ans = strings.TrimSpace(strings.ToLower(ans))
+			if ans == "" || ans == "y" || ans == "yes" {
+				if err := EnableTouchID(ctx, s.pamDir, out); err == nil {
+					_, _ = fmt.Fprintf(out, "✔ Touch ID enabled in /etc/pam.d/sudo_local (Touch ID first, password fallback).\n")
+				} else {
+					_, _ = fmt.Fprintf(out, "Couldn't enable Touch ID automatically (%v); run 'macup touchid --enable' later.\n", err)
+				}
+			}
 		}
 	}
 	s.startKeepalive(ctx)

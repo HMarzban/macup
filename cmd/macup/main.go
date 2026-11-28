@@ -44,6 +44,7 @@ type cliFlags struct {
 	serial      bool
 	stayOpen    bool
 	touchID     bool
+	enable      bool
 	version     bool
 	help        bool
 }
@@ -74,8 +75,7 @@ func runMain(args []string) int {
 	}
 
 	if fl.touchID || fl.subcmd == "touchid" {
-		printTouchIDHelp(cfg)
-		return 0
+		return cmdTouchID(cfg, fl)
 	}
 	if fl.subcmd == "config" {
 		return cmdConfig(cfg, fl.subArgs)
@@ -147,19 +147,12 @@ func runMain(args []string) int {
 		defer lock.Release()
 	}
 
-	runStart := time.Now()
-	logFile, logPath, err := store.CreateLogFile(runStart)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "macup: couldn't create log file: %v\n", err)
-		return 1
-	}
-	defer logFile.Close()
-
 	mode := detectRenderMode(fl)
 	ascii := mode == ui.ModeASCII
 	useTUI := mode != ui.ModeASCII && !fl.verbose && !fl.jsonOut && !fl.md && term.IsTerminal(int(os.Stdout.Fd()))
 
-	// Sudo management: prime once upfront only if a selected non-dry-run step needs sudo.
+	// Sudo management: prime once upfront BEFORE starting the run clock/timeline
+	// so time spent on Touch ID or typing a password doesn't appear as idle time!
 	sudoNeeded := false
 	if !fl.dryRun {
 		for _, st := range steps {
@@ -169,11 +162,19 @@ func runMain(args []string) int {
 			}
 		}
 	}
-	sudoMgr := runner.NewSudoManager(cfg.PAMDir, cfg.BrewSudoReset, ascii)
+	sudoMgr := runner.NewSudoManager(cfg.PAMDir, cfg.BrewSudoReset, cfg.PreferTouchID, ascii)
 	if sudoNeeded {
 		sudoMgr.Prime(ctx, os.Stdout)
 		defer sudoMgr.Stop()
 	}
+
+	runStart := time.Now()
+	logFile, logPath, err := store.CreateLogFile(runStart)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "macup: couldn't create log file: %v\n", err)
+		return 1
+	}
+	defer logFile.Close()
 
 	host := readHostName()
 	macosVer := readMacOSVersion()
@@ -310,7 +311,7 @@ func runMain(args []string) int {
 	// One-line Touch ID tip if password was asked and Touch ID isn't enabled yet.
 	if asked && sudoMgr.IsTTY() && !sudoMgr.TouchIDOn() && !fl.jsonOut && !fl.md {
 		theme := ui.NewTheme(mode)
-		fmt.Println(" " + theme.Dim.Render("Tip: enable Touch ID for sudo next time: macup --touchid"))
+		fmt.Println(" " + theme.Dim.Render("Tip: enable Touch ID as default (password fallback): macup touchid --enable"))
 	}
 
 	// Notification Center summary on live runs.
@@ -571,7 +572,7 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 
 	// Homebrew --adopt often runs `sudo chgrp`/`chmod` on existing /Applications/*.app bundles
 	// even for regular casks, so require either a valid sudo ticket or an interactive TTY upfront.
-	sudoMgr := runner.NewSudoManager(cfg.PAMDir, cfg.BrewSudoReset, theme.IsASCII())
+	sudoMgr := runner.NewSudoManager(cfg.PAMDir, cfg.BrewSudoReset, cfg.PreferTouchID, theme.IsASCII())
 	if !sudoMgr.Valid() && !sudoMgr.IsTTY() {
 		fmt.Fprintln(os.Stderr, "macup adopt needs sudo in an interactive terminal (Homebrew adjusts /Applications ownership during --adopt).")
 		fmt.Fprintln(os.Stderr, "Run 'macup adopt <cask>...' or 'macup adopt --all' directly in your terminal.")
@@ -863,6 +864,8 @@ func parseFlags(args []string) (cliFlags, error) {
 			fl.stayOpen = true
 		case arg == "--touchid":
 			fl.touchID = true
+		case arg == "--enable":
+			fl.enable = true
 		case arg == "--version":
 			fl.version = true
 		case arg == "-h" || arg == "--help":
@@ -1009,19 +1012,45 @@ func notificationSummary(rec *state.RunRecord) string {
 	return fmt.Sprintf("%s · %s", v, ui.FormatDur(rec.DurationSec))
 }
 
-func printTouchIDHelp(cfg *config.Config) {
+func cmdTouchID(cfg *config.Config, fl cliFlags) int {
+	doEnable := fl.enable
+	for _, a := range fl.subArgs {
+		if a == "enable" || a == "--enable" {
+			doEnable = true
+		}
+	}
+	if doEnable {
+		if runner.TouchIDEnabled(cfg.PAMDir) {
+			fmt.Println("✔ Touch ID for sudo is already enabled (Touch ID first, password fallback).")
+			return 0
+		}
+		fmt.Println("Enabling Touch ID for sudo in /etc/pam.d/sudo_local (Touch ID first, password fallback)…")
+		if err := runner.EnableTouchID(context.Background(), cfg.PAMDir, os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "macup: couldn't enable Touch ID: %v\n", err)
+			return 1
+		}
+		fmt.Println("✔ Touch ID enabled! Next time macup (or sudo) needs admin auth, Touch ID will prompt first with password as fallback.")
+		if os.Getenv("TMUX") != "" {
+			fmt.Println("  Note: inside tmux you may also want 'brew install pam-reattach'.")
+		}
+		return 0
+	}
 	status := "off"
 	if runner.TouchIDEnabled(cfg.PAMDir) {
 		status = "on"
 	}
-	fmt.Printf(`Touch ID for sudo (macOS Sonoma or later). Run this once in a terminal:
+	fmt.Printf(`Touch ID for sudo (Touch ID first, password automatically as fallback).
 
+Quick enable (writes /etc/pam.d/sudo_local safely, survives macOS updates):
+  macup touchid --enable
+
+Or run manually:
   %s
 
-Safe append (won't overwrite existing entries like pam_reattach.so for tmux).
-Survives macOS updates. macup never runs this for you.
+Safe: preserves any existing entries in /etc/pam.d/sudo_local.
 Touch ID for sudo is currently %s on this Mac.
 `, runner.TouchIDCmd, status)
+	return 0
 }
 
 func printUsage() {
