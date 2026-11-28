@@ -35,8 +35,8 @@
   - **Post-Apply Health Gates & 3-Strike Quarantine:** Verifies non-system Mach-O dylibs (`debug/macho`), runs a 3s crash/dyld smoke test, checks cask code signatures, auto-rolls back failures, and quarantines broken versions until upstream bumps.
 
 - **Unified Bubble Tea Shell, 6 Adaptive Themes & Smart Rules**
-  - Seamless flow across **Step Picker (`macup -i`) → Live DAG → 7-Tab Interactive Report (`macup report`) → Compact Scrollback Receipt**, with full mouse/trackpad support (wheel scroll, 1-click tabs, click-to-focus rows, 1-click checkboxes).
-  - **Background-Adaptive Themes & Preferences Studio (`macup settings` / `S`):** Reads your real terminal background RGB (including iTerm2 profiles inside Zellij/tmux + OSC 11 fallback) and enforces WCAG contrast across **6 themes** (`cyberwarm`, `midnight`, `tokyo`, `gruvbox`, `catppuccin`, `mono`), **6 custom brand icons** (`sparkle`, `bolt`, `rocket`, `fire`, `apple`, `terminal`), 3 icon tiers (`auto`/`nerd`/`unicode`/`ascii`), layout density, max width, and Autopilot settings with instant live preview. *(Hint: try clicking the top-left brand emblem 5× in `macup report`!)*
+  - Seamless flow across **Step Picker (`macup -i`) → Live DAG → 7-Tab Interactive Report (`macup report`) → Compact Scrollback Receipt**, with **smart context-aware footers** (showing only keys valid for the active tab & focused row) and full mouse/trackpad support (wheel scroll, 1-click tabs, click-to-focus rows, 1-click checkboxes).
+  - **Background-Adaptive Themes & Preferences Studio (`macup settings` / `S`):** Reads your real terminal background RGB (including iTerm2 profiles inside Zellij/tmux + OSC 11 fallback) and enforces WCAG contrast across **6 themes** (`cyberwarm`, `midnight`, `tokyo`, `gruvbox`, `catppuccin`, `mono`), **6 custom brand icons** (`sparkle`, `bolt`, `rocket`, `fire`, `apple`, `terminal`), 3 icon tiers (`auto`/`nerd`/`unicode`/`ascii`), layout density, max width, and Autopilot settings with instant live preview. *(Hint: click the top-left brand emblem 5× in `macup report`, `macup settings`, or `macup autopilot` to unlock **NEON DAG // SECRET ARCADE 2.0** — complete with plasma blasters & Boss Waves!)*
   - **1-Keystroke Smart Rules (`rules.json`):** `z`/`Z` snooze (`7d` / next version), `t` trust/auto-policy cycle (`default` / `always-auto` / `manual-only`), `p` unified pin/ignore (formula, cask, or unmanaged app), `U` batch flush cached updates, `m` migrate deprecated → replacement, and `b` Rollback Inspector.
   - **Universal 3-Tier Iconography & Output Modes:** Verified v2+v3 Nerd Font Mono glyphs, zero-tofu macOS Unicode fallback, and pure 7-bit ASCII `--plain`, plus `--json` and `--md` across commands.
 
@@ -306,7 +306,7 @@ internal/
 ### Runtime Files
 
 - **Config:** `~/.config/macup/config.toml`
-- **State & History:** `~/.local/share/macup/` (`runs/*.json`, `pending.json`, `plan.json`, `rules.json`, `daemon-state.json`, `rollbacks/`, `cache/feeds.json`, `snapshot.json`, `snapshots/`, `Brewfile`, `last-report.md`)
+- **State & History:** `~/.local/share/macup/` (`runs/*.json`, `pending.json`, `plan.json`, `rules.json`, `daemon-state.json`, `rollbacks/`, `cache/feeds.json`, `snapshot.json`, `snapshots/`, `Brewfile`, `last-report.md`, `arcade.json`)
 - **Logs:** `~/Library/Logs/macup/` (`macup-*.log`, `daemon.log` auto-rotated at `> 2 MiB`)
 - **LaunchAgent:** `~/Library/LaunchAgents/dev.macup.agent.plist` (only created when Autopilot / `macup schedule install` is enabled)
 

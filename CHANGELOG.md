@@ -4,6 +4,19 @@ All notable changes to `macup` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **NEON DAG // SECRET ARCADE 2.0 & Universal 5× Brand Emblem Unlock:**
+  - Added plasma blasters (`Space`, `↑`, `w`, `k`, or center-click) to blast falling broken builds (`+15 ZAP!`), stale locks (`+20 FREE!`), and incoming boss bolts (`+10 PARRY`) without harming friendly bottles or casks.
+  - Added periodic **Boss Waves** every 3rd wave (`STALE LOCK`, `KERNEL PANIC`, `DYLD HYDRA`, `ZOMBIE CASK`) featuring patrolling boss sprites, live `BOSS:` HP bars, defensive bolts, `+250 +HP!` clear bonuses, and `bosses_slain` persistence in `~/.local/share/macup/arcade.json`.
+  - Added animated warm-neon cyberpunk dusk city skyline, animated thruster pulse, and progressive rank titles (`Brew Apprentice` → `Cask Runner` → `DAG Architect` → `Kernel Breaker` → `Neon Sovereign`).
+  - Enabled the 5× clickable top-left brand emblem Easter Egg across **`macup report`**, standalone **`macup settings`**, and standalone **`macup autopilot`** (in addition to `:` → `arcade`).
+- **Smart Context-Aware Footers Across All Tabs & Overlays:**
+  - Rebuilt bottom navigation footers across all 7 report tabs, modals/overlays, standalone `macup settings`, and standalone `macup autopilot` so only keybindings valid for the active tab, live selection state, and focused row are shown (e.g., Tab 6 `Apps` hides `Space select`, `Enter/a approve`, `t policy`, and `z snooze` on up-to-date non-adoptable rows and promotes `Enter/a approve N` / `Esc clear` when apps are checked; Tab 2 `Changes` hides update-only actions when 0 updates exist; Tab 3 `Attention` adapts to focused item kind and staged counts; Tab 5 `Logs` hides `n/N match` without active matches; Tab 7 `History` hides `load run` in diff mode; standalone `macup autopilot` omits unreachable `b rollbacks` and `p pause`/`r run now` while mode is `off`).
+- **Engineering Memory & Security Docs Refresh:** Added repository-level `AGENTS.md` architecture & invariant handoff guide, updated `SECURITY.md` for v6.0.x Autopilot/TCC-free/rollback guarantees, and updated `CONTRIBUTING.md`.
+
 ## [6.0.0] - 2026-11-28
 
 ### Added
