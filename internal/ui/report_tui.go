@@ -75,6 +75,8 @@ type ReportActions struct {
 	LoadHistory              func() []*state.RunRecord
 	RunDoctor                func() DoctorReport
 	PersistRun               func(rec *state.RunRecord)
+	LoadSettings             func() AppSettings
+	SaveSettings             func(AppSettings) error
 	PreloadedApps            []state.UnmanagedApp
 	ScheduleHint             string // optional background schedule summary for All-Clean banner (e.g. "background prefetch · every 6h")
 	Standalone               bool   // true when opened via `macup report` / `macup last` (no scrollback receipt printed on exit)
@@ -149,6 +151,12 @@ type ReportModel struct {
 	docScroll     int
 	doctorLoading bool
 	doctorRep     DoctorReport
+	showSettings  bool
+	settingsMod   SettingsModel
+	showArcade    bool
+	arcade        ArcadeGame
+	brandClicks   int
+	lastBrandTap  time.Time
 	quitting      bool
 
 	// Toast & inline confirmation & search
@@ -293,6 +301,27 @@ func (m ReportModel) Init() tea.Cmd {
 }
 
 func (m ReportModel) Record() *state.RunRecord { return m.rec }
+
+func (m *ReportModel) openSettings() {
+	var cur AppSettings
+	if m.actions.LoadSettings != nil {
+		cur = m.actions.LoadSettings()
+	} else {
+		cur = AppSettingsFromConfig(nil)
+	}
+	m.settingsMod = NewSettingsModel(cur, m.theme, false, m.actions.SaveSettings)
+	m.settingsMod.width = m.width
+	m.settingsMod.height = m.height
+	m.showSettings = true
+}
+
+func (m *ReportModel) launchArcade() tea.Cmd {
+	m.brandClicks = 0
+	m.arcade = NewArcadeGame()
+	m.arcade.seq++
+	m.showArcade = true
+	return m.arcade.tickCmd()
+}
 
 func (m *ReportModel) refreshDigestPreserveResolved() {
 	resolved := make(map[string]string)
@@ -576,7 +605,53 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case pagerDoneMsg:
 		return m, nil
 
+	case arcadeTickMsg:
+		if m.showArcade && msg.seq == m.arcade.seq {
+			m.arcade.Step()
+			return m, m.arcade.tickCmd()
+		}
+		return m, nil
+
 	case tea.KeyMsg:
+		// 00. Hidden NEON DAG mini-game overlay
+		if m.showArcade {
+			switch msg.String() {
+			case "esc", "q":
+				m.arcade.persistHighScore()
+				m.showArcade = false
+			case "ctrl+c":
+				m.arcade.persistHighScore()
+				m.quitting = true
+				return m, tea.Quit
+			case "left", "a", "h":
+				m.arcade.moveShip(-3)
+			case "right", "d", "l":
+				m.arcade.moveShip(3)
+			case " ":
+				if !m.arcade.gameOver {
+					m.arcade.paused = !m.arcade.paused
+				}
+			case "r":
+				m.arcade.reset()
+			}
+			return m, nil
+		}
+
+		// 00b. Interactive Preferences & Theme Studio overlay (live preview!)
+		if m.showSettings {
+			closed, savedNow := m.settingsMod.HandleKey(msg)
+			m.theme = m.settingsMod.Theme()
+			m.paletteIn = newPaletteInput(m.theme)
+			if closed {
+				m.showSettings = false
+				return m, nil
+			}
+			if savedNow {
+				return m, m.setToast("✔ Preferences saved to config.toml", false)
+			}
+			return m, nil
+		}
+
 		// 0. Command Palette overlay mode (:)
 		if m.showPalette {
 			return m.handlePaletteKey(msg)

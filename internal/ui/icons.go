@@ -116,15 +116,79 @@ type IconSet struct {
 	steps map[string]string
 }
 
-// IconsFor returns the canonical IconSet for a resolved IconMode.
+// IconsFor returns the canonical IconSet for a resolved IconMode, applying any custom BrandIcon choice.
 func IconsFor(mode IconMode) IconSet {
+	var ic IconSet
 	switch mode {
 	case IconNerd:
-		return NerdIcons()
+		ic = NerdIcons()
 	case IconASCII:
-		return ASCIIIcons()
+		ic = ASCIIIcons()
 	default:
-		return UnicodeIcons()
+		ic = UnicodeIcons()
+	}
+	ic.Brand = BrandGlyphFor(ActiveUIPrefs().BrandIcon, mode)
+	return ic
+}
+
+// BrandGlyphFor maps a named brand emblem ("sparkle", "bolt", "rocket", "fire", "apple", "terminal")
+// to a verified 1-cell glyph for the active IconMode (100% v2+v3 Nerd Font compatible).
+func BrandGlyphFor(name string, mode IconMode) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "bolt":
+		switch mode {
+		case IconNerd:
+			return "\uF0E7" // nf-fa-bolt
+		case IconASCII:
+			return "!"
+		default:
+			return "↯"
+		}
+	case "rocket":
+		switch mode {
+		case IconNerd:
+			return "\uF427" // nf-oct-rocket
+		case IconASCII:
+			return "^"
+		default:
+			return "↗"
+		}
+	case "fire":
+		switch mode {
+		case IconNerd:
+			return "\uF06D" // nf-fa-fire
+		case IconASCII:
+			return "#"
+		default:
+			return "◈"
+		}
+	case "apple":
+		switch mode {
+		case IconNerd:
+			return "\uF179" // nf-fa-apple
+		case IconASCII:
+			return "@"
+		default:
+			return "⌘"
+		}
+	case "terminal":
+		switch mode {
+		case IconNerd:
+			return "\uE795" // nf-dev-terminal
+		case IconASCII:
+			return ">"
+		default:
+			return "❯"
+		}
+	default: // "sparkle"
+		switch mode {
+		case IconNerd:
+			return "\uF51B" // nf-oct-sparkle_fill
+		case IconASCII:
+			return "*"
+		default:
+			return "✦"
+		}
 	}
 }
 

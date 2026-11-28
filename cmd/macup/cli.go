@@ -198,14 +198,14 @@ func parseFlags(args []string) (cliFlags, error) {
 	}
 
 	knownSubcmds := map[string]bool{
-		"run": true, "init": true, "icons": true, "check": true, "report": true, "audit": true, "adopt": true,
+		"run": true, "init": true, "icons": true, "settings": true, "check": true, "report": true, "audit": true, "adopt": true,
 		"diff": true, "doctor": true, "snapshot": true, "providers": true,
 		"history": true, "last": true, "list": true, "touchid": true,
 		"config": true, "completion": true,
 		"status": true, "schedule": true, "daemon": true, "pin": true, "unpin": true,
 	}
 	subcmdsAcceptingArgs := map[string]bool{
-		"adopt": true, "config": true, "icons": true, "last": true, "report": true, "history": true,
+		"adopt": true, "config": true, "icons": true, "settings": true, "last": true, "report": true, "history": true,
 		"touchid": true, "diff": true, "completion": true, "schedule": true,
 		"daemon": true, "snapshot": true, "pin": true, "unpin": true, "audit": true, "status": true,
 	}
@@ -342,6 +342,12 @@ func resolveUI(cfg *config.Config, fl cliFlags) (ui.RenderMode, ui.IconResolutio
 	cfgIcons := ""
 	if cfg != nil {
 		cfgIcons = cfg.Icons
+		ui.SetUIPrefs(ui.UIPrefs{
+			Theme:     cfg.Theme,
+			Density:   cfg.UIDensity,
+			MaxWidth:  cfg.MaxWidth,
+			BrandIcon: cfg.BrandIcon,
+		})
 	}
 	res := ui.ResolveIconMode(ui.IconResolveInput{
 		RenderMode: mode,
@@ -521,6 +527,19 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 			"setup                   Guided visual test + optional Symbols Nerd Font Mono install & config",
 			"--mode MODE             Non-interactively persist icons = MODE in ~/.config/macup/config.toml",
 		}
+	case "settings":
+		title = "macup settings"
+		usage = "macup settings [theme|brand|icons|density|width|font|show] [value]"
+		rows = []string{
+			"(default)               Launch interactive Preferences & Theme Studio with live preview",
+			"theme [NAME]            List or set color theme (cyberwarm, midnight, tokyo, gruvbox, catppuccin, mono)",
+			"brand [NAME]            List or set custom brand icon (sparkle, bolt, rocket, fire, apple, terminal)",
+			"icons [MODE]            Set icon tier (auto, nerd, unicode, ascii)",
+			"density [NAME]          Set layout density (compact, comfortable, spacious)",
+			"width [0|80..220]       Set max layout width cap (0 = auto full terminal width)",
+			"font                    Show detected terminal/font/bg telemetry and font sizing guide",
+			"show / --plain / --json Print current preference summary",
+		}
 	default:
 		return false
 	}
@@ -573,6 +592,7 @@ Automation:
 
 Setup:
   init                    Interactive first-run setup (config, icons, completions, Touch ID, schedule)
+  settings [theme|...]    Interactive Preferences & Theme Studio (themes, custom icons, density, config)
   icons [status|preview|setup]
                           Inspect, preview, or configure Nerd Font / Unicode / ASCII terminal icons
   doctor                  Environment & shell self-check (config, icons, Touch ID, completions, Brew, Docker)
@@ -640,6 +660,7 @@ Logs:    ~/Library/Logs/macup/
 		"",
 		theme.LaneHdr.Render(ui.IconPrefix(ic.Shield, "SETUP")),
 		row("init", "Interactive first-run setup (config, icons, completions, Touch ID, schedule)"),
+		row("settings [theme|...]", "Interactive Preferences & Theme Studio (6 themes, brand icon, density)"),
 		row("icons [status|setup]", "Inspect, preview, or set up Nerd Font / Unicode / ASCII icons"),
 		row("doctor", "Environment & shell self-check (config, icons, Touch ID, Brew, schedule)"),
 		row("config [show|edit|init]", "Inspect, create, or edit config.toml with TOML validation"),

@@ -16,6 +16,169 @@ type rgbColor struct {
 	r, g, b float64 // 0..1 sRGB
 }
 
+// UIPrefs holds runtime appearance preferences loaded from config.toml and live-editable in Settings.
+type UIPrefs struct {
+	Theme     string // "cyberwarm" | "midnight" | "tokyo" | "gruvbox" | "catppuccin" | "mono"
+	Density   string // "compact" | "comfortable" | "spacious"
+	MaxWidth  int    // 0 = full terminal, or 80..220
+	BrandIcon string // "sparkle" | "bolt" | "rocket" | "fire" | "apple" | "terminal"
+}
+
+var (
+	ThemeNames     = []string{"cyberwarm", "midnight", "tokyo", "gruvbox", "catppuccin", "mono"}
+	DensityNames   = []string{"compact", "comfortable", "spacious"}
+	BrandIconNames = []string{"sparkle", "bolt", "rocket", "fire", "apple", "terminal"}
+
+	prefsMu     sync.RWMutex
+	activePrefs = UIPrefs{
+		Theme:     "cyberwarm",
+		Density:   "comfortable",
+		MaxWidth:  0,
+		BrandIcon: "sparkle",
+	}
+)
+
+// SetUIPrefs updates the active theme, layout density, max width, and custom brand icon.
+func SetUIPrefs(p UIPrefs) {
+	prefsMu.Lock()
+	defer prefsMu.Unlock()
+	if strings.TrimSpace(p.Theme) != "" {
+		activePrefs.Theme = strings.ToLower(strings.TrimSpace(p.Theme))
+	}
+	if strings.TrimSpace(p.Density) != "" {
+		activePrefs.Density = strings.ToLower(strings.TrimSpace(p.Density))
+	}
+	if p.MaxWidth >= 0 {
+		activePrefs.MaxWidth = p.MaxWidth
+	}
+	if strings.TrimSpace(p.BrandIcon) != "" {
+		activePrefs.BrandIcon = strings.ToLower(strings.TrimSpace(p.BrandIcon))
+	}
+}
+
+// ActiveUIPrefs returns a snapshot of the currently active UI preferences.
+func ActiveUIPrefs() UIPrefs {
+	prefsMu.RLock()
+	defer prefsMu.RUnlock()
+	return activePrefs
+}
+
+// ThemeDescription returns a short human-readable description for a theme preset.
+func ThemeDescription(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "midnight":
+		return "Electric Slate & Sky Cyan"
+	case "tokyo":
+		return "Tokyo Night Dusk Indigo & Lavender"
+	case "gruvbox":
+		return "Warm Retro Amber & Sage"
+	case "catppuccin":
+		return "Catppuccin Soft Peach & Mauve"
+	case "mono":
+		return "Minimal High-Contrast Monochrome"
+	default:
+		return "Warm Neon Cyberpunk Dusk (default)"
+	}
+}
+
+type themeSeed struct {
+	borderDark, hairDark, trackDark           string
+	surfRowDark, surfTabDark, surfKeyAccDark  string
+	brandDark, accentDark, okDark, warnDark   string
+	dangerDark, parDark, blueDark             string
+	mutedDark, subtleDark, textDark           string
+	pillActionFgDark, pillOKBgDark            string
+	pillWarnBgDark, pillFailBgDark            string
+
+	borderLight, hairLight, trackLight        string
+	brandLight, accentLight, okLight          string
+	warnLight, dangerLight, parLight          string
+	surfTintLight                             string
+}
+
+func seedForTheme(name string) themeSeed {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "midnight":
+		return themeSeed{
+			borderDark: "#5A7396", hairDark: "#445A78", trackDark: "#4B6282",
+			surfRowDark: "#244770", surfTabDark: "#1D4976", surfKeyAccDark: "#185686",
+			brandDark: "#38BDF8", accentDark: "#7DD3FC", okDark: "#34D399", warnDark: "#FBBF24",
+			dangerDark: "#FB7185", parDark: "#A78BFA", blueDark: "#60A5FA",
+			mutedDark: "#9FB2CA", subtleDark: "#7B8FA8", textDark: "#F8FAFC",
+			pillActionFgDark: "#BAE6FD", pillOKBgDark: "#10B981", pillWarnBgDark: "#F59E0B", pillFailBgDark: "#E11D48",
+			borderLight: "#94A3B8", hairLight: "#CBD5E1", trackLight: "#CBD5E1",
+			brandLight: "#0284C7", accentLight: "#0369A1", okLight: "#047857",
+			warnLight: "#B45309", dangerLight: "#BE123C", parLight: "#7C3AED", surfTintLight: "#93C5FD",
+		}
+	case "tokyo":
+		return themeSeed{
+			borderDark: "#6D6898", hairDark: "#514D78", trackDark: "#5B5685",
+			surfRowDark: "#40386E", surfTabDark: "#483A7A", surfKeyAccDark: "#5E4594",
+			brandDark: "#BB9AF7", accentDark: "#7DCFFF", okDark: "#73DACA", warnDark: "#E0AF68",
+			dangerDark: "#F7768E", parDark: "#C099FF", blueDark: "#7AA2F7",
+			mutedDark: "#A9B1D6", subtleDark: "#828BB8", textDark: "#F4F5FF",
+			pillActionFgDark: "#E2D4FF", pillOKBgDark: "#41A6B5", pillWarnBgDark: "#E0AF68", pillFailBgDark: "#DB4B6A",
+			borderLight: "#9692B8", hairLight: "#C8C5DF", trackLight: "#BEBBD8",
+			brandLight: "#6B42C2", accentLight: "#0F6E9C", okLight: "#1A7F74",
+			warnLight: "#9A6712", dangerLight: "#BE2B50", parLight: "#7C3AED", surfTintLight: "#C4B5FD",
+		}
+	case "gruvbox":
+		return themeSeed{
+			borderDark: "#8C7864", hairDark: "#6B5B4D", trackDark: "#756454",
+			surfRowDark: "#614A38", surfTabDark: "#70482C", surfKeyAccDark: "#8E4B1E",
+			brandDark: "#FE8019", accentDark: "#8EC07C", okDark: "#B8BB26", warnDark: "#FABD2F",
+			dangerDark: "#FB4934", parDark: "#D3869B", blueDark: "#83A598",
+			mutedDark: "#BDAE93", subtleDark: "#928374", textDark: "#FBF1C7",
+			pillActionFgDark: "#FDE2B8", pillOKBgDark: "#98971A", pillWarnBgDark: "#D79921", pillFailBgDark: "#CC241D",
+			borderLight: "#A89984", hairLight: "#D5C4A1", trackLight: "#C8B899",
+			brandLight: "#AF3A03", accentLight: "#427B58", okLight: "#79740E",
+			warnLight: "#B57614", dangerLight: "#9D0006", parLight: "#8F3F71", surfTintLight: "#F3C79B",
+		}
+	case "catppuccin":
+		return themeSeed{
+			borderDark: "#7F7896", hairDark: "#5F5973", trackDark: "#696280",
+			surfRowDark: "#4E415F", surfTabDark: "#5B4457", surfKeyAccDark: "#7B4F4A",
+			brandDark: "#FAB387", accentDark: "#89DCEB", okDark: "#A6E3A1", warnDark: "#F9E2AF",
+			dangerDark: "#F38BA8", parDark: "#CBA6F7", blueDark: "#89B4FA",
+			mutedDark: "#BAC2DE", subtleDark: "#9399B2", textDark: "#FAF4F0",
+			pillActionFgDark: "#FFE0C8", pillOKBgDark: "#40A02B", pillWarnBgDark: "#DF8E1D", pillFailBgDark: "#D20F39",
+			borderLight: "#A59EB8", hairLight: "#D3CEE0", trackLight: "#C7C1D6",
+			brandLight: "#CC5B1B", accentLight: "#047E96", okLight: "#2E8A2E",
+			warnLight: "#B56E0C", dangerLight: "#C91C47", parLight: "#7C3AED", surfTintLight: "#F5C2A8",
+		}
+	case "mono":
+		return themeSeed{
+			borderDark: "#767A82", hairDark: "#565A62", trackDark: "#62666E",
+			surfRowDark: "#484C54", surfTabDark: "#52565E", surfKeyAccDark: "#62666F",
+			brandDark: "#F2F4F8", accentDark: "#CBD2DC", okDark: "#A7F3D0", warnDark: "#FDE68A",
+			dangerDark: "#FECDD3", parDark: "#D8DEE9", blueDark: "#D1D5DB",
+			mutedDark: "#B0B6C0", subtleDark: "#878D98", textDark: "#FFFFFF",
+			pillActionFgDark: "#FFFFFF", pillOKBgDark: "#4B5563", pillWarnBgDark: "#92400E", pillFailBgDark: "#9F1239",
+			borderLight: "#9CA3AF", hairLight: "#D1D5DB", trackLight: "#CBD5E1",
+			brandLight: "#111827", accentLight: "#374151", okLight: "#065F46",
+			warnLight: "#92400E", dangerLight: "#9F1239", parLight: "#4B5563", surfTintLight: "#CBD5E1",
+		}
+	default: // "cyberwarm" — Subtle Warm Neon Cyberpunk Dusk
+		return themeSeed{
+			borderDark: "#9D7484", hairDark: "#7A5C6E", trackDark: "#836476",
+			surfRowDark: "#6B4258", surfTabDark: "#784546", surfKeyAccDark: "#944D36",
+			brandDark: "#FF9E64", accentDark: "#5CD4E8", okDark: "#4EE0A8", warnDark: "#FFC069",
+			dangerDark: "#FF6B94", parDark: "#D496FF", blueDark: "#7CB4FF",
+			mutedDark: "#B8AAB6", subtleDark: "#948394", textDark: "#FAF3EC",
+			pillActionFgDark: "#FFD0AD", pillOKBgDark: "#3DD9A6", pillWarnBgDark: "#F5A542", pillFailBgDark: "#E1356A",
+			borderLight: "#B8A39A", hairLight: "#D6C6BE", trackLight: "#C8B9B2",
+			brandLight: "#C84B1E", accentLight: "#0369A1", okLight: "#047857",
+			warnLight: "#B45309", dangerLight: "#BE123C", parLight: "#7E22CE", surfTintLight: "#F5B895",
+		}
+	}
+}
+
+// ThemeSwatches returns 4 representative hex swatch colors for a theme preset (for live Settings preview).
+func ThemeSwatches(themeName string, bg rgbColor) [4]lipgloss.Color {
+	p := buildAdaptivePaletteNamed(bg, themeName)
+	return [4]lipgloss.Color{p.borderSubtle, p.brand, p.accent, p.success}
+}
+
 var (
 	bgMu          sync.RWMutex
 	bgOverrideSet bool
@@ -300,27 +463,31 @@ type adaptivePalette struct {
 }
 
 func buildAdaptivePalette(bg rgbColor) adaptivePalette {
+	return buildAdaptivePaletteNamed(bg, ActiveUIPrefs().Theme)
+}
+
+func buildAdaptivePaletteNamed(bg rgbColor, themeName string) adaptivePalette {
+	seed := seedForTheme(themeName)
 	isLight := bg.relLuminance() > 0.35
 	if isLight {
-		// Warm Daylight Dusk palette for light terminals (#F8FAFC, #FFFDF9, Solarized Light)
 		return adaptivePalette{
 			lightBg: true,
 
-			borderSubtle: lipgloss.Color(ensureContrast(mustHexRGB("#B8A39A"), bg, 2.2, true).hex()),
-			hairline:     lipgloss.Color(ensureContrast(mustHexRGB("#D6C6BE"), bg, 1.5, true).hex()),
-			borderFocus:  lipgloss.Color(ensureContrast(mustHexRGB("#D4532A"), bg, 4.2, true).hex()),
-			borderWarn:   lipgloss.Color(ensureContrast(mustHexRGB("#C26A09"), bg, 3.8, true).hex()),
-			borderDanger: lipgloss.Color(ensureContrast(mustHexRGB("#BE123C"), bg, 4.8, true).hex()),
-			borderOK:     lipgloss.Color(ensureContrast(mustHexRGB("#047857"), bg, 4.5, true).hex()),
-			trackMuted:   lipgloss.Color(ensureContrast(mustHexRGB("#C8B9B2"), bg, 1.8, true).hex()),
+			borderSubtle: lipgloss.Color(ensureContrast(mustHexRGB(seed.borderLight), bg, 2.2, true).hex()),
+			hairline:     lipgloss.Color(ensureContrast(mustHexRGB(seed.hairLight), bg, 1.5, true).hex()),
+			borderFocus:  lipgloss.Color(ensureContrast(mustHexRGB(seed.brandLight), bg, 4.2, true).hex()),
+			borderWarn:   lipgloss.Color(ensureContrast(mustHexRGB(seed.warnLight), bg, 3.8, true).hex()),
+			borderDanger: lipgloss.Color(ensureContrast(mustHexRGB(seed.dangerLight), bg, 4.8, true).hex()),
+			borderOK:     lipgloss.Color(ensureContrast(mustHexRGB(seed.okLight), bg, 4.5, true).hex()),
+			trackMuted:   lipgloss.Color(ensureContrast(mustHexRGB(seed.trackLight), bg, 1.8, true).hex()),
 
-			surfaceRow:    lipgloss.Color(mixRGB(bg, mustHexRGB("#F5C6AA"), 0.32).hex()),
-			surfaceTab:    lipgloss.Color(mixRGB(bg, mustHexRGB("#F5B895"), 0.36).hex()),
-			surfaceKey:    lipgloss.Color(mixRGB(bg, mustHexRGB("#C9B8B0"), 0.30).hex()),
-			surfaceKeyAcc: lipgloss.Color(mixRGB(bg, mustHexRGB("#F4A47A"), 0.38).hex()),
-			surfaceTag:    lipgloss.Color(mixRGB(bg, mustHexRGB("#D4C5BD"), 0.30).hex()),
+			surfaceRow:    lipgloss.Color(mixRGB(bg, mustHexRGB(seed.surfTintLight), 0.30).hex()),
+			surfaceTab:    lipgloss.Color(mixRGB(bg, mustHexRGB(seed.surfTintLight), 0.36).hex()),
+			surfaceKey:    lipgloss.Color(mixRGB(bg, mustHexRGB(seed.borderLight), 0.28).hex()),
+			surfaceKeyAcc: lipgloss.Color(mixRGB(bg, mustHexRGB(seed.surfTintLight), 0.40).hex()),
+			surfaceTag:    lipgloss.Color(mixRGB(bg, mustHexRGB(seed.borderLight), 0.26).hex()),
 			surfaceInfo:   lipgloss.Color(mixRGB(bg, mustHexRGB("#7DD3FC"), 0.25).hex()),
-			surfaceAction: lipgloss.Color(mixRGB(bg, mustHexRGB("#F59E6C"), 0.28).hex()),
+			surfaceAction: lipgloss.Color(mixRGB(bg, mustHexRGB(seed.surfTintLight), 0.32).hex()),
 			surfacePar:    lipgloss.Color(mixRGB(bg, mustHexRGB("#D8B4FE"), 0.30).hex()),
 			surfaceOK:     lipgloss.Color(mixRGB(bg, mustHexRGB("#6EE7B7"), 0.28).hex()),
 			surfaceWarn:   lipgloss.Color(mixRGB(bg, mustHexRGB("#FCD34D"), 0.32).hex()),
@@ -330,69 +497,66 @@ func buildAdaptivePalette(bg rgbColor) adaptivePalette {
 			textMuted:   lipgloss.Color(ensureContrast(mustHexRGB("#5C4F52"), bg, 5.2, true).hex()),
 			textSubtle:  lipgloss.Color(ensureContrast(mustHexRGB("#7D6B70"), bg, 3.6, true).hex()),
 
-			brand:    lipgloss.Color(ensureContrast(mustHexRGB("#C84B1E"), bg, 4.8, true).hex()),
-			accent:   lipgloss.Color(ensureContrast(mustHexRGB("#0369A1"), bg, 5.0, true).hex()),
-			success:  lipgloss.Color(ensureContrast(mustHexRGB("#047857"), bg, 4.8, true).hex()),
-			warning:  lipgloss.Color(ensureContrast(mustHexRGB("#B45309"), bg, 4.6, true).hex()),
-			danger:   lipgloss.Color(ensureContrast(mustHexRGB("#BE123C"), bg, 5.0, true).hex()),
-			parallel: lipgloss.Color(ensureContrast(mustHexRGB("#7E22CE"), bg, 5.0, true).hex()),
+			brand:    lipgloss.Color(ensureContrast(mustHexRGB(seed.brandLight), bg, 4.8, true).hex()),
+			accent:   lipgloss.Color(ensureContrast(mustHexRGB(seed.accentLight), bg, 5.0, true).hex()),
+			success:  lipgloss.Color(ensureContrast(mustHexRGB(seed.okLight), bg, 4.8, true).hex()),
+			warning:  lipgloss.Color(ensureContrast(mustHexRGB(seed.warnLight), bg, 4.6, true).hex()),
+			danger:   lipgloss.Color(ensureContrast(mustHexRGB(seed.dangerLight), bg, 5.0, true).hex()),
+			parallel: lipgloss.Color(ensureContrast(mustHexRGB(seed.parLight), bg, 5.0, true).hex()),
 			blue:     lipgloss.Color(ensureContrast(mustHexRGB("#1D4ED8"), bg, 5.0, true).hex()),
 
 			pillOKFg:     lipgloss.Color("#FFFFFF"),
-			pillOKBg:     lipgloss.Color("#047857"),
+			pillOKBg:     lipgloss.Color(seed.okLight),
 			pillWarnFg:   lipgloss.Color("#FFFFFF"),
-			pillWarnBg:   lipgloss.Color("#B45309"),
+			pillWarnBg:   lipgloss.Color(seed.warnLight),
 			pillFailFg:   lipgloss.Color("#FFFFFF"),
-			pillFailBg:   lipgloss.Color("#BE123C"),
+			pillFailBg:   lipgloss.Color(seed.dangerLight),
 			pillDryFg:    lipgloss.Color("#FFFFFF"),
-			pillDryBg:    lipgloss.Color("#C84B1E"),
+			pillDryBg:    lipgloss.Color(seed.brandLight),
 			pillInfoFg:   lipgloss.Color("#075985"),
-			pillActionFg: lipgloss.Color("#9A3412"),
-			pillParFg:    lipgloss.Color("#6B21A8"),
-			pillDangerFg: lipgloss.Color("#9F1239"),
+			pillActionFg: lipgloss.Color(seed.brandLight),
+			pillParFg:    lipgloss.Color(seed.parLight),
+			pillDangerFg: lipgloss.Color(seed.dangerLight),
 			keyCapFg:     lipgloss.Color("#291E21"),
-			keyCapAccFg:  lipgloss.Color("#9A3412"),
+			keyCapAccFg:  lipgloss.Color(seed.brandLight),
 		}
 	}
 
-	// Subtle Warm Neon Cyberpunk City (Tokyo Dusk / Sunset Amber-Coral + Warm Dusk Rose-Copper Borders + Electric Teal Data)
-	// Every border and surface automatically lifts above the terminal's real RGB background!
-	borderBase := mixRGB(bg, mustHexRGB("#9D7484"), 0.56)
-	borderSubtle := ensureContrast(borderBase, bg, 2.75, false)
+	// Dark background: dynamically compute every border & lifted surface relative to actual terminal bg RGB!
+	borderSubtle := ensureContrast(mixRGB(bg, mustHexRGB(seed.borderDark), 0.56), bg, 2.75, false)
+	hairline := ensureContrast(mixRGB(bg, mustHexRGB(seed.hairDark), 0.42), bg, 1.68, false)
+	trackMuted := ensureContrast(mixRGB(bg, mustHexRGB(seed.trackDark), 0.48), bg, 1.95, false)
 
-	hairBase := mixRGB(bg, mustHexRGB("#7A5C6E"), 0.42)
-	hairline := ensureContrast(hairBase, bg, 1.68, false)
-
-	trackBase := mixRGB(bg, mustHexRGB("#836476"), 0.48)
-	trackMuted := ensureContrast(trackBase, bg, 1.95, false)
-
-	// Elevated surfaces guaranteed visibly lifted ABOVE actual bg (works identically on #000000, #0B1120, and #262A33!).
-	surfRow := ensureContrast(mixRGB(bg, mustHexRGB("#6B4258"), 0.34), bg, 1.32, false)
-	surfTab := ensureContrast(mixRGB(bg, mustHexRGB("#784546"), 0.36), bg, 1.38, false)
-	surfKey := ensureContrast(mixRGB(bg, mustHexRGB("#5D4C5E"), 0.38), bg, 1.40, false)
-	surfKeyAcc := ensureContrast(mixRGB(bg, mustHexRGB("#944D36"), 0.44), bg, 1.55, false)
-	surfTag := ensureContrast(mixRGB(bg, mustHexRGB("#594959"), 0.34), bg, 1.34, false)
+	surfRow := ensureContrast(mixRGB(bg, mustHexRGB(seed.surfRowDark), 0.34), bg, 1.32, false)
+	surfTab := ensureContrast(mixRGB(bg, mustHexRGB(seed.surfTabDark), 0.36), bg, 1.38, false)
+	surfKey := ensureContrast(mixRGB(bg, mustHexRGB(seed.hairDark), 0.38), bg, 1.40, false)
+	surfKeyAcc := ensureContrast(mixRGB(bg, mustHexRGB(seed.surfKeyAccDark), 0.44), bg, 1.55, false)
+	surfTag := ensureContrast(mixRGB(bg, mustHexRGB(seed.hairDark), 0.34), bg, 1.34, false)
 	surfInfo := ensureContrast(mixRGB(bg, mustHexRGB("#1E5D78"), 0.46), bg, 1.48, false)
-	surfAction := ensureContrast(mixRGB(bg, mustHexRGB("#8E4A32"), 0.46), bg, 1.56, false)
+	surfAction := ensureContrast(mixRGB(bg, mustHexRGB(seed.surfKeyAccDark), 0.46), bg, 1.56, false)
 	surfPar := ensureContrast(mixRGB(bg, mustHexRGB("#5B2B78"), 0.52), bg, 1.42, false)
 	surfOK := ensureContrast(mixRGB(bg, mustHexRGB("#166549"), 0.48), bg, 1.42, false)
 	surfWarn := ensureContrast(mixRGB(bg, mustHexRGB("#7D4A16"), 0.50), bg, 1.48, false)
 	surfDanger := ensureContrast(mixRGB(bg, mustHexRGB("#842442"), 0.50), bg, 1.48, false)
 
-	// Warm sunset accents guaranteed high readability against actual bg
-	brandCol := ensureContrast(mustHexRGB("#FF9E64"), bg, 6.2, false)    // subtle warm neon sunset peach-amber
-	focusBdr := ensureContrast(mustHexRGB("#FF9E64"), bg, 6.2, false)    // warm neon coral-amber focus border
-	warnBdr := ensureContrast(mustHexRGB("#F5A542"), bg, 6.4, false)     // warm golden lantern border
-	dangerBdr := ensureContrast(mustHexRGB("#FF5D8F"), bg, 4.8, false)   // warm neon rose-magenta border
-	okBdr := ensureContrast(mustHexRGB("#3DD9A6"), bg, 6.8, false)       // soft neon mint border
-	dataCyan := ensureContrast(mustHexRGB("#5CD4E8"), bg, 6.8, false)    // crisp cool-teal contrast for paths/bars/commands
-	successCol := ensureContrast(mustHexRGB("#4EE0A8"), bg, 7.2, false)  // soft neon mint
-	warnCol := ensureContrast(mustHexRGB("#FFC069"), bg, 7.5, false)     // warm gold
-	dangerCol := ensureContrast(mustHexRGB("#FF6B94"), bg, 5.2, false)   // soft neon rose
-	parCol := ensureContrast(mustHexRGB("#D496FF"), bg, 5.8, false)      // soft dusk orchid
-	blueCol := ensureContrast(mustHexRGB("#7CB4FF"), bg, 6.0, false)     // soft dusk sky
-	mutedTxt := ensureContrast(mustHexRGB("#B8AAB6"), bg, 5.5, false)    // warm legible taupe-slate
-	subtleTxt := ensureContrast(mustHexRGB("#948394"), bg, 3.6, false)   // warm readable dusk-gray
+	brandCol := ensureContrast(mustHexRGB(seed.brandDark), bg, 6.2, false)
+	focusBdr := ensureContrast(mustHexRGB(seed.brandDark), bg, 6.2, false)
+	warnBdr := ensureContrast(mustHexRGB(seed.warnDark), bg, 6.4, false)
+	dangerBdr := ensureContrast(mustHexRGB(seed.dangerDark), bg, 4.8, false)
+	okBdr := ensureContrast(mustHexRGB(seed.okDark), bg, 6.8, false)
+	dataCyan := ensureContrast(mustHexRGB(seed.accentDark), bg, 6.8, false)
+	successCol := ensureContrast(mustHexRGB(seed.okDark), bg, 7.2, false)
+	warnCol := ensureContrast(mustHexRGB(seed.warnDark), bg, 7.5, false)
+	dangerCol := ensureContrast(mustHexRGB(seed.dangerDark), bg, 5.2, false)
+	parCol := ensureContrast(mustHexRGB(seed.parDark), bg, 5.8, false)
+	blueCol := ensureContrast(mustHexRGB(seed.blueDark), bg, 6.0, false)
+	mutedTxt := ensureContrast(mustHexRGB(seed.mutedDark), bg, 5.5, false)
+	subtleTxt := ensureContrast(mustHexRGB(seed.subtleDark), bg, 3.6, false)
+
+	pillOKFg := lipgloss.Color("#06261B")
+	if strings.EqualFold(themeName, "mono") {
+		pillOKFg = lipgloss.Color("#FFFFFF")
+	}
 
 	return adaptivePalette{
 		lightBg: false,
@@ -417,7 +581,7 @@ func buildAdaptivePalette(bg rgbColor) adaptivePalette {
 		surfaceWarn:   lipgloss.Color(surfWarn.hex()),
 		surfaceDanger: lipgloss.Color(surfDanger.hex()),
 
-		textPrimary: lipgloss.Color("#FAF3EC"),
+		textPrimary: lipgloss.Color(seed.textDark),
 		textMuted:   lipgloss.Color(mutedTxt.hex()),
 		textSubtle:  lipgloss.Color(subtleTxt.hex()),
 
@@ -429,19 +593,19 @@ func buildAdaptivePalette(bg rgbColor) adaptivePalette {
 		parallel: lipgloss.Color(parCol.hex()),
 		blue:     lipgloss.Color(blueCol.hex()),
 
-		pillOKFg:     lipgloss.Color("#06261B"),
-		pillOKBg:     lipgloss.Color("#3DD9A6"),
+		pillOKFg:     pillOKFg,
+		pillOKBg:     lipgloss.Color(seed.pillOKBgDark),
 		pillWarnFg:   lipgloss.Color("#261203"),
-		pillWarnBg:   lipgloss.Color("#F5A542"),
+		pillWarnBg:   lipgloss.Color(seed.pillWarnBgDark),
 		pillFailFg:   lipgloss.Color("#FFFFFF"),
-		pillFailBg:   lipgloss.Color("#E1356A"),
-		pillDryFg:    lipgloss.Color("#291005"),
-		pillDryBg:    lipgloss.Color("#FF9E64"),
+		pillFailBg:   lipgloss.Color(seed.pillFailBgDark),
+		pillDryFg:    lipgloss.Color("#140D0A"),
+		pillDryBg:    lipgloss.Color(seed.brandDark),
 		pillInfoFg:   lipgloss.Color("#9CE8F5"),
-		pillActionFg: lipgloss.Color("#FFD0AD"),
+		pillActionFg: lipgloss.Color(seed.pillActionFgDark),
 		pillParFg:    lipgloss.Color("#E7C6FF"),
 		pillDangerFg: lipgloss.Color("#FFB3C6"),
 		keyCapFg:     lipgloss.Color("#E8DCE3"),
-		keyCapAccFg:  lipgloss.Color("#FFD0AD"),
+		keyCapAccFg:  lipgloss.Color(seed.pillActionFgDark),
 	}
 }

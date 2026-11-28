@@ -65,6 +65,9 @@ func runMain(args []string) int {
 	if fl.subcmd == "config" {
 		return cmdConfig(cfg, fl)
 	}
+	if fl.subcmd == "settings" {
+		return cmdSettings(cfg, fl)
+	}
 	if fl.subcmd == "icons" {
 		ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stopSignals()

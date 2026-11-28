@@ -262,7 +262,8 @@ func (m ReportModel) renderHelpOverlay(w, bodyH int) string {
 		"  PgUp/PgDn, g/G    Page scroll or jump to top / bottom",
 		"  Enter / Space     Inspect, primary action (Attention), expand drawer, or toggle selection",
 		"  /                 Live filter (Changes, Steps, Logs, Apps); Esc clears",
-		"  :                 Open fuzzy Command Palette (doctor, diff, tabs, actions)",
+		"  :                 Open fuzzy Command Palette (settings, doctor, diff, tabs, actions)",
+		"  S                 Open Preferences & Theme Studio (6 themes, icons, density, config)",
 		"  Esc               Clear search -> clear selection -> return to Overview",
 		"",
 		m.theme.LaneHdr.Render(IconPrefix(ic.Palette, "INTERACTIVE ACTIONS")),
@@ -295,6 +296,16 @@ func (m ReportModel) renderBottomBar(w int) string {
 	kha := func(k, l string) string { return m.theme.RenderKeyHint(k, l, true) }
 
 	// Overlay-specific keycap footers so bottom bar NEVER shows stale tab hints!
+	if m.showArcade {
+		right := kh("Esc", "back to report")
+		left := FitKeyHints([]string{kh("←/→ or a/d", "steer"), kh("Space", "pause"), kh("r", "restart"), kh("click", "nudge")}, maxInt(16, w-lipgloss.Width(right)-3))
+		return RenderShellFooter(m.theme, left, right, w)
+	}
+	if m.showSettings {
+		right := kh("Esc", "close")
+		left := FitKeyHints([]string{kh("↑/↓", "nav"), kh("←/→ Space", "change"), kha("s", "save config.toml"), kh("r", "defaults")}, maxInt(16, w-lipgloss.Width(right)-3))
+		return RenderShellFooter(m.theme, left, right, w)
+	}
 	if m.showPalette {
 		right := kh("Esc", "close")
 		left := FitKeyHints([]string{kh("↑/↓", "select"), kha("Enter", "run command"), kh("type", "fuzzy filter")}, w-lipgloss.Width(right)-3)

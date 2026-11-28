@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -52,6 +53,19 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		if msg.Button == tea.MouseButtonWheelDown {
 			keyType = tea.KeyDown
 		}
+		if m.showArcade {
+			if keyType == tea.KeyUp {
+				m.arcade.moveShip(-3)
+			} else {
+				m.arcade.moveShip(3)
+			}
+			return m, nil
+		}
+		if m.showSettings {
+			m.settingsMod.HandleKey(tea.KeyMsg{Type: keyType})
+			m.theme = m.settingsMod.Theme()
+			return m, nil
+		}
 		if m.showPalette {
 			return m.handlePaletteKey(tea.KeyMsg{Type: keyType})
 		}
@@ -82,6 +96,18 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	relX := msg.X - ShellMarginCols(m.width)
 	bodyTopY := 4 // 3 top chrome rows + 1 breathing row
 	bodyH := m.bodyHeight()
+
+	if m.showArcade {
+		if relX < w/2 {
+			m.arcade.moveShip(-4)
+		} else {
+			m.arcade.moveShip(4)
+		}
+		return m, nil
+	}
+	if m.showSettings {
+		return m, nil
+	}
 
 	// Command Palette modal click-to-run
 	if m.showPalette {
@@ -144,6 +170,28 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 	if m.showDoctor || m.showHelp || m.confirm.kind != confirmNone {
 		return m, nil
+	}
+
+	// Row 0 left custom Brand Icon click Easter Egg (5 taps unlocks NEON DAG // SECRET ARCADE!)
+	if msg.Y == 0 && relX >= 0 && relX < 15 {
+		if time.Since(m.lastBrandTap) > 4*time.Second {
+			m.brandClicks = 0
+		}
+		m.brandClicks++
+		m.lastBrandTap = time.Now()
+		g := fallbackStr(m.theme.Icons.Brand, "*")
+		switch m.brandClicks {
+		case 1:
+			return m, m.setToast(g+"  macup · tap the emblem again… (1/5)", false)
+		case 2:
+			return m, m.setToast(g+"  warm neon hums… (2/5)", false)
+		case 3:
+			return m, m.setToast(g+"  signal detected behind the DAG… (3/5)", false)
+		case 4:
+			return m, m.setToast(g+"  one more click to jack into NEON DAG… (4/5)", false)
+		default:
+			return m, m.launchArcade()
+		}
 	}
 
 	// Row 1 (0-indexed) is the Tab Bar; Row 2 is its underline rail.
@@ -313,6 +361,9 @@ func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "?":
 		m.showHelp = true
 		m.helpScroll = 0
+		return m, nil
+	case "S":
+		m.openSettings()
 		return m, nil
 	case ":":
 		m.showPalette = true

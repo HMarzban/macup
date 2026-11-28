@@ -39,6 +39,7 @@ _macup() {
   commands=(
     'run:Run full DAG-parallel update -> Interactive 7-Tab Report'
     'init:Interactive first-run setup (config, icons, completions, Touch ID, schedule)'
+    'settings:Interactive Preferences & Theme Studio (themes, brand icons, density, config)'
     'icons:Inspect, preview, or set up Nerd Font / Unicode / ASCII terminal icons'
     'report:Open Interactive 7-Tab Report for run #N'
     'status:Instant (<10ms) cached update status or shell prompt badge (--prompt)'
@@ -102,6 +103,19 @@ _macup() {
             'setup:Guided live visual test and optional Symbols Nerd Font Mono setup'
           )
           _describe -t icons-sub 'icons action' sub
+          ;;
+        settings)
+          local -a sub
+          sub=(
+            'theme:List or set background-adaptive color theme'
+            'brand:List or set custom brand icon'
+            'icons:Set icon tier (auto, nerd, unicode, ascii)'
+            'density:Set layout density (compact, comfortable, spacious)'
+            'width:Set max layout width cap (0 = auto, or 80..220)'
+            'font:Show terminal/font/bg telemetry and font sizing guide'
+            'show:Print current settings summary'
+          )
+          _describe -t settings-sub 'settings action' sub
           ;;
         schedule)
           local -a sub
@@ -192,7 +206,7 @@ _macup_complete() {
   prev="${COMP_WORDS[COMP_CWORD-1]}"
   cmd="${COMP_WORDS[1]}"
 
-  local commands="run init icons report status schedule daemon check audit adopt pin unpin diff doctor snapshot providers history last list config touchid completion"
+  local commands="run init settings icons report status schedule daemon check audit adopt pin unpin diff doctor snapshot providers history last list config touchid completion"
   local global_flags="-n --dry-run -i --interactive --only --list --last --since --icons --deep --prompt --full --md --json --compact --full-card --stay --no-stay -v --verbose --plain --serial --enable --all --force --version -h --help"
 
   if [[ $COMP_CWORD -eq 1 ]]; then
@@ -232,6 +246,9 @@ _macup_complete() {
   case "$cmd" in
     icons)
       COMPREPLY=( $(compgen -W "status preview setup --mode --json --md --plain --icons" -- "$cur") )
+      ;;
+    settings)
+      COMPREPLY=( $(compgen -W "theme brand icons density width font show --json --plain" -- "$cur") )
       ;;
     schedule)
       COMPREPLY=( $(compgen -W "status install pause resume uninstall run-now --mode --every --at --json --plain" -- "$cur") )
@@ -280,6 +297,7 @@ complete -c macup -f
 # Subcommands
 complete -c macup -n "__fish_use_subcommand" -a "run" -d "Run full DAG-parallel update -> Interactive 7-Tab Report"
 complete -c macup -n "__fish_use_subcommand" -a "init" -d "Interactive first-run setup wizard"
+complete -c macup -n "__fish_use_subcommand" -a "settings" -d "Interactive Preferences & Theme Studio"
 complete -c macup -n "__fish_use_subcommand" -a "icons" -d "Inspect, preview, or set up terminal icons"
 complete -c macup -n "__fish_use_subcommand" -a "report" -d "Open Interactive 7-Tab Report for run #N"
 complete -c macup -n "__fish_use_subcommand" -a "status" -d "Instant cached status or prompt badge (--prompt)"
@@ -303,6 +321,7 @@ complete -c macup -n "__fish_use_subcommand" -a "completion" -d "Generate or ins
 
 # Subcommand arguments
 complete -c macup -n "__fish_seen_subcommand_from icons" -a "status preview setup"
+complete -c macup -n "__fish_seen_subcommand_from settings" -a "theme brand icons density width font show"
 complete -c macup -n "__fish_seen_subcommand_from schedule" -a "status install pause resume uninstall run-now"
 complete -c macup -n "__fish_seen_subcommand_from snapshot" -a "diff list"
 complete -c macup -n "__fish_seen_subcommand_from config" -a "show init edit path"

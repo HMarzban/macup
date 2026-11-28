@@ -13,13 +13,23 @@ const (
 	BentoGap         = 1
 )
 
-// CardPadX returns the horizontal inner padding per side inside RenderTitledCard:
-// 2 cols on normal/wide cards (>=44 cols in Color/Mono), 1 col on tight cards or ASCII.
+// CardPadX returns the horizontal inner padding per side inside RenderTitledCard,
+// scaling cleanly with UIPrefs.Density ("compact"=1, "comfortable"=2, "spacious"=3).
 func CardPadX(outerW int, theme Theme) int {
 	if theme.IsASCII() || outerW < 44 {
 		return 1
 	}
-	return 2
+	switch ActiveUIPrefs().Density {
+	case "compact":
+		return 1
+	case "spacious":
+		if outerW >= 56 {
+			return 3
+		}
+		return 2
+	default:
+		return 2
+	}
 }
 
 // CardInnerWidth returns the exact usable text width inside a RenderTitledCard of width outerW.

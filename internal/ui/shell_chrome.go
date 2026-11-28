@@ -30,7 +30,8 @@ func ShellMarginCols(termW int) int {
 	return 0
 }
 
-// ShellWidth computes the responsive full-terminal layout width with symmetric outer margins.
+// ShellWidth computes the responsive full-terminal layout width with symmetric outer margins,
+// honoring an optional user MaxWidth cap from UIPrefs (0 = full terminal up to 220 cols).
 func ShellWidth(termW int) int {
 	if termW <= 0 {
 		return 100
@@ -40,8 +41,12 @@ func ShellWidth(termW int) int {
 	if w < 58 {
 		w = 58
 	}
-	if w > 220 {
-		w = 220
+	capW := 220
+	if prefCap := ActiveUIPrefs().MaxWidth; prefCap >= 80 && prefCap < capW {
+		capW = prefCap
+	}
+	if w > capW {
+		w = capW
 	}
 	return w
 }

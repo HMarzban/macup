@@ -115,6 +115,7 @@ func defaultPaletteCmds(ic IconSet) []paletteCmd {
 		{id: "tab-5", icon: ic.TabLogs, label: "Jump to Tab 5: Step-Scoped Logs", hint: "5 · Logs"},
 		{id: "tab-6", icon: ic.TabApps, label: "Jump to Tab 6: Apps Audit & Multi-Select Adopt", hint: "6 · macup audit"},
 		{id: "tab-7", icon: ic.TabHistory, label: "Jump to Tab 7: Run History & Changelog Diff", hint: "7 · macup history"},
+		{id: "settings", icon: ic.Brand, label: "Preferences & Theme Studio (themes, icons, layout)", hint: "S · macup settings"},
 		{id: "diff-runs", icon: ic.TabChanges, label: "Open Multi-Run Changelog Diff (last runs)", hint: "d · History"},
 		{id: "doctor", icon: ic.Shield, label: "Run macup doctor (environment self-check)", hint: "macup doctor"},
 		{id: "rescan-apps", icon: ic.TabApps, label: "Refresh unmanaged /Applications & Sparkle scan", hint: "Apps tab"},
@@ -133,7 +134,7 @@ func newPaletteInput(theme Theme) textinput.Model {
 	if theme.IsASCII() {
 		ti.Prompt = ": "
 	}
-	ti.Placeholder = "type command (e.g. doctor, apps, diff, logs, copy)…"
+	ti.Placeholder = "type command (e.g. settings, doctor, apps, diff, logs)…"
 	ti.CharLimit = 64
 	return ti
 }
@@ -143,6 +144,15 @@ func (m ReportModel) filteredPaletteCmds() []paletteCmd {
 	all := defaultPaletteCmds(m.theme.Icons)
 	if q == "" {
 		return all
+	}
+	// Secret arcade command stays hidden until discovered via 5x brand-icon click or typing arcade/game/easter/neon!
+	if strings.Contains(q, "arcade") || strings.Contains(q, "game") || strings.Contains(q, "easter") || strings.Contains(q, "neon") || q == "egg" {
+		all = append(all, paletteCmd{
+			id:    "arcade",
+			icon:  m.theme.Icons.Brand,
+			label: "Launch NEON DAG // Secret Arcade",
+			hint:  "5x click emblem",
+		})
 	}
 	var exact, fuzzy []paletteCmd
 	for _, c := range all {
@@ -229,6 +239,11 @@ func (m ReportModel) executePaletteCmd(id string) (tea.Model, tea.Cmd) {
 		return m, m.switchTab(tabApps)
 	case "tab-7":
 		return m, m.switchTab(tabHistory)
+	case "settings":
+		m.openSettings()
+		return m, nil
+	case "arcade":
+		return m, m.launchArcade()
 	case "diff-runs":
 		m.histDiffMode = true
 		return m, m.switchTab(tabHistory)

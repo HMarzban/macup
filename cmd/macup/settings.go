@@ -1,0 +1,269 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/ui"
+	"golang.org/x/term"
+)
+
+// saveAppSettings atomically persists changed AppSettings keys to ~/.config/macup/config.toml
+// without disturbing user comments, [schedule], [hooks], or [[custom_steps]] sections.
+func saveAppSettings(cfg *config.Config, s ui.AppSettings) error {
+	if cfg == nil {
+		return fmt.Errorf("config unavailable")
+	}
+	p := cfg.ConfigPath
+	type strEdit struct {
+		key string
+		cur *string
+		val string
+	}
+	strEdits := []strEdit{
+		{"theme", &cfg.Theme, s.Theme},
+		{"brand_icon", &cfg.BrandIcon, s.BrandIcon},
+		{"icons", &cfg.Icons, s.Icons},
+		{"ui_density", &cfg.UIDensity, s.UIDensity},
+		{"greedy_casks", &cfg.GreedyCasks, s.GreedyCasks},
+		{"node_channel", &cfg.NodeChannel, s.NodeChannel},
+	}
+	for _, e := range strEdits {
+		if *e.cur != e.val {
+			if err := config.SetTOMLString(p, e.key, e.val); err != nil {
+				return err
+			}
+			*e.cur = e.val
+		}
+	}
+	type boolEdit struct {
+		key string
+		cur *bool
+		val bool
+	}
+	boolEdits := []boolEdit{
+		{"defer_running_apps", &cfg.DeferRunningApps, s.DeferRunningApps},
+		{"prefer_touchid", &cfg.PreferTouchID, s.PreferTouchID},
+		{"check_sparkle_updates", &cfg.CheckSparkleUpdates, s.CheckSparkleUpdates},
+		{"auto_retry_transient", &cfg.AutoRetryTransient, s.AutoRetryTransient},
+		{"auto_remove_orphans", &cfg.AutoRemoveOrphans, s.AutoRemoveOrphans},
+		{"notify", &cfg.Notify, s.Notify},
+		{"nvm_prune_old", &cfg.NvmPruneOld, s.NvmPruneOld},
+	}
+	for _, e := range boolEdits {
+		if *e.cur != e.val {
+			if err := config.SetTOMLBool(p, e.key, e.val); err != nil {
+				return err
+			}
+			*e.cur = e.val
+		}
+	}
+	type intEdit struct {
+		key string
+		cur *int
+		val int
+	}
+	intEdits := []intEdit{
+		{"max_width", &cfg.MaxWidth, s.MaxWidth},
+		{"max_parallel_steps", &cfg.MaxParallelSteps, s.MaxParallelSteps},
+		{"fetch_jobs", &cfg.FetchJobs, s.FetchJobs},
+	}
+	for _, e := range intEdits {
+		if *e.cur != e.val {
+			if err := config.SetTOMLInt(p, e.key, e.val); err != nil {
+				return err
+			}
+			*e.cur = e.val
+		}
+	}
+	ui.SetUIPrefs(ui.UIPrefs{
+		Theme:     cfg.Theme,
+		Density:   cfg.UIDensity,
+		MaxWidth:  cfg.MaxWidth,
+		BrandIcon: cfg.BrandIcon,
+	})
+	return nil
+}
+
+func cmdSettings(cfg *config.Config, fl cliFlags) int {
+	mode, _, theme := resolveUI(cfg, fl)
+	cur := ui.AppSettingsFromConfig(cfg)
+	cols := termWidth()
+	w := ui.StaticWidth(cols)
+
+	if fl.jsonOut {
+		return printJSON(cur)
+	}
+
+	if len(fl.subArgs) > 0 {
+		sub := strings.ToLower(strings.TrimSpace(fl.subArgs[0]))
+		val := ""
+		if len(fl.subArgs) > 1 {
+			val = strings.ToLower(strings.TrimSpace(fl.subArgs[1]))
+		}
+		switch sub {
+		case "show", "status":
+			fmt.Println()
+			fmt.Println(ui.ShellMargin(ui.RenderSettingsSummaryCard(cur, theme, w), cols))
+			return 0
+		case "theme":
+			if val == "" {
+				bg := ui.DetectTerminalBgRGB(nil)
+				var lines []string
+				for _, name := range ui.ThemeNames {
+					mark := "  "
+					if name == cfg.Theme {
+						mark = "* "
+						if mode == ui.ModeColor {
+							mark = theme.GreenBold.Render("● ")
+						}
+					}
+					dots := ""
+					if mode == ui.ModeColor {
+						sw := ui.ThemeSwatches(name, bg)
+						dots = "  " +
+							lipgloss.NewStyle().Foreground(sw[0]).Render("●") + " " +
+							lipgloss.NewStyle().Foreground(sw[1]).Render("●") + " " +
+							lipgloss.NewStyle().Foreground(sw[2]).Render("●") + " " +
+							lipgloss.NewStyle().Foreground(sw[3]).Render("●")
+					}
+					lines = append(lines, ui.SanitizeText(fmt.Sprintf("%s%-12s%s  %s", mark, name, dots, ui.ThemeDescription(name)), theme.IsASCII()))
+				}
+				fmt.Println()
+				fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Brand, "Available Themes"), "macup settings theme <name>", lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
+				return 0
+			}
+			if !slices.Contains(ui.ThemeNames, val) {
+				fmt.Fprintf(os.Stderr, "macup settings: unknown theme %q (valid: %s)\n", val, strings.Join(ui.ThemeNames, ", "))
+				return 2
+			}
+			if err := config.SetTOMLString(cfg.ConfigPath, "theme", val); err != nil {
+				fmt.Fprintf(os.Stderr, "macup settings: %v\n", err)
+				return 1
+			}
+			fmt.Printf("Theme set to %q in %s\n", val, cfg.ConfigPath)
+			return 0
+		case "brand", "icon", "emblem":
+			if val == "" {
+				var lines []string
+				for _, name := range ui.BrandIconNames {
+					mark := "  "
+					if name == cfg.BrandIcon {
+						mark = "* "
+					}
+					g := ui.BrandGlyphFor(name, theme.IconMode)
+					lines = append(lines, ui.SanitizeText(fmt.Sprintf("%s%-10s  %s", mark, name, g), theme.IsASCII()))
+				}
+				lines = append(lines, "", ui.SanitizeText("Tip: click the top-left brand icon 5 times in 'macup report' for a hidden surprise!", theme.IsASCII()))
+				fmt.Println()
+				fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Brand, "Custom Brand Icons"), "macup settings brand <name>", lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
+				return 0
+			}
+			if !slices.Contains(ui.BrandIconNames, val) {
+				fmt.Fprintf(os.Stderr, "macup settings: unknown brand icon %q (valid: %s)\n", val, strings.Join(ui.BrandIconNames, ", "))
+				return 2
+			}
+			if err := config.SetTOMLString(cfg.ConfigPath, "brand_icon", val); err != nil {
+				fmt.Fprintf(os.Stderr, "macup settings: %v\n", err)
+				return 1
+			}
+			fmt.Printf("Brand icon set to %q in %s\n", val, cfg.ConfigPath)
+			return 0
+		case "icons":
+			if val == "" {
+				fmt.Printf("Current icon tier: %s (valid: auto, nerd, unicode, ascii)\n", cfg.Icons)
+				return 0
+			}
+			if _, ok := ui.ParseIconMode(val); !ok {
+				fmt.Fprintf(os.Stderr, "macup settings: invalid icon tier %q (valid: auto, nerd, unicode, ascii)\n", val)
+				return 2
+			}
+			if err := config.SetTOMLString(cfg.ConfigPath, "icons", val); err != nil {
+				fmt.Fprintf(os.Stderr, "macup settings: %v\n", err)
+				return 1
+			}
+			fmt.Printf("Icon tier set to %q in %s\n", val, cfg.ConfigPath)
+			return 0
+		case "density":
+			if val == "" {
+				fmt.Printf("Current layout density: %s (valid: %s)\n", cfg.UIDensity, strings.Join(ui.DensityNames, ", "))
+				return 0
+			}
+			if !slices.Contains(ui.DensityNames, val) {
+				fmt.Fprintf(os.Stderr, "macup settings: invalid density %q (valid: %s)\n", val, strings.Join(ui.DensityNames, ", "))
+				return 2
+			}
+			if err := config.SetTOMLString(cfg.ConfigPath, "ui_density", val); err != nil {
+				fmt.Fprintf(os.Stderr, "macup settings: %v\n", err)
+				return 1
+			}
+			fmt.Printf("Layout density set to %q in %s\n", val, cfg.ConfigPath)
+			return 0
+		case "width":
+			if val == "" {
+				if cfg.MaxWidth == 0 {
+					fmt.Println("Current max layout width: 0 (auto full width)")
+				} else {
+					fmt.Printf("Current max layout width: %d cols\n", cfg.MaxWidth)
+				}
+				return 0
+			}
+			if val == "auto" {
+				val = "0"
+			}
+			n, err := strconv.Atoi(val)
+			if err != nil || (n != 0 && (n < 80 || n > 220)) {
+				fmt.Fprintf(os.Stderr, "macup settings: width must be 0 (auto) or 80..220\n")
+				return 2
+			}
+			if err := config.SetTOMLInt(cfg.ConfigPath, "max_width", n); err != nil {
+				fmt.Fprintf(os.Stderr, "macup settings: %v\n", err)
+				return 1
+			}
+			fmt.Printf("Max layout width set to %d in %s\n", n, cfg.ConfigPath)
+			return 0
+		case "font", "fonts":
+			ascii := theme.IsASCII()
+			lines := []string{
+				ui.SanitizeText(fmt.Sprintf("%-18s  %s", "Detected Terminal", cur.TerminalSummary), ascii),
+				ui.SanitizeText(fmt.Sprintf("%-18s  %s", "Font / Nerd Tier", cur.FontSummary), ascii),
+				ui.SanitizeText(fmt.Sprintf("%-18s  %s (auto WCAG border & glow adaptation)", "Terminal Bg RGB", cur.BgHex), ascii),
+				"",
+				ui.SanitizeText("Terminal font family & point size are controlled by your terminal emulator:", ascii),
+				ui.SanitizeText("  iTerm2            Cmd+ / Cmd- to resize · Settings -> Profiles -> Text -> Font", ascii),
+				ui.SanitizeText("  Ghostty           font-family & font-size in ~/.config/ghostty/config", ascii),
+				ui.SanitizeText("  WezTerm / Kitty   Cmd+ / Cmd- or font_size in config", ascii),
+				ui.SanitizeText("  Nerd Font Icons   Run 'macup icons setup' to install/test Symbols Nerd Font Mono", ascii),
+			}
+			fmt.Println()
+			fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Terminal, "Terminal Font & Appearance Telemetry"), "read-only guide", lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
+			return 0
+		default:
+			fmt.Fprintf(os.Stderr, "macup settings: unknown option %q (try: theme, brand, icons, density, width, font, show)\n", sub)
+			return 2
+		}
+	}
+
+	isTTY := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+	if mode == ui.ModeASCII || fl.plain || !isTTY {
+		fmt.Println()
+		fmt.Println(ui.ShellMargin(ui.RenderSettingsSummaryCard(cur, theme, w), cols))
+		return 0
+	}
+
+	sm := ui.NewSettingsModel(cur, theme, true, func(next ui.AppSettings) error {
+		return saveAppSettings(cfg, next)
+	})
+	prog := tea.NewProgram(sm, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	if _, err := prog.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "macup settings: %v\n", err)
+		return 1
+	}
+	return 0
+}

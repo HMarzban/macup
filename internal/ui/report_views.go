@@ -22,7 +22,11 @@ func (m ReportModel) View() string {
 	// 2. Exact body height so pinned bottom rule + footer sit cleanly on the bottom row!
 	bodyH := m.bodyHeight()
 
-	if m.showPalette {
+	if m.showArcade {
+		b.WriteString(m.arcade.Render(w, bodyH, m.theme))
+	} else if m.showSettings {
+		b.WriteString(m.settingsMod.RenderOverlay(w, bodyH))
+	} else if m.showPalette {
 		b.WriteString(m.renderPaletteOverlay(w, bodyH))
 	} else if m.showDoctor {
 		b.WriteString(m.renderDoctorOverlay(w, bodyH))

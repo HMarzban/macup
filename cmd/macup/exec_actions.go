@@ -109,6 +109,12 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 		PersistRun: func(rec *state.RunRecord) {
 			persistRunRecord(store, rec, true)
 		},
+		LoadSettings: func() ui.AppSettings {
+			return ui.AppSettingsFromConfig(cfg)
+		},
+		SaveSettings: func(s ui.AppSettings) error {
+			return saveAppSettings(cfg, s)
+		},
 	}
 }
 

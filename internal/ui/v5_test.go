@@ -1,12 +1,14 @@
 package ui
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/state"
 )
@@ -413,5 +415,197 @@ func TestAdaptiveWarmNeonContrastAndAppsEnterApprove(t *testing.T) {
 	}
 	if !rm.confirm.targets[0].Outdated || rm.confirm.targets[1].Outdated {
 		t.Fatalf("expected target Outdated flags [true, false], got %+v", rm.confirm.targets)
+	}
+}
+
+func TestAllSixAdaptiveThemesAndBrandIcons(t *testing.T) {
+	origPrefs := ActiveUIPrefs()
+	t.Cleanup(func() {
+		SetTerminalBgOverride("")
+		SetUIPrefs(origPrefs)
+	})
+
+	bgs := []struct {
+		name string
+		hex  string
+		bg   rgbColor
+	}{
+		{"slate", "#262A33", rgbColor{0x26, 0x2A, 0x33}},
+		{"midnight", "#0B1120", rgbColor{0x0B, 0x11, 0x20}},
+		{"light", "#F8FAFC", rgbColor{0xF8, 0xFA, 0xFC}},
+	}
+	for _, thName := range ThemeNames {
+		for _, tc := range bgs {
+			pal := buildAdaptivePaletteNamed(tc.bg, thName)
+			bdr, ok1 := parseHexRGB(string(pal.borderSubtle))
+			hair, ok2 := parseHexRGB(string(pal.hairline))
+			foc, ok3 := parseHexRGB(string(pal.borderFocus))
+			if !ok1 || !ok2 || !ok3 {
+				t.Fatalf("theme=%s bg=%s invalid hex colors", thName, tc.name)
+			}
+			if cr := contrastRatio(bdr, tc.bg); cr < 2.1 {
+				t.Errorf("theme=%s bg=%s borderSubtle contrast %.2f < 2.1", thName, tc.name, cr)
+			}
+			if cr := contrastRatio(hair, tc.bg); cr < 1.48 {
+				t.Errorf("theme=%s bg=%s hairline contrast %.2f < 1.48", thName, tc.name, cr)
+			}
+			if cr := contrastRatio(foc, tc.bg); cr < 4.0 {
+				t.Errorf("theme=%s bg=%s borderFocus contrast %.2f < 4.0", thName, tc.name, cr)
+			}
+		}
+	}
+
+	// Verify all 6 custom brand icons have display width == 1 across all icon tiers.
+	for _, name := range BrandIconNames {
+		for _, im := range []IconMode{IconNerd, IconUnicode, IconASCII} {
+			g := BrandGlyphFor(name, im)
+			if g == "" || lipgloss.Width(g) != 1 {
+				t.Errorf("brand icon %q in mode %s got %q (width=%d), want width 1", name, im, g, lipgloss.Width(g))
+			}
+		}
+	}
+
+	// Verify Layout Density & MaxWidth wiring.
+	SetUIPrefs(UIPrefs{Theme: "cyberwarm", Density: "compact", MaxWidth: 100, BrandIcon: "rocket"})
+	thCompact := NewThemeWithIcons(ModeColor, IconNerd)
+	if got := CardPadX(100, thCompact); got != 1 {
+		t.Fatalf("compact density CardPadX=%d, want 1", got)
+	}
+	if got := ShellWidth(160); got != 100 {
+		t.Fatalf("MaxWidth=100 ShellWidth(160)=%d, want 100", got)
+	}
+	SetUIPrefs(UIPrefs{Theme: "cyberwarm", Density: "spacious", MaxWidth: 0, BrandIcon: "bolt"})
+	thSpacious := NewThemeWithIcons(ModeColor, IconNerd)
+	if got := CardPadX(100, thSpacious); got != 3 {
+		t.Fatalf("spacious density CardPadX=%d, want 3", got)
+	}
+	if thSpacious.Icons.Brand != "\uF0E7" {
+		t.Fatalf("expected bolt glyph \\uF0E7, got %q", thSpacious.Icons.Brand)
+	}
+}
+
+func TestSettingsStudioAndFiveClickBrandArcade(t *testing.T) {
+	origPrefs := ActiveUIPrefs()
+	t.Cleanup(func() {
+		SetTerminalBgOverride("")
+		SetUIPrefs(origPrefs)
+	})
+	SetTerminalBgOverride("#262A33")
+	SetUIPrefs(UIPrefs{Theme: "cyberwarm", Density: "comfortable", MaxWidth: 0, BrandIcon: "sparkle"})
+
+	theme := NewThemeWithIcons(ModeColor, IconNerd)
+	rec := &state.RunRecord{Version: "5.1.0", Result: "ok", DurationSec: 6}
+
+	var saved AppSettings
+	saveCalled := false
+	initial := AppSettingsFromConfig(nil)
+	rm := NewReportModel(rec, theme, 122, 38, ReportActions{
+		LoadSettings: func() AppSettings { return initial },
+		SaveSettings: func(s AppSettings) error {
+			saveCalled = true
+			saved = s
+			return nil
+		},
+	})
+
+	// 1. Open Settings Studio via 'S', cycle theme live, press Esc -> must revert cleanly!
+	var mod tea.Model = rm
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'S'}})
+	rm = mod.(ReportModel)
+	if !rm.showSettings {
+		t.Fatal("expected 'S' to open Settings Studio overlay")
+	}
+	if !strings.Contains(stripANSI(rm.View()), "Preferences & Theme Studio") {
+		t.Fatal("expected Settings Studio view title")
+	}
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRight})
+	rm = mod.(ReportModel)
+	if rm.settingsMod.Current().Theme != "midnight" || ActiveUIPrefs().Theme != "midnight" {
+		t.Fatalf("expected live preview theme 'midnight', got cur=%q prefs=%q", rm.settingsMod.Current().Theme, ActiveUIPrefs().Theme)
+	}
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	rm = mod.(ReportModel)
+	if rm.showSettings || ActiveUIPrefs().Theme != "cyberwarm" {
+		t.Fatalf("expected Esc to close settings and revert theme to cyberwarm, open=%v theme=%q", rm.showSettings, ActiveUIPrefs().Theme)
+	}
+
+	// 2. Re-open Settings, change theme + brand icon, press 's' -> invokes SaveSettings callback!
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'S'}})
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRight}) // theme -> midnight
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyDown})  // brand_icon row
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRight}) // brand -> bolt
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	rm = mod.(ReportModel)
+	if !saveCalled || saved.Theme != "midnight" || saved.BrandIcon != "bolt" {
+		t.Fatalf("expected SaveSettings with midnight+bolt, called=%v saved=%+v", saveCalled, saved)
+	}
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	rm = mod.(ReportModel)
+
+	// 3. Static --plain summary card MUST be pure 7-bit ASCII.
+	plainCard := RenderSettingsSummaryCard(saved, NewTheme(ModeASCII), 96)
+	for _, r := range plainCard {
+		if r > 127 {
+			t.Fatalf("RenderSettingsSummaryCard in ModeASCII contains non-ASCII rune %U (%q)", r, string(r))
+		}
+	}
+
+	// 4. Secret command stays hidden in unfiltered palette, appears when typing "arcade"!
+	unfiltered := rm.filteredPaletteCmds()
+	for _, c := range unfiltered {
+		if c.id == "arcade" {
+			t.Fatal("secret arcade command should NOT appear in unfiltered command palette")
+		}
+	}
+	rm.paletteIn.SetValue("arcade")
+	foundSecret := false
+	for _, c := range rm.filteredPaletteCmds() {
+		if c.id == "arcade" {
+			foundSecret = true
+		}
+	}
+	if !foundSecret {
+		t.Fatal("expected secret arcade command when searching 'arcade' in command palette")
+	}
+	rm.paletteIn.SetValue("")
+
+	// 5. Clicking top-left Brand Icon 5 times unlocks NEON DAG // SECRET ARCADE!
+	clickX := ShellMarginCols(122) + 2
+	click := tea.MouseMsg{X: clickX, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft}
+	mod = rm
+	for i := 1; i <= 4; i++ {
+		mod, _ = mod.Update(click)
+		rm = mod.(ReportModel)
+		if rm.showArcade {
+			t.Fatalf("arcade opened early on click %d", i)
+		}
+		if !strings.Contains(rm.toastText, fmt.Sprintf("(%d/5)", i)) {
+			t.Fatalf("click %d expected escalating toast with (%d/5), got %q", i, i, rm.toastText)
+		}
+	}
+	var tickCmd tea.Cmd
+	mod, tickCmd = mod.Update(click)
+	rm = mod.(ReportModel)
+	if !rm.showArcade || tickCmd == nil {
+		t.Fatalf("5th brand icon click must unlock NEON DAG arcade and schedule tickCmd (show=%v cmd=%v)", rm.showArcade, tickCmd != nil)
+	}
+	// Point arcade savePath at TempDir so test never writes ~/.local/share/macup/arcade.json.
+	rm.arcade.savePath = t.TempDir() + "/arcade.json"
+	startX := rm.arcade.shipX
+	mod = rm
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRight})
+	mod, _ = mod.Update(arcadeTickMsg{seq: rm.arcade.seq})
+	rm = mod.(ReportModel)
+	if rm.arcade.shipX <= startX {
+		t.Fatalf("expected right key to move ship right (%d -> %d)", startX, rm.arcade.shipX)
+	}
+	view := stripANSI(rm.View())
+	if !strings.Contains(view, "NEON DAG // SECRET ARCADE") || !strings.Contains(view, "SCORE") {
+		t.Fatalf("expected NEON DAG arcade HUD in View(), got:\n%s", view)
+	}
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	rm = mod.(ReportModel)
+	if rm.showArcade {
+		t.Fatal("expected Esc to exit NEON DAG arcade back to report")
 	}
 }

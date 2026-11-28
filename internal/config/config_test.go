@@ -162,3 +162,53 @@ func TestSetTOMLStringAndBoolRootTable(t *testing.T) {
 		t.Fatalf("valid MACUP_ICONS should override config.toml, got %q", c2.Icons)
 	}
 }
+
+func TestAppearancePrefsAndSetTOMLInt(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+
+	if err := SetTOMLString(cfgPath, "theme", "tokyo"); err != nil {
+		t.Fatalf("SetTOMLString theme failed: %v", err)
+	}
+	if err := SetTOMLString(cfgPath, "ui_density", "spacious"); err != nil {
+		t.Fatalf("SetTOMLString ui_density failed: %v", err)
+	}
+	if err := SetTOMLString(cfgPath, "brand_icon", "rocket"); err != nil {
+		t.Fatalf("SetTOMLString brand_icon failed: %v", err)
+	}
+	if err := SetTOMLInt(cfgPath, "max_width", 120); err != nil {
+		t.Fatalf("SetTOMLInt max_width failed: %v", err)
+	}
+
+	t.Setenv("MACUP_CONFIG", cfgPath)
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if c.Theme != "tokyo" || c.UIDensity != "spacious" || c.BrandIcon != "rocket" || c.MaxWidth != 120 {
+		t.Fatalf("loaded appearance prefs mismatch: %+v", c)
+	}
+
+	// Env overrides win for valid values; invalid values fall back gracefully.
+	t.Setenv("MACUP_THEME", "gruvbox")
+	t.Setenv("MACUP_DENSITY", "compact")
+	t.Setenv("MACUP_BRAND_ICON", "bolt")
+	t.Setenv("MACUP_MAX_WIDTH", "140")
+	c2, err := Load()
+	if err != nil {
+		t.Fatalf("Load2 failed: %v", err)
+	}
+	if c2.Theme != "gruvbox" || c2.UIDensity != "compact" || c2.BrandIcon != "bolt" || c2.MaxWidth != 140 {
+		t.Fatalf("env appearance prefs mismatch: %+v", c2)
+	}
+
+	// Out-of-bounds width and unknown strings normalize safely.
+	c2.Theme = "bogus"
+	c2.UIDensity = "huge"
+	c2.BrandIcon = "alien"
+	c2.MaxWidth = 40
+	c2.normalize()
+	if c2.Theme != "cyberwarm" || c2.UIDensity != "comfortable" || c2.BrandIcon != "sparkle" || c2.MaxWidth != 80 {
+		t.Fatalf("normalize failed for appearance prefs: %+v", c2)
+	}
+}

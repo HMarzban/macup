@@ -98,6 +98,10 @@ type Config struct {
 
 	// Safety, Behaviour & UX
 	Icons              string         `toml:"icons"`                // "auto" | "nerd" | "unicode" | "ascii"
+	Theme              string         `toml:"theme"`                // "cyberwarm" | "midnight" | "tokyo" | "gruvbox" | "catppuccin" | "mono"
+	UIDensity          string         `toml:"ui_density"`           // "compact" | "comfortable" | "spacious"
+	MaxWidth           int            `toml:"max_width"`            // 0 = full responsive terminal width, or 80..220
+	BrandIcon          string         `toml:"brand_icon"`           // "sparkle" | "bolt" | "rocket" | "fire" | "apple" | "terminal"
 	PreferTouchID      bool           `toml:"prefer_touchid"`       // default true: Touch ID first, password fallback
 	DeferRunningApps   bool           `toml:"defer_running_apps"`   // pre-fetch & defer open GUI casks instead of killing active apps
 	AutoRetryTransient bool           `toml:"auto_retry_transient"` // auto-retry transient network/HTTP/lock errors once with backoff
@@ -165,6 +169,10 @@ func Default() *Config {
 		MASTimeoutSec:     600,
 
 		Icons:              "auto",
+		Theme:              "cyberwarm",
+		UIDensity:          "comfortable",
+		MaxWidth:           0,
+		BrandIcon:          "sparkle",
 		PreferTouchID:      true,
 		DeferRunningApps:   true,
 		AutoRetryTransient: true,
@@ -267,6 +275,16 @@ func (c *Config) applyEnv() {
 	if v := strings.TrimSpace(strings.ToLower(os.Getenv("MACUP_ICONS"))); isValidIconMode(v) {
 		c.Icons = v
 	}
+	if v := strings.TrimSpace(strings.ToLower(os.Getenv("MACUP_THEME"))); isValidTheme(v) {
+		c.Theme = v
+	}
+	if v := strings.TrimSpace(strings.ToLower(os.Getenv("MACUP_DENSITY"))); isValidDensity(v) {
+		c.UIDensity = v
+	}
+	if v := strings.TrimSpace(strings.ToLower(os.Getenv("MACUP_BRAND_ICON"))); isValidBrandIcon(v) {
+		c.BrandIcon = v
+	}
+	envInt("MACUP_MAX_WIDTH", &c.MaxWidth, 0)
 	envBool("MACUP_NOTIFY", &c.Notify)
 	envBool("MACUP_NO_STAY", &c.AutoExit)
 	envBool("MACUP_BREW_SUDO_RESET", &c.BrewSudoReset)
@@ -312,6 +330,25 @@ func (c *Config) normalize() {
 	c.Icons = strings.TrimSpace(strings.ToLower(c.Icons))
 	if !isValidIconMode(c.Icons) {
 		c.Icons = "auto"
+	}
+	c.Theme = strings.TrimSpace(strings.ToLower(c.Theme))
+	if !isValidTheme(c.Theme) {
+		c.Theme = "cyberwarm"
+	}
+	c.UIDensity = strings.TrimSpace(strings.ToLower(c.UIDensity))
+	if !isValidDensity(c.UIDensity) {
+		c.UIDensity = "comfortable"
+	}
+	c.BrandIcon = strings.TrimSpace(strings.ToLower(c.BrandIcon))
+	if !isValidBrandIcon(c.BrandIcon) {
+		c.BrandIcon = "sparkle"
+	}
+	if c.MaxWidth < 0 {
+		c.MaxWidth = 0
+	} else if c.MaxWidth > 0 && c.MaxWidth < 80 {
+		c.MaxWidth = 80
+	} else if c.MaxWidth > 220 {
+		c.MaxWidth = 220
 	}
 	if c.NodeChannel != "current" {
 		c.NodeChannel = "lts"
@@ -460,6 +497,33 @@ func isValidIconMode(v string) bool {
 	}
 }
 
+func isValidTheme(v string) bool {
+	switch v {
+	case "cyberwarm", "midnight", "tokyo", "gruvbox", "catppuccin", "mono":
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidDensity(v string) bool {
+	switch v {
+	case "compact", "comfortable", "spacious":
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidBrandIcon(v string) bool {
+	switch v {
+	case "sparkle", "bolt", "rocket", "fire", "apple", "terminal":
+		return true
+	default:
+		return false
+	}
+}
+
 // SetTOMLString atomically sets or inserts a root-table string key = "value"
 // in cfgPath without disturbing [schedule], [hooks], or [[custom_steps]].
 func SetTOMLString(cfgPath, key, val string) error {
@@ -470,6 +534,12 @@ func SetTOMLString(cfgPath, key, val string) error {
 // in cfgPath without disturbing [schedule], [hooks], or [[custom_steps]].
 func SetTOMLBool(cfgPath, key string, val bool) error {
 	return setRootTOMLRaw(cfgPath, key, strconv.FormatBool(val))
+}
+
+// SetTOMLInt atomically sets or inserts a root-table integer key = N
+// in cfgPath without disturbing [schedule], [hooks], or [[custom_steps]].
+func SetTOMLInt(cfgPath, key string, val int) error {
+	return setRootTOMLRaw(cfgPath, key, strconv.Itoa(val))
 }
 
 func isValidTOMLKey(key string) bool {
@@ -641,6 +711,10 @@ mas_timeout_sec = 600
 
 # ---- Behaviour & Smart Safety ----
 icons = "auto"                     # "auto" | "nerd" | "unicode" | "ascii" (run 'macup icons setup' for Nerd Fonts)
+theme = "cyberwarm"                # "cyberwarm" | "midnight" | "tokyo" | "gruvbox" | "catppuccin" | "mono"
+ui_density = "comfortable"         # "compact" | "comfortable" | "spacious"
+max_width = 0                      # 0 = full responsive terminal width, or cap (e.g. 120, 140, 160)
+brand_icon = "sparkle"             # "sparkle" | "bolt" | "rocket" | "fire" | "apple" | "terminal"
 prefer_touchid = true              # Touch ID first, password fallback (offers 1-key setup if not yet enabled)
 defer_running_apps = true          # pre-fetch & defer open GUI casks instead of killing active apps mid-run
 auto_retry_transient = true        # auto-retry transient network/HTTP/lock errors once with backoff
