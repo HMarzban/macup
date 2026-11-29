@@ -15,21 +15,21 @@ import (
 // MachineSnapshot is the declarative source-of-truth export of everything
 // managed and discovered on this Mac.
 type MachineSnapshot struct {
-	GeneratedAt   time.Time          `json:"generated_at"`
-	Host          string             `json:"host"`
-	MacOS         string             `json:"macos"`
-	BrewTaps      []string           `json:"brew_taps,omitempty"`
-	BrewFormulae  []string           `json:"brew_formulae,omitempty"`
-	BrewCasks     []string           `json:"brew_casks,omitempty"`
-	MASApps       []string           `json:"mas_apps,omitempty"`
-	NodeVersions  []string           `json:"nvm_versions,omitempty"`
-	CargoCrates   []string           `json:"cargo_crates,omitempty"`
-	UVTools       []string           `json:"uv_tools,omitempty"`
-	PipxPackages  []string           `json:"pipx_packages,omitempty"`
-	GoBinaries    []string           `json:"go_binaries,omitempty"`
-	EditorExts    map[string]int     `json:"editor_extensions_count,omitempty"`
-	UnmanagedApps []UnmanagedApp     `json:"unmanaged_apps,omitempty"`
-	LocalBinaries []string           `json:"local_binaries,omitempty"`
+	GeneratedAt   time.Time      `json:"generated_at"`
+	Host          string         `json:"host"`
+	MacOS         string         `json:"macos"`
+	BrewTaps      []string       `json:"brew_taps,omitempty"`
+	BrewFormulae  []string       `json:"brew_formulae,omitempty"`
+	BrewCasks     []string       `json:"brew_casks,omitempty"`
+	MASApps       []string       `json:"mas_apps,omitempty"`
+	NodeVersions  []string       `json:"nvm_versions,omitempty"`
+	CargoCrates   []string       `json:"cargo_crates,omitempty"`
+	UVTools       []string       `json:"uv_tools,omitempty"`
+	PipxPackages  []string       `json:"pipx_packages,omitempty"`
+	GoBinaries    []string       `json:"go_binaries,omitempty"`
+	EditorExts    map[string]int `json:"editor_extensions_count,omitempty"`
+	UnmanagedApps []UnmanagedApp `json:"unmanaged_apps,omitempty"`
+	LocalBinaries []string       `json:"local_binaries,omitempty"`
 }
 
 // CaptureSnapshot builds a declarative snapshot of the Mac and writes snapshot.json + Brewfile.

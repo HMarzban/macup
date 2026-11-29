@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/charmbracelet/lipgloss"
 )
 
 const (

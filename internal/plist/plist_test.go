@@ -385,4 +385,3 @@ func TestParseFileWithFallbackOpenStep(t *testing.T) {
 		t.Fatalf("unexpected OpenStep fallback result: %#v", m)
 	}
 }
-

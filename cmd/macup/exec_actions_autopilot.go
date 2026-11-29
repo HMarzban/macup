@@ -10,13 +10,13 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // wireAutopilotReportActions attaches all Smart Rules, Autopilot Control Plane,

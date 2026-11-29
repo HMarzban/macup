@@ -5,10 +5,10 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/state"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // GuardRow describes one live macOS environment check shown in the Autopilot Guard Matrix.

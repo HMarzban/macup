@@ -5,8 +5,8 @@ import (
 	"math"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // BuildWaterfallLines renders the sleek 5-lane DAG mini-waterfall using 25%-height ━/╸ bars on ─ tracks.

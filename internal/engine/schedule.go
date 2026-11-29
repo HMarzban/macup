@@ -54,7 +54,9 @@ type PkgBeforeHook func(ctx context.Context, kind, name, oldVer, newVer string) 
 type PkgAfterHook func(ctx context.Context, kind, name, oldVer, newVer string, upgradeOK bool) (rolledBack bool, note string)
 
 // ComputeBLevels calculates bottom-level critical-path priority for every step in the DAG:
-//   bLevel[u] = est[u] + max_{v depends on u}(bLevel[v])
+//
+//	bLevel[u] = est[u] + max_{v depends on u}(bLevel[v])
+//
 // Unselected steps contribute 0, and cycles are broken safely so custom_steps can never loop.
 func ComputeBLevels(steps []*Step, selected map[string]bool, est map[string]int) map[string]int {
 	inGraph := make(map[string]bool, len(steps))

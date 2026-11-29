@@ -5,11 +5,11 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/state"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 func assertPureASCII(t *testing.T, label, s string) {
@@ -163,12 +163,12 @@ func TestAutopilotPulseAndStaticCardsASCIIAndWidths(t *testing.T) {
 func TestSmartRulesFormulaBug3AndAutopilotRollbackOverlays(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	rec := &state.RunRecord{
-		Version:     "5.2.0",
-		Trigger:     "autopilot",
-		Start:       now,
-		End:         now.Add(14 * time.Second),
-		DurationSec: 14,
-		Result:      "warnings",
+		Version:      "5.2.0",
+		Trigger:      "autopilot",
+		Start:        now,
+		End:          now.Add(14 * time.Second),
+		DurationSec:  14,
+		Result:       "warnings",
 		TotalChanges: 1,
 		Steps: []state.StepRecord{
 			{

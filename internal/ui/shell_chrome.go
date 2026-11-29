@@ -3,15 +3,16 @@ package ui
 import (
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/HMarzban/macup/internal/config"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // Unified responsive layout breakpoints across every TUI and static view:
-//   Narrow:   < 80 cols (split tmux / IDE pane)
-//   Compact:  80..93 cols (classic 80-col terminal)
-//   Standard: 94..129 cols (laptop / 2-column Bento)
-//   Wide:     >= 130 cols (desktop / side-by-side live log inspector & 3-col grids)
+//
+//	Narrow:   < 80 cols (split tmux / IDE pane)
+//	Compact:  80..93 cols (classic 80-col terminal)
+//	Standard: 94..129 cols (laptop / 2-column Bento)
+//	Wide:     >= 130 cols (desktop / side-by-side live log inspector & 3-col grids)
 const (
 	BPNarrow   = 80
 	BPStandard = 94

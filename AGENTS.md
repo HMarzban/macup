@@ -8,10 +8,13 @@ This file is the canonical project memory for engineers and AI agents working on
 
 - **Language / Toolchain:** Go `1.26.0` (`module github.com/HMarzban/macup`), macOS (`arm64` & `amd64`).
 - **Latest Tagged Release:** `v6.0.0` (tagged at `4e19511`, released via GitHub Actions GoReleaser v2 with `macup-v6.0.0-darwin-all.tar.gz`, `checksums.txt`, and `Casks/macup.rb` published to public `HMarzban/homebrew-tap`).
-- **Commits on `main` since `v6.0.0`:**
+- **Commits on `main` since `v6.0.0` (waiting on landing page before final release & public flip):**
   - `7cc2e86`: **NEON DAG // SECRET ARCADE 2.0** (plasma blasters, Boss Waves every 3rd wave, animated dusk skyline + thruster + rank titles, universal 5× brand emblem unlock across `macup report`, `macup settings`, and `macup autopilot`) + **Smart Context-Aware Footers** across all 7 tabs, overlays, `macup settings`, and `macup autopilot`.
-- **Visibility Hold (CRITICAL):**
-  - `https://github.com/HMarzban/macup` is intentionally **PRIVATE**. **Do NOT flip the repo public** or force-move published tags unless the owner explicitly instructs it.
+  - `76b689d`: Added `AGENTS.md` engineering memory and synced `CHANGELOG.md`, `SECURITY.md`, `README.md`, and `CONTRIBUTING.md`.
+  - `7aba811`: **Pre-Public OWASP & macOS AppSec Hardening Pass** (4-specialist audit across CLI/completions/AppleScript injection, SIP binary pinning & CWD `LookPath` hardening, atomic `0444` `sudo_local` & `0700`/`0600` + `O_NOFOLLOW` filesystem safety, expanded secret redaction & fail-closed daemon policy enforcement, SSRF DNS-validated public-HTTPS client & `GOPRIVATE`/`GONOPROXY` matching, `bplist00`/XML bomb budgets, CWE-150 terminal/Markdown sanitization, SHA-pinned CI supply chain, `golang.org/x/text` `v0.44.0`, and 7 new cross-package `security_test.go` suites — verified green on macOS CI run `46191154567`).
+- **Visibility & Release Hold (CRITICAL):**
+  - `https://github.com/HMarzban/macup` is intentionally **PRIVATE**. **Do NOT flip the repo public** or re-tag/cut the final release until the landing page (`docs/` + `.github/workflows/pages.yml`) is finalized and the owner explicitly gives the go-ahead.
+  - Untracked GitHub Pages landing-page files (`docs/index.html`, `docs/styles.css`, `docs/app.js`, `docs/arcade.js`, `.github/workflows/pages.yml`, etc.) are actively being authored separately — **do not overwrite, delete, or prematurely commit them** unless explicitly asked.
   - `https://github.com/HMarzban/homebrew-tap` is public and auto-updated by GoReleaser via `HOMEBREW_TAP_TOKEN`; Homebrew Cask downloads will go live once `HMarzban/macup` is made public.
 - **Local-Only Folder (`Note/`):** Strictly gitignored (`.gitignore`). Holds local marketing copy and Retina 2× preview archives (`Note/previews/v4.1/`, `v5.1/`, `v5.2-mockup/`, `v6.0/`). **Never `git add Note/`.**
 
@@ -38,23 +41,27 @@ internal/
                          fail-closed Step.Autonomy (InteractiveOnly=0 / IdleOnly=1 / Safe=2),
                          transient retry runner (RunCmdSmart)
   plist/                 Pure-Go binary (bplist00) + XML plist parser with selective subtree
-                         filtering (zero plutil forks for standard macOS plists)
+                         filtering & DAG-bomb node/byte/cycle budgets (+ security_test.go)
   providers/             Update providers (Homebrew 7 JWS + legacy fallback, CellarGraph,
                          FeedCache + PrefetchPlan handoff, 4-tier app audit incl. Electron
-                         & Sparkle, zero-fork Node/Go/pnpm/yarn/gh/asdf/shell-plugins/tmux,
-                         generic Docker/OrbStack/Colima/Rancher/Podman, age+size-gated
-                         housekeeping, Rosetta x86_64 app & Go binary detection)
-  runner/                Subprocess runner, Touch ID-first sudo manager, automatic log
-                         secret redactor, lifecycle hooks & webhook delivery
-  state/                 Kernel syscall.Flock single-instance locking, CalVer-safe semver
-                         risk classifier, rules.json (snooze/auto-policy/quarantine),
-                         daemon-state.json, plan.json, rollbacks/, snapshots/ & history
+                         & Sparkle, SSRF DNS-validated HTTPS client & token/GOPRIVATE
+                         validators in security.go, zero-fork Node/Go/pnpm/yarn/gh/asdf/
+                         shell-plugins/tmux, generic Docker/OrbStack/Colima/Rancher/Podman,
+                         age+size-gated housekeeping, Rosetta x86_64 app & Go binary detection)
+  runner/                Subprocess runner (absolute-PATH LookPath, 4 MiB output caps),
+                         atomic Touch ID-first sudo manager, expanded log/hook/webhook secret
+                         redactor, HTTPS-only webhook & lifecycle hooks (+ security_test.go)
+  state/                 Kernel syscall.Flock single-instance locking (0700/0600, O_NOFOLLOW),
+                         CalVer-safe semver risk classifier, rules.json (snooze/auto-policy/
+                         quarantine), daemon-state.json, plan.json, rollbacks/, snapshots/
+                         & history (+ security_test.go)
   ui/                    Unified Bubble Tea shell: Step Picker (-i), Live DAG (+ wide split
                          inspector), 7-Tab Report, Autopilot Control Plane (macup autopilot/P),
                          Rollback Inspector (b), Preferences & Theme Studio (macup settings/S),
                          6 background-adaptive WCAG themes (iTerm2 plist + OSC 11), 3-tier
                          icons (v2+v3 Nerd / Unicode / ASCII), smart context-aware footers,
-                         full mouse/trackpad support, and NEON DAG // SECRET ARCADE 2.0
+                         CWE-150 terminal/Markdown sanitizers, full mouse/trackpad support,
+                         and NEON DAG // SECRET ARCADE 2.0 (+ security_test.go)
 ```
 
 ---
@@ -70,7 +77,9 @@ internal/
 7. **Fail-Closed `Step.Autonomy`:** New steps default to `InteractiveOnly` (`0`) so autonomous background runs can never accidentally launch GUI apps, Docker/OrbStack daemons, or destructive cleanups unless explicitly opted into `IdleOnly` (`1`) or `Safe` (`2`).
 8. **Zero Real-HOME Mutations in Tests:** Unit and integration tests must isolate config, state, cache, and LaunchAgent paths inside `t.TempDir()` and stub network clients — never write to real `~/.config/macup`, `~/.local/share/macup`, or `~/Library/LaunchAgents`.
 9. **Smart Context-Aware Footers:** Every footer in `internal/ui/report_chrome.go`, `settings.go`, and `autopilot_tui.go` must advertise **only** keybindings that actually function on the active tab/overlay, focused row, and live state (no dead keys). Keep `TestSmartContextAwareFooters` in `internal/ui/v5_test.go` up to date whenever adding or changing keybindings.
-10. **Strict Log Redaction & Safe Subprocess Quitting:** Preserve secret scrubbing in `internal/runner/` and pass app names/bundle IDs via `osascript` `on run argv` (never string-interpolated AppleScript) with bounded timeouts.
+10. **Strict Log Redaction & Safe Subprocess Invocation:** Preserve expanded secret scrubbing in `internal/runner/redact.go` across logs, DAG notes/headlines/errors, and webhooks; pin SIP Apple binaries by absolute path (`/usr/bin/sudo`, `/usr/bin/osascript`, `/bin/launchctl`, `/usr/bin/codesign`, etc.); always pass `--` before `osascript` `argv` and package/path operands (`brew`, `/bin/cp`, `codesign`, `go install`, `open`); never interpolate Go strings into `bash -c` (use POSIX `"$1"` positional args); and keep `LookPath` restricted to absolute `PATH` directories (no CWD hijacking).
+11. **Filesystem, SSRF & Parser Safety:** Keep local config/state/log directories `0700` and files `0600` (`0444 root:wheel` for `/etc/pam.d/sudo_local`), enforce `O_NOFOLLOW` / `EvalSymlinks` containment checks on locks, logs, CoW backups, and rollbacks, preserve `bplist00`/XML node/byte/cycle budgets and Mach-O size caps, and route external feeds/webhooks exclusively through SSRF-validated public-HTTPS clients (`internal/providers/security.go`).
+12. **Terminal/Markdown Sanitization & Supply-Chain Hygiene:** Strip ANSI/CSI/OSC/C0/C1 control sequences unconditionally on untrusted text (`SanitizeText`, `OSCLink`), escape Markdown exports (`EscapeMarkdown`/`EscapeMarkdownCell`), keep all `.go` files `gofmt`-clean, and keep all GitHub Actions pinned by immutable 40-char commit SHA with `persist-credentials: false` and test/completion steps isolated from release tokens.
 
 ---
 
@@ -81,10 +90,10 @@ internal/
 - **v6.0.0 (`37786e0` → `4e19511`):**
   - Full **Autopilot Engine** (18 background reliability/speed/safety fixes, TCC-free `SystemContext` guards, pure-Go `internal/plist`, `debug/buildinfo`, `CellarGraph`, `FeedCache` + `plan.json` handoff, explainable `RiskTier`/`[]RiskTag` + `--explain`, 5m app-quit APFS CoW pure-`.app` apply, offline Homebrew 7 Cellar rollback + health gates + 3-strike quarantine, zero-spam notifications, `<1ms` split `macup status [--greeting|--prompt]`).
   - **Autopilot Control Plane (`macup autopilot` / `P`)**, **Rollback Inspector (`macup rollback` / `b`)**, collision-free 1-key **Smart Rules** (`z`/`Z`, `t`, `p`, `U`, `m`), and **Preferences & Theme Studio (`macup settings` / `S`)** with 6 background-adaptive WCAG themes, 6 custom brand icons, 3-tier universal iconography (`macup icons`), mouse/trackpad support, and multi-shell completions (`zsh`/`bash`/`fish`).
-- **Post-v6.0.0 on `main` (`7cc2e86`, `76b689d`, + OWASP Pre-Public Hardening Pass, `[Unreleased]`):**
+- **Post-v6.0.0 on `main` (`7cc2e86`, `76b689d`, `7aba811`, `[Unreleased]`):**
   - **NEON DAG // SECRET ARCADE 2.0:** Plasma blasters (`Space`/`↑`/`w`/center click), Boss Waves every 3rd wave (`STALE LOCK`, `KERNEL PANIC`, `DYLD HYDRA`, `ZOMBIE CASK`) with live HP bar & `bosses_slain` persistence in `~/.local/share/macup/arcade.json`, animated cyberpunk skyline + thruster + rank titles, and universal 5× top-left brand emblem trigger across `macup report`, `macup settings`, and `macup autopilot`.
   - **Smart Context-Aware Footers:** Audited every tab (1–7), overlay, `macup settings`, and `macup autopilot` so footers dynamically adapt to active tab, selection count, and focused row capabilities.
-  - **Full Pre-Public OWASP & macOS AppSec Hardening Pass:** Eliminated Bash `compgen -W` injection, added `--` option terminators (`osascript`, `brew`, `cp`, `codesign`, `go install`, `open`), fixed `bash -c` positional args (`nvm`/`final`/`housekeeping`), eliminated CWD `LookPath` hijacking, pinned SIP system binary paths, hardened `sudo_local` atomic `0444` write & `0700`/`0600` state/config/log perms + `O_NOFOLLOW` symlink checks, fixed `github_pat_` redaction + expanded secret patterns, added SSRF DNS-validated HTTPS client & `GOPRIVATE`/`GONOPROXY` segment matching, added `bplist00`/XML DAG-bomb & recursion caps, added unconditional CWE-150 terminal escape stripping + Markdown escaping, pinned CI Actions by SHA + separated tests from release tokens, and added cross-package `security_test.go` regression coverage.
+  - **Full Pre-Public OWASP & macOS AppSec Hardening Pass (`7aba811`):** Eliminated Bash `compgen -W` injection, added `--` option terminators (`osascript`, `brew`, `cp`, `codesign`, `go install`, `open`), fixed `bash -c` positional args (`nvm`/`final`/`housekeeping`), eliminated CWD `LookPath` hijacking, pinned SIP system binary paths, hardened `sudo_local` atomic `0444` write & `0700`/`0600` state/config/log perms + `O_NOFOLLOW` symlink checks, fixed `github_pat_` redaction + expanded secret patterns, added SSRF DNS-validated HTTPS client & `GOPRIVATE`/`GONOPROXY` segment matching, added `bplist00`/XML DAG-bomb & recursion caps, added unconditional CWE-150 terminal escape stripping + Markdown escaping, pinned CI Actions by SHA + separated tests from release tokens, and added 7 cross-package `security_test.go` regression suites (all green on macOS CI).
 
 ---
 
@@ -93,9 +102,10 @@ internal/
 Run before every commit:
 
 ```zsh
+make fmt-check                                  # verify gofmt cleanliness across cmd/ and internal/
 make vet                                        # go vet ./...
 make test                                       # go test -race -count=1 ./...
 wc -l cmd/macup/*.go internal/*/*.go | sort -n  # verify every .go file < 1,000 LOC
 make install && ~/.local/bin/macup --version    # atomic Apple Silicon install + provenance check
-git status --short                              # confirm clean tree & Note/ stays untracked
+git status --short                              # confirm clean tree (Note/ & in-progress docs/ landing files stay untouched)
 ```

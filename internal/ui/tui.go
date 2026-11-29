@@ -7,12 +7,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/spinner"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/charmbracelet/bubbles/spinner"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 type engineEventMsg engine.Event
@@ -388,8 +388,8 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if m.theme.Mode == ModeColor {
-			EmitOSCProgress(os.Stdout, 0, 0)
-		}
+				EmitOSCProgress(os.Stdout, 0, 0)
+			}
 			if m.autoExit || (ev.Run != nil && ev.Run.Result == "interrupted") {
 				m.quitting = true
 				return m, tea.Quit
@@ -415,8 +415,8 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.quitting = true
 				if m.theme.Mode == ModeColor {
-			EmitOSCProgress(os.Stdout, 0, 0)
-		}
+					EmitOSCProgress(os.Stdout, 0, 0)
+				}
 				return m, tea.Quit
 			case "n", "N", "esc":
 				m.confirmCancel = false
@@ -434,8 +434,8 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.quitting = true
 			if m.theme.Mode == ModeColor {
-			EmitOSCProgress(os.Stdout, 0, 0)
-		}
+				EmitOSCProgress(os.Stdout, 0, 0)
+			}
 			return m, tea.Quit
 		case "esc":
 			if m.fullLog {
@@ -453,8 +453,8 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.quitting = true
 			if m.theme.Mode == ModeColor {
-			EmitOSCProgress(os.Stdout, 0, 0)
-		}
+				EmitOSCProgress(os.Stdout, 0, 0)
+			}
 			return m, tea.Quit
 		case "up", "k":
 			if m.fullLog {

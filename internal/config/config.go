@@ -73,9 +73,9 @@ type CustomStep struct {
 // Config holds all macup settings, loaded from TOML with env-var overrides.
 type Config struct {
 	// Policies
-	NodeChannel            string `toml:"node_channel"`             // lts | current
-	NvmPruneOld            bool   `toml:"nvm_prune_old"`            // prune superseded patch versions within kept majors
-	GreedyCasks            string `toml:"greedy_casks"`             // all | none
+	NodeChannel            string `toml:"node_channel"`  // lts | current
+	NvmPruneOld            bool   `toml:"nvm_prune_old"` // prune superseded patch versions within kept majors
+	GreedyCasks            string `toml:"greedy_casks"`  // all | none
 	UpdateRust             bool   `toml:"update_rust"`
 	UpdateUVTools          bool   `toml:"update_uv_tools"`
 	UpdatePipx             bool   `toml:"update_pipx"`

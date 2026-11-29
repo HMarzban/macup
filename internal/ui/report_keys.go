@@ -8,9 +8,9 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/HMarzban/macup/internal/state"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/HMarzban/macup/internal/state"
 )
 
 func moveCursor(cur *int, count int, key string) bool {

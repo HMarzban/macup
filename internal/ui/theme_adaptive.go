@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/HMarzban/macup/internal/plist"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 )
 
@@ -83,18 +83,18 @@ func ThemeDescription(name string) string {
 }
 
 type themeSeed struct {
-	borderDark, hairDark, trackDark           string
-	surfRowDark, surfTabDark, surfKeyAccDark  string
-	brandDark, accentDark, okDark, warnDark   string
-	dangerDark, parDark, blueDark             string
-	mutedDark, subtleDark, textDark           string
-	pillActionFgDark, pillOKBgDark            string
-	pillWarnBgDark, pillFailBgDark            string
+	borderDark, hairDark, trackDark          string
+	surfRowDark, surfTabDark, surfKeyAccDark string
+	brandDark, accentDark, okDark, warnDark  string
+	dangerDark, parDark, blueDark            string
+	mutedDark, subtleDark, textDark          string
+	pillActionFgDark, pillOKBgDark           string
+	pillWarnBgDark, pillFailBgDark           string
 
-	borderLight, hairLight, trackLight        string
-	brandLight, accentLight, okLight          string
-	warnLight, dangerLight, parLight          string
-	surfTintLight                             string
+	borderLight, hairLight, trackLight string
+	brandLight, accentLight, okLight   string
+	warnLight, dangerLight, parLight   string
+	surfTintLight                      string
 }
 
 func seedForTheme(name string) themeSeed {

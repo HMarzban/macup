@@ -5,7 +5,7 @@ COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 BUILD_DATE := $(shell git show -s --format=%cd --date=short HEAD 2>/dev/null || date -u +%Y-%m-%d)
 LDFLAGS := -s -w -buildid= -X github.com/HMarzban/macup/internal/config.Commit=$(COMMIT) -X github.com/HMarzban/macup/internal/config.BuildDate=$(BUILD_DATE)
 
-.PHONY: build test vet install clean
+.PHONY: build test vet fmt fmt-check install clean
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o bin/$(BINARY) ./cmd/macup
@@ -15,6 +15,17 @@ test:
 
 vet:
 	go vet ./...
+
+fmt:
+	gofmt -w cmd internal
+
+fmt-check:
+	@unformatted=$$(gofmt -l cmd internal); \
+	if [ -n "$$unformatted" ]; then \
+		echo "Unformatted Go files (run 'make fmt'):"; \
+		echo "$$unformatted"; \
+		exit 1; \
+	fi
 
 install: build
 	@mkdir -p "$(INSTALL_DIR)" "$(BACKUP_DIR)"

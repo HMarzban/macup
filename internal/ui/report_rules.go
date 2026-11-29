@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/HMarzban/macup/internal/state"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // visibleAttentionItems returns the Attention queue honoring the [Z] show-snoozed toggle.

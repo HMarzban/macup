@@ -4,8 +4,8 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/HMarzban/macup/internal/state"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // AdoptExecResult captures the outcome of an interactive `tea.Exec` cask adopt.

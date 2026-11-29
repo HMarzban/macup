@@ -89,13 +89,13 @@ func FindBrew(cfg *config.Config, r runner.Runner) (*BrewEnv, []string, error) {
 	// breakage is caught, and enforce non-interactive deterministic Homebrew flags.
 	var env []string
 	overrides := map[string]string{
-		"PATH":                     newPath,
-		"NONINTERACTIVE":           "1",
-		"HOMEBREW_NO_ASK":          "1",
-		"HOMEBREW_NO_AUTO_UPDATE":  "1",
-		"HOMEBREW_NO_ENV_HINTS":    "1",
-		"NVM_DIR":                  cfg.NVMDir,
-		"LC_CTYPE":                 "en_US.UTF-8",
+		"PATH":                    newPath,
+		"NONINTERACTIVE":          "1",
+		"HOMEBREW_NO_ASK":         "1",
+		"HOMEBREW_NO_AUTO_UPDATE": "1",
+		"HOMEBREW_NO_ENV_HINTS":   "1",
+		"NVM_DIR":                 cfg.NVMDir,
+		"LC_CTYPE":                "en_US.UTF-8",
 	}
 	for _, kv := range os.Environ() {
 		k, _, ok := strings.Cut(kv, "=")

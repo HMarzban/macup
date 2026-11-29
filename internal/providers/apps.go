@@ -24,10 +24,10 @@ import (
 // ScanUnmanagedApps inspects /Applications and ~/Applications in pure Go (zero plutil forks),
 // filters out Homebrew Cask, Mac App Store, and Apple system apps, matches Homebrew adoption
 // candidates by .app name or Bundle ID, and runs the 4-tier update audit:
-//   1. Sparkle SUFeedURL appcast (with FeedCache ETag + minimumSystemVersion filter)
-//   2. Electron app-update.yml (zero-quota GitHub redirect / generic latest-mac.yml ETag)
-//   3. Zero-network Brew7 JWS offline cask catalog version comparison
-//   4. Classification-only tagging (Squirrel, Setapp, JetBrains Toolbox, none)
+//  1. Sparkle SUFeedURL appcast (with FeedCache ETag + minimumSystemVersion filter)
+//  2. Electron app-update.yml (zero-quota GitHub redirect / generic latest-mac.yml ETag)
+//  3. Zero-network Brew7 JWS offline cask catalog version comparison
+//  4. Classification-only tagging (Squirrel, Setapp, JetBrains Toolbox, none)
 func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config, brew *BrewEnv, checkSparkle bool) []state.UnmanagedApp {
 	dirs := []string{"/Applications"}
 	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {

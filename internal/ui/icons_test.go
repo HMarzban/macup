@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/charmbracelet/lipgloss"
 )
 
 func TestIconCatalogWidthAndPurityInvariants(t *testing.T) {
@@ -432,7 +432,12 @@ func TestITerm2PlistNerdFontDetection(t *testing.T) {
 
 	// Default profile has MesloLGS-NF-Regular + Use Non-ASCII Font=false -> IconNerd!
 	rep := DetectTerminalIconSupport(&TerminalProbe{
-		Getenv:   func(k string) string { if k == "TERM_PROGRAM" { return "iTerm.app" }; return "" },
+		Getenv: func(k string) string {
+			if k == "TERM_PROGRAM" {
+				return "iTerm.app"
+			}
+			return ""
+		},
 		HomeDir:  func() (string, error) { return tmp, nil },
 		FontDirs: []string{fontDir},
 	})

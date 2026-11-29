@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // AttentionKind classifies unified actionable items in the Attention triage queue.
@@ -34,9 +34,9 @@ type AttentionItem struct {
 	Title           string
 	Detail          string
 	FixCommands     []string
-	PackageKind     string           // "cask" | "formula" | "app"
-	PackageName     string           // canonical token/name for rules & upgrades
-	RuleKey         string           // canonical state.RuleKey(kind, name)
+	PackageKind     string // "cask" | "formula" | "app"
+	PackageName     string // canonical token/name for rules & upgrades
+	RuleKey         string // canonical state.RuleKey(kind, name)
 	OldVer          string
 	NewVer          string
 	Cached          bool

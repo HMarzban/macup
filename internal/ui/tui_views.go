@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/charmbracelet/lipgloss"
 )
 
 type dagRenderedLine struct {

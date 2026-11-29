@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/HMarzban/macup/internal/config"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/HMarzban/macup/internal/config"
 )
 
 // AppSettings captures every user-configurable appearance, icon/font, safety,

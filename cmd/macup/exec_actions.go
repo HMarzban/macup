@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
@@ -20,6 +19,7 @@ import (
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // buildReportActions wires interactive TUI report actions without coupling ui to providers/runner.

@@ -6,9 +6,9 @@ import (
 	"os"
 	"strings"
 
+	"github.com/HMarzban/macup/internal/state"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/HMarzban/macup/internal/state"
 )
 
 type RenderMode int

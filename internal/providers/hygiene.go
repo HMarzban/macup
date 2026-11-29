@@ -17,7 +17,7 @@ import (
 
 // DeprecatedBrewItem identifies an installed Homebrew formula or cask marked deprecated/disabled.
 type DeprecatedBrewItem struct {
-	Kind        string `json:"kind"`   // "formula" | "cask"
+	Kind        string `json:"kind"` // "formula" | "cask"
 	Name        string `json:"name"`
 	Status      string `json:"status"` // "deprecated" | "disabled"
 	Date        string `json:"date,omitempty"`

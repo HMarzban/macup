@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/state"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 var testANSIRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
@@ -194,12 +194,12 @@ func TestV52AttentionDedupMouseTabsAndPickerPresets(t *testing.T) {
 func TestV52AllNineUXUpgrades(t *testing.T) {
 	theme := NewThemeWithIcons(ModeColor, IconUnicode)
 	rec := &state.RunRecord{
-		Version:     "5.1.0",
-		Host:        "MacBook Pro",
-		MacOS:       "27.2.1",
-		Result:      "warnings",
-		DurationSec: 42,
-		Parallel:    true,
+		Version:      "5.1.0",
+		Host:         "MacBook Pro",
+		MacOS:        "27.2.1",
+		Result:       "warnings",
+		DurationSec:  42,
+		Parallel:     true,
 		DiskAfterKiB: 601 * 1024 * 1024,
 		TotalChanges: 2,
 		Steps: []state.StepRecord{

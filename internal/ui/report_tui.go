@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HMarzban/macup/internal/state"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/HMarzban/macup/internal/state"
 )
 
 type reportTab int

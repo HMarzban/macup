@@ -20,15 +20,15 @@ import (
 
 // CmdSpec describes a command execution.
 type CmdSpec struct {
-	Name       string
-	Args       []string
-	Dir        string
-	Env        []string            // extra KEY=VAL entries appended to base env
-	RemoveEnv  []string            // env keys to strip
-	Timeout    time.Duration       // 0 = rely on ctx only
-	Stdin      io.Reader           // nil = /dev/null
-	OnLine     func(line string)   // called concurrently-safe for each output line
-	AttachTTY  bool                // bind stdin/stdout/stderr to controlling tty when needed
+	Name      string
+	Args      []string
+	Dir       string
+	Env       []string          // extra KEY=VAL entries appended to base env
+	RemoveEnv []string          // env keys to strip
+	Timeout   time.Duration     // 0 = rely on ctx only
+	Stdin     io.Reader         // nil = /dev/null
+	OnLine    func(line string) // called concurrently-safe for each output line
+	AttachTTY bool              // bind stdin/stdout/stderr to controlling tty when needed
 }
 
 // Result is the outcome of a command invocation.

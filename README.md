@@ -277,7 +277,7 @@ quiet_end = "08:00"
 pre_run = ""
 post_run = ""                      # receives MACUP_RESULT, MACUP_CHANGES, MACUP_DURATION, MACUP_LOG
 on_failure = ""
-webhook_url = ""                   # HTTP POST JSON payload (ntfy, Slack, custom)
+webhook_url = ""                   # HTTPS POST JSON payload (https:// only — ntfy, Slack, custom)
 
 # Exclusions
 disable_steps = []
@@ -315,14 +315,15 @@ internal/
 ## Development
 
 ```zsh
-make vet     # static analysis (go vet ./...)
-make test    # full test suite with race detector (go test -race -count=1 ./...)
-make build   # build stripped local binary at bin/macup
-make install # atomic install to ~/.local/bin/macup
+make fmt-check # verify gofmt formatting across cmd/ and internal/
+make vet       # static analysis (go vet ./...)
+make test      # full test suite with race detector (go test -race -count=1 ./...)
+make build     # build stripped local binary at bin/macup
+make install   # atomic install to ~/.local/bin/macup
 ```
 
 ## Security, Contributing & License
 
-- **Security:** See [SECURITY.md](SECURITY.md) for our `sudo`, `launchd`, TCC-free guard, network, and automatic log secret-redaction policy.
-- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Security:** Hardened via a full OWASP & macOS AppSec review (pinned SIP system paths, `--` option terminators, SSRF-validated public-HTTPS clients, `0700`/`0600` + `O_NOFOLLOW` local files, plist/Mach-O parser bounds, CWE-150 terminal/Markdown sanitization, expanded secret redaction, and SHA-pinned CI). See [SECURITY.md](SECURITY.md) for the complete security model and vulnerability disclosure policy.
+- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 - **License:** [MIT](LICENSE) © 2026 HMarzban.

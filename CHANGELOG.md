@@ -17,6 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Rebuilt bottom navigation footers across all 7 report tabs, modals/overlays, standalone `macup settings`, and standalone `macup autopilot` so only keybindings valid for the active tab, live selection state, and focused row are shown (e.g., Tab 6 `Apps` hides `Space select`, `Enter/a approve`, `t policy`, and `z snooze` on up-to-date non-adoptable rows and promotes `Enter/a approve N` / `Esc clear` when apps are checked; Tab 2 `Changes` hides update-only actions when 0 updates exist; Tab 3 `Attention` adapts to focused item kind and staged counts; Tab 5 `Logs` hides `n/N match` without active matches; Tab 7 `History` hides `load run` in diff mode; standalone `macup autopilot` omits unreachable `b rollbacks` and `p pause`/`r run now` while mode is `off`).
 - **Engineering Memory & Security Docs Refresh:** Added repository-level `AGENTS.md` architecture & invariant handoff guide, updated `SECURITY.md` for v6.0.x Autopilot/TCC-free/rollback guarantees, and updated `CONTRIBUTING.md`.
 
+### Changed
+
+- **Formatting, CI Hygiene & Documentation Sync:** Normalized all Go source files with `gofmt`, added `make fmt` / `make fmt-check` and a `gofmt` gate in GitHub Actions CI, aligned `webhook_url` starter-config and README comments with HTTPS-only enforcement, and refreshed `AGENTS.md`, `SECURITY.md`, `README.md`, and `CONTRIBUTING.md` to document the full OWASP hardening invariants.
+
 ### Security
 
 - **Pre-Public OWASP & macOS AppSec Hardening Pass (Full Codebase Audit):**

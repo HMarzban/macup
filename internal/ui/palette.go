@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/HMarzban/macup/internal/state"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/HMarzban/macup/internal/state"
 )
 
 // DoctorCheck represents a single row in `macup doctor` (used by both CLI and TUI palette).

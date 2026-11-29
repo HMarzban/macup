@@ -11,37 +11,37 @@ import (
 	"strconv"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
+	tea "github.com/charmbracelet/bubbletea"
 	"golang.org/x/term"
 )
 
 type cliFlags struct {
-	subcmd      string
-	subArgs     []string
-	only        string
-	interactive bool
-	dryRun      bool
-	list        bool
-	last        bool
-	lastN       int
-	full        bool
-	md          bool
-	jsonOut     bool
-	cardMode    string // auto | compact | full
-	verbose     bool
-	plain       bool
-	icons       string // "", "auto", "nerd", "unicode", "ascii"
-	serial      bool
-	stayOpen    bool
-	noStay      bool
-	touchID     bool
-	enable      bool
+	subcmd       string
+	subArgs      []string
+	only         string
+	interactive  bool
+	dryRun       bool
+	list         bool
+	last         bool
+	lastN        int
+	full         bool
+	md           bool
+	jsonOut      bool
+	cardMode     string // auto | compact | full
+	verbose      bool
+	plain        bool
+	icons        string // "", "auto", "nerd", "unicode", "ascii"
+	serial       bool
+	stayOpen     bool
+	noStay       bool
+	touchID      bool
+	enable       bool
 	deep         bool
 	prompt       bool
 	greeting     bool
@@ -456,4 +456,3 @@ func notificationSummary(rec *state.RunRecord) string {
 	}
 	return fmt.Sprintf("%s · %s", v, ui.FormatDur(rec.DurationSec))
 }
-

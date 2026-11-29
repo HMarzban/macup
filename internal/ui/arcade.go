@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HMarzban/macup/internal/state"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/HMarzban/macup/internal/state"
 )
 
 // arcadeTickMsg advances the hidden NEON DAG mini-game frame by 1 step.
@@ -21,12 +21,12 @@ type arcadeTickMsg struct{ seq int }
 type arcadeItemKind int
 
 const (
-	itemFormula arcadeItemKind = iota // +10 mint bottle
-	itemCask                          // +25 electric-teal cask
-	itemBoost                         // +50 golden parallel boost (clears hazards + twin-beam 2x overdrive!)
-	itemBroken                        // hazard: broken dependency (-1 shield; blast for +15)
-	itemLocked                        // hazard: open running app lock (-1 shield; blast for +20)
-	itemBossBolt                      // boss projectile (-1 shield; dodge or intercept!)
+	itemFormula  arcadeItemKind = iota // +10 mint bottle
+	itemCask                           // +25 electric-teal cask
+	itemBoost                          // +50 golden parallel boost (clears hazards + twin-beam 2x overdrive!)
+	itemBroken                         // hazard: broken dependency (-1 shield; blast for +15)
+	itemLocked                         // hazard: open running app lock (-1 shield; blast for +20)
+	itemBossBolt                       // boss projectile (-1 shield; dodge or intercept!)
 )
 
 type arcadeItem struct {
@@ -68,28 +68,28 @@ type arcadeSave struct {
 // the top-left custom brand emblem 5 times (in macup report, settings, or autopilot)
 // or typing "arcade" in the : Command Palette.
 type ArcadeGame struct {
-	arenaW        int
-	arenaH        int
-	shipX         int
-	items         []arcadeItem
-	lasers        []arcadeLaser
-	bursts        []arcadeBurst
-	boss          arcadeBoss
-	lastBossWave  int
-	fireCooldown  int
-	score         int
-	highScore     int
-	bestWave      int
-	bossesSlain   int
-	shields       int
-	combo         int
-	overdrive     int // ticks of twin-beam 2x score boost remaining
-	tick          int
-	seq           int
-	paused        bool
-	gameOver      bool
-	rng           *rand.Rand
-	savePath      string
+	arenaW       int
+	arenaH       int
+	shipX        int
+	items        []arcadeItem
+	lasers       []arcadeLaser
+	bursts       []arcadeBurst
+	boss         arcadeBoss
+	lastBossWave int
+	fireCooldown int
+	score        int
+	highScore    int
+	bestWave     int
+	bossesSlain  int
+	shields      int
+	combo        int
+	overdrive    int // ticks of twin-beam 2x score boost remaining
+	tick         int
+	seq          int
+	paused       bool
+	gameOver     bool
+	rng          *rand.Rand
+	savePath     string
 }
 
 // NewArcadeGame initializes a fresh NEON DAG 2.0 session and loads persistent high scores.

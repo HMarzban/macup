@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/charmbracelet/lipgloss"
 )
 
 type tabSpan struct {
@@ -217,9 +217,10 @@ func (m ReportModel) computeTabBar(w int) tabBarLayout {
 }
 
 // renderTopBar renders the unified 3-line Top Chrome:
-//   Row 1: Persistent Masthead (brand + status pill + parallel pill | metadata)
-//   Row 2: Connected 7-Tab Menu with semantic icons & soft count pills
-//   Row 3: Continuous baseline rail with cyan active tab indicator
+//
+//	Row 1: Persistent Masthead (brand + status pill + parallel pill | metadata)
+//	Row 2: Connected 7-Tab Menu with semantic icons & soft count pills
+//	Row 3: Continuous baseline rail with cyan active tab indicator
 func (m ReportModel) renderTopBar(w int) string {
 	ascii := m.theme.IsASCII()
 	ic := m.theme.Icons

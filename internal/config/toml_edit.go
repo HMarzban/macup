@@ -511,7 +511,7 @@ notify_on_updates = true           # kept in sync with notify_policy
 pre_run = ""                       # shell command executed before DAG run
 post_run = ""                      # shell command executed after run (receives MACUP_RESULT, MACUP_CHANGES, etc.)
 on_failure = ""                    # shell command executed when any step fails
-webhook_url = ""                   # optional HTTP POST JSON summary URL
+webhook_url = ""                   # optional HTTPS POST JSON summary URL (https:// only)
 
 # ---- Custom Steps (add any future bespoke CLI or git repo here) ----
 # [[custom_steps]]

@@ -291,18 +291,18 @@ func FilterUnsnoozedActionable(p *state.PendingStatus, rules *state.RuleSet, now
 	}
 	if p.CLTUpdates > 0 {
 		items = append(items, ActionableItem{
-			Kind:   "clt",
-			Name:   "Command Line Tools",
+			Kind:    "clt",
+			Name:    "Command Line Tools",
 			Version: strconv.Itoa(p.CLTUpdates),
-			Reason: "CLT update available",
+			Reason:  "CLT update available",
 		})
 	}
 	if p.DeprecatedCount > 0 {
 		items = append(items, ActionableItem{
-			Kind:   "deprecated",
-			Name:   "homebrew",
+			Kind:    "deprecated",
+			Name:    "homebrew",
 			Version: strconv.Itoa(p.DeprecatedCount),
-			Reason: "deprecated package",
+			Reason:  "deprecated package",
 		})
 	}
 	return items, snoozedCount

@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HMarzban/macup/internal/state"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/HMarzban/macup/internal/state"
 )
 
 type appsFilterMode int

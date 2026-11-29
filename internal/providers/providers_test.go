@@ -178,8 +178,8 @@ type fakeRunner struct {
 }
 
 func (f fakeRunner) Run(_ context.Context, spec runner.CmdSpec) runner.Result { return f.fn(spec) }
-func (f fakeRunner) LookPath(file string) (string, error)                   { return "/fake/" + file, nil }
-func (f fakeRunner) BaseEnv() []string                                      { return nil }
+func (f fakeRunner) LookPath(file string) (string, error)                     { return "/fake/" + file, nil }
+func (f fakeRunner) BaseEnv() []string                                        { return nil }
 
 func TestClaudeStepDoesNotFalsePositiveOnFailedNpmInstall(t *testing.T) {
 	// Keep fast HTTP client strictly offline so the test never queries live registry.npmjs.org
