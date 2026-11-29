@@ -1,0 +1,38 @@
+{
+  "name": "macup — Parallel macOS & Homebrew Update Orchestrator",
+  "short_name": "macup",
+  "description": "Fast, DAG-parallel, autonomous macOS update orchestrator with a silent launchd Autopilot and offline APFS/Cellar rollback.",
+  "id": "/macup/",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#080A10",
+  "theme_color": "#FF9E64",
+  "lang": "en-US",
+  "dir": "ltr",
+  "categories": [
+    "developer",
+    "utilities",
+    "productivity"
+  ],
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en" data-mode="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+
+  <!-- Primary SEO Metadata -->
+  <title>macup — Fast, Parallel macOS &amp; Homebrew Update Orchestrator</title>
+  <meta name="description" content="Keep Homebrew, toolchains, editor extensions, and macOS apps updated in one fast parallel pass — with a silent launchd Autopilot and instant rollback.">
+  <meta name="keywords" content="macup, macOS updater, Homebrew updater, parallel brew upgrade, macOS Autopilot, APFS rollback, Homebrew Cellar rollback, macOS developer CLI">
+  <meta name="author" content="HMarzban">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+  <link rel="canonical" href="https://hmarzban.github.io/macup/">
+
+  <!-- Color Scheme & Browser Chrome -->
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0A0D14" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#FAFAFB" media="(prefers-color-scheme: light)">
+  <meta name="application-name" content="macup">
+
+  <!-- Discovery, Icons, Manifest & AI Crawler Context -->
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+  <link rel="manifest" href="./site.webmanifest">
+  <link rel="sitemap" type="application/xml" title="Sitemap" href="https://hmarzban.github.io/macup/sitemap.xml">
+  <link rel="alternate" type="text/markdown" title="LLM Context (llms.txt)" href="https://hmarzban.github.io/macup/llms.txt">
+  <link rel="author" href="https://github.com/HMarzban">
+
+  <!-- OpenGraph -->
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://hmarzban.github.io/macup/">
+  <meta property="og:site_name" content="macup">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:title" content="macup — Fast, Parallel macOS &amp; Homebrew Update Orchestrator">
+  <meta property="og:description" content="Keep Homebrew, toolchains, editor extensions, and macOS apps updated in one fast parallel pass — with a silent launchd Autopilot and instant rollback.">
+  <meta property="og:image" content="https://hmarzban.github.io/macup/og-image.png">
+  <meta property="og:image:secure_url" content="https://hmarzban.github.io/macup/og-image.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="macup v6.0.0 — parallel macOS and Homebrew update orchestrator with silent Autopilot and instant rollback">
+
+  <!-- Twitter / X Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:url" content="https://hmarzban.github.io/macup/">
+  <meta name="twitter:title" content="macup — Fast, Parallel macOS &amp; Homebrew Update Orchestrator">
+  <meta name="twitter:description" content="Keep Homebrew, toolchains, editor extensions, and macOS apps updated in one fast parallel pass — with a silent launchd Autopilot and instant rollback.">
+  <meta name="twitter:image" content="https://hmarzban.github.io/macup/og-image.png">
+  <meta name="twitter:image:alt" content="macup v6.0.0 — parallel macOS and Homebrew update orchestrator">
+
+  <!-- Typography -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap">
+  <link rel="stylesheet" href="./styles.css">
+
+  <!-- Pre-paint theme detection (zero flash) -->
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('macup.mode');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.dataset.mode = saved;
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.dataset.mode = 'light';
+        }
+      } catch (_) {}
+    })();
+  </script>
+
+  <!-- Structured Data (JSON-LD: WebSite + SoftwareApplication) -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": "https://hmarzban.github.io/macup/#website",
+        "url": "https://hmarzban.github.io/macup/",
+        "name": "macup",
+        "description": "Fast, parallel macOS update orchestrator with silent launchd Autopilot and offline rollback.",
+        "inLanguage": "en-US",
+        "publisher": {
+          "@type": "Person",
+          "@id": "https://github.com/HMarzban#person",
+          "name": "HMarzban",
+          "url": "https://github.com/HMarzban"
+        }
+      },
+      {
+        "@type": ["SoftwareApplication", "SoftwareSourceCode"],
+        "@id": "https://hmarzban.github.io/macup/#software",
+        "name": "macup",
+        "description": "Fast, DAG-parallel, autonomous macOS update orchestrator written in Go for Homebrew, language toolchains, editor extensions, Mac App Store apps, and unmanaged /Applications — with a TCC-free launchd Autopilot and offline APFS and Cellar rollback.",
+        "url": "https://hmarzban.github.io/macup/",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "macOS 14+ (Apple Silicon arm64 & Intel x86_64)",
+        "softwareVersion": "6.0.0",
+        "datePublished": "2026-11-28",
+        "dateModified": "2026-11-29",
+        "programmingLanguage": "Go",
+        "license": "https://github.com/HMarzban/macup/blob/main/LICENSE",
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD",
+          "availability": "https://schema.org/InStock"
+        },
+        "author": {
+          "@type": "Person",
+          "@id": "https://github.com/HMarzban#person",
+          "name": "HMarzban",
+          "url": "https://github.com/HMarzban"
+        },
+        "codeRepository": "https://github.com/HMarzban/macup",
+        "downloadUrl": "https://github.com/HMarzban/macup/releases/latest",
+        "installUrl": "https://github.com/HMarzban/homebrew-tap",
+        "releaseNotes": "https://github.com/HMarzban/macup/blob/main/CHANGELOG.md",
+        "screenshot": {
+          "@type": "ImageObject",
+          "url": "https://hmarzban.github.io/macup/og-image.png",
+          "width": 1200,
+          "height": 630
+        }
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <div class="ambient" aria-hidden="true"></div>
+  <div class="grain" aria-hidden="true"></div>
+
+  <div class="page">
+    <!-- Minimal Header -->
+    <header class="topbar reveal" style="--d:0">
+      <a class="brand" href="./" aria-label="macup home">
+        <img class="brand__mark" src="./favicon.svg" width="28" height="28" alt="" aria-hidden="true">
+        <span class="brand__name">macup</span>
+        <span class="brand__ver">v6.0</span>
+      </a>
+
+      <nav class="topnav" aria-label="Primary links">
+        <a class="nav-link" href="https://github.com/HMarzban/macup/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">Changelog</a>
+        <a class="nav-link" href="https://github.com/HMarzban/macup#readme" target="_blank" rel="noopener noreferrer">Docs</a>
+        <a class="nav-link nav-link--gh" href="https://github.com/HMarzban/macup" target="_blank" rel="noopener noreferrer">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.95c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.95 10.95 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+          <span>GitHub</span>
+        </a>
+        <button type="button" class="theme-toggle" id="btn-theme" aria-label="Toggle light and dark theme" title="Switch appearance">
+          <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></svg>
+        </button>
+      </nav>
+    </header>
+
+    <!-- Main Single-Viewport Showcase -->
+    <main class="hero">
+      <!-- Left: Sculptural Copy + Quiet Install Deck + 3 Pillars -->
+      <section class="hero-copy">
+        <div class="eyebrow reveal" style="--d:1">
+          <span class="eyebrow__dot" aria-hidden="true"></span>
+          <span>macOS 14+ · Apple Silicon &amp; Intel · Open Source</span>
+        </div>
+
+        <h1 class="headline reveal" style="--d:2">
+          Update your Mac<br>in one <span class="headline__accent">fast pass.</span>
+        </h1>
+
+        <p class="lead reveal" style="--d:3">
+          Parallel updates for Homebrew, toolchains, editors, and apps — with a silent background Autopilot and instant offline rollback.
+        </p>
+
+        <!-- Refined Install Command Deck -->
+        <div class="cta-group reveal" style="--d:4">
+          <div class="install-methods" role="group" aria-label="Installation method">
+            <button type="button" class="method-pill" data-method="brew" aria-pressed="true">Homebrew</button>
+            <button type="button" class="method-pill" data-method="go" aria-pressed="false">Go 1.26+</button>
+            <button type="button" class="method-pill" data-method="source" aria-pressed="false">Source</button>
+            <span class="install-methods__note" id="install-note">Universal binary + completions</span>
+          </div>
+
+          <div class="install-pill" id="install-pill">
+            <span class="install-pill__prompt" aria-hidden="true">$</span>
+            <code class="install-pill__cmd" id="install-cmd">brew install HMarzban/tap/macup</code>
+            <button type="button" class="copy-action" id="btn-copy" aria-label="Copy install command">
+              <span class="copy-action__state copy-action__state--idle">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                <span>Copy</span>
+              </span>
+              <span class="copy-action__state copy-action__state--done">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                <span>Copied</span>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 3 Lean Pillars -->
+        <ul class="highlights reveal" style="--d:5" aria-label="Key capabilities">
+          <li class="highlight">
+            <div class="highlight__head">
+              <svg class="highlight__icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg>
+              <strong>5-lane DAG</strong>
+            </div>
+            <span>Zero-fork parallel updates.</span>
+          </li>
+          <li class="highlight">
+            <div class="highlight__head">
+              <svg class="highlight__icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>
+              <strong>0 MB Autopilot</strong>
+            </div>
+            <span>TCC-free launchd guards.</span>
+          </li>
+          <li class="highlight">
+            <div class="highlight__head">
+              <svg class="highlight__icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+              <strong>Instant rollback</strong>
+            </div>
+            <span>APFS CoW &amp; 7d Cellar kegs.</span>
+          </li>
+        </ul>
+
+        <!-- Quiet Single-Line Ecosystem Strip -->
+        <p class="ecosystems reveal" style="--d:6">
+          <span>Works with</span> Homebrew · nvm · rustup · Go · uv · VS&nbsp;Code · Cursor · OrbStack · App&nbsp;Store
+        </p>
+      </section>
+
+      <!-- Right: Larger Studio Mesh Showcase Stage + Guided Switcher -->
+      <section class="hero-stage reveal" style="--d:3" aria-label="macup application previews">
+        <div class="stage-canvas" id="preview-frame" data-view="overview" role="button" tabindex="0" aria-label="Expand preview screenshot" title="Click to inspect full size">
+          <div class="studio-mesh" aria-hidden="true"></div>
+          <img
+            id="preview-img"
+            class="preview-img"
+            src="./preview.png"
+            width="2150"
+            height="2268"
+            decoding="async"
+            fetchpriority="high"
+            alt="macup v6.0.0 overview report showing parallel macOS updates, system health, and 5-lane timeline"
+          >
+          <span class="preview-zoom-hint" aria-hidden="true">Expand ↗</span>
+        </div>
+
+        <div class="stage-controls">
+          <div class="switcher" role="tablist" aria-label="Switch application preview" id="preview-switcher">
+            <span class="switcher__thumb" id="switcher-thumb" aria-hidden="true"></span>
+            <button type="button" class="switcher__btn" role="tab" aria-selected="true" data-view="overview">Overview</button>
+            <button type="button" class="switcher__btn" role="tab" aria-selected="false" data-view="dag">Live DAG</button>
+            <button type="button" class="switcher__btn" role="tab" aria-selected="false" data-view="autopilot">Autopilot</button>
+            <button type="button" class="switcher__btn" role="tab" aria-selected="false" data-view="settings">Themes</button>
+          </div>
+          <p class="stage-caption" id="stage-caption">7-tab report · 5 parallel lanes, triage &amp; system health</p>
+        </div>
+      </section>
+    </main>
+
+    <!-- Quiet 1-Line Footer -->
+    <footer class="foot reveal" style="--d:6">
+      <span class="foot__meta">MIT License · Built in Go for macOS</span>
+      <div class="foot__links">
+        <a href="https://github.com/HMarzban/homebrew-tap" target="_blank" rel="noopener noreferrer">Homebrew Tap</a>
+        <a href="https://github.com/HMarzban/macup/releases/latest" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/HMarzban/macup/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Security</a>
+        <a href="./llms.txt">llms.txt</a>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Minimal Full-Screen Lightbox with Prev/Next Navigation -->
+  <div class="lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="Expanded macup preview">
+    <button type="button" class="lightbox__close" id="lightbox-close" aria-label="Close preview">✕</button>
+    <button type="button" class="lightbox__nav lightbox__nav--prev" id="lightbox-prev" aria-label="Previous preview">‹</button>
+    <figure class="lightbox__figure">
+      <img class="lightbox__img" id="lightbox-img" src="./preview.png" alt="Expanded macup screenshot">
+      <figcaption class="lightbox__caption" id="lightbox-caption"></figcaption>
+    </figure>
+    <button type="button" class="lightbox__nav lightbox__nav--next" id="lightbox-next" aria-label="Next preview">›</button>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

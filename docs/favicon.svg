@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="macup app icon">
+  <defs>
+    <!-- Anodized obsidian titanium squircle (modern macOS Sequoia finish) -->
+    <linearGradient id="bg" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#202638"/>
+      <stop offset="45%" stop-color="#131724"/>
+      <stop offset="100%" stop-color="#0A0D16"/>
+    </linearGradient>
+
+    <!-- Subtle internal warm-ember + cyan core ambient depth -->
+    <radialGradient id="aura" cx="50%" cy="28%" r="58%">
+      <stop offset="0%" stop-color="#FF9E64" stop-opacity="0.18"/>
+      <stop offset="60%" stop-color="#5CD4E8" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0A0D16" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Precision 1px machined top-lit specular border -->
+    <linearGradient id="rim" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="30%" stop-color="#FFFFFF" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/>
+    </linearGradient>
+
+    <!-- Rising Apex Chevron: Warm Amber -> Coral -->
+    <linearGradient id="apex" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#FFD4A3"/>
+      <stop offset="52%" stop-color="#FF9B5E"/>
+      <stop offset="100%" stop-color="#F06E43"/>
+    </linearGradient>
+
+    <!-- Center Velocity Core: Luminous Ice Cyan -> Sky -->
+    <linearGradient id="core" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#BAF6FF"/>
+      <stop offset="55%" stop-color="#5CD4E8"/>
+      <stop offset="100%" stop-color="#3B82F6"/>
+    </linearGradient>
+
+    <!-- Flanking Parallel Pillars: Brushed Platinum Silver -->
+    <linearGradient id="leg" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#9CA9BE"/>
+    </linearGradient>
+
+    <!-- Subtle tactile elevation shadow under emblem -->
+    <filter id="lift" x="-16%" y="-16%" width="132%" height="140%">
+      <feDropShadow dx="0" dy="2.2" stdDeviation="2.4" flood-color="#000000" flood-opacity="0.48"/>
+    </filter>
+  </defs>
+
+  <!-- Modern macOS Squircle Base -->
+  <rect x="2" y="2" width="60" height="60" rx="14.5" fill="url(#bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="14.5" fill="url(#aura)"/>
+  <rect x="2.6" y="2.6" width="58.8" height="58.8" rx="13.9" fill="none" stroke="url(#rim)" stroke-width="1.2"/>
+
+  <!-- Precision Architectural M + Up-Arrow Monogram (uniform 8px optical weight) -->
+  <g filter="url(#lift)">
+    <!-- 1. Rising Apex Chevron (^) -->
+    <path d="M31.15 13.35 C31.62 12.88 32.38 12.88 32.85 13.35 L50.15 30.65 C50.62 31.12 50.62 31.88 50.15 32.35 L45.35 37.15 C44.88 37.62 44.12 37.62 43.65 37.15 L32 25.5 L20.35 37.15 C19.88 37.62 19.12 37.62 18.65 37.15 L13.85 32.35 C13.38 31.88 13.38 31.12 13.85 30.65 Z"
+          fill="url(#apex)"/>
+
+    <!-- 2. Center Velocity Up-Spear (|) — exact 8px width (28..36) -->
+    <path d="M31.3 29.2 C31.69 28.81 32.31 28.81 32.7 29.2 L36 32.5 V48 C36 49.1 35.1 50 34 50 H30 C28.9 50 28 49.1 28 48 V32.5 Z"
+          fill="url(#core)"/>
+
+    <!-- 3. Left Parallel Pillar — exact 8px width (13.5..21.5) -->
+    <path d="M13.5 37.5 C13.5 36.9 14.2 36.6 14.65 37.05 L21.5 43.9 V48 C21.5 49.1 20.6 50 19.5 50 H15.5 C14.4 50 13.5 49.1 13.5 48 Z"
+          fill="url(#leg)"/>
+
+    <!-- 4. Right Parallel Pillar — exact 8px width (42.5..50.5) -->
+    <path d="M50.5 37.5 C50.5 36.9 49.8 36.6 49.35 37.05 L42.5 43.9 V48 C42.5 49.1 43.4 50 44.5 50 H48.5 C49.6 50 50.5 49.1 50.5 48 Z"
+          fill="url(#leg)"/>
+  </g>
+</svg>
