@@ -108,7 +108,7 @@ Run before every commit:
 make fmt-check                                  # verify gofmt cleanliness across cmd/ and internal/
 make vet                                        # go vet ./...
 make test                                       # go test -race -count=1 ./...
-node --check docs/app.js                        # syntax-check GitHub Pages landing page script
+node --check docs/app.js                        # syntax-check GitHub Pages landing page script (bump ?v= in docs/index.html when changing CSS/JS)
 wc -l cmd/macup/*.go internal/*/*.go | sort -n  # verify every .go file < 1,000 LOC
 make install && ~/.local/bin/macup --version    # atomic Apple Silicon install + provenance check
 git status --short                              # confirm clean tree & Note/ stays untracked
