@@ -36,8 +36,16 @@ jobs:
       - name: Static analysis (go vet)
         run: go vet ./...
 
-      - name: Race-enabled test suite
-        run: go test -race -count=1 ./...
+      - name: Race-enabled test suite with coverage
+        run: |
+          go test -race -count=1 -coverprofile="${RUNNER_TEMP}/coverage.out" ./...
+          total="$(go tool cover -func="${RUNNER_TEMP}/coverage.out" | tail -n 1)"
+          echo "$total"
+          {
+            echo "### Go Test Coverage"
+            echo ""
+            echo "\`${total}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify darwin/arm64 & darwin/amd64 builds
         run: |
