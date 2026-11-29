@@ -8,14 +8,15 @@ This file is the canonical project memory for engineers and AI agents working on
 
 - **Language / Toolchain:** Go `1.26.0` (`module github.com/HMarzban/macup`), macOS (`arm64` & `amd64`).
 - **Latest Tagged Release:** `v6.0.0` (tagged at `4e19511`, released via GitHub Actions GoReleaser v2 with `macup-v6.0.0-darwin-all.tar.gz`, `checksums.txt`, and `Casks/macup.rb` published to public `HMarzban/homebrew-tap`).
-- **Commits on `main` since `v6.0.0` (waiting on landing page before final release & public flip):**
+- **Commits on `main` since `v6.0.0` (ready for final release cut & public flip when owner approves):**
   - `7cc2e86`: **NEON DAG // SECRET ARCADE 2.0** (plasma blasters, Boss Waves every 3rd wave, animated dusk skyline + thruster + rank titles, universal 5× brand emblem unlock across `macup report`, `macup settings`, and `macup autopilot`) + **Smart Context-Aware Footers** across all 7 tabs, overlays, `macup settings`, and `macup autopilot`.
   - `76b689d`: Added `AGENTS.md` engineering memory and synced `CHANGELOG.md`, `SECURITY.md`, `README.md`, and `CONTRIBUTING.md`.
-  - `7aba811`: **Pre-Public OWASP & macOS AppSec Hardening Pass** (4-specialist audit across CLI/completions/AppleScript injection, SIP binary pinning & CWD `LookPath` hardening, atomic `0444` `sudo_local` & `0700`/`0600` + `O_NOFOLLOW` filesystem safety, expanded secret redaction & fail-closed daemon policy enforcement, SSRF DNS-validated public-HTTPS client & `GOPRIVATE`/`GONOPROXY` matching, `bplist00`/XML bomb budgets, CWE-150 terminal/Markdown sanitization, SHA-pinned CI supply chain, `golang.org/x/text` `v0.44.0`, and 7 new cross-package `security_test.go` suites — verified green on macOS CI run `46191154567`).
+  - `7aba811` & `4218c3a`: **Pre-Public OWASP & macOS AppSec Hardening Pass** (4-specialist audit across CLI/completions/AppleScript injection, SIP binary pinning & CWD `LookPath` hardening, atomic `0444` `sudo_local` & `0700`/`0600` + `O_NOFOLLOW` filesystem safety, expanded secret redaction & fail-closed daemon policy enforcement, SSRF DNS-validated public-HTTPS client & `GOPRIVATE`/`GONOPROXY` matching, `bplist00`/XML bomb budgets, CWE-150 terminal/Markdown sanitization, SHA-pinned CI supply chain, `gofmt` CI gate, `golang.org/x/text` `v0.44.0`, and 7 new cross-package `security_test.go` suites — verified green on macOS CI run `46191154567`).
+  - `a7a4712`: **NEON DAG Arcade 2.0 Feel Polish** (smooth 30 FPS sub-column velocity glide steering, mouse drag piloting, `f` auto-fire toggle, responsive taller arena up to `92×34`, spacious legend).
+  - `bfab332` (+ follow-up docs/SHA sync): **GitHub Pages Single-Viewport Landing Page, Upgraded macOS App Icon, SEO/GEO Package & `README.md` Overhaul** (`docs/index.html`, `docs/styles.css`, `docs/app.js`, `docs/favicon.svg`, `docs/apple-touch-icon.png`, `docs/icon-512.png`, `docs/og-image.png`, `docs/robots.txt`, `docs/sitemap.xml`, `docs/llms.txt`, `docs/site.webmanifest`, `docs/.nojekyll`, SHA-pinned `.github/workflows/pages.yml`, and cognitive-funnel `README.md`).
 - **Visibility & Release Hold (CRITICAL):**
-  - `https://github.com/HMarzban/macup` is intentionally **PRIVATE**. **Do NOT flip the repo public** or re-tag/cut the final release until the landing page (`docs/` + `.github/workflows/pages.yml`) is finalized and the owner explicitly gives the go-ahead.
-  - Untracked GitHub Pages landing-page files (`docs/index.html`, `docs/styles.css`, `docs/app.js`, `docs/arcade.js`, `.github/workflows/pages.yml`, etc.) are actively being authored separately — **do not overwrite, delete, or prematurely commit them** unless explicitly asked.
-  - `https://github.com/HMarzban/homebrew-tap` is public and auto-updated by GoReleaser via `HOMEBREW_TAP_TOKEN`; Homebrew Cask downloads will go live once `HMarzban/macup` is made public.
+  - `https://github.com/HMarzban/macup` is intentionally **PRIVATE**. **Do NOT flip the repo public** or re-tag/cut the final release until the owner explicitly gives the go-ahead.
+  - `https://github.com/HMarzban/homebrew-tap` is public and auto-updated by GoReleaser via `HOMEBREW_TAP_TOKEN`; Homebrew Cask downloads and GitHub Pages (`https://hmarzban.github.io/macup/`) will go live once `HMarzban/macup` is made public (or Pages is enabled on a private-Pages plan).
 - **Local-Only Folder (`Note/`):** Strictly gitignored (`.gitignore`). Holds local marketing copy and Retina 2× preview archives (`Note/previews/v4.1/`, `v5.1/`, `v5.2-mockup/`, `v6.0/`). **Never `git add Note/`.**
 
 ---
@@ -27,6 +28,13 @@ cmd/macup/               CLI entrypoint & subcommands:
                          main, run, autopilot, rollback, settings, status, schedule,
                          daemon, doctor, diff, audit, adopt, pin, snapshot, init,
                          icons, touchid, completion, exec_actions (+ _test)
+docs/                    GitHub Pages single-viewport landing page (index.html, styles.css,
+                         app.js), upgraded macOS squircle app icon (favicon.svg, icon-512.png,
+                         apple-touch-icon.png), 1200x630 og-image.png, SEO/GEO files
+                         (robots.txt, sitemap.xml, llms.txt, site.webmanifest, .nojekyll),
+                         and Retina README preview screenshots (preview*.png)
+.github/workflows/       SHA-pinned CI (ci.yml), GoReleaser release (release.yml), and
+                         GitHub Pages deployment (pages.yml)
 internal/
   automate/              TCC-free parallel SystemContext guards (~15ms), launchd manager
                          (dev.macup.agent), explainable RiskTier/[]RiskTag policy engine,
@@ -90,10 +98,11 @@ internal/
 - **v6.0.0 (`37786e0` → `4e19511`):**
   - Full **Autopilot Engine** (18 background reliability/speed/safety fixes, TCC-free `SystemContext` guards, pure-Go `internal/plist`, `debug/buildinfo`, `CellarGraph`, `FeedCache` + `plan.json` handoff, explainable `RiskTier`/`[]RiskTag` + `--explain`, 5m app-quit APFS CoW pure-`.app` apply, offline Homebrew 7 Cellar rollback + health gates + 3-strike quarantine, zero-spam notifications, `<1ms` split `macup status [--greeting|--prompt]`).
   - **Autopilot Control Plane (`macup autopilot` / `P`)**, **Rollback Inspector (`macup rollback` / `b`)**, collision-free 1-key **Smart Rules** (`z`/`Z`, `t`, `p`, `U`, `m`), and **Preferences & Theme Studio (`macup settings` / `S`)** with 6 background-adaptive WCAG themes, 6 custom brand icons, 3-tier universal iconography (`macup icons`), mouse/trackpad support, and multi-shell completions (`zsh`/`bash`/`fish`).
-- **Post-v6.0.0 on `main` (`7cc2e86`, `76b689d`, `7aba811`, `[Unreleased]`):**
-  - **NEON DAG // SECRET ARCADE 2.0:** Plasma blasters (`Space`/`↑`/`w`/center click), Boss Waves every 3rd wave (`STALE LOCK`, `KERNEL PANIC`, `DYLD HYDRA`, `ZOMBIE CASK`) with live HP bar & `bosses_slain` persistence in `~/.local/share/macup/arcade.json`, animated cyberpunk skyline + thruster + rank titles, and universal 5× top-left brand emblem trigger across `macup report`, `macup settings`, and `macup autopilot`.
+- **Post-v6.0.0 on `main` (`7cc2e86`, `76b689d`, `7aba811`, `4218c3a`, `a7a4712`, `bfab332`, `[Unreleased]`):**
+  - **NEON DAG // SECRET ARCADE 2.0:** Plasma blasters (`Space`/`↑`/`w`/click) + toggleable `f` auto-fire, smooth 30 FPS sub-column velocity glide steering (`←`/`→`/`a`/`d`, `Shift` dash, `↓`/`s` brake, 1:1 mouse drag piloting), responsive viewport-filling arena up to `92×34`, Boss Waves every 3rd wave (`STALE LOCK`, `KERNEL PANIC`, `DYLD HYDRA`, `ZOMBIE CASK`) with live HP bar & `bosses_slain` persistence in `~/.local/share/macup/arcade.json`, animated cyberpunk skyline + thruster + rank titles, and universal 5× top-left brand emblem trigger across `macup report`, `macup settings`, and `macup autopilot`.
   - **Smart Context-Aware Footers:** Audited every tab (1–7), overlay, `macup settings`, and `macup autopilot` so footers dynamically adapt to active tab, selection count, and focused row capabilities.
-  - **Full Pre-Public OWASP & macOS AppSec Hardening Pass (`7aba811`):** Eliminated Bash `compgen -W` injection, added `--` option terminators (`osascript`, `brew`, `cp`, `codesign`, `go install`, `open`), fixed `bash -c` positional args (`nvm`/`final`/`housekeeping`), eliminated CWD `LookPath` hijacking, pinned SIP system binary paths, hardened `sudo_local` atomic `0444` write & `0700`/`0600` state/config/log perms + `O_NOFOLLOW` symlink checks, fixed `github_pat_` redaction + expanded secret patterns, added SSRF DNS-validated HTTPS client & `GOPRIVATE`/`GONOPROXY` segment matching, added `bplist00`/XML DAG-bomb & recursion caps, added unconditional CWE-150 terminal escape stripping + Markdown escaping, pinned CI Actions by SHA + separated tests from release tokens, and added 7 cross-package `security_test.go` regression suites (all green on macOS CI).
+  - **Full Pre-Public OWASP & macOS AppSec Hardening Pass (`7aba811`, `4218c3a`):** Eliminated Bash `compgen -W` injection, added `--` option terminators (`osascript`, `brew`, `cp`, `codesign`, `go install`, `open`), fixed `bash -c` positional args (`nvm`/`final`/`housekeeping`), eliminated CWD `LookPath` hijacking, pinned SIP system binary paths, hardened `sudo_local` atomic `0444` write & `0700`/`0600` state/config/log perms + `O_NOFOLLOW` symlink checks, fixed `github_pat_` redaction + expanded secret patterns, added SSRF DNS-validated HTTPS client & `GOPRIVATE`/`GONOPROXY` segment matching, added `bplist00`/XML DAG-bomb & recursion caps, added unconditional CWE-150 terminal escape stripping + Markdown escaping, pinned CI Actions by SHA + separated tests from release tokens, added `gofmt` CI gate, and added 7 cross-package `security_test.go` regression suites (all green on macOS CI).
+  - **GitHub Pages Landing Page, Upgraded App Icon, SEO/GEO Package & `README.md` Overhaul (`bfab332` + docs sync):** Shipped zero-dependency single-viewport 42/58 splash showcase (`docs/`) with macOS studio mesh backdrop, interactive `Homebrew`/`Go 1.26+`/`Source` install deck, 4-view preloaded screenshot switcher + Light/Dark pairing + keyboard lightbox, upgraded geometric macOS squircle icon (`favicon.svg`, `apple-touch-icon.png`, `icon-512.png`), custom `1200×630` `og-image.png`, JSON-LD + `robots.txt` + `sitemap.xml` + `llms.txt`, SHA-pinned `.github/workflows/pages.yml`, and restructured `README.md` for <30s cognitive funneling, code-verified CLI/config accuracy, and collapsible reference drawers.
 
 ---
 
@@ -107,5 +116,5 @@ make vet                                        # go vet ./...
 make test                                       # go test -race -count=1 ./...
 wc -l cmd/macup/*.go internal/*/*.go | sort -n  # verify every .go file < 1,000 LOC
 make install && ~/.local/bin/macup --version    # atomic Apple Silicon install + provenance check
-git status --short                              # confirm clean tree (Note/ & in-progress docs/ landing files stay untouched)
+git status --short                              # confirm clean tree & Note/ stays untracked
 ```

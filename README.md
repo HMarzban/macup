@@ -1,94 +1,159 @@
-# macup
+<div align="center">
+  <a href="https://hmarzban.github.io/macup/">
+    <img src="docs/favicon.svg" alt="macup app icon" width="76" height="76" />
+  </a>
 
-> **Fast, DAG-parallel, autonomous macOS update orchestrator with a unified Bubble Tea terminal shell.**
+  <h1>macup</h1>
+
+  <p>
+    <strong>Update Homebrew, language toolchains, editor extensions, and macOS apps in one parallel pass — with silent <code>launchd</code> Autopilot and offline rollback.</strong>
+  </p>
+
+  <p>
+    <a href="https://hmarzban.github.io/macup/"><img src="https://img.shields.io/badge/Homepage-hmarzban.github.io%2Fmacup-F06E43?style=flat-square" alt="Homepage" /></a>
+    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Release-v6.0.0-5CD4E8?style=flat-square" alt="Release v6.0.0" /></a>
+    <img src="https://img.shields.io/badge/macOS-14%2B%20(arm64%20%7C%20x86__64)-202638?style=flat-square&logo=apple&logoColor=white" alt="macOS 14+ arm64 and x86_64" />
+    <img src="https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.26" />
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3B82F6?style=flat-square" alt="MIT License" /></a>
+  </p>
+</div>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/preview.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/preview-light.png" />
-    <img src="docs/preview.png" alt="macup 6.0.0 interactive 7-tab terminal report with Autopilot Pulse, background-adaptive warm neon theme, KPI strip, attention triage, Bento changes & health cards, 5-lane DAG waterfall timeline, and slowest steps" width="100%" />
+    <img src="docs/preview.png" alt="macup interactive 7-tab terminal report showing parallel macOS updates, attention triage, system health, and a 5-lane timeline" width="100%" />
   </picture>
 </p>
 
-`macup` keeps an entire macOS developer workstation up to date in one fast, safe, inspectable pass — orchestrating Homebrew formulae & casks, language toolchains, editor extensions, Mac App Store apps, unmanaged `/Applications` updates, local services, and disk housekeeping in parallel, backed by an autonomous `launchd` Autopilot engine and offline self-healing rollback.
+---
+
+## Quickstart
+
+```zsh
+# 1. Install the universal macOS binary + Zsh, Bash, and Fish completions
+brew install HMarzban/tap/macup
+
+# 2. Preview available updates (read-only — changes nothing)
+macup check
+
+# 3. Run parallel updates and open the 7-tab report
+macup
+```
+
+Run `macup init` for guided first-run setup (config file, terminal icons, completions, optional Touch ID `sudo`, and optional background scheduling). See [Alternative Installation](#reference) below for Go 1.26+ or source builds.
 
 ---
 
-## Highlights
+## Key Capabilities
 
-- **True DAG-Parallel Execution & Zero-Fork Discovery**
-  - Runs independent lanes (`Homebrew`, `Toolchains & Editors`, `System & Apps`, `Services`, `Wrap-up`) concurrently with **EWMA-learned $b$-level Critical-Path** scheduling so heavy tasks start immediately.
-  - **Zero-subprocess local probing:** Pure-Go binary/XML plist reader (`internal/plist`, eliminating 50+ `plutil` forks during `/Applications` audit), stdlib `debug/buildinfo` for `$GOBIN` tools (+ Rosetta `amd64` detection), pure-Go `CellarGraph` (`INSTALL_RECEIPT.json`), zero-fork `FindBrew`/`pnpm`/`yarn`/`gh`/`asdf`/`.git/HEAD`, and single-pass Homebrew 7 JWS catalog parsing.
-  - **Prefetch-to-Apply Handoff (`plan.json` + `FeedCache`):** Background prefetch persists fingerprinted Brew, Apps, and macOS plans so interactive `macup` reuses fresh metadata and pre-warmed downloads automatically.
-  - **Fast-paths everywhere:** ETag-cached Node/npm checks (`nodejs.org` + `registry.npmjs.org`), concurrent Go module proxy checks (`proxy.golang.org`, honoring `GOPRIVATE`), sliding-window Brew downloads (`fetch_jobs = 6`, casks first), batched formula upgrades, and automatic transient-error retries (`auto_retry_transient = true`).
-
-- **Autonomous Autopilot Engine & TCC-Free macOS Guards (`macup autopilot`)**
-  - Interactive **Autopilot Control Plane** (`macup autopilot` or `P` inside `macup report`) with 1-key mode switching (`off` | `prefetch` | `smart-apply`), pause/resume, live 2×3 macOS environment guard matrix, staged app-quit queue, `[U]` batch cache flush, and `--explain` policy breakdown.
-  - Single native `launchd` LaunchAgent (`dev.macup.agent`, 15m fast-tick, `0 MB` idle RAM, stable symlink binary path, automatic `daemon.log` rotation, fail-closed `Step.Autonomy`).
-  - **TCC-free parallel guards (~15ms):** Checks AC/battery, Low Power Mode (including Apple Silicon `powermode 1` even on AC), thermal pressure (`pmset -g sysload`), selective call/camera/screen-share/Keynote assertions, metered/Hotspot links, disk headroom (`>= 5 GB`), post-wake settle grace, active builds, and user idle/screen-lock — with adaptive backoff (`5m → 60m`) and zero Full Disk Access prompts.
-  - **Opportunistic App-Quit Cask Apply:** Verified pure-`.app`, non-sudo, user-writable casks pre-fetch quietly while open and auto-apply from cache 5 minutes after you quit the app — never killing active work mid-session.
-  - **Zero-Spam Notifications & Instant Split Status (`<1ms`):** `macup status` splits **While You Worked** vs **Needs Your Call**; opt-in `macup status --greeting` emits a 1-line deduplicated shell greeting; `macup status --prompt` emits compact unsnoozed badges (`↑4`, `↑4!`); notifications enforce quiet hours (`22:00–08:00`) and SHA-256 deduplication.
-
-- **Self-Healing Rollback & Risk Controls (`macup rollback`)**
-  - **Explainable Risk & Policy Engine:** Classifies `safe-patch`, `safe-minor`, CalVer-safe updates (`2026.11 → 2027.1` never false-flagged as breaking), `pre-1.0-minor`, `major-breaking`, `critical-runtime`, `has-dependents`, `deprecated` (with replacement), and `needs-sudo`.
-  - **Offline Rollback Preservation:** Autonomous upgrades preserve prior Cellar kegs (`HOMEBREW_NO_INSTALL_CLEANUP=1`, 7-day retention) for offline relink restore, and snapshot eligible pure-`.app` casks via instant APFS Copy-on-Write (`cp -cRp`).
-  - **Post-Apply Health Gates & 3-Strike Quarantine:** Verifies non-system Mach-O dylibs (`debug/macho`), runs a 3s crash/dyld smoke test, checks cask code signatures, auto-rolls back failures, and quarantines broken versions until upstream bumps.
-
-- **Unified Bubble Tea Shell, 6 Adaptive Themes & Smart Rules**
-  - Seamless flow across **Step Picker (`macup -i`) → Live DAG → 7-Tab Interactive Report (`macup report`) → Compact Scrollback Receipt**, with **smart context-aware footers** (showing only keys valid for the active tab & focused row) and full mouse/trackpad support (wheel scroll, 1-click tabs, click-to-focus rows, 1-click checkboxes).
-  - **Background-Adaptive Themes & Preferences Studio (`macup settings` / `S`):** Reads your real terminal background RGB (including iTerm2 profiles inside Zellij/tmux + OSC 11 fallback) and enforces WCAG contrast across **6 themes** (`cyberwarm`, `midnight`, `tokyo`, `gruvbox`, `catppuccin`, `mono`), **6 custom brand icons** (`sparkle`, `bolt`, `rocket`, `fire`, `apple`, `terminal`), 3 icon tiers (`auto`/`nerd`/`unicode`/`ascii`), layout density, max width, and Autopilot settings with instant live preview. *(Hint: click the top-left brand emblem 5× in `macup report`, `macup settings`, or `macup autopilot` to unlock **NEON DAG // SECRET ARCADE 2.0** — complete with plasma blasters & Boss Waves!)*
-  - **1-Keystroke Smart Rules (`rules.json`):** `z`/`Z` snooze (`7d` / next version), `t` trust/auto-policy cycle (`default` / `always-auto` / `manual-only`), `p` unified pin/ignore (formula, cask, or unmanaged app), `U` batch flush cached updates, `m` migrate deprecated → replacement, and `b` Rollback Inspector.
-  - **Universal 3-Tier Iconography & Output Modes:** Verified v2+v3 Nerd Font Mono glyphs, zero-tofu macOS Unicode fallback, and pure 7-bit ASCII `--plain`, plus `--json` and `--md` across commands.
-
-- **4-Tier App Audit, Deep Hygiene & Drift Snapshots**
-  - `macup audit --deep` combines Brew 7 offline cask version checks, Electron `app-update.yml`, Sparkle feeds, Squirrel/Setapp/JetBrains classification, deprecated/disabled Homebrew packages, **Rosetta `x86_64`-only apps & Go binaries**, orphaned leaves, and stale `nvm` versions.
-  - `macup snapshot` exports `snapshot.json` + `Brewfile` and diffs archived snapshots (`macup snapshot diff`) to catch out-of-band machine drift.
+- **5-lane parallel DAG:** Runs Homebrew, language toolchains, editor extensions, system/app checks, container services, and housekeeping concurrently with critical-path scheduling, batched formula upgrades, and zero-fork local probing.
+- **Silent, TCC-free `launchd` Autopilot:** Opt-in background agent (`0 MB` idle RAM, 15-minute fast-tick) checks battery, Apple Silicon Low Power Mode, thermal load, active calls or presentations, metered networks, free disk, and active builds in ~15ms — with zero macOS privacy prompts.
+- **Offline rollback & running-app protection:** Never interrupts open GUI apps. Pre-fetches running casks and applies eligible pure-`.app` updates 5 minutes after you quit with instant APFS Copy-on-Write backups, preserves prior Homebrew Cellar kegs for 7 days, verifies Mach-O dylibs / 3s smoke tests / `codesign`, and quarantines broken versions automatically.
+- **Unified terminal shell & deep hygiene:** Moves cleanly from Step Picker (`macup -i`) to Live DAG Inspector to the 7-tab interactive report (`macup report`) with mouse support, smart context-aware footers, 6 background-adaptive WCAG themes (`macup settings`), `<1ms` shell prompt badges, 4-tier unmanaged `/Applications` auditing, Rosetta `x86_64` checks, and `Brewfile` drift snapshots.
 
 ---
 
-## Screenshots
+## Why `macup`?
+
+| Capability | `macup` | `brew upgrade` | `topgrade` |
+|---|---|---|---|
+| **Scope** | macOS: Brew, toolchains, editors, MAS, `/Applications`, services | Homebrew only | Cross-platform packages & tools |
+| **Execution** | 5-lane critical-path DAG (parallel) | Sequential upgrades | Sequential steps |
+| **Background mode** | Opt-in `launchd` Autopilot + TCC-free macOS guards | Manual cron | None |
+| **Rollback** | Offline 7d Cellar kegs + APFS CoW `.app` backups + health gates | Manual reinstall | None |
+| **Running GUI apps** | Defers open casks; applies 5m after quit | Can interrupt open apps | Delegates to `brew` |
+| **UI & scripting** | 7-tab Bubble Tea TUI + `--json` / `--md` / `--plain` | Plain stdout | Plain stdout |
+
+---
+
+## What `macup` Updates
+
+Optional ecosystems activate automatically only when installed on your Mac — nothing extraneous runs or clutters your report.
+
+| Lane | Auto-Detected Providers |
+|---|---|
+| **Homebrew** | Homebrew index, formulae & casks (batched + sliding-window fetch), cache cleanup, Brew npm, Claude Code, Supabase CLI |
+| **Toolchains & Editors** | `nvm` (Node/npm via ETag), `rustup` (+ `cargo-install-update`), `uv`, `pipx`, `bun`, Go `$GOBIN` tools (`proxy.golang.org`), shell plugins (`oh-my-zsh`, `antidote`, `sheldon`, `fisher`), editor extensions (`code`, `code-insiders`, `cursor`, `windsurf`, `antigravity`, `codium`), plus optional `pnpm`, `yarn`, `gh` extensions, `composer`, `asdf`, `mise`, `deno`, `flutter`, `agy`, `gcloud`, `tmux` (TPM), and `lazy.nvim` |
+| **System & Apps** | macOS Software Update & CLT (report-only), Mac App Store (`mas`, skips Xcode by default), 4-tier `/Applications` audit (Brew 7 JWS, Sparkle, Electron `app-update.yml`, Squirrel/Setapp/JetBrains) |
+| **Services** | Container engines (`OrbStack`, `Docker Desktop`, `Colima`, `Rancher Desktop`, `Podman`, `docker` CLI), opt-in container health filters, Raycast |
+| **Wrap-up & Custom** | Age- and size-gated cache housekeeping, runtime health verification, `snapshot.json` + `Brewfile` archive, and user-defined `[[custom_steps]]` |
+
+---
+
+## Everyday Workflows
+
+```zsh
+# Pick specific lanes or steps interactively
+macup -i
+macup --only brew,rust,go-tools
+
+# Configure silent background Autopilot and inspect policy decisions
+macup autopilot
+macup daemon --explain
+macup status
+
+# Inspect preserved rollback snapshots or restore the last upgrade offline
+macup rollback --list
+macup rollback --last
+
+# Audit unmanaged /Applications, deprecated formulae, Rosetta apps & drift
+macup audit --deep
+macup adopt --dry-run
+macup diff --since 7d
+macup snapshot diff
+
+# Machine-readable output for scripts & CI
+macup check --json
+macup report --md
+```
+
+---
+
+## Requirements & Caveats
+
+- **macOS only:** Native universal binary for Apple Silicon (`arm64`) and Intel (`x86_64`). Opt-in Touch ID `sudo` (`macup touchid --enable`) requires **macOS 14 Sonoma+** on local non-SSH sessions and preserves password fallback.
+- **Opt-in Autopilot:** `macup` installs zero background agents on install. `~/Library/LaunchAgents/dev.macup.agent.plist` is created only when you enable Autopilot (`macup autopilot` or `macup schedule install`). The default `prefetch` mode performs read-only checks and download pre-warming without installing software or prompting for `sudo`.
+- **Conservative `smart-apply` scope:** Autonomous apply updates only low-risk formulae and verified pure-`.app`, non-sudo, user-writable casks after quit. It skips open apps, `.pkg`/sudo installers, major/critical-runtime bumps, and custom `[[custom_steps]]`.
+- **Network & privacy:** `macup audit` fetches public HTTPS Sparkle and Electron update feeds declared by unmanaged `/Applications` bundles (disable with `check_sparkle_updates = false`). Zero telemetry, zero stored credentials, and automatic secret redaction in logs and webhooks.
+- **Apple Silicon source installs:** Always install local builds with `make install` (atomic write prevents macOS AMFI code-signature invalidation).
+
+---
+
+## Reference
+
+<details>
+<summary><strong>More screenshots (Autopilot, Theme Studio, Live DAG, Step Picker)</strong></summary>
+
+<br />
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/preview-autopilot.png" alt="macup 6.0.0 Autopilot Control Plane with live macOS environment guards and staged queue" width="100%" />
+      <img src="docs/preview-autopilot.png" alt="macup Autopilot Control Plane with live 2x3 macOS environment guards and staged queue" width="100%" />
       <br /><sub><b>Autopilot Control Plane (<code>macup autopilot</code> / <code>P</code>)</b> — Mode toggle, live 2×3 macOS guards &amp; staged queue</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/preview-settings.png" alt="macup 6.0.0 Preferences & Theme Studio with 6 adaptive themes, custom brand icons, Autopilot config and Live Style Preview" width="100%" />
-      <br /><sub><b>Preferences &amp; Theme Studio (<code>macup settings</code> / <code>S</code>)</b> — 6 adaptive themes, brand icons, Autopilot knobs &amp; live preview</sub>
+      <img src="docs/preview-settings.png" alt="macup Preferences and Theme Studio with 6 adaptive themes and live preview" width="100%" />
+      <br /><sub><b>Preferences &amp; Theme Studio (<code>macup settings</code> / <code>S</code>)</b> — 6 adaptive themes, brand icons &amp; live preview</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/preview-dag.png" alt="macup 6.0.0 Live DAG execution with wide split-pane Step Inspector" width="100%" />
+      <img src="docs/preview-dag.png" alt="macup Live DAG execution with split-pane Step Log Inspector" width="100%" />
       <br /><sub><b>Live DAG Execution</b> — Wide split-pane Step Log Inspector &amp; live fetch progress</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/preview-picker.png" alt="macup 6.0.0 interactive lane-grouped Step Picker (macup -i)" width="100%" />
+      <img src="docs/preview-picker.png" alt="macup interactive 5-lane Step Picker" width="100%" />
       <br /><sub><b>Interactive Step Picker (<code>macup -i</code>)</b> — 5-lane navigation, presets (<code>b</code>/<code>t</code>/<code>f</code>/<code>x</code>), sudo badges &amp; ETA</sub>
     </td>
   </tr>
 </table>
 
----
+</details>
 
-## Requirements
-
-- **macOS** (Apple Silicon `arm64` or Intel `x86_64`; macOS 14 Sonoma+ recommended for Touch ID `sudo_local`)
-- **Homebrew** (recommended; optional ecosystems like `nvm`, `rustup`, `uv`, `pipx`, `bun`, `go`, `pnpm`, `yarn`, `asdf`, `gh`, `mas`, `docker`/`orbstack`/`colima`/`podman`, `tmux`, `code`, `cursor`, etc. activate automatically only when installed)
-
----
-
-## Installation
-
-### Homebrew (recommended)
-
-```zsh
-brew install HMarzban/tap/macup
-```
-
-Homebrew installs the universal macOS binary along with Zsh, Bash, and Fish tab completions automatically.
+<details>
+<summary><strong>Alternative installation &amp; first-run setup (Go 1.26+, Source, Touch ID)</strong></summary>
 
 ### Go Install (Go 1.26+)
 
@@ -105,36 +170,27 @@ make test
 make install
 ```
 
-`make install` compiles an optimized stripped binary (`bin/macup`) with commit/date provenance and installs it atomically to `~/.local/bin/macup` (ensure `~/.local/bin` is on your `PATH`).
+`make install` compiles a stripped binary (`bin/macup`) with commit and build-date metadata and installs it atomically to `~/.local/bin/macup` (ensure `~/.local/bin` is on your `PATH`).
 
-### First-Run Setup
-
-```zsh
-macup init
-```
-
-Or configure individual features directly:
+### Configure Individual Features
 
 ```zsh
-# 1. Customize theme, brand icon, density, and Autopilot interactively
-macup settings
-
-# 2. Configure & monitor background Autopilot (prefetch or smart-apply)
-macup autopilot
-
-# 3. Install native shell completions (zsh, bash, or fish — auto-detects $SHELL)
-macup completion install
-
-# 4. Enable Touch ID first (password fallback) in /etc/pam.d/sudo_local (macOS 14+)
-macup touchid --enable
-
-# 5. Run 11-check environment & shell diagnostics
-macup doctor
+macup init                  # Interactive onboarding wizard
+macup settings              # Customize theme, brand icon, density & Autopilot
+macup autopilot             # Enable & monitor background Autopilot
+macup completion install    # Install Zsh, Bash, or Fish completions (auto-detects $SHELL)
+macup touchid --enable      # Enable Touch ID first in /etc/pam.d/sudo_local (macOS 14+)
+macup doctor                # Run 11-check environment, icon, shell & daemon diagnostics
 ```
 
-### Shell Prompt & Greeting Integration (`<1ms`)
+</details>
 
-Add unsnoozed pending badges (`↑4` / `↑4!`) to **Starship** (`~/.config/starship.toml`):
+<details>
+<summary><strong>Shell prompt badge &amp; startup greeting (&lt;1ms)</strong></summary>
+
+`macup status --prompt` reads cached local state (`~/.local/share/macup/pending.json`) in under 1ms with zero network calls and prints nothing when your workstation is clean.
+
+**Starship** (`~/.config/starship.toml`):
 
 ```toml
 [custom.macup]
@@ -144,43 +200,47 @@ format = "[$output]($style) "
 style = "bold yellow"
 ```
 
-Or add an instant badge + deduplicated 1-line startup greeting in **Zsh** (`~/.zshrc`):
+**Zsh** (`~/.zshrc`):
 
 ```zsh
 macup_badge() { local b="$(macup status --prompt 2>/dev/null)"; [[ -n "$b" ]] && echo " %F{yellow}${b}%f"; }
-# Optional quiet 1-line greeting on new shell (0 output when spotless or unchanged):
+# Optional deduplicated 1-line greeting on new shells (silent when clean or unchanged):
 macup status --greeting 2>/dev/null
 ```
 
----
+</details>
 
-## Command Reference
+<details>
+<summary><strong>CLI reference: commands, flags &amp; TUI shortcuts</strong></summary>
+
+### Subcommands
 
 | Command | Description |
 |---|---|
-| `macup` | Run full DAG-parallel update → 7-Tab Interactive Report |
-| `macup autopilot [mode\|pause\|resume\|run-now\|status]` | Interactive Autopilot Control Plane (`off` / `prefetch` / `smart-apply`, live guards, `--explain`) |
-| `macup rollback [--list\|<pkg>\|--last\|--prune]` | Inspect or restore Cellar/APFS CoW rollback snapshots & clear quarantine (`--unquarantine <pkg>`) |
-| `macup settings [theme\|brand\|icons\|density\|width\|font]` | Interactive Preferences & Theme Studio (6 adaptive themes, custom brand icons, layout & Autopilot config) |
-| `macup status [--prompt\|--greeting]` | Instant `<1ms` split digest (`While You Worked` / `Needs Your Call`), prompt badge, or 1-line greeting |
+| `macup` / `macup run` | Run full 5-lane DAG update → 7-Tab Interactive Report |
 | `macup -i` | Open native lane-grouped Step Picker before running |
 | `macup check` | Fast parallel read-only check of available updates (`--dry-run`) |
 | `macup report [N]` | Open 7-Tab Interactive Report for run `#N` (default `1`) |
-| `macup schedule <action>` | Manage `launchd` agent: `status`, `install`, `pause`, `resume`, `uninstall`, `run-now` |
-| `macup daemon` | Run one background pass (`--mode prefetch\|smart-apply`, `--explain`, `--force`) |
+| `macup autopilot [mode\|pause\|resume\|run-now\|status]` | Interactive Autopilot Control Plane (`off` / `prefetch` / `smart-apply`, guards, `--explain`) |
+| `macup schedule [status\|install\|pause\|resume\|uninstall\|run-now]` | Manage `launchd` agent (`install` accepts `--mode`, `--every <N>h`, `--at HH:MM`; defaults to `status`) |
+| `macup daemon` | Run one background pass (`--mode off\|prefetch\|smart-apply`, `--explain`, `--force`) |
+| `macup status [--prompt\|--greeting]` | `<1ms` split digest (`While You Worked` / `Needs Your Call`), prompt badge, or 1-line greeting |
+| `macup rollback [--list\|<pkg>\|--last\|--prune\|--unquarantine <pkg>]` | Inspect or restore Cellar/APFS CoW snapshots (`--force` for running casks, `--no-pin` to skip pinning) |
+| `macup settings [show\|theme\|brand\|icons\|density\|width\|font]` | Interactive Preferences & Theme Studio (6 adaptive themes, 6 brand icons, layout & Autopilot knobs) |
 | `macup init` | Interactive first-run setup (config, icons, completions, Touch ID, schedule) |
-| `macup icons [status\|preview\|setup]` | Inspect, preview, or set up Nerd Font / Unicode / ASCII terminal icons |
-| `macup audit [--deep]` | 4-tier unmanaged `/Applications` audit (`--deep`: deprecated brew, Rosetta apps & Go tools, orphans) |
-| `macup adopt [cask...]` | Adopt unmanaged apps into Homebrew Cask (`--dry-run`, `--all`, `--force`) |
+| `macup icons [status\|preview\|setup]` | Inspect, preview, or set up Nerd Font / Unicode / ASCII terminal icons (`setup --mode <tier>`) |
+| `macup audit [--deep]` | 4-tier unmanaged `/Applications` audit (`--deep` adds deprecated brew, Rosetta apps, orphans, stale `nvm`; `--json` also includes Rosetta Go binaries) |
+| `macup adopt [cask...]` | Adopt unmanaged `/Applications` bundles into Homebrew Cask (`--dry-run`, `--all`, `--force`) |
 | `macup pin / unpin <pkg...>` | Pin/unpin Homebrew formulae (`brew pin`) or casks (`ignore_casks`) |
 | `macup diff [A] [B]` | Coalesced package changelog across runs or `--since 7d` (`24h`, `2w`, `30d`) |
-| `macup snapshot [diff\|list]` | Export `snapshot.json` + `Brewfile`, list archive, or diff archived snapshots |
+| `macup snapshot [diff\|list]` | Export `snapshot.json` + `Brewfile`, list archive, or diff snapshots for drift |
 | `macup doctor` | 11-check environment, terminal icons, shell, Homebrew hygiene, Docker, and LaunchAgent diagnostics |
-| `macup providers` / `list` | List discovered providers (with autonomy tier) or active steps in execution order |
+| `macup providers` / `list` | List discovered providers (`--json` includes autonomy tiers) or active steps in execution order |
 | `macup history` / `last [N]` | Browse recent runs table or inspect past run `#N` |
 | `macup config [show\|init\|edit\|path]` | Inspect, initialize, or edit `~/.config/macup/config.toml` with TOML validation |
-| `macup touchid [--enable]` | Check or enable Touch ID first (password fallback) for `sudo` |
-| `macup completion [zsh\|bash\|fish\|install]` | Print or install native Zsh, Bash, or Fish completions |
+| `macup touchid [--enable]` | Check or enable Touch ID first (password fallback) in `/etc/pam.d/sudo_local` |
+| `macup completion [zsh\|bash\|fish\|install [shell]]` | Print or install native Zsh, Bash, or Fish completions |
+| `macup version` / `help [cmd]` | Print version/provenance metadata or per-subcommand help |
 
 ### Common Flags
 
@@ -194,43 +254,45 @@ macup status --greeting 2>/dev/null
     --greeting        Emit 1-line deduplicated digest for shell startup ('macup status --greeting')
     --prompt          Emit compact badge for shell prompt ('macup status --prompt')
     --deep            Enable deep hygiene checks in 'macup audit'
-    --full            Static full Bento report (every step, every change, full timings)
-    --compact         Force compact Hero + KPI card
-    --no-stay         Auto-exit after live run and print static Bento summary
+    --list / --last   List active steps / inspect the last run
+    --full / --full-card / --compact   Static Bento report layout overrides
+    --stay / --no-stay   Stay in interactive report after run / auto-exit with static receipt
+    --force           Force daemon pass, cask adoption, or running-cask rollback
     --md / --json     Output GitHub-flavored Markdown or structured JSON
     --plain           Pure 7-bit ASCII, no ANSI color, no TUI animation
 -v, --verbose         Stream raw subprocess output directly to stdout
     --serial          Disable DAG parallelism
+-V, --version         Print version, commit, and build date
+-h, --help            Show help (also works per subcommand: 'macup <cmd> --help')
 ```
 
----
-
-## Interactive Report Shortcuts
-
-Inside `macup report` (or automatically after a live run):
+### Interactive Report Shortcuts (`macup report`)
 
 | Key | Action |
 |---|---|
 | `1`–`7` / `Tab` / `Shift+Tab` | Switch tabs (`Overview`, `Changes`, `Attention`, `Steps`, `Logs`, `Apps`, `History`) |
 | `P` / `S` / `:` / `?` | **Autopilot Control Plane** / **Preferences & Theme Studio** / **Command Palette** / **Help** |
 | `↑`/`↓` or `j`/`k` | Navigate list or scroll viewport (`PgUp`/`PgDn`, `g`/`G`, or mouse wheel & click) |
-| `/` | Glowing in-header live filter (`Changes`, `Steps`, `Logs`, `Apps`); `Esc` clears |
-| `u` / `U` | Upgrade 1st/selected deferred formula or cask / **Apply all cached updates** (`>=2`) |
-| `z` / `Z` | **Snooze** item (`7d` or until next version) / Toggle showing snoozed items on Attention |
-| `t` / `p` | Cycle **Auto-Policy** (`default` → `always-auto` → `manual-only`) / Unified **Pin or Ignore** |
-| `m` / `b` | **Migrate** deprecated formula → replacement / Open **Rollback & Version Inspector** |
-| `a` / `Space` / `A` | **Attention / Apps tabs:** Select & approve/update unmanaged apps via Homebrew Cask |
+| `/` | Live in-header filter (`Changes`, `Steps`, `Logs`, `Apps`); `Esc` clears |
+| `u` / `U` | Upgrade selected deferred formula or cask / **Apply all cached updates** (`>=2`) |
+| `z` / `Z` | **Snooze** item (`7d` or until next version) / Toggle showing snoozed items |
+| `t` / `p` | Cycle **Auto-Policy** (`default` → `always-auto` → `manual-only`) / **Pin or Ignore** |
+| `m` / `b` | **Migrate** deprecated formula → replacement / Open **Rollback Inspector** |
+| `a` / `Space` / `A` | **Attention / Apps:** Select & approve/adopt unmanaged apps via Homebrew Cask |
 | `r` / `R` | Retry selected step / Retry all failed & warned steps (or rescan Apps) |
-| `d` | **History tab:** Toggle multi-run coalesced Changelog Diff |
+| `d` | **History:** Toggle multi-run coalesced Changelog Diff |
 | `l` / `[` `]` / `e` | Jump to step logs / cycle steps / open full log in `$PAGER` |
-| `c` / `y` / `o` | Copy Markdown report / copy fix command / open Software Update or reveal app in Finder |
-| `q` / `Esc` | Layered `Esc` (clear search → clear selection → Overview); `q` exits cleanly to Scrollback Receipt |
+| `c` / `y` / `o` | Copy Markdown report / copy fix command / open Software Update or reveal in Finder |
+| `q` / `Esc` | Layered `Esc` (clear search → clear selection → Overview); `q` exits to Scrollback Receipt |
 
----
+*(Easter egg: click the top-left brand emblem 5× in `macup report`, `macup settings`, or `macup autopilot` — or search `arcade` in `:` — to unlock **NEON DAG // SECRET ARCADE 2.0**.)*
 
-## Configuration
+</details>
 
-`macup` works out of the box with zero configuration. Customize interactively with `macup settings` or edit `~/.config/macup/config.toml` directly (`macup config edit`):
+<details>
+<summary><strong>Configuration (<code>~/.config/macup/config.toml</code>)</strong></summary>
+
+`macup` works with zero configuration. Customize interactively via `macup settings` or edit `~/.config/macup/config.toml` directly (`macup config edit`). All keys also accept `MACUP_*` environment overrides.
 
 ```toml
 # Appearance & Personalization (live-previewed in `macup settings`)
@@ -244,7 +306,7 @@ max_width = 0                      # 0 = auto full width (up to 220 cols), or ca
 node_channel = "lts"               # "lts" | "current"
 nvm_prune_old = false              # prune superseded patch Node versions
 greedy_casks = "all"               # "all" | "none"
-auto_discover_ecosystems = true    # pnpm, yarn, asdf, gh ext, composer, mise, deno, flutter, gcloud, agy, lazy.nvim
+auto_discover_ecosystems = true    # pnpm, yarn, gh ext, composer, asdf, mise, deno, flutter, agy, gcloud, tmux-plugins, lazy.nvim
 fetch_jobs = 6
 max_parallel_steps = 8
 batch_brew_formulae = true
@@ -254,7 +316,7 @@ auto_retry_transient = true        # retry transient network/5xx/lock failures o
 auto_remove_orphans = false        # opt-in 'brew autoremove' in housekeeping
 auto_snapshot = true               # archive snapshot.json + Brewfile after full runs
 
-# Autonomous Autopilot & Notifications (`macup autopilot` / `macup schedule`)
+# Autonomous Autopilot & Notifications (opt-in via `macup autopilot` / `macup schedule install`)
 [schedule]
 mode = "prefetch"                  # "off" | "prefetch" | "smart-apply"
 interval_hours = 6                 # or set hour = 8, minute = 30 for daily schedule
@@ -277,30 +339,40 @@ quiet_end = "08:00"
 pre_run = ""
 post_run = ""                      # receives MACUP_RESULT, MACUP_CHANGES, MACUP_DURATION, MACUP_LOG
 on_failure = ""
-webhook_url = ""                   # HTTPS POST JSON payload (https:// only — ntfy, Slack, custom)
+webhook_url = ""                   # JSON POST (https:// or loopback http://; redirects disabled)
 
-# Exclusions
+# Exclusions (also supports per-provider toggles, timeouts, and [[custom_steps]])
 disable_steps = []
 ignore_casks = []
 ignore_go_tools = []
 ignore_apps = []
 ```
 
----
+</details>
 
-## Architecture & File Layout
+<details>
+<summary><strong>Architecture, internals &amp; runtime files</strong></summary>
+
+### Engineering Internals
+
+- **Scheduling:** EWMA-learned critical-path (*b*-level) DAG scheduler across 5 lanes (`max_parallel_steps = 8`, `fetch_jobs = 6` sliding-window Homebrew fetches, automatic single transient retry).
+- **Zero-fork local probing:** Pure-Go binary (`bplist00`) and XML plist parser (`internal/plist`, avoiding 50+ `plutil` forks), stdlib `debug/buildinfo` for `$GOBIN` tools, pure-Go `CellarGraph` (`INSTALL_RECEIPT.json`), single-pass Homebrew 7 JWS catalog parsing (with Homebrew 4/5/6 fallback), ETag-cached Node/npm checks, and concurrent `proxy.golang.org` checks honoring `GOPRIVATE`/`GONOPROXY`/`GONOSUMDB`.
+- **Prefetch handoff:** Background runs save fingerprinted `plan.json` + `FeedCache` (`cache/feeds.json`) so interactive runs reuse fresh metadata and pre-warmed downloads.
+- **Health gates & rollback:** Preserves prior Cellar kegs (`HOMEBREW_NO_INSTALL_CLEANUP=1`, 7-day retention) and creates instant APFS CoW backups (`cp -cRp`) before applying eligible pure-`.app` casks; post-apply gates check Mach-O dylibs (`debug/macho`), run a 3s crash/dyld smoke test, verify `codesign`, auto-roll back failures, and apply 3-strike quarantine.
+
+### Source Layout
 
 ```text
-cmd/macup/               CLI entrypoint, subcommands (autopilot, rollback, settings, status, schedule, daemon, doctor, diff, completion)
+cmd/macup/               CLI entrypoint & subcommands
 internal/
-  automate/              TCC-free macOS SystemContext guards, LaunchAgent manager, policy engine, zero-spam notify, health gates & rollback
-  config/                TOML config loader, defaults, env overrides & section-aware atomic TOML editors
-  engine/                EWMA + b-level Critical-Path DAG scheduler, fail-closed Step.Autonomy & transient retry runner
-  plist/                 Pure-Go binary (bplist00) & XML plist parser with selective subtree filtering
-  providers/             Update providers, Brew 7 JWS catalog, CellarGraph, FeedCache, PrefetchPlan handoff & 4-tier app audit
+  automate/              TCC-free macOS SystemContext guards, LaunchAgent manager, policy engine, notifications, health gates & rollback
+  config/                TOML config loader, defaults, env overrides & atomic TOML writers
+  engine/                EWMA critical-path DAG scheduler, fail-closed Step.Autonomy & retry runner
+  plist/                 Pure-Go binary (bplist00) & XML plist parser with selective subtree filtering & bomb budgets
+  providers/             Update providers, Brew 7 JWS catalog, CellarGraph, FeedCache, PrefetchPlan & 4-tier app audit
   runner/                Subprocess runner, Touch ID/sudo manager, log secret redactor & lifecycle hooks
-  state/                 Flock single-instance locking, risk classifier, rules.json, daemon-state.json, plan.json, rollbacks & snapshots
-  ui/                    Bubble Tea Step Picker, Live DAG, 7-Tab Report, Autopilot Control Plane, Settings Studio, adaptive themes & 3-tier icons
+  state/                 Flock single-instance locking, CalVer-safe risk classifier, rules, snapshots & history
+  ui/                    Bubble Tea Step Picker, Live DAG, 7-Tab Report, Autopilot, Settings Studio, adaptive themes & 3-tier icons
 ```
 
 ### Runtime Files
@@ -308,22 +380,29 @@ internal/
 - **Config:** `~/.config/macup/config.toml`
 - **State & History:** `~/.local/share/macup/` (`runs/*.json`, `pending.json`, `plan.json`, `rules.json`, `daemon-state.json`, `rollbacks/`, `cache/feeds.json`, `snapshot.json`, `snapshots/`, `Brewfile`, `last-report.md`, `arcade.json`)
 - **Logs:** `~/Library/Logs/macup/` (`macup-*.log`, `daemon.log` auto-rotated at `> 2 MiB`)
-- **LaunchAgent:** `~/Library/LaunchAgents/dev.macup.agent.plist` (only created when Autopilot / `macup schedule install` is enabled)
+- **LaunchAgent:** `~/Library/LaunchAgents/dev.macup.agent.plist` (created only when Autopilot is enabled)
 
----
+</details>
 
-## Development
+<details>
+<summary><strong>Development &amp; testing</strong></summary>
 
 ```zsh
+make fmt       # format Go sources (gofmt -w cmd internal)
 make fmt-check # verify gofmt formatting across cmd/ and internal/
 make vet       # static analysis (go vet ./...)
 make test      # full test suite with race detector (go test -race -count=1 ./...)
 make build     # build stripped local binary at bin/macup
 make install   # atomic install to ~/.local/bin/macup
+make clean     # remove bin/
 ```
+
+</details>
+
+---
 
 ## Security, Contributing & License
 
-- **Security:** Hardened via a full OWASP & macOS AppSec review (pinned SIP system paths, `--` option terminators, SSRF-validated public-HTTPS clients, `0700`/`0600` + `O_NOFOLLOW` local files, plist/Mach-O parser bounds, CWE-150 terminal/Markdown sanitization, expanded secret redaction, and SHA-pinned CI). See [SECURITY.md](SECURITY.md) for the complete security model and vulnerability disclosure policy.
+- **Security:** Hardened via a full OWASP & macOS AppSec audit — SIP-pinned system binary paths, `--` option terminators, `0700`/`0600` + `O_NOFOLLOW` local files, DNS-validated public-HTTPS update feeds, bounded plist/Mach-O parsers, CWE-150 terminal/Markdown sanitization, expanded secret redaction, and SHA-pinned CI. See [SECURITY.md](SECURITY.md) for the complete threat model and disclosure policy.
 - **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
-- **License:** [MIT](LICENSE) © 2026 HMarzban.
+- **License:** [MIT](LICENSE) © 2026 HMarzban · [Homepage](https://hmarzban.github.io/macup/) · [Changelog](CHANGELOG.md)
