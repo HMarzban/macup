@@ -20,11 +20,11 @@
 </div>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/preview.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/preview-light.png" />
-    <img src="docs/preview.png" alt="macup interactive 7-tab terminal report showing parallel macOS updates, attention triage, system health, and a 5-lane timeline" width="100%" />
-  </picture>
+  <a href="https://hmarzban.github.io/macup/demo.mp4">
+    <img src="docs/demo.gif" alt="macup v6.0.0 20-second live terminal walkthrough showing Homebrew install, 5-lane parallel DAG with live step logs, 7-tab report, Autopilot control plane, offline rollback, live adaptive theme switching, and secret arcade" width="100%" />
+  </a>
+  <br />
+  <sub><b>20-second live walkthrough:</b> Install → 5-lane parallel DAG → 7-tab Report → Autopilot &amp; Rollback → Live Adaptive Themes → Secret Arcade · <a href="https://hmarzban.github.io/macup/demo.mp4">Watch full-HD 30fps MP4</a></sub>
 </p>
 
 ---
@@ -124,9 +124,18 @@ macup report --md
 ## Reference
 
 <details>
-<summary><strong>More screenshots (Autopilot, Theme Studio, Live DAG, Step Picker)</strong></summary>
+<summary><strong>More screenshots (Overview Dark/Light, Autopilot, Theme Studio, Live DAG, Step Picker)</strong></summary>
 
 <br />
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/preview.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/preview-light.png" />
+    <img src="docs/preview.png" alt="macup interactive 7-tab terminal report showing parallel macOS updates, attention triage, system health, and a 5-lane timeline" width="100%" />
+  </picture>
+  <br /><sub><b>7-Tab Interactive Report (<code>macup report</code>)</b> — Adaptive Dark/Light Overview, KPI strip, Autopilot Pulse &amp; 5-lane timeline</sub>
+</p>
 
 <table>
   <tr>
