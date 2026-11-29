@@ -12,7 +12,7 @@ This file is the canonical project memory for engineers and AI agents working on
   - Autonomous Autopilot Engine, TCC-free macOS guards, pure-Go `internal/plist`, `CellarGraph`, `FeedCache`/`PrefetchPlan`, APFS CoW + Homebrew 7 Cellar offline rollback, health gates & 3-strike quarantine, Preferences & Theme Studio (6 adaptive themes), 3-tier iconography, and full mouse/trackpad TUI (`37786e0`, `4e19511`).
   - **Smart Context-Aware Footers** & **NEON DAG // SECRET ARCADE 2.0** with smooth 30 FPS sub-column velocity glide steering, mouse click/drag piloting, `f` auto-fire toggle, responsive arena up to `92×34`, Boss Waves, and universal 5× brand emblem unlock (`7cc2e86`, `a7a4712`).
   - **Full Pre-Public OWASP & macOS AppSec Hardening Pass** (`7aba811`, `4218c3a`) with 7 cross-package `security_test.go` suites, SHA-pinned CI/Release/Pages workflows, and `gofmt` CI gate.
-  - **GitHub Pages Single-Viewport Landing Page, Upgraded macOS App Icon, SEO/GEO Package & `README.md` Overhaul** (`bfab332`, `ad5b13c`).
+  - **GitHub Pages Responsive Landing Page, Upgraded macOS App Icon, SEO/GEO Package & `README.md` Overhaul** (`bfab332`, `ad5b13c`, plus navbar Star CTA & `320px–1920px` responsive polish).
 - **Local-Only Folder (`Note/`):** Strictly gitignored (`.gitignore`). Holds local marketing copy and Retina 2× preview archives (`Note/previews/v4.1/`, `v5.1/`, `v5.2-mockup/`, `v6.0/`). **Never `git add Note/`.**
 
 ---
@@ -24,10 +24,11 @@ cmd/macup/               CLI entrypoint & subcommands:
                          main, run, autopilot, rollback, settings, status, schedule,
                          daemon, doctor, diff, audit, adopt, pin, snapshot, init,
                          icons, touchid, completion, exec_actions (+ _test)
-docs/                    GitHub Pages single-viewport landing page (index.html, styles.css,
-                         app.js), upgraded macOS squircle app icon (favicon.svg, icon-512.png,
-                         apple-touch-icon.png), 1200x630 og-image.png, SEO/GEO files
-                         (robots.txt, sitemap.xml, llms.txt, site.webmanifest, .nojekyll),
+docs/                    GitHub Pages responsive single-viewport landing page (index.html,
+                         styles.css, app.js — 320px–1920px, navbar Star CTA, touch swipe &
+                         mobile lightbox dock), upgraded macOS squircle app icon (favicon.svg,
+                         icon-512.png, apple-touch-icon.png), 1200x630 og-image.png, SEO/GEO
+                         files (robots.txt, sitemap.xml, llms.txt, site.webmanifest, .nojekyll),
                          and Retina README preview screenshots (preview*.png)
 .github/workflows/       SHA-pinned CI (ci.yml), GoReleaser release (release.yml), and
                          GitHub Pages deployment (pages.yml)
@@ -95,7 +96,7 @@ internal/
   - Full **Autopilot Engine** (18 background reliability/speed/safety fixes, TCC-free `SystemContext` guards, pure-Go `internal/plist`, `debug/buildinfo`, `CellarGraph`, `FeedCache` + `plan.json` handoff, explainable `RiskTier`/`[]RiskTag` + `--explain`, 5m app-quit APFS CoW pure-`.app` apply, offline Homebrew 7 Cellar rollback + health gates + 3-strike quarantine, zero-spam notifications, `<1ms` split `macup status [--greeting|--prompt]`).
   - **Autopilot Control Plane (`macup autopilot` / `P`)**, **Rollback Inspector (`macup rollback` / `b`)**, collision-free 1-key **Smart Rules** (`z`/`Z`, `t`, `p`, `U`, `m`), **Smart Context-Aware Footers**, **Preferences & Theme Studio (`macup settings` / `S`)** with 6 background-adaptive WCAG themes, 6 custom brand icons, 3-tier universal iconography (`macup icons`), mouse/trackpad support, multi-shell completions (`zsh`/`bash`/`fish`), and **NEON DAG // SECRET ARCADE 2.0** (30 FPS smooth glide steering, mouse drag piloting, `f` auto-fire, responsive arena up to `92×34`, Boss Waves, universal 5× brand emblem unlock).
   - **Full Pre-Public OWASP & macOS AppSec Hardening Pass (`7aba811`, `4218c3a`):** Eliminated Bash `compgen -W` injection, added `--` option terminators (`osascript`, `brew`, `cp`, `codesign`, `go install`, `open`), fixed `bash -c` positional args (`nvm`/`final`/`housekeeping`), eliminated CWD `LookPath` hijacking, pinned SIP system binary paths, hardened `sudo_local` atomic `0444` write & `0700`/`0600` state/config/log perms + `O_NOFOLLOW` symlink checks, fixed `github_pat_` redaction + expanded secret patterns, added SSRF DNS-validated HTTPS client & `GOPRIVATE`/`GONOPROXY` segment matching, added `bplist00`/XML DAG-bomb & recursion caps, added unconditional CWE-150 terminal escape stripping + Markdown escaping, pinned CI/Release/Pages Actions by SHA + separated tests from release tokens, added `gofmt` CI gate, and added 7 cross-package `security_test.go` regression suites.
-  - **GitHub Pages Landing Page, Upgraded App Icon, SEO/GEO Package & `README.md` Overhaul (`bfab332`, `ad5b13c`):** Zero-dependency single-viewport 42/58 splash showcase (`docs/`) live at `https://hmarzban.github.io/macup/`, upgraded geometric macOS squircle icon (`favicon.svg`, `apple-touch-icon.png`, `icon-512.png`), `1200×630` `og-image.png`, JSON-LD + `robots.txt` + `sitemap.xml` + `llms.txt`, SHA-pinned `.github/workflows/pages.yml`, and restructured `README.md`.
+  - **GitHub Pages Responsive Landing Page, Upgraded App Icon, SEO/GEO Package & `README.md` Overhaul (`bfab332`, `ad5b13c` + responsive/Star CTA polish):** Zero-dependency `320px–1920px` splash showcase (`docs/`) live at `https://hmarzban.github.io/macup/` with 42/58 desktop split, centered tablet bento layout, above-the-fold mobile showcase with native-style 4-segment switcher, horizontal swipe navigation, mobile thumb-zone lightbox dock, safe-area insets, dynamic install command overflow fade masks, navbar **Star on GitHub** CTA (auto-hydrating star count once public), upgraded geometric macOS squircle icon (`favicon.svg`, `apple-touch-icon.png`, `icon-512.png`), `1200×630` `og-image.png`, JSON-LD + `robots.txt` + `sitemap.xml` + `llms.txt`, SHA-pinned `.github/workflows/pages.yml`, and restructured `README.md`.
 
 ---
 
@@ -107,6 +108,7 @@ Run before every commit:
 make fmt-check                                  # verify gofmt cleanliness across cmd/ and internal/
 make vet                                        # go vet ./...
 make test                                       # go test -race -count=1 ./...
+node --check docs/app.js                        # syntax-check GitHub Pages landing page script
 wc -l cmd/macup/*.go internal/*/*.go | sort -n  # verify every .go file < 1,000 LOC
 make install && ~/.local/bin/macup --version    # atomic Apple Silicon install + provenance check
 git status --short                              # confirm clean tree & Note/ stays untracked

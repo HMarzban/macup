@@ -78,9 +78,12 @@ const themeBtn = document.getElementById('btn-theme');
 const lightbox = document.getElementById('lightbox');
 const lightboxImg = document.getElementById('lightbox-img');
 const lightboxCaption = document.getElementById('lightbox-caption');
+const lightboxCounter = document.getElementById('lightbox-counter');
 const lightboxClose = document.getElementById('lightbox-close');
 const lightboxPrev = document.getElementById('lightbox-prev');
 const lightboxNext = document.getElementById('lightbox-next');
+
+let suppressStageClickUntil = 0;
 
 function currentMode() {
   return root.dataset.mode === 'light' ? 'light' : 'dark';
@@ -99,6 +102,12 @@ function positionThumb() {
   switcherThumb.style.setProperty('--tw', `${btn.offsetWidth}px`);
 }
 
+function updateLightboxCounter() {
+  if (!lightboxCounter) return;
+  const idx = VIEW_ORDER.indexOf(activeView);
+  lightboxCounter.textContent = `${idx + 1} / ${VIEW_ORDER.length}`;
+}
+
 /* 2. Silky Preview Crossfade + Synchronized Caption */
 function setView(view, animate = true) {
   if (!VIEWS[view]) return;
@@ -111,6 +120,7 @@ function setView(view, animate = true) {
     b.setAttribute('aria-selected', String(b.dataset.view === view));
   });
   positionThumb();
+  updateLightboxCounter();
 
   const applySwap = () => {
     previewImg.src = nextSrc;
@@ -126,6 +136,9 @@ function setView(view, animate = true) {
   };
 
   if (!animate || reducedMotion) {
+    clearTimeout(swapTimer);
+    previewImg.classList.remove('is-swapping');
+    stageCaption.classList.remove('is-swapping');
     applySwap();
     return;
   }
@@ -154,18 +167,35 @@ switcherBtns.forEach((btn) => {
   });
 });
 
-/* 3. Install Method Switcher + Morphing Copy Action */
+/* 3. Install Method Switcher + Scroll Affordance + Morphing Copy Action */
+function updateCmdOverflow() {
+  if (!installCmdEl) return;
+  const maxScroll = installCmdEl.scrollWidth - installCmdEl.clientWidth;
+  if (maxScroll <= 2) {
+    installCmdEl.dataset.overflow = 'none';
+    return;
+  }
+  const atStart = installCmdEl.scrollLeft <= 2;
+  const atEnd = installCmdEl.scrollLeft >= maxScroll - 2;
+  if (atStart) installCmdEl.dataset.overflow = 'right';
+  else if (atEnd) installCmdEl.dataset.overflow = 'left';
+  else installCmdEl.dataset.overflow = 'both';
+}
+
 function setInstallMethod(method) {
   if (!INSTALL_METHODS[method]) return;
   activeMethod = method;
   const spec = INSTALL_METHODS[method];
   installCmdEl.textContent = spec.cmd;
+  installCmdEl.scrollLeft = 0;
   installNoteEl.textContent = spec.note;
   methodBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.method === method)));
   copyBtn.classList.remove('is-copied');
+  requestAnimationFrame(updateCmdOverflow);
 }
 
 methodBtns.forEach((b) => b.addEventListener('click', () => setInstallMethod(b.dataset.method)));
+installCmdEl?.addEventListener('scroll', updateCmdOverflow, { passive: true });
 
 async function copyInstall() {
   const text = INSTALL_METHODS[activeMethod].cmd;
@@ -230,22 +260,66 @@ if (!reducedMotion && previewFrame) {
   });
 }
 
-/* 6. Lightbox with Prev / Next & Keyboard Navigation */
+/* 6. Lightbox with Prev / Next, Body Scroll Lock & Touch Swipe Navigation */
 function openLightbox() {
   const spec = VIEWS[activeView];
   lightboxImg.src = srcForView(activeView);
   lightboxImg.alt = spec.alt;
   lightboxCaption.textContent = spec.caption;
+  updateLightboxCounter();
   lightbox.hidden = false;
+  document.body.classList.add('is-lightbox-open');
   lightboxClose.focus();
 }
 
 function closeLightbox() {
   lightbox.hidden = true;
+  document.body.classList.remove('is-lightbox-open');
   previewFrame.focus();
 }
 
-previewFrame.addEventListener('click', openLightbox);
+function attachHorizontalSwipe(el, onSwipe) {
+  if (!el) return;
+  let startX = 0;
+  let startY = 0;
+  let tracking = false;
+
+  el.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) {
+      tracking = false;
+      return;
+    }
+    startX = e.touches[0].clientX;
+    startY = e.touches[0].clientY;
+    tracking = true;
+  }, { passive: true });
+
+  el.addEventListener('touchcancel', () => { tracking = false; }, { passive: true });
+
+  el.addEventListener('touchend', (e) => {
+    if (!tracking || e.changedTouches.length !== 1) return;
+    tracking = false;
+    const dx = e.changedTouches[0].clientX - startX;
+    const dy = e.changedTouches[0].clientY - startY;
+    if (Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+      onSwipe(dx < 0 ? 1 : -1);
+    }
+  }, { passive: true });
+}
+
+attachHorizontalSwipe(previewFrame, (delta) => {
+  suppressStageClickUntil = performance.now() + 350;
+  stepView(delta);
+});
+
+attachHorizontalSwipe(lightbox, (delta) => {
+  stepView(delta);
+});
+
+previewFrame.addEventListener('click', () => {
+  if (performance.now() < suppressStageClickUntil) return;
+  openLightbox();
+});
 previewFrame.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault();
@@ -288,15 +362,68 @@ function preloadPreviews() {
   });
 }
 
-/* Init */
-setView('overview', false);
-requestAnimationFrame(positionThumb);
-document.fonts?.ready?.then(positionThumb);
-if (typeof ResizeObserver !== 'undefined') {
-  new ResizeObserver(positionThumb).observe(switcher);
+/* 8. Live GitHub Star Count (auto-hydrates once public; silent on localhost/private) */
+function formatStars(n) {
+  if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1).replace(/\.0$/, '')}k`;
+  return String(n);
 }
+
+async function hydrateStarCount() {
+  const host = window.location.hostname;
+  if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1') return;
+  const el = document.getElementById('star-count');
+  if (!el) return;
+
+  const cacheKey = 'macup.ghStars.v1';
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(cacheKey) || 'null');
+    if (cached && Date.now() - cached.ts < 600_000 && cached.count > 0) {
+      el.textContent = formatStars(cached.count);
+      el.hidden = false;
+      return;
+    }
+  } catch (_) {}
+
+  try {
+    const res = await fetch('https://api.github.com/repos/HMarzban/macup', {
+      headers: { Accept: 'application/vnd.github+json' },
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    const count = Number(data?.stargazers_count || 0);
+    if (count > 0) {
+      el.textContent = formatStars(count);
+      el.hidden = false;
+      try { sessionStorage.setItem(cacheKey, JSON.stringify({ count, ts: Date.now() })); } catch (_) {}
+    }
+  } catch (_) {}
+}
+
+/* Init */
+function syncResponsiveMetrics() {
+  positionThumb();
+  updateCmdOverflow();
+}
+
+setView('overview', false);
+requestAnimationFrame(syncResponsiveMetrics);
+document.fonts?.ready?.then(syncResponsiveMetrics);
+if (typeof ResizeObserver !== 'undefined') {
+  const ro = new ResizeObserver(syncResponsiveMetrics);
+  if (switcher) ro.observe(switcher);
+  if (installCmdEl) ro.observe(installCmdEl);
+}
+window.addEventListener('orientationchange', () => {
+  setTimeout(syncResponsiveMetrics, 120);
+});
 if ('requestIdleCallback' in window) {
-  requestIdleCallback(preloadPreviews);
+  requestIdleCallback(() => {
+    preloadPreviews();
+    hydrateStarCount();
+  });
 } else {
-  setTimeout(preloadPreviews, 500);
+  setTimeout(() => {
+    preloadPreviews();
+    hydrateStarCount();
+  }, 500);
 }

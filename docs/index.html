@@ -145,9 +145,11 @@
       <nav class="topnav" aria-label="Primary links">
         <a class="nav-link" href="https://github.com/HMarzban/macup/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">Changelog</a>
         <a class="nav-link" href="https://github.com/HMarzban/macup#readme" target="_blank" rel="noopener noreferrer">Docs</a>
-        <a class="nav-link nav-link--gh" href="https://github.com/HMarzban/macup" target="_blank" rel="noopener noreferrer">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.95c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.95 10.95 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
-          <span>GitHub</span>
+        <a class="nav-link nav-link--star" id="btn-star" href="https://github.com/HMarzban/macup" target="_blank" rel="noopener noreferrer" aria-label="Star macup on GitHub">
+          <svg class="star-gh-icon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.95c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.95 10.95 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+          <span class="star-label">Star<span class="star-label__ext"> on GitHub</span></span>
+          <svg class="star-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+          <span class="star-count" id="star-count" hidden></span>
         </a>
         <button type="button" class="theme-toggle" id="btn-theme" aria-label="Toggle light and dark theme" title="Switch appearance">
           <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
@@ -158,11 +160,11 @@
 
     <!-- Main Single-Viewport Showcase -->
     <main class="hero">
-      <!-- Left: Sculptural Copy + Quiet Install Deck + 3 Pillars -->
-      <section class="hero-copy">
+      <!-- Intro: Sculptural Copy + Quiet Install Deck -->
+      <section class="hero-intro">
         <div class="eyebrow reveal" style="--d:1">
           <span class="eyebrow__dot" aria-hidden="true"></span>
-          <span>macOS 14+ · Apple Silicon &amp; Intel · Open Source</span>
+          <span>macOS 14+ · Apple Silicon &amp; Intel<span class="eyebrow__ext"> · Open Source</span></span>
         </div>
 
         <h1 class="headline reveal" style="--d:2">
@@ -184,7 +186,7 @@
 
           <div class="install-pill" id="install-pill">
             <span class="install-pill__prompt" aria-hidden="true">$</span>
-            <code class="install-pill__cmd" id="install-cmd">brew install HMarzban/tap/macup</code>
+            <code class="install-pill__cmd" id="install-cmd" data-overflow="none">brew install HMarzban/tap/macup</code>
             <button type="button" class="copy-action" id="btn-copy" aria-label="Copy install command">
               <span class="copy-action__state copy-action__state--idle">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
@@ -197,39 +199,9 @@
             </button>
           </div>
         </div>
-
-        <!-- 3 Lean Pillars -->
-        <ul class="highlights reveal" style="--d:5" aria-label="Key capabilities">
-          <li class="highlight">
-            <div class="highlight__head">
-              <svg class="highlight__icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg>
-              <strong>5-lane DAG</strong>
-            </div>
-            <span>Zero-fork parallel updates.</span>
-          </li>
-          <li class="highlight">
-            <div class="highlight__head">
-              <svg class="highlight__icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>
-              <strong>0 MB Autopilot</strong>
-            </div>
-            <span>TCC-free launchd guards.</span>
-          </li>
-          <li class="highlight">
-            <div class="highlight__head">
-              <svg class="highlight__icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-              <strong>Instant rollback</strong>
-            </div>
-            <span>APFS CoW &amp; 7d Cellar kegs.</span>
-          </li>
-        </ul>
-
-        <!-- Quiet Single-Line Ecosystem Strip -->
-        <p class="ecosystems reveal" style="--d:6">
-          <span>Works with</span> Homebrew · nvm · rustup · Go · uv · VS&nbsp;Code · Cursor · OrbStack · App&nbsp;Store
-        </p>
       </section>
 
-      <!-- Right: Larger Studio Mesh Showcase Stage + Guided Switcher -->
+      <!-- Showcase Stage: Studio Mesh + Swipeable Guided Switcher -->
       <section class="hero-stage reveal" style="--d:3" aria-label="macup application previews">
         <div class="stage-canvas" id="preview-frame" data-view="overview" role="button" tabindex="0" aria-label="Expand preview screenshot" title="Click to inspect full size">
           <div class="studio-mesh" aria-hidden="true"></div>
@@ -257,12 +229,45 @@
           <p class="stage-caption" id="stage-caption">7-tab report · 5 parallel lanes, triage &amp; system health</p>
         </div>
       </section>
+
+      <!-- Details: 3 Lean Pillars + Ecosystem Strip -->
+      <section class="hero-details" aria-label="Key capabilities and supported tools">
+        <ul class="highlights reveal" style="--d:5" aria-label="Key capabilities">
+          <li class="highlight">
+            <div class="highlight__head">
+              <svg class="highlight__icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg>
+              <strong>5-lane DAG</strong>
+            </div>
+            <span>Zero-fork parallel updates.</span>
+          </li>
+          <li class="highlight">
+            <div class="highlight__head">
+              <svg class="highlight__icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>
+              <strong>0 MB Autopilot</strong>
+            </div>
+            <span>TCC-free launchd guards.</span>
+          </li>
+          <li class="highlight">
+            <div class="highlight__head">
+              <svg class="highlight__icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+              <strong>Instant rollback</strong>
+            </div>
+            <span>APFS CoW &amp; 7d Cellar kegs.</span>
+          </li>
+        </ul>
+
+        <p class="ecosystems reveal" style="--d:6">
+          <span>Works with</span> Homebrew · nvm · rustup · Go · uv · VS&nbsp;Code · Cursor · OrbStack · App&nbsp;Store
+        </p>
+      </section>
     </main>
 
     <!-- Quiet 1-Line Footer -->
     <footer class="foot reveal" style="--d:6">
       <span class="foot__meta">MIT License · Built in Go for macOS</span>
       <div class="foot__links">
+        <a class="foot__link--mobile" href="https://github.com/HMarzban/macup#readme" target="_blank" rel="noopener noreferrer">Docs</a>
+        <a class="foot__link--mobile" href="https://github.com/HMarzban/macup/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">Changelog</a>
         <a href="https://github.com/HMarzban/homebrew-tap" target="_blank" rel="noopener noreferrer">Homebrew Tap</a>
         <a href="https://github.com/HMarzban/macup/releases/latest" target="_blank" rel="noopener noreferrer">Releases</a>
         <a href="https://github.com/HMarzban/macup/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Security</a>
@@ -273,6 +278,7 @@
 
   <!-- Minimal Full-Screen Lightbox with Prev/Next Navigation -->
   <div class="lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="Expanded macup preview">
+    <span class="lightbox__counter" id="lightbox-counter" aria-live="polite">1 / 4</span>
     <button type="button" class="lightbox__close" id="lightbox-close" aria-label="Close preview">✕</button>
     <button type="button" class="lightbox__nav lightbox__nav--prev" id="lightbox-prev" aria-label="Previous preview">‹</button>
     <figure class="lightbox__figure">
