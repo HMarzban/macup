@@ -12,18 +12,14 @@ import (
 // 1-click tab switching across the underline rail, Settings/Autopilot click controls,
 // and exact click-to-focus / toggle across all 7 tabs (including narrow accordion Attention).
 func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if m.showArcade {
+		m.arcade.HandleMouse(msg, ShellWidth(m.width), m.bodyHeight(), ShellMarginCols(m.width))
+		return m, nil
+	}
 	if msg.Action == tea.MouseActionPress && (msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown) {
 		keyType := tea.KeyUp
 		if msg.Button == tea.MouseButtonWheelDown {
 			keyType = tea.KeyDown
-		}
-		if m.showArcade {
-			if keyType == tea.KeyUp {
-				m.arcade.moveShip(-3)
-			} else {
-				m.arcade.moveShip(3)
-			}
-			return m, nil
 		}
 		if m.showSettings {
 			m.settingsMod.HandleKey(tea.KeyMsg{Type: keyType})
@@ -67,16 +63,6 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	bodyTopY := 4 // 3 top chrome rows + 1 breathing row
 	bodyH := m.bodyHeight()
 
-	if m.showArcade {
-		if relX >= w/2-4 && relX <= w/2+4 {
-			m.arcade.Fire()
-		} else if relX < w/2 {
-			m.arcade.moveShip(-4)
-		} else {
-			m.arcade.moveShip(4)
-		}
-		return m, nil
-	}
 	if m.showSettings {
 		m.settingsMod.width = m.width
 		m.settingsMod.height = m.height

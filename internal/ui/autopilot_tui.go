@@ -274,6 +274,9 @@ func (a AutopilotModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		a.width = msg.Width
 		a.height = msg.Height
+		if a.showArcade {
+			a.arcade.Resize(ShellWidth(a.width), maxInt(12, a.height-7))
+		}
 		return a, nil
 	case arcadeTickMsg:
 		if a.showArcade && msg.seq == a.arcade.seq {
@@ -293,21 +296,7 @@ func (a AutopilotModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case tea.MouseMsg:
 		if a.showArcade {
-			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelUp {
-				a.arcade.moveShip(-3)
-			} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelDown {
-				a.arcade.moveShip(3)
-			} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
-				relX := msg.X - ShellMarginCols(a.width)
-				w := ShellWidth(a.width)
-				if relX >= w/2-4 && relX <= w/2+4 {
-					a.arcade.Fire()
-				} else if relX < w/2 {
-					a.arcade.moveShip(-4)
-				} else {
-					a.arcade.moveShip(4)
-				}
-			}
+			a.arcade.HandleMouse(msg, ShellWidth(a.width), maxInt(12, a.height-7), ShellMarginCols(a.width))
 			return a, nil
 		}
 		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
@@ -316,6 +305,7 @@ func (a AutopilotModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				unlock, hint := a.brandTap.tap(a.theme.Icons.Brand)
 				if unlock {
 					a.arcade = NewArcadeGame()
+					a.arcade.Resize(ShellWidth(a.width), maxInt(12, a.height-7))
 					a.arcade.seq++
 					a.showArcade = true
 					a.statusMsg = ""
@@ -635,13 +625,7 @@ func (a AutopilotModel) View() string {
 	if a.showArcade {
 		top := RenderShellMasthead(t, config.Version, IconPrefix(t.Icons.Brand, "SECRET ARCADE"), t.PillPar, "", a.arcade.rankTitle(), w)
 		body := a.arcade.Render(w, bodyH, t)
-		right := kh("Esc", "back to autopilot")
-		pauseLbl := "pause"
-		if a.arcade.paused {
-			pauseLbl = "resume"
-		}
-		left := FitKeyHints([]string{kh("←/→ a/d", "steer"), kha("Space/↑", "fire"), kh("p", pauseLbl), kh("r", "restart")}, maxInt(16, w-lipgloss.Width(right)-3))
-		foot := RenderShellFooter(t, left, right, w)
+		foot := a.arcade.RenderFooter(t, "back to autopilot", w)
 		return ShellMargin(top+"\n"+RenderRule(t, w)+"\n\n"+body+"\n\n"+foot, a.width)
 	}
 	top := RenderShellMasthead(t, config.Version, IconPrefix(t.Icons.Autopilot, "AUTOPILOT "+pill), pillS, "", a.snap.Cadence, w)

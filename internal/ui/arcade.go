@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -12,10 +13,9 @@ import (
 
 	"github.com/HMarzban/macup/internal/state"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 )
 
-// arcadeTickMsg advances the hidden NEON DAG mini-game frame by 1 step.
+// arcadeTickMsg advances the hidden NEON DAG mini-game frame by 1 step (~30 FPS).
 type arcadeTickMsg struct{ seq int }
 
 type arcadeItemKind int
@@ -68,31 +68,39 @@ type arcadeSave struct {
 // the top-left custom brand emblem 5 times (in macup report, settings, or autopilot)
 // or typing "arcade" in the : Command Palette.
 type ArcadeGame struct {
-	arenaW       int
-	arenaH       int
-	shipX        int
-	items        []arcadeItem
-	lasers       []arcadeLaser
-	bursts       []arcadeBurst
-	boss         arcadeBoss
-	lastBossWave int
-	fireCooldown int
-	score        int
-	highScore    int
-	bestWave     int
-	bossesSlain  int
-	shields      int
-	combo        int
-	overdrive    int // ticks of twin-beam 2x score boost remaining
-	tick         int
-	seq          int
-	paused       bool
-	gameOver     bool
-	rng          *rand.Rand
-	savePath     string
+	arenaW        int
+	arenaH        int
+	shipX         int
+	shipPos       float64
+	shipVel       float64
+	mouseTarget   float64 // < 0 when inactive; smooth glide target when mouse clicked/dragged
+	autoFire      bool
+	invulnTicks   int
+	fallAccum     float64
+	spawnAccum    float64
+	bossMoveAccum float64
+	items         []arcadeItem
+	lasers        []arcadeLaser
+	bursts        []arcadeBurst
+	boss          arcadeBoss
+	lastBossWave  int
+	fireCooldown  int
+	score         int
+	highScore     int
+	bestWave      int
+	bossesSlain   int
+	shields       int
+	combo         int
+	overdrive     int // ticks of twin-beam 2x score boost remaining
+	tick          int
+	seq           int
+	paused        bool
+	gameOver      bool
+	rng           *rand.Rand
+	savePath      string
 }
 
-// NewArcadeGame initializes a fresh NEON DAG 2.0 session and loads persistent high scores.
+// NewArcadeGame initializes a fresh NEON DAG session and loads persistent high scores.
 func NewArcadeGame() ArcadeGame {
 	savePath := ""
 	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" && filepath.IsAbs(xdg) {
@@ -101,24 +109,72 @@ func NewArcadeGame() ArcadeGame {
 		savePath = filepath.Join(home, ".local", "share", "macup", "arcade.json")
 	}
 	g := ArcadeGame{
-		arenaW:   58,
-		arenaH:   15,
-		shipX:    29,
-		shields:  3,
-		rng:      rand.New(rand.NewSource(time.Now().UnixNano())),
-		savePath: savePath,
+		arenaW:      76,
+		arenaH:      22,
+		shipX:       38,
+		shipPos:     38,
+		mouseTarget: -1,
+		shields:     3,
+		rng:         rand.New(rand.NewSource(time.Now().UnixNano())),
+		savePath:    savePath,
 	}
 	g.loadHighScore()
 	g.seedInitialWave()
 	return g
 }
 
+// Resize adapts the arena width and height to the live terminal viewport while
+// keeping the ship and active entities proportionally clamped inside bounds.
+func (g *ArcadeGame) Resize(shellW, bodyH int) {
+	if shellW <= 0 || bodyH <= 0 {
+		return
+	}
+	_, newW, newH := arcadeModalDims(shellW, bodyH)
+	if newW == g.arenaW && newH == g.arenaH {
+		return
+	}
+	oldW := g.arenaW
+	if oldW <= 0 {
+		oldW = newW
+	}
+	ratio := g.shipPos / float64(oldW)
+	g.arenaW = newW
+	g.arenaH = newH
+	g.shipPos = clampFloat(ratio*float64(newW), 2, float64(newW-3))
+	g.shipX = int(math.Round(g.shipPos))
+	if g.mouseTarget >= 0 {
+		g.mouseTarget = clampFloat(g.mouseTarget, 2, float64(newW-3))
+	}
+	if g.boss.active {
+		g.boss.x = minInt(maxInt(6, g.boss.x), maxInt(6, newW-7))
+	}
+	maxItemY := maxInt(1, newH-3)
+	for i := range g.items {
+		g.items[i].x = minInt(maxInt(2, g.items[i].x), newW-3)
+		if g.items[i].y > maxItemY {
+			g.items[i].y = maxItemY
+		}
+	}
+	for i := range g.lasers {
+		g.lasers[i].x = minInt(maxInt(1, g.lasers[i].x), newW-2)
+		if g.lasers[i].y > maxItemY {
+			g.lasers[i].y = maxItemY
+		}
+	}
+	if g.tick == 0 && g.score == 0 {
+		g.shipX = newW / 2
+		g.shipPos = float64(g.shipX)
+		g.seedInitialWave()
+	}
+}
+
 func (g *ArcadeGame) seedInitialWave() {
+	mid := g.arenaW / 2
 	g.items = []arcadeItem{
-		{x: g.arenaW/2 - 14, y: 2, kind: itemFormula},
-		{x: g.arenaW/2 + 12, y: 1, kind: itemCask},
-		{x: g.arenaW / 2, y: 0, kind: itemBoost},
-		{x: g.arenaW/2 - 5, y: 3, kind: itemBroken},
+		{x: maxInt(3, mid-18), y: 2, kind: itemFormula},
+		{x: minInt(g.arenaW-4, mid+16), y: 1, kind: itemCask},
+		{x: mid, y: 0, kind: itemBoost},
+		{x: maxInt(3, mid-7), y: 4, kind: itemBroken},
 	}
 }
 
@@ -177,7 +233,14 @@ func (g *ArcadeGame) reset() {
 	g.boss = arcadeBoss{}
 	g.lastBossWave = 0
 	g.fireCooldown = 0
+	g.invulnTicks = 0
+	g.fallAccum = 0
+	g.spawnAccum = 0
+	g.bossMoveAccum = 0
 	g.shipX = g.arenaW / 2
+	g.shipPos = float64(g.shipX)
+	g.shipVel = 0
+	g.mouseTarget = -1
 	g.score = 0
 	g.shields = 3
 	g.combo = 0
@@ -207,29 +270,75 @@ func (g ArcadeGame) rankTitle() string {
 	}
 }
 
+// tickCmd schedules a smooth ~30 FPS (33ms) simulation tick so ship steering,
+// plasma beams, and parallax feel fluid across macOS terminals.
 func (g ArcadeGame) tickCmd() tea.Cmd {
 	seq := g.seq
-	interval := 82 * time.Millisecond
-	if w := g.wave(); w > 1 {
-		step := time.Duration(minInt(w-1, 6)) * 5 * time.Millisecond
-		interval -= step
-	}
-	return tea.Tick(interval, func(time.Time) tea.Msg {
+	return tea.Tick(33*time.Millisecond, func(time.Time) tea.Msg {
 		return arcadeTickMsg{seq: seq}
 	})
 }
 
-func (g *ArcadeGame) moveShip(delta int) {
+func clampFloat(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// Steer applies immediate 1-column precision plus smooth glide momentum in dir (-1 left, +1 right),
+// masking OS key-repeat delay while reversing instantly with zero slippery overshoot.
+func (g *ArcadeGame) Steer(dir int, dash bool) {
+	if g.paused || g.gameOver || dir == 0 {
+		return
+	}
+	g.mouseTarget = -1
+	fdir := float64(dir)
+	// Instant direction reversal (zero icy drift)
+	if (fdir < 0 && g.shipVel > 0) || (fdir > 0 && g.shipVel < 0) {
+		g.shipVel = 0
+	}
+	if dash {
+		g.shipPos += fdir * 2.0
+		g.shipVel = fdir * 2.4
+	} else {
+		g.shipPos += fdir * 1.0
+		targetVel := g.shipVel + fdir*0.85
+		if math.Abs(targetVel) < 1.05 {
+			targetVel = fdir * 1.05
+		}
+		g.shipVel = clampFloat(targetVel, -1.65, 1.65)
+	}
+	g.syncShipBounds()
+}
+
+// Brake halts glide momentum immediately for pinpoint aiming.
+func (g *ArcadeGame) Brake() {
 	if g.paused || g.gameOver {
 		return
 	}
-	g.shipX += delta
-	if g.shipX < 2 {
-		g.shipX = 2
+	g.shipVel = 0
+	g.mouseTarget = -1
+}
+
+func (g *ArcadeGame) syncShipBounds() {
+	minX := 2.0
+	maxX := float64(maxInt(2, g.arenaW-3))
+	if g.shipPos <= minX {
+		g.shipPos = minX
+		if g.shipVel < 0 {
+			g.shipVel = 0
+		}
+	} else if g.shipPos >= maxX {
+		g.shipPos = maxX
+		if g.shipVel > 0 {
+			g.shipVel = 0
+		}
 	}
-	if g.shipX > g.arenaW-3 {
-		g.shipX = g.arenaW - 3
-	}
+	g.shipX = int(math.Round(g.shipPos))
 }
 
 // Fire launches a plasma beam (or twin wing beams during 2x overdrive!) straight upward.
@@ -243,10 +352,45 @@ func (g *ArcadeGame) Fire() {
 			arcadeLaser{x: maxInt(1, g.shipX-1), y: shipRow - 1},
 			arcadeLaser{x: minInt(g.arenaW-2, g.shipX+1), y: shipRow - 1},
 		)
-		g.fireCooldown = 1
+		g.fireCooldown = 3
 	} else {
 		g.lasers = append(g.lasers, arcadeLaser{x: g.shipX, y: shipRow - 1})
-		g.fireCooldown = 2
+		g.fireCooldown = 5
+	}
+}
+
+// HandleMouse maps clicks, click-and-drag motion, right-click fire, and wheel scrolls
+// onto exact arena coordinates for effortless pointer piloting across all hosts.
+func (g *ArcadeGame) HandleMouse(msg tea.MouseMsg, shellW, bodyH, marginCols int) {
+	if g.paused || g.gameOver {
+		return
+	}
+	if msg.Action == tea.MouseActionPress {
+		switch msg.Button {
+		case tea.MouseButtonWheelUp, tea.MouseButtonWheelLeft:
+			g.Steer(-1, false)
+			return
+		case tea.MouseButtonWheelDown, tea.MouseButtonWheelRight:
+			g.Steer(1, false)
+			return
+		case tea.MouseButtonRight:
+			g.Fire()
+			return
+		}
+	}
+	isLeftPress := msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft
+	isLeftDrag := msg.Action == tea.MouseActionMotion && msg.Button == tea.MouseButtonLeft
+	if !isLeftPress && !isLeftDrag {
+		return
+	}
+	modalW, _, _ := arcadeModalDims(shellW, bodyH)
+	padLeft := maxInt(0, (shellW-modalW)/2)
+	arenaLeft := marginCols + padLeft + 3 // 1 border + 2 inner padding
+	col := clampFloat(float64(msg.X-arenaLeft), 2, float64(maxInt(2, g.arenaW-3)))
+	g.mouseTarget = col
+	g.shipVel = 0
+	if isLeftPress {
+		g.Fire()
 	}
 }
 
@@ -261,11 +405,21 @@ func (g *ArcadeGame) HandleKey(msg tea.KeyMsg) (closed bool, quitApp bool) {
 		g.persistHighScore()
 		return true, true
 	case "left", "a", "h":
-		g.moveShip(-3)
+		g.Steer(-1, false)
 	case "right", "d", "l":
-		g.moveShip(3)
+		g.Steer(1, false)
+	case "shift+left", "A", "H":
+		g.Steer(-1, true)
+	case "shift+right", "D", "L":
+		g.Steer(1, true)
+	case "down", "s", "j":
+		g.Brake()
 	case " ", "up", "w", "k":
 		g.Fire()
+	case "f":
+		if !g.gameOver {
+			g.autoFire = !g.autoFire
+		}
 	case "p":
 		if !g.gameOver {
 			g.paused = !g.paused
@@ -279,7 +433,7 @@ func (g *ArcadeGame) HandleKey(msg tea.KeyMsg) (closed bool, quitApp bool) {
 func (g *ArcadeGame) spawnBoss(wave int) {
 	names := []string{"STALE LOCK", "KERNEL PANIC", "DYLD HYDRA", "ZOMBIE CASK"}
 	name := names[(wave/3)%len(names)]
-	hp := 10 + (wave/3)*4
+	hp := 12 + (wave/3)*5
 	g.boss = arcadeBoss{
 		active: true,
 		x:      g.arenaW / 2,
@@ -289,14 +443,14 @@ func (g *ArcadeGame) spawnBoss(wave int) {
 		name:   name,
 	}
 	g.lastBossWave = wave
-	g.bursts = append(g.bursts, arcadeBurst{x: g.arenaW / 2, y: 3, ttl: 10, text: "BOSS: " + name, good: false})
+	g.bursts = append(g.bursts, arcadeBurst{x: g.arenaW / 2, y: 3, ttl: 24, text: "BOSS: " + name, good: false})
 }
 
 func isHazardKind(k arcadeItemKind) bool {
 	return k == itemBroken || k == itemLocked || k == itemBossBolt
 }
 
-// Step advances the NEON DAG 2.0 simulation by one tick (lasers, boss, items, bursts).
+// Step advances the NEON DAG simulation by one ~30 FPS frame (ship glide, lasers, boss, items, bursts).
 func (g *ArcadeGame) Step() {
 	if g.paused || g.gameOver {
 		return
@@ -308,11 +462,41 @@ func (g *ArcadeGame) Step() {
 	if g.fireCooldown > 0 {
 		g.fireCooldown--
 	}
+	if g.invulnTicks > 0 {
+		g.invulnTicks--
+	}
 	if g.boss.hitTTL > 0 {
 		g.boss.hitTTL--
 	}
 
-	// Age particle bursts
+	// 1. Smooth ship physics (mouse glide target or keyboard velocity with ease-out damping)
+	if g.mouseTarget >= 0 {
+		diff := g.mouseTarget - g.shipPos
+		if math.Abs(diff) <= 0.45 {
+			g.shipPos = g.mouseTarget
+			g.shipVel = 0
+			g.mouseTarget = -1
+		} else {
+			step := clampFloat(diff*0.35, -2.2, 2.2)
+			g.shipVel = step
+			g.shipPos += step
+		}
+		g.syncShipBounds()
+	} else if g.shipVel != 0 {
+		g.shipPos += g.shipVel
+		g.shipVel *= 0.78
+		if math.Abs(g.shipVel) < 0.10 {
+			g.shipVel = 0
+		}
+		g.syncShipBounds()
+	}
+
+	// Optional auto-fire
+	if g.autoFire && g.fireCooldown == 0 {
+		g.Fire()
+	}
+
+	// 2. Age particle bursts
 	keptBursts := g.bursts[:0]
 	for _, b := range g.bursts {
 		b.ttl--
@@ -322,14 +506,16 @@ func (g *ArcadeGame) Step() {
 	}
 	g.bursts = keptBursts
 
-	// Trigger boss on every 3rd wave (3, 6, 9, ...)
+	// 3. Trigger boss on every 3rd wave (3, 6, 9, ...)
 	if w := g.wave(); !g.boss.active && w >= 3 && w%3 == 0 && w > g.lastBossWave {
 		g.spawnBoss(w)
 	}
 
-	// Move boss horizontally and fire slow warning bolts
+	// 4. Move boss smoothly and fire readable warning bolts
 	if g.boss.active {
-		if g.tick%2 == 0 {
+		g.bossMoveAccum += 0.28 + float64(minInt(g.wave()/3, 4))*0.04
+		if g.bossMoveAccum >= 1.0 {
+			g.bossMoveAccum -= 1.0
 			g.boss.x += g.boss.dir
 			if g.boss.x <= 6 {
 				g.boss.x = 6
@@ -339,15 +525,15 @@ func (g *ArcadeGame) Step() {
 				g.boss.dir = -1
 			}
 		}
-		if g.tick%9 == 0 {
+		if g.tick%24 == 0 {
 			g.items = append(g.items, arcadeItem{x: g.boss.x, y: 2, kind: itemBossBolt})
 		}
 	}
 
-	// Advance player plasma lasers upward & test collisions against hazards & boss!
+	// 5. Advance player plasma lasers upward (1 row/tick at 30 FPS — crisp & zero row-skipping!)
 	var liveLasers []arcadeLaser
 	for _, lz := range g.lasers {
-		lz.y -= 2
+		lz.y--
 		if lz.y < 0 {
 			continue
 		}
@@ -358,8 +544,8 @@ func (g *ArcadeGame) Step() {
 				dmg = 2
 			}
 			g.boss.hp -= dmg
-			g.boss.hitTTL = 2
-			g.bursts = append(g.bursts, arcadeBurst{x: lz.x, y: 2, ttl: 3, text: "*", good: true})
+			g.boss.hitTTL = 4
+			g.bursts = append(g.bursts, arcadeBurst{x: lz.x, y: 2, ttl: 7, text: "*", good: true})
 			if g.boss.hp <= 0 {
 				g.boss.active = false
 				g.bossesSlain++
@@ -368,8 +554,7 @@ func (g *ArcadeGame) Step() {
 				if g.shields < 3 {
 					g.shields++
 				}
-				g.bursts = append(g.bursts, arcadeBurst{x: g.boss.x, y: 2, ttl: 10, text: fmt.Sprintf("+%d +HP!", pts), good: true})
-				// Clear boss bolts on kill
+				g.bursts = append(g.bursts, arcadeBurst{x: g.boss.x, y: 2, ttl: 24, text: fmt.Sprintf("+%d +HP!", pts), good: true})
 				var clean []arcadeItem
 				for _, it := range g.items {
 					if it.kind != itemBossBolt {
@@ -402,7 +587,7 @@ func (g *ArcadeGame) Step() {
 				}
 				g.score += pts
 				g.combo++
-				g.bursts = append(g.bursts, arcadeBurst{x: it.x, y: maxInt(1, it.y), ttl: 5, text: label, good: true})
+				g.bursts = append(g.bursts, arcadeBurst{x: it.x, y: maxInt(1, it.y), ttl: 14, text: label, good: true})
 				g.items = append(g.items[:i], g.items[i+1:]...)
 				consumed = true
 				if g.score > g.highScore {
@@ -417,71 +602,86 @@ func (g *ArcadeGame) Step() {
 	}
 	g.lasers = liveLasers
 
-	// Advance falling objects & evaluate ship catches/collisions (ship sits on arenaH-2 above neon skyline!)
-	shipRow := g.arenaH - 2
-	kept := g.items[:0]
-	for _, it := range g.items {
-		it.y++
-		if it.y >= shipRow {
-			hit := it.x >= g.shipX-2 && it.x <= g.shipX+2
-			if hit {
-				switch it.kind {
-				case itemFormula:
-					g.combo++
-					pts := 10 * g.mult()
-					g.score += pts
-					g.bursts = append(g.bursts, arcadeBurst{x: it.x, y: shipRow - 1, ttl: 5, text: fmt.Sprintf("+%d", pts), good: true})
-				case itemCask:
-					g.combo++
-					pts := 25 * g.mult()
-					g.score += pts
-					g.bursts = append(g.bursts, arcadeBurst{x: it.x, y: shipRow - 1, ttl: 6, text: fmt.Sprintf("+%d", pts), good: true})
-				case itemBoost:
-					g.combo += 2
-					pts := 50 * g.mult()
-					g.score += pts
-					g.overdrive = 50
-					var clean []arcadeItem
-					for _, rem := range kept {
-						if !isHazardKind(rem.kind) {
-							clean = append(clean, rem)
+	// 6. Advance falling objects at a comfortable, fair wave-scaled speed
+	fallRate := 0.20 + float64(minInt(g.wave()-1, 7))*0.025
+	g.fallAccum += fallRate
+	fallRows := 0
+	for g.fallAccum >= 1.0 {
+		g.fallAccum -= 1.0
+		fallRows++
+	}
+	if fallRows > 0 {
+		shipRow := g.arenaH - 2
+		kept := g.items[:0]
+		for _, it := range g.items {
+			it.y += fallRows
+			if it.y >= shipRow {
+				// Forgiving catch radius (+/-3) for friendly items; honest hull radius (+/-2) for hazards
+				if !isHazardKind(it.kind) && it.x >= g.shipX-3 && it.x <= g.shipX+3 {
+					switch it.kind {
+					case itemFormula:
+						g.combo++
+						pts := 10 * g.mult()
+						g.score += pts
+						g.bursts = append(g.bursts, arcadeBurst{x: it.x, y: shipRow - 1, ttl: 14, text: fmt.Sprintf("+%d", pts), good: true})
+					case itemCask:
+						g.combo++
+						pts := 25 * g.mult()
+						g.score += pts
+						g.bursts = append(g.bursts, arcadeBurst{x: it.x, y: shipRow - 1, ttl: 16, text: fmt.Sprintf("+%d", pts), good: true})
+					case itemBoost:
+						g.combo += 2
+						pts := 50 * g.mult()
+						g.score += pts
+						g.overdrive = 135
+						var clean []arcadeItem
+						for _, rem := range kept {
+							if !isHazardKind(rem.kind) {
+								clean = append(clean, rem)
+							}
 						}
+						kept = clean
+						g.bursts = append(g.bursts, arcadeBurst{x: g.shipX, y: shipRow - 2, ttl: 22, text: "2x TWIN!", good: true})
 					}
-					kept = clean
-					g.bursts = append(g.bursts, arcadeBurst{x: g.shipX, y: shipRow - 2, ttl: 8, text: "2x TWIN!", good: true})
-				case itemBroken, itemLocked, itemBossBolt:
+					if g.score > g.highScore {
+						g.highScore = g.score
+					}
+				} else if isHazardKind(it.kind) && g.invulnTicks == 0 && it.x >= g.shipX-2 && it.x <= g.shipX+2 {
 					g.combo = 0
 					g.shields--
-					g.bursts = append(g.bursts, arcadeBurst{x: it.x, y: shipRow - 1, ttl: 6, text: "HIT!", good: false})
+					g.invulnTicks = 28
+					g.bursts = append(g.bursts, arcadeBurst{x: it.x, y: shipRow - 1, ttl: 16, text: "HIT!", good: false})
 					if g.shields <= 0 {
 						g.gameOver = true
 						g.persistHighScore()
 					}
 				}
-				if g.score > g.highScore {
-					g.highScore = g.score
-				}
+				continue
 			}
-			continue
+			kept = append(kept, it)
 		}
-		kept = append(kept, it)
+		g.items = kept
 	}
-	g.items = kept
 
-	// Spawn rate scales smoothly with wave
-	spawnEvery := maxInt(2, 5-minInt(g.wave()-1, 3))
-	if g.tick%spawnEvery == 0 && !g.gameOver {
-		x := 2 + g.rng.Intn(g.arenaW-4)
+	// 7. Spawn rate scales smoothly with wave & arena width
+	spawnRate := 0.085 + float64(minInt(g.wave()-1, 6))*0.015
+	if g.arenaW >= 78 {
+		spawnRate *= 1.15
+	}
+	g.spawnAccum += spawnRate
+	if g.spawnAccum >= 1.0 && !g.gameOver {
+		g.spawnAccum -= 1.0
+		x := 2 + g.rng.Intn(maxInt(1, g.arenaW-4))
 		roll := g.rng.Intn(100)
 		var kind arcadeItemKind
 		switch {
-		case roll < 35:
+		case roll < 36:
 			kind = itemFormula
-		case roll < 56:
+		case roll < 58:
 			kind = itemCask
-		case roll < 64:
+		case roll < 66:
 			kind = itemBoost
-		case roll < 84:
+		case roll < 85:
 			kind = itemBroken
 		default:
 			kind = itemLocked
@@ -500,311 +700,6 @@ func (g ArcadeGame) mult() int {
 		m *= 2
 	}
 	return m
-}
-
-// Render draws the NEON DAG 2.0 mini-game card centered inside w x bodyH.
-func (g ArcadeGame) Render(w, bodyH int, theme Theme) string {
-	ascii := theme.IsASCII()
-	ic := theme.Icons
-
-	modalW := minInt(w, g.arenaW+8)
-	if modalW < 54 {
-		modalW = minInt(w, 54)
-	}
-	iw := CardInnerWidth(modalW, theme)
-	if iw < 30 {
-		msg := []string{
-			theme.YellowB.Render("Terminal too narrow for NEON DAG Arcade."),
-			theme.Dim.Render("Widen terminal to at least 42 columns (Esc to close)."),
-		}
-		return RenderTitledCard(IconPrefix(ic.Brand, "NEON DAG // SECRET ARCADE"), "narrow", msg, maxInt(24, modalW), 0, theme.BorderFocus, theme.BorderFocusC, theme)
-	}
-	aw := minInt(g.arenaW, iw)
-
-	grid := make([][]string, g.arenaH)
-	for r := 0; r < g.arenaH; r++ {
-		grid[r] = make([]string, aw)
-		for c := 0; c < aw; c++ {
-			grid[r][c] = " "
-		}
-	}
-
-	// Drifting dusk stars
-	starCh := "·"
-	if ascii {
-		starCh = "."
-	}
-	for r := 1; r < g.arenaH-3; r += 3 {
-		col := (r*17 + g.tick/4) % aw
-		grid[r][col] = theme.Hairline.Render(starCh)
-	}
-
-	// Animated warm-neon cyberpunk skyline silhouette along bottom row (arenaH-1)
-	skyGlyphs := []rune("▁▂▄▃▆▂▅▃▁▄▂▇▃▅▁▂▃▆▂▄▁▅▃▂")
-	if ascii {
-		skyGlyphs = []rune("._^=-_#=_^.-=#_^-_.=^#_.")
-	}
-	skyRow := g.arenaH - 1
-	shift := (g.tick / 3) % len(skyGlyphs)
-	for c := 0; c < aw; c++ {
-		ch := string(skyGlyphs[(c+shift)%len(skyGlyphs)])
-		grid[skyRow][c] = theme.Hairline.Render(ch)
-	}
-
-	// Boss mothership on row 1
-	if g.boss.active {
-		bx := minInt(maxInt(5, g.boss.x), aw-6)
-		body := "╠═[BOSS]═╣"
-		if ascii {
-			body = "<=[BOSS]=>"
-		}
-		bSty := theme.RedBold
-		if g.boss.hitTTL > 0 {
-			bSty = theme.YellowB
-		}
-		startX := bx - len([]rune(body))/2
-		for i, ch := range []rune(body) {
-			if startX+i >= 0 && startX+i < aw {
-				grid[1][startX+i] = bSty.Render(string(ch))
-			}
-		}
-	}
-
-	// Player plasma beams
-	beamCh := "┃"
-	if ascii {
-		beamCh = "|"
-	}
-	beamSty := theme.Title
-	if g.overdrive > 0 {
-		beamSty = theme.YellowB
-	}
-	for _, lz := range g.lasers {
-		if lz.y >= 0 && lz.y < skyRow && lz.x >= 0 && lz.x < aw {
-			grid[lz.y][lz.x] = beamSty.Render(beamCh)
-		}
-	}
-
-	// Falling items & hazards
-	for _, it := range g.items {
-		if it.y < 0 || it.y >= skyRow || it.x < 0 || it.x >= aw {
-			continue
-		}
-		switch it.kind {
-		case itemFormula:
-			ch := ic.KPIUpdates
-			if ascii || ch == "" {
-				ch = "^"
-			}
-			grid[it.y][it.x] = theme.GreenBold.Render(ch)
-		case itemCask:
-			ch := ic.Package
-			if ascii || ch == "" {
-				ch = "#"
-			}
-			grid[it.y][it.x] = theme.Cyan.Render(ch)
-		case itemBoost:
-			ch := "\uF0E7"
-			if theme.IconMode == IconUnicode {
-				ch = "↯"
-			} else if ascii {
-				ch = "*"
-			}
-			grid[it.y][it.x] = theme.YellowB.Render(ch)
-		case itemBroken:
-			ch := ic.StatusFail
-			if ascii || len([]rune(ch)) > 1 {
-				ch = "X"
-			}
-			grid[it.y][it.x] = theme.RedBold.Render(ch)
-		case itemLocked:
-			ch := ic.StatusWarn
-			if ascii || len([]rune(ch)) > 1 {
-				ch = "!"
-			}
-			grid[it.y][it.x] = theme.Yellow.Render(ch)
-		case itemBossBolt:
-			ch := "▼"
-			if ascii {
-				ch = "v"
-			}
-			grid[it.y][it.x] = theme.RedBold.Render(ch)
-		}
-	}
-
-	// Ship on arenaH-2 + glowing thruster pulse on skyline row directly below ship!
-	sx := minInt(maxInt(2, g.shipX), aw-3)
-	shipRow := g.arenaH - 2
-	shipGlyph := ic.Brand
-	if shipGlyph == "" || len([]rune(shipGlyph)) > 1 {
-		shipGlyph = "*"
-	}
-	wingL, wingR := "╰", "╯"
-	if ascii {
-		wingL, wingR = "<", ">"
-	}
-	shipSty := theme.Title
-	if g.overdrive > 0 {
-		shipSty = theme.YellowB
-	}
-	grid[shipRow][sx-2] = theme.Magenta.Render(wingL)
-	grid[shipRow][sx-1] = shipSty.Render("─")
-	grid[shipRow][sx] = shipSty.Render(shipGlyph)
-	grid[shipRow][sx+1] = shipSty.Render("─")
-	grid[shipRow][sx+2] = theme.Magenta.Render(wingR)
-	if ascii {
-		grid[shipRow][sx-1] = "="
-		grid[shipRow][sx+1] = "="
-	}
-	thrustCh := "╽"
-	if g.tick%2 == 0 {
-		thrustCh = "∙"
-	}
-	if ascii {
-		thrustCh = ":"
-		if g.tick%2 == 0 {
-			thrustCh = "."
-		}
-	}
-	grid[skyRow][sx] = shipSty.Render(thrustCh)
-
-	// Floating bursts
-	for _, b := range g.bursts {
-		if b.y < 0 || b.y >= skyRow {
-			continue
-		}
-		startX := minInt(maxInt(0, b.x-len(b.text)/2), aw-len(b.text))
-		sty := theme.GreenBold
-		if !b.good {
-			sty = theme.RedBold
-		}
-		for i, ch := range b.text {
-			if startX+i >= 0 && startX+i < aw {
-				grid[b.y][startX+i] = sty.Render(string(ch))
-			}
-		}
-	}
-
-	// HUD row
-	heart := "\uF004"
-	if theme.IconMode == IconUnicode {
-		heart = "♥"
-	} else if ascii {
-		heart = "+"
-	}
-	var shBits []string
-	for i := 0; i < 3; i++ {
-		if i < g.shields {
-			shBits = append(shBits, theme.RedBold.Render(heart))
-		} else {
-			shBits = append(shBits, theme.Hairline.Render(heart))
-		}
-	}
-	hudLeft := fmt.Sprintf("%s %s  %s %s  %s %s",
-		theme.Dim.Render("SCORE"), theme.HeroValue.Render(fmt.Sprintf("%04d", g.score)),
-		theme.Dim.Render("BEST"), theme.YellowB.Render(fmt.Sprintf("%04d", g.highScore)),
-		theme.Dim.Render("WAVE"), theme.Cyan.Render(fmt.Sprintf("%d", g.wave())),
-	)
-	hudRight := strings.Join(shBits, " ")
-	if g.overdrive > 0 {
-		hudRight = theme.RenderPill(SanitizeText("2× TWIN BEAM", ascii), theme.PillWarn) + "  " + hudRight
-	} else if g.mult() > 1 {
-		hudRight = theme.RenderPill(SanitizeText(fmt.Sprintf("×%d COMBO", g.mult()), ascii), theme.PillPar) + "  " + hudRight
-	}
-
-	var lines []string
-	lines = append(lines, FitLineLeftRight(hudLeft, hudRight, iw))
-	if g.boss.active {
-		barW := 16
-		filled := (g.boss.hp * barW) / maxInt(1, g.boss.maxHP)
-		if filled < 1 && g.boss.hp > 0 {
-			filled = 1
-		}
-		fillCh, emptyCh := "█", "░"
-		if ascii {
-			fillCh, emptyCh = "#", "-"
-		}
-		hpBar := theme.RedBold.Render(strings.Repeat(fillCh, filled)) + theme.Hairline.Render(strings.Repeat(emptyCh, barW-filled))
-		lines = append(lines, FitLineLeftRight(theme.RedBold.Render("BOSS: "+g.boss.name), hpBar, iw))
-	} else {
-		lines = append(lines, RenderHairline(theme, iw))
-	}
-
-	for r := 0; r < g.arenaH; r++ {
-		rowStr := strings.Join(grid[r], "")
-		if g.paused && r == g.arenaH/2 {
-			msg := theme.RenderPill(SanitizeText("PAUSED — press [p] to resume", ascii), theme.PillInfo)
-			rowStr = strings.Repeat(" ", maxInt(0, (aw-lipgloss.Width(msg))/2)) + msg
-		} else if g.gameOver && r == g.arenaH/2-1 {
-			msg := theme.RenderPill(SanitizeText("DAG OVERLOADED — GAME OVER", ascii), theme.PillFail)
-			rowStr = strings.Repeat(" ", maxInt(0, (aw-lipgloss.Width(msg))/2)) + msg
-		} else if g.gameOver && r == g.arenaH/2+1 {
-			msg := theme.Bold.Render(SanitizeText(fmt.Sprintf("Score %d  ·  Best %d  ·  [r] replay  [Esc] return", g.score, g.highScore), ascii))
-			rowStr = strings.Repeat(" ", maxInt(0, (aw-lipgloss.Width(msg))/2)) + msg
-		}
-		lines = append(lines, rowStr)
-	}
-
-	lines = append(lines, RenderHairline(theme, iw))
-	legend := fmt.Sprintf("%s+10 %s+25 %s2x  %s/%s blast",
-		theme.GreenBold.Render(fallbackStr(ic.KPIUpdates, "^")),
-		theme.Cyan.Render(fallbackStr(ic.Package, "#")),
-		theme.YellowB.Render(func() string {
-			if ascii {
-				return "*"
-			}
-			if theme.IconMode == IconUnicode {
-				return "↯"
-			}
-			return "\uF0E7"
-		}()),
-		theme.RedBold.Render(func() string {
-			if ascii {
-				return "X"
-			}
-			return ic.StatusFail
-		}()),
-		theme.Yellow.Render(func() string {
-			if ascii {
-				return "!"
-			}
-			return ic.StatusWarn
-		}()),
-	)
-	rankCue := theme.Dim.Render(SanitizeText(g.rankTitle(), ascii))
-	lines = append(lines, FitLineLeftRight(legend, rankCue, iw))
-
-	bdrS, bdrC := theme.BorderFocus, theme.BorderFocusC
-	if g.boss.active || g.gameOver {
-		bdrS, bdrC = theme.BorderDanger, theme.BorderDangC
-	} else if g.overdrive > 0 {
-		bdrS, bdrC = theme.BorderWarn, theme.BorderWarnC
-	}
-	card := RenderTitledCard(IconPrefix(ic.Brand, "NEON DAG // SECRET ARCADE"), SanitizeText(g.rankTitle(), ascii), lines, modalW, 0, bdrS, bdrC, theme)
-
-	cardLines := strings.Split(card, "\n")
-	padLeft := ""
-	if modalW < w {
-		padLeft = strings.Repeat(" ", (w-modalW)/2)
-	}
-	topPad := 0
-	if len(cardLines) < bodyH {
-		topPad = (bodyH - len(cardLines)) / 2
-		if topPad > 3 {
-			topPad = 2
-		}
-	}
-	var out []string
-	for i := 0; i < topPad; i++ {
-		out = append(out, "")
-	}
-	for _, cl := range cardLines {
-		if len(out) >= bodyH {
-			break
-		}
-		out = append(out, padLeft+cl)
-	}
-	return padToHeight(strings.Join(out, "\n"), bodyH)
 }
 
 // brandTapTracker tracks rapid clicks on the top-left custom brand emblem across views.

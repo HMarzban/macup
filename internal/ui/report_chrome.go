@@ -305,13 +305,7 @@ func (m ReportModel) renderBottomBar(w int) string {
 
 	// Overlay-specific keycap footers so bottom bar NEVER shows stale tab hints!
 	if m.showArcade {
-		right := kh("Esc", "back to report")
-		pauseLbl := "pause"
-		if m.arcade.paused {
-			pauseLbl = "resume"
-		}
-		left := FitKeyHints([]string{kh("←/→ a/d", "steer"), kha("Space/↑", "fire"), kh("p", pauseLbl), kh("r", "restart")}, maxInt(16, w-lipgloss.Width(right)-3))
-		return RenderShellFooter(m.theme, left, right, w)
+		return m.arcade.RenderFooter(m.theme, "back to report", w)
 	}
 	if m.showSettings {
 		right := kh("Esc", "close")

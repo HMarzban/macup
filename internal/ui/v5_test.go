@@ -656,6 +656,57 @@ func TestSettingsStudioAndFiveClickBrandArcade(t *testing.T) {
 	if !am.showArcade {
 		t.Fatal("expected 5x brand emblem click in standalone AutopilotModel to unlock Arcade 2.0")
 	}
+
+	// 8. Smooth 30fps glide steering, brake, auto-fire, mouse glide, responsive taller board, and spacious legend!
+	sg := NewArcadeGame()
+	sg.savePath = t.TempDir() + "/arcade_smooth.json"
+	sg.Resize(126, 33)
+	if sg.arenaH < 22 || sg.arenaW < 84 {
+		t.Fatalf("expected taller & wider responsive board on 126x33 viewport, got %dx%d", sg.arenaW, sg.arenaH)
+	}
+	x0 := sg.shipX
+	sg.Steer(1, false)
+	xTap := sg.shipX
+	sg.Step()
+	sg.Step()
+	if xTap <= x0 || sg.shipX <= xTap {
+		t.Fatalf("expected immediate nudge + smooth glide momentum (%d -> %d -> %d)", x0, xTap, sg.shipX)
+	}
+	// Instant reversal & brake
+	sg.Steer(-1, false)
+	if sg.shipVel >= 0 {
+		t.Fatalf("expected instant reversal to negative velocity, got %.2f", sg.shipVel)
+	}
+	sg.Brake()
+	if sg.shipVel != 0 {
+		t.Fatalf("expected Brake() to zero shipVel, got %.2f", sg.shipVel)
+	}
+	// Auto-fire toggle + fires automatically on Step
+	sg.fireCooldown = 0
+	sg.lasers = nil
+	sg.HandleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
+	sg.Step()
+	if !sg.autoFire || len(sg.lasers) == 0 {
+		t.Fatalf("expected [f] auto-fire to toggle on and fire on Step (auto=%v lasers=%d)", sg.autoFire, len(sg.lasers))
+	}
+	// Mouse click glides toward target column + fires
+	sg.lasers = nil
+	sg.fireCooldown = 0
+	sg.HandleMouse(tea.MouseMsg{X: 24, Y: 12, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft}, 126, 33, 2)
+	if sg.mouseTarget < 0 || len(sg.lasers) == 0 {
+		t.Fatalf("expected mouse click to set glide target and fire (target=%.2f lasers=%d)", sg.mouseTarget, len(sg.lasers))
+	}
+	// Spacious legend bar (no jammed +10/+25, AUTO-FIRE ON pill, no duplicated rank)
+	renderedSmooth := stripANSI(sg.Render(126, 33, theme))
+	if !strings.Contains(renderedSmooth, "+10   ·   ") || !strings.Contains(renderedSmooth, "AUTO-FIRE ON") {
+		t.Fatalf("expected spacious bottom legend with AUTO-FIRE ON pill, got:\n%s", renderedSmooth)
+	}
+	// Game over footer hides dead gameplay keys
+	sg.gameOver = true
+	goFoot := stripANSI(sg.RenderFooter(theme, "back to report", 120))
+	if !strings.Contains(goFoot, "play again") || strings.Contains(goFoot, "glide") || strings.Contains(goFoot, "pause") {
+		t.Fatalf("expected gameOver footer to hide gameplay keys and show play again, got: %s", goFoot)
+	}
 }
 
 func TestSmartContextAwareFooters(t *testing.T) {

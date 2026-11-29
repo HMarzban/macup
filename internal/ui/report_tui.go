@@ -267,6 +267,7 @@ func (m *ReportModel) openSettings() {
 func (m *ReportModel) launchArcade() tea.Cmd {
 	m.brandClicks = 0
 	m.arcade = NewArcadeGame()
+	m.arcade.Resize(ShellWidth(m.width), m.bodyHeight())
 	m.arcade.seq++
 	m.showArcade = true
 	return m.arcade.tickCmd()
@@ -411,6 +412,9 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.settingsMod.height = msg.Height
 		m.autopilotMod.width = msg.Width
 		m.autopilotMod.height = msg.Height
+		if m.showArcade {
+			m.arcade.Resize(ShellWidth(m.width), m.bodyHeight())
+		}
 		return m, nil
 
 	case tea.MouseMsg:
