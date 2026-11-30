@@ -13,6 +13,9 @@ This file is the canonical project memory for engineers and AI agents working on
   - **Brew Intelligence & Corporate Survival Kit:** Zero-network `depends_on :macos` guard (Sequoia 15 / Tahoe 26 / Golden Gate 27), optional `defer_major_casks`, `--greedy-auto-updates` default, Workbrew wrapper precedence (`HOMEBREW_FORCE_BREW_WRAPPER` / `/opt/workbrew/bin/brew`), MDM/root-owned `.app` auto-protection, kind-aware SHA256/Cloudflare-403/GitHub-403/`ghcr.io` error triage (`brew_errors.go`), and 13-check `doctor` (`$PATH` shadowing, zero-network-when-idle read-only corporate TLS/Proxy diagnostics, Workbrew/MDM, Intel Brew coexistence).
   - **Depth-2 Apps, Rosetta, `mas` v4, CLT, Webhooks & Automation:** Depth-2 `/Applications` & `~/Applications` scan with deduplication & honest `UpdateSource`, `audit --deep` `RosettaGoTools` + ARM64 cask migration hints, zero-fork unified `macup pin --list/--app/--go/--mas`, `mas` v4 error triage + `ignore_mas`, copyable `sudo softwareupdate -i "<label>"` + `BSI`/`CLT` tags + opt-in rebootless `install_macos_clt`, `$GOBIN` undo hints, wired `StallTimeout` (`0` disables, silent installers excluded), DNS-validated SSRF-safe webhook format presets (`auto`/`json`/`slack`/`discord`/`ntfy`/`pushover` with Pushover host-lock & Slack/Discord/Pushover secret redaction), `CustomStep` `requires`/`interval`, live Settings → LaunchAgent sync, `macup check --exit-code` (preserves `pending.json`), frozen `macup status --json` (`schema_version: 2`) + hardened SwiftBar/SketchyBar/Raycast integrations (`docs/integrations/`).
   - **UI/UX v6.1 Integration:** Strictly 7 tabs with global `D` Doctor overlay (pinned header/bounded scroll), 1-cell `Blocked` icon, security-rollback Tab 3 Attention (`team-id!`, `sha256!`, `http 403`, `macOS XX+`, `BSI`, `CLT`, `mdm`, `[b]` rollback, danger `[r]`, zero dead `[u]`), responsive 5/4/3-col Tab 6 Apps with MDM lock & 1-line Selected App Inspector, and zero-row-overhead Live DAG slowest-first fetch elapsed timer (`>10s`, amber `>=30s`).
+- **Shipped Post-`v6.1.0` Web Portal & Community Flows (GitHub Pages `main`):**
+  - **Unified 3-Page GitHub Pages Site (`/` · `/docs/` · `/changelog/`):** Dedicated editorial Documentation (`docs/docs/index.html`, `docs/docs.css`, `docs/docs.js`) and refined Changelog (`docs/changelog/index.html`, `docs/changelog.css`, `docs/changelog.js`) sharing the `styles.css` Space Black / Daylight design tokens, Dark/Light `localStorage['macup.mode']` sync, `1140px`/`244px`/`760px` canvas-first layout (zero card-in-card walls, soft borderless inline code, hover-reveal `#` anchors), sidebar-integrated tokenized multi-word search (`/` & `⌘K`, `Enter`/`Shift+Enter` highlight cycling, auto-opening `<details>` drawers & nested tabs), zero-dependency real-terminal syntax highlighter (`zsh`/`toml`/`toml / zsh`/`json` with macOS dots and `$`-free Copy), 4-tab Reference Workbench (`CLI & Flags`, `config.toml`, `Work Macs & Doctor`, `Security & Privacy`), single-row mobile sticky Search + `Jump ▾` drawer, and stacked mobile reference tables.
+  - **Structured GitHub Feedback Flows:** Added `.github/ISSUE_TEMPLATE/feature_request.yml` alongside `bug_report.yml`, quiet `Feedback` footer links across all 3 pages, and matching end-of-page Bug/Feature callout cards on `/docs/` and `/changelog/`.
 - **Included in Public `v6.0.0`:**
   - Autonomous Autopilot Engine, TCC-free macOS guards, pure-Go `internal/plist`, `CellarGraph`, `FeedCache`/`PrefetchPlan`, APFS CoW + Homebrew 7 Cellar offline rollback, health gates & 3-strike quarantine, Preferences & Theme Studio (6 adaptive themes), 3-tier iconography, and full mouse/trackpad TUI (`37786e0`, `4e19511`).
   - **Smart Context-Aware Footers** & **NEON DAG // SECRET ARCADE 2.0** with smooth 30 FPS sub-column velocity glide steering, mouse click/drag piloting, `f` auto-fire toggle, responsive arena up to `92×34`, Boss Waves, and universal 5× brand emblem unlock (`7cc2e86`, `a7a4712`).
@@ -29,18 +32,23 @@ cmd/macup/               CLI entrypoint & subcommands:
                          main, run, autopilot, rollback, rollback_hooks, settings, status,
                          schedule, daemon, doctor, diff, audit, adopt, pin, snapshot, init,
                          icons, touchid, completion, exec_actions (+ _test)
-docs/                    GitHub Pages responsive single-viewport landing page (index.html,
-                         styles.css, app.js — 320px–1920px, navbar Star CTA, touch swipe &
-                         mobile lightbox dock), dedicated interactive changelog page
-                         (changelog/index.html, changelog.css, changelog.js — scroll-spy
-                         version rail, live search & highlighting, category filters), upgraded
-                         macOS squircle app icon (favicon.svg, icon-512.png, apple-touch-icon.png),
-                         1200x630 og-image.png, SEO/GEO files (robots.txt, sitemap.xml, llms.txt,
+docs/                    GitHub Pages unified 3-page site: responsive single-viewport landing
+                         page (index.html, styles.css, app.js — 320px–1920px, navbar Star CTA,
+                         touch swipe & mobile lightbox dock), editorial interactive Docs
+                         (docs/index.html, docs.css, docs.js — canvas-first 6-chapter Guide +
+                         4-tab Reference Workbench, zero-dependency real-terminal syntax
+                         highlighter, tokenized search with auto-opening <details>/tabs), and
+                         matching editorial Changelog (changelog/index.html, changelog.css,
+                         changelog.js — syntax-colored upgrade pill, category filters,
+                         Highlights + auto-opening release drawers), upgraded macOS squircle
+                         app icon (favicon.svg, icon-512.png, apple-touch-icon.png), 1200x630
+                         og-image.png, SEO/GEO files (robots.txt, sitemap.xml, llms.txt,
                          site.webmanifest, .nojekyll), Retina README preview screenshots
                          (preview*.png), and zero-RAM menu-bar integration scripts
                          (docs/integrations/: SwiftBar, SketchyBar, Raycast)
-.github/workflows/       SHA-pinned CI (ci.yml), GoReleaser release (release.yml), and
-                         GitHub Pages deployment (pages.yml)
+.github/                 SHA-pinned CI (ci.yml), GoReleaser release (release.yml), GitHub
+                         Pages deployment (pages.yml), and structured ISSUE_TEMPLATE forms
+                         (bug_report.yml, feature_request.yml)
 internal/
   automate/              TCC-free parallel SystemContext guards (~15ms), launchd manager
                          (dev.macup.agent), explainable RiskTier/[]RiskTag policy engine,
@@ -101,6 +109,8 @@ internal/
 
 - **v4.0.0 – v4.1.0:** Go rewrite, DAG-parallel orchestrator, native Bubble Tea Step Picker (`macup -i`), 7-Tab Report, Fuzzy Command Palette (`:`), Touch ID sudo, Sparkle audit & adoption, `doctor`, `diff`, `config edit`, Zsh completion.
 - **v5.0.0:** ETag Node/nvm & Go proxy fast-paths, Homebrew 7 JWS catalog reader, LPT DAG scheduling, running-app cask deferral, semver `MAJOR` badges, `pin`/`unpin`, `launchd` background schedule, `audit --deep`, `snapshot diff`, lifecycle hooks/webhooks.
+- **Post-v6.1.0 Web Portal (`713ed8c` → `main`):**
+  - Built unified 3-page GitHub Pages site (`/` · `/docs/` · `/changelog/`): mature canvas-first Documentation (`/docs/`) with 6 task-first chapters, 4-tab Reference Workbench, zero-dependency real-terminal syntax highlighter (`zsh`/`toml`/`json`), tokenized multi-word search auto-opening `<details>` and nested tabs, single-row mobile Jump drawers & stacked tables, matching canvas-first Changelog (`/changelog/`) with Highlights + auto-opening full release drawers & syntax-colored upgrade pill, and structured GitHub `feature_request.yml` + non-intrusive Feedback UI.
 - **v6.1.0 ("Trust, Craft & Corporate-Ready", `2026-11-30`):**
   - Full interactive rollback + snooze parity (`buildRollbackHooks`, pure-Go `LC_RPATH`, TCC-free `/usr/bin/codesign -dv` `TeamIdentifier` + `CFBundleIdentifier` continuity guard, `--include-snoozed`), corporate survival kit (zero-network `depends_on :macos`, Workbrew precedence, MDM/root-owned `.app` auto-protection, structured Brew/`mas` v4 error triage, 13-check `doctor`), depth-2 `/Applications` & `~/Applications` scan, `RosettaGoTools` + ARM64 migration hints, unified `macup pin --list/--app/--go/--mas`, `BSI`/`CLT` + opt-in `install_macos_clt`, `StallTimeout`, SSRF-hardened webhook presets (`auto`/`json`/`slack`/`discord`/`ntfy`/`pushover`), `CustomStep` `requires`/`interval`, live Settings → LaunchAgent sync, `macup check --exit-code`, frozen `macup status --json` (`schema_version: 2`) + SwiftBar/SketchyBar/Raycast menu-bar scripts (`docs/integrations/`), global `D` Doctor overlay, security-rollback Tab 3 Attention, responsive Tab 6 Apps Inspector, and a full 3-specialist Advisory Review Board audit & hardening pass with 5 dedicated `v61_test.go` regression suites.
 - **v6.0.0 Public Launch (`37786e0` → public `v6.0.0`):**
@@ -119,7 +129,7 @@ Run before every commit:
 make fmt-check                                  # verify gofmt cleanliness across cmd/ and internal/
 make vet                                        # go vet ./...
 make test                                       # go test -race -count=1 ./...
-node --check docs/app.js docs/changelog.js      # syntax-check GitHub Pages scripts (bump ?v= in docs/*.html when changing CSS/JS)
+node --check docs/app.js docs/changelog.js docs/docs.js # syntax-check Pages scripts (bump ?v= in docs/*.html on CSS/JS edits)
 wc -l cmd/macup/*.go internal/*/*.go | sort -n  # verify every .go file < 1,000 LOC
 make install && ~/.local/bin/macup --version    # atomic Apple Silicon install + provenance check
 git status --short                              # confirm clean tree & Note/ stays untracked

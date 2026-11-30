@@ -4,6 +4,16 @@ All notable changes to `macup` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Dedicated Interactive Documentation Portal (`/macup/docs/`):** Built a zero-dependency, canvas-first documentation site (`docs/docs/index.html`, `docs/docs.css`, `docs/docs.js`) organized into 6 task-first Guide & Reference chapters with a 3-card Start Here chooser, a 4-tab Reference Workbench (`CLI & Flags` defaulting to 5 everyday commands, `config.toml` starting with a 10-line Starter tab, `Work Macs & Doctor` with all 13 checks, and `Security & Privacy` with exact outbound network endpoints and runtime paths), progressive `<details>` drawers, multi-word tokenized search (`/` & `⌘K`, `Enter`/`Shift+Enter` highlight cycling, auto-opening matching drawers and nested tabs), a zero-dependency real-terminal syntax highlighter (`zsh`, `toml`, `toml / zsh`, `json` with macOS dots and `$`-free Copy), and a single-row mobile Search + `Jump ▾` drawer with stacked reference tables.
+- **Dedicated Editorial Changelog Page (`/macup/changelog/`):** Built and refined a visual-twin release history page (`docs/changelog/index.html`, `docs/changelog.css`, `docs/changelog.js`) featuring a canvas-first reading column, sidebar-integrated search and category filters (`All`, `Added`, `Changed`, `Security`, `Fixed`), a syntax-colored `$ brew upgrade --cask macup` pill, `v6.1.0` expanded upfront, scannable Highlights + auto-opening full release drawers for `v6.0.0`–`v4.0.0`, and a single-row mobile Jump & Filter drawer.
+- **Structured GitHub Feature Request Template & Feedback Flows:** Added `.github/ISSUE_TEMPLATE/feature_request.yml` alongside `bug_report.yml`, wired unified `Overview · Docs · Changelog` navigation across all three GitHub Pages views, added quiet `Feedback` footer links, and added non-intrusive Bug/Feature callout cards on `/docs/` and `/changelog/`.
+
+---
+
 ## [6.1.0] - 2026-11-30
 
 ### Added

@@ -1,27 +1,33 @@
 /**
- * macup — Dedicated Changelog Page Interactions
- * Zero dependencies · Live search & highlight · Category filter · Scroll-spy rail
+ * macup — Mature Editorial Changelog Interactions (/changelog/)
+ * Zero dependencies · Tokenized search · Auto-reveal <details> ·
+ * Category filters · Scroll-spy spine · Mobile Jump & Filter drawer
  */
 
 const root = document.documentElement;
 const themeBtn = document.getElementById('btn-theme');
-const searchWrap = document.getElementById('cl-search');
-const searchInput = document.getElementById('cl-search-input');
-const searchClear = document.getElementById('cl-search-clear');
-const filterBtns = Array.from(document.querySelectorAll('.cl-filter'));
-const statusBar = document.getElementById('cl-status-bar');
-const statusText = document.getElementById('cl-status-text');
-const statusReset = document.getElementById('cl-status-reset');
+const topBtn = document.getElementById('cl-top-btn');
 const emptyState = document.getElementById('cl-empty');
 const emptyReset = document.getElementById('cl-empty-reset');
-const topBtn = document.getElementById('cl-top-btn');
 const upgradeCopyBtn = document.getElementById('btn-copy-upgrade');
 const upgradeCmdEl = document.getElementById('upgrade-cmd');
 
+const searchInputs = Array.from(document.querySelectorAll('.cl-search__input'));
+const searchClearBtns = Array.from(document.querySelectorAll('.cl-search__clear'));
+const searchStatusBars = Array.from(document.querySelectorAll('.cl-search-status'));
+const searchStatusTexts = Array.from(document.querySelectorAll('.cl-search-status__text'));
+const searchResetBtns = Array.from(document.querySelectorAll('.cl-search-status__reset'));
+const filterBtns = Array.from(document.querySelectorAll('.cl-filter'));
+const exampleChips = Array.from(document.querySelectorAll('.cl-example-chip'));
+
+const jumpBtn = document.getElementById('cl-jump-btn');
+const jumpLabel = document.getElementById('cl-jump-label');
+const jumpMenu = document.getElementById('cl-jump-menu');
+const jumpLinks = Array.from(document.querySelectorAll('.cl-jump-menu__link'));
+
 const releases = Array.from(document.querySelectorAll('.release'));
 const railLinks = Array.from(document.querySelectorAll('.cl-rail__link'));
-const stripChips = Array.from(document.querySelectorAll('.cl-version-chip'));
-const copyLinkBtns = Array.from(document.querySelectorAll('[data-copy-hash]'));
+const anchorBtns = Array.from(document.querySelectorAll('[data-copy-hash]'));
 const statFilterBtns = Array.from(document.querySelectorAll('.release__stat[data-filter-cat]'));
 
 const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
@@ -29,13 +35,14 @@ const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.m
 let activeCategory = 'all';
 let activeQuery = '';
 let activeVersionId = releases[0]?.id || '';
+let activeMarkIndex = -1;
 let copyUpgradeTimer = 0;
 
 function currentMode() {
   return root.dataset.mode === 'light' ? 'light' : 'dark';
 }
 
-/* 1. Clipboard helper with secure fallback */
+/* 1. Clipboard helper */
 async function copyText(text) {
   try {
     if (navigator.clipboard && window.isSecureContext) {
@@ -43,7 +50,6 @@ async function copyText(text) {
       return true;
     }
   } catch (_) {}
-
   const ta = document.createElement('textarea');
   ta.value = text;
   ta.style.position = 'fixed';
@@ -56,23 +62,23 @@ async function copyText(text) {
   return ok;
 }
 
-/* 2. Dark / Light Theme Toggle (synced with landing page via localStorage['macup.mode']) */
+/* 2. Dark / Light Theme Toggle (shared with Home & Docs) */
 themeBtn?.addEventListener('click', () => {
   const next = currentMode() === 'dark' ? 'light' : 'dark';
   root.dataset.mode = next;
   try { localStorage.setItem('macup.mode', next); } catch (_) {}
 });
 
-/* 3. Copy Upgrade Command & Per-Release Permalink */
+/* 3. Copy Upgrade Command (pristine raw text, never copies '$') & '#' Permalinks */
 upgradeCopyBtn?.addEventListener('click', async () => {
-  const cmd = upgradeCmdEl?.textContent?.trim() || 'brew upgrade --cask macup';
+  const cmd = upgradeCmdEl?.dataset.rawCmd || 'brew upgrade --cask macup';
   await copyText(cmd);
   upgradeCopyBtn.classList.add('is-copied');
   clearTimeout(copyUpgradeTimer);
   copyUpgradeTimer = setTimeout(() => upgradeCopyBtn.classList.remove('is-copied'), 1700);
 });
 
-copyLinkBtns.forEach((btn) => {
+anchorBtns.forEach((btn) => {
   let timer = 0;
   btn.addEventListener('click', async () => {
     const hash = btn.dataset.copyHash;
@@ -80,24 +86,28 @@ copyLinkBtns.forEach((btn) => {
     const url = new URL(window.location.href);
     url.hash = hash;
     await copyText(url.toString());
-    if (history.replaceState) {
-      history.replaceState(null, '', `#${hash}`);
-    }
-    const label = btn.querySelector('.release__action-label');
-    if (label) label.textContent = 'Copied';
+    if (history.replaceState) history.replaceState(null, '', `#${hash}`);
+    btn.textContent = 'Copied';
     btn.classList.add('is-copied');
     clearTimeout(timer);
     timer = setTimeout(() => {
       btn.classList.remove('is-copied');
-      if (label) label.textContent = 'Copy link';
-    }, 1600);
+      btn.textContent = '#';
+    }, 1500);
   });
 });
 
-/* 4. Safe DOM Text Highlighting (zero innerHTML mutation) */
+/* 4. Tokenized Search & Safe Highlighting */
+function getQueryTerms(raw) {
+  return raw.trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function clearHighlights(container) {
-  const marks = container.querySelectorAll('mark.cl-mark');
-  marks.forEach((mark) => {
+  container.querySelectorAll('mark.cl-mark').forEach((mark) => {
     const parent = mark.parentNode;
     if (!parent) return;
     parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
@@ -105,17 +115,18 @@ function clearHighlights(container) {
   });
 }
 
-function highlightMatches(container, query) {
-  if (!query) return;
-  const lower = query.toLowerCase();
+function highlightTerms(container, terms) {
+  if (!terms.length) return 0;
+  const rx = new RegExp(`(${terms.map(escapeRegExp).join('|')})`, 'gi');
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
       const p = node.parentElement;
-      if (!p || p.tagName === 'MARK' || p.closest('.release__actions')) return NodeFilter.FILTER_REJECT;
-      return node.nodeValue.toLowerCase().includes(lower)
-        ? NodeFilter.FILTER_ACCEPT
-        : NodeFilter.FILTER_REJECT;
+      if (!p || p.tagName === 'MARK' || p.closest('.cl-anchor-btn, .release__gh-link, .release__stats, .cl-disclosure__meta')) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      rx.lastIndex = 0;
+      return rx.test(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
     },
   });
 
@@ -126,48 +137,54 @@ function highlightMatches(container, query) {
     cur = walker.nextNode();
   }
 
+  let hits = 0;
   nodes.forEach((textNode) => {
     const text = textNode.nodeValue || '';
-    const lowerText = text.toLowerCase();
     const frag = document.createDocumentFragment();
-    let idx = 0;
-    let pos = lowerText.indexOf(lower, idx);
-
-    while (pos !== -1) {
-      if (pos > idx) {
-        frag.appendChild(document.createTextNode(text.slice(idx, pos)));
-      }
+    let last = 0;
+    rx.lastIndex = 0;
+    let m = rx.exec(text);
+    while (m) {
+      if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
       const mark = document.createElement('mark');
       mark.className = 'cl-mark';
-      mark.textContent = text.slice(pos, pos + query.length);
+      mark.textContent = m[0];
       frag.appendChild(mark);
-      idx = pos + query.length;
-      pos = lowerText.indexOf(lower, idx);
+      hits++;
+      last = m.index + m[0].length;
+      if (m[0].length === 0) rx.lastIndex++;
+      m = rx.exec(text);
     }
-
-    if (idx < text.length) {
-      frag.appendChild(document.createTextNode(text.slice(idx)));
-    }
+    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
     textNode.parentNode?.replaceChild(frag, textNode);
+  });
+  return hits;
+}
+
+function syncSearchInputs(val) {
+  searchInputs.forEach((inp) => {
+    if (inp.value !== val) inp.value = val;
+    inp.closest('.cl-search')?.classList.toggle('has-value', val.length > 0);
   });
 }
 
-/* 5. Category & Search Filtering */
+/* 5. Category & Multi-Word Search Filtering + Auto-Reveal <details> */
 function applyFilters() {
   const q = activeQuery.trim();
-  const qLower = q.toLowerCase();
-  const isFiltered = activeCategory !== 'all' || q.length > 0;
+  const terms = getQueryTerms(q);
+  const searching = terms.length > 0;
+  const isFiltered = activeCategory !== 'all' || searching;
+  activeMarkIndex = -1;
 
   let visibleReleases = 0;
   let visibleEntries = 0;
 
   releases.forEach((rel) => {
+    rel.classList.remove('reveal');
     clearHighlights(rel);
 
-    // Match release-wide only when querying a version number (e.g. "v6.1" or "5.0");
-    // feature/flag queries filter strictly to matching change entries.
     const verText = (rel.querySelector('.release__ver')?.textContent || '').toLowerCase();
-    const headerMatches = qLower.length > 0 && verText.includes(qLower);
+    const versionMatches = searching && terms.every((t) => verText.includes(t));
 
     const sections = Array.from(rel.querySelectorAll('.cl-section'));
     let relVisibleEntries = 0;
@@ -186,76 +203,102 @@ function applyFilters() {
 
       groups.forEach((grp) => {
         const titleEl = grp.querySelector('.cl-group__title');
-        const titleMatches = qLower.length > 0 && (titleEl?.textContent || '').toLowerCase().includes(qLower);
+        const titleText = (titleEl?.textContent || '').toLowerCase();
+        const titleMatches = searching && terms.every((t) => titleText.includes(t));
         const subItems = Array.from(grp.querySelectorAll('.cl-item'));
         let grpVisible = 0;
 
         subItems.forEach((item) => {
-          const match = !qLower || headerMatches || titleMatches || (item.textContent || '').toLowerCase().includes(qLower);
+          const combined = `${titleText} ${(item.textContent || '').toLowerCase()}`;
+          const match = !searching || versionMatches || titleMatches || terms.every((t) => combined.includes(t));
           item.hidden = !match;
           if (match) {
             grpVisible++;
-            if (q) highlightMatches(item, q);
+            if (searching) highlightTerms(item, terms);
           }
         });
 
         grp.hidden = grpVisible === 0;
         if (grpVisible > 0) {
           secVisible += grpVisible;
-          if (q && titleEl) highlightMatches(titleEl, q);
+          if (searching && titleEl) highlightTerms(titleEl, terms);
         }
       });
 
       directItems.forEach((item) => {
-        const match = !qLower || headerMatches || (item.textContent || '').toLowerCase().includes(qLower);
+        const txt = (item.textContent || '').toLowerCase();
+        const match = !searching || versionMatches || terms.every((t) => txt.includes(t));
         item.hidden = !match;
         if (match) {
           secVisible++;
-          if (q) highlightMatches(item, q);
+          if (searching) highlightTerms(item, terms);
         }
       });
 
       sec.hidden = secVisible === 0;
+      const secCountEl = sec.querySelector('.cl-section__count');
+      if (secCountEl) secCountEl.textContent = secVisible === 1 ? '1 item' : `${secVisible} items`;
       relVisibleEntries += secVisible;
     });
 
     const relVisible = relVisibleEntries > 0;
     rel.hidden = !relVisible;
+
+    // Handle progressive disclosure drawer on older releases
+    const drawer = rel.querySelector('details.cl-disclosure');
+    const highlights = rel.querySelector('.release__highlights');
+    if (drawer) {
+      const badge = drawer.querySelector('.cl-disclosure__match');
+      if (isFiltered && relVisible) {
+        if (!drawer.open) {
+          drawer.open = true;
+          drawer.dataset.filterOpened = 'true';
+        }
+        if (highlights) highlights.hidden = true;
+        if (badge) {
+          badge.textContent = relVisibleEntries === 1 ? '1 change' : `${relVisibleEntries} changes`;
+          badge.hidden = false;
+        }
+      } else {
+        if (drawer.dataset.filterOpened === 'true') {
+          drawer.open = false;
+          delete drawer.dataset.filterOpened;
+        }
+        if (highlights) highlights.hidden = false;
+        if (badge) {
+          badge.hidden = true;
+          badge.textContent = '';
+        }
+      }
+    }
+
     if (relVisible) {
       visibleReleases++;
       visibleEntries += relVisibleEntries;
-      if (q) {
+      if (searching) {
         const titleEl = rel.querySelector('.release__title');
         const summaryEl = rel.querySelector('.release__summary');
-        if (titleEl) highlightMatches(titleEl, q);
-        if (summaryEl) highlightMatches(summaryEl, q);
+        if (titleEl) highlightTerms(titleEl, terms);
+        if (summaryEl) highlightTerms(summaryEl, terms);
       }
     }
 
     const navLink = railLinks.find((l) => l.dataset.target === rel.id);
     if (navLink) navLink.classList.toggle('is-dimmed', !relVisible);
-    const chip = stripChips.find((c) => c.dataset.target === rel.id);
-    if (chip) chip.hidden = !relVisible;
+    const jLink = jumpLinks.find((l) => l.dataset.target === rel.id);
+    if (jLink) jLink.hidden = !relVisible;
   });
 
   if (emptyState) emptyState.hidden = visibleReleases > 0;
-
-  if (statusBar && statusText) {
-    if (!isFiltered) {
-      statusBar.hidden = true;
-    } else {
-      statusBar.hidden = false;
-      const parts = [];
-      if (activeCategory !== 'all') parts.push(`category: ${activeCategory}`);
-      if (q) parts.push(`query: "${q}"`);
-      const entryWord = visibleEntries === 1 ? 'change' : 'changes';
-      const relWord = visibleReleases === 1 ? 'release' : 'releases';
-      statusText.textContent = `Showing ${visibleEntries} ${entryWord} across ${visibleReleases} ${relWord} (${parts.join(' · ')})`;
-    }
+  searchStatusBars.forEach((bar) => { bar.hidden = !isFiltered; });
+  if (isFiltered) {
+    const eWord = visibleEntries === 1 ? 'change' : 'changes';
+    const rWord = visibleReleases === 1 ? 'release' : 'releases';
+    const msg = `${visibleEntries} ${eWord} in ${visibleReleases} ${rWord}`;
+    searchStatusTexts.forEach((el) => { el.textContent = msg; });
   }
 
   syncActiveNavFromScroll();
-  syncAllStripOverflows();
 }
 
 function setCategory(cat) {
@@ -269,9 +312,12 @@ function setCategory(cat) {
 function resetFilters() {
   activeCategory = 'all';
   activeQuery = '';
-  if (searchInput) searchInput.value = '';
-  searchWrap?.classList.remove('has-value');
+  syncSearchInputs('');
   setCategory('all');
+}
+
+function getVisibleSearchInput() {
+  return searchInputs.find((inp) => inp.offsetParent !== null) || searchInputs[0];
 }
 
 filterBtns.forEach((btn) => {
@@ -288,28 +334,77 @@ statFilterBtns.forEach((btn) => {
   });
 });
 
-searchInput?.addEventListener('input', () => {
-  activeQuery = searchInput.value;
-  searchWrap?.classList.toggle('has-value', activeQuery.length > 0);
-  applyFilters();
+searchInputs.forEach((inp) => {
+  inp.addEventListener('input', () => {
+    activeQuery = inp.value;
+    syncSearchInputs(activeQuery);
+    applyFilters();
+  });
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && activeQuery.trim()) {
+      e.preventDefault();
+      cycleSearchMark(e.shiftKey ? -1 : 1);
+    }
+  });
 });
 
-searchClear?.addEventListener('click', () => {
-  if (!searchInput) return;
-  searchInput.value = '';
-  activeQuery = '';
-  searchWrap?.classList.remove('has-value');
-  applyFilters();
-  searchInput.focus();
+searchClearBtns.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    activeQuery = '';
+    syncSearchInputs('');
+    applyFilters();
+    getVisibleSearchInput()?.focus();
+  });
 });
-
-statusReset?.addEventListener('click', resetFilters);
+searchResetBtns.forEach((btn) => btn.addEventListener('click', resetFilters));
 emptyReset?.addEventListener('click', () => {
   resetFilters();
-  searchInput?.focus();
+  getVisibleSearchInput()?.focus();
+});
+exampleChips.forEach((chip) => {
+  chip.addEventListener('click', () => {
+    activeCategory = 'all';
+    filterBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.category === 'all')));
+    activeQuery = chip.textContent?.trim() || '';
+    syncSearchInputs(activeQuery);
+    applyFilters();
+  });
 });
 
-/* 6. Scroll-Spy Active Version Rail & Mobile Version Strip */
+function cycleSearchMark(delta) {
+  const visibleMarks = Array.from(document.querySelectorAll('mark.cl-mark')).filter((m) => m.offsetParent !== null);
+  if (!visibleMarks.length) return;
+  visibleMarks.forEach((m) => m.classList.remove('is-current'));
+  activeMarkIndex = (activeMarkIndex + delta + visibleMarks.length) % visibleMarks.length;
+  const target = visibleMarks[activeMarkIndex];
+  target.classList.add('is-current');
+  target.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' });
+}
+
+/* 6. Mobile Jump & Filter Drawer */
+function setJumpMenuOpen(open) {
+  if (!jumpBtn || !jumpMenu) return;
+  jumpBtn.setAttribute('aria-expanded', String(open));
+  jumpMenu.hidden = !open;
+}
+
+jumpBtn?.addEventListener('click', () => {
+  setJumpMenuOpen(jumpBtn.getAttribute('aria-expanded') !== 'true');
+});
+
+jumpLinks.forEach((link) => {
+  link.addEventListener('click', () => {
+    setJumpMenuOpen(false);
+    if (link.dataset.target) setActiveNav(link.dataset.target);
+  });
+});
+
+document.addEventListener('click', (e) => {
+  if (!jumpMenu || jumpMenu.hidden) return;
+  if (!e.target.closest('.cl-mobile-bar')) setJumpMenuOpen(false);
+});
+
+/* 7. Scroll-Spy Spine Rail + Bottom-of-Page Detection */
 function setActiveNav(id) {
   if (!id || id === activeVersionId) return;
   activeVersionId = id;
@@ -319,53 +414,48 @@ function setActiveNav(id) {
     if (on) l.setAttribute('aria-current', 'true');
     else l.removeAttribute('aria-current');
   });
-  stripChips.forEach((c) => {
-    const on = c.dataset.target === id;
-    c.classList.toggle('is-active', on);
-    if (on) {
-      c.setAttribute('aria-current', 'true');
-      c.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', inline: 'nearest', block: 'nearest' });
-    } else {
-      c.removeAttribute('aria-current');
-    }
+  jumpLinks.forEach((l) => {
+    const on = l.dataset.target === id;
+    l.classList.toggle('is-active', on);
+    if (on && jumpLabel) jumpLabel.textContent = id;
   });
 }
 
 function syncActiveNavFromScroll() {
   const visible = releases.filter((r) => !r.hidden);
-  if (visible.length === 0) return;
-  const threshold = 160;
+  if (!visible.length) return;
+  const atBottom = window.scrollY > 40 && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 24;
   let current = visible[0].id;
-  for (const rel of visible) {
-    const rect = rel.getBoundingClientRect();
-    if (rect.top <= threshold) {
-      current = rel.id;
-    } else {
-      break;
+  if (atBottom) {
+    current = visible[visible.length - 1].id;
+  } else {
+    const threshold = window.innerWidth < 1024 ? 130 : 120;
+    for (const rel of visible) {
+      if (rel.getBoundingClientRect().top <= threshold) current = rel.id;
+      else break;
     }
   }
   setActiveNav(current);
 }
 
 let scrollRaf = 0;
-function onScroll() {
+window.addEventListener('scroll', () => {
   if (scrollRaf) return;
   scrollRaf = requestAnimationFrame(() => {
     scrollRaf = 0;
     syncActiveNavFromScroll();
-    topBtn?.classList.toggle('is-visible', window.scrollY > 420);
+    topBtn?.classList.toggle('is-visible', window.scrollY > 460);
   });
-}
+}, { passive: true });
 
-window.addEventListener('scroll', onScroll, { passive: true });
 topBtn?.addEventListener('click', () => {
   window.scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' });
 });
 
-/* 7. Keyboard Navigation: '/' Search, 'Esc' Clear, 'j'/'k' Step Releases */
+/* 8. Keyboard Shortcuts: '/' or Cmd/Ctrl+K Search, 'Esc' Clear, 'j'/'k' Step Releases */
 function stepRelease(delta) {
   const visible = releases.filter((r) => !r.hidden);
-  if (visible.length === 0) return;
+  if (!visible.length) return;
   const idx = Math.max(0, visible.findIndex((r) => r.id === activeVersionId));
   const next = visible[Math.min(visible.length - 1, Math.max(0, idx + delta))];
   if (!next) return;
@@ -374,26 +464,39 @@ function stepRelease(delta) {
 }
 
 window.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    const inp = getVisibleSearchInput();
+    inp?.focus();
+    inp?.select();
+    return;
+  }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
+
   const tag = document.activeElement?.tagName;
   const typing = tag === 'INPUT' || tag === 'TEXTAREA' || document.activeElement?.isContentEditable;
 
   if (e.key === '/' && !typing) {
     e.preventDefault();
-    searchInput?.focus();
-    searchInput?.select();
+    const inp = getVisibleSearchInput();
+    inp?.focus();
+    inp?.select();
     return;
   }
 
   if (e.key === 'Escape') {
+    if (jumpMenu && !jumpMenu.hidden) {
+      setJumpMenuOpen(false);
+      jumpBtn?.focus();
+      return;
+    }
     if (typing) {
       if (activeQuery) {
-        searchInput.value = '';
         activeQuery = '';
-        searchWrap?.classList.remove('has-value');
+        syncSearchInputs('');
         applyFilters();
       } else {
-        searchInput?.blur();
+        document.activeElement?.blur();
       }
     } else if (activeCategory !== 'all' || activeQuery) {
       resetFilters();
@@ -406,7 +509,27 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === 'k') stepRelease(-1);
 });
 
-/* 8. Live GitHub Star Count (shared session cache with landing page) */
+/* 9. Dynamic Exact Item Counts */
+function syncCounts() {
+  const totals = { all: 0, added: 0, changed: 0, security: 0, fixed: 0 };
+  releases.forEach((rel) => {
+    rel.querySelectorAll('.cl-section').forEach((sec) => {
+      const cat = sec.dataset.section || '';
+      const n = sec.querySelectorAll('.cl-item').length;
+      if (cat in totals) totals[cat] += n;
+      totals.all += n;
+      const label = sec.querySelector('.cl-section__count');
+      if (label) label.textContent = n === 1 ? '1 item' : `${n} items`;
+    });
+  });
+  Object.entries(totals).forEach(([cat, n]) => {
+    document.querySelectorAll(`[data-count-for="${cat}"]`).forEach((el) => {
+      el.textContent = String(n);
+    });
+  });
+}
+
+/* 10. Live GitHub Star Count (shared session cache) */
 function formatStars(n) {
   if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1).replace(/\.0$/, '')}k`;
   return String(n);
@@ -443,70 +566,20 @@ async function hydrateStarCount() {
   } catch (_) {}
 }
 
-/* Horizontal Scroll Edge Fades for Mobile Filter & Version Strips */
-const scrollStrips = [
-  document.querySelector('.cl-filters'),
-  document.querySelector('.cl-version-strip'),
-].filter(Boolean);
-
-function updateStripOverflow(el) {
-  if (!el) return;
-  const maxScroll = el.scrollWidth - el.clientWidth;
-  if (maxScroll <= 2) {
-    el.dataset.overflow = 'none';
-    return;
-  }
-  const atStart = el.scrollLeft <= 2;
-  const atEnd = el.scrollLeft >= maxScroll - 2;
-  if (atStart) el.dataset.overflow = 'right';
-  else if (atEnd) el.dataset.overflow = 'left';
-  else el.dataset.overflow = 'both';
-}
-
-function syncAllStripOverflows() {
-  scrollStrips.forEach(updateStripOverflow);
-}
-
-scrollStrips.forEach((el) => {
-  el.addEventListener('scroll', () => updateStripOverflow(el), { passive: true });
-});
-
-if (typeof ResizeObserver !== 'undefined') {
-  const ro = new ResizeObserver(syncAllStripOverflows);
-  scrollStrips.forEach((el) => ro.observe(el));
-}
-
-/* Init: sync exact item counts dynamically so badges never drift */
-function syncCounts() {
-  const totals = { all: 0, added: 0, changed: 0, security: 0, fixed: 0 };
-  releases.forEach((rel) => {
-    rel.querySelectorAll('.cl-section').forEach((sec) => {
-      const cat = sec.dataset.section || '';
-      const n = sec.querySelectorAll('.cl-item').length;
-      if (cat in totals) totals[cat] += n;
-      totals.all += n;
-      const label = sec.querySelector('.cl-section__count');
-      if (label) label.textContent = n === 1 ? '1 item' : `${n} items`;
-    });
-  });
-  Object.entries(totals).forEach(([cat, n]) => {
-    const el = document.querySelector(`[data-count-for="${cat}"]`);
-    if (el) el.textContent = String(n);
-  });
-}
-
+/* Init */
 syncCounts();
-requestAnimationFrame(syncAllStripOverflows);
-document.fonts?.ready?.then(syncAllStripOverflows);
 if (window.location.hash) {
   const targetId = window.location.hash.slice(1);
-  if (releases.some((r) => r.id === targetId)) {
+  const targetEl = document.getElementById(targetId);
+  if (targetEl && releases.includes(targetEl)) {
     activeVersionId = '';
     setActiveNav(targetId);
+    const drawer = targetEl.querySelector('details.cl-disclosure');
+    if (drawer) drawer.open = true;
   }
 }
 syncActiveNavFromScroll();
-topBtn?.classList.toggle('is-visible', window.scrollY > 420);
+topBtn?.classList.toggle('is-visible', window.scrollY > 460);
 
 if ('requestIdleCallback' in window) {
   requestIdleCallback(() => hydrateStarCount());

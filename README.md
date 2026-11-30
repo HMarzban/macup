@@ -423,4 +423,4 @@ make clean     # remove bin/
 
 - **Security:** Hardened via a full OWASP & macOS AppSec audit — SIP-pinned system binary paths, `--` option terminators, `0700`/`0600` + `O_NOFOLLOW` local files, `codesign` `TeamIdentifier` + `CFBundleIdentifier` continuity verification, MDM/root-owned app protection, DNS-validated public-HTTPS update feeds & webhooks, bounded plist/Mach-O parsers, CWE-150 terminal/Markdown sanitization, expanded secret redaction, and SHA-pinned CI. See [SECURITY.md](SECURITY.md) for the complete threat model and disclosure policy.
 - **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
-- **License:** [MIT](LICENSE) © 2026 HMarzban · [Homepage](https://hmarzban.github.io/macup/) · [Changelog](CHANGELOG.md)
+- **License:** [MIT](LICENSE) © 2026 HMarzban · [Homepage](https://hmarzban.github.io/macup/) · [Docs](https://hmarzban.github.io/macup/docs/) · [Changelog](https://hmarzban.github.io/macup/changelog/) · [Feedback](https://github.com/HMarzban/macup/issues/new/choose)
