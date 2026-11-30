@@ -12,7 +12,7 @@ const VIEWS = {
     w: 2150,
     h: 2268,
     caption: '7-tab report · 5 parallel lanes, triage & system health',
-    alt: 'macup v6.0.0 overview report showing parallel macOS updates, system health, and 5-lane timeline',
+    alt: 'macup v6.1.0 overview report showing parallel macOS updates, system health, and 5-lane timeline',
   },
   dag: {
     dark: './preview-dag.png',
@@ -20,7 +20,7 @@ const VIEWS = {
     w: 2510,
     h: 1598,
     caption: 'Live EWMA DAG · concurrent lanes with split-pane step logs',
-    alt: 'macup v6.0.0 live 5-lane parallel DAG execution and step log inspector',
+    alt: 'macup v6.1.0 live 5-lane parallel DAG execution and step log inspector',
   },
   autopilot: {
     dark: './preview-autopilot.png',
@@ -28,7 +28,7 @@ const VIEWS = {
     w: 2150,
     h: 1300,
     caption: 'Autopilot Control Plane · 6 live TCC-free macOS environment guards',
-    alt: 'macup v6.0.0 Autopilot control plane with TCC-free macOS environment guards',
+    alt: 'macup v6.1.0 Autopilot control plane with TCC-free macOS environment guards',
   },
   settings: {
     dark: './preview-settings.png',
@@ -36,7 +36,7 @@ const VIEWS = {
     w: 2150,
     h: 1672,
     caption: 'Preferences Studio · 6 WCAG themes auto-calibrated to terminal RGB',
-    alt: 'macup v6.0.0 Preferences and Theme Studio with 6 adaptive themes',
+    alt: 'macup v6.1.0 Preferences and Theme Studio with 6 adaptive themes',
   },
 };
 

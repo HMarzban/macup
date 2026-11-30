@@ -4,6 +4,49 @@ All notable changes to `macup` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.1.0] - 2026-11-30
+
+### Added
+
+- **Interactive Rollback Parity, Code-Signing Identity Guard & Snooze Parity:**
+  - Shared `buildRollbackHooks` across both interactive runs and Autopilot (`cmd/macup/rollback_hooks.go`): interactive `macup` runs now automatically preserve Homebrew Cellar kegs and create instant APFS Copy-on-Write backups for pure-`.app` casks across `/Applications`, `~/Applications`, and quoted `HOMEBREW_CASK_OPTS --appdir` paths, running post-upgrade verification with automatic rollback and 3-strike quarantine on failure.
+  - Added pure-Go `LC_RPATH` resolution (`@rpath`, `@loader_path`, `@executable_path`, scoped `/usr/lib/swift/libswift*.dylib` exemption) to Mach-O dylib verification and a TCC-free `/usr/bin/codesign -dv` **`TeamIdentifier` + `CFBundleIdentifier` continuity guard** (`internal/automate/verify.go`) that detects signing-identity swaps or dropped bundle IDs and rolls back automatically.
+  - Interactive runs now honor `rules.json` snoozes for formulae and casks by default (bypassable with `--include-snoozed`).
+- **Brew Intelligence & Corporate Survival Kit:**
+  - Zero-network `depends_on :macos` guard (covering macOS 15 Sequoia, macOS 26 Tahoe, and macOS 27 Golden Gate) prevents doomed cask downloads and surfaces clear `macOS XX+` badges.
+  - Added opt-in `defer_major_casks` config toggle and promoted `greedy_casks` default to `"auto-updates"` (`--greedy-auto-updates`) so self-updating casks are tracked accurately without `:latest` churn.
+  - Added **Workbrew wrapper precedence** (`HOMEBREW_FORCE_BREW_WRAPPER` / `/opt/workbrew/bin/brew`) and **MDM / root-owned `.app` auto-protection** (skipping managed apps from auto-upgrade and adoption).
+  - Added structured Brew error triage (`internal/providers/brew_errors.go`) for SHA-256 mismatches, Cloudflare 403 / GitHub 403 rate limits, and `ghcr.io` registry failures with kind-aware fix hints.
+  - Expanded **`macup doctor` to 13 checks**: added `$PATH` binary shadowing detection, Intel + Apple Silicon dual-Brew coexistence checks, Workbrew & MDM app counts, and zero-network-when-idle read-only corporate TLS/Proxy diagnostics (with `System.keychain` PEM export guidance).
+- **Depth-2 Apps, Rosetta Go Tools, `mas` v4, CLT, Webhooks & Automation:**
+  - Upgraded `/Applications` & `~/Applications` audit to **depth-2 directory scanning** (`scanAppBundlesDepth2`) with deduplication and honest `UpdateSource` attribution.
+  - Expanded `macup audit --deep` with `RosettaGoTools` detection and ARM64 Homebrew cask migration hints.
+  - Unified **`macup pin` / `unpin`** with `--list`, `--app`, `--go`, and `--mas` flags (`ignore_mas`, `ignore_go_tools`, `ignore_apps`, `ignore_casks`, and `brew pin`), reading Caskroom and pinned state without unnecessary subprocesses.
+  - Added `mas` v4 error triage, `ignore_mas` exclusions, copyable `sudo softwareupdate -i "<label>"` commands, **`BSI` (Background Security Improvement)** and **`CLT`** tags, opt-in rebootless `install_macos_clt = true`, and `$GOBIN` `go install <pkg>@<old>` undo hints.
+  - Wired `stall_sec` (`StallTimeout`, `0` disables) for silent-hang detection on active subprocesses (excluding naturally quiet installers/compilers), added webhook format presets (`auto` / `json` / `slack` / `discord` / `ntfy` / `pushover`), and added `CustomStep` `requires` + `interval` gating.
+  - Added live **Settings Studio → LaunchAgent sync** (reconciling `dev.macup.agent.plist` on save), **`macup check --exit-code`** (CI/script exit code `0` clean / `10` updates available / `1` error without clobbering `pending.json`), frozen **`macup status --json` (`schema_version: 2`)**, and zero-RAM menu-bar integration scripts for **SwiftBar**, **SketchyBar**, and **Raycast** (`docs/integrations/`).
+- **UI/UX v6.1 Integration:**
+  - Added global **`D` Doctor overlay** from any tab, 1-cell `Blocked` icon (`\uF05E`/`⊗`/`X`), security-rollback Tab 3 Attention (`team-id!`, `sha256!`, `http 403`, `macOS XX+`, `BSI`, `CLT`, `mdm`, `[b]` rollback, danger `[r]`, zero dead `[u]`), responsive 5/4/3-column Tab 6 Apps with MDM lock indicators and 1-line Selected App Inspector, and zero-row-overhead Live DAG slowest-first fetch elapsed timer (`>10s`, amber `>=30s`).
+
+### Changed
+
+- Updated `macup completion` (Zsh, Bash, Fish), `macup help`, and `DefaultTOML()` with all `v6.1.0` flags, subcommands, and config keys.
+- Split oversized source files cleanly under 1,000 LOC (`brew_catalog.go`, `brew_fetch.go`, `status_cards.go`, `settings_schema.go`).
+- Hardened `docs/integrations/` SwiftBar and SketchyBar scripts with absolute `$MACUP_BIN` resolution, single-pass JSON parsing, and `|` title sanitization.
+
+### Security
+
+- Added DNS-validated public-IP SSRF `DialContext` on `SendWebhook`, strict host-lock (`api.pushover.net`) for Pushover webhooks, `*url.Error` secret-safe error unwrapping, ASCII header sanitization for `ntfy`, and expanded Slack/Discord/Pushover token redaction in `internal/runner/redact.go`.
+- Added mutex-serialized atomic `Store.UpdateDaemonState` to prevent concurrent daemon/interactive state races, serialized `RollbackFormula`, and added `codesign` identity continuity verification before trusting upgraded `.app` casks.
+
+### Fixed
+
+- Fixed tapped formulae (`tap/repo/name`) and `HEAD`/revision formula rollback verification via `brewShortToken` and `DetectCurrentFormulaVersion`, and eliminated duplicate `RecordStrike` increments during daemon rollback.
+- Fixed `ParseHomebrewCaskAppDir` splitting quoted paths with spaces (`splitShellWords`), newest-`ModTime` Homebrew 7 JWS catalog selection, `cloudflared` Cloudflare-403 false positives, SafeMode `.pkg` cask MDM false positives, and `prefetch.go` CLT double-counting into critical macOS updates.
+- Fixed `macup check` overwriting `pending.json`, bounded Help/Doctor/Changelog modal scrolling and mouse border clicks, narrow Tab 3 accordion keybindings, Tab 6 Rosetta version shadowing, duplicate unsaved pills in Settings Studio, and `--plain` ASCII footer purity.
+
+---
+
 ## [6.0.0] - 2026-11-29
 
 ### Added

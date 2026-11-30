@@ -4,10 +4,15 @@ This file is the canonical project memory for engineers and AI agents working on
 
 ---
 
-## 1. Current State & Release Status (as of 2026-11-29)
+## 1. Current State & Release Status (as of 2026-11-30)
 
 - **Language / Toolchain:** Go `1.26.0` (`module github.com/HMarzban/macup`), macOS (`arm64` & `amd64`).
-- **Public Launch Release:** `v6.0.0` (published publicly on `https://github.com/HMarzban/macup`, with GitHub Pages live at `https://hmarzban.github.io/macup/`, GoReleaser v2 universal macOS binary `macup-v6.0.0-darwin-all.tar.gz`, SHA-256 `checksums.txt`, Zsh/Bash/Fish completions, and `Casks/macup.rb` published to `https://github.com/HMarzban/homebrew-tap`).
+- **Latest Released Version:** `v6.1.0` ("Trust, Craft & Corporate-Ready", released `2026-11-30`, building on public `v6.0.0` at `https://github.com/HMarzban/macup` and `https://hmarzban.github.io/macup/`).
+- **Shipped in `v6.1.0`:**
+  - **Interactive Rollback & Snooze Parity + Ownership Guards:** Interactive runs share `buildRollbackHooks` (formula Cellar + pure-`.app` APFS CoW across `/Applications`, `~/Applications`, and quoted `HOMEBREW_CASK_OPTS --appdir`), pure-Go `LC_RPATH` Mach-O dylib verification (scoped `/usr/lib/swift/libswift*.dylib` exemption), TCC-free `/usr/bin/codesign -dv` `TeamIdentifier` + `CFBundleIdentifier` change guard with auto-rollback & quarantine, `brewShortToken` + `DetectCurrentFormulaVersion` tapped/`HEAD` formula verification, mutex-serialized `Store.UpdateDaemonState`, and interactive `rules.json` snooze parity (`--include-snoozed`).
+  - **Brew Intelligence & Corporate Survival Kit:** Zero-network `depends_on :macos` guard (Sequoia 15 / Tahoe 26 / Golden Gate 27), optional `defer_major_casks`, `--greedy-auto-updates` default, Workbrew wrapper precedence (`HOMEBREW_FORCE_BREW_WRAPPER` / `/opt/workbrew/bin/brew`), MDM/root-owned `.app` auto-protection, kind-aware SHA256/Cloudflare-403/GitHub-403/`ghcr.io` error triage (`brew_errors.go`), and 13-check `doctor` (`$PATH` shadowing, zero-network-when-idle read-only corporate TLS/Proxy diagnostics, Workbrew/MDM, Intel Brew coexistence).
+  - **Depth-2 Apps, Rosetta, `mas` v4, CLT, Webhooks & Automation:** Depth-2 `/Applications` & `~/Applications` scan with deduplication & honest `UpdateSource`, `audit --deep` `RosettaGoTools` + ARM64 cask migration hints, zero-fork unified `macup pin --list/--app/--go/--mas`, `mas` v4 error triage + `ignore_mas`, copyable `sudo softwareupdate -i "<label>"` + `BSI`/`CLT` tags + opt-in rebootless `install_macos_clt`, `$GOBIN` undo hints, wired `StallTimeout` (`0` disables, silent installers excluded), DNS-validated SSRF-safe webhook format presets (`auto`/`json`/`slack`/`discord`/`ntfy`/`pushover` with Pushover host-lock & Slack/Discord/Pushover secret redaction), `CustomStep` `requires`/`interval`, live Settings → LaunchAgent sync, `macup check --exit-code` (preserves `pending.json`), frozen `macup status --json` (`schema_version: 2`) + hardened SwiftBar/SketchyBar/Raycast integrations (`docs/integrations/`).
+  - **UI/UX v6.1 Integration:** Strictly 7 tabs with global `D` Doctor overlay (pinned header/bounded scroll), 1-cell `Blocked` icon, security-rollback Tab 3 Attention (`team-id!`, `sha256!`, `http 403`, `macOS XX+`, `BSI`, `CLT`, `mdm`, `[b]` rollback, danger `[r]`, zero dead `[u]`), responsive 5/4/3-col Tab 6 Apps with MDM lock & 1-line Selected App Inspector, and zero-row-overhead Live DAG slowest-first fetch elapsed timer (`>10s`, amber `>=30s`).
 - **Included in Public `v6.0.0`:**
   - Autonomous Autopilot Engine, TCC-free macOS guards, pure-Go `internal/plist`, `CellarGraph`, `FeedCache`/`PrefetchPlan`, APFS CoW + Homebrew 7 Cellar offline rollback, health gates & 3-strike quarantine, Preferences & Theme Studio (6 adaptive themes), 3-tier iconography, and full mouse/trackpad TUI (`37786e0`, `4e19511`).
   - **Smart Context-Aware Footers** & **NEON DAG // SECRET ARCADE 2.0** with smooth 30 FPS sub-column velocity glide steering, mouse click/drag piloting, `f` auto-fire toggle, responsive arena up to `92×34`, Boss Waves, and universal 5× brand emblem unlock (`7cc2e86`, `a7a4712`).
@@ -21,15 +26,16 @@ This file is the canonical project memory for engineers and AI agents working on
 
 ```text
 cmd/macup/               CLI entrypoint & subcommands:
-                         main, run, autopilot, rollback, settings, status, schedule,
-                         daemon, doctor, diff, audit, adopt, pin, snapshot, init,
+                         main, run, autopilot, rollback, rollback_hooks, settings, status,
+                         schedule, daemon, doctor, diff, audit, adopt, pin, snapshot, init,
                          icons, touchid, completion, exec_actions (+ _test)
 docs/                    GitHub Pages responsive single-viewport landing page (index.html,
                          styles.css, app.js — 320px–1920px, navbar Star CTA, touch swipe &
                          mobile lightbox dock), upgraded macOS squircle app icon (favicon.svg,
                          icon-512.png, apple-touch-icon.png), 1200x630 og-image.png, SEO/GEO
                          files (robots.txt, sitemap.xml, llms.txt, site.webmanifest, .nojekyll),
-                         and Retina README preview screenshots (preview*.png)
+                         Retina README preview screenshots (preview*.png), and zero-RAM menu-bar
+                         integration scripts (docs/integrations/: SwiftBar, SketchyBar, Raycast)
 .github/workflows/       SHA-pinned CI (ci.yml), GoReleaser release (release.yml), and
                          GitHub Pages deployment (pages.yml)
 internal/
@@ -92,6 +98,8 @@ internal/
 
 - **v4.0.0 – v4.1.0:** Go rewrite, DAG-parallel orchestrator, native Bubble Tea Step Picker (`macup -i`), 7-Tab Report, Fuzzy Command Palette (`:`), Touch ID sudo, Sparkle audit & adoption, `doctor`, `diff`, `config edit`, Zsh completion.
 - **v5.0.0:** ETag Node/nvm & Go proxy fast-paths, Homebrew 7 JWS catalog reader, LPT DAG scheduling, running-app cask deferral, semver `MAJOR` badges, `pin`/`unpin`, `launchd` background schedule, `audit --deep`, `snapshot diff`, lifecycle hooks/webhooks.
+- **v6.1.0 ("Trust, Craft & Corporate-Ready", `2026-11-30`):**
+  - Full interactive rollback + snooze parity (`buildRollbackHooks`, pure-Go `LC_RPATH`, TCC-free `/usr/bin/codesign -dv` `TeamIdentifier` + `CFBundleIdentifier` continuity guard, `--include-snoozed`), corporate survival kit (zero-network `depends_on :macos`, Workbrew precedence, MDM/root-owned `.app` auto-protection, structured Brew/`mas` v4 error triage, 13-check `doctor`), depth-2 `/Applications` & `~/Applications` scan, `RosettaGoTools` + ARM64 migration hints, unified `macup pin --list/--app/--go/--mas`, `BSI`/`CLT` + opt-in `install_macos_clt`, `StallTimeout`, SSRF-hardened webhook presets (`auto`/`json`/`slack`/`discord`/`ntfy`/`pushover`), `CustomStep` `requires`/`interval`, live Settings → LaunchAgent sync, `macup check --exit-code`, frozen `macup status --json` (`schema_version: 2`) + SwiftBar/SketchyBar/Raycast menu-bar scripts (`docs/integrations/`), global `D` Doctor overlay, security-rollback Tab 3 Attention, responsive Tab 6 Apps Inspector, and a full 3-specialist Advisory Review Board audit & hardening pass with 5 dedicated `v61_test.go` regression suites.
 - **v6.0.0 Public Launch (`37786e0` → public `v6.0.0`):**
   - Full **Autopilot Engine** (18 background reliability/speed/safety fixes, TCC-free `SystemContext` guards, pure-Go `internal/plist`, `debug/buildinfo`, `CellarGraph`, `FeedCache` + `plan.json` handoff, explainable `RiskTier`/`[]RiskTag` + `--explain`, 5m app-quit APFS CoW pure-`.app` apply, offline Homebrew 7 Cellar rollback + health gates + 3-strike quarantine, zero-spam notifications, `<1ms` split `macup status [--greeting|--prompt]`).
   - **Autopilot Control Plane (`macup autopilot` / `P`)**, **Rollback Inspector (`macup rollback` / `b`)**, collision-free 1-key **Smart Rules** (`z`/`Z`, `t`, `p`, `U`, `m`), **Smart Context-Aware Footers**, **Preferences & Theme Studio (`macup settings` / `S`)** with 6 background-adaptive WCAG themes, 6 custom brand icons, 3-tier universal iconography (`macup icons`), mouse/trackpad support, multi-shell completions (`zsh`/`bash`/`fish`), and **NEON DAG // SECRET ARCADE 2.0** (30 FPS smooth glide steering, mouse drag piloting, `f` auto-fire, responsive arena up to `92×34`, Boss Waves, universal 5× brand emblem unlock).
