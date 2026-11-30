@@ -17,13 +17,110 @@ import (
 	"github.com/HMarzban/macup/internal/runner"
 )
 
+// AppSigInfo captures TCC-free macOS bundle code-signing and Bundle ID identity.
+type AppSigInfo struct {
+	Valid     bool   `json:"valid"`
+	TeamID    string `json:"team_id,omitempty"`
+	Authority string `json:"authority,omitempty"`
+	BundleID  string `json:"bundle_id,omitempty"`
+}
+
 // VerifyResult reports the outcome of post-apply health gates for a formula or cask.
 type VerifyResult struct {
-	Passed        bool     `json:"passed"`
-	HardFailure   bool     `json:"hard_failure"`
-	Checks        []string `json:"checks,omitempty"`
-	Warnings      []string `json:"warnings,omitempty"`
-	FailureReason string   `json:"failure_reason,omitempty"`
+	Passed         bool       `json:"passed"`
+	HardFailure    bool       `json:"hard_failure"`
+	TeamIDMismatch bool       `json:"team_id_mismatch,omitempty"`
+	BeforeSig      AppSigInfo `json:"before_sig,omitempty"`
+	AfterSig       AppSigInfo `json:"after_sig,omitempty"`
+	Checks         []string   `json:"checks,omitempty"`
+	Warnings       []string   `json:"warnings,omitempty"`
+	FailureReason  string     `json:"failure_reason,omitempty"`
+}
+
+const machoLoadCmdRpath = 0x8000001c
+
+// extractMachORPaths extracts LC_RPATH (0x8000001c) search paths from a Mach-O file in pure Go.
+func extractMachORPaths(mf *macho.File) []string {
+	if mf == nil {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool)
+	for _, l := range mf.Loads {
+		raw := l.Raw()
+		if len(raw) < 12 {
+			continue
+		}
+		cmd := mf.ByteOrder.Uint32(raw[0:4])
+		if cmd != machoLoadCmdRpath {
+			continue
+		}
+		off := mf.ByteOrder.Uint32(raw[8:12])
+		if int(off) < 12 || int(off) >= len(raw) {
+			continue
+		}
+		tail := raw[off:]
+		if nul := indexByteSlice(tail, 0); nul >= 0 {
+			tail = tail[:nul]
+		}
+		p := strings.TrimSpace(string(tail))
+		if p != "" && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func indexByteSlice(b []byte, c byte) int {
+	for i, x := range b {
+		if x == c {
+			return i
+		}
+	}
+	return -1
+}
+
+func expandMachOPath(raw, binDir string) string {
+	switch {
+	case raw == "@loader_path" || raw == "@executable_path":
+		return binDir
+	case strings.HasPrefix(raw, "@loader_path/"):
+		return filepath.Join(binDir, strings.TrimPrefix(raw, "@loader_path/"))
+	case strings.HasPrefix(raw, "@executable_path/"):
+		return filepath.Join(binDir, strings.TrimPrefix(raw, "@executable_path/"))
+	default:
+		return raw
+	}
+}
+
+func resolveRPathLib(lib, binDir string, rpaths []string) bool {
+	suffix := strings.TrimPrefix(lib, "@rpath/")
+	if suffix == "" || len(rpaths) == 0 {
+		// No LC_RPATH entries embedded in binary (e.g. framework-injected rpath): skip cleanly.
+		return true
+	}
+	for _, rp := range rpaths {
+		expanded := filepath.Clean(expandMachOPath(rp, binDir))
+		if expanded == "/System/Library" || strings.HasPrefix(expanded, "/System/Library/") {
+			return true
+		}
+		if expanded == "/usr/lib" || strings.HasPrefix(expanded, "/usr/lib/") {
+			// Only exempt /usr/lib/swift for Apple Swift runtime libraries so private app @rpath dylibs stay verified.
+			if strings.HasPrefix(expanded, "/usr/lib/swift") && !strings.HasPrefix(filepath.Base(suffix), "libswift") {
+				continue
+			}
+			return true
+		}
+		if !filepath.IsAbs(expanded) {
+			continue
+		}
+		cand := filepath.Join(expanded, suffix)
+		if _, err := os.Stat(cand); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // VerifyMachOFile inspects a binary via pure-Go debug/macho and verifies that every non-system
@@ -67,7 +164,11 @@ func VerifyMachOFile(path string) (missing []string, isMachO bool, err error) {
 		return nil, false, nil
 	}
 
-	var libs []string
+	type archImports struct {
+		libs   []string
+		rpaths []string
+	}
+	var arches []archImports
 	if fat, ferr := macho.NewFatFile(f); ferr == nil {
 		defer fat.Close()
 		for _, arch := range fat.Arches {
@@ -75,7 +176,7 @@ func VerifyMachOFile(path string) (missing []string, isMachO bool, err error) {
 			if lerr != nil {
 				return nil, true, fmt.Errorf("corrupt universal Mach-O %s: %w", filepath.Base(path), lerr)
 			}
-			libs = append(libs, al...)
+			arches = append(arches, archImports{libs: al, rpaths: extractMachORPaths(arch.File)})
 		}
 	} else {
 		mf, merr := macho.NewFile(f)
@@ -83,10 +184,11 @@ func VerifyMachOFile(path string) (missing []string, isMachO bool, err error) {
 			return nil, true, fmt.Errorf("corrupt Mach-O binary %s: %w", filepath.Base(path), merr)
 		}
 		defer mf.Close()
-		libs, err = mf.ImportedLibraries()
+		libs, err := mf.ImportedLibraries()
 		if err != nil {
 			return nil, true, fmt.Errorf("read Mach-O imports %s: %w", filepath.Base(path), err)
 		}
+		arches = append(arches, archImports{libs: libs, rpaths: extractMachORPaths(mf)})
 	}
 
 	realPath := path
@@ -94,33 +196,35 @@ func VerifyMachOFile(path string) (missing []string, isMachO bool, err error) {
 		realPath = resolved
 	}
 	binDir := filepath.Dir(realPath)
-	seen := make(map[string]bool, len(libs))
-	for _, lib := range libs {
-		lib = strings.TrimSpace(lib)
-		if lib == "" || seen[lib] {
-			continue
-		}
-		seen[lib] = true
+	seenMissing := make(map[string]bool)
+	for _, a := range arches {
+		seen := make(map[string]bool, len(a.libs))
+		for _, lib := range a.libs {
+			lib = strings.TrimSpace(lib)
+			if lib == "" || seen[lib] {
+				continue
+			}
+			seen[lib] = true
 
-		// Skip macOS dyld shared cache libraries (do not exist on filesystem on macOS 11+).
-		if strings.HasPrefix(lib, "/usr/lib/") || strings.HasPrefix(lib, "/System/Library/") {
-			continue
-		}
-		// Skip unresolved @rpath (requires runtime LC_RPATH chain resolution).
-		if strings.HasPrefix(lib, "@rpath/") {
-			continue
-		}
-		checkPath := lib
-		if strings.HasPrefix(lib, "@loader_path/") {
-			checkPath = filepath.Join(binDir, strings.TrimPrefix(lib, "@loader_path/"))
-		} else if strings.HasPrefix(lib, "@executable_path/") {
-			checkPath = filepath.Join(binDir, strings.TrimPrefix(lib, "@executable_path/"))
-		}
-		if !filepath.IsAbs(checkPath) {
-			continue
-		}
-		if _, serr := os.Stat(checkPath); serr != nil {
-			missing = append(missing, lib)
+			// Skip macOS dyld shared cache libraries (do not exist on filesystem on macOS 11+).
+			if strings.HasPrefix(lib, "/usr/lib/") || strings.HasPrefix(lib, "/System/Library/") {
+				continue
+			}
+			if strings.HasPrefix(lib, "@rpath/") {
+				if !resolveRPathLib(lib, binDir, a.rpaths) && !seenMissing[lib] {
+					seenMissing[lib] = true
+					missing = append(missing, lib)
+				}
+				continue
+			}
+			checkPath := expandMachOPath(lib, binDir)
+			if !filepath.IsAbs(checkPath) {
+				continue
+			}
+			if _, serr := os.Stat(checkPath); serr != nil && !seenMissing[lib] {
+				seenMissing[lib] = true
+				missing = append(missing, lib)
+			}
 		}
 	}
 	return missing, true, nil
@@ -300,6 +404,55 @@ func hasSharedLibs(libDir string) bool {
 	return false
 }
 
+// ParseCodesignDetail extracts TeamIdentifier and primary Authority from `/usr/bin/codesign -dv --verbose=2`.
+func ParseCodesignDetail(output string) (teamID, authority string) {
+	for _, ln := range strings.Split(output, "\n") {
+		trim := strings.TrimSpace(ln)
+		if val, ok := strings.CutPrefix(trim, "TeamIdentifier="); ok {
+			val = strings.TrimSpace(val)
+			if val != "" && !strings.EqualFold(val, "not set") {
+				teamID = val
+			}
+		} else if authority == "" {
+			if val, ok := strings.CutPrefix(trim, "Authority="); ok {
+				authority = strings.TrimSpace(val)
+			}
+		}
+	}
+	return teamID, authority
+}
+
+// InspectAppSignature inspects an .app bundle's code signature, TeamIdentifier, Authority, and
+// CFBundleIdentifier using SIP-pinned /usr/bin/codesign + pure-Go plist (100% TCC-free).
+func InspectAppSignature(ctx context.Context, r runner.Runner, appPath string) AppSigInfo {
+	var info AppSigInfo
+	if strings.TrimSpace(appPath) == "" {
+		return info
+	}
+	if dict, ok := plist.ParseFile(filepath.Join(appPath, "Contents", "Info.plist"), "CFBundleIdentifier"); ok {
+		info.BundleID = strings.TrimSpace(plist.String(dict, "CFBundleIdentifier"))
+	}
+	if r == nil {
+		return info
+	}
+	ver := r.Run(ctx, runner.CmdSpec{
+		Name:    "/usr/bin/codesign",
+		Args:    []string{"--verify", "--", appPath},
+		Timeout: 8 * time.Second,
+	})
+	info.Valid = ver.ExitCode == 0 || ver.TimedOut
+
+	det := r.Run(ctx, runner.CmdSpec{
+		Name:    "/usr/bin/codesign",
+		Args:    []string{"-dv", "--verbose=2", "--", appPath},
+		Timeout: 8 * time.Second,
+	})
+	if det.ExitCode == 0 || det.Output != "" {
+		info.TeamID, info.Authority = ParseCodesignDetail(det.Output)
+	}
+	return info
+}
+
 // CheckCodesignValid checks whether an existing .app bundle has a valid macOS code signature
 // before upgrade (non-strict, fast), so VerifyCask only fails on signature regressions.
 func CheckCodesignValid(ctx context.Context, r runner.Runner, appPath string) bool {
@@ -315,12 +468,18 @@ func CheckCodesignValid(ctx context.Context, r runner.Runner, appPath string) bo
 	return res.ExitCode == 0 || res.TimedOut
 }
 
-// VerifyCask runs post-apply health gates on an upgraded pure-.app macOS cask:
-// 1. Info.plist parses cleanly via pure-Go internal/plist (zero plutil fork)
-// 2. Main bundle executable exists inside the bundle, is a regular file, and passes Mach-O dylib verification
-// 3. `/usr/bin/codesign --verify` passes when pre-upgrade bundle had a valid signature
+// VerifyCask runs post-apply health gates on an upgraded pure-.app macOS cask.
 func VerifyCask(ctx context.Context, r runner.Runner, appPath string, hadValidSig bool) VerifyResult {
-	res := VerifyResult{Passed: true}
+	return VerifyCaskWithIdentity(ctx, r, appPath, AppSigInfo{Valid: hadValidSig})
+}
+
+// VerifyCaskWithIdentity runs post-apply health gates on an upgraded pure-.app macOS cask:
+// 1. Info.plist parses cleanly via pure-Go internal/plist (zero plutil fork)
+// 2. Main bundle executable exists inside the bundle, is a regular file, and passes Mach-O + LC_RPATH checks
+// 3. `/usr/bin/codesign --verify` passes when pre-upgrade bundle had a valid signature
+// 4. TCC-free Apple Developer TeamIdentifier & CFBundleIdentifier ownership-change guard
+func VerifyCaskWithIdentity(ctx context.Context, r runner.Runner, appPath string, before AppSigInfo) VerifyResult {
+	res := VerifyResult{Passed: true, BeforeSig: before}
 	plistPath := filepath.Join(appPath, "Contents", "Info.plist")
 	dict, ok := plist.ParseFile(plistPath, "CFBundleExecutable", "CFBundleIdentifier", "CFBundleShortVersionString")
 	if !ok {
@@ -330,6 +489,8 @@ func VerifyCask(ctx context.Context, r runner.Runner, appPath string, hadValidSi
 		return res
 	}
 	res.Checks = append(res.Checks, "info-plist")
+	afterBundleID := strings.TrimSpace(plist.String(dict, "CFBundleIdentifier"))
+	res.AfterSig.BundleID = afterBundleID
 
 	execName := plist.String(dict, "CFBundleExecutable")
 	if !isSafePathComponent(execName) {
@@ -369,6 +530,19 @@ func VerifyCask(ctx context.Context, r runner.Runner, appPath string, hadValidSi
 	}
 	res.Checks = append(res.Checks, "macho:"+execName)
 
+	// Bundle ID change (or complete removal) breaks macOS TCC permissions (Accessibility, Screen Recording, FDA).
+	if before.BundleID != "" && !strings.EqualFold(before.BundleID, afterBundleID) {
+		res.Passed = false
+		res.HardFailure = true
+		res.TeamIDMismatch = true
+		afterDisp := afterBundleID
+		if afterDisp == "" {
+			afterDisp = "(missing)"
+		}
+		res.FailureReason = fmt.Sprintf("App BundleID changed (%s -> %s); protects macOS TCC permissions", before.BundleID, afterDisp)
+		return res
+	}
+
 	if r != nil {
 		cs := r.Run(ctx, runner.CmdSpec{
 			Name:    "/usr/bin/codesign",
@@ -376,14 +550,45 @@ func VerifyCask(ctx context.Context, r runner.Runner, appPath string, hadValidSi
 			Timeout: 10 * time.Second,
 		})
 		res.Checks = append(res.Checks, "codesign")
+		res.AfterSig.Valid = cs.ExitCode == 0
 		if cs.ExitCode != 0 {
-			if hadValidSig || cs.TimedOut {
+			if before.Valid || cs.TimedOut {
 				res.Passed = false
 				res.HardFailure = true
 				res.FailureReason = fmt.Sprintf("codesign verification failed on %s: %s", filepath.Base(appPath), firstLineShort(cs.Output))
 				return res
 			}
 			res.Warnings = append(res.Warnings, "codesign unverified (pre-existing)")
+		}
+
+		if before.TeamID != "" {
+			det := r.Run(ctx, runner.CmdSpec{
+				Name:    "/usr/bin/codesign",
+				Args:    []string{"-dv", "--verbose=2", "--", appPath},
+				Timeout: 8 * time.Second,
+			})
+			if det.TimedOut {
+				res.Warnings = append(res.Warnings, "codesign identity check timed out")
+				return res
+			}
+			afterTeam, afterAuth := ParseCodesignDetail(det.Output)
+			res.AfterSig.TeamID = afterTeam
+			res.AfterSig.Authority = afterAuth
+			res.Checks = append(res.Checks, "team-id")
+			if afterTeam == "" {
+				res.Passed = false
+				res.HardFailure = true
+				res.TeamIDMismatch = true
+				res.FailureReason = fmt.Sprintf("Code signature downgraded (TeamID %s -> ad-hoc/unsigned); protects macOS TCC permissions", before.TeamID)
+				return res
+			}
+			if !strings.EqualFold(before.TeamID, afterTeam) {
+				res.Passed = false
+				res.HardFailure = true
+				res.TeamIDMismatch = true
+				res.FailureReason = fmt.Sprintf("Developer Team ID changed (%s -> %s); possible ownership transfer or TCC breakage", before.TeamID, afterTeam)
+				return res
+			}
 		}
 	}
 

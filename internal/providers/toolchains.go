@@ -897,6 +897,9 @@ func goToolsStep() *engine.Step {
 				sc.OK(fmt.Sprintf("%s %s", r.tool.Binary, r.after))
 				if r.after != r.tool.Version {
 					sc.AddChange(state.Change{Group: "Go tools", Name: r.tool.Binary, Old: r.tool.Version, New: r.after})
+					if r.tool.Version != "" && r.tool.PkgPath != "" {
+						sc.AddDetail(fmt.Sprintf("undo %s: go install %s@%s", r.tool.Binary, r.tool.PkgPath, r.tool.Version))
+					}
 					upd = append(upd, fmt.Sprintf("%s %s -> %s", r.tool.Binary, r.tool.Version, r.after))
 				} else {
 					sc.AddCurrent(r.tool.Binary, r.after)

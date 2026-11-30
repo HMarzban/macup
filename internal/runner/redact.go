@@ -34,8 +34,17 @@ var secretRedactors = []struct {
 	},
 	// Toolchain & CI secret env vars
 	{
-		re:   regexp.MustCompile(`(?i)\b((?:HOMEBREW_GITHUB_API_TOKEN|GITHUB_TOKEN|GH_TOKEN|NPM_TOKEN|CARGO_REGISTRY_TOKEN|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|PYPI_API_TOKEN|PRIVATE_TOKEN|_authToken)\s*=\s*["']?)[^\s'"]+`),
+		re:   regexp.MustCompile(`(?i)\b((?:HOMEBREW_GITHUB_API_TOKEN|GITHUB_TOKEN|GH_TOKEN|NPM_TOKEN|CARGO_REGISTRY_TOKEN|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|PYPI_API_TOKEN|PRIVATE_TOKEN|MACUP_PUSHOVER_TOKEN|MACUP_PUSHOVER_USER|_authToken)\s*=\s*["']?)[^\s'"]+`),
 		repl: `${1}[REDACTED]`,
+	},
+	// Slack & Discord webhook URLs containing embedded secret tokens
+	{
+		re:   regexp.MustCompile(`(https?://hooks\.slack\.com/services/)[^\s'"<>]+`),
+		repl: `${1}[REDACTED_SLACK_WEBHOOK]`,
+	},
+	{
+		re:   regexp.MustCompile(`(https?://(?:discord\.com|discordapp\.com)/api/webhooks/[^/\s'"<>]+/)[^\s'"<>]+`),
+		repl: `${1}[REDACTED_DISCORD_WEBHOOK]`,
 	},
 	// GitHub personal/OAuth/fine-grained tokens
 	{

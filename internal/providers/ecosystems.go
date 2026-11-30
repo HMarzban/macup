@@ -143,6 +143,9 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 				if res.ExitCode == 0 {
 					sc.OK("GitHub CLI extensions upgraded")
 					sc.SetHeadline("extensions current")
+				} else if matched, sum, fix := ClassifyGitHubAuthError(res.Output); matched {
+					sc.Warn("gh extension upgrade failed: " + sum)
+					sc.AddFix(fix)
 				} else {
 					sc.Warn("gh extension upgrade failed: " + firstErrorLine(res.Output, res.ExitCode))
 					sc.AddFix("gh extension upgrade --all")

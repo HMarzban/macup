@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -20,6 +21,49 @@ import (
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 )
+
+// isIgnoredAppName matches IgnoreApps entries both with and without a ".app" suffix.
+func isIgnoredAppName(cfg *config.Config, base string) bool {
+	if cfg == nil {
+		return false
+	}
+	return cfg.IsIgnored(cfg.IgnoreApps, base) || cfg.IsIgnored(cfg.IgnoreApps, strings.TrimSuffix(base, ".app"))
+}
+
+// scanAppBundlesDepth2 walks dirs up to depth 2 (descending strictly 1 level into non-symlink,
+// non-.app subdirectories such as /Applications/Setapp/ or /Applications/Utilities/).
+func scanAppBundlesDepth2(dirs []string, fn func(full, base string)) {
+	for _, d := range dirs {
+		entries, err := os.ReadDir(d)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if strings.HasPrefix(name, ".") {
+				continue
+			}
+			full := filepath.Join(d, name)
+			if strings.HasSuffix(name, ".app") {
+				fn(full, name)
+				continue
+			}
+			if !e.IsDir() || e.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			subEntries, serr := os.ReadDir(full)
+			if serr != nil {
+				continue
+			}
+			for _, se := range subEntries {
+				if strings.HasPrefix(se.Name(), ".") || !strings.HasSuffix(se.Name(), ".app") {
+					continue
+				}
+				fn(filepath.Join(full, se.Name()), se.Name())
+			}
+		}
+	}
+}
 
 // ScanUnmanagedApps inspects /Applications and ~/Applications in pure Go (zero plutil forks),
 // filters out Homebrew Cask, Mac App Store, and Apple system apps, matches Homebrew adoption
@@ -40,29 +84,19 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 	caskByBundle := loadHomebrewCaskBundleMapFrom(cat)
 
 	var candidates []string
-	for _, d := range dirs {
-		entries, err := os.ReadDir(d)
-		if err != nil {
-			continue
+	scanAppBundlesDepth2(dirs, func(full, base string) {
+		if isIgnoredAppName(cfg, base) {
+			return
 		}
-		for _, e := range entries {
-			if !strings.HasSuffix(e.Name(), ".app") {
-				continue
-			}
-			if cfg.IsIgnored(cfg.IgnoreApps, e.Name()) {
-				continue
-			}
-			if brewApps[strings.ToLower(e.Name())] {
-				continue
-			}
-			full := filepath.Join(d, e.Name())
-			// Skip Mac App Store apps (presence of _MASReceipt/receipt is authoritative).
-			if _, err := os.Stat(filepath.Join(full, "Contents", "_MASReceipt", "receipt")); err == nil {
-				continue
-			}
-			candidates = append(candidates, full)
+		if brewApps[strings.ToLower(base)] {
+			return
 		}
-	}
+		// Skip Mac App Store apps (presence of _MASReceipt/receipt is authoritative).
+		if _, err := os.Stat(filepath.Join(full, "Contents", "_MASReceipt", "receipt")); err == nil {
+			return
+		}
+		candidates = append(candidates, full)
+	})
 	sort.Strings(candidates)
 
 	apps := make([]state.UnmanagedApp, 0, len(candidates))
@@ -108,14 +142,37 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 				caskToken = caskByBundle[strings.ToLower(meta.BundleID)]
 			}
 
+			isMDM := IsMDMOrRootOwnedApp(p)
+			rosettaOnly := runtime.GOARCH == "arm64" && IsAppBundleRosettaOnly(p)
+			arm64Avail := false
+			if rosettaOnly && caskToken != "" && cat != nil {
+				if cmeta, ok := cat.Casks[caskToken]; ok && !cmeta.CaveatsRosetta {
+					arm64Avail = true
+				}
+			}
+
 			u := state.UnmanagedApp{
-				Name:         strings.TrimSuffix(base, ".app"),
-				Path:         p,
-				BundleID:     meta.BundleID,
-				Version:      fallbackStr(meta.ShortVersion, meta.BuildVersion),
-				HasSparkle:   hasSparkle,
-				FeedURL:      meta.SUFeedURL,
-				HomebrewCask: caskToken,
+				Name:               strings.TrimSuffix(base, ".app"),
+				Path:               p,
+				BundleID:           meta.BundleID,
+				Version:            fallbackStr(meta.ShortVersion, meta.BuildVersion),
+				HasSparkle:         hasSparkle,
+				FeedURL:            meta.SUFeedURL,
+				HomebrewCask:       caskToken,
+				MDMManaged:         isMDM,
+				RosettaOnly:        rosettaOnly,
+				ARM64CaskAvailable: arm64Avail,
+			}
+
+			if isMDM {
+				// Corporate MDM / root-owned apps are read-only: never suggest Homebrew adoption or emit false alerts.
+				u.UpdateSource = "mdm"
+				u.HomebrewCask = ""
+				u.ARM64CaskAvailable = false
+				mu.Lock()
+				apps = append(apps, u)
+				mu.Unlock()
+				return
 			}
 
 			// Tier 1: Sparkle appcast (HTTPS-only SSRF-guarded, ETag cached + minimumSystemVersion check + DownloadURL).
@@ -231,7 +288,7 @@ func classifyAppUpdateSource(appPath, bundleID string, hasSparkle bool) string {
 	if _, err := os.Stat(filepath.Join(appPath, "Contents", "Frameworks", "Squirrel.framework")); err == nil {
 		return "squirrel"
 	}
-	return "none"
+	return "untracked"
 }
 
 // isSafeCatalogVersionCompare guards offline Brew7 cask version comparisons against
@@ -713,6 +770,9 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 			outdated := 0
 			adoptable := 0
 			for _, a := range apps {
+				if a.MDMManaged {
+					continue
+				}
 				if a.HomebrewCask != "" {
 					adoptable++
 				}

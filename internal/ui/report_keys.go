@@ -76,6 +76,8 @@ func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "P":
 		m.openAutopilot()
 		return m, nil
+	case "D":
+		return m, m.openDoctor()
 	case ":":
 		m.showPalette = true
 		m.paletteCur = 0
@@ -210,7 +212,7 @@ func (m ReportModel) handleOverviewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "u":
 		for i, it := range m.visibleAttentionItems() {
-			if it.Kind == AttnDeferred && !it.Resolved && !it.Snoozed && fallbackStr(it.PackageName, it.HomebrewCask) != "" {
+			if it.canDirectUpgrade() && !it.Snoozed {
 				m.attnCursor = i
 				if m.actions.BuildDeferredItemUpgradeExec == nil && m.actions.BuildDeferredUpgradeExec == nil {
 					return m, m.switchTab(tabAttention)
@@ -251,17 +253,20 @@ func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	viewH := maxInt(1, m.bodyHeight()-3)
 	if m.digest.TotalChanges == 0 {
+		maxOff := maxInt(0, len(m.digest.AllCurrent)+4-viewH)
 		switch key {
 		case "up", "k":
 			m.chgScroll = maxInt(0, m.chgScroll-1)
 		case "down", "j":
-			m.chgScroll++
+			m.chgScroll = minInt(maxOff, m.chgScroll+1)
 		case "pgup", "ctrl+u":
 			m.chgScroll = maxInt(0, m.chgScroll-8)
 		case "pgdown", "ctrl+d":
-			m.chgScroll += 8
+			m.chgScroll = minInt(maxOff, m.chgScroll+8)
 		case "g", "home":
 			m.chgScroll = 0
+		case "G", "end":
+			m.chgScroll = maxOff
 		case "b":
 			m.openRollbackInspector("")
 		}
@@ -356,14 +361,18 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		it := items[m.attnCursor]
 		if !it.Resolved {
 			switch {
-			case it.Kind == AttnDeferred && it.Replacement != "":
+			case it.TeamIDMismatch && it.AutoRolledBack && m.actions.LoadRollbacks != nil:
+				key = "b"
+			case it.Kind == AttnDeferred && it.Replacement != "" && !it.MDMManaged:
 				key = "m"
-			case it.Kind == AttnDeferred && fallbackStr(it.PackageName, it.HomebrewCask) != "":
+			case it.canDirectUpgrade():
 				key = "u"
 			case it.Kind == AttnSparkle && it.HomebrewCask != "":
 				key = "a"
 			case it.Kind == AttnMacOS || (it.Kind == AttnSparkle && it.DownloadURL != ""):
 				return m, m.openExternalCmd()
+			case it.AutoRolledBack && m.actions.LoadRollbacks != nil:
+				key = "b"
 			case it.StepID != "" && m.actions.BuildRetryExec != nil:
 				key = "r"
 			case it.StepID != "":
@@ -375,6 +384,13 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch key {
+	case "b":
+		if m.attnCursor >= 0 && m.attnCursor < len(items) {
+			it := items[m.attnCursor]
+			if it.AutoRolledBack && m.actions.LoadRollbacks != nil {
+				m.openRollbackInspector(fallbackStr(it.PackageName, it.HomebrewCask))
+			}
+		}
 	case "a":
 		if m.attnCursor >= 0 && m.attnCursor < len(items) {
 			it := items[m.attnCursor]
@@ -392,7 +408,7 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.attnCursor >= 0 && m.attnCursor < len(items) {
 			it := items[m.attnCursor]
 			pkg := fallbackStr(it.PackageName, it.HomebrewCask)
-			if it.Kind == AttnDeferred && pkg != "" && !it.Resolved {
+			if it.canDirectUpgrade() {
 				if m.actions.BuildDeferredItemUpgradeExec == nil && m.actions.BuildDeferredUpgradeExec == nil {
 					if it.PackageKind == "formula" {
 						return m, m.setToast("Run: brew upgrade "+pkg, false)
@@ -406,11 +422,21 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "m":
 		if m.attnCursor >= 0 && m.attnCursor < len(items) {
-			return m, m.triggerMigrateConfirm(items[m.attnCursor])
+			it := items[m.attnCursor]
+			if it.MDMManaged {
+				return m, m.setToast("Managed by MDM/IT — migration disabled", false)
+			}
+			if it.Resolved {
+				return m, nil
+			}
+			return m, m.triggerMigrateConfirm(it)
 		}
 	case "z":
 		if m.attnCursor >= 0 && m.attnCursor < len(items) {
 			it := items[m.attnCursor]
+			if it.RuleKey == "" {
+				return m, m.setToast("This item cannot be snoozed", true)
+			}
 			pkg := fallbackStr(it.PackageName, fallbackStr(it.HomebrewCask, it.AppName))
 			kind := fallbackStr(it.PackageKind, "pkg")
 			return m, m.startSnoozeAction(kind, pkg, it.NewVer, fallbackStr(it.AppName, pkg))
@@ -418,6 +444,12 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "t":
 		if m.attnCursor >= 0 && m.attnCursor < len(items) {
 			it := items[m.attnCursor]
+			if it.MDMManaged {
+				return m, m.setToast("Managed by MDM/IT — auto-policy disabled", false)
+			}
+			if it.RuleKey == "" {
+				return m, m.setToast("Auto-policy is available on packages and apps", true)
+			}
 			pkg := fallbackStr(it.PackageName, fallbackStr(it.HomebrewCask, it.AppName))
 			kind := fallbackStr(it.PackageKind, "pkg")
 			return m, m.cyclePolicyAction(kind, pkg, fallbackStr(it.AppName, pkg))
@@ -425,6 +457,12 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "p":
 		if m.attnCursor >= 0 && m.attnCursor < len(items) {
 			it := items[m.attnCursor]
+			if it.MDMManaged {
+				return m, m.setToast("Managed by MDM/IT — already excluded from upgrades", false)
+			}
+			if it.RuleKey == "" {
+				return m, m.setToast("Nothing pin-able selected", true)
+			}
 			pkg := fallbackStr(it.PackageName, fallbackStr(it.HomebrewCask, it.AppName))
 			kind := fallbackStr(it.PackageKind, "cask")
 			grp := "Casks"
@@ -439,10 +477,14 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.attnCursor >= 0 && m.attnCursor < len(items) {
 			it := items[m.attnCursor]
 			if it.StepID != "" && m.actions.BuildRetryExec != nil {
+				prompt := fmt.Sprintf("Retry step '%s'?  [y] run now  [n/Esc] cancel", it.StepID)
+				if it.TeamIDMismatch {
+					prompt = "Signing identity changed! Verify vendor transfer before retrying!  [y] trust & retry  [n/Esc] cancel"
+				}
 				m.confirm = confirmState{
 					kind:    confirmRetry,
 					stepIDs: []string{it.StepID},
-					prompt:  fmt.Sprintf("Retry step '%s'?  [y] run now  [n/Esc] cancel", it.StepID),
+					prompt:  prompt,
 				}
 			}
 		}

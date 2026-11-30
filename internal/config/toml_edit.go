@@ -15,9 +15,20 @@ func ToggleIgnoreCask(cfgPath, cask string, add bool) error {
 	return toggleRootStringList(cfgPath, "ignore_casks", cask, add)
 }
 
-// ToggleIgnoreApp adds or removes an app bundle name in ~/.config/macup/config.toml's ignore_apps list.
+// ToggleIgnoreApp adds or removes an app bundle name in ~/.config/macup/config.toml's ignore_apps list,
+// matching both "Name" and "Name.app" forms cleanly on add/remove.
 func ToggleIgnoreApp(cfgPath, app string, add bool) error {
 	return toggleRootStringList(cfgPath, "ignore_apps", app, add)
+}
+
+// ToggleIgnoreGoTool adds or removes a Go tool name in ~/.config/macup/config.toml's ignore_go_tools list.
+func ToggleIgnoreGoTool(cfgPath, tool string, add bool) error {
+	return toggleRootStringList(cfgPath, "ignore_go_tools", tool, add)
+}
+
+// ToggleIgnoreMAS adds or removes an App Store app name or ID in ~/.config/macup/config.toml's ignore_mas list.
+func ToggleIgnoreMAS(cfgPath, app string, add bool) error {
+	return toggleRootStringList(cfgPath, "ignore_mas", app, add)
 }
 
 func toggleRootStringList(cfgPath, key, item string, add bool) error {
@@ -45,14 +56,22 @@ func toggleRootStringList(cfgPath, key, item string, add bool) error {
 		existing = cur.IgnoreApps
 	case "ignore_go_tools":
 		existing = cur.IgnoreGoTools
+	case "ignore_mas":
+		existing = cur.IgnoreMAS
 	case "disable_steps":
 		existing = cur.DisableSteps
 	}
 
 	var next []string
 	found := false
+	itemNorm := strings.TrimSuffix(strings.ToLower(item), ".app")
 	for _, entry := range existing {
-		if strings.EqualFold(strings.TrimSpace(entry), item) {
+		eTrim := strings.TrimSpace(entry)
+		matched := strings.EqualFold(eTrim, item)
+		if !matched && key == "ignore_apps" {
+			matched = strings.TrimSuffix(strings.ToLower(eTrim), ".app") == itemNorm
+		}
+		if matched {
 			found = true
 			if add {
 				next = append(next, entry)
@@ -437,7 +456,7 @@ func DefaultTOML() string {
 # ---- Policies ----
 node_channel = "lts"               # "lts" | "current"
 nvm_prune_old = false              # true = prune superseded patch Node installs (keeps newest per major)
-greedy_casks = "all"               # "all" | "none"
+greedy_casks = "auto-updates"      # "auto-updates" (skips :latest font loops) | "all" | "none"
 update_rust = true
 update_uv_tools = true
 update_pipx = true
@@ -448,6 +467,7 @@ update_editor_extensions = true    # auto-detects code, cursor, windsurf, antigr
 update_mas = true
 update_mas_xcode = false           # set true to also upgrade Xcode via App Store
 report_macos = true                # report-only, never installs OS updates
+install_macos_clt = false          # opt-in: install rebootless Xcode Command Line Tools interactively
 audit_unmanaged_apps = true        # scan /Applications for apps outside Brew/MAS
 check_sparkle_updates = true       # query Sparkle/Electron feeds for unmanaged apps
 auto_discover_ecosystems = true    # auto-activates pnpm, yarn, composer, gh ext, mise, asdf, deno, flutter, gcloud, lazy.nvim
@@ -472,6 +492,7 @@ max_width = 0                      # 0 = full responsive terminal width, or cap 
 brand_icon = "sparkle"             # "sparkle" | "bolt" | "rocket" | "fire" | "apple" | "terminal"
 prefer_touchid = true              # Touch ID first, password fallback (offers 1-key setup if not yet enabled)
 defer_running_apps = true          # pre-fetch & defer open GUI casks instead of killing active apps mid-run
+defer_major_casks = false          # true = defer major-version GUI casks (possible breaking/paid upgrades) for manual review
 auto_retry_transient = true        # auto-retry transient network/HTTP/lock errors once with backoff
 auto_remove_orphans = false        # true = run 'brew autoremove' during housekeeping
 auto_exit = false                  # true = exit immediately after live run instead of opening interactive report
@@ -486,6 +507,7 @@ disable_steps = []                 # e.g. ["raycast", "apps-audit"]
 ignore_casks = []                  # e.g. ["some-pinned-app"]
 ignore_go_tools = []               # e.g. ["local-dev-bin"]
 ignore_apps = []                   # e.g. ["SomeLegacyApp.app"]
+ignore_mas = []                    # e.g. ["497799835"] (App Store numeric IDs)
 
 # ---- Autonomous Autopilot & Schedule (macup autopilot / macup schedule) ----
 [schedule]
@@ -511,13 +533,16 @@ notify_on_updates = true           # kept in sync with notify_policy
 pre_run = ""                       # shell command executed before DAG run
 post_run = ""                      # shell command executed after run (receives MACUP_RESULT, MACUP_CHANGES, etc.)
 on_failure = ""                    # shell command executed when any step fails
-webhook_url = ""                   # optional HTTPS POST JSON summary URL (https:// only)
+webhook_url = ""                   # optional HTTPS POST summary URL (https:// only)
+webhook_format = "auto"            # "auto" | "json" | "slack" | "discord" | "ntfy" | "pushover"
 
 # ---- Custom Steps (add any future bespoke CLI or git repo here) ----
 # [[custom_steps]]
 # id = "my-cli"
 # name = "My Custom CLI"
 # lane = "toolchains"              # brew | toolchains | system | services
+# requires = ["my-cli"]            # optional zero-fork PATH prerequisites
+# interval = "7d"                  # optional minimum cadence (e.g. "24h", "7d")
 # check_cmd = "command -v my-cli"
 # version_cmd = "my-cli --version"
 # update_cmd = "my-cli self-update"

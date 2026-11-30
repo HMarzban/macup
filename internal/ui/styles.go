@@ -425,6 +425,7 @@ func SanitizeText(s string, ascii bool) string {
 			"○", "[ ]",
 			"◉", "[x]",
 			"⊘", "--",
+			"⊗", "X",
 			"▸", ">",
 			"▾", "v",
 			"◀", "<",

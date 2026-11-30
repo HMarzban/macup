@@ -83,7 +83,7 @@ func finalCheckStep(brew *BrewEnv) *engine.Step {
 			nl := 0
 			deferredCnt := sc.Shared.DeferredCount()
 			if brew != nil {
-				if out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, sc.Config.GreedyCasks == "all"); err == nil {
+				if out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, sc.Config.GreedyCasks); err == nil {
 					var left []string
 					for _, f := range out.Formulae {
 						if !f.Pinned && !sc.Shared.IsDeferred("formula", f.Name) {

@@ -50,11 +50,22 @@ type AttentionItem struct {
 	DownloadURL     string // optional Sparkle/Electron download URL
 	SizeText        string // macOS update size
 	Restart         bool
+	IsBSI           bool   // Background Security Improvement / RSR
+	IsCLT           bool   // Command Line Tools for Xcode
+	MinMacOS        string // normalized e.g. "macOS 26+" from depends_on :macos
+	MDMManaged      bool   // Enterprise MDM / root-owned app/cask
+	AutoRolledBack  bool   // automatically rolled back after failed verify
+	TeamIDMismatch  bool   // codesign TeamID or CFBundleIdentifier changed
+	ErrorTag        string // e.g. "sha256!", "http 403"
 	Snoozed         bool
 	SnoozeNote      string
 	Policy          state.AutoPolicy
 	Resolved        bool
 	ResolvedNote    string
+}
+
+func (it AttentionItem) canDirectUpgrade() bool {
+	return it.Kind == AttnDeferred && !it.Resolved && it.MinMacOS == "" && !it.MDMManaged && fallbackStr(it.PackageName, it.HomebrewCask) != ""
 }
 
 type HealthRow struct {
@@ -217,7 +228,7 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 		}
 		if !it.Resolved {
 			d.UnresolvedAttn++
-			if it.Kind == AttnDeferred && it.Cached {
+			if it.Kind == AttnDeferred && it.Cached && it.MinMacOS == "" && !it.MDMManaged {
 				d.CachedReadyCount++
 			}
 		}
@@ -386,7 +397,7 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 }
 
 func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
-	var fails, reboots, warns, deferreds, macos, sparkles []AttentionItem
+	var secFails, fails, reboots, warns, deferreds, macos, sparkles []AttentionItem
 	seq := 0
 	nextID := func(prefix string) string {
 		seq++
@@ -418,12 +429,22 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 				if u.SizeKiB > 0 {
 					sz = formatGB(u.SizeKiB)
 				}
+				isCLT := u.IsCLT || strings.Contains(strings.ToLower(u.Name+" "+u.Label), "command line tools")
 				det := "macOS system update available"
+				if u.IsBSI {
+					det = "Background Security Improvement (BSI) available"
+				} else if isCLT {
+					det = "Command Line Tools update available (rebootless)"
+				}
 				if sz != "" {
 					det += " · " + sz
 				}
 				if u.Restart {
 					det += " · restart required"
+				}
+				fixCmds := []string{"System Settings -> General -> Software Update"}
+				if lbl := strings.TrimSpace(u.Label); lbl != "" && !strings.HasPrefix(lbl, "-") {
+					fixCmds = []string{fmt.Sprintf("sudo softwareupdate -i %q", lbl), "System Settings -> General -> Software Update"}
 				}
 				macos = append(macos, AttentionItem{
 					ID:          nextID("macos"),
@@ -435,10 +456,11 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 					Detail:      det,
 					SizeText:    sz,
 					Restart:     u.Restart,
-					FixCommands: []string{"System Settings -> General -> Software Update"},
+					IsBSI:       u.IsBSI,
+					IsCLT:       isCLT,
+					FixCommands: fixCmds,
 				})
 			}
-			continue
 		}
 
 		// Dedicated structured Sparkle unmanaged app updates.
@@ -481,12 +503,19 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 			continue
 		}
 
-		// Safely deferred casks or formulae (e.g. open GUI app, major bump, deprecated, or manual rule).
+		// Safely deferred casks or formulae (e.g. open GUI app, major bump, deprecated, OS req, MDM, or manual rule).
 		for _, dc := range st.DeferredCasks {
 			pkgKind := dc.EffectiveKind()
 			label := dc.Cask
 			if dc.AppName != "" && !strings.EqualFold(dc.AppName, dc.Cask) {
 				label = dc.AppName + " (" + dc.Cask + ")"
+			}
+			isMDM := strings.Contains(strings.ToLower(dc.Reason), "mdm")
+			for _, tag := range dc.RiskTags {
+				if tag == state.TagMDMManaged {
+					isMDM = true
+					break
+				}
 			}
 			var title string
 			switch {
@@ -500,19 +529,22 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 				title = "Deferred: " + label
 			}
 			det := dc.Reason
-			if dc.Cached {
+			if dc.Cached && dc.MinMacOS == "" && !isMDM {
 				det += " — update is already downloaded in Homebrew cache"
 			}
-			cmdFix := "brew upgrade --cask " + dc.Cask
-			if pkgKind == "formula" {
-				cmdFix = "brew upgrade " + dc.Cask
-			}
-			fixList := []string{cmdFix}
-			if dc.Replacement != "" {
-				if pkgKind == "cask" {
-					fixList = append([]string{fmt.Sprintf("brew install --cask %s && brew uninstall --cask %s", dc.Replacement, dc.Cask)}, fixList...)
-				} else {
-					fixList = append([]string{fmt.Sprintf("brew install %s && brew uninstall %s", dc.Replacement, dc.Cask)}, fixList...)
+			var fixList []string
+			if dc.MinMacOS == "" && !isMDM {
+				cmdFix := "brew upgrade --cask " + dc.Cask
+				if pkgKind == "formula" {
+					cmdFix = "brew upgrade " + dc.Cask
+				}
+				fixList = []string{cmdFix}
+				if dc.Replacement != "" {
+					if pkgKind == "cask" {
+						fixList = append([]string{fmt.Sprintf("brew install --cask %s && brew uninstall --cask %s", dc.Replacement, dc.Cask)}, fixList...)
+					} else {
+						fixList = append([]string{fmt.Sprintf("brew install %s && brew uninstall %s", dc.Replacement, dc.Cask)}, fixList...)
+					}
 				}
 			}
 			deferreds = append(deferreds, AttentionItem{
@@ -532,6 +564,8 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 				RiskTags:        dc.RiskTags,
 				DependentsCount: dc.DependentsCount,
 				Replacement:     dc.Replacement,
+				MinMacOS:        formatMinMacOSTag(dc.MinMacOS),
+				MDMManaged:      isMDM,
 				AppName:         dc.AppName,
 				HomebrewCask:    dc.Cask,
 				Title:           title,
@@ -540,21 +574,55 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 			})
 		}
 
-		// Standard step failures & warnings (skip redundant summary warnings already represented by structured DeferredCasks).
+		// Standard step failures & warnings (skip redundant summary warnings already represented by structured entries).
 		for _, p := range st.Problems {
-			if p.Severity == state.StatusWarn && len(st.DeferredCasks) > 0 && strings.Contains(strings.ToLower(p.Message), "deferred") {
+			low := strings.ToLower(p.Message)
+			if p.Severity == state.StatusWarn && len(st.DeferredCasks) > 0 && strings.Contains(low, "deferred") {
 				continue
 			}
-			item := AttentionItem{
-				ID:          nextID(string(p.Severity)),
-				Severity:    p.Severity,
-				StepID:      st.ID,
-				StepName:    st.ShortName,
-				Title:       st.ShortName + ": " + p.Message,
-				Detail:      p.Message,
-				FixCommands: fixes,
+			if p.Severity == state.StatusWarn && len(st.MacOSUpdates) > 0 && (strings.Contains(low, "macos update") || strings.Contains(low, "xcode clt update")) && strings.Contains(low, "available") {
+				continue
 			}
-			if p.Severity == state.StatusFail {
+			teamMismatch := strings.Contains(low, "team-id!") || strings.Contains(low, "teamid") ||
+				strings.Contains(low, "team id") || strings.Contains(low, "signing identity") ||
+				strings.Contains(low, "bundleid") || strings.Contains(low, "bundle id")
+			rolledBack := strings.Contains(low, "rolled back") || strings.Contains(low, "auto-rollback") ||
+				strings.Contains(low, "restored previous") || strings.Contains(low, "restored prior")
+			errTag := ""
+			switch {
+			case strings.Contains(low, "sha256") || strings.Contains(low, "checksum mismatch"):
+				errTag = "sha256!"
+			case strings.Contains(low, "http 403") || strings.Contains(low, "github api 403") || strings.Contains(low, "cloudflare") || strings.Contains(low, "403 forbidden"):
+				errTag = "http 403"
+			}
+			pkgName := ""
+			if teamMismatch || rolledBack {
+				pkgName = extractProblemPackageToken(p.Message)
+			}
+			cleanMsg := strings.TrimSpace(p.Message)
+			for _, pfx := range []string{"sha256! ", "http 403 ", "team-id! "} {
+				if strings.HasPrefix(strings.ToLower(cleanMsg), pfx) {
+					cleanMsg = strings.TrimSpace(cleanMsg[len(pfx):])
+				}
+			}
+			item := AttentionItem{
+				ID:             nextID(string(p.Severity)),
+				Severity:       p.Severity,
+				StepID:         st.ID,
+				StepName:       st.ShortName,
+				Title:          st.ShortName + ": " + cleanMsg,
+				Detail:         cleanMsg,
+				PackageName:    pkgName,
+				TeamIDMismatch: teamMismatch,
+				AutoRolledBack: rolledBack,
+				ErrorTag:       errTag,
+				FixCommands:    fixes,
+			}
+			if teamMismatch {
+				item.Kind = AttnFail
+				item.Severity = state.StatusFail
+				secFails = append(secFails, item)
+			} else if p.Severity == state.StatusFail {
 				item.Kind = AttnFail
 				fails = append(fails, item)
 			} else {
@@ -564,7 +632,8 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 		}
 	}
 
-	out := make([]AttentionItem, 0, len(fails)+len(reboots)+len(warns)+len(deferreds)+len(macos)+len(sparkles))
+	out := make([]AttentionItem, 0, len(secFails)+len(fails)+len(reboots)+len(warns)+len(deferreds)+len(macos)+len(sparkles))
+	out = append(out, secFails...)
 	out = append(out, fails...)
 	out = append(out, reboots...)
 	out = append(out, warns...)
@@ -572,6 +641,47 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 	out = append(out, macos...)
 	out = append(out, sparkles...)
 	return out
+}
+
+func formatMinMacOSTag(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(v), "macos") {
+		return v
+	}
+	if !strings.HasSuffix(v, "+") {
+		v += "+"
+	}
+	return "macOS " + v
+}
+
+func extractProblemPackageToken(msg string) string {
+	s := strings.TrimSpace(msg)
+	if s == "" {
+		return ""
+	}
+	// Pattern: "<pkg>: ..." or "cask <pkg> ..."
+	if idx := strings.Index(s, ":"); idx > 0 && idx < 40 {
+		cand := strings.TrimSpace(s[:idx])
+		fields := strings.Fields(cand)
+		if len(fields) == 1 {
+			low := strings.ToLower(fields[0])
+			if low != "error" && low != "warning" && low != "security" && low != "rollback" && low != "brew" {
+				return strings.Trim(fields[0], "'\"`")
+			}
+		}
+	}
+	for _, f := range strings.Fields(s) {
+		tok := strings.Trim(f, ":,.'\"`()[]")
+		low := strings.ToLower(tok)
+		if tok == "" || low == "cask" || low == "formula" || low == "security" || low == "rollback" || low == "rolled" || low == "back" || low == "auto-rolled" || low == "failed" || low == "warning" || low == "error" {
+			continue
+		}
+		return tok
+	}
+	return ""
 }
 
 // LoadStepLogsFromFile lazily parses `[stepID] <line>` entries from a saved run log

@@ -20,20 +20,42 @@ const claudePkg = "@anthropic-ai/claude-code"
 
 // BrewEnv holds resolved Homebrew paths and base environment.
 type BrewEnv struct {
-	Bin    string
-	Prefix string
-	NPM    string
-	Node   string
-	Claude string
+	Bin        string
+	Prefix     string
+	NPM        string
+	Node       string
+	Claude     string
+	IsWorkbrew bool
 }
 
-// FindBrew locates Homebrew and builds a deterministic environment.
+func isExecutableRegularFile(p string) bool {
+	if !filepath.IsAbs(p) || strings.ContainsAny(p, "\r\n\x00") {
+		return false
+	}
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir() && st.Mode()&0o111 != 0
+}
+
+// FindBrew locates Homebrew (honoring Workbrew wrappers before standard prefixes)
+// and builds a deterministic environment.
 func FindBrew(cfg *config.Config, r runner.Runner) (*BrewEnv, []string, error) {
-	bin := cfg.BrewBin
+	bin := strings.TrimSpace(cfg.BrewBin)
+	isWorkbrew := false
 	if bin == "" {
-		for _, cand := range []string{"/opt/homebrew/bin/brew", "/usr/local/bin/brew"} {
+		if wrapper := strings.TrimSpace(os.Getenv("HOMEBREW_FORCE_BREW_WRAPPER")); wrapper != "" && isExecutableRegularFile(wrapper) {
+			bin = wrapper
+			if strings.Contains(strings.ToLower(wrapper), "workbrew") {
+				isWorkbrew = true
+			}
+		}
+	}
+	if bin == "" {
+		for _, cand := range []string{"/opt/workbrew/bin/brew", "/opt/homebrew/bin/brew", "/usr/local/bin/brew"} {
 			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
 				bin = cand
+				if cand == "/opt/workbrew/bin/brew" {
+					isWorkbrew = true
+				}
 				break
 			}
 		}
@@ -45,6 +67,9 @@ func FindBrew(cfg *config.Config, r runner.Runner) (*BrewEnv, []string, error) {
 	}
 	if bin == "" {
 		return nil, nil, fmt.Errorf("Homebrew not found")
+	}
+	if strings.Contains(strings.ToLower(bin), "workbrew") {
+		isWorkbrew = true
 	}
 
 	// Zero-fork fast path for canonical Homebrew prefixes (/opt/homebrew, /usr/local):
@@ -62,17 +87,35 @@ func FindBrew(cfg *config.Config, r runner.Runner) (*BrewEnv, []string, error) {
 	}
 	if prefix == "" {
 		res := r.Run(context.Background(), runner.CmdSpec{Name: bin, Args: []string{"--prefix"}, Timeout: 10 * time.Second})
-		prefix = strings.TrimSpace(res.Output)
+		if res.ExitCode == 0 {
+			for _, ln := range nonEmptyLines(res.Output) {
+				if filepath.IsAbs(ln) {
+					prefix = ln
+				}
+			}
+		}
+	}
+	if prefix == "" && isWorkbrew {
+		for _, fallback := range []string{"/opt/homebrew", "/usr/local"} {
+			if st, err := os.Stat(filepath.Join(fallback, "Cellar")); err == nil && st.IsDir() {
+				prefix = fallback
+				break
+			}
+		}
 	}
 	if prefix == "" {
 		prefix = filepath.Dir(filepath.Dir(bin))
 	}
 
 	home, homeErr := os.UserHomeDir()
-	pathParts := []string{
+	var pathParts []string
+	if binDir := filepath.Dir(bin); binDir != "" && binDir != filepath.Join(prefix, "bin") {
+		pathParts = append(pathParts, binDir)
+	}
+	pathParts = append(pathParts,
 		filepath.Join(prefix, "bin"),
 		filepath.Join(prefix, "sbin"),
-	}
+	)
 	if homeErr == nil && filepath.IsAbs(home) {
 		pathParts = append(pathParts,
 			filepath.Join(home, ".cargo", "bin"),
@@ -112,11 +155,12 @@ func FindBrew(cfg *config.Config, r runner.Runner) (*BrewEnv, []string, error) {
 	}
 
 	return &BrewEnv{
-		Bin:    bin,
-		Prefix: prefix,
-		NPM:    filepath.Join(prefix, "bin", "npm"),
-		Node:   filepath.Join(prefix, "bin", "node"),
-		Claude: filepath.Join(prefix, "bin", "claude"),
+		Bin:        bin,
+		Prefix:     prefix,
+		NPM:        filepath.Join(prefix, "bin", "npm"),
+		Node:       filepath.Join(prefix, "bin", "node"),
+		Claude:     filepath.Join(prefix, "bin", "claude"),
+		IsWorkbrew: isWorkbrew,
 	}, env, nil
 }
 
@@ -189,10 +233,21 @@ func stripBuildSuffix(v string) string {
 	return v
 }
 
-func queryBrewOutdated(ctx context.Context, r runner.Runner, brewBin string, greedy bool) (*BrewOutdatedJSON, error) {
+func brewGreedyFlag(mode string) string {
+	switch config.NormalizeGreedyCasks(mode) {
+	case "all":
+		return "--greedy"
+	case "auto-updates":
+		return "--greedy-auto-updates"
+	default:
+		return ""
+	}
+}
+
+func queryBrewOutdated(ctx context.Context, r runner.Runner, brewBin, greedyMode string) (*BrewOutdatedJSON, error) {
 	args := []string{"outdated", "--json=v2"}
-	if greedy {
-		args = append(args, "--greedy")
+	if flag := brewGreedyFlag(greedyMode); flag != "" {
+		args = append(args, flag)
 	}
 	res := r.Run(ctx, runner.CmdSpec{
 		Name:    brewBin,
@@ -249,7 +304,7 @@ func brewUpdateStep(brew *BrewEnv) *engine.Step {
 
 			if sc.DryRun {
 				sc.SetActivity("checking outdated Homebrew packages…")
-				out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, sc.Config.GreedyCasks == "all")
+				out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, sc.Config.GreedyCasks)
 				if err != nil {
 					sc.Warn("brew outdated check failed: " + err.Error())
 					return
@@ -303,7 +358,7 @@ func brewUpdateStep(brew *BrewEnv) *engine.Step {
 			// Immediately query outdated JSON so downstream steps (orbstack, raycast, brew-upgrade)
 			// know right away whether they need to wait or can start immediately!
 			sc.SetActivity("checking outdated formulae and casks…")
-			if out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, sc.Config.GreedyCasks == "all"); err == nil {
+			if out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, sc.Config.GreedyCasks); err == nil {
 				publishOutdated(sc, out)
 			}
 
@@ -619,7 +674,7 @@ func supabaseCLIStep(brew *BrewEnv) *engine.Step {
 			alreadyUpgradedInBrew := sc.Shared.WasBrewUpgraded("supabase") || sc.Shared.WasBrewUpgraded("supabase/tap/supabase")
 			deferredInBrew := sc.Shared.IsDeferred("formula", "supabase") || sc.Shared.IsDeferred("formula", "supabase/tap/supabase")
 			if !alreadyUpgradedInBrew && !deferredInBrew && !sc.DryRun && !sc.SafeMode {
-				if out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, false); err == nil {
+				if out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, "none"); err == nil {
 					for _, f := range out.Formulae {
 						if (f.Name == "supabase" || f.Name == "supabase/tap/supabase") && !f.Pinned {
 							r := sc.RunCmd(ctx, runner.CmdSpec{Name: brew.Bin, Args: []string{"upgrade", "--", "supabase/tap/supabase"}, Timeout: 120 * time.Second})

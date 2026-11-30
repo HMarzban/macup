@@ -31,6 +31,8 @@ const (
 	TagDeprecated      RiskTag = "deprecated"
 	TagDisabled        RiskTag = "disabled"
 	TagQuarantined     RiskTag = "quarantined"
+	TagMinMacOS        RiskTag = "min-macos"
+	TagMDMManaged      RiskTag = "mdm-managed"
 )
 
 // VersionBumpKind classifies the semantic or calendar nature of a version transition.

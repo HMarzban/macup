@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -13,6 +14,47 @@ type dagRenderedLine struct {
 	text      string
 	rowCursor int
 	running   bool
+}
+
+// formatActiveProgressItems formats active fetch targets sorted slowest-first with an inline
+// elapsed timer (>10s) and amber highlighting (>=30s) strictly within maxW (zero extra vertical rows).
+func formatActiveProgressItems(active []string, since map[string]time.Time, now time.Time, maxW int, theme Theme) string {
+	ascii := theme.IsASCII()
+	if len(active) == 0 || maxW <= 0 {
+		return ""
+	}
+	type activeEntry struct {
+		raw string
+		el  int
+	}
+	entries := make([]activeEntry, 0, len(active))
+	for _, raw := range active {
+		el := 0
+		if since != nil {
+			if ts, ok := since[raw]; ok && !ts.IsZero() {
+				el = int(now.Sub(ts).Seconds())
+			}
+		}
+		entries = append(entries, activeEntry{raw: raw, el: el})
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		return entries[i].el > entries[j].el
+	})
+	parts := make([]string, 0, len(entries))
+	for _, e := range entries {
+		name := SanitizeText(e.raw, ascii)
+		disp := name
+		if e.el > 10 {
+			disp = fmt.Sprintf("%s (%s)", name, FormatDur(e.el))
+		}
+		if e.el >= 30 {
+			parts = append(parts, theme.Yellow.Render(disp))
+		} else {
+			parts = append(parts, theme.Dim.Render(disp))
+		}
+	}
+	joined := strings.Join(parts, theme.Subtle.Render(", "))
+	return TruncateStyled(joined, maxW, ascii)
 }
 
 func (m TUIModel) buildDAGLines(vis []*stepRowState, curIdx, cardW int, splitWide bool) []dagRenderedLine {
@@ -137,16 +179,20 @@ func (m TUIModel) buildDAGLines(vis []*stepRowState, curIdx, cardW int, splitWid
 		if r.Status == state.StatusRunning && r.Progress != nil && r.Progress.Total > 0 {
 			p := r.Progress
 			pBarW := 18
-			if cardW >= 100 {
+			if cardW < BPNarrow {
+				pBarW = 12
+			} else if cardW >= 100 {
 				pBarW = 24
 			}
 			pct := p.Current * 100 / p.Total
 			subBar := RenderProgressBar(p.Current, p.Total, pBarW, m.theme)
-			actStr := strings.Join(p.Active, ", ")
-			subTxt := fmt.Sprintf("     %s %s %d/%d (%d%%)  %s",
-				m.theme.Cyan.Render(p.Label), subBar, p.Current, p.Total, pct,
-				m.theme.Dim.Render(ClipRunes(SanitizeText(actStr, ascii), maxInt(10, innerW-pBarW-30), ascii)),
-			)
+			prefix := fmt.Sprintf("     %s %s %d/%d (%d%%)",
+				m.theme.Cyan.Render(SanitizeText(p.Label, ascii)), subBar, p.Current, p.Total, pct)
+			actMax := innerW - lipgloss.Width(prefix) - 2
+			subTxt := prefix
+			if actMax >= 6 && len(p.Active) > 0 {
+				subTxt += "  " + formatActiveProgressItems(p.Active, r.ActiveSince, time.Now(), actMax, m.theme)
+			}
 			body = append(body, dagRenderedLine{text: subTxt, rowCursor: -1, running: true})
 		}
 
@@ -319,10 +365,10 @@ func (m TUIModel) footerBar(w int) string {
 		return RenderShellFooter(m.theme, m.theme.YellowB.Render("Cancel running update?  [y/Ctrl+C] stop  [n/Esc] continue"), "", w)
 	}
 	if m.cancelling {
-		return RenderShellFooter(m.theme, m.theme.Yellow.Render("Stopping running steps cleanly and saving finished results…"), "", w)
+		return RenderShellFooter(m.theme, m.theme.Yellow.Render(SanitizeText("Stopping running steps cleanly and saving finished results…", m.theme.IsASCII())), "", w)
 	}
 	if m.finalizing {
-		return RenderShellFooter(m.theme, m.theme.Cyan.Render("Finalizing snapshot & preparing interactive report…"), "", w)
+		return RenderShellFooter(m.theme, m.theme.Cyan.Render(SanitizeText("Finalizing snapshot & preparing interactive report…", m.theme.IsASCII())), "", w)
 	}
 	if m.fullLog {
 		right := kha("l", "back")
@@ -339,7 +385,11 @@ func (m TUIModel) footerBar(w int) string {
 		rightParts = append(rightParts, m.theme.RenderPill(fmt.Sprintf("%s %d active", ic.StatusParallel, runN), m.theme.PillPar))
 	}
 	right := strings.Join(rightParts, "  ")
-	hints := []string{kh("↑/↓", "select"), kh("Enter", "drawer"), kh("l", "full-log"), kh("f", "filter["+m.filter.label()+"]"), kh("q", "stop")}
+	hints := []string{kh("↑/↓", "select")}
+	if w < BPWide {
+		hints = append(hints, kh("Enter", "drawer"))
+	}
+	hints = append(hints, kh("l", "full-log"), kh("f", "filter["+m.filter.label()+"]"), kh("q", "stop"))
 	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
 	return RenderShellFooter(m.theme, left, right, w)
 }

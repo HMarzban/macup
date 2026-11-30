@@ -124,7 +124,7 @@ func BuildStepsForMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 			}
 			return false
 		}),
-		macOSStep(),
+		macOSStep(cfg),
 		masStep(),
 		appsAuditStep(brew),
 		dockerEngineStep(r),
@@ -240,6 +240,41 @@ func BuildStepsForMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 	return active, catalog
 }
 
+// ParseHumanInterval parses human intervals like "30m", "24h", "7d", or "2w".
+func ParseHumanInterval(raw string) (time.Duration, bool) {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	if s == "" {
+		return 0, false
+	}
+	if strings.HasSuffix(s, "w") {
+		n, err := parsePositiveInt(strings.TrimSuffix(s, "w"))
+		if err == nil && n > 0 {
+			return time.Duration(n) * 7 * 24 * time.Hour, true
+		}
+		return 0, false
+	}
+	if strings.HasSuffix(s, "d") {
+		n, err := parsePositiveInt(strings.TrimSuffix(s, "d"))
+		if err == nil && n > 0 {
+			return time.Duration(n) * 24 * time.Hour, true
+		}
+		return 0, false
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, false
+	}
+	return d, true
+}
+
+func parsePositiveInt(s string) (int, error) {
+	n, err := strconv.Atoi(s)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("not a positive int")
+	}
+	return n, nil
+}
+
 func buildCustomStep(cs config.CustomStep) *engine.Step {
 	lane := state.LaneToolchains
 	switch strings.ToLower(cs.Lane) {
@@ -264,11 +299,26 @@ func buildCustomStep(cs config.CustomStep) *engine.Step {
 	if timeout <= 0 {
 		timeout = 180 * time.Second
 	}
+	minInterval, hasInterval := ParseHumanInterval(cs.Interval)
 
 	var detect func(context.Context, runner.Runner, *config.Config) bool
-	if cs.CheckCmd != "" {
+	if len(cs.Requires) > 0 || cs.CheckCmd != "" {
+		reqs := append([]string(nil), cs.Requires...)
+		checkCmd := cs.CheckCmd
 		detect = func(ctx context.Context, r runner.Runner, _ *config.Config) bool {
-			return r.Run(ctx, runner.CmdSpec{Name: "bash", Args: []string{"-c", cs.CheckCmd}, Timeout: 10 * time.Second}).ExitCode == 0
+			for _, bin := range reqs {
+				bin = strings.TrimSpace(bin)
+				if bin == "" {
+					continue
+				}
+				if _, err := r.LookPath(bin); err != nil {
+					return false
+				}
+			}
+			if checkCmd != "" {
+				return r.Run(ctx, runner.CmdSpec{Name: "bash", Args: []string{"-c", checkCmd}, Timeout: 10 * time.Second}).ExitCode == 0
+			}
+			return true
 		}
 	}
 
@@ -278,8 +328,20 @@ func buildCustomStep(cs config.CustomStep) *engine.Step {
 		ShortName: short,
 		Lane:      lane,
 		DependsOn: cs.DependsOn,
+		Autonomy:  engine.AutonomyInteractiveOnly,
 		Detect:    detect,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
+			if hasInterval && sc.Store != nil && !sc.DryRun {
+				if ds, err := sc.Store.LoadDaemonState(); err == nil && ds != nil {
+					if last, ok := ds.CustomStepLastRun[cs.ID]; ok && !last.IsZero() {
+						if elapsed := time.Since(last); elapsed < minInterval {
+							sc.Note(fmt.Sprintf("Skipped (ran %s ago; interval %s)", elapsed.Truncate(time.Minute), cs.Interval))
+							sc.SetHeadline("interval not elapsed (" + cs.Interval + ")")
+							return
+						}
+					}
+				}
+			}
 			var before string
 			if cs.VersionCmd != "" {
 				before = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "bash", Args: []string{"-c", cs.VersionCmd}, Timeout: 10 * time.Second}).Output)
@@ -304,6 +366,11 @@ func buildCustomStep(cs config.CustomStep) *engine.Step {
 				}
 				sc.SetHeadline("update failed")
 				return
+			}
+			if hasInterval && sc.Store != nil {
+				_ = sc.Store.UpdateDaemonState(func(ds *state.DaemonState) {
+					ds.CustomStepLastRun[cs.ID] = time.Now()
+				})
 			}
 			after := before
 			if cs.VersionCmd != "" {

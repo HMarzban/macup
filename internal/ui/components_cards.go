@@ -218,37 +218,56 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			shown++
 			var g string
 			var gs lipgloss.Style
-			switch it.Kind {
-			case AttnFail:
+			switch {
+			case it.TeamIDMismatch:
+				g, gs = firstIcon(theme.Icons.Blocked, theme.Icons.StatusFail), theme.RedBold
+			case it.MDMManaged:
+				g, gs = firstIcon(theme.Icons.Lock, theme.Icons.StatusDeferred), theme.Subtle
+			case it.MinMacOS != "":
+				g, gs = firstIcon(theme.Icons.Blocked, theme.Icons.StatusDeferred), theme.Dim
+			case it.Kind == AttnFail:
 				g, gs = theme.Icons.StatusFail, theme.RedBold
-			case AttnDeferred:
+			case it.Kind == AttnDeferred:
 				g, gs = theme.Icons.StatusDeferred, theme.YellowB
-			case AttnMacOS:
+			case it.Kind == AttnMacOS:
 				g, gs = firstIcon(theme.Icons.Apple, theme.Icons.StatusWarn), theme.YellowB
-			case AttnSparkle:
+			case it.Kind == AttnSparkle:
 				g, gs = firstIcon(theme.Icons.TabApps, theme.Icons.StatusWarn), theme.CyanBold
 			default:
 				g, gs = theme.StatusGlyph(it.Severity)
 			}
+			// Strict max-1-pill per Overview row matching actual actionable keys.
 			tag := ""
-			switch it.Kind {
-			case AttnDeferred:
-				if it.Replacement != "" {
-					tag = theme.RenderPill("m migrate", theme.PillAction)
-				} else {
-					tag = theme.RenderPill("u upgrade", theme.PillAction)
-				}
-			case AttnSparkle:
-				if it.HomebrewCask != "" {
-					tag = theme.RenderPill("a adopt", theme.PillAction)
-				} else {
-					tag = theme.RenderPill("in-app", theme.PillTag)
-				}
-			case AttnFail:
-				tag = theme.RenderPill("r retry", theme.PillSoftWarn)
-			case AttnMacOS:
+			switch {
+			case it.TeamIDMismatch:
+				tag = theme.RenderPill("team-id!", theme.PillSoftDanger)
+			case it.AutoRolledBack:
+				tag = theme.RenderPill("rolled-back", theme.PillSoftWarn)
+			case it.ErrorTag == "sha256!":
+				tag = theme.RenderPill("sha256!", theme.PillSoftDanger)
+			case it.ErrorTag == "http 403":
+				tag = theme.RenderPill("http 403", theme.PillSoftWarn)
+			case it.Kind == AttnDeferred && it.MinMacOS != "":
+				tag = theme.RenderPill(it.MinMacOS, theme.PillTag)
+			case it.Kind == AttnDeferred && it.MDMManaged:
+				tag = theme.RenderPill("mdm", theme.PillTag)
+			case it.Kind == AttnDeferred && it.Replacement != "":
+				tag = theme.RenderPill("m migrate", theme.PillAction)
+			case it.canDirectUpgrade():
+				tag = theme.RenderPill("u upgrade", theme.PillAction)
+			case it.Kind == AttnSparkle && it.HomebrewCask != "":
+				tag = theme.RenderPill("a adopt", theme.PillAction)
+			case it.Kind == AttnSparkle:
+				tag = theme.RenderPill("in-app", theme.PillTag)
+			case it.Kind == AttnMacOS && it.IsBSI:
+				tag = theme.RenderPill("BSI", theme.PillSoftDanger)
+			case it.Kind == AttnMacOS && it.IsCLT:
+				tag = theme.RenderPill("CLT", theme.PillInfo)
+			case it.Kind == AttnMacOS:
 				tag = theme.RenderPill("o settings", theme.PillAction)
-			case AttnWarn:
+			case it.Kind == AttnFail:
+				tag = theme.RenderPill("r retry", theme.PillSoftWarn)
+			case it.Kind == AttnWarn:
 				tag = theme.RenderPill("l logs", theme.PillTag)
 			}
 			tagW := lipgloss.Width(tag)
@@ -261,10 +280,6 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 				stepTag = theme.Dim.Render(it.StepName) + "  "
 			}
 			head := gs.Render(g) + "  " + stepTag + ColorizeArrows(SanitizeText(it.Title, ascii), theme, theme.Bold)
-			// At most 1 soft inline tag per row (pill hierarchy rule).
-			if it.Kind == AttnDeferred && it.Cached && lipgloss.Width(head)+10 <= leftW {
-				head += "  " + theme.RenderPill("cached", theme.PillTag)
-			}
 			if lipgloss.Width(head) > leftW {
 				head = TruncateStyled(head, leftW, ascii)
 			}
@@ -342,7 +357,9 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			if u.SizeKiB > 0 {
 				ln += "  " + theme.Dim.Render(formatGB(u.SizeKiB))
 			}
-			if u.IsCLT {
+			if u.IsBSI {
+				ln += "  " + theme.RedBold.Render("BSI security")
+			} else if u.IsCLT {
 				ln += "  " + theme.Dim.Render("Command Line Tools")
 			} else if u.Restart {
 				ln += "  " + theme.Yellow.Render("restart required")
@@ -408,7 +425,7 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			if dc.EffectiveKind() == "formula" {
 				reason = "formula · " + reason
 			}
-			if dc.Cached {
+			if dc.Cached && dc.MinMacOS == "" {
 				reason += " · cached"
 			}
 			body = append(body, gs.Render(g)+" "+theme.Bold.Render("Deferred")+"  "+theme.Bold.Render(lbl)+verTxt+"  "+theme.Dim.Render("("+SanitizeText(reason, ascii)+")"))

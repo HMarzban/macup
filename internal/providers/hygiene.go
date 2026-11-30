@@ -27,9 +27,11 @@ type DeprecatedBrewItem struct {
 
 // RosettaApp identifies an x86_64-only macOS .app bundle running under Rosetta 2 on Apple Silicon.
 type RosettaApp struct {
-	Name string `json:"name"`
-	Path string `json:"path"`
-	Arch string `json:"arch"` // "x86_64"
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	Arch       string `json:"arch"` // "x86_64"
+	NativeCask string `json:"native_cask,omitempty"`
+	AdoptHint  string `json:"adopt_hint,omitempty"`
 }
 
 // HygieneReport aggregates deep machine hygiene checks (zero-cost local metadata + Mach-O + CellarGraph).
@@ -38,6 +40,7 @@ type HygieneReport struct {
 	DeprecatedCasks    []DeprecatedBrewItem `json:"deprecated_casks,omitempty"`
 	RosettaApps        []RosettaApp         `json:"rosetta_apps,omitempty"`
 	RosettaGoTools     []string             `json:"rosetta_go_tools,omitempty"`
+	IntelBrewDetected  bool                 `json:"intel_brew_detected,omitempty"`
 	OrphanedLeaves     []string             `json:"orphaned_leaves,omitempty"`
 	StaleNvmVersions   []string             `json:"stale_nvm_versions,omitempty"`
 	DurationMs         int64                `json:"duration_ms"`
@@ -45,7 +48,33 @@ type HygieneReport struct {
 
 // TotalFindings counts actionable hygiene items across all sections.
 func (h HygieneReport) TotalFindings() int {
-	return len(h.DeprecatedFormulae) + len(h.DeprecatedCasks) + len(h.RosettaApps) + len(h.RosettaGoTools) + len(h.OrphanedLeaves) + len(h.StaleNvmVersions)
+	n := len(h.DeprecatedFormulae) + len(h.DeprecatedCasks) + len(h.RosettaApps) + len(h.RosettaGoTools) + len(h.OrphanedLeaves) + len(h.StaleNvmVersions)
+	if h.IntelBrewDetected {
+		n++
+	}
+	return n
+}
+
+// DetectIntelBrewCoexistence reports whether /usr/local/bin/brew or a non-empty /usr/local/Cellar
+// coexists alongside /opt/homebrew on an Apple Silicon Mac.
+func DetectIntelBrewCoexistence() bool {
+	if runtime.GOARCH != "arm64" {
+		return false
+	}
+	if _, err := os.Stat("/opt/homebrew/bin/brew"); err != nil {
+		return false
+	}
+	if _, err := os.Stat("/usr/local/bin/brew"); err == nil {
+		return true
+	}
+	if entries, err := os.ReadDir("/usr/local/Cellar"); err == nil {
+		for _, e := range entries {
+			if !strings.HasPrefix(e.Name(), ".") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // RunDeepHygieneAudit runs all deep hygiene checks concurrently in ~50ms (pure Go, zero Ruby forks).
@@ -62,8 +91,9 @@ func RunDeepHygieneAudit(ctx context.Context, r runner.Runner, cfg *config.Confi
 	go func() {
 		defer wg.Done()
 		if runtime.GOARCH == "arm64" {
-			rep.RosettaApps = ScanRosettaApps(cfg)
+			rep.RosettaApps = ScanRosettaAppsWithBrew(cfg, brew)
 			rep.RosettaGoTools = ScanRosettaGoBinaries(ctx, r, cfg)
+			rep.IntelBrewDetected = DetectIntelBrewCoexistence()
 		}
 	}()
 	go func() {
@@ -142,33 +172,45 @@ func CheckDeprecatedBrew(brew *BrewEnv) (formulae, casks []DeprecatedBrewItem) {
 // ScanRosettaApps scans /Applications and ~/Applications in pure Go via debug/macho
 // to find x86_64-only .app bundles running under Rosetta 2 (<10ms, zero subprocesses!).
 func ScanRosettaApps(cfg *config.Config) []RosettaApp {
+	return ScanRosettaAppsWithBrew(cfg, nil)
+}
+
+// ScanRosettaAppsWithBrew scans /Applications and ~/Applications (depth-2) and enriches
+// x86_64-only apps with zero-network native ARM64 Homebrew Cask migration hints.
+func ScanRosettaAppsWithBrew(cfg *config.Config, brew *BrewEnv) []RosettaApp {
 	dirs := []string{"/Applications"}
 	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
 		dirs = append(dirs, filepath.Join(home, "Applications"))
 	}
+	cat := LoadBrew7Catalog()
+	caskByApp := loadHomebrewCaskAppMapFrom(cat)
+	brewApps := installedBrewCaskApps(brew)
+
 	var found []RosettaApp
-	for _, d := range dirs {
-		entries, err := os.ReadDir(d)
-		if err != nil {
-			continue
+	scanAppBundlesDepth2(dirs, func(full, base string) {
+		if isIgnoredAppName(cfg, base) {
+			return
 		}
-		for _, e := range entries {
-			if !strings.HasSuffix(e.Name(), ".app") {
-				continue
-			}
-			if cfg != nil && cfg.IsIgnored(cfg.IgnoreApps, e.Name()) {
-				continue
-			}
-			full := filepath.Join(d, e.Name())
-			if IsAppBundleRosettaOnly(full) {
-				found = append(found, RosettaApp{
-					Name: strings.TrimSuffix(e.Name(), ".app"),
-					Path: full,
-					Arch: "x86_64",
-				})
+		if !IsAppBundleRosettaOnly(full) {
+			return
+		}
+		ra := RosettaApp{
+			Name: strings.TrimSuffix(base, ".app"),
+			Path: full,
+			Arch: "x86_64",
+		}
+		if tok := caskByApp[strings.ToLower(base)]; tok != "" && cat != nil {
+			if meta, ok := cat.Casks[tok]; ok && !meta.CaveatsRosetta {
+				ra.NativeCask = tok
+				if brewApps[strings.ToLower(base)] {
+					ra.AdoptHint = "brew reinstall --cask " + tok
+				} else {
+					ra.AdoptHint = "macup adopt --force " + tok
+				}
 			}
 		}
-	}
+		found = append(found, ra)
+	})
 	sort.Slice(found, func(i, j int) bool { return strings.ToLower(found[i].Name) < strings.ToLower(found[j].Name) })
 	return found
 }
@@ -262,6 +304,11 @@ func FindOrphanedBrewLeaves(ctx context.Context, r runner.Runner, brew *BrewEnv)
 // ScanRosettaGoBinaries inspects $GOBIN in pure Go via debug/buildinfo + Mach-O to flag
 // x86_64/amd64 Go binaries running under Rosetta 2 on Apple Silicon Macs.
 func ScanRosettaGoBinaries(ctx context.Context, r runner.Runner, cfg *config.Config) []string {
+	if r != nil {
+		if _, err := r.LookPath("go"); err != nil {
+			return nil
+		}
+	}
 	gobin := resolveGoEnvFast(ctx, r).gobin
 	if gobin == "" {
 		return nil

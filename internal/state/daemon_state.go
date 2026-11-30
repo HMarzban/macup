@@ -35,30 +35,32 @@ type QuarantineEntry struct {
 // DaemonState is the single consolidated operational state file (~/.local/share/macup/daemon-state.json)
 // holding tick timestamps, adaptive backoff, staged app-quit casks, 3-strike quarantine, and dedup hashes.
 type DaemonState struct {
-	SchemaVersion    int                        `json:"schema_version"`
-	LastTickAt       time.Time                  `json:"last_tick_at,omitempty"`
-	LastScanAt       time.Time                  `json:"last_scan_at,omitempty"`
-	LastApplyAt      time.Time                  `json:"last_apply_at,omitempty"`
-	LastHygieneAt    time.Time                  `json:"last_hygiene_at,omitempty"`
-	LastGuardReason  string                     `json:"last_guard_reason,omitempty"`
-	LastGuardAt      time.Time                  `json:"last_guard_at,omitempty"`
-	WasOffline       bool                       `json:"was_offline,omitempty"`
-	BackoffLevel     int                        `json:"backoff_level,omitempty"` // 0..4 -> 0m, 5m, 15m, 30m, 60m
-	NextEligibleAt   time.Time                  `json:"next_eligible_at,omitempty"`
-	StagedCasks      map[string]StagedCask      `json:"staged_casks,omitempty"`
-	Quarantine       map[string]QuarantineEntry `json:"quarantine,omitempty"`
-	LastNotifyHash   string                     `json:"last_notify_hash,omitempty"`
-	LastNotifyAt     time.Time                  `json:"last_notify_at,omitempty"`
-	LastGreetingHash string                     `json:"last_greeting_hash,omitempty"`
-	LastGreetingAt   time.Time                  `json:"last_greeting_at,omitempty"`
+	SchemaVersion     int                        `json:"schema_version"`
+	LastTickAt        time.Time                  `json:"last_tick_at,omitempty"`
+	LastScanAt        time.Time                  `json:"last_scan_at,omitempty"`
+	LastApplyAt       time.Time                  `json:"last_apply_at,omitempty"`
+	LastHygieneAt     time.Time                  `json:"last_hygiene_at,omitempty"`
+	LastGuardReason   string                     `json:"last_guard_reason,omitempty"`
+	LastGuardAt       time.Time                  `json:"last_guard_at,omitempty"`
+	WasOffline        bool                       `json:"was_offline,omitempty"`
+	BackoffLevel      int                        `json:"backoff_level,omitempty"` // 0..4 -> 0m, 5m, 15m, 30m, 60m
+	NextEligibleAt    time.Time                  `json:"next_eligible_at,omitempty"`
+	StagedCasks       map[string]StagedCask      `json:"staged_casks,omitempty"`
+	Quarantine        map[string]QuarantineEntry `json:"quarantine,omitempty"`
+	LastNotifyHash    string                     `json:"last_notify_hash,omitempty"`
+	LastNotifyAt      time.Time                  `json:"last_notify_at,omitempty"`
+	LastGreetingHash  string                     `json:"last_greeting_hash,omitempty"`
+	LastGreetingAt    time.Time                  `json:"last_greeting_at,omitempty"`
+	CustomStepLastRun map[string]time.Time       `json:"custom_step_last_run,omitempty"`
 }
 
 // NewDaemonState returns an initialized DaemonState.
 func NewDaemonState() *DaemonState {
 	return &DaemonState{
-		SchemaVersion: 1,
-		StagedCasks:   make(map[string]StagedCask),
-		Quarantine:    make(map[string]QuarantineEntry),
+		SchemaVersion:     1,
+		StagedCasks:       make(map[string]StagedCask),
+		Quarantine:        make(map[string]QuarantineEntry),
+		CustomStepLastRun: make(map[string]time.Time),
 	}
 }
 
@@ -166,6 +168,22 @@ func (s *Store) DaemonStatePath() string {
 	return filepath.Join(s.StateDir, "daemon-state.json")
 }
 
+// UpdateDaemonState atomically loads, mutates, and persists daemon-state.json under an in-process mutex,
+// preventing concurrent step or hook goroutines from clobbering each other's updates.
+func (s *Store) UpdateDaemonState(fn func(ds *DaemonState)) error {
+	if s == nil || fn == nil {
+		return nil
+	}
+	s.dsMu.Lock()
+	defer s.dsMu.Unlock()
+	ds, err := s.LoadDaemonState()
+	if err != nil || ds == nil {
+		ds = NewDaemonState()
+	}
+	fn(ds)
+	return s.SaveDaemonState(ds)
+}
+
 // LoadDaemonState loads daemon-state.json, returning a fresh DaemonState if absent.
 func (s *Store) LoadDaemonState() (*DaemonState, error) {
 	data, err := os.ReadFile(s.DaemonStatePath())
@@ -187,6 +205,9 @@ func (s *Store) LoadDaemonState() (*DaemonState, error) {
 	}
 	if d.Quarantine == nil {
 		d.Quarantine = make(map[string]QuarantineEntry)
+	}
+	if d.CustomStepLastRun == nil {
+		d.CustomStepLastRun = make(map[string]time.Time)
 	}
 	return d, nil
 }
@@ -210,20 +231,25 @@ func (s *Store) SaveDaemonState(d *DaemonState) error {
 // RollbackRecord is an atomic pre-apply intent & offline rollback manifest persisted in
 // ~/.local/share/macup/rollbacks/rollback-<id>.json. Shared across automate, providers, and UI.
 type RollbackRecord struct {
-	ID         string    `json:"id"`
-	Timestamp  time.Time `json:"timestamp"`
-	Kind       string    `json:"kind"` // "formula" | "cask"
-	Name       string    `json:"name"`
-	AppName    string    `json:"app_name,omitempty"`
-	OldVer     string    `json:"old_ver"`
-	NewVer     string    `json:"new_ver"`
-	WasLinked  bool      `json:"was_linked,omitempty"`
-	KegOnly    bool      `json:"keg_only,omitempty"`
-	BackupPath string    `json:"backup_path,omitempty"` // APFS CoW cask backup directory
-	Status     string    `json:"status"`                // "intent" | "active" | "rolled_back" | "failed" | "pruned"
-	Error      string    `json:"error,omitempty"`
-	ExpiresAt  time.Time `json:"expires_at"`
-	filePath   string    // actual on-disk manifest filename (for exact deletion in PruneExpiredRollbacks)
+	ID             string    `json:"id"`
+	Timestamp      time.Time `json:"timestamp"`
+	Kind           string    `json:"kind"` // "formula" | "cask"
+	Name           string    `json:"name"`
+	AppName        string    `json:"app_name,omitempty"`
+	AppDir         string    `json:"app_dir,omitempty"` // resolved parent dir (/Applications, ~/Applications, or --appdir)
+	OldVer         string    `json:"old_ver"`
+	NewVer         string    `json:"new_ver"`
+	WasLinked      bool      `json:"was_linked,omitempty"`
+	KegOnly        bool      `json:"keg_only,omitempty"`
+	BackupPath     string    `json:"backup_path,omitempty"` // APFS CoW cask backup directory
+	TeamIDBefore   string    `json:"team_id_before,omitempty"`
+	TeamIDAfter    string    `json:"team_id_after,omitempty"`
+	BundleIDBefore string    `json:"bundle_id_before,omitempty"`
+	BundleIDAfter  string    `json:"bundle_id_after,omitempty"`
+	Status         string    `json:"status"` // "intent" | "active" | "rolled_back" | "failed" | "pruned"
+	Error          string    `json:"error,omitempty"`
+	ExpiresAt      time.Time `json:"expires_at"`
+	filePath       string    // actual on-disk manifest filename (for exact deletion in PruneExpiredRollbacks)
 }
 
 // RollbacksDir returns ~/.local/share/macup/rollbacks.

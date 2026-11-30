@@ -353,7 +353,7 @@ func (rb *rollbackExecCmd) Run() error {
 
 	var err error
 	if rb.rec.Kind == "cask" {
-		err = automate.RollbackCask(ctx, rb.execRunner, rb.store, rb.brew.Prefix, "/Applications", rb.rec, false)
+		err = automate.RollbackCask(ctx, rb.execRunner, rb.store, rb.brew.Prefix, rb.rec.AppDir, rb.rec, false)
 	} else {
 		err = automate.RollbackFormula(ctx, rb.execRunner, rb.store, rb.brew.Prefix, rb.brew.Bin, rb.rec, true)
 	}

@@ -120,6 +120,7 @@ type IconSet struct {
 	Rollback  string
 	Migrate   string
 	Cached    string
+	Blocked   string
 	Battery   string
 	Wifi      string
 	Call      string
@@ -271,6 +272,7 @@ func NerdIcons() IconSet {
 		Rollback:  "\uF0E2", // nf-fa-undo (v2+v3 universal)
 		Migrate:   "\uF0EC", // nf-fa-exchange (v2+v3 universal)
 		Cached:    "\uF019", // nf-fa-download (v2+v3 universal)
+		Blocked:   "\uF05E", // nf-fa-ban (v2+v3 universal)
 		Battery:   "\uF240", // nf-fa-battery_full (v2+v3 universal)
 		Wifi:      "\uF1EB", // nf-fa-wifi (v2+v3 universal)
 		Call:      "\uF130", // nf-fa-microphone (v2+v3 universal)
@@ -382,6 +384,7 @@ func UnicodeIcons() IconSet {
 		Rollback:  "↺",
 		Migrate:   "⇄",
 		Cached:    "↓",
+		Blocked:   "⊗",
 		Battery:   "■",
 		Wifi:      "◎",
 		Call:      "◉",
@@ -493,6 +496,7 @@ func ASCIIIcons() IconSet {
 		Rollback:  "<-",
 		Migrate:   "->",
 		Cached:    "v",
+		Blocked:   "X",
 		Battery:   "B",
 		Wifi:      "N",
 		Call:      "C",
@@ -692,6 +696,7 @@ func AllNerdGlyphs() []struct {
 		{"Rollback", n.Rollback},
 		{"Migrate", n.Migrate},
 		{"Cached", n.Cached},
+		{"Blocked", n.Blocked},
 		{"Battery", n.Battery},
 		{"Wifi", n.Wifi},
 		{"Call", n.Call},

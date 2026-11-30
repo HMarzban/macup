@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"sort"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
@@ -55,6 +56,11 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 			formulae, casks := partitionBrewOutdated(ctx, sc, brew, out, cat)
 			total := len(formulae) + len(casks)
 			if total == 0 {
+				if sc.Shared.DeferredCount() > 0 {
+					sc.OK("No immediate Homebrew upgrades (remaining items deferred/snoozed)")
+					sc.SetHeadline(fmt.Sprintf("%d deferred", sc.Shared.DeferredCount()))
+					return
+				}
 				sc.OK("All formulae and casks up to date")
 				sc.SetHeadline("nothing outdated")
 				return
@@ -152,7 +158,7 @@ func loadOrQueryOutdated(ctx context.Context, sc *engine.StepContext, brew *Brew
 			return &out, nil
 		}
 	}
-	out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, sc.Config.GreedyCasks == "all")
+	out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, sc.Config.GreedyCasks)
 	if err != nil {
 		return nil, err
 	}
@@ -161,18 +167,36 @@ func loadOrQueryOutdated(ctx context.Context, sc *engine.StepContext, brew *Brew
 }
 
 func partitionBrewOutdated(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, out *BrewOutdatedJSON, cat *Brew7Catalog) (formulae, casks []brewPkg) {
+	greedyMode := config.NormalizeGreedyCasks(sc.Config.GreedyCasks)
 	nonGreedyCasks := make(map[string]bool)
-	if sc.Config.GreedyCasks == "all" && len(out.Casks) > 0 && cat == nil {
-		if ng, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, false); err == nil {
+	if greedyMode != "none" && len(out.Casks) > 0 && cat == nil {
+		if ng, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, "none"); err == nil {
 			for _, c := range ng.Casks {
 				nonGreedyCasks[c.Name] = true
 			}
 		}
 	}
 
+	now := time.Now()
+	curMacOS := currentMacOSVersion(ctx, sc.Runner)
+	enforceInteractiveSnooze := !sc.SafeMode && !sc.IncludeSnoozed && sc.Rules != nil
+
 	for _, f := range out.Formulae {
 		if f.Pinned {
 			sc.Note(fmt.Sprintf("Skipping pinned formula %s (%s)", f.Name, f.PinnedVersion))
+			continue
+		}
+		oldV, newV, _ := FormatBrewVersionBump(f.InstalledVersions, f.CurrentVersion)
+		if enforceInteractiveSnooze && sc.Rules.IsSnoozed(state.RuleKey("formula", f.Name), newV, now) {
+			sc.Shared.MarkDeferred("formula", f.Name)
+			sc.AddDeferredCask(state.DeferredCask{
+				Cask:   f.Name,
+				Kind:   "formula",
+				Old:    oldV,
+				New:    newV,
+				Reason: "snoozed by user rule",
+			})
+			sc.Note(fmt.Sprintf("Skipping snoozed formula %s (%s -> %s)", f.Name, oldV, newV))
 			continue
 		}
 		formulae = append(formulae, brewPkg{Kind: "formula", Name: f.Name, Installed: f.InstalledVersions, Current: f.CurrentVersion})
@@ -182,13 +206,47 @@ func partitionBrewOutdated(ctx context.Context, sc *engine.StepContext, brew *Br
 			sc.Note(fmt.Sprintf("Skipping ignored cask %s", c.Name))
 			continue
 		}
+		oldV, newV, _ := FormatBrewVersionBump(c.InstalledVersions, c.CurrentVersion)
+		var meta Brew7CaskMeta
+		hasMeta := false
+		if cat != nil {
+			meta, hasMeta = cat.Casks[c.Name]
+		}
+		// Zero-network depends_on :macos guard: skip incompatible casks upfront before downloading!
+		if hasMeta && meta.MinMacOS != "" && !MacOSVersionSatisfies(curMacOS, meta.MinMacOS) {
+			reason := fmt.Sprintf("requires macOS %s+ (this Mac runs macOS %s)", meta.MinMacOS, curMacOS)
+			sc.Shared.MarkDeferred("cask", c.Name)
+			sc.AddDeferredCask(state.DeferredCask{
+				Cask:     c.Name,
+				Kind:     "cask",
+				AppName:  strings.TrimSuffix(FirstCaskAppName(cat, brew, c.Name), ".app"),
+				Old:      oldV,
+				New:      newV,
+				Reason:   reason,
+				MinMacOS: "macOS " + meta.MinMacOS + "+",
+				RiskTags: []state.RiskTag{state.TagMinMacOS},
+			})
+			sc.Note(fmt.Sprintf("Skipped cask %s: %s", c.Name, reason))
+			continue
+		}
+		if enforceInteractiveSnooze && sc.Rules.IsSnoozed(state.RuleKey("cask", c.Name), newV, now) {
+			sc.Shared.MarkDeferred("cask", c.Name)
+			sc.AddDeferredCask(state.DeferredCask{
+				Cask:    c.Name,
+				Kind:    "cask",
+				AppName: strings.TrimSuffix(FirstCaskAppName(cat, brew, c.Name), ".app"),
+				Old:     oldV,
+				New:     newV,
+				Reason:  "snoozed by user rule",
+			})
+			sc.Note(fmt.Sprintf("Skipping snoozed cask %s (%s -> %s)", c.Name, oldV, newV))
+			continue
+		}
 		var greedy bool
-		if sc.Config.GreedyCasks == "all" {
-			if cat != nil {
-				if meta, ok := cat.Casks[c.Name]; ok {
-					greedy = meta.AutoUpdates
-				}
-			} else {
+		if greedyMode != "none" {
+			if hasMeta {
+				greedy = meta.AutoUpdates
+			} else if cat == nil {
 				greedy = !nonGreedyCasks[c.Name]
 			}
 		}
@@ -274,16 +332,15 @@ func brewFormulaUpgradeEnv(sc *engine.StepContext) []string {
 
 func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, formulae []brewPkg, cat *Brew7Catalog, graph *CellarGraph, tr *brewUpgradeTracker) {
 	upgradeEnv := brewFormulaUpgradeEnv(sc)
-	hasHooks := sc.BeforePkgUpgrade != nil || sc.AfterPkgUpgrade != nil
 
-	upgradeOne := func(f brewPkg, label string) {
+	upgradeOne := func(f brewPkg, label string, preCaptured bool) {
 		if !IsValidBrewToken(f.Name) {
 			return
 		}
 		tr.doneInstall++
 		sc.SetProgress(engine.Progress{Current: tr.doneInstall, Total: tr.total, Label: label, Active: []string{f.Name}})
 		oldV, newV, _ := FormatBrewVersionBump(f.Installed, f.Current)
-		if sc.BeforePkgUpgrade != nil {
+		if !preCaptured && sc.BeforePkgUpgrade != nil {
 			if err := sc.BeforePkgUpgrade(ctx, "formula", f.Name, oldV, newV); err != nil {
 				sc.Logf("   pre-upgrade hook warning for %s: %v", f.Name, err)
 			}
@@ -309,25 +366,42 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 			tr.nFormulaUp++
 		} else {
 			tr.failed = append(tr.failed, f.Name)
-			sc.Warn(fmt.Sprintf("%s upgrade failed: %s", f.Name, firstErrorLine(res.Output, res.ExitCode)))
-			sc.AddFix("brew upgrade --formula " + f.Name)
+			tri := ClassifyBrewError(f.Name, "formula", res.Output, res.ExitCode)
+			sc.Warn(tri.Summary)
+			if tri.FixHint != "" {
+				sc.AddFix(tri.FixHint)
+			} else {
+				sc.AddFix("brew upgrade --formula " + f.Name)
+			}
 		}
 	}
 
-	if hasHooks || !sc.Config.BatchBrewFormulae || len(formulae) <= 1 {
+	if !sc.Config.BatchBrewFormulae || len(formulae) <= 1 {
 		for _, f := range formulae {
 			if ctx.Err() != nil {
 				return
 			}
-			upgradeOne(f, "Upgrading")
+			upgradeOne(f, "Upgrading", false)
 		}
 		return
 	}
 
+	// Preserve batched speed while honoring BeforePkgUpgrade/AfterPkgUpgrade:
+	// capture rollback intents pre-batch, run ONE batched brew upgrade, then verify concurrently (4 workers)!
+	captured := make(map[string]bool, len(formulae))
 	names := make([]string, 0, len(formulae))
 	for _, f := range formulae {
-		if IsValidBrewToken(f.Name) {
-			names = append(names, f.Name)
+		if !IsValidBrewToken(f.Name) {
+			continue
+		}
+		names = append(names, f.Name)
+		if sc.BeforePkgUpgrade != nil {
+			oldV, newV, _ := FormatBrewVersionBump(f.Installed, f.Current)
+			if err := sc.BeforePkgUpgrade(ctx, "formula", f.Name, oldV, newV); err != nil {
+				sc.Logf("   pre-upgrade hook warning for %s: %v", f.Name, err)
+			} else {
+				captured[f.Name] = true
+			}
 		}
 	}
 	sc.SetProgress(engine.Progress{Current: tr.doneInstall, Total: tr.total, Label: "Upgrading formulae", Active: []string{fmt.Sprintf("%d formulae (batched)", len(names))}})
@@ -337,19 +411,71 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 		Args: args,
 		Env:  upgradeEnv,
 	})
-	if res.ExitCode == 0 {
-		for _, f := range formulae {
-			recordBrewChange(sc, f, cat, graph)
-			tr.upgraded = append(tr.upgraded, f.Name)
-			tr.nFormulaUp++
-			tr.doneInstall++
+
+	verifyUpgraded := func(batch []brewPkg) {
+		if len(batch) == 0 {
+			return
 		}
+		if sc.AfterPkgUpgrade == nil {
+			for _, f := range batch {
+				recordBrewChange(sc, f, cat, graph)
+				tr.upgraded = append(tr.upgraded, f.Name)
+				tr.nFormulaUp++
+				tr.doneInstall++
+			}
+			return
+		}
+		type verifyOutcome struct {
+			pkg        brewPkg
+			rolledBack bool
+			note       string
+		}
+		outcomes := make([]verifyOutcome, len(batch))
+		workers := 4
+		if len(batch) < workers {
+			workers = len(batch)
+		}
+		ch := make(chan int, len(batch))
+		for i := range batch {
+			ch <- i
+		}
+		close(ch)
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range ch {
+					f := batch[idx]
+					oldV, newV, _ := FormatBrewVersionBump(f.Installed, f.Current)
+					rb, note := sc.AfterPkgUpgrade(ctx, "formula", f.Name, oldV, newV, true)
+					outcomes[idx] = verifyOutcome{pkg: f, rolledBack: rb, note: note}
+				}
+			}()
+		}
+		wg.Wait()
+		for _, o := range outcomes {
+			tr.doneInstall++
+			if o.rolledBack {
+				sc.Shared.RecordRolledBack(o.pkg.Name)
+				tr.failed = append(tr.failed, o.pkg.Name)
+				sc.Warn(fmt.Sprintf("%s rolled back after verification failure: %s", o.pkg.Name, fallbackStr(o.note, "health check failed")))
+			} else {
+				recordBrewChange(sc, o.pkg, cat, graph)
+				tr.upgraded = append(tr.upgraded, o.pkg.Name)
+				tr.nFormulaUp++
+			}
+		}
+	}
+
+	if res.ExitCode == 0 {
+		verifyUpgraded(formulae)
 		return
 	}
 
 	// Partial failure: check which formulae actually upgraded vs still outdated.
 	stillOut := make(map[string]bool)
-	if after, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, false); err == nil {
+	if after, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, "none"); err == nil {
 		for _, af := range after.Formulae {
 			stillOut[af.Name] = true
 		}
@@ -358,18 +484,20 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 			stillOut[f.Name] = true
 		}
 	}
+	var upgradedBatch, retryBatch []brewPkg
 	for _, f := range formulae {
 		if !stillOut[f.Name] {
-			recordBrewChange(sc, f, cat, graph)
-			tr.upgraded = append(tr.upgraded, f.Name)
-			tr.nFormulaUp++
-			tr.doneInstall++
-			continue
+			upgradedBatch = append(upgradedBatch, f)
+		} else {
+			retryBatch = append(retryBatch, f)
 		}
+	}
+	verifyUpgraded(upgradedBatch)
+	for _, f := range retryBatch {
 		if ctx.Err() != nil {
 			return
 		}
-		upgradeOne(f, "Retrying formula")
+		upgradeOne(f, "Retrying formula", captured[f.Name])
 	}
 }
 
@@ -382,30 +510,35 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 			if cat != nil {
 				meta = cat.Casks[c.Name]
 			}
-			appName := firstCaskAppName(cat, brew, c.Name)
+			appName := FirstCaskAppName(cat, brew, c.Name)
 			runningApp := findRunningAppForCask(cat, brew, c.Name, runningApps)
 			isRunning := runningApp != ""
 			if runningApp != "" {
 				appName = runningApp
 			}
+			isMDM := !meta.NeedsSudo && appName != "" && IsMDMOrRootOwnedApp(resolveInstalledAppBundlePath(appName))
 			assessment := sc.AssessUpdate(engine.PolicyCheckInput{
 				Kind:        "cask",
 				Name:        c.Name,
 				OldVer:      oldV,
 				NewVer:      newV,
-				NeedsSudo:   meta.NeedsSudo,
+				NeedsSudo:   meta.NeedsSudo || isMDM,
 				RunningApp:  isRunning,
-				SafeCask:    meta.PureAppSafe,
+				SafeCask:    meta.PureAppSafe && !isMDM,
 				Deprecated:  meta.Deprecated,
 				Disabled:    meta.Disabled,
 				Replacement: meta.Replacement,
 			})
 			reason := assessment.Reason
-			if reason == "" {
+			tags := assessment.Tags
+			if isMDM {
+				reason = "MDM / root-owned app — excluded from automatic modification"
+				tags = append(append([]state.RiskTag(nil), tags...), state.TagMDMManaged)
+			} else if reason == "" {
 				reason = "GUI cask pre-fetched (smart-apply)"
 			}
 			// SafeAutoApply marks pure-.app non-sudo casks eligible for daemon app-quit hysteresis apply.
-			safeStage := meta.PureAppSafe && !meta.NeedsSudo && !meta.Disabled && !meta.Deprecated
+			safeStage := meta.PureAppSafe && !meta.NeedsSudo && !isMDM && !meta.Disabled && !meta.Deprecated
 			if safeStage {
 				closedAssessment := sc.AssessUpdate(engine.PolicyCheckInput{
 					Kind:        "cask",
@@ -432,10 +565,10 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 				New:           newV,
 				Reason:        reason,
 				Cached:        !fetchFailSet[c.Name],
-				NeedsSudo:     meta.NeedsSudo,
+				NeedsSudo:     meta.NeedsSudo || isMDM,
 				SafeAutoApply: safeStage,
 				RiskTier:      assessment.Tier,
-				RiskTags:      assessment.Tags,
+				RiskTags:      tags,
 				Replacement:   meta.Replacement,
 			})
 			sc.Note(fmt.Sprintf("Pre-fetched cask %s (%s -> %s; %s)", c.Name, oldV, newV, reason))
@@ -450,15 +583,15 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 		runningApps = DetectRunningApps(ctx, sc.Runner)
 	}
 
-	// Filter out running GUI casks first so we don't even query sudo metadata for them.
+	// Filter out running GUI casks and optional major-version casks before sudo detection.
 	var toInstall []brewPkg
 	for _, c := range casks {
+		oldV, newV, _ := FormatBrewVersionBump(c.Installed, c.Current)
+		var meta Brew7CaskMeta
+		if cat != nil {
+			meta = cat.Casks[c.Name]
+		}
 		if runningApp := findRunningAppForCask(cat, brew, c.Name, runningApps); runningApp != "" {
-			oldV, newV, _ := FormatBrewVersionBump(c.Installed, c.Current)
-			var meta Brew7CaskMeta
-			if cat != nil {
-				meta = cat.Casks[c.Name]
-			}
 			assessment := sc.AssessUpdate(engine.PolicyCheckInput{
 				Kind:       "cask",
 				Name:       c.Name,
@@ -492,70 +625,120 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 			tr.doneInstall++
 			continue
 		}
+		if sc.Config.DeferMajorCasks && state.IsMajorBump(oldV, newV) {
+			appName := FirstCaskAppName(cat, brew, c.Name)
+			sc.Shared.MarkDeferred("cask", c.Name)
+			sc.AddDeferredCask(state.DeferredCask{
+				Cask:        c.Name,
+				Kind:        "cask",
+				AppName:     strings.TrimSuffix(appName, ".app"),
+				BundleIDs:   append([]string(nil), meta.QuitBundleIDs...),
+				Old:         oldV,
+				New:         newV,
+				Reason:      "major bump (may include breaking changes or paid upgrade)",
+				Cached:      !fetchFailSet[c.Name],
+				NeedsSudo:   meta.NeedsSudo,
+				RiskTier:    state.RiskHigh,
+				RiskTags:    []state.RiskTag{state.TagMajorBreaking},
+				Replacement: meta.Replacement,
+			})
+			sc.Note(fmt.Sprintf("Deferred major cask %s (%s -> %s; defer_major_casks=true)", c.Name, oldV, newV))
+			sc.AddFix("brew upgrade --cask " + c.Name)
+			tr.deferred = append(tr.deferred, c.Name)
+			tr.doneInstall++
+			continue
+		}
 		toInstall = append(toInstall, c)
 	}
 
 	sudoCasks := resolveSudoCasks(ctx, sc.Runner, brew.Bin, toInstall, cat)
+	greedyFlag := brewGreedyFlag(sc.Config.GreedyCasks)
 
 	for _, c := range toInstall {
 		if ctx.Err() != nil {
 			return
 		}
+		oldV, newV, _ := FormatBrewVersionBump(c.Installed, c.Current)
+		appName := FirstCaskAppName(cat, brew, c.Name)
+		// Protect corporate MDM / root-owned non-sudo casks from failing mid-run.
+		if !sudoCasks[c.Name] && appName != "" && IsMDMOrRootOwnedApp(resolveInstalledAppBundlePath(appName)) {
+			sc.Shared.MarkDeferred("cask", c.Name)
+			sc.AddDeferredCask(state.DeferredCask{
+				Cask:     c.Name,
+				Kind:     "cask",
+				AppName:  strings.TrimSuffix(appName, ".app"),
+				Old:      oldV,
+				New:      newV,
+				Reason:   "MDM / root-owned app — excluded from automatic modification",
+				Cached:   !fetchFailSet[c.Name],
+				RiskTags: []state.RiskTag{state.TagMDMManaged},
+			})
+			sc.Note(fmt.Sprintf("Skipped MDM/root-owned cask %s (%s)", c.Name, appName))
+			tr.deferred = append(tr.deferred, c.Name)
+			tr.doneInstall++
+			continue
+		}
+
 		tr.doneInstall++
 		sc.SetProgress(engine.Progress{Current: tr.doneInstall, Total: tr.total, Label: "Upgrading cask", Active: []string{c.Name}})
 		args := []string{"upgrade", "--cask"}
-		if c.Greedy {
-			args = append(args, "--greedy")
+		if c.Greedy && greedyFlag != "" {
+			args = append(args, greedyFlag)
 		}
-		args = append(args, c.Name)
+		args = append(args, "--", c.Name)
+
+		useHooks := !sudoCasks[c.Name] && (sc.BeforePkgUpgrade != nil || sc.AfterPkgUpgrade != nil)
+		if useHooks && sc.BeforePkgUpgrade != nil {
+			if err := sc.BeforePkgUpgrade(ctx, "cask", c.Name, oldV, newV); err != nil {
+				sc.Logf("   pre-upgrade cask backup warning for %s: %v", c.Name, err)
+			}
+		}
 
 		var res runner.Result
 		if sudoCasks[c.Name] {
 			res = runSudoCask(ctx, sc, brew.Bin, c.Name, args)
 		} else {
-			env := []string{"SUDO_ASKPASS=/usr/bin/false"}
+			env := brewFormulaUpgradeEnv(sc)
 			if sc.Sudo != nil && sc.Sudo.Valid() && !sc.Config.BrewSudoReset {
 				env = append(env, "HOMEBREW_SUDO_CHECKED=1")
 			}
 			res = sc.RunCmdSmart(ctx, runner.CmdSpec{Name: brew.Bin, Args: args, Env: env})
 		}
 
-		if res.ExitCode == 0 {
+		ok := res.ExitCode == 0
+		if useHooks && sc.AfterPkgUpgrade != nil {
+			rolledBack, note := sc.AfterPkgUpgrade(ctx, "cask", c.Name, oldV, newV, ok)
+			if rolledBack {
+				sc.Shared.RecordRolledBack(c.Name)
+				tr.failed = append(tr.failed, c.Name)
+				msg := fmt.Sprintf("%s (%s -> %s) rolled back: %s", c.Name, oldV, newV, fallbackStr(note, "verification failed"))
+				lowNote := strings.ToLower(note)
+				if strings.Contains(lowNote, "team-id!") || strings.Contains(lowNote, "teamid") || strings.Contains(lowNote, "team id") || strings.Contains(lowNote, "bundleid") {
+					sc.Fail(msg)
+				} else {
+					sc.Warn(msg)
+				}
+				continue
+			}
+		}
+
+		if ok {
 			recordBrewChange(sc, c, cat, nil)
 			tr.upgraded = append(tr.upgraded, c.Name)
 			tr.nCaskUp++
 		} else {
 			tr.failed = append(tr.failed, c.Name)
 			if res.Output != "no terminal for sudo" {
-				sc.Warn(fmt.Sprintf("%s upgrade failed: %s", c.Name, firstErrorLine(res.Output, res.ExitCode)))
-				sc.AddFix("brew " + strings.Join(args, " "))
-			}
-		}
-	}
-}
-
-func resolveSudoCasks(ctx context.Context, r runner.Runner, brewBin string, casks []brewPkg, cat *Brew7Catalog) map[string]bool {
-	sudoCasks := make(map[string]bool, len(casks))
-	var unknown []string
-	for _, c := range casks {
-		if cat != nil {
-			if meta, ok := cat.Casks[c.Name]; ok {
-				if meta.NeedsSudo {
-					sudoCasks[c.Name] = true
+				tri := ClassifyBrewError(c.Name, "cask", res.Output, res.ExitCode)
+				sc.Warn(tri.Summary)
+				if tri.FixHint != "" {
+					sc.AddFix(tri.FixHint)
+				} else {
+					sc.AddFix("brew " + strings.Join(args, " "))
 				}
-				continue
-			}
-		}
-		unknown = append(unknown, c.Name)
-	}
-	if len(unknown) > 0 {
-		for k, v := range DetectSudoCasks(ctx, r, brewBin, unknown) {
-			if v {
-				sudoCasks[k] = true
 			}
 		}
 	}
-	return sudoCasks
 }
 
 func formatBrewUpgradeHeadline(tr *brewUpgradeTracker) string {
@@ -618,7 +801,8 @@ func recordBrewChange(sc *engine.StepContext, p brewPkg, cat *Brew7Catalog, grap
 	})
 }
 
-func firstCaskAppName(cat *Brew7Catalog, brew *BrewEnv, token string) string {
+// FirstCaskAppName returns the primary .app bundle name for a Homebrew cask token.
+func FirstCaskAppName(cat *Brew7Catalog, brew *BrewEnv, token string) string {
 	if cat != nil {
 		if meta, ok := cat.Casks[token]; ok && len(meta.AppNames) > 0 {
 			return meta.AppNames[0]
@@ -628,6 +812,67 @@ func firstCaskAppName(cat *Brew7Catalog, brew *BrewEnv, token string) string {
 		return apps[0]
 	}
 	return ""
+}
+
+func resolveInstalledAppBundlePath(appName string) string {
+	if appName == "" {
+		return ""
+	}
+	if !strings.HasSuffix(strings.ToLower(appName), ".app") {
+		appName += ".app"
+	}
+	var dirs []string
+	if customDir := parseBrewCaskAppDirEnv(os.Getenv("HOMEBREW_CASK_OPTS")); customDir != "" {
+		dirs = append(dirs, customDir)
+	}
+	dirs = append(dirs, "/Applications")
+	if h := userHomeDir(); h != "" {
+		dirs = append(dirs, filepath.Join(h, "Applications"))
+	}
+	for _, dir := range dirs {
+		cand := filepath.Join(dir, appName)
+		if info, err := os.Lstat(cand); err == nil && info.IsDir() {
+			return cand
+		}
+		if entries, err := os.ReadDir(dir); err == nil {
+			for _, e := range entries {
+				if !e.IsDir() || e.Type()&os.ModeSymlink != 0 || strings.HasPrefix(e.Name(), ".") || strings.HasSuffix(e.Name(), ".app") {
+					continue
+				}
+				subCand := filepath.Join(dir, e.Name(), appName)
+				if info, serr := os.Lstat(subCand); serr == nil && info.IsDir() {
+					return subCand
+				}
+			}
+		}
+	}
+	return filepath.Join("/Applications", appName)
+}
+
+func parseBrewCaskAppDirEnv(opts string) string {
+	fields := strings.Fields(opts)
+	for i := 0; i < len(fields); i++ {
+		if v, ok := strings.CutPrefix(fields[i], "--appdir="); ok {
+			p := strings.Trim(v, `"'`)
+			if strings.HasPrefix(p, "~/") {
+				return filepath.Join(userHomeDir(), strings.TrimPrefix(p, "~/"))
+			}
+			return p
+		}
+		if fields[i] == "--appdir" && i+1 < len(fields) {
+			p := strings.Trim(fields[i+1], `"'`)
+			if strings.HasPrefix(p, "~/") {
+				return filepath.Join(userHomeDir(), strings.TrimPrefix(p, "~/"))
+			}
+			return p
+		}
+	}
+	return ""
+}
+
+func userHomeDir() string {
+	h, _ := os.UserHomeDir()
+	return h
 }
 
 func findRunningAppForCask(cat *Brew7Catalog, brew *BrewEnv, token string, running map[string]bool) string {
@@ -640,226 +885,13 @@ func findRunningAppForCask(cat *Brew7Catalog, brew *BrewEnv, token string, runni
 			candidates = append(candidates, meta.AppNames...)
 		}
 	}
-	candidates = append(candidates, installedCaskAppsByToken(brew, token)...)
+	if len(candidates) == 0 {
+		candidates = append(candidates, installedCaskAppsByToken(brew, token)...)
+	}
 	for _, app := range candidates {
 		if running[strings.ToLower(app)] {
 			return app
 		}
 	}
 	return ""
-}
-
-// fetchPool downloads all Homebrew formulae/casks with a sliding-window worker pool.
-func fetchPool(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, pkgs []brewPkg) (timedOut, failed []string) {
-	workers := sc.Config.FetchJobs
-	if sc.SafeMode && workers > 3 {
-		workers = 3
-	}
-	if workers > len(pkgs) {
-		workers = len(pkgs)
-	}
-	if workers < 1 {
-		workers = 1
-	}
-
-	jobs := make(chan brewPkg, len(pkgs))
-	for _, p := range pkgs {
-		jobs <- p
-	}
-	close(jobs)
-
-	var (
-		mu       sync.Mutex
-		active   = make(map[string]bool)
-		done     = 0
-		timeoutD = time.Duration(sc.Config.FetchTimeoutSec) * time.Second
-	)
-
-	updateProg := func() {
-		names := make([]string, 0, len(active))
-		for k := range active {
-			names = append(names, k)
-		}
-		sort.Strings(names)
-		sc.SetProgress(engine.Progress{
-			Current: done,
-			Total:   len(pkgs),
-			Label:   "Downloading",
-			Active:  names,
-		})
-		if len(names) > 0 {
-			sc.SetActivity(fmt.Sprintf("Downloading %d/%d (%d active): %s", done, len(pkgs), len(names), strings.Join(names, ", ")))
-		}
-	}
-
-	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for p := range jobs {
-				if ctx.Err() != nil {
-					return
-				}
-				mu.Lock()
-				active[p.Name] = true
-				updateProg()
-				mu.Unlock()
-
-				flag := "--formula"
-				if p.Kind == "cask" {
-					flag = "--cask"
-				}
-				sc.Logf("==> downloading %s (%s)", p.Name, p.Kind)
-				res := sc.Runner.Run(ctx, runner.CmdSpec{
-					Name:    brew.Bin,
-					Args:    []string{"fetch", "--retry", flag, "--", p.Name},
-					Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
-					Timeout: timeoutD,
-					OnLine: func(line string) {
-						sc.Log("[" + p.Name + "] " + line)
-					},
-				})
-
-				mu.Lock()
-				delete(active, p.Name)
-				done++
-				if res.TimedOut {
-					timedOut = append(timedOut, p.Name)
-					sc.Logf("==> TIMEOUT downloading %s after %ds", p.Name, sc.Config.FetchTimeoutSec)
-				} else if res.ExitCode != 0 && ctx.Err() == nil {
-					failed = append(failed, p.Name)
-					sc.Logf("==> download failed for %s (exit %d)", p.Name, res.ExitCode)
-				}
-				updateProg()
-				mu.Unlock()
-			}
-		}()
-	}
-	wg.Wait()
-	sort.Strings(timedOut)
-	sort.Strings(failed)
-	return timedOut, failed
-}
-
-type brewInfoJSON struct {
-	Casks []struct {
-		Token     string                   `json:"token"`
-		Artifacts []map[string]interface{} `json:"artifacts"`
-	} `json:"casks"`
-}
-
-var sudoArtifactKeys = map[string]bool{
-	"launchctl": true, "pkgutil": true, "script": true, "early_script": true,
-	"delete": true, "kext": true, "pkg": true, "installer": true,
-	"preflight": true, "postflight": true, "uninstall_preflight": true, "uninstall_postflight": true,
-	"preflight_steps": true, "postflight_steps": true, "uninstall_preflight_steps": true, "uninstall_postflight_steps": true,
-}
-
-// DetectSudoCasks inspects Homebrew cask artifacts and returns tokens that may invoke sudo.
-func DetectSudoCasks(ctx context.Context, r runner.Runner, brewBin string, casks []string) map[string]bool {
-	out := make(map[string]bool, len(casks))
-	if len(casks) == 0 {
-		return out
-	}
-	markAll := func() map[string]bool {
-		for _, c := range casks {
-			out[c] = true
-		}
-		return out
-	}
-	safeCasks := make([]string, 0, len(casks))
-	for _, c := range casks {
-		if IsValidBrewToken(c) {
-			safeCasks = append(safeCasks, c)
-		}
-	}
-	if len(safeCasks) == 0 {
-		return out
-	}
-	args := append([]string{"info", "--cask", "--json=v2", "--"}, safeCasks...)
-	res := r.Run(ctx, runner.CmdSpec{Name: brewBin, Args: args, Timeout: 30 * time.Second})
-	if res.ExitCode != 0 {
-		return markAll()
-	}
-	start := strings.IndexByte(res.Output, '{')
-	if start < 0 {
-		return markAll()
-	}
-	var parsed brewInfoJSON
-	if err := json.Unmarshal([]byte(res.Output[start:]), &parsed); err != nil {
-		return markAll()
-	}
-	for _, c := range parsed.Casks {
-		if caskArtifactsNeedSudo(c.Artifacts) {
-			out[c.Token] = true
-		}
-	}
-	return out
-}
-
-func caskArtifactsNeedSudo(artifacts []map[string]interface{}) bool {
-	for _, obj := range artifacts {
-		for k, v := range obj {
-			if sudoArtifactKeys[k] {
-				return true
-			}
-			if k == "uninstall" || k == "zap" {
-				if arr, ok := v.([]interface{}); ok {
-					for _, item := range arr {
-						if m, ok := item.(map[string]interface{}); ok {
-							for uk := range m {
-								if sudoArtifactKeys[uk] {
-									return true
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	return false
-}
-
-func runSudoCask(ctx context.Context, sc *engine.StepContext, brewBin, name string, args []string) runner.Result {
-	if sc.Sudo != nil && sc.Sudo.IsTTY() {
-		sc.Sudo.RefreshIfNeeded(ctx, os.Stdout)
-	}
-	validBefore := sc.Sudo != nil && sc.Sudo.Valid()
-	if validBefore {
-		var env []string
-		if !sc.Config.BrewSudoReset {
-			env = append(env, "HOMEBREW_SUDO_CHECKED=1")
-		}
-		res := sc.RunCmd(ctx, runner.CmdSpec{
-			Name: brewBin,
-			Args: args,
-			Env:  env,
-		})
-		if sc.Sudo != nil && !sc.Sudo.Valid() {
-			sc.Sudo.RecordMaybeReasked(name)
-		}
-		return res
-	}
-	if sc.Sudo == nil || !sc.Sudo.IsTTY() {
-		sc.Warn(fmt.Sprintf("%s needs sudo (no terminal available)", name))
-		sc.AddFix("brew " + strings.Join(args, " "))
-		return runner.Result{ExitCode: 1, Output: "no terminal for sudo"}
-	}
-	var res runner.Result
-	sc.Sudo.WithTTY(func() {
-		tty, _ := os.Open("/dev/tty")
-		if tty != nil {
-			defer tty.Close()
-		}
-		res = sc.RunCmd(ctx, runner.CmdSpec{
-			Name:      brewBin,
-			Args:      args,
-			Stdin:     tty,
-			AttachTTY: true,
-			RemoveEnv: []string{"SUDO_ASKPASS"},
-		})
-	})
-	return res
 }

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/HMarzban/macup/internal/automate"
@@ -39,8 +38,11 @@ func explainDaemonPolicy(ctx context.Context, cfg *config.Config, store *state.S
 	}
 	if out == nil {
 		args := []string{"outdated", "--json=v2"}
-		if cfg.GreedyCasks == "all" {
+		switch cfg.GreedyCasks {
+		case "all":
 			args = append(args, "--greedy")
+		case "auto-updates":
+			args = append(args, "--greedy-auto-updates")
 		}
 		res := r.Run(ctx, runner.CmdSpec{
 			Name:    brew.Bin,
@@ -230,7 +232,7 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 					}
 				}
 			}
-			applied, rb, aerr := automate.ApplyStagedCask(ctx, execRunner, store, brew.Prefix, brew.Bin, "/Applications", sc, cfg.Schedule.RollbackRetentionDays, ds, now)
+			applied, rb, aerr := automate.ApplyStagedCask(ctx, execRunner, store, brew.Prefix, brew.Bin, "", sc, cfg.Schedule.RollbackRetentionDays, ds, now)
 			if applied {
 				stagedApplied = append(stagedApplied, state.Change{
 					Group: "Casks", Name: sc.Token, Old: sc.OldVer, New: sc.NewVer,
@@ -385,11 +387,7 @@ func runDaemonSmartApply(
 		minAut = engine.AutonomyIdleOnly
 	}
 
-	var (
-		rbMu       sync.Mutex
-		intents    = make(map[string]*state.RollbackRecord)
-		rolledBack []string
-	)
+	rbHooks := buildRollbackHooks(cfg, store, execRunner, brew, ds)
 
 	checkPolicy := func(in engine.PolicyCheckInput) state.RiskAssessment {
 		dec := automate.EvaluatePolicy(automate.PolicyInput{
@@ -404,51 +402,8 @@ func runDaemonSmartApply(
 		return a
 	}
 
-	beforeHook := func(_ context.Context, kind, name, _, newVer string) error {
-		if kind != "formula" || brew == nil {
-			return nil
-		}
-		rec, err := automate.CaptureFormulaIntent(store, brew.Prefix, name, newVer, cfg.Schedule.RollbackRetentionDays, time.Now())
-		if err == nil && rec != nil {
-			rbMu.Lock()
-			intents[name] = rec
-			rbMu.Unlock()
-		}
-		return nil
-	}
-
-	afterHook := func(hctx context.Context, kind, name, _, newVer string, upgradeOK bool) (bool, string) {
-		if kind != "formula" || brew == nil {
-			return false, ""
-		}
-		rbMu.Lock()
-		rec := intents[name]
-		delete(intents, name)
-		rbMu.Unlock()
-		if !upgradeOK {
-			if ds != nil {
-				ds.RecordStrike(state.RuleKey("formula", name), newVer, "upgrade failed", false, time.Now())
-			}
-			return false, ""
-		}
-		v := automate.VerifyFormula(hctx, execRunner, brew.Prefix, brew.Bin, name, newVer)
-		if v.HardFailure {
-			if rec != nil {
-				_ = automate.RollbackFormula(hctx, execRunner, store, brew.Prefix, brew.Bin, rec, true)
-			}
-			if ds != nil {
-				ds.RecordStrike(state.RuleKey("formula", name), newVer, v.FailureReason, true, time.Now())
-			}
-			rbMu.Lock()
-			rolledBack = append(rolledBack, name)
-			rbMu.Unlock()
-			return true, v.FailureReason
-		}
-		if rec != nil {
-			_ = automate.MarkRollbackActive(store, rec)
-		}
-		return false, ""
-	}
+	beforeHook := rbHooks.Before
+	afterHook := rbHooks.After
 
 	rec := engine.Execute(ctx, engine.Options{
 		Steps:            steps,
@@ -494,6 +449,7 @@ func runDaemonSmartApply(
 	if ds != nil {
 		stagedCnt = len(ds.StagedCasks)
 	}
+	rolledBack := rbHooks.RolledBack()
 	rec.Autonomous = &state.AutonomousSummary{
 		AutoApplied:   autoApplied,
 		StagedCount:   stagedCnt,
@@ -530,6 +486,22 @@ func stagedTokens(ds *state.DaemonState) []string {
 	return out
 }
 
+func isBlockedOrSnoozedDeferred(dc state.DeferredCask) bool {
+	if strings.TrimSpace(dc.MinMacOS) != "" {
+		return true
+	}
+	lowReason := strings.ToLower(dc.Reason)
+	if strings.Contains(lowReason, "mdm") || strings.Contains(lowReason, "snoozed") {
+		return true
+	}
+	for _, tag := range dc.RiskTags {
+		if tag == state.TagMDMManaged || tag == state.TagMinMacOS {
+			return true
+		}
+	}
+	return false
+}
+
 func buildPendingFromRun(rec *state.RunRecord, mode string) *state.PendingStatus {
 	p := &state.PendingStatus{
 		CheckedAt: time.Now(),
@@ -538,13 +510,30 @@ func buildPendingFromRun(rec *state.RunRecord, mode string) *state.PendingStatus
 	if rec == nil {
 		return p
 	}
+	seenF := make(map[string]bool)
+	seenC := make(map[string]bool)
+	addF := func(name string) {
+		if name != "" && !seenF[name] {
+			seenF[name] = true
+			p.OutdatedFormulae = append(p.OutdatedFormulae, name)
+		}
+	}
+	addC := func(name string) {
+		if name != "" && !seenC[name] {
+			seenC[name] = true
+			p.OutdatedCasks = append(p.OutdatedCasks, name)
+		}
+	}
 	for _, st := range rec.Steps {
 		for _, dc := range st.DeferredCasks {
+			if isBlockedOrSnoozedDeferred(dc) {
+				continue
+			}
 			// Bug #3 fix: route deferred formulae vs casks accurately by EffectiveKind()!
 			if dc.EffectiveKind() == "formula" {
-				p.OutdatedFormulae = append(p.OutdatedFormulae, dc.Cask)
+				addF(dc.Cask)
 			} else {
-				p.OutdatedCasks = append(p.OutdatedCasks, dc.Cask)
+				addC(dc.Cask)
 			}
 			if dc.Cached {
 				p.PrefetchedCount++
@@ -554,6 +543,20 @@ func buildPendingFromRun(rec *state.RunRecord, mode string) *state.PendingStatus
 			}
 			if state.IsMajorBump(dc.Old, dc.New) {
 				p.MajorBumps = append(p.MajorBumps, dc.Cask)
+			}
+		}
+		// Dry-run (`macup check`) reports actionable outdated formulae/casks in brew-upgrade Details.
+		if rec.DryRun && st.ID == "brew-upgrade" {
+			for _, det := range st.Details {
+				if rest, ok := strings.CutPrefix(det, "formula "); ok {
+					if name, _, ok := strings.Cut(rest, ":"); ok {
+						addF(strings.TrimSpace(name))
+					}
+				} else if rest, ok := strings.CutPrefix(det, "cask "); ok {
+					if name, _, ok := strings.Cut(rest, ":"); ok {
+						addC(strings.TrimSpace(name))
+					}
+				}
 			}
 		}
 		p.SparkleUpdates += len(st.SparkleUpdates)

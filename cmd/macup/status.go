@@ -83,12 +83,81 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	}
 
 	if fl.jsonOut {
+		criticalCount := 0
+		for _, it := range unsnoozed {
+			if it.Critical {
+				criticalCount++
+			}
+		}
+		if p.LastRollbackNote != "" {
+			criticalCount++
+		}
+		severity := "ok"
+		switch {
+		case criticalCount > 0:
+			severity = "critical"
+		case len(unsnoozed) > 0:
+			severity = "warn"
+		case p.HasAutonomousActivity():
+			severity = "info"
+		}
+		badge := ""
+		if len(unsnoozed) > 0 || p.LastRollbackNote != "" {
+			bang := ""
+			if criticalCount > 0 {
+				bang = "!"
+			}
+			if len(unsnoozed) == 0 {
+				badge = "↑!"
+			} else {
+				badge = fmt.Sprintf("↑%d%s", len(unsnoozed), bang)
+			}
+		}
+		if unsnoozed == nil {
+			unsnoozed = []automate.ActionableItem{}
+		}
+		headline := "Up to date"
+		updWord := "updates"
+		if len(unsnoozed) == 1 {
+			updWord = "update"
+		}
+		switch {
+		case p.LastRollbackNote != "":
+			headline = "Auto-rollback: " + p.LastRollbackNote
+		case len(unsnoozed) > 0 && p.PrefetchedCount > 0:
+			headline = fmt.Sprintf("%d %s available (%d cached)", len(unsnoozed), updWord, p.PrefetchedCount)
+		case len(unsnoozed) > 0:
+			headline = fmt.Sprintf("%d %s available", len(unsnoozed), updWord)
+		case len(p.AutoAppliedRecent) > 0:
+			headline = fmt.Sprintf("%d silently updated", len(p.AutoAppliedRecent))
+		}
 		return printJSON(map[string]any{
+			"schema_version":  2,
 			"pending":         &pView,
+			"pending_count":   len(unsnoozed),
 			"unsnoozed_count": len(unsnoozed),
+			"critical_count":  criticalCount,
 			"snoozed_count":   snoozedCount,
+			"severity":        severity,
+			"prompt_badge":    badge,
+			"headline":        headline,
 			"mode":            mode,
+			"last_checked":    p.CheckedAt,
 			"next_run":        nextRun,
+			"rollback_note":   p.LastRollbackNote,
+			"counts": map[string]int{
+				"formulae":     len(p.OutdatedFormulae),
+				"casks":        len(p.OutdatedCasks),
+				"apps":         p.SparkleUpdates,
+				"macos":        p.MacOSUpdates,
+				"clt":          p.CLTUpdates,
+				"deprecated":   p.DeprecatedCount,
+				"snoozed":      snoozedCount,
+				"prefetched":   p.PrefetchedCount,
+				"staged":       len(p.StagedReady),
+				"auto_applied": len(p.AutoAppliedRecent),
+			},
+			"items": unsnoozed,
 		})
 	}
 
@@ -102,7 +171,7 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 			fmt.Printf("- **Checked:** %s (%s ago, mode `%s`)\n", p.CheckedAt.Format("2006-01-02 15:04"), humanAge(now.Sub(p.CheckedAt)), mode)
 		}
 		if p.SkippedReason != "" {
-			fmt.Printf("- **Guard deferred:** %s\n", p.SkippedReason)
+			fmt.Printf("- **Guard deferred:** %s\n", ui.EscapeMarkdown(p.SkippedReason))
 		}
 		if p.HasAutonomousActivity() || p.PrefetchedCount > 0 {
 			fmt.Println("\n## While You Worked")
@@ -110,21 +179,21 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 				var names []string
 				for _, ch := range p.AutoAppliedRecent {
 					if ch.Name != "" {
-						names = append(names, ch.Name)
+						names = append(names, ui.EscapeMarkdown(ch.Name))
 					} else {
-						names = append(names, ch.Display)
+						names = append(names, ui.EscapeMarkdown(ch.Display))
 					}
 				}
 				fmt.Printf("- **Silently updated:** %d (%s)\n", len(p.AutoAppliedRecent), strings.Join(names, ", "))
 			}
 			if len(p.StagedReady) > 0 {
-				fmt.Printf("- **Staged for app quit:** %s\n", strings.Join(p.StagedReady, ", "))
+				fmt.Printf("- **Staged for app quit:** %s\n", ui.EscapeMarkdown(strings.Join(p.StagedReady, ", ")))
 			}
 			if p.PrefetchedCount > 0 {
 				fmt.Printf("- **Pre-warmed in cache:** %d (~%ds to apply)\n", p.PrefetchedCount, p.EstApplySec)
 			}
 			if p.LastRollbackNote != "" {
-				fmt.Printf("- **Auto-rollback:** %s\n", p.LastRollbackNote)
+				fmt.Printf("- **Auto-rollback:** %s\n", ui.EscapeMarkdown(p.LastRollbackNote))
 			}
 		}
 		fmt.Println("\n## Needs Your Call")
@@ -134,10 +203,10 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 			fmt.Printf("- **Pending:** %d (%d formulae, %d casks, %d apps, %d macOS, %d CLT)\n",
 				len(unsnoozed), len(p.OutdatedFormulae), len(p.OutdatedCasks), p.SparkleUpdates, p.MacOSUpdates, p.CLTUpdates)
 			if len(p.MajorBumps) > 0 {
-				fmt.Printf("- **Major bumps:** %s\n", strings.Join(p.MajorBumps, ", "))
+				fmt.Printf("- **Major bumps:** %s\n", ui.EscapeMarkdown(strings.Join(p.MajorBumps, ", ")))
 			}
 			if len(p.DeferredRunning) > 0 {
-				fmt.Printf("- **Running apps:** %s\n", strings.Join(p.DeferredRunning, ", "))
+				fmt.Printf("- **Running apps:** %s\n", ui.EscapeMarkdown(strings.Join(p.DeferredRunning, ", ")))
 			}
 		}
 		if snoozedCount > 0 {

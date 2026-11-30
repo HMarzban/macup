@@ -59,7 +59,7 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 		BuildRetryExec: func(stepIDs []string) (tea.ExecCommand, *ui.RetryExecResult) {
 			res := &ui.RetryExecResult{StepIDs: stepIDs}
 			cmd := &retryExecCmd{
-				cfg: cfg, execRunner: execRunner, brew: brew,
+				cfg: cfg, store: store, execRunner: execRunner, brew: brew,
 				allSteps: allSteps, sudoMgr: sudoMgr, stepIDs: stepIDs, res: res,
 			}
 			return cmd, res
@@ -116,7 +116,11 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 			return ui.AppSettingsFromConfig(cfg)
 		},
 		SaveSettings: func(s ui.AppSettings) error {
-			return saveAppSettings(cfg, s)
+			_, err := saveAppSettingsAndSync(context.Background(), execRunner, cfg, s)
+			return err
+		},
+		SaveSettingsWithNotice: func(s ui.AppSettings) (string, error) {
+			return saveAppSettingsAndSync(context.Background(), execRunner, cfg, s)
 		},
 	}
 	wireAutopilotReportActions(&actions, cfg, store, execRunner, brew, sudoMgr)
@@ -308,6 +312,7 @@ func (a *adoptExecCmd) Run() error {
 type retryExecCmd struct {
 	execStreams
 	cfg        *config.Config
+	store      *state.Store
 	execRunner *runner.ExecRunner
 	brew       *providers.BrewEnv
 	allSteps   []*engine.Step
@@ -355,18 +360,28 @@ func (r *retryExecCmd) Run() error {
 		}
 	}()
 
+	var rules *state.RuleSet
+	if r.store != nil {
+		rules, _ = r.store.LoadRules()
+	}
+	rbHooks := buildRollbackHooks(r.cfg, r.store, r.execRunner, r.brew, nil)
 	rec := engine.Execute(context.Background(), engine.Options{
-		Steps:      steps,
-		Selected:   sel,
-		Parallel:   false,
-		MaxWorkers: 1,
-		Verbose:    true,
-		Events:     events,
-		Shared:     shared,
-		Config:     r.cfg,
-		Runner:     r.execRunner,
-		Sudo:       r.sudoMgr,
-		RunStart:   time.Now(),
+		Steps:            steps,
+		Selected:         sel,
+		Parallel:         false,
+		MaxWorkers:       1,
+		Verbose:          true,
+		KeepRollbackKegs: r.cfg != nil && r.cfg.Schedule.RollbackRetentionDays > 0,
+		Store:            r.store,
+		Rules:            rules,
+		BeforePkgUpgrade: rbHooks.Before,
+		AfterPkgUpgrade:  rbHooks.After,
+		Events:           events,
+		Shared:           shared,
+		Config:           r.cfg,
+		Runner:           r.execRunner,
+		Sudo:             r.sudoMgr,
+		RunStart:         time.Now(),
 	})
 	close(events)
 	<-evDone

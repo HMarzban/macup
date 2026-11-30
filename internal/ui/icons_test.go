@@ -42,7 +42,7 @@ func TestIconCatalogWidthAndPurityInvariants(t *testing.T) {
 		"StatusOK": u.StatusOK, "StatusWarn": u.StatusWarn, "StatusFail": u.StatusFail,
 		"Checked": u.Checked, "Unchecked": u.Unchecked, "Cursor": u.Cursor,
 		"Autopilot": u.Autopilot, "Play": u.Play, "Snooze": u.Snooze, "Pin": u.Pin,
-		"Rollback": u.Rollback, "Migrate": u.Migrate, "Cached": u.Cached,
+		"Rollback": u.Rollback, "Migrate": u.Migrate, "Cached": u.Cached, "Blocked": u.Blocked,
 		"Battery": u.Battery, "Wifi": u.Wifi, "Call": u.Call, "Therm": u.Therm, "CPU": u.CPU,
 	}
 	for name, g := range uniChecks {
@@ -62,7 +62,7 @@ func TestIconCatalogWidthAndPurityInvariants(t *testing.T) {
 		a.Brand, a.StatusOK, a.StatusChanged, a.StatusWarn, a.StatusFail,
 		a.StatusRunning, a.StatusPending, a.StatusSkip, a.StatusDeferred,
 		a.StatusParallel, a.Cursor, a.Expanded, a.Collapsed, a.Checked,
-		a.Unchecked, a.Arrow, a.Filter, a.Search, a.Palette, a.Lock, a.TouchID, a.FocusBar,
+		a.Unchecked, a.Arrow, a.Filter, a.Search, a.Palette, a.Lock, a.TouchID, a.FocusBar, a.Blocked,
 	}
 	for _, g := range asciiChecks {
 		for i := 0; i < len(g); i++ {

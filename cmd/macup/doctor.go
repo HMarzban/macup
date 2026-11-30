@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,7 +28,7 @@ import (
 
 func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, brew *providers.BrewEnv) ui.DoctorReport {
 	start := time.Now()
-	checks := make([]ui.DoctorCheck, 11)
+	checks := make([]ui.DoctorCheck, 13)
 	var wg sync.WaitGroup
 
 	// 0. Binary & version
@@ -161,10 +165,23 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 		}
 		cellarN := countDirEntries(filepath.Join(brew.Prefix, "Cellar"))
 		caskN := countDirEntries(filepath.Join(brew.Prefix, "Caskroom"))
+		prefixNote := brew.Prefix
+		if brew.IsWorkbrew {
+			prefixNote = fmt.Sprintf("Workbrew (%s -> %s)", brew.Bin, brew.Prefix)
+		}
+		if providers.DetectIntelBrewCoexistence() {
+			checks[4] = ui.DoctorCheck{
+				Name:   "Homebrew & Caskroom",
+				Status: state.StatusWarn,
+				Detail: fmt.Sprintf("Homebrew %s (%s) · Intel /usr/local Homebrew also present on Apple Silicon", ver, prefixNote),
+				Fix:    "macup audit --deep",
+			}
+			return
+		}
 		checks[4] = ui.DoctorCheck{
 			Name:   "Homebrew & Caskroom",
 			Status: state.StatusOK,
-			Detail: fmt.Sprintf("Homebrew %s · %d formulae · %d casks (%s)", ver, cellarN, caskN, brew.Prefix),
+			Detail: fmt.Sprintf("Homebrew %s · %d formulae · %d casks (%s)", ver, cellarN, caskN, prefixNote),
 		}
 	}()
 
@@ -267,11 +284,19 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 	go func() {
 		defer wg.Done()
 		apps := providers.ScanUnmanagedApps(ctx, r, cfg, brew, false)
-		adoptable := 0
+		adoptable, mdmN := 0, 0
 		for _, a := range apps {
+			if a.MDMManaged {
+				mdmN++
+				continue
+			}
 			if a.HomebrewCask != "" {
 				adoptable++
 			}
+		}
+		mdmSuffix := ""
+		if mdmN > 0 {
+			mdmSuffix = fmt.Sprintf(" · %d MDM-protected", mdmN)
 		}
 		// Check latest run for cached Sparkle outdated count so doctor stays sub-second!
 		outdated := 0
@@ -284,7 +309,7 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 			checks[7] = ui.DoctorCheck{
 				Name:   "Unmanaged apps",
 				Status: state.StatusWarn,
-				Detail: fmt.Sprintf("%d outdated Sparkle apps · %d unmanaged (%d adoptable via Homebrew)", outdated, len(apps), adoptable),
+				Detail: fmt.Sprintf("%d outdated Sparkle apps · %d unmanaged (%d adoptable via Homebrew)%s", outdated, len(apps), adoptable, mdmSuffix),
 				Fix:    "macup adopt --dry-run (or press 6 in macup report)",
 			}
 			return
@@ -292,7 +317,7 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 		checks[7] = ui.DoctorCheck{
 			Name:   "Unmanaged apps",
 			Status: state.StatusOK,
-			Detail: fmt.Sprintf("%d unmanaged apps (%d adoptable into Homebrew Cask)", len(apps), adoptable),
+			Detail: fmt.Sprintf("%d unmanaged apps (%d adoptable into Homebrew Cask)%s", len(apps), adoptable, mdmSuffix),
 		}
 	}()
 
@@ -400,6 +425,41 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 		}
 	}()
 
+	// 11. $PATH binary shadowing check (zero subprocesses, <1ms)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		shadows := detectPathShadows(os.Getenv("PATH"), []string{"brew", "node", "python3", "go", "git", "ruby"})
+		if len(shadows) > 0 {
+			brewPath := "/opt/homebrew/bin/brew"
+			if runtime.GOARCH != "arm64" {
+				brewPath = "/usr/local/bin/brew"
+			}
+			if brew != nil && brew.Bin != "" {
+				brewPath = brew.Bin
+			}
+			checks[11] = ui.DoctorCheck{
+				Name:   "PATH shadowing",
+				Status: state.StatusWarn,
+				Detail: strings.Join(shadows, " · "),
+				Fix:    fmt.Sprintf(`eval "$(%s shellenv)"`, brewPath),
+			}
+			return
+		}
+		checks[11] = ui.DoctorCheck{
+			Name:   "PATH shadowing",
+			Status: state.StatusOK,
+			Detail: "No conflicting brew/node/python3/go/git/ruby shadows in $PATH",
+		}
+	}()
+
+	// 12. Corporate TLS / Proxy diagnostics (read-only; never mutates Keychain or shell profiles)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		checks[12] = diagnoseCorporateTLS(ctx)
+	}()
+
 	wg.Wait()
 
 	rep := ui.DoctorReport{
@@ -464,10 +524,17 @@ func cmdDoctor(ctx context.Context, cfg *config.Config, store *state.Store, r ru
 	fmt.Println()
 	fmt.Println(ui.ShellMargin(ui.RenderDoctorCard(rep, w, theme), cols))
 
-	// Dynamic next-step tips: respect user's actual shell and skip redundant box when spotless!
+	// Dynamic next-step tips: reuse Check #3 completion result instead of re-probing filesystem!
 	var tips []string
 	sh := detectUserShell()
-	if _, _, compOK := findShellCompletion(); !compOK {
+	compOK := true
+	for _, c := range rep.Checks {
+		if strings.Contains(strings.ToLower(c.Name), "completion") && c.Status != state.StatusOK {
+			compOK = false
+			break
+		}
+	}
+	if !compOK {
 		tips = append(tips, theme.Dim.Render(fmt.Sprintf("%-18s", sh+" completion"))+theme.Cyan.Render("macup completion install "+sh))
 	}
 	if theme.IconMode != ui.IconNerd && !theme.IsASCII() {
@@ -521,4 +588,154 @@ func humanAge(d time.Duration) string {
 		return fmt.Sprintf("%dh", int(d.Hours()))
 	}
 	return fmt.Sprintf("%dd", int(d.Hours()/24))
+}
+
+// detectPathShadows finds duplicate executable paths in $PATH where an earlier directory shadows
+// a later Homebrew/system binary (e.g. /usr/local/bin/brew preceding /opt/homebrew/bin/brew).
+func detectPathShadows(pathEnv string, tools []string) []string {
+	dirs := strings.Split(pathEnv, ":")
+	seenDirs := make(map[string]bool)
+	var cleanDirs []string
+	for _, d := range dirs {
+		d = strings.TrimSpace(d)
+		if d == "" || !filepath.IsAbs(d) || seenDirs[d] {
+			continue
+		}
+		seenDirs[d] = true
+		cleanDirs = append(cleanDirs, d)
+	}
+	var warnings []string
+	for _, tool := range tools {
+		var hits []string
+		seenReal := make(map[string]bool)
+		for _, d := range cleanDirs {
+			cand := filepath.Join(d, tool)
+			st, err := os.Stat(cand)
+			if err != nil || st.IsDir() || st.Mode()&0o111 == 0 {
+				continue
+			}
+			real, err := filepath.EvalSymlinks(cand)
+			if err != nil || real == "" {
+				real = cand
+			}
+			if seenReal[real] {
+				continue
+			}
+			seenReal[real] = true
+			hits = append(hits, cand)
+		}
+		if len(hits) < 2 {
+			continue
+		}
+		first := hits[0]
+		for _, other := range hits[1:] {
+			if isPathShadowPair(first, other, runtime.GOARCH) {
+				warnings = append(warnings, fmt.Sprintf("%s shadowed (%s precedes %s)", tool, first, other))
+				break
+			}
+		}
+	}
+	return warnings
+}
+
+func isPathShadowPair(first, second, arch string) bool {
+	if arch == "arm64" && strings.HasPrefix(first, "/usr/local/") && strings.HasPrefix(second, "/opt/homebrew/") {
+		return true
+	}
+	if strings.HasPrefix(first, "/usr/bin/") && (strings.HasPrefix(second, "/opt/homebrew/") || strings.HasPrefix(second, "/usr/local/")) {
+		return true
+	}
+	return false
+}
+
+func diagnoseCorporateTLS(ctx context.Context) ui.DoctorCheck {
+	proxy := strings.TrimSpace(os.Getenv("HTTPS_PROXY"))
+	if proxy == "" {
+		proxy = strings.TrimSpace(os.Getenv("https_proxy"))
+	}
+	sslCert := strings.TrimSpace(os.Getenv("SSL_CERT_FILE"))
+	nodeCA := strings.TrimSpace(os.Getenv("NODE_EXTRA_CA_CERTS"))
+
+	zscalerPresent := false
+	for _, p := range []string{"/Applications/Zscaler/Zscaler.app", "/Applications/Netskope Client.app"} {
+		if _, err := os.Stat(p); err == nil {
+			zscalerPresent = true
+			break
+		}
+	}
+
+	const corpCAHint = `security find-certificate -a -p /Library/Keychains/System.keychain > ~/.config/macup/corp-ca.pem && export SSL_CERT_FILE=~/.config/macup/corp-ca.pem NODE_EXTRA_CA_CERTS=~/.config/macup/corp-ca.pem`
+
+	// Fast zero-network path when no corporate proxy/TLS agent is present.
+	if proxy == "" && sslCert == "" && nodeCA == "" && !zscalerPresent {
+		return ui.DoctorCheck{
+			Name:   "Corporate TLS / Proxy",
+			Status: state.StatusOK,
+			Detail: "No corporate proxy or TLS-intercepting agent detected (standard macOS roots)",
+		}
+	}
+
+	// Read-only TLS probe (2s timeout, no redirects) only when proxy/Zscaler/custom CA is configured.
+	tlsUnknownAuth := false
+	probeOK := false
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(pctx, http.MethodHead, "https://formulae.brew.sh/api/formula.jws.json", nil)
+	if err == nil {
+		cl := &http.Client{
+			Timeout: 2 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+		resp, derr := cl.Do(req)
+		if derr != nil {
+			var ua x509.UnknownAuthorityError
+			if errors.As(derr, &ua) {
+				tlsUnknownAuth = true
+			}
+		} else if resp != nil {
+			probeOK = true
+			_ = resp.Body.Close()
+		}
+	}
+
+	if tlsUnknownAuth {
+		return ui.DoctorCheck{
+			Name:   "Corporate TLS / Proxy",
+			Status: state.StatusWarn,
+			Detail: "TLS interception (x509 UnknownAuthorityError) detected — export System.keychain corporate root CA PEM",
+			Fix:    corpCAHint,
+		}
+	}
+	if zscalerPresent && sslCert == "" && nodeCA == "" {
+		return ui.DoctorCheck{
+			Name:   "Corporate TLS / Proxy",
+			Status: state.StatusWarn,
+			Detail: "Corporate security proxy detected (Zscaler/Netskope) without SSL_CERT_FILE / NODE_EXTRA_CA_CERTS",
+			Fix:    corpCAHint,
+		}
+	}
+	var parts []string
+	if proxy != "" {
+		parts = append(parts, "HTTPS_PROXY set")
+	}
+	if sslCert != "" {
+		parts = append(parts, "SSL_CERT_FILE set")
+	}
+	if nodeCA != "" {
+		parts = append(parts, "NODE_EXTRA_CA_CERTS set")
+	}
+	if !probeOK {
+		return ui.DoctorCheck{
+			Name:   "Corporate TLS / Proxy",
+			Status: state.StatusOK,
+			Detail: "TLS probe offline/skipped (" + strings.Join(parts, " · ") + ")",
+		}
+	}
+	return ui.DoctorCheck{
+		Name:   "Corporate TLS / Proxy",
+		Status: state.StatusOK,
+		Detail: "TLS verified (" + strings.Join(parts, " · ") + ")",
+	}
 }

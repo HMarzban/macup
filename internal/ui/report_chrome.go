@@ -32,7 +32,7 @@ func (m ReportModel) computeTabBar(w int) tabBarLayout {
 		for _, a := range m.appsList {
 			if a.HomebrewCask == "" || !m.appsAdopted[a.HomebrewCask] {
 				unmanagedN++
-				if a.Outdated {
+				if a.Outdated && !isAppMDM(a) {
 					outdatedN++
 				}
 			}
@@ -256,9 +256,9 @@ func (m ReportModel) renderTopBar(w int) string {
 	return line1 + "\n" + tb.tabLine + "\n" + tb.railLine
 }
 
-func (m ReportModel) renderHelpOverlay(w, bodyH int) string {
+func (m ReportModel) helpOverlayLines() []string {
 	ic := m.theme.Icons
-	lines := []string{
+	return []string{
 		m.theme.LaneHdr.Render(IconPrefix(ic.TabOverview, "GLOBAL NAVIGATION")),
 		"  1–7 / Tab / ←→    Switch tabs (Overview, Changes, Attention, Steps, Logs, Apps, History)",
 		"  ↑/↓ or j/k        Move cursor or scroll viewport",
@@ -268,6 +268,7 @@ func (m ReportModel) renderHelpOverlay(w, bodyH int) string {
 		"  :                 Open fuzzy Command Palette (autopilot, rollback, settings, doctor, diff)",
 		"  P                 Open Autopilot Control Plane (mode, pause/resume, live macOS guards)",
 		"  S                 Open Preferences & Theme Studio (6 themes, icons, density, autopilot)",
+		"  D                 Run macup doctor (environment, PATH, TLS & Workbrew self-check)",
 		"  Esc               Clear search -> clear selection -> return to Overview",
 		"",
 		m.theme.LaneHdr.Render(IconPrefix(ic.Palette, "INTERACTIVE ACTIONS & SMART RULES")),
@@ -277,16 +278,26 @@ func (m ReportModel) renderHelpOverlay(w, bodyH int) string {
 		"  t                 Cycle Autopilot trust policy (default -> always-auto -> manual-only)",
 		"  p                 Pin/ignore Homebrew formula, cask, or unmanaged app (Tabs 2, 3, 6)",
 		"  m                 Migrate deprecated package -> replacement safely (Attention tab)",
-		"  b                 Open Rollback & Version Inspector (Changes & History tabs)",
-		"  r / R             Retry step / retry all issues (Attention, Steps) or rescan Apps",
+		"  b                 Open Rollback & Version Inspector (Changes, Attention rollbacks, History, Autopilot)",
+		"  r / R             Retry step (Attention, Steps) / retry all (Overview, Attention) or rescan Apps",
 		"  d                 Toggle multi-run Changelog Diff (History tab)",
 		"  o                 Open Software Update, Sparkle URL, or reveal App in Finder (Apps tab)",
 		"  l                 Jump directly to the selected step's logs",
 		"  c / y             Copy full Markdown report / copy selected fix command",
 		"  e                 Open full log file in $PAGER (less)",
-		"  s / f             Sort / filter (Steps, Apps); [ / ] switch step (Logs); E toggle all (Changes)",
+		"  s / f             Sort (Steps) / filter (Steps, Apps); [ / ] switch step (Logs); E toggle all (Changes)",
 		"  q / Ctrl+C        Exit report",
 	}
+}
+
+func (m ReportModel) helpMaxScroll() int {
+	viewH := maxInt(4, m.bodyHeight()-CardChromeRows(m.theme))
+	return maxInt(0, len(m.helpOverlayLines())-viewH)
+}
+
+func (m ReportModel) renderHelpOverlay(w, bodyH int) string {
+	ic := m.theme.Icons
+	lines := m.helpOverlayLines()
 	viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
 	maxOff := maxInt(0, len(lines)-viewH)
 	scroll := minInt(m.helpScroll, maxOff)
@@ -350,8 +361,10 @@ func (m ReportModel) renderBottomBar(w int) string {
 		var hints []string
 		if len(recs) > 0 {
 			hints = append(hints, kh("↑/↓", "select"), kha("Enter", "rollback"))
-			if len(m.rollbackQuar) > 0 {
-				hints = append(hints, kh("u", "un-quarantine"))
+			if m.actions.ClearQuarantine != nil && m.rollbackCur >= 0 && m.rollbackCur < len(recs) {
+				if _, isQ := m.isRollbackQuarantined(recs[m.rollbackCur]); isQ {
+					hints = append(hints, kh("u", "un-quarantine"))
+				}
 			}
 		}
 		if m.rollbackFilter != "" {
@@ -417,7 +430,7 @@ func (m ReportModel) renderBottomBar(w int) string {
 			hints = append(hints, kha("U", fmt.Sprintf("apply %d", m.digest.CachedReadyCount)))
 		}
 		for _, it := range m.visibleAttentionItems() {
-			if it.Kind == AttnDeferred && !it.Resolved && fallbackStr(it.PackageName, it.HomebrewCask) != "" {
+			if it.canDirectUpgrade() && !it.Snoozed {
 				hints = append(hints, kh("u", "upgrade"))
 				break
 			}
@@ -480,30 +493,46 @@ func (m ReportModel) renderBottomBar(w int) string {
 			hints = append(hints, kh("↑/↓", "nav"))
 			if m.attnCursor >= 0 && m.attnCursor < len(items) {
 				it := items[m.attnCursor]
-				pkg := fallbackStr(it.PackageName, it.HomebrewCask)
+				addedRollback := false
 				if !it.Resolved {
 					switch {
-					case it.Kind == AttnDeferred && it.Replacement != "":
+					case it.TeamIDMismatch && it.AutoRolledBack && m.actions.LoadRollbacks != nil:
+						hints = append(hints, kha("b", "rollback"))
+						addedRollback = true
+						if it.StepID != "" && m.actions.BuildRetryExec != nil {
+							hints = append(hints, kh("r", "retry"))
+						}
+					case it.Kind == AttnDeferred && it.Replacement != "" && !it.MDMManaged:
 						hints = append(hints, kha("m", "migrate"))
-					case it.Kind == AttnDeferred && pkg != "":
+					case it.canDirectUpgrade():
 						hints = append(hints, kha("u", "upgrade"))
 					case it.Kind == AttnSparkle && it.HomebrewCask != "":
 						hints = append(hints, kha("a", "adopt"))
 					case it.Kind == AttnMacOS || (it.Kind == AttnSparkle && it.DownloadURL != ""):
 						hints = append(hints, kha("o", "open"))
+					case it.AutoRolledBack && m.actions.LoadRollbacks != nil:
+						hints = append(hints, kha("b", "rollback"))
+						addedRollback = true
 					case it.StepID != "" && m.actions.BuildRetryExec != nil:
 						hints = append(hints, kha("r", "retry"))
 					}
 				}
+				if it.AutoRolledBack && m.actions.LoadRollbacks != nil && !addedRollback {
+					hints = append(hints, kh("b", "rollback"))
+				}
 				if m.digest.CachedReadyCount >= 2 {
 					hints = append(hints, kha("U", fmt.Sprintf("apply %d", m.digest.CachedReadyCount)))
 				}
-				if fallbackStr(pkg, it.AppName) != "" {
+				if it.RuleKey != "" {
 					zLbl := "snooze"
 					if it.Snoozed {
 						zLbl = "unsnooze"
 					}
-					hints = append(hints, kh("z", zLbl), kh("t", "policy"), kh("p", "pin"))
+					if it.MDMManaged {
+						hints = append(hints, kh("z", zLbl))
+					} else {
+						hints = append(hints, kh("z", zLbl), kh("t", "policy"), kh("p", "pin"))
+					}
 				}
 				if it.StepID != "" {
 					hints = append(hints, kh("l", "logs"))
@@ -570,7 +599,7 @@ func (m ReportModel) renderBottomBar(w int) string {
 			selN := len(m.selectedAppTargets())
 			hasAdoptable := false
 			for _, a := range apps {
-				if a.HomebrewCask != "" && !m.appsAdopted[a.HomebrewCask] {
+				if m.isAppAdoptable(a) {
 					hasAdoptable = true
 					break
 				}
@@ -580,7 +609,8 @@ func (m ReportModel) renderBottomBar(w int) string {
 			if hasCur {
 				curApp = apps[m.appsCursor]
 			}
-			curAdoptable := hasCur && curApp.HomebrewCask != "" && !m.appsAdopted[curApp.HomebrewCask]
+			curAdoptable := hasCur && m.isAppAdoptable(curApp)
+			curMDM := hasCur && isAppMDM(curApp)
 			if selN > 0 {
 				hints = append(hints, kha("Enter/a", fmt.Sprintf("approve %d", selN)))
 				if curAdoptable {
@@ -596,13 +626,15 @@ func (m ReportModel) renderBottomBar(w int) string {
 				}
 			}
 			if hasCur {
-				if curApp.Outdated {
+				if curApp.Outdated && !curMDM {
 					hints = append(hints, kh("z", "snooze"))
 				}
 				if curAdoptable {
 					hints = append(hints, kh("t", "policy"))
 				}
-				hints = append(hints, kh("p", "ignore"))
+				if !curMDM {
+					hints = append(hints, kh("p", "ignore"))
+				}
 				if curApp.Path != "" {
 					hints = append(hints, kh("o", "reveal"))
 				}

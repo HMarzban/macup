@@ -184,7 +184,7 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 
 	var rbErr error
 	if target.Kind == "cask" {
-		rbErr = automate.RollbackCask(ctx, r, store, brew.Prefix, "/Applications", target, force)
+		rbErr = automate.RollbackCask(ctx, r, store, brew.Prefix, target.AppDir, target, force)
 	} else {
 		rbErr = automate.RollbackFormula(ctx, r, store, brew.Prefix, brew.Bin, target, !noPin)
 	}

@@ -154,7 +154,7 @@ func (m ReportModel) collectCachedTargets() []CachedUpgradeTarget {
 		out = append(out, CachedUpgradeTarget{AppName: app, Name: n, Kind: k})
 	}
 	for _, it := range m.digest.AttentionItems {
-		if it.Resolved || it.Snoozed || it.Kind != AttnDeferred || !it.Cached {
+		if it.Resolved || it.Snoozed || it.Kind != AttnDeferred || !it.Cached || it.MinMacOS != "" || it.MDMManaged {
 			continue
 		}
 		add(fallbackStr(it.PackageKind, "cask"), fallbackStr(it.PackageName, it.HomebrewCask), it.AppName)
@@ -270,7 +270,7 @@ func (m ReportModel) isRollbackQuarantined(r *state.RollbackRecord) (state.Quara
 func (m ReportModel) handleRollbackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	recs := m.filteredRollbacks()
 	key := msg.String()
-	viewH := maxInt(4, m.bodyHeight()-CardChromeRows(m.theme)-5)
+	viewH := maxInt(3, m.bodyHeight()-CardChromeRows(m.theme)-6)
 	if moveCursor(&m.rollbackCur, len(recs), key) {
 		m.rollbackScroll = keepCursorVisible(m.rollbackCur, m.rollbackScroll, viewH)
 		return m, nil

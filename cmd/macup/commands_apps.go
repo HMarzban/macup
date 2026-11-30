@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -36,11 +38,13 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		fmt.Fprintf(os.Stderr, "\r%s", theme.Dim.Render(msg))
 	}
 	apps := providers.ScanUnmanagedApps(ctx, r, cfg, brew, cfg.CheckSparkleUpdates)
-	supersededNvm := providers.FindSupersededNvmVersions(cfg.NVMDir, providers.ResolveNVMDefaultVersion(cfg.NVMDir))
+	var supersededNvm []string
 	var hygiene providers.HygieneReport
 	if deep {
 		hygiene = providers.RunDeepHygieneAudit(ctx, r, cfg, brew)
 		supersededNvm = hygiene.StaleNvmVersions
+	} else {
+		supersededNvm = providers.FindSupersededNvmVersions(cfg.NVMDir, providers.ResolveNVMDefaultVersion(cfg.NVMDir))
 	}
 	if showProgress {
 		fmt.Fprint(os.Stderr, "\r\033[K")
@@ -58,22 +62,34 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 	}
 	if fl.md {
 		fmt.Printf("# macup audit (%d unmanaged apps)\n\n", len(apps))
-		fmt.Println("| Application | Version | Sparkle | Homebrew Cask |")
-		fmt.Println("|---|---|---|---|")
+		fmt.Println("| Application | Version | Source | Update | Homebrew Cask |")
+		fmt.Println("|---|---|---|---|---|")
 		for _, a := range apps {
-			sp := "-"
-			if a.Outdated {
-				sp = "→ " + a.Latest
-			} else if a.Latest != "" {
-				sp = "latest"
-			} else if a.HasSparkle {
-				sp = "no feed"
+			src := a.UpdateSource
+			if src == "" || src == "none" {
+				src = "untracked"
+			}
+			upd := "-"
+			switch {
+			case a.MDMManaged || a.UpdateSource == "mdm":
+				src = "mdm"
+				upd = "managed"
+			case a.Outdated:
+				upd = "→ " + a.Latest
+			case a.RosettaOnly && a.ARM64CaskAvailable:
+				upd = "rosetta → arm64"
+			case a.Latest != "":
+				upd = "latest"
+			case a.HasSparkle:
+				upd = "no feed"
+			default:
+				upd = "manual"
 			}
 			cask := "-"
-			if a.HomebrewCask != "" {
+			if a.HomebrewCask != "" && !a.MDMManaged {
 				cask = "`" + a.HomebrewCask + "`"
 			}
-			fmt.Printf("| %s | %s | %s | %s |\n", a.Name, a.Version, sp, cask)
+			fmt.Printf("| %s | %s | %s | %s | %s |\n", ui.EscapeMarkdownCell(a.Name), ui.EscapeMarkdownCell(a.Version), ui.EscapeMarkdownCell(src), ui.EscapeMarkdownCell(upd), cask)
 		}
 		if deep {
 			fmt.Printf("\n## Deep Hygiene (%d findings)\n\n", hygiene.TotalFindings())
@@ -86,8 +102,18 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 			if len(hygiene.RosettaApps) > 0 {
 				fmt.Println("\n### Rosetta (x86_64-only) Apps")
 				for _, ra := range hygiene.RosettaApps {
-					fmt.Printf("- %s (`%s`)\n", ra.Name, ra.Path)
+					if ra.AdoptHint != "" {
+						fmt.Printf("- %s (`%s`) — native ARM64 cask: `%s`\n", ra.Name, ra.Path, ra.AdoptHint)
+					} else {
+						fmt.Printf("- %s (`%s`)\n", ra.Name, ra.Path)
+					}
 				}
+			}
+			if len(hygiene.RosettaGoTools) > 0 {
+				fmt.Printf("\n### Rosetta (x86_64/amd64) Go Tools ($GOBIN)\n- %s (rebuild native arm64 via `go install <pkg>@latest`)\n", strings.Join(hygiene.RosettaGoTools, ", "))
+			}
+			if hygiene.IntelBrewDetected {
+				fmt.Println("\n### Intel Homebrew Coexistence\n- `/usr/local` Intel Homebrew coexists alongside `/opt/homebrew` on Apple Silicon; migrate formulae and remove `/usr/local/bin/brew`.")
 			}
 			if len(hygiene.OrphanedLeaves) > 0 {
 				fmt.Printf("\n### Orphaned Homebrew Leaves (%d)\n%s\n", len(hygiene.OrphanedLeaves), strings.Join(hygiene.OrphanedLeaves, ", "))
@@ -99,6 +125,9 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 	adoptable := 0
 	outdated := 0
 	for _, a := range apps {
+		if a.MDMManaged {
+			continue
+		}
 		if a.HomebrewCask != "" {
 			adoptable++
 		}
@@ -109,28 +138,41 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 
 	ascii := theme.IsASCII()
 	var lines []string
-	lines = append(lines, theme.Label.Render(fmt.Sprintf("%-26s  %-14s  %-18s  %s", "Application", "Version", "Sparkle", "Homebrew Adopt")))
+	lines = append(lines, theme.Label.Render(fmt.Sprintf("%-24s  %-12s  %-12s  %-16s  %s", "Application", "Version", "Source", "Update", "Homebrew Adopt")))
 	for _, a := range apps {
-		spRaw := "-"
-		spSty := theme.Dim
-		if a.Outdated {
-			spRaw = "-> " + a.Latest
-			spSty = theme.YellowB
-		} else if a.Latest != "" {
-			spRaw = "latest"
-			spSty = theme.Green
-		} else if a.HasSparkle {
-			spRaw = "sparkle (no feed)"
+		src := a.UpdateSource
+		if src == "" || src == "none" {
+			src = "untracked"
 		}
-		sp := spSty.Render(ui.PadRightRunes(ui.SanitizeText(spRaw, ascii), 18, ascii))
+		updRaw := "manual"
+		updSty := theme.Dim
+		switch {
+		case a.MDMManaged || src == "mdm":
+			src = "mdm"
+			updRaw = "managed"
+			updSty = theme.Subtle
+		case a.Outdated:
+			updRaw = "-> " + a.Latest
+			updSty = theme.YellowB
+		case a.RosettaOnly && a.ARM64CaskAvailable:
+			updRaw = "rosetta->arm64"
+			updSty = theme.CyanBold
+		case a.Latest != "":
+			updRaw = "latest"
+			updSty = theme.Green
+		case a.HasSparkle:
+			updRaw = "no feed"
+		}
+		upd := updSty.Render(ui.PadRightRunes(ui.SanitizeText(updRaw, ascii), 16, ascii))
 		cask := theme.Dim.Render("-")
-		if a.HomebrewCask != "" {
+		if a.HomebrewCask != "" && !a.MDMManaged {
 			cask = theme.Cyan.Render(a.HomebrewCask)
 		}
-		lines = append(lines, fmt.Sprintf("%-26s  %-14s  %s  %s",
-			ui.PadRightRunes(a.Name, 26, ascii),
-			ui.PadRightRunes(a.Version, 14, ascii),
-			sp, cask))
+		lines = append(lines, fmt.Sprintf("%-24s  %-12s  %s  %s  %s",
+			ui.PadRightRunes(a.Name, 24, ascii),
+			ui.PadRightRunes(a.Version, 12, ascii),
+			theme.Subtle.Render(ui.PadRightRunes(src, 12, ascii)),
+			upd, cask))
 	}
 	if len(supersededNvm) > 0 {
 		lines = append(lines, "", theme.Yellow.Render("Superseded nvm Node installs: ")+strings.Join(supersededNvm, ", "))
@@ -180,11 +222,28 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 			hLines = append(hLines, gs.Render(g)+" "+theme.Green.Render("0 Rosetta (x86_64-only) apps in /Applications"))
 		} else {
 			hLines = append(hLines, theme.YellowB.Render(fmt.Sprintf("Rosetta x86_64-only Apps (%d)", len(hygiene.RosettaApps))))
-			names := make([]string, len(hygiene.RosettaApps))
-			for i, ra := range hygiene.RosettaApps {
-				names[i] = ra.Name
+			for _, ra := range hygiene.RosettaApps {
+				if ra.AdoptHint != "" {
+					hLines = append(hLines, "  "+theme.Bold.Render(ra.Name)+theme.Dim.Render(ui.SanitizeText(" -> native ARM64: ", ascii))+theme.Cyan.Render(ra.AdoptHint))
+				} else {
+					hLines = append(hLines, "  "+ra.Name+theme.Dim.Render(" ("+ra.Path+")"))
+				}
 			}
-			hLines = append(hLines, "  "+strings.Join(names, ", "))
+		}
+
+		if len(hygiene.RosettaGoTools) > 0 {
+			hLines = append(hLines, "",
+				theme.YellowB.Render(fmt.Sprintf("Rosetta x86_64 Go Tools in $GOBIN (%d)", len(hygiene.RosettaGoTools))),
+				"  "+strings.Join(hygiene.RosettaGoTools, ", "),
+				"  "+theme.Dim.Render("Rebuild native arm64: ")+theme.Cyan.Render("go install <module>@latest"),
+			)
+		}
+
+		if hygiene.IntelBrewDetected {
+			hLines = append(hLines, "",
+				theme.YellowB.Render("Intel Homebrew (/usr/local) coexists with Apple Silicon (/opt/homebrew)"),
+				"  "+theme.Dim.Render("Audit /usr/local/Cellar and migrate remaining Intel formulae to /opt/homebrew."),
+			)
 		}
 
 		hLines = append(hLines, "")
@@ -222,7 +281,7 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 	// Fast offline completion mode for Zsh/Bash/Fish completion (strictly sanitized against shell injection).
 	if fl.complete {
 		for _, a := range apps {
-			if providers.IsValidBrewToken(a.HomebrewCask) {
+			if !a.MDMManaged && providers.IsValidBrewToken(a.HomebrewCask) {
 				safeName := ui.SanitizeText(a.Name, true)
 				safeVer := ui.SanitizeText(a.Version, true)
 				fmt.Printf("%s\t%s %s\n", a.HomebrewCask, safeName, safeVer)
@@ -247,7 +306,7 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 
 	var adoptable []state.UnmanagedApp
 	for _, a := range apps {
-		if a.HomebrewCask == "" {
+		if a.MDMManaged || a.HomebrewCask == "" {
 			continue
 		}
 		if len(wantTokens) > 0 && !wantTokens[strings.ToLower(a.HomebrewCask)] && !wantTokens[strings.ToLower(a.Name)] {
@@ -485,28 +544,95 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 	return 0
 }
 
-func cmdPin(ctx context.Context, cfg *config.Config, r runner.Runner, brew *providers.BrewEnv, fl cliFlags, unpin bool) int {
+func cmdPin(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, brew *providers.BrewEnv, fl cliFlags, unpin bool) int {
 	verb := "pin"
 	if unpin {
 		verb = "unpin"
 	}
-	if len(fl.subArgs) == 0 {
-		fmt.Fprintf(os.Stderr, "Usage: macup %s <formula-or-cask>...\n", verb)
+	listMode := fl.list
+	scope := "brew" // "brew" | "app" | "go" | "mas"
+	var targets []string
+	for _, a := range fl.subArgs {
+		switch a {
+		case "--list", "list":
+			listMode = true
+		case "--app":
+			scope = "app"
+		case "--go":
+			scope = "go"
+		case "--mas":
+			scope = "mas"
+		default:
+			if strings.HasPrefix(a, "-") {
+				fmt.Fprintf(os.Stderr, "macup %s: unknown flag %q\n", verb, a)
+				return 2
+			}
+			targets = append(targets, a)
+		}
+	}
+
+	_, _, theme := resolveUI(cfg, fl)
+	if listMode {
+		return renderPinList(ctx, cfg, store, r, brew, theme, fl)
+	}
+	if len(targets) == 0 {
+		fmt.Fprintf(os.Stderr, "Usage: macup %s [--list | --app | --go | --mas] <name>...\n", verb)
 		return 2
 	}
-	if brew == nil {
-		fmt.Fprintln(os.Stderr, "macup: Homebrew not found")
-		return 1
-	}
-	_, _, theme := resolveUI(cfg, fl)
+
 	okGlyph, okSty := theme.StatusGlyph(state.StatusOK)
 	failGlyph, failSty := theme.StatusGlyph(state.StatusFail)
 	okMark := okSty.Render(okGlyph)
 	failMark := failSty.Render(failGlyph)
 
-	// Determine installed casks vs formulae cleanly.
+	if scope != "brew" {
+		failed := 0
+		for _, item := range targets {
+			var err error
+			var fieldName string
+			switch scope {
+			case "app":
+				if !strings.HasSuffix(strings.ToLower(item), ".app") {
+					item += ".app"
+				}
+				fieldName = "ignore_apps"
+				err = config.ToggleIgnoreApp(cfg.ConfigPath, item, !unpin)
+			case "go":
+				fieldName = "ignore_go_tools"
+				err = config.ToggleIgnoreGoTool(cfg.ConfigPath, item, !unpin)
+			case "mas":
+				fieldName = "ignore_mas"
+				err = config.ToggleIgnoreMAS(cfg.ConfigPath, item, !unpin)
+			}
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "%s %s: %v\n", failMark, item, err)
+				failed++
+			} else if unpin {
+				fmt.Printf("%s Unpinned %s %s (removed from %s in %s)\n", okMark, scope, item, fieldName, state.ShortPath(cfg.ConfigPath))
+			} else {
+				fmt.Printf("%s Pinned %s %s (added to %s in %s)\n", okMark, scope, item, fieldName, state.ShortPath(cfg.ConfigPath))
+			}
+		}
+		if failed > 0 {
+			return 1
+		}
+		return 0
+	}
+
+	if brew == nil {
+		fmt.Fprintln(os.Stderr, "macup: Homebrew not found")
+		return 1
+	}
+
+	// Determine installed casks vs formulae cleanly (zero-fork Caskroom read, with brew fallback).
 	caskSet := make(map[string]bool)
-	if res := r.Run(ctx, runner.CmdSpec{Name: brew.Bin, Args: []string{"list", "--cask"}, Timeout: 10 * time.Second}); res.ExitCode == 0 {
+	if entries, err := os.ReadDir(filepath.Join(brew.Prefix, "Caskroom")); err == nil {
+		for _, e := range entries {
+			if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+				caskSet[strings.ToLower(e.Name())] = true
+			}
+		}
+	} else if res := r.Run(ctx, runner.CmdSpec{Name: brew.Bin, Args: []string{"list", "--cask"}, Timeout: 10 * time.Second}); res.ExitCode == 0 {
 		for _, c := range strings.Fields(res.Output) {
 			caskSet[strings.ToLower(c)] = true
 		}
@@ -516,11 +642,7 @@ func cmdPin(ctx context.Context, cfg *config.Config, r runner.Runner, brew *prov
 	}
 
 	failed := 0
-	for _, pkg := range fl.subArgs {
-		if strings.HasPrefix(pkg, "-") {
-			fmt.Fprintf(os.Stderr, "macup %s: unknown flag %q\n", verb, pkg)
-			return 2
-		}
+	for _, pkg := range targets {
 		if !providers.IsValidBrewToken(pkg) {
 			fmt.Fprintf(os.Stderr, "%s %s: invalid package name\n", failMark, ui.SanitizeText(pkg, true))
 			failed++
@@ -552,5 +674,77 @@ func cmdPin(ctx context.Context, cfg *config.Config, r runner.Runner, brew *prov
 	if failed > 0 {
 		return 1
 	}
+	return 0
+}
+
+func renderPinList(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, brew *providers.BrewEnv, theme ui.Theme, fl cliFlags) int {
+	brewPinned := []string{}
+	if brew != nil {
+		pinnedDir := filepath.Join(brew.Prefix, "var", "homebrew", "pinned")
+		if entries, err := os.ReadDir(pinnedDir); err == nil {
+			for _, e := range entries {
+				if !strings.HasPrefix(e.Name(), ".") {
+					brewPinned = append(brewPinned, e.Name())
+				}
+			}
+			sort.Strings(brewPinned)
+		} else if !os.IsNotExist(err) && r != nil {
+			res := r.Run(ctx, runner.CmdSpec{Name: brew.Bin, Args: []string{"list", "--pinned"}, Timeout: 10 * time.Second})
+			if res.ExitCode == 0 {
+				brewPinned = strings.Fields(res.Output)
+				sort.Strings(brewPinned)
+			}
+		}
+	}
+	activeSnoozes := []string{}
+	if store != nil {
+		if rules, err := store.LoadRules(); err == nil && rules != nil {
+			now := time.Now()
+			for k, rule := range rules.Snoozes {
+				if rule.IgnoreVersion != "" {
+					activeSnoozes = append(activeSnoozes, fmt.Sprintf("%s (until > %s)", k, rule.IgnoreVersion))
+				} else if !rule.Until.IsZero() && now.Before(rule.Until) {
+					activeSnoozes = append(activeSnoozes, fmt.Sprintf("%s (until %s)", k, rule.Until.Format("02 Jan")))
+				}
+			}
+			sort.Strings(activeSnoozes)
+		}
+	}
+	nonNil := func(s []string) []string {
+		if s == nil {
+			return []string{}
+		}
+		return s
+	}
+	if fl.jsonOut {
+		return printJSON(map[string]any{
+			"pinned_formulae": brewPinned,
+			"ignore_casks":    nonNil(cfg.IgnoreCasks),
+			"ignore_apps":     nonNil(cfg.IgnoreApps),
+			"ignore_go_tools": nonNil(cfg.IgnoreGoTools),
+			"ignore_mas":      nonNil(cfg.IgnoreMAS),
+			"active_snoozes":  activeSnoozes,
+		})
+	}
+	cols := termWidth()
+	w := ui.StaticWidth(cols)
+	ascii := theme.IsASCII()
+	fmtList := func(items []string) string {
+		if len(items) == 0 {
+			return theme.Subtle.Render("none")
+		}
+		return ui.SanitizeText(strings.Join(items, ", "), ascii)
+	}
+	lines := []string{
+		theme.Dim.Render("Pinned formulae   ") + fmtList(brewPinned),
+		theme.Dim.Render("Ignored casks     ") + fmtList(cfg.IgnoreCasks),
+		theme.Dim.Render("Ignored apps      ") + fmtList(cfg.IgnoreApps),
+		theme.Dim.Render("Ignored Go tools  ") + fmtList(cfg.IgnoreGoTools),
+		theme.Dim.Render("Ignored MAS apps  ") + fmtList(cfg.IgnoreMAS),
+		theme.Dim.Render("Active snoozes    ") + fmtList(activeSnoozes),
+	}
+	total := len(brewPinned) + len(cfg.IgnoreCasks) + len(cfg.IgnoreApps) + len(cfg.IgnoreGoTools) + len(cfg.IgnoreMAS) + len(activeSnoozes)
+	fmt.Println()
+	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Lock, "macup pin --list"), fmt.Sprintf("%d held", total), lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 	return 0
 }

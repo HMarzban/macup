@@ -89,6 +89,16 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 			"setup                   Guided visual test + optional Symbols Nerd Font Mono install & config",
 			"--mode MODE             Non-interactively persist icons = MODE in ~/.config/macup/config.toml",
 		}
+	case "pin", "unpin":
+		title = "macup " + sub
+		usage = "macup " + sub + " [--list | --app <App> | --go <tool> | --mas <id> | <formula|cask>...]"
+		rows = []string{
+			"--list                  Show all pinned formulae, ignored casks/apps/Go/MAS tools, and active snoozes",
+			"<pkg>...                Pin/unpin a Homebrew formula or toggle a cask in ignore_casks",
+			"--app <App>             Toggle an unmanaged app in ignore_apps",
+			"--go <tool>             Toggle a Go tool binary in ignore_go_tools",
+			"--mas <id>              Toggle a Mac App Store app ID in ignore_mas",
+		}
 	case "settings":
 		title = "macup settings"
 		usage = "macup settings [theme|brand|icons|density|width|font|show] [value]"
@@ -147,7 +157,7 @@ Autopilot & Safety:
 Inspect & Hygiene:
   audit [--deep]          Audit unmanaged apps, Sparkle feeds (--deep: deprecated brew, Rosetta, orphans)
   adopt [cask...]         Adopt unmanaged /Applications apps into Homebrew Cask (--all|--force|--dry-run)
-  pin / unpin <pkg...>    Pin/unpin a Homebrew formula or ignore/re-enable a cask
+  pin / unpin <pkg...>    Pin/unpin formula, cask, --app, --go, --mas (or pin --list)
   diff [A] [B]            Show coalesced changes across runs or --since 7d
   history                 Show summary table of recent runs
   snapshot [diff|list]    Export snapshot.json + Brewfile, or diff archived snapshots
@@ -171,6 +181,8 @@ Options:
       --only LIST         Run only matching step numbers or IDs/names (comma-separated)
       --since DUR         Window for 'macup diff' (e.g. 7d, 2w, 24h)
       --icons MODE        Icon tier override: auto | nerd | unicode | ascii
+      --include-snoozed   Bypass active rules.json snoozes for this run
+      --exit-code         For 'macup check': exit 10 if updates pending, 0 if clean, 1 on error
       --explain           Explain per-package Autopilot risk & policy verdicts without executing
       --greeting          Single-line login greeting for 'macup status --greeting'
       --list / --last [N] List active steps/snapshots or open/print Nth newest run report
@@ -220,7 +232,7 @@ Logs:    ~/Library/Logs/macup/
 		theme.LaneHdr.Render(ui.IconPrefix(ic.TabApps, "INSPECT & HYGIENE")),
 		row("audit [--deep]", "Unmanaged apps & Sparkle (--deep: deprecated brew, Rosetta, orphans)"),
 		row("adopt [cask...]", "Adopt unmanaged apps into Homebrew Cask (--all | --force | --dry-run)"),
-		row("pin / unpin <pkg>", "Pin Homebrew formula or ignore cask from automatic upgrades"),
+		row("pin / unpin <pkg>", "Pin/unpin formula, cask, --app, --go, --mas (or pin --list)"),
 		row("diff [A] [B]", "Show coalesced changes across runs or --since 7d"),
 		row("history / snapshot", "Browse recent runs, export Brewfile, or diff archived snapshots"),
 		row("providers / list", "List discovered providers or active steps in execution order"),
@@ -245,6 +257,8 @@ Logs:    ~/Library/Logs/macup/
 		optRow("--only LIST", "Run only matching step numbers or IDs/names (comma-separated)"),
 		optRow("--since DUR", "Time window for 'macup diff' (e.g. 7d, 2w, 24h)"),
 		optRow("--icons MODE", "Icon tier override: auto | nerd | unicode | ascii"),
+		optRow("--include-snoozed", "Bypass active rules.json snoozes for this run"),
+		optRow("--exit-code", "For 'macup check': exit 10 if updates pending, 0 if clean"),
 		optRow("--explain | --greeting", "Explain Autopilot policy verdicts or print 1-line status greeting"),
 		optRow("--full | --compact", "Full static Bento card or compact Hero+KPI summary (--full-card)"),
 		optRow("--json | --md | --plain", "Structured JSON, GitHub Markdown, or pure 7-bit ASCII output"),

@@ -36,17 +36,19 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return m.handlePaletteKey(tea.KeyMsg{Type: keyType})
 		}
 		if m.showDoctor {
+			maxOff := m.doctorMaxScroll()
 			if keyType == tea.KeyUp && m.docScroll > 0 {
 				m.docScroll--
-			} else if keyType == tea.KeyDown {
+			} else if keyType == tea.KeyDown && m.docScroll < maxOff {
 				m.docScroll++
 			}
 			return m, nil
 		}
 		if m.showHelp {
+			maxOff := m.helpMaxScroll()
 			if keyType == tea.KeyUp && m.helpScroll > 0 {
 				m.helpScroll--
-			} else if keyType == tea.KeyDown {
+			} else if keyType == tea.KeyDown && m.helpScroll < maxOff {
 				m.helpScroll++
 			}
 			return m, nil
@@ -218,6 +220,9 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 
 	viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
+	if contentY >= viewH {
+		return m, nil
+	}
 	switch m.activeTab {
 	case tabChanges:
 		if m.digest.TotalChanges > 0 && len(m.chgRows) > 0 {
@@ -314,7 +319,7 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case tabApps:
 		apps := m.filteredApps()
 		rowY := contentY - 4
-		availRows := maxInt(4, viewH-4)
+		availRows := m.appsTableAvailRows(viewH, len(apps))
 		if rowY >= 0 && rowY < availRows && len(apps) > 0 {
 			scroll := keepCursorVisible(m.appsCursor, m.appsScroll, availRows)
 			idx := scroll + rowY
@@ -323,7 +328,7 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				m.appsCursor = idx
 				m.appsScroll = scroll
 				a := apps[idx]
-				if (relX <= 10 || wasCur) && a.HomebrewCask != "" && !m.appsAdopted[a.HomebrewCask] {
+				if (relX <= 10 || wasCur) && m.isAppAdoptable(a) {
 					m.appsSelected[a.HomebrewCask] = !m.appsSelected[a.HomebrewCask]
 				}
 			}

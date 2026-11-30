@@ -60,8 +60,8 @@ _macup() {
     'check:Fast parallel read-only check of available updates'
     'audit:Audit unmanaged apps, Sparkle updates, deprecated brew & Rosetta apps (--deep)'
     'adopt:Adopt unmanaged /Applications apps into Homebrew Cask'
-    'pin:Pin a Homebrew formula or ignore a cask from automatic upgrades'
-    'unpin:Unpin a Homebrew formula or re-enable a cask'
+    'pin:Pin formula, cask, --app, --go, --mas (or pin --list)'
+    'unpin:Unpin formula, cask, --app, --go, or --mas'
     'diff:Show coalesced changes across runs or --since 7d'
     'doctor:Run macup environment & shell self-check'
     'snapshot:Export snapshot.json + Brewfile, or diff archived snapshots'
@@ -100,6 +100,8 @@ _macup() {
     '--enable[Enable Touch ID in /etc/pam.d/sudo_local]' \
     '--all[Adopt all adoptable unmanaged apps]' \
     '--force[Force upgrade or bypass daemon guards]' \
+    '--include-snoozed[Bypass active rules.json snoozes for this run]' \
+    '--exit-code[For check: exit 10 if updates pending, 0 if clean]' \
     '--version[Print version and exit]' \
     '(-h --help)'{-h,--help}'[Show help]' \
     '1:command:->cmd' \
@@ -227,6 +229,12 @@ _macup() {
         report|last)
           _arguments '--full[Static full Bento]' '--md[Markdown]' '--json[JSON]' '--plain[ASCII]' '1::run number:(1 2 3 4 5)'
           ;;
+        check)
+          _arguments '--exit-code[Exit 10 if updates pending, 0 if clean]' '--include-snoozed[Bypass active snoozes]' '--only[Steps]:steps:_macup_only_steps' '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
+          ;;
+        pin|unpin)
+          _arguments '--list[Show all pinned/ignored items & active snoozes]' '--app[Unmanaged app name]:app:' '--go[Go tool binary]:tool:' '--mas[Mac App Store numeric ID]:id:' '--json[JSON]' '--plain[ASCII]'
+          ;;
       esac
       ;;
   esac
@@ -246,7 +254,7 @@ _macup_complete() {
   cmd="${COMP_WORDS[1]}"
 
   local commands="run init settings icons report status autopilot rollback schedule daemon check audit adopt pin unpin diff doctor snapshot providers history last list config touchid completion"
-  local global_flags="-n --dry-run -i --interactive --only --list --last --since --icons --deep --prompt --greeting --explain --prune --unquarantine --full --md --json --compact --full-card --stay --no-stay -v --verbose --plain --serial --enable --all --force --version -h --help"
+  local global_flags="-n --dry-run -i --interactive --only --list --last --since --icons --deep --prompt --greeting --explain --prune --unquarantine --include-snoozed --exit-code --full --md --json --compact --full-card --stay --no-stay -v --verbose --plain --serial --enable --all --force --version -h --help"
 
   if [[ $COMP_CWORD -eq 1 ]]; then
     if [[ "$cur" == -* ]]; then
@@ -309,6 +317,12 @@ _macup_complete() {
     audit)
       COMPREPLY=( $(compgen -W "--deep --json --md --plain" -- "$cur") )
       ;;
+    check)
+      COMPREPLY=( $(compgen -W "--exit-code --include-snoozed --only --json --md --plain --no-stay" -- "$cur") )
+      ;;
+    pin|unpin)
+      COMPREPLY=( $(compgen -W "--list --app --go --mas --json --plain" -- "$cur") )
+      ;;
     snapshot)
       COMPREPLY=( $(compgen -W "diff list --json --md --plain" -- "$cur") )
       ;;
@@ -357,8 +371,8 @@ complete -c macup -n "__fish_use_subcommand" -a "daemon" -d "Execute one backgro
 complete -c macup -n "__fish_use_subcommand" -a "check" -d "Fast parallel read-only update check"
 complete -c macup -n "__fish_use_subcommand" -a "audit" -d "Audit unmanaged apps & deep hygiene (--deep)"
 complete -c macup -n "__fish_use_subcommand" -a "adopt" -d "Adopt unmanaged apps into Homebrew Cask"
-complete -c macup -n "__fish_use_subcommand" -a "pin" -d "Pin Homebrew formula or ignore cask"
-complete -c macup -n "__fish_use_subcommand" -a "unpin" -d "Unpin Homebrew formula or re-enable cask"
+complete -c macup -n "__fish_use_subcommand" -a "pin" -d "Pin formula, cask, --app, --go, --mas (or pin --list)"
+complete -c macup -n "__fish_use_subcommand" -a "unpin" -d "Unpin formula, cask, --app, --go, or --mas"
 complete -c macup -n "__fish_use_subcommand" -a "diff" -d "Show coalesced changes across runs or --since 7d"
 complete -c macup -n "__fish_use_subcommand" -a "doctor" -d "Environment & shell self-check"
 complete -c macup -n "__fish_use_subcommand" -a "snapshot" -d "Export snapshot.json + Brewfile, or diff snapshots"
@@ -379,6 +393,10 @@ complete -c macup -n "__fish_seen_subcommand_from snapshot" -a "diff list"
 complete -c macup -n "__fish_seen_subcommand_from config" -a "show init edit path"
 complete -c macup -n "__fish_seen_subcommand_from completion" -a "zsh bash fish install"
 complete -c macup -n "__fish_seen_subcommand_from adopt" -a "(macup adopt --complete 2>/dev/null)"
+complete -c macup -n "__fish_seen_subcommand_from pin unpin" -l list -d "List all held/pinned/snoozed items"
+complete -c macup -n "__fish_seen_subcommand_from pin unpin" -l app -d "Target unmanaged app"
+complete -c macup -n "__fish_seen_subcommand_from pin unpin" -l go -d "Target Go tool binary"
+complete -c macup -n "__fish_seen_subcommand_from pin unpin" -l mas -d "Target Mac App Store ID"
 
 # Common flags
 complete -c macup -s n -l dry-run -d "Preview updates without making changes"
@@ -401,6 +419,8 @@ complete -c macup -l serial -d "Disable DAG parallelism"
 complete -c macup -l enable -d "Enable Touch ID in /etc/pam.d/sudo_local"
 complete -c macup -l all -d "Adopt all adoptable apps"
 complete -c macup -l force -d "Force upgrade or bypass daemon guards"
+complete -c macup -l include-snoozed -d "Bypass active rules.json snoozes for this run"
+complete -c macup -l exit-code -d "For check: exit 10 if updates pending, 0 if clean"
 complete -c macup -l version -d "Print version and exit"
 complete -c macup -s h -l help -d "Show help"
 `

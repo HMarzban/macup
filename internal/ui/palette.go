@@ -27,10 +27,8 @@ type DoctorReport struct {
 	Failures   int           `json:"failures"`
 }
 
-// RenderDoctorCard renders a DoctorReport using the exact shared Bento card language.
-func RenderDoctorCard(rep DoctorReport, outerW int, theme Theme) string {
+func buildDoctorCardLines(rep DoctorReport, outerW int, theme Theme) (lines []string, meta string, bdrSty lipgloss.Style, bdrCol lipgloss.TerminalColor) {
 	ascii := theme.IsASCII()
-	ic := theme.Icons
 	iw := CardInnerWidth(outerW, theme)
 	nameW := 23
 	if outerW < 70 {
@@ -41,7 +39,6 @@ func RenderDoctorCard(rep DoctorReport, outerW int, theme Theme) string {
 		detW = 16
 	}
 
-	var lines []string
 	for _, c := range rep.Checks {
 		g, gs := theme.StatusGlyph(c.Status)
 		valSty := theme.Dim
@@ -74,7 +71,7 @@ func RenderDoctorCard(rep DoctorReport, outerW int, theme Theme) string {
 		}
 	}
 
-	meta := fmt.Sprintf("%d checks · %.1fs", len(rep.Checks), float64(rep.DurationMs)/1000.0)
+	meta = fmt.Sprintf("%d checks · %.1fs", len(rep.Checks), float64(rep.DurationMs)/1000.0)
 	if theme.Mode == ModeColor {
 		var pills []string
 		if rep.Healthy > 0 {
@@ -89,13 +86,19 @@ func RenderDoctorCard(rep DoctorReport, outerW int, theme Theme) string {
 		pills = append(pills, theme.Subtle.Render(fmt.Sprintf("%.1fs", float64(rep.DurationMs)/1000.0)))
 		meta = strings.Join(pills, "  ")
 	}
-	bdrSty, bdrCol := theme.Border, theme.BorderFg
+	bdrSty, bdrCol = theme.Border, theme.BorderFg
 	if rep.Failures > 0 {
 		bdrSty, bdrCol = theme.BorderDanger, theme.BorderDangC
 	} else if rep.Warnings > 0 {
 		bdrSty, bdrCol = theme.BorderWarn, theme.BorderWarnC
 	}
-	title := IconPrefix(ic.Shield, "macup doctor — Environment & Shell Self-Check")
+	return lines, meta, bdrSty, bdrCol
+}
+
+// RenderDoctorCard renders a DoctorReport using the exact shared Bento card language.
+func RenderDoctorCard(rep DoctorReport, outerW int, theme Theme) string {
+	lines, meta, bdrSty, bdrCol := buildDoctorCardLines(rep, outerW, theme)
+	title := IconPrefix(theme.Icons.Shield, "macup doctor — Environment & Shell Self-Check")
 	return RenderTitledCard(title, meta, lines, outerW, 0, bdrSty, bdrCol, theme)
 }
 
@@ -119,7 +122,7 @@ func defaultPaletteCmds(ic IconSet) []paletteCmd {
 		{id: "rollback", icon: ic.Rollback, label: "Rollback & Version Inspector (Cellar / APFS)", hint: "b · macup rollback"},
 		{id: "settings", icon: ic.Brand, label: "Preferences & Theme Studio (themes, autopilot)", hint: "S · macup settings"},
 		{id: "diff-runs", icon: ic.TabChanges, label: "Open Multi-Run Changelog Diff (last runs)", hint: "d · History"},
-		{id: "doctor", icon: ic.Shield, label: "Run macup doctor (environment self-check)", hint: "macup doctor"},
+		{id: "doctor", icon: ic.Shield, label: "Run macup doctor (environment self-check)", hint: "D · macup doctor"},
 		{id: "rescan-apps", icon: ic.TabApps, label: "Refresh unmanaged /Applications & Sparkle scan", hint: "Apps tab"},
 		{id: "retry-all", icon: ic.StatusRunning, label: "Retry all failed / warned steps", hint: "R · retry"},
 		{id: "copy-md", icon: ic.TabLogs, label: "Copy full Markdown report to clipboard", hint: "c · pbcopy"},
@@ -256,15 +259,7 @@ func (m ReportModel) executePaletteCmd(id string) (tea.Model, tea.Cmd) {
 		m.histDiffMode = true
 		return m, m.switchTab(tabHistory)
 	case "doctor":
-		if m.actions.RunDoctor == nil {
-			return m, m.setToast("Run 'macup doctor' from your shell for full diagnostics", false)
-		}
-		m.showDoctor = true
-		m.docScroll = 0
-		m.doctorLoading = true
-		return m, func() tea.Msg {
-			return doctorLoadedMsg{report: m.actions.RunDoctor()}
-		}
+		return m, m.openDoctor()
 	case "rescan-apps":
 		m.activeTab = tabApps
 		return m, m.ensureAppsLoadedCmd(true)
@@ -385,18 +380,31 @@ func (m ReportModel) renderPaletteOverlay(w, bodyH int) string {
 	return padToHeight(strings.Join(out, "\n"), bodyH)
 }
 
+func (m ReportModel) doctorMaxScroll() int {
+	if m.doctorLoading {
+		return 0
+	}
+	w := ShellWidth(m.width)
+	viewH := maxInt(4, m.bodyHeight()-CardChromeRows(m.theme))
+	lines, _, _, _ := buildDoctorCardLines(m.doctorRep, w, m.theme)
+	return maxInt(0, len(lines)-viewH)
+}
+
 func (m ReportModel) renderDoctorOverlay(w, bodyH int) string {
 	ic := m.theme.Icons
+	viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
 	if m.doctorLoading {
 		lines := []string{
 			"",
 			"  " + m.theme.Cyan.Render("Running environment & shell diagnostics…"),
 		}
-		return padToHeight(RenderTitledCard(IconPrefix(ic.Shield, "macup doctor"), "scanning", lines, w, maxInt(4, bodyH-CardChromeRows(m.theme)), m.theme.BorderFocus, m.theme.BorderFocusC, m.theme), bodyH)
+		return padToHeight(RenderTitledCard(IconPrefix(ic.Shield, "macup doctor"), "scanning", lines, w, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme), bodyH)
 	}
-	card := RenderDoctorCard(m.doctorRep, w, m.theme)
-	all := strings.Split(card, "\n")
-	maxOff := maxInt(0, len(all)-bodyH)
+	lines, meta, bdrSty, bdrCol := buildDoctorCardLines(m.doctorRep, w, m.theme)
+	maxOff := maxInt(0, len(lines)-viewH)
 	scroll := minInt(m.docScroll, maxOff)
-	return padToHeight(strings.Join(slicePlain(all, scroll, bodyH), "\n"), bodyH)
+	vis := slicePlain(lines, scroll, viewH)
+	meta = prependScrollRange(meta, scroll, viewH, len(lines), m.theme)
+	title := IconPrefix(ic.Shield, "macup doctor — Environment & Shell Self-Check")
+	return padToHeight(RenderTitledCard(title, meta, vis, w, viewH, bdrSty, bdrCol, m.theme), bodyH)
 }

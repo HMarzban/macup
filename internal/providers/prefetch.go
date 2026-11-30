@@ -111,7 +111,7 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 				Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
 				Timeout: 90 * time.Second,
 			})
-			out, err := queryBrewOutdated(ctx, r, brew.Bin, cfg.GreedyCasks == "all")
+			out, err := queryBrewOutdated(ctx, r, brew.Bin, cfg.GreedyCasks)
 			if err != nil || out == nil {
 				return
 			}
@@ -143,9 +143,15 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 				}
 				targets = append(targets, fetchTarget{key: "formula:" + f.Name, name: f.Name, flag: "--formula"})
 			}
+			curMacOS := currentMacOSVersion(ctx, r)
 			for _, c := range out.Casks {
 				if cfg.IsIgnored(cfg.IgnoreCasks, c.Name) {
 					continue
+				}
+				if cat != nil {
+					if meta, ok := cat.Casks[c.Name]; ok && meta.MinMacOS != "" && !MacOSVersionSatisfies(curMacOS, meta.MinMacOS) {
+						continue
+					}
 				}
 				oldV, newV, _ := FormatBrewVersionBump(c.InstalledVersions, c.CurrentVersion)
 				if rules != nil && rules.IsSnoozed(state.RuleKey("cask", c.Name), newV, now) {
@@ -256,7 +262,7 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 		go func() {
 			defer wg.Done()
 			res := r.Run(ctx, runner.CmdSpec{
-				Name:    "softwareupdate",
+				Name:    "/usr/sbin/softwareupdate",
 				Args:    []string{"-l", "--no-scan"},
 				Timeout: 20 * time.Second,
 			})
@@ -272,7 +278,7 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			}
 			checked := res.ExitCode == 0 || strings.Contains(res.Output, "No new software available") || len(updates) > 0
 			mu.Lock()
-			p.MacOSUpdates = osCnt + cltCnt
+			p.MacOSUpdates = osCnt
 			p.CLTUpdates = cltCnt
 			plan.MacOSChecked = checked
 			plan.MacOSUpdates = updates
@@ -286,7 +292,7 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 	plan.GeneratedAt = time.Now()
 	plan.Fingerprint = CurrentPlanFingerprint(cfg, brew)
 
-	p.TotalPending = len(p.OutdatedFormulae) + len(p.OutdatedCasks) + p.SparkleUpdates + p.MacOSUpdates
+	p.TotalPending = len(p.OutdatedFormulae) + len(p.OutdatedCasks) + p.SparkleUpdates + p.MacOSUpdates + p.CLTUpdates
 	p.EstApplySec = len(p.OutdatedFormulae)*3 + len(p.OutdatedCasks)*5
 	if p.TotalPending > 0 && p.EstApplySec == 0 {
 		p.EstApplySec = 5

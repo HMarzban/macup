@@ -16,20 +16,29 @@ import (
 )
 
 var (
+	reMacOSLabel   = regexp.MustCompile(`^\s*\*\s*Label:\s*(.+)$`)
 	reMacOSTitle   = regexp.MustCompile(`Title:\s*([^,]+)`)
 	reMacOSVersion = regexp.MustCompile(`Version:\s*([^,]+)`)
 	reMacOSSize    = regexp.MustCompile(`Size:\s*(\d+)`)
 )
 
 // ParseMacOSUpdates parses `softwareupdate -l` output into structured MacOSUpdate records,
-// separating rebootless Xcode Command Line Tools updates (IsCLT: true) from macOS OS updates.
+// capturing the exact `* Label:` identifier and separating rebootless Xcode Command Line Tools
+// (IsCLT: true) and Background Security Improvements (IsBSI: true) from macOS OS updates.
 func ParseMacOSUpdates(out string) []state.MacOSUpdate {
 	var updates []state.MacOSUpdate
+	var pendingLabel string
 	for _, line := range strings.Split(out, "\n") {
+		if m := reMacOSLabel.FindStringSubmatch(line); len(m) == 2 {
+			pendingLabel = strings.TrimSpace(m[1])
+			continue
+		}
 		if !strings.Contains(line, "Title:") {
 			continue
 		}
 		var u state.MacOSUpdate
+		u.Label = pendingLabel
+		pendingLabel = ""
 		if m := reMacOSTitle.FindStringSubmatch(line); len(m) == 2 {
 			u.Name = strings.TrimSpace(m[1])
 		}
@@ -39,7 +48,13 @@ func ParseMacOSUpdates(out string) []state.MacOSUpdate {
 		if m := reMacOSSize.FindStringSubmatch(line); len(m) == 2 {
 			u.SizeKiB, _ = strconv.ParseInt(m[1], 10, 64)
 		}
-		u.IsCLT = strings.Contains(strings.ToLower(u.Name), "command line tools")
+		lowName := strings.ToLower(u.Name)
+		lowLabel := strings.ToLower(u.Label)
+		u.IsCLT = strings.Contains(lowName, "command line tools") || strings.Contains(lowLabel, "command line tools")
+		u.IsBSI = strings.Contains(lowName, "background security") ||
+			strings.Contains(lowName, "security response") ||
+			strings.Contains(lowLabel, "bsi") ||
+			strings.Contains(lowLabel, "rsr")
 		u.Restart = strings.Contains(line, "Action: restart") && !u.IsCLT
 		if u.Name != "" {
 			updates = append(updates, u)
@@ -48,12 +63,13 @@ func ParseMacOSUpdates(out string) []state.MacOSUpdate {
 	return updates
 }
 
-func macOSStep() *engine.Step {
+func macOSStep(cfg *config.Config) *engine.Step {
 	return &engine.Step{
 		ID:        "macos-updates",
 		Name:      "macOS updates (report only)",
 		ShortName: "macOS updates",
 		Lane:      state.LaneSystem,
+		NeedsSudo: cfg != nil && cfg.InstallMacOSCLT,
 		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.ReportMacOS {
@@ -69,11 +85,11 @@ func macOSStep() *engine.Step {
 				reusedPlan = true
 				sc.Logf("   reused fresh prefetch macOS check (%d updates)", len(updates))
 			} else {
-				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "softwareupdate", Args: []string{"-l"}, Timeout: 120 * time.Second})
+				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "/usr/sbin/softwareupdate", Args: []string{"-l"}, Timeout: 120 * time.Second})
 				if strings.Contains(res.Output, "No new software available") {
 					ver := currentMacOSVersion(ctx, sc.Runner)
 					if ver == "" {
-						ver = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "sw_vers", Args: []string{"-productVersion"}, Timeout: 5 * time.Second}).Output)
+						ver = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "/usr/bin/sw_vers", Args: []string{"-productVersion"}, Timeout: 5 * time.Second}).Output)
 					}
 					sc.OK("macOS is up to date")
 					sc.AddCurrent("macOS", fallbackStr(ver, "current"))
@@ -106,16 +122,79 @@ func macOSStep() *engine.Step {
 				return
 			}
 
-			sc.Shared.SetMacOSUpdates(updates)
+			// Optional opt-in rebootless Xcode Command Line Tools installation (strictly interactive only,
+			// never BSI or OS updates, requires primed sudo).
+			var remaining []state.MacOSUpdate
+			installedCLT := 0
+			for _, u := range updates {
+				lbl := strings.TrimSpace(u.Label)
+				if !sc.DryRun && !sc.SafeMode && sc.Config.InstallMacOSCLT && u.IsCLT && !u.Restart && !u.IsBSI && lbl != "" && !strings.HasPrefix(lbl, "-") {
+					if sc.Sudo != nil && sc.Sudo.IsTTY() {
+						sc.Sudo.RefreshIfNeeded(ctx, os.Stdout)
+					}
+					if os.Geteuid() != 0 && (sc.Sudo == nil || !sc.Sudo.Valid()) {
+						sc.Warn(fmt.Sprintf("CLT install skipped for %s (sudo not primed — run manually)", u.Name))
+						sc.AddFix(fmt.Sprintf("sudo softwareupdate -i %q", lbl))
+						remaining = append(remaining, u)
+						continue
+					}
+					sc.SetActivity("Installing rebootless CLT: " + u.Name)
+					var spec runner.CmdSpec
+					if os.Geteuid() == 0 {
+						spec = runner.CmdSpec{
+							Name:         "/usr/sbin/softwareupdate",
+							Args:         []string{"-i", lbl},
+							Timeout:      300 * time.Second,
+							DisableStall: true,
+						}
+					} else {
+						spec = runner.CmdSpec{
+							Name:         "/usr/bin/sudo",
+							Args:         []string{"-n", "--", "/usr/sbin/softwareupdate", "-i", lbl},
+							Timeout:      300 * time.Second,
+							DisableStall: true,
+						}
+					}
+					ires := sc.RunCmd(ctx, spec)
+					if ires.ExitCode == 0 {
+						installedCLT++
+						sc.AddChange(state.Change{Group: "macOS CLT", Name: u.Name, New: u.Version, Display: u.Name + " " + u.Version})
+						continue
+					}
+					sc.Warn(fmt.Sprintf("CLT install failed for %s: %s", u.Name, firstErrorLine(ires.Output, ires.ExitCode)))
+				}
+				remaining = append(remaining, u)
+			}
+
+			if installedCLT > 0 && sc.Store != nil {
+				_ = sc.Store.InvalidatePlan()
+			}
+			sc.Shared.SetMacOSUpdates(remaining)
+			if len(remaining) == 0 && installedCLT > 0 {
+				sc.OK(fmt.Sprintf("Installed %d rebootless Xcode CLT update(s)", installedCLT))
+				sc.SetHeadline(fmt.Sprintf("installed %d CLT update(s)", installedCLT))
+				return
+			}
+
 			var names []string
 			hasOS, hasCLT := false, false
-			for _, u := range updates {
+			for _, u := range remaining {
 				sc.AddMacOSUpdate(u)
 				nm := u.Name
+				lbl := strings.TrimSpace(u.Label)
 				switch {
 				case u.IsCLT:
 					hasCLT = true
 					nm += " (CLT, no reboot)"
+					if lbl != "" && !strings.HasPrefix(lbl, "-") {
+						sc.AddFix(fmt.Sprintf("sudo softwareupdate -i %q", lbl))
+					}
+				case u.IsBSI:
+					hasOS = true
+					nm += " (BSI security)"
+					if lbl != "" && !strings.HasPrefix(lbl, "-") {
+						sc.AddFix(fmt.Sprintf("sudo softwareupdate -i %q", lbl))
+					}
 				case u.Restart:
 					hasOS = true
 					nm += " (restart)"
@@ -124,14 +203,31 @@ func macOSStep() *engine.Step {
 				}
 				names = append(names, nm)
 			}
-			sc.Warn(fmt.Sprintf("%s available (macup only reports them)", plural(len(updates), "macOS update", "macOS updates")))
+			if !hasOS && hasCLT {
+				sc.Warn(fmt.Sprintf("%s available (set install_macos_clt = true or run sudo softwareupdate)", plural(len(remaining), "Xcode CLT update", "Xcode CLT updates")))
+			} else {
+				sc.Warn(fmt.Sprintf("%s available (macup only reports OS/BSI updates)", plural(len(remaining), "macOS update", "macOS updates")))
+			}
 			if hasCLT {
-				sc.AddFix("softwareupdate -i -a")
+				// Fallback fix when softwareupdate didn't emit a Label line.
+				hasLabelFix := false
+				for _, u := range remaining {
+					if u.IsCLT && u.Label != "" && !strings.HasPrefix(strings.TrimSpace(u.Label), "-") {
+						hasLabelFix = true
+						break
+					}
+				}
+				if !hasLabelFix {
+					sc.AddFix("sudo softwareupdate -i -a")
+				}
 			}
 			if hasOS {
 				sc.AddFix("System Settings -> General -> Software Update")
 			}
-			hl := fmt.Sprintf("%d available: %s", len(updates), strings.Join(names, ", "))
+			hl := fmt.Sprintf("%d available: %s", len(remaining), strings.Join(names, ", "))
+			if installedCLT > 0 {
+				hl = fmt.Sprintf("installed %d CLT · %s", installedCLT, hl)
+			}
 			if reusedPlan {
 				hl += " (cached)"
 			}
@@ -190,8 +286,14 @@ func masErrorReason(out string) (why, hint string) {
 	switch {
 	case strings.Contains(out, "No bag entry") || strings.Contains(out, "buyProduct"):
 		hint = "App Store didn't hand mas the update; update in the App Store app or retry later"
+	case strings.Contains(out, "PKInstallErrorDomain") || strings.Contains(low, "pkinstallerrordomain"):
+		hint = "macOS installer rejected App Store package (app may be open or needs App Store UI)"
+	case strings.Contains(out, "ASDErrorDomain") || strings.Contains(low, "app store auth") || strings.Contains(low, "account is not signed in"):
+		hint = "App Store auth cache expired — open App Store app, refresh Updates, and retry"
 	case strings.Contains(low, "not signed in") || strings.Contains(low, "sign in"):
 		hint = "sign in to the App Store app, then retry"
+	case strings.Contains(low, "failed to get app") || strings.Contains(low, "unknown app"):
+		hint = "mas v4 couldn't resolve App Store metadata; try updating in the App Store app"
 	}
 	return why, hint
 }
@@ -202,6 +304,7 @@ func masStep() *engine.Step {
 		Name:      "Mac App Store",
 		ShortName: "App Store",
 		Lane:      state.LaneSystem,
+		DependsOn: []string{"brew-upgrade"},
 		NeedsSudo: true,
 		Autonomy:  engine.AutonomyInteractiveOnly,
 		Detect: func(_ context.Context, r runner.Runner, cfg *config.Config) bool {
@@ -241,6 +344,10 @@ func masStep() *engine.Step {
 			for _, a := range rawApps {
 				if !sc.Config.UpdateMASXcode && strings.EqualFold(a.Name, "Xcode") {
 					sc.Note("Skipping Xcode (set update_mas_xcode = true in config.toml or MACUP_MAS_XCODE=1)")
+					continue
+				}
+				if sc.Config.IsIgnored(sc.Config.IgnoreMAS, a.Name) || sc.Config.IsIgnored(sc.Config.IgnoreMAS, a.ID) {
+					sc.Note(fmt.Sprintf("Skipping ignored App Store app %s (%s)", a.Name, a.ID))
 					continue
 				}
 				apps = append(apps, a)
@@ -598,7 +705,7 @@ func raycastStep() *engine.Step {
 				sc.SetHeadline("not installed")
 				return
 			}
-			if sc.Runner.Run(ctx, runner.CmdSpec{Name: "pgrep", Args: []string{"-xq", "Raycast"}, Timeout: 5 * time.Second}).ExitCode == 0 {
+			if sc.Runner.Run(ctx, runner.CmdSpec{Name: "/usr/bin/pgrep", Args: []string{"-xq", "Raycast"}, Timeout: 5 * time.Second}).ExitCode == 0 {
 				sc.OK("Raycast is running")
 				sc.SetHeadline("running")
 				return
@@ -608,7 +715,7 @@ func raycastStep() *engine.Step {
 				sc.SetHeadline("not running")
 				return
 			}
-			if sc.Runner.Run(ctx, runner.CmdSpec{Name: "open", Args: []string{"-ga", "Raycast"}, Timeout: 10 * time.Second}).ExitCode == 0 {
+			if sc.Runner.Run(ctx, runner.CmdSpec{Name: "/usr/bin/open", Args: []string{"-ga", "Raycast"}, Timeout: 10 * time.Second}).ExitCode == 0 {
 				sc.OK("Reopened Raycast")
 				sc.SetHeadline("reopened")
 			} else {

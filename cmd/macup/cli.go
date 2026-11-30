@@ -22,37 +22,39 @@ import (
 )
 
 type cliFlags struct {
-	subcmd       string
-	subArgs      []string
-	only         string
-	interactive  bool
-	dryRun       bool
-	list         bool
-	last         bool
-	lastN        int
-	full         bool
-	md           bool
-	jsonOut      bool
-	cardMode     string // auto | compact | full
-	verbose      bool
-	plain        bool
-	icons        string // "", "auto", "nerd", "unicode", "ascii"
-	serial       bool
-	stayOpen     bool
-	noStay       bool
-	touchID      bool
-	enable       bool
-	deep         bool
-	prompt       bool
-	greeting     bool
-	explain      bool
-	prune        bool
-	unquarantine string
-	force        bool
-	since        string
-	complete     bool
-	version      bool
-	help         bool
+	subcmd         string
+	subArgs        []string
+	only           string
+	interactive    bool
+	dryRun         bool
+	list           bool
+	last           bool
+	lastN          int
+	full           bool
+	md             bool
+	jsonOut        bool
+	cardMode       string // auto | compact | full
+	verbose        bool
+	plain          bool
+	icons          string // "", "auto", "nerd", "unicode", "ascii"
+	serial         bool
+	stayOpen       bool
+	noStay         bool
+	touchID        bool
+	enable         bool
+	deep           bool
+	prompt         bool
+	greeting       bool
+	explain        bool
+	prune          bool
+	unquarantine   string
+	force          bool
+	includeSnoozed bool
+	exitCode       bool
+	since          string
+	complete       bool
+	version        bool
+	help           bool
 }
 
 var errCancelled = errors.New("cancelled")
@@ -328,9 +330,10 @@ func parseFlags(args []string) (cliFlags, error) {
 			}
 		case arg == "--force":
 			fl.force = true
-			if fl.subcmd == "adopt" {
-				fl.subArgs = append(fl.subArgs, arg)
-			}
+		case arg == "--include-snoozed":
+			fl.includeSnoozed = true
+		case arg == "--exit-code":
+			fl.exitCode = true
 		case arg == "--version" || arg == "-V" || (arg == "version" && fl.subcmd == ""):
 			fl.version = true
 		case arg == "-h" || arg == "--help" || (arg == "help" && fl.subcmd == ""):

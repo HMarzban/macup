@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -22,6 +23,7 @@ type Store struct {
 	RunsKeep      int
 	LogsKeep      int
 	SnapshotsKeep int
+	dsMu          sync.Mutex
 }
 
 func NewStore(stateDir, logDir string, runsKeep, logsKeep int) *Store {

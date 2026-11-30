@@ -84,6 +84,7 @@ type ReportActions struct {
 	PersistRun                   func(rec *state.RunRecord)
 	LoadSettings                 func() AppSettings
 	SaveSettings                 func(AppSettings) error
+	SaveSettingsWithNotice       func(AppSettings) (string, error)
 	PreloadedApps                []state.UnmanagedApp
 	ScheduleHint                 string // optional background schedule summary for All-Clean banner
 	Standalone                   bool   // true when opened via `macup report` / `macup last`
@@ -228,7 +229,7 @@ func (m *ReportModel) recomputeUnresolved() {
 		}
 		if !it.Resolved {
 			n++
-			if it.Kind == AttnDeferred && it.Cached {
+			if it.Kind == AttnDeferred && it.Cached && it.MinMacOS == "" && !it.MDMManaged {
 				cachedReady++
 			}
 		}

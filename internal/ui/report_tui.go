@@ -259,9 +259,24 @@ func (m *ReportModel) openSettings() {
 		cur = AppSettingsFromConfig(nil)
 	}
 	m.settingsMod = NewSettingsModel(cur, m.theme, false, m.actions.SaveSettings)
+	if m.actions.SaveSettingsWithNotice != nil {
+		m.settingsMod.SetSaveWithNotice(m.actions.SaveSettingsWithNotice)
+	}
 	m.settingsMod.width = m.width
 	m.settingsMod.height = m.height
 	m.showSettings = true
+}
+
+func (m *ReportModel) openDoctor() tea.Cmd {
+	if m.actions.RunDoctor == nil {
+		return m.setToast("Run 'macup doctor' from your shell for full diagnostics", false)
+	}
+	m.showDoctor = true
+	m.docScroll = 0
+	m.doctorLoading = true
+	return func() tea.Msg {
+		return doctorLoadedMsg{report: m.actions.RunDoctor()}
+	}
 }
 
 func (m *ReportModel) launchArcade() tea.Cmd {
@@ -645,7 +660,15 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if savedNow {
-				return m, m.setToast("✔ Preferences saved to config.toml", false)
+				if m.actions.LoadAutopilot != nil {
+					snap := m.actions.LoadAutopilot()
+					m.autopilotSnap = &snap
+				}
+				notice := m.settingsMod.StatusMsg()
+				if strings.TrimSpace(notice) == "" {
+					notice = "✔ Preferences saved to config.toml"
+				}
+				return m, m.setToast(notice, false)
 			}
 			return m, nil
 		}
@@ -685,6 +708,7 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if m.showDoctor {
+			maxOff := m.doctorMaxScroll()
 			switch msg.String() {
 			case "esc", "q", "enter":
 				m.showDoctor = false
@@ -694,13 +718,17 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.docScroll--
 				}
 			case "down", "j":
-				m.docScroll++
+				if m.docScroll < maxOff {
+					m.docScroll++
+				}
 			case "pgup", "ctrl+u":
 				m.docScroll = maxInt(0, m.docScroll-8)
 			case "pgdown", "ctrl+d":
-				m.docScroll += 8
+				m.docScroll = minInt(maxOff, m.docScroll+8)
 			case "g", "home":
 				m.docScroll = 0
+			case "G", "end":
+				m.docScroll = maxOff
 			case "r":
 				if m.actions.RunDoctor != nil {
 					m.doctorLoading = true
@@ -723,6 +751,7 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if m.showHelp {
+			maxOff := m.helpMaxScroll()
 			switch msg.String() {
 			case "?", "esc", "q", "enter":
 				m.showHelp = false
@@ -732,13 +761,17 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.helpScroll--
 				}
 			case "down", "j":
-				m.helpScroll++
+				if m.helpScroll < maxOff {
+					m.helpScroll++
+				}
 			case "pgup", "ctrl+u":
 				m.helpScroll = maxInt(0, m.helpScroll-8)
 			case "pgdown", "ctrl+d":
-				m.helpScroll += 8
+				m.helpScroll = minInt(maxOff, m.helpScroll+8)
 			case "g", "home":
 				m.helpScroll = 0
+			case "G", "end":
+				m.helpScroll = maxOff
 			case "ctrl+c":
 				m.quitting = true
 				return m, tea.Quit

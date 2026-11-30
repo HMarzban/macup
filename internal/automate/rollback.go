@@ -260,6 +260,103 @@ func atomicRelinkOpt(brewPrefix, name, ver string) error {
 	return nil
 }
 
+// ParseHomebrewCaskAppDir extracts an explicit --appdir value from HOMEBREW_CASK_OPTS,
+// properly honoring single- and double-quoted paths containing spaces.
+func ParseHomebrewCaskAppDir(caskOpts string) string {
+	fields := splitShellWords(caskOpts)
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		if v, ok := strings.CutPrefix(f, "--appdir="); ok {
+			return expandHomePath(strings.Trim(v, `"'`))
+		}
+		if f == "--appdir" && i+1 < len(fields) {
+			return expandHomePath(strings.Trim(fields[i+1], `"'`))
+		}
+	}
+	return ""
+}
+
+func splitShellWords(s string) []string {
+	var out []string
+	var cur strings.Builder
+	var quote rune
+	inTok := false
+	for _, r := range s {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote = r
+			inTok = true
+		case r == ' ' || r == '\t' || r == '\n':
+			if inTok {
+				out = append(out, cur.String())
+				cur.Reset()
+				inTok = false
+			}
+		default:
+			cur.WriteRune(r)
+			inTok = true
+		}
+	}
+	if inTok {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
+func expandHomePath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, strings.TrimPrefix(p, "~"))
+		}
+	}
+	return p
+}
+
+// ResolveCaskAppPath finds the actual installation directory and path for a cask's .app bundle
+// across explicit appDir, HOMEBREW_CASK_OPTS --appdir, /Applications, and ~/Applications.
+func ResolveCaskAppPath(appName, explicitAppDir string) (appDir, appPath string) {
+	appName = strings.TrimSpace(appName)
+	if !isSafePathComponent(appName) {
+		return "", ""
+	}
+	var dirs []string
+	addDir := func(d string) {
+		d = expandHomePath(d)
+		if d == "" {
+			return
+		}
+		for _, ex := range dirs {
+			if ex == d {
+				return
+			}
+		}
+		dirs = append(dirs, d)
+	}
+	addDir(explicitAppDir)
+	addDir(ParseHomebrewCaskAppDir(os.Getenv("HOMEBREW_CASK_OPTS")))
+	addDir("/Applications")
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		addDir(filepath.Join(home, "Applications"))
+	}
+	for _, d := range dirs {
+		cand := filepath.Join(d, appName)
+		if info, err := os.Lstat(cand); err == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
+			return d, cand
+		}
+	}
+	if len(dirs) > 0 {
+		return dirs[0], filepath.Join(dirs[0], appName)
+	}
+	return "/Applications", filepath.Join("/Applications", appName)
+}
+
 // IsCaskSafeForCoWBackup verifies that appPath is a real (non-symlink), user-writable .app bundle
 // living on the same filesystem (APFS volume) as rollbacksDir so `/bin/cp -cRp` clones with zero disk blocks.
 func IsCaskSafeForCoWBackup(appPath, rollbacksDir string) (bool, string) {
@@ -358,6 +455,7 @@ func BackupCaskCoW(ctx context.Context, r runner.Runner, store *state.Store, bre
 		Kind:       "cask",
 		Name:       token,
 		AppName:    appBase,
+		AppDir:     filepath.Dir(appPath),
 		OldVer:     oldVer,
 		NewVer:     newVer,
 		BackupPath: backupDir,
@@ -401,7 +499,11 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 	}
 
 	if appDir == "" {
-		appDir = "/Applications"
+		if cand := strings.TrimSpace(rec.AppDir); cand != "" && filepath.IsAbs(cand) {
+			appDir = filepath.Clean(cand)
+		} else {
+			appDir = "/Applications"
+		}
 	}
 	absAppDir, err := filepath.Abs(appDir)
 	if err != nil {

@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	Version   = "6.0.0"
+	Version   = "6.1.0"
 	Commit    = "dev"
 	BuildDate = ""
 )
@@ -49,10 +49,11 @@ type ScheduleConfig struct {
 
 // HooksConfig defines optional shell lifecycle hooks and webhook alerts.
 type HooksConfig struct {
-	PreRun     string `toml:"pre_run"`
-	PostRun    string `toml:"post_run"`
-	OnFailure  string `toml:"on_failure"`
-	WebhookURL string `toml:"webhook_url"`
+	PreRun        string `toml:"pre_run"`
+	PostRun       string `toml:"post_run"`
+	OnFailure     string `toml:"on_failure"`
+	WebhookURL    string `toml:"webhook_url"`
+	WebhookFormat string `toml:"webhook_format"` // "auto" | "json" | "slack" | "discord" | "ntfy" | "pushover"
 }
 
 // CustomStep allows users to declaratively register any future tool or repo
@@ -63,6 +64,8 @@ type CustomStep struct {
 	ShortName  string   `toml:"short_name"`
 	Lane       string   `toml:"lane"` // brew | toolchains | system | services
 	DependsOn  []string `toml:"depends_on"`
+	Requires   []string `toml:"requires"`    // zero-fork LookPath binary prerequisites (optional)
+	Interval   string   `toml:"interval"`    // minimum cadence between runs, e.g. "24h", "7d" (optional)
 	CheckCmd   string   `toml:"check_cmd"`   // step activates only if exit 0 (optional)
 	VersionCmd string   `toml:"version_cmd"` // captures before/after version (optional)
 	UpdateCmd  string   `toml:"update_cmd"`  // required command to run update
@@ -75,7 +78,7 @@ type Config struct {
 	// Policies
 	NodeChannel            string `toml:"node_channel"`  // lts | current
 	NvmPruneOld            bool   `toml:"nvm_prune_old"` // prune superseded patch versions within kept majors
-	GreedyCasks            string `toml:"greedy_casks"`  // all | none
+	GreedyCasks            string `toml:"greedy_casks"`  // auto-updates | all | none
 	UpdateRust             bool   `toml:"update_rust"`
 	UpdateUVTools          bool   `toml:"update_uv_tools"`
 	UpdatePipx             bool   `toml:"update_pipx"`
@@ -86,6 +89,7 @@ type Config struct {
 	UpdateMAS              bool   `toml:"update_mas"`
 	UpdateMASXcode         bool   `toml:"update_mas_xcode"`
 	ReportMacOS            bool   `toml:"report_macos"`
+	InstallMacOSCLT        bool   `toml:"install_macos_clt"` // opt-in rebootless Xcode CLT install (interactive only)
 	AuditUnmanagedApps     bool   `toml:"audit_unmanaged_apps"`
 	CheckSparkleUpdates    bool   `toml:"check_sparkle_updates"`
 	AutoDiscoverEcosystems bool   `toml:"auto_discover_ecosystems"`
@@ -111,6 +115,7 @@ type Config struct {
 	BrandIcon          string         `toml:"brand_icon"`           // "sparkle" | "bolt" | "rocket" | "fire" | "apple" | "terminal"
 	PreferTouchID      bool           `toml:"prefer_touchid"`       // default true: Touch ID first, password fallback
 	DeferRunningApps   bool           `toml:"defer_running_apps"`   // pre-fetch & defer open GUI casks instead of killing active apps
+	DeferMajorCasks    bool           `toml:"defer_major_casks"`    // opt-in: defer major-version GUI casks for manual review
 	AutoRetryTransient bool           `toml:"auto_retry_transient"` // auto-retry transient network/HTTP/lock errors once with backoff
 	AutoRemoveOrphans  bool           `toml:"auto_remove_orphans"`  // opt-in brew autoremove in housekeeping
 	AutoExit           bool           `toml:"auto_exit"`            // default false: transition into Interactive Report on finish
@@ -140,6 +145,7 @@ type Config struct {
 	IgnoreCasks   []string     `toml:"ignore_casks"`
 	IgnoreGoTools []string     `toml:"ignore_go_tools"`
 	IgnoreApps    []string     `toml:"ignore_apps"`
+	IgnoreMAS     []string     `toml:"ignore_mas"`
 	CustomSteps   []CustomStep `toml:"custom_steps"`
 }
 
@@ -148,7 +154,7 @@ func Default() *Config {
 	return &Config{
 		NodeChannel:            "lts",
 		NvmPruneOld:            false,
-		GreedyCasks:            "all",
+		GreedyCasks:            "auto-updates",
 		UpdateRust:             true,
 		UpdateUVTools:          true,
 		UpdatePipx:             true,
@@ -182,6 +188,7 @@ func Default() *Config {
 		BrandIcon:          "sparkle",
 		PreferTouchID:      true,
 		DeferRunningApps:   true,
+		DeferMajorCasks:    false,
 		AutoRetryTransient: true,
 		AutoRemoveOrphans:  false,
 		Notify:             true,
@@ -280,6 +287,8 @@ func (c *Config) applyEnv() {
 	envBool("UPDATE_MAS", &c.UpdateMAS)
 	envBool("MACUP_MAS_XCODE", &c.UpdateMASXcode)
 	envBool("REPORT_MACOS", &c.ReportMacOS)
+	envBool("MACUP_INSTALL_CLT", &c.InstallMacOSCLT)
+	envBool("MACUP_DEFER_MAJOR_CASKS", &c.DeferMajorCasks)
 	envBool("MACUP_SKIP_DOCKER", &c.SkipDocker)
 	envStr("CONTAINER_FILTER", &c.ContainerFilter)
 	envStr("SUPABASE_FILTER", &c.SupabaseFilter)
@@ -338,8 +347,10 @@ func (c *Config) normalize() {
 	if c.MaxParallelSteps < 1 {
 		c.MaxParallelSteps = 8
 	}
-	if c.StallSec < 10 {
+	if c.StallSec < 0 {
 		c.StallSec = 120
+	} else if c.StallSec > 0 && c.StallSec < 10 {
+		c.StallSec = 10
 	}
 	if c.UVPruneTimeoutSec < 5 {
 		c.UVPruneTimeoutSec = 90
@@ -376,9 +387,8 @@ func (c *Config) normalize() {
 	if c.NodeChannel != "current" {
 		c.NodeChannel = "lts"
 	}
-	if c.GreedyCasks != "none" {
-		c.GreedyCasks = "all"
-	}
+	c.GreedyCasks = NormalizeGreedyCasks(c.GreedyCasks)
+	c.Hooks.WebhookFormat = NormalizeWebhookFormat(c.Hooks.WebhookFormat)
 	if c.LogsKeep < 1 {
 		c.LogsKeep = 15
 	}
@@ -421,6 +431,28 @@ func (c *Config) normalize() {
 	}
 	if !IsValidClockHHMM(c.Schedule.QuietEnd) {
 		c.Schedule.QuietEnd = "08:00"
+	}
+}
+
+// NormalizeGreedyCasks canonicalizes greedy_casks values: "auto-updates" (default), "all", or "none".
+func NormalizeGreedyCasks(raw string) string {
+	switch strings.TrimSpace(strings.ToLower(raw)) {
+	case "none":
+		return "none"
+	case "all":
+		return "all"
+	default:
+		return "auto-updates"
+	}
+}
+
+// NormalizeWebhookFormat canonicalizes hooks.webhook_format values.
+func NormalizeWebhookFormat(raw string) string {
+	switch strings.TrimSpace(strings.ToLower(raw)) {
+	case "json", "slack", "discord", "ntfy", "pushover":
+		return strings.TrimSpace(strings.ToLower(raw))
+	default:
+		return "auto"
 	}
 }
 

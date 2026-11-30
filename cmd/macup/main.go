@@ -107,9 +107,9 @@ func runMain(args []string) int {
 	case "daemon":
 		return cmdDaemon(ctx, cfg, store, execRunner, brew, fl)
 	case "pin":
-		return cmdPin(ctx, cfg, execRunner, brew, fl, false)
+		return cmdPin(ctx, cfg, store, execRunner, brew, fl, false)
 	case "unpin":
-		return cmdPin(ctx, cfg, execRunner, brew, fl, true)
+		return cmdPin(ctx, cfg, store, execRunner, brew, fl, true)
 	case "doctor":
 		return cmdDoctor(ctx, cfg, store, execRunner, brew, fl)
 	case "audit":
@@ -233,6 +233,10 @@ func runMain(args []string) int {
 		}
 		plan, _ := store.LoadPlan()
 		rules, _ := store.LoadRules()
+		var rbHooks rollbackHookSet
+		if !fl.dryRun {
+			rbHooks = buildRollbackHooks(cfg, store, execRunner, brew, nil)
+		}
 		rec := engine.Execute(runCtx, engine.Options{
 			Steps:            steps,
 			Selected:         selected,
@@ -242,9 +246,12 @@ func runMain(args []string) int {
 			DryRun:           fl.dryRun,
 			Verbose:          fl.verbose,
 			KeepRollbackKegs: cfg.Schedule.RollbackRetentionDays > 0,
+			IncludeSnoozed:   fl.includeSnoozed,
 			Store:            store,
 			Plan:             plan,
 			Rules:            rules,
+			BeforePkgUpgrade: rbHooks.Before,
+			AfterPkgUpgrade:  rbHooks.After,
 			LogWriter:        logWriter,
 			Events:           events,
 			Shared:           shared,
@@ -306,7 +313,7 @@ func runMain(args []string) int {
 		readyCh <- rec
 	}()
 
-	autoExit := cfg.AutoExit || fl.noStay
+	autoExit := cfg.AutoExit || fl.noStay || fl.exitCode
 	if fl.stayOpen || fl.interactive {
 		autoExit = false
 	}
@@ -396,5 +403,33 @@ func runMain(args []string) int {
 	if len(runRec.Failures) > 0 {
 		return 1
 	}
+	if fl.exitCode && fl.dryRun {
+		if hasPendingDryRunUpdates(runRec) {
+			return 10
+		}
+	}
 	return 0
+}
+
+func hasPendingDryRunUpdates(rec *state.RunRecord) bool {
+	if rec == nil {
+		return false
+	}
+	if p := buildPendingFromRun(rec, "check"); p != nil && p.TotalPending > 0 {
+		return true
+	}
+	for _, st := range rec.Steps {
+		if len(st.Changes) > 0 || len(st.MacOSUpdates) > 0 || len(st.SparkleUpdates) > 0 {
+			return true
+		}
+		for _, dc := range st.DeferredCasks {
+			if !isBlockedOrSnoozedDeferred(dc) {
+				return true
+			}
+		}
+		if st.ID == "mas" && len(st.Details) > 0 {
+			return true
+		}
+	}
+	return false
 }

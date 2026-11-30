@@ -64,7 +64,7 @@ type BatchAdoptExecResult struct {
 }
 
 func detectRunningAppNames() map[string]bool {
-	out, err := exec.Command("ps", "-axo", "comm=").Output()
+	out, err := exec.Command("/bin/ps", "-axo", "comm=").Output()
 	if err != nil {
 		return nil
 	}
@@ -116,6 +116,45 @@ func (m *ReportModel) ensureHistoryLoadedCmd() tea.Cmd {
 	}
 }
 
+func isAppMDM(a state.UnmanagedApp) bool {
+	return a.MDMManaged || strings.EqualFold(strings.TrimSpace(a.UpdateSource), "mdm")
+}
+
+func (m ReportModel) isAppAdoptable(a state.UnmanagedApp) bool {
+	return a.HomebrewCask != "" && !isAppMDM(a) && !m.appsAdopted[a.HomebrewCask]
+}
+
+func (m ReportModel) appsTableAvailRows(viewH, appCount int) int {
+	if appCount > 0 && viewH >= 10 {
+		return maxInt(1, viewH-6)
+	}
+	return maxInt(1, viewH-4)
+}
+
+func formatAppSource(a state.UnmanagedApp) string {
+	if isAppMDM(a) {
+		return "mdm"
+	}
+	switch strings.ToLower(strings.TrimSpace(a.UpdateSource)) {
+	case "sparkle":
+		return "sparkle"
+	case "electron":
+		return "electron"
+	case "brew-catalog":
+		return "brew-cat"
+	case "setapp":
+		return "setapp"
+	case "jetbrains":
+		return "jetbrains"
+	case "squirrel":
+		return "squirrel"
+	case "", "none", "untracked":
+		return "untracked"
+	default:
+		return strings.ToLower(strings.TrimSpace(a.UpdateSource))
+	}
+}
+
 func (m ReportModel) filteredApps() []state.UnmanagedApp {
 	q := strings.ToLower(strings.TrimSpace(m.query))
 	var out []state.UnmanagedApp
@@ -123,15 +162,15 @@ func (m ReportModel) filteredApps() []state.UnmanagedApp {
 		adopted := m.appsAdopted[a.HomebrewCask] && a.HomebrewCask != ""
 		switch m.appsFilter {
 		case appsFilterOutdated:
-			if !a.Outdated || adopted {
+			if !a.Outdated || adopted || isAppMDM(a) {
 				continue
 			}
 		case appsFilterAdoptable:
-			if a.HomebrewCask == "" || adopted {
+			if !m.isAppAdoptable(a) {
 				continue
 			}
 		}
-		if q != "" && !strings.Contains(strings.ToLower(a.Name+" "+a.HomebrewCask), q) {
+		if q != "" && !strings.Contains(strings.ToLower(a.Name+" "+a.HomebrewCask+" "+formatAppSource(a)), q) {
 			continue
 		}
 		out = append(out, a)
@@ -142,7 +181,7 @@ func (m ReportModel) filteredApps() []state.UnmanagedApp {
 func (m ReportModel) selectedAppTargets() []AdoptTarget {
 	var out []AdoptTarget
 	for _, a := range m.appsList {
-		if a.HomebrewCask != "" && m.appsSelected[a.HomebrewCask] && !m.appsAdopted[a.HomebrewCask] {
+		if m.isAppAdoptable(a) && m.appsSelected[a.HomebrewCask] {
 			out = append(out, AdoptTarget{
 				AppName:  a.Name,
 				Cask:     a.HomebrewCask,
@@ -157,7 +196,10 @@ func (m ReportModel) buildAppsApproveConfirm(apps []state.UnmanagedApp) (ReportM
 	targets := m.selectedAppTargets()
 	if len(targets) == 0 && m.appsCursor >= 0 && m.appsCursor < len(apps) {
 		a := apps[m.appsCursor]
-		if a.HomebrewCask != "" && !m.appsAdopted[a.HomebrewCask] {
+		if isAppMDM(a) {
+			return m, m.setToast("Managed by MDM/IT — skipping Homebrew adoption", false)
+		}
+		if m.isAppAdoptable(a) {
 			targets = []AdoptTarget{{AppName: a.Name, Cask: a.HomebrewCask, Outdated: a.Outdated}}
 		}
 	}
@@ -201,7 +243,8 @@ func (m ReportModel) buildAppsApproveConfirm(apps []state.UnmanagedApp) (ReportM
 func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	apps := m.filteredApps()
 	key := msg.String()
-	availRows := maxInt(4, m.bodyHeight()-6)
+	viewH := maxInt(4, m.bodyHeight()-CardChromeRows(m.theme))
+	availRows := m.appsTableAvailRows(viewH, len(apps))
 	if moveCursor(&m.appsCursor, len(apps), key) {
 		m.appsScroll = keepCursorVisible(m.appsCursor, m.appsScroll, availRows)
 		return m, nil
@@ -216,7 +259,10 @@ func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case " ":
 		if m.appsCursor >= 0 && m.appsCursor < len(apps) {
 			a := apps[m.appsCursor]
-			if a.HomebrewCask != "" && !m.appsAdopted[a.HomebrewCask] {
+			if isAppMDM(a) {
+				return m, m.setToast("Managed by MDM/IT — skipping Homebrew adoption", false)
+			}
+			if m.isAppAdoptable(a) {
 				m.appsSelected[a.HomebrewCask] = !m.appsSelected[a.HomebrewCask]
 			}
 		}
@@ -228,7 +274,10 @@ func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if m.appsCursor >= 0 && m.appsCursor < len(apps) {
 			a := apps[m.appsCursor]
-			if a.HomebrewCask != "" && !m.appsAdopted[a.HomebrewCask] {
+			if isAppMDM(a) {
+				return m, m.setToast("Managed by MDM/IT — skipping Homebrew adoption", false)
+			}
+			if m.isAppAdoptable(a) {
 				m.appsSelected[a.HomebrewCask] = !m.appsSelected[a.HomebrewCask]
 			}
 		}
@@ -236,7 +285,7 @@ func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		allSel := true
 		hasAny := false
 		for _, a := range apps {
-			if a.HomebrewCask != "" && !m.appsAdopted[a.HomebrewCask] {
+			if m.isAppAdoptable(a) {
 				hasAny = true
 				if !m.appsSelected[a.HomebrewCask] {
 					allSel = false
@@ -245,7 +294,7 @@ func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if hasAny {
 			for _, a := range apps {
-				if a.HomebrewCask != "" && !m.appsAdopted[a.HomebrewCask] {
+				if m.isAppAdoptable(a) {
 					m.appsSelected[a.HomebrewCask] = !allSel
 				}
 			}
@@ -255,6 +304,9 @@ func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "t":
 		if m.appsCursor >= 0 && m.appsCursor < len(apps) {
 			a := apps[m.appsCursor]
+			if isAppMDM(a) {
+				return m, m.setToast("Managed by MDM/IT — policy disabled", false)
+			}
 			kind, name := "app", a.Name
 			if a.HomebrewCask != "" {
 				kind, name = "cask", a.HomebrewCask
@@ -273,12 +325,18 @@ func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "p":
 		if m.appsCursor >= 0 && m.appsCursor < len(apps) {
 			a := apps[m.appsCursor]
+			if isAppMDM(a) {
+				return m, m.setToast("Managed by MDM/IT — already excluded from upgrades", false)
+			}
 			return m, m.startUnifiedPinPrompt("app", "Apps", a.Name)
 		}
 	case "y":
-		if m.appsCursor >= 0 && m.appsCursor < len(apps) && apps[m.appsCursor].HomebrewCask != "" {
-			cmd := "macup adopt --force " + apps[m.appsCursor].HomebrewCask
-			return m, copyToClipboardCmd(cmd, "✔ Copied: "+cmd)
+		if m.appsCursor >= 0 && m.appsCursor < len(apps) {
+			a := apps[m.appsCursor]
+			if !isAppMDM(a) && a.HomebrewCask != "" {
+				cmd := "macup adopt --force " + a.HomebrewCask
+				return m, copyToClipboardCmd(cmd, "✔ Copied: "+cmd)
+			}
 		}
 	}
 	return m, nil
@@ -309,10 +367,10 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 			continue
 		}
 		unmanagedN++
-		if a.HomebrewCask != "" {
+		if m.isAppAdoptable(a) {
 			adoptableN++
 		}
-		if a.Outdated {
+		if a.Outdated && !isAppMDM(a) {
 			outdatedN++
 		}
 	}
@@ -329,54 +387,66 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 	if m.query != "" && !m.searching {
 		filterTxt += "  " + m.theme.Yellow.Render(fmt.Sprintf("%s %q", ic.Search, m.query))
 	}
-	cta := m.theme.Dim.Render("Space select · a approve & update")
+	cta := ""
 	if len(selTargets) > 0 {
-		cta = m.theme.RenderPill(fmt.Sprintf("Enter/a  Approve & Update (%d)", len(selTargets)), m.theme.PillOK)
+		if iw >= 76 {
+			cta = m.theme.RenderPill(fmt.Sprintf("Enter/a  Approve & Update (%d)", len(selTargets)), m.theme.PillOK)
+		} else {
+			cta = m.theme.RenderPill(fmt.Sprintf("Approve (%d)", len(selTargets)), m.theme.PillOK)
+		}
+	} else if adoptableN > 0 && iw >= 78 {
+		cta = m.theme.Dim.Render("Space select · a approve & update")
 	}
-	lines = append(lines, FitLineLeftRight(filterTxt, cta, iw))
+	if cta != "" {
+		lines = append(lines, FitLineLeftRight(filterTxt, cta, iw))
+	} else {
+		lines = append(lines, TruncateStyled(filterTxt, iw, ascii))
+	}
 	lines = append(lines, "")
 
-	// Responsive columns: hide Installed version on <80 cols so rows NEVER wrap!
-	showVer := w >= BPNarrow
+	// Responsive 5 / 4 / 3 columns: Standard (>=94) 5-col, Narrow (80-93) 4-col, Compact (<80) 3-col!
+	showVer := w >= BPStandard
+	showSrc := w >= BPNarrow
 	boxColW := lipgloss.Width(ic.Checked)
 	if boxColW < 1 {
 		boxColW = 1
 	}
 	prefixW := 2 + boxColW + 2 // focusBar/spaces + box + 2 spaces
 
-	var nameW, verW, spW, caskW int
-	if showVer {
-		availCols := iw - prefixW - 6 // 3 double-space gaps
-		nameW = availCols * 38 / 100
-		verW = availCols * 15 / 100
-		spW = availCols * 19 / 100
-		if nameW < 16 {
-			nameW = 16
-		}
-		if verW < 8 {
-			verW = 8
-		}
-		if spW < 11 {
-			spW = 11
-		}
-		caskW = maxInt(10, availCols-nameW-verW-spW)
+	var nameW, verW, srcW, spW, caskW int
+	switch {
+	case showVer && showSrc:
+		availCols := iw - prefixW - 8 // 4 double-space gaps
+		nameW = maxInt(16, availCols*31/100)
+		verW = maxInt(8, availCols*12/100)
+		srcW = maxInt(9, availCols*13/100)
+		spW = maxInt(12, availCols*19/100)
+		caskW = maxInt(10, availCols-nameW-verW-srcW-spW)
 		hdr := strings.Repeat(" ", prefixW) +
 			PadRightRunes("APPLICATION", nameW, ascii) + "  " +
 			PadRightRunes("INSTALLED", verW, ascii) + "  " +
+			PadRightRunes("SOURCE", srcW, ascii) + "  " +
 			PadRightRunes("UPDATE", spW, ascii) + "  " +
 			PadRightRunes("HOMEBREW CASK", caskW, ascii)
 		lines = append(lines, m.theme.Subtle.Render(hdr))
 		lines = append(lines, RenderHairline(m.theme, iw))
-	} else {
+	case showSrc:
+		availCols := iw - prefixW - 6 // 3 double-space gaps
+		nameW = maxInt(15, availCols*36/100)
+		srcW = maxInt(9, availCols*15/100)
+		spW = maxInt(11, availCols*22/100)
+		caskW = maxInt(10, availCols-nameW-srcW-spW)
+		hdr := strings.Repeat(" ", prefixW) +
+			PadRightRunes("APPLICATION", nameW, ascii) + "  " +
+			PadRightRunes("SOURCE", srcW, ascii) + "  " +
+			PadRightRunes("UPDATE", spW, ascii) + "  " +
+			PadRightRunes("HOMEBREW CASK", caskW, ascii)
+		lines = append(lines, m.theme.Subtle.Render(hdr))
+		lines = append(lines, RenderHairline(m.theme, iw))
+	default:
 		availCols := iw - prefixW - 4 // 2 double-space gaps
-		nameW = availCols * 44 / 100
-		spW = availCols * 24 / 100
-		if nameW < 14 {
-			nameW = 14
-		}
-		if spW < 10 {
-			spW = 10
-		}
+		nameW = maxInt(14, availCols*44/100)
+		spW = maxInt(10, availCols*24/100)
 		caskW = maxInt(10, availCols-nameW-spW)
 		hdr := strings.Repeat(" ", prefixW) +
 			PadRightRunes("APPLICATION", nameW, ascii) + "  " +
@@ -389,14 +459,17 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 	var rowLines []string
 	for i, a := range apps {
 		sel := i == m.appsCursor
+		mdm := isAppMDM(a)
 		adopted := a.HomebrewCask != "" && m.appsAdopted[a.HomebrewCask]
-		checked := a.HomebrewCask != "" && m.appsSelected[a.HomebrewCask] && !adopted
+		checked := m.isAppAdoptable(a) && m.appsSelected[a.HomebrewCask]
 
-		// Distinct iconography for Adopted (green OK) vs Selected (cyan Checked) vs Adoptable (subtle Unchecked).
+		// Distinct iconography: Adopted (green OK), MDM (lock), Unmatched (dot), Selected (cyan Checked), Adoptable (Unchecked).
 		var box string
 		switch {
 		case adopted:
 			box = m.theme.GreenBold.Render(PadRightRunes(ic.StatusOK, boxColW, ascii))
+		case mdm:
+			box = m.theme.Subtle.Render(PadRightRunes(firstIcon(ic.Lock, ic.StatusPending), boxColW, ascii))
 		case a.HomebrewCask == "":
 			box = m.theme.Subtle.Render(PadRightRunes(ic.StatusPending, boxColW, ascii))
 		case checked:
@@ -406,62 +479,109 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 		}
 
 		nmSty := m.theme.Bold
-		if adopted {
+		if adopted || mdm {
 			nmSty = m.theme.Dim
 		}
 		isOpen := m.appsRunning[strings.ToLower(a.Name)] && !adopted
+		// Strict max 1 inline tag inside APPLICATION: mdm (only when SOURCE col hidden) > rosetta > open.
+		inlineLbl := ""
+		inlineSty := m.theme.PillTag
+		switch {
+		case mdm && !showSrc:
+			inlineLbl = "mdm"
+		case a.RosettaOnly && !adopted:
+			inlineLbl = "rosetta"
+			inlineSty = m.theme.PillSoftWarn
+		case isOpen:
+			inlineLbl = "open"
+		}
 		var nameCell string
-		if isOpen && m.theme.Mode == ModeColor && nameW >= 18 {
-			openTag := m.theme.RenderPill("open", m.theme.PillTag)
-			maxNm := maxInt(8, nameW-lipgloss.Width(openTag)-2)
-			nameCell = PadRightStyled(nmSty.Render(ClipRunes(SanitizeText(a.Name, ascii), maxNm, ascii))+"  "+openTag, nameW)
-		} else {
+		if inlineLbl != "" && m.theme.Mode == ModeColor {
+			tag := m.theme.RenderPill(inlineLbl, inlineSty)
+			tagW := lipgloss.Width(tag)
+			if nameW >= tagW+10 {
+				maxNm := maxInt(6, nameW-tagW-2)
+				nameCell = PadRightStyled(nmSty.Render(ClipRunes(SanitizeText(a.Name, ascii), maxNm, ascii))+"  "+tag, nameW)
+			}
+		}
+		if nameCell == "" {
 			nameDisp := a.Name
-			if isOpen {
-				nameDisp += " (open)"
+			if inlineLbl != "" {
+				nameDisp += " (" + inlineLbl + ")"
 			}
 			nameCell = nmSty.Render(PadRightRunes(SanitizeText(nameDisp, ascii), nameW, ascii))
 		}
 
-		spRaw := "—"
+		srcRaw := formatAppSource(a)
+		var srcCell string
+		if showSrc {
+			srcSty := m.theme.Subtle
+			switch srcRaw {
+			case "sparkle", "electron", "brew-cat":
+				srcSty = m.theme.Dim
+			case "mdm":
+				srcSty = m.theme.Subtle
+			}
+			srcCell = srcSty.Render(PadRightRunes(SanitizeText(srcRaw, ascii), srcW, ascii))
+		}
+
+		spRaw := "manual"
 		spSty := m.theme.Subtle
-		if adopted {
+		switch {
+		case adopted:
 			spRaw = IconPrefix(ic.StatusOK, "auto-updates")
 			spSty = m.theme.Green
-		} else if a.Outdated && a.Latest != "" {
+		case mdm:
+			spRaw = "managed"
+			spSty = m.theme.Dim
+		case a.Outdated && a.Latest != "":
 			spRaw = IconPrefix(ic.Arrow, a.Latest)
+			if a.RosettaOnly && a.ARM64CaskAvailable && spW >= lipgloss.Width(spRaw)+6 {
+				spRaw += " arm64"
+			}
 			spSty = m.theme.YellowB
-		} else if a.Latest != "" {
+		case a.RosettaOnly && a.ARM64CaskAvailable:
+			spRaw = IconPrefix(ic.Arrow, "arm64")
+			spSty = m.theme.CyanBold
+		case a.Latest != "":
 			spRaw = "latest"
 			spSty = m.theme.Green
-		} else if a.UpdateSource != "" && a.UpdateSource != "none" && a.UpdateSource != "sparkle" {
-			spRaw = a.UpdateSource
-		} else if a.HasSparkle {
+		case a.HasSparkle:
 			spRaw = "no feed"
+		default:
+			if !showSrc && srcRaw != "untracked" {
+				spRaw = srcRaw
+			}
 		}
 		spCell := spSty.Render(PadRightRunes(SanitizeText(spRaw, ascii), spW, ascii))
 
 		caskRaw := "—"
 		caskSty := m.theme.Subtle
-		if a.HomebrewCask != "" {
+		if a.HomebrewCask != "" && !mdm {
 			caskRaw = a.HomebrewCask
 			caskSty = m.theme.Cyan
+		} else if a.HomebrewCask != "" && mdm {
+			caskRaw = a.HomebrewCask
+			caskSty = m.theme.Subtle
 		}
 		caskCell := caskSty.Render(PadRightRunes(SanitizeText(caskRaw, ascii), caskW, ascii))
 
 		var core string
-		if showVer {
-			core = fmt.Sprintf("%s  %s  %s  %s  %s",
+		switch {
+		case showVer && showSrc:
+			core = fmt.Sprintf("%s  %s  %s  %s  %s  %s",
 				box,
 				nameCell,
 				m.theme.Dim.Render(PadRightRunes(SanitizeText(a.Version, ascii), verW, ascii)),
-				spCell, caskCell,
+				srcCell, spCell, caskCell,
 			)
-		} else {
+		case showSrc:
+			core = fmt.Sprintf("%s  %s  %s  %s  %s",
+				box, nameCell, srcCell, spCell, caskCell,
+			)
+		default:
 			core = fmt.Sprintf("%s  %s  %s  %s",
-				box,
-				nameCell,
-				spCell, caskCell,
+				box, nameCell, spCell, caskCell,
 			)
 		}
 		if sel {
@@ -482,9 +602,43 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 		rowLines = append(rowLines, m.theme.Dim.Render(msg))
 	}
 
-	availRows := maxInt(4, viewH-4)
+	availRows := m.appsTableAvailRows(viewH, len(apps))
 	scroll := keepCursorVisible(m.appsCursor, m.appsScroll, availRows)
 	lines = append(lines, slicePlain(rowLines, scroll, availRows)...)
+
+	// 1-line bottom Selected App Inspector strip (path + Rosetta ARM64 / MDM context).
+	if len(apps) > 0 && viewH >= 10 && m.appsCursor >= 0 && m.appsCursor < len(apps) {
+		cur := apps[m.appsCursor]
+		lines = append(lines, RenderHairline(m.theme, iw))
+		pathTxt := state.ShortPath(cur.Path)
+		if pathTxt == "" {
+			pathTxt = cur.Name
+		}
+		finderCue := ""
+		if cur.Path != "" {
+			finderCue = " · [o] Finder"
+		}
+		var note string
+		switch {
+		case isAppMDM(cur):
+			note = m.theme.Subtle.Render("Managed by MDM/IT (read-only)")
+		case cur.RosettaOnly && cur.ARM64CaskAvailable && cur.HomebrewCask != "":
+			if iw >= 64 {
+				note = m.theme.Cyan.Render("native ARM64: macup adopt --force " + cur.HomebrewCask)
+			} else {
+				note = m.theme.Cyan.Render("ARM64 cask: [a] adopt")
+			}
+		case cur.RosettaOnly:
+			note = m.theme.Yellow.Render("Intel x86_64 binary (Rosetta 2)")
+		case cur.HomebrewCask != "":
+			note = m.theme.Dim.Render(SanitizeText("cask: "+cur.HomebrewCask+finderCue, ascii))
+		default:
+			note = m.theme.Dim.Render(SanitizeText("source: "+formatAppSource(cur)+finderCue, ascii))
+		}
+		leftW := maxInt(14, iw-lipgloss.Width(note)-3)
+		left := m.theme.Subtle.Render("Path: ") + m.theme.Dim.Render(ClipRunes(SanitizeText(pathTxt, ascii), maxInt(8, leftW-6), ascii))
+		lines = append(lines, FitLineLeftRight(left, note, iw))
+	}
 
 	meta := fmt.Sprintf("%d unmanaged · %d adoptable", unmanagedN, adoptableN)
 	if m.searching {

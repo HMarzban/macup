@@ -101,6 +101,7 @@ type DeferredCask struct {
 	RiskTags        []RiskTag `json:"risk_tags,omitempty"`
 	DependentsCount int       `json:"dependents_count,omitempty"`
 	Replacement     string    `json:"replacement,omitempty"`
+	MinMacOS        string    `json:"min_macos,omitempty"`
 }
 
 // EffectiveKind returns "formula" when explicitly marked as a formula, else "cask".
@@ -137,10 +138,12 @@ type HealthEntry struct {
 
 type MacOSUpdate struct {
 	Name    string `json:"name"`
+	Label   string `json:"label,omitempty"`
 	Version string `json:"version"`
 	SizeKiB int64  `json:"size_kib"`
 	Restart bool   `json:"restart"`
 	IsCLT   bool   `json:"is_clt,omitempty"`
+	IsBSI   bool   `json:"is_bsi,omitempty"`
 }
 
 type SparkleUpdate struct {
@@ -154,17 +157,20 @@ type SparkleUpdate struct {
 }
 
 type UnmanagedApp struct {
-	Name         string `json:"name"`
-	Path         string `json:"path"`
-	BundleID     string `json:"bundle_id,omitempty"`
-	Version      string `json:"version,omitempty"`
-	HasSparkle   bool   `json:"has_sparkle"`
-	FeedURL      string `json:"feed_url,omitempty"`
-	DownloadURL  string `json:"download_url,omitempty"`
-	UpdateSource string `json:"update_source,omitempty"` // sparkle | electron | brew-catalog | squirrel | setapp | jetbrains | none
-	Latest       string `json:"latest,omitempty"`
-	Outdated     bool   `json:"outdated"`
-	HomebrewCask string `json:"homebrew_cask,omitempty"`
+	Name               string `json:"name"`
+	Path               string `json:"path"`
+	BundleID           string `json:"bundle_id,omitempty"`
+	Version            string `json:"version,omitempty"`
+	HasSparkle         bool   `json:"has_sparkle"`
+	FeedURL            string `json:"feed_url,omitempty"`
+	DownloadURL        string `json:"download_url,omitempty"`
+	UpdateSource       string `json:"update_source,omitempty"` // sparkle | electron | brew-catalog | squirrel | setapp | jetbrains | mdm | untracked
+	Latest             string `json:"latest,omitempty"`
+	Outdated           bool   `json:"outdated"`
+	HomebrewCask       string `json:"homebrew_cask,omitempty"`
+	MDMManaged         bool   `json:"mdm_managed,omitempty"`
+	RosettaOnly        bool   `json:"rosetta_only,omitempty"`
+	ARM64CaskAvailable bool   `json:"arm64_cask_available,omitempty"`
 }
 
 type StepRecord struct {

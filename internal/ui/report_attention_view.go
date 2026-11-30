@@ -16,6 +16,15 @@ func (m ReportModel) attentionItemGlyph(it AttentionItem) (string, lipgloss.Styl
 	if it.Snoozed {
 		return firstIcon(ic.Snooze, ic.StatusDeferred), m.theme.Subtle
 	}
+	if it.TeamIDMismatch {
+		return firstIcon(ic.Blocked, ic.StatusFail), m.theme.RedBold
+	}
+	if it.MDMManaged {
+		return firstIcon(ic.Lock, ic.StatusDeferred), m.theme.Subtle
+	}
+	if it.MinMacOS != "" {
+		return firstIcon(ic.Blocked, ic.StatusDeferred), m.theme.Dim
+	}
 	switch it.Kind {
 	case AttnFail:
 		return ic.StatusFail, m.theme.RedBold
@@ -30,10 +39,42 @@ func (m ReportModel) attentionItemGlyph(it AttentionItem) (string, lipgloss.Styl
 	}
 }
 
+func (m ReportModel) attentionRowTag(it AttentionItem) string {
+	switch {
+	case it.Snoozed:
+		return m.theme.RenderPill("snoozed", m.theme.PillTag)
+	case it.TeamIDMismatch:
+		return m.theme.RenderPill("team-id!", m.theme.PillSoftDanger)
+	case it.ErrorTag == "sha256!":
+		return m.theme.RenderPill("sha256!", m.theme.PillSoftDanger)
+	case it.IsBSI:
+		return m.theme.RenderPill("BSI", m.theme.PillSoftDanger)
+	case it.ErrorTag == "http 403":
+		return m.theme.RenderPill("http 403", m.theme.PillSoftWarn)
+	case it.AutoRolledBack:
+		return m.theme.RenderPill("rolled-back", m.theme.PillSoftWarn)
+	case it.Replacement != "":
+		return m.theme.RenderPill("deprecated", m.theme.PillSoftWarn)
+	case it.MinMacOS != "":
+		return m.theme.RenderPill(it.MinMacOS, m.theme.PillTag)
+	case it.MDMManaged:
+		return m.theme.RenderPill("mdm", m.theme.PillTag)
+	case it.RiskTier == state.RiskHigh && it.Kind == AttnDeferred && state.IsMajorBump(it.OldVer, it.NewVer):
+		return m.theme.RenderPill("MAJOR", m.theme.PillSoftDanger)
+	case it.IsCLT:
+		return m.theme.RenderPill("CLT", m.theme.PillInfo)
+	case it.Kind == AttnDeferred && it.Cached:
+		return m.theme.RenderPill("cached", m.theme.PillTag)
+	default:
+		return ""
+	}
+}
+
 // buildNarrowAttentionLines renders the <94-col accordion and returns the exact lineToItem index
 // so mouse clicks on multi-line expanded rows always target the right item.
 func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (lines []string, curLineIdx int, lineToItem []int) {
 	ascii := m.theme.IsASCII()
+	ic := m.theme.Icons
 	iw := CardInnerWidth(w, m.theme)
 	cur := m.attnCursor
 	if cur >= len(items) && len(items) > 0 {
@@ -45,10 +86,27 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 			curLineIdx = len(lines)
 		}
 		g, gs := m.attentionItemGlyph(it)
-		core := gs.Render(g) + " " + ClipRunes(SanitizeText(it.Title, ascii), iw-6, ascii)
+		rowTag := m.attentionRowTag(it)
+		tagW := lipgloss.Width(rowTag)
+		maxTitle := iw - 6 - tagW
+		if tagW > 0 {
+			maxTitle -= 2
+		}
+		if maxTitle < 12 {
+			rowTag = ""
+			maxTitle = iw - 6
+		}
+		core := gs.Render(g) + " " + ClipRunes(SanitizeText(it.Title, ascii), maxTitle, ascii)
+		if rowTag != "" {
+			core = FitLineLeftRight(core, rowTag, maxInt(16, iw-2))
+		}
 		if sel {
 			lines = append(lines, m.theme.RenderHighlightRow(iw, true, core))
 			lineToItem = append(lineToItem, i)
+			if it.TeamIDMismatch && !it.Resolved {
+				lines = append(lines, "    "+m.theme.RedBold.Render(ClipRunes(IconPrefix(ic.StatusFail, "SECURITY ROLLBACK — Signing identity changed"), iw-6, ascii)))
+				lineToItem = append(lineToItem, i)
+			}
 			detLines := wrapText(it.Detail, iw-6, ascii)
 			if len(detLines) > 3 {
 				detLines = detLines[:3]
@@ -62,21 +120,66 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 				lineToItem = append(lineToItem, i)
 				break
 			}
-			// 1 inline key-hint line in narrow accordion so primary actions stay discoverable.
-			hintBits := []string{"[Enter] act"}
-			if it.Kind == AttnDeferred && !it.Resolved {
-				if it.Replacement != "" {
-					hintBits = []string{"[m] migrate", "[z] snooze", "[Enter] act"}
-				} else {
-					hintBits = []string{"[u] upgrade", "[z] snooze", "[Enter] act"}
-				}
-			} else if it.Kind == AttnSparkle && it.HomebrewCask != "" && !it.Resolved {
-				hintBits = []string{"[a] adopt", "[z] snooze", "[Enter] act"}
-			} else if it.StepID != "" && !it.Resolved {
-				hintBits = []string{"[r] retry", "[l] logs", "[z] snooze"}
+			// 1 inline key-hint line in narrow accordion matching live available actions (zero dead keys).
+			var hintBits []string
+			zVerb := "[z] snooze"
+			if it.Snoozed {
+				zVerb = "[z] unsnooze"
 			}
-			lines = append(lines, "    "+m.theme.Subtle.Render(SanitizeText(strings.Join(hintBits, " · "), ascii)))
-			lineToItem = append(lineToItem, i)
+			switch {
+			case it.TeamIDMismatch && it.AutoRolledBack && m.actions.LoadRollbacks != nil && !it.Resolved:
+				hintBits = append(hintBits, "[b] rollback")
+				if it.StepID != "" && m.actions.BuildRetryExec != nil {
+					hintBits = append(hintBits, "[r] trust & retry")
+				}
+				if it.StepID != "" {
+					hintBits = append(hintBits, "[l] logs")
+				}
+			case it.AutoRolledBack && m.actions.LoadRollbacks != nil && !it.Resolved:
+				hintBits = append(hintBits, "[b] rollback")
+				if it.StepID != "" && m.actions.BuildRetryExec != nil {
+					hintBits = append(hintBits, "[r] retry")
+				}
+				if it.StepID != "" {
+					hintBits = append(hintBits, "[l] logs")
+				}
+			case it.Kind == AttnDeferred && !it.Resolved:
+				if it.MinMacOS != "" || it.MDMManaged {
+					if it.RuleKey != "" {
+						hintBits = append(hintBits, zVerb)
+					}
+					if it.StepID != "" {
+						hintBits = append(hintBits, "[l] logs")
+					}
+				} else if it.Replacement != "" {
+					hintBits = append(hintBits, "[m] migrate", zVerb)
+				} else if it.canDirectUpgrade() {
+					hintBits = append(hintBits, "[u] upgrade", zVerb)
+				}
+			case it.Kind == AttnSparkle && it.HomebrewCask != "" && !it.Resolved:
+				hintBits = append(hintBits, "[a] adopt", zVerb)
+			case it.Kind == AttnSparkle && it.DownloadURL != "" && !it.Resolved:
+				hintBits = append(hintBits, "[o] download", zVerb)
+			case it.Kind == AttnMacOS && !it.Resolved:
+				hintBits = append(hintBits, "[o] Software Update")
+				if len(it.FixCommands) > 0 {
+					hintBits = append(hintBits, "[y] copy cmd")
+				}
+			default:
+				if !it.Resolved && it.StepID != "" && m.actions.BuildRetryExec != nil {
+					hintBits = append(hintBits, "[r] retry")
+				}
+				if it.StepID != "" {
+					hintBits = append(hintBits, "[l] logs")
+				}
+				if it.RuleKey != "" {
+					hintBits = append(hintBits, zVerb)
+				}
+			}
+			if len(hintBits) > 0 {
+				lines = append(lines, "    "+m.theme.Subtle.Render(SanitizeText(strings.Join(hintBits, " · "), ascii)))
+				lineToItem = append(lineToItem, i)
+			}
 		} else {
 			lines = append(lines, "  "+core)
 			lineToItem = append(lineToItem, i)
@@ -133,18 +236,8 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 			sel := i == cur
 			glyph, gSty := m.attentionItemGlyph(it)
 
-			// At most 1 soft inline tag per row (pill hierarchy rule — zero badge spam).
-			rowTag := ""
-			switch {
-			case it.Snoozed:
-				rowTag = m.theme.RenderPill("snoozed", m.theme.PillTag)
-			case it.Replacement != "":
-				rowTag = m.theme.RenderPill("deprecated", m.theme.PillSoftWarn)
-			case it.RiskTier == state.RiskHigh && it.Kind == AttnDeferred && state.IsMajorBump(it.OldVer, it.NewVer):
-				rowTag = m.theme.RenderPill("MAJOR", m.theme.PillSoftDanger)
-			case it.Kind == AttnDeferred && it.Cached:
-				rowTag = m.theme.RenderPill("cached", m.theme.PillTag)
-			}
+			// At most 1 soft inline tag per row (strict priority hierarchy — zero badge spam).
+			rowTag := m.attentionRowTag(it)
 			tagW := lipgloss.Width(rowTag)
 			maxTitle := lInner - 6 - tagW
 			if tagW > 0 {
@@ -188,6 +281,10 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 				rightLines = append(rightLines, m.theme.Dim.Render(selItem.ResolvedNote))
 			}
 			rightLines = append(rightLines, "")
+		} else if selItem.TeamIDMismatch {
+			rightLines = append(rightLines, m.theme.RedBold.Render(IconPrefix(ic.StatusFail, "SECURITY ROLLBACK — Signing identity changed")))
+			rightLines = append(rightLines, m.theme.Dim.Render(ClipRunes("Previous signed bundle restored automatically; TCC grants preserved.", rInner, ascii)))
+			rightLines = append(rightLines, "")
 		} else if selItem.Snoozed {
 			rightLines = append(rightLines, m.theme.Dim.Render(IconPrefix(ic.Snooze, fallbackStr(selItem.SnoozeNote, "SNOOZED"))))
 			rightLines = append(rightLines, "")
@@ -198,13 +295,40 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 		if selItem.PackageKind != "" {
 			stepLine += m.theme.Subtle.Render(SanitizeText("  ·  ", ascii)) + m.theme.Dim.Render(selItem.PackageKind)
 		}
-		if selItem.Kind == AttnDeferred && selItem.Cached && m.theme.Mode == ModeColor {
-			stepLine += m.theme.Subtle.Render("  ·  ") + m.theme.RenderPill("cached", m.theme.PillSoftOK)
+		if selItem.Kind == AttnDeferred && selItem.Cached && selItem.MinMacOS == "" && !selItem.MDMManaged {
+			stepLine += m.theme.Subtle.Render(SanitizeText("  ·  ", ascii)) + m.theme.Green.Render("cached")
 		}
 		rightLines = append(rightLines, TruncateStyled(stepLine, rInner, ascii))
 
-		// Quiet metadata line below Step: (max 2 soft tags: risk/reason + active rule + dependents if >0)
+		// Quiet metadata line below Step: strictly <= 2 soft tags + optional plain dependents count.
 		var metaTags []string
+		addMetaTag := func(lbl string, sty lipgloss.Style) {
+			if len(metaTags) < 2 {
+				metaTags = append(metaTags, m.theme.RenderPill(lbl, sty))
+			}
+		}
+		if selItem.TeamIDMismatch {
+			addMetaTag("team-id!", m.theme.PillSoftDanger)
+		}
+		if selItem.AutoRolledBack {
+			addMetaTag("rolled-back", m.theme.PillSoftWarn)
+		}
+		if selItem.ErrorTag == "sha256!" {
+			addMetaTag("sha256!", m.theme.PillSoftDanger)
+		} else if selItem.ErrorTag != "" {
+			addMetaTag(selItem.ErrorTag, m.theme.PillSoftWarn)
+		}
+		if selItem.IsBSI {
+			addMetaTag("BSI", m.theme.PillSoftDanger)
+		} else if selItem.IsCLT {
+			addMetaTag("CLT", m.theme.PillInfo)
+		}
+		if selItem.MinMacOS != "" {
+			addMetaTag(selItem.MinMacOS, m.theme.PillTag)
+		}
+		if selItem.MDMManaged {
+			addMetaTag("mdm", m.theme.PillTag)
+		}
 		if selItem.RiskTier != "" {
 			rSty := m.theme.PillTag
 			if selItem.RiskTier == state.RiskHigh {
@@ -212,14 +336,14 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 			} else if selItem.RiskTier == state.RiskMedium {
 				rSty = m.theme.PillSoftWarn
 			}
-			metaTags = append(metaTags, m.theme.RenderPill("risk:"+string(selItem.RiskTier), rSty))
+			addMetaTag("risk:"+string(selItem.RiskTier), rSty)
 		}
 		if selItem.Policy != "" && selItem.Policy != state.PolicyDefault {
 			pSty := m.theme.PillInfo
 			if selItem.Policy == state.PolicyManualOnly {
 				pSty = m.theme.PillSoftWarn
 			}
-			metaTags = append(metaTags, m.theme.RenderPill("Policy: "+string(selItem.Policy), pSty))
+			addMetaTag("Policy: "+string(selItem.Policy), pSty)
 		}
 		var metaLine string
 		if len(metaTags) > 0 {
@@ -237,59 +361,99 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 			rightLines = append(rightLines, TruncateStyled(metaLine, rInner, ascii))
 		}
 
-		// Cap wrapped detail text to 4 lines so Quick Actions are NEVER clipped on 28-row screens!
+		// Cap wrapped detail text dynamically so Quick Actions are NEVER clipped on 24-28 row screens!
 		rightLines = append(rightLines, "")
+		maxDetLines := 4
+		if viewH <= 18 {
+			maxDetLines = 2
+		} else if viewH <= 21 {
+			maxDetLines = 3
+		}
 		detWrapped := wrapText(selItem.Detail, rInner, ascii)
-		if len(detWrapped) > 4 {
-			detWrapped = detWrapped[:4]
-			detWrapped[3] = ClipRunes(detWrapped[3], maxInt(8, rInner-3), ascii)
+		if len(detWrapped) > maxDetLines {
+			detWrapped = detWrapped[:maxDetLines]
+			detWrapped[maxDetLines-1] = ClipRunes(detWrapped[maxDetLines-1], maxInt(8, rInner-3), ascii)
 		}
 		rightLines = append(rightLines, detWrapped...)
 
 		if len(selItem.FixCommands) > 0 {
 			rightLines = append(rightLines, "", m.theme.Subtle.Render("FIX COMMAND"))
-			for _, fln := range wrapText(selItem.FixCommands[0], rInner-4, ascii) {
+			fixWrapped := wrapText(selItem.FixCommands[0], rInner-4, ascii)
+			if viewH <= 18 && len(fixWrapped) > 2 {
+				fixWrapped = fixWrapped[:2]
+			}
+			for _, fln := range fixWrapped {
 				rightLines = append(rightLines, "  "+m.theme.Cyan.Render("$ "+fln))
 			}
 		}
 
 		rightLines = append(rightLines, "", m.theme.Subtle.Render("QUICK ACTIONS  ")+m.theme.Dim.Render("(Enter runs primary)"))
-		if selItem.Kind == AttnDeferred && selItem.Replacement != "" && !selItem.Resolved {
+		hasPrimary := false
+		if selItem.AutoRolledBack && m.actions.LoadRollbacks != nil && !selItem.Resolved {
+			isPri := selItem.TeamIDMismatch || (selItem.Kind != AttnDeferred && selItem.Kind != AttnSparkle && selItem.Kind != AttnMacOS)
+			if isPri {
+				hasPrimary = true
+			}
+			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("b", "Inspect rollback snapshot", isPri))
+		}
+		if selItem.Kind == AttnDeferred && selItem.Replacement != "" && !selItem.MDMManaged && !selItem.Resolved {
+			hasPrimary = true
 			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("m", "Migrate to '"+selItem.Replacement+"' safely", true))
 		}
-		if selItem.Kind == AttnDeferred && fallbackStr(selItem.PackageName, selItem.HomebrewCask) != "" && !selItem.Resolved {
+		if selItem.canDirectUpgrade() {
 			pkg := fallbackStr(selItem.PackageName, selItem.HomebrewCask)
+			isPri := !hasPrimary && selItem.Replacement == ""
+			if isPri {
+				hasPrimary = true
+			}
 			if selItem.PackageKind == "formula" {
-				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("u", "Upgrade formula '"+pkg+"' now", selItem.Replacement == ""))
+				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("u", "Upgrade formula '"+pkg+"' now", isPri))
 			} else if selItem.AppName != "" {
-				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("u", "Quit "+selItem.AppName+", upgrade cached cask & reopen", selItem.Replacement == ""))
+				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("u", "Quit "+selItem.AppName+", upgrade cached cask & reopen", isPri))
 			} else {
-				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("u", "Upgrade cached '"+pkg+"' now", selItem.Replacement == ""))
+				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("u", "Upgrade cached '"+pkg+"' now", isPri))
 			}
 		}
 		if m.digest.CachedReadyCount >= 2 {
 			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("U", fmt.Sprintf("Apply all %d cached updates", m.digest.CachedReadyCount), false))
 		}
 		if selItem.Kind == AttnSparkle && selItem.HomebrewCask != "" && !selItem.Resolved {
+			hasPrimary = true
 			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("a", "Adopt / upgrade via Homebrew Cask", true))
 		}
-		if selItem.StepID != "" && selItem.Kind != AttnMacOS && m.actions.BuildRetryExec != nil {
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("r", "Retry step '"+selItem.StepID+"' now", false))
+		if !selItem.Resolved && selItem.StepID != "" && (selItem.Kind == AttnFail || selItem.Kind == AttnWarn) && m.actions.BuildRetryExec != nil {
+			rLbl := "Retry step '" + selItem.StepID + "' now"
+			if selItem.TeamIDMismatch {
+				rLbl = "Trust vendor transfer & retry '" + selItem.StepID + "'"
+			}
+			isPri := !hasPrimary && !selItem.TeamIDMismatch
+			if isPri {
+				hasPrimary = true
+			}
+			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("r", rLbl, isPri))
 		}
 		if selItem.Kind == AttnMacOS {
+			hasPrimary = true
 			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("o", "Open macOS Software Update", true))
 		} else if selItem.Kind == AttnSparkle && selItem.DownloadURL != "" {
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("o", "Open release download", false))
+			isPri := !hasPrimary && selItem.HomebrewCask == ""
+			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("o", "Open release download", isPri))
 		}
 		if selItem.RuleKey != "" {
 			zLbl := "Snooze"
 			if selItem.Snoozed {
 				zLbl = "Unsnooze"
 			}
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("z", zLbl, false)+"  "+m.theme.RenderKeyHint("t", "Policy", false)+"  "+m.theme.RenderKeyHint("p", "Pin", false))
+			if selItem.MDMManaged {
+				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("z", zLbl, false))
+			} else {
+				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("z", zLbl, false)+"  "+m.theme.RenderKeyHint("t", "Policy", false)+"  "+m.theme.RenderKeyHint("p", "Pin", false))
+			}
 		}
-		if len(selItem.FixCommands) > 0 {
+		if len(selItem.FixCommands) > 0 && selItem.StepID != "" {
 			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("y", "Copy fix command", false)+"  "+m.theme.RenderKeyHint("l", "Logs", false))
+		} else if len(selItem.FixCommands) > 0 {
+			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("y", "Copy fix command", false))
 		} else if selItem.StepID != "" {
 			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("l", "Inspect step logs", false))
 		}

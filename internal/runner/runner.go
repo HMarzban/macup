@@ -20,15 +20,17 @@ import (
 
 // CmdSpec describes a command execution.
 type CmdSpec struct {
-	Name      string
-	Args      []string
-	Dir       string
-	Env       []string          // extra KEY=VAL entries appended to base env
-	RemoveEnv []string          // env keys to strip
-	Timeout   time.Duration     // 0 = rely on ctx only
-	Stdin     io.Reader         // nil = /dev/null
-	OnLine    func(line string) // called concurrently-safe for each output line
-	AttachTTY bool              // bind stdin/stdout/stderr to controlling tty when needed
+	Name         string
+	Args         []string
+	Dir          string
+	Env          []string          // extra KEY=VAL entries appended to base env
+	RemoveEnv    []string          // env keys to strip
+	Timeout      time.Duration     // 0 = rely on ctx only
+	StallTimeout time.Duration     // 0 = disabled; kills silent hung non-TTY processes (always off when AttachTTY)
+	DisableStall bool              // true = suppress automatic StallTimeout injection for silent installers/compilers
+	Stdin        io.Reader         // nil = /dev/null
+	OnLine       func(line string) // called concurrently-safe for each output line
+	AttachTTY    bool              // bind stdin/stdout/stderr to controlling tty when needed
 }
 
 // Result is the outcome of a command invocation.
@@ -36,6 +38,7 @@ type Result struct {
 	Output   string
 	ExitCode int
 	TimedOut bool
+	Stalled  bool
 	Err      error
 }
 
@@ -123,33 +126,68 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 		return Result{ExitCode: 127, Err: err}
 	}
 
-	// Watch context cancellation/timeout and terminate entire process group cleanly.
+	// Watch context cancellation/timeout AND optional output-stall timeout (strictly disabled when AttachTTY).
 	doneCh := make(chan struct{})
 	watchDone := make(chan struct{})
+	stallReset := make(chan struct{}, 1)
 	timedOut := false
+	stalled := false
 	var watchMu sync.Mutex
+	useStall := spec.StallTimeout > 0 && !spec.AttachTTY
 	go func() {
 		defer close(watchDone)
-		select {
-		case <-doneCh:
-			return
-		case <-runCtx.Done():
-			watchMu.Lock()
-			if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		var stallTimer *time.Timer
+		var stallC <-chan time.Time
+		if useStall {
+			stallTimer = time.NewTimer(spec.StallTimeout)
+			defer stallTimer.Stop()
+			stallC = stallTimer.C
+		}
+		for {
+			select {
+			case <-doneCh:
+				return
+			case <-stallReset:
+				if stallTimer != nil {
+					if !stallTimer.Stop() {
+						select {
+						case <-stallTimer.C:
+						default:
+						}
+					}
+					stallTimer.Reset(spec.StallTimeout)
+				}
+			case <-stallC:
+				watchMu.Lock()
 				timedOut = true
+				stalled = true
+				watchMu.Unlock()
+				killProcessGroup(cmd.Process.Pid, !spec.AttachTTY, doneCh)
+				return
+			case <-runCtx.Done():
+				watchMu.Lock()
+				if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+					timedOut = true
+				}
+				watchMu.Unlock()
+				killProcessGroup(cmd.Process.Pid, !spec.AttachTTY, doneCh)
+				return
 			}
-			watchMu.Unlock()
-			killProcessGroup(cmd.Process.Pid, !spec.AttachTTY, doneCh)
 		}
 	}()
 
 	// Stream combined stdout+stderr line by line (splitting on \r or \n), capped at 4 MiB in memory.
+	// Reset stall timer on any raw read bytes so progress output without newlines stays alive.
 	const maxCapturedBytes = 4 * 1024 * 1024
 	var buf bytes.Buffer
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
-		sc := bufio.NewScanner(pr)
+		var src io.Reader = pr
+		if useStall {
+			src = &stallResetReader{r: pr, ch: stallReset}
+		}
+		sc := bufio.NewScanner(src)
 		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		sc.Split(scanCRorLF)
 		for sc.Scan() {
@@ -179,6 +217,7 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 
 	watchMu.Lock()
 	to := timedOut
+	st := stalled
 	watchMu.Unlock()
 
 	code := 0
@@ -197,8 +236,25 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 		Output:   buf.String(),
 		ExitCode: code,
 		TimedOut: to,
+		Stalled:  st,
 		Err:      waitErr,
 	}
+}
+
+type stallResetReader struct {
+	r  io.Reader
+	ch chan<- struct{}
+}
+
+func (s *stallResetReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if n > 0 {
+		select {
+		case s.ch <- struct{}{}:
+		default:
+		}
+	}
+	return n, err
 }
 
 func killProcessGroup(pid int, isGroup bool, doneCh <-chan struct{}) {

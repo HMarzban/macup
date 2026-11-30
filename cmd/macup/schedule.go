@@ -367,7 +367,7 @@ func buildAutopilotSnapshot(ctx context.Context, cfg *config.Config, store *stat
 		Quarantined:  quarantined,
 		Pending:      pending,
 		Rules:        rules,
-		PinnedCount:  len(cfg.IgnoreCasks) + len(cfg.IgnoreApps),
+		PinnedCount:  len(cfg.IgnoreCasks) + len(cfg.IgnoreApps) + len(cfg.IgnoreGoTools) + len(cfg.IgnoreMAS),
 		NotifyPolicy: config.NormalizeNotifyPolicy(cfg.Schedule.NotifyPolicy),
 		QuietHours:   cfg.Schedule.QuietStart + "-" + cfg.Schedule.QuietEnd,
 		PlistPath:    info.PlistPath,
@@ -416,7 +416,7 @@ func runPostHooks(ctx context.Context, cfg *config.Config, r runner.Runner, rec 
 		}
 	}
 	if strings.TrimSpace(cfg.Hooks.WebhookURL) != "" {
-		if err := runner.SendWebhook(ctx, cfg.Hooks.WebhookURL, payload); err != nil {
+		if err := runner.SendWebhookWithFormat(ctx, cfg.Hooks.WebhookURL, cfg.Hooks.WebhookFormat, payload); err != nil {
 			fmt.Fprintf(os.Stderr, "macup: webhook warning: %s\n", runner.RedactSecrets(err.Error()))
 		}
 	}

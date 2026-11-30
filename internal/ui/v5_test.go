@@ -259,7 +259,8 @@ func TestV52AllNineUXUpgrades(t *testing.T) {
 		t.Fatalf("expected clicking Apps row 0 checkbox at X=6,Y=11 to toggle selection on")
 	}
 
-	// Item 3: Overlay mouse wheel scrolls Help overlay smoothly.
+	// Item 3: Overlay mouse wheel scrolls Help overlay smoothly when content exceeds viewport.
+	rm.height = 24
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
 	mod, _ = mod.Update(tea.MouseMsg{X: 20, Y: 15, Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown})
 	rm = mod.(ReportModel)
@@ -268,6 +269,7 @@ func TestV52AllNineUXUpgrades(t *testing.T) {
 	}
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	rm = mod.(ReportModel)
+	rm.height = 42
 
 	// Item 4: Glowing in-header '/' search bar on Tab 2 Changes shows live match count + Esc clear.
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
@@ -778,5 +780,63 @@ func TestSmartContextAwareFooters(t *testing.T) {
 	footHistDiff := stripANSI(rmClean.renderBottomBar(118))
 	if strings.Contains(footHistDiff, "load run") || !strings.Contains(footHistDiff, "runs list") {
 		t.Errorf("Tab 7 History diff mode should show 'runs list' and hide 'load run': %s", footHistDiff)
+	}
+
+	// 6. v6.1 Tab 3 Attention: macOS XX+ and MDM deferred items MUST hide dead [u] upgrade;
+	//    auto-rolled-back team-id! items MUST advertise [b] rollback!
+	v61Rec := &state.RunRecord{
+		Version: "6.1.0",
+		Result:  "failed",
+		Steps: []state.StepRecord{
+			{
+				ID:        "brew-upgrade",
+				ShortName: "Brew upgrade",
+				Status:    state.StatusFail,
+				Problems: []state.Problem{
+					{Severity: state.StatusFail, Message: "cursor: TeamID changed (OLD1 -> NEW2) — rolled back to previous version"},
+				},
+				DeferredCasks: []state.DeferredCask{
+					{Cask: "futureapp", Old: "1.0", New: "2.0", MinMacOS: "macOS 28+", Reason: "Requires macOS 28+"},
+					{Cask: "zoom", Old: "6.0", New: "6.1", RiskTags: []state.RiskTag{state.TagMDMManaged}, Reason: "Managed by MDM"},
+				},
+			},
+		},
+	}
+	rmV61 := NewReportModel(v61Rec, theme, 122, 36, ReportActions{
+		LoadRollbacks:  func() ([]*state.RollbackRecord, []state.QuarantineEntry) { return nil, nil },
+		BuildRetryExec: func(stepIDs []string) (tea.ExecCommand, *RetryExecResult) { return nil, nil },
+	})
+	rmV61.activeTab = tabAttention
+	rmV61.attnCursor = 0 // team-id! auto-rolled-back item pinned at index 0
+	footSec := stripANSI(rmV61.renderBottomBar(118))
+	if !strings.Contains(footSec, "rollback") {
+		t.Errorf("Tab 3 team-id! auto-rolled-back footer should advertise [b] rollback: %s", footSec)
+	}
+	if strings.Contains(footSec, "upgrade") {
+		t.Errorf("Tab 3 team-id! footer should NOT advertise upgrade: %s", footSec)
+	}
+	rmV61.attnCursor = 1 // macOS 28+ item
+	footMinOS := stripANSI(rmV61.renderBottomBar(118))
+	if strings.Contains(footMinOS, "upgrade") {
+		t.Errorf("Tab 3 macOS XX+ deferred item MUST NOT advertise dead [u] upgrade: %s", footMinOS)
+	}
+	rmV61.attnCursor = 2 // MDM item
+	footMDM := stripANSI(rmV61.renderBottomBar(118))
+	if strings.Contains(footMDM, "upgrade") || strings.Contains(footMDM, "pin") || strings.Contains(footMDM, "policy") {
+		t.Errorf("Tab 3 MDM item MUST hide upgrade/pin/policy: %s", footMDM)
+	}
+
+	// 7. v6.1 Tab 6 Apps: MDM-locked app MUST hide Space select, a approve, t policy, and p ignore!
+	mdmApps := []state.UnmanagedApp{
+		{Name: "CrowdStrike", Path: "/Applications/Falcon.app", Version: "7.0", HomebrewCask: "falcon", UpdateSource: "mdm", MDMManaged: true},
+	}
+	rmMDM := NewReportModel(cleanRec, theme, 122, 36, ReportActions{PreloadedApps: mdmApps})
+	rmMDM.activeTab = tabApps
+	rmMDM.appsCursor = 0
+	footMDMApp := stripANSI(rmMDM.renderBottomBar(118))
+	for _, dead := range []string{"select", "approve", "policy", "ignore"} {
+		if strings.Contains(footMDMApp, dead) {
+			t.Errorf("Tab 6 MDM-locked row MUST hide %q: %s", dead, footMDMApp)
+		}
 	}
 }

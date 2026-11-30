@@ -228,9 +228,6 @@ func ApplyStagedCask(
 	ds *state.DaemonState,
 	now time.Time,
 ) (applied bool, rolledBack bool, err error) {
-	if appDir == "" {
-		appDir = "/Applications"
-	}
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -241,38 +238,61 @@ func ApplyStagedCask(
 		delete(ds.StagedCasks, sc.Token)
 		return false, false, fmt.Errorf("cask %s %s is quarantined", sc.Token, sc.NewVer)
 	}
-	appPath := filepath.Join(appDir, sc.AppName)
+	var appPath string
+	if appDir == "" {
+		appDir, appPath = ResolveCaskAppPath(sc.AppName, "")
+	} else {
+		appPath = filepath.Join(appDir, sc.AppName)
+	}
 	if !isPathInsideDir(appPath, appDir) {
 		return false, false, fmt.Errorf("staged app path %q escapes %q", sc.AppName, appDir)
 	}
-	hadValidSig := CheckCodesignValid(ctx, r, appPath)
+	beforeSig := InspectAppSignature(ctx, r, appPath)
 
 	rbRec, berr := BackupCaskCoW(ctx, r, store, brewPrefix, sc.Token, appPath, sc.OldVer, sc.NewVer, retentionDays, now)
 	if berr != nil {
 		return false, false, berr
 	}
+	if rbRec != nil {
+		rbRec.TeamIDBefore = beforeSig.TeamID
+		rbRec.BundleIDBefore = beforeSig.BundleID
+	}
 
 	res := r.Run(ctx, runner.CmdSpec{
 		Name:    brewBin,
-		Args:    []string{"upgrade", "--cask", "--greedy", "--", sc.Token},
+		Args:    []string{"upgrade", "--cask", "--greedy-auto-updates", "--", sc.Token},
 		Env:     []string{"SUDO_ASKPASS=/usr/bin/false", "HOMEBREW_NO_INSTALL_CLEANUP=1"},
 		Timeout: 180 * time.Second,
 	})
 	if res.ExitCode != 0 {
 		failMsg := firstLineShort(res.Output)
-		var qEntry state.QuarantineEntry
-		if ds != nil {
-			qEntry = ds.RecordStrike(state.RuleKey("cask", sc.Token), sc.NewVer, failMsg, false, now)
-		}
 		// If brew partially broke the app bundle, restore immediately from CoW backup.
-		v := VerifyCask(ctx, r, appPath, hadValidSig)
+		v := VerifyCaskWithIdentity(ctx, r, appPath, beforeSig)
 		if v.HardFailure {
-			_ = RollbackCask(ctx, r, store, brewPrefix, appDir, rbRec, true)
+			rbErr := RollbackCask(ctx, r, store, brewPrefix, appDir, rbRec, true)
+			if rbRec != nil {
+				rbRec.TeamIDAfter = v.AfterSig.TeamID
+				rbRec.BundleIDAfter = v.AfterSig.BundleID
+				if rbErr != nil {
+					rbRec.Status = "failed"
+					rbRec.Error = v.FailureReason + "; rollback failed: " + rbErr.Error()
+				} else {
+					rbRec.Error = v.FailureReason
+				}
+				_ = store.SaveRollback(rbRec)
+			}
 			if ds != nil {
 				ds.RecordStrike(state.RuleKey("cask", sc.Token), sc.NewVer, v.FailureReason, true, now)
 				delete(ds.StagedCasks, sc.Token)
 			}
+			if rbErr != nil {
+				return false, false, fmt.Errorf("cask %s upgrade failed (%s) and rollback failed (%v) — manual restore required", sc.Token, failMsg, rbErr)
+			}
 			return false, true, fmt.Errorf("cask %s upgrade failed and rolled back: %s", sc.Token, failMsg)
+		}
+		var qEntry state.QuarantineEntry
+		if ds != nil {
+			qEntry = ds.RecordStrike(state.RuleKey("cask", sc.Token), sc.NewVer, failMsg, false, now)
 		}
 		// Clean failure without app corruption: remove unused backup & prune staged entry on quarantine.
 		if rbRec != nil {
@@ -287,12 +307,26 @@ func ApplyStagedCask(
 		return false, false, fmt.Errorf("cask %s upgrade failed: %s", sc.Token, failMsg)
 	}
 
-	v := VerifyCask(ctx, r, appPath, hadValidSig)
+	v := VerifyCaskWithIdentity(ctx, r, appPath, beforeSig)
 	if v.HardFailure {
-		_ = RollbackCask(ctx, r, store, brewPrefix, appDir, rbRec, true)
+		rbErr := RollbackCask(ctx, r, store, brewPrefix, appDir, rbRec, true)
+		if rbRec != nil {
+			rbRec.TeamIDAfter = v.AfterSig.TeamID
+			rbRec.BundleIDAfter = v.AfterSig.BundleID
+			if rbErr != nil {
+				rbRec.Status = "failed"
+				rbRec.Error = v.FailureReason + "; rollback failed: " + rbErr.Error()
+			} else {
+				rbRec.Error = v.FailureReason
+			}
+			_ = store.SaveRollback(rbRec)
+		}
 		if ds != nil {
 			ds.RecordStrike(state.RuleKey("cask", sc.Token), sc.NewVer, v.FailureReason, true, now)
 			delete(ds.StagedCasks, sc.Token)
+		}
+		if rbErr != nil {
+			return false, false, fmt.Errorf("cask %s failed health gate (%s) and rollback failed (%v) — manual restore required", sc.Token, v.FailureReason, rbErr)
 		}
 		return false, true, fmt.Errorf("cask %s failed health gate and rolled back: %s", sc.Token, v.FailureReason)
 	}

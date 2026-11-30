@@ -39,21 +39,23 @@ func (f filterMode) label() string {
 }
 
 type stepRowState struct {
-	Index     int
-	ID        string
-	ShortName string
-	Name      string
-	Lane      state.Lane
-	Status    state.Status
-	Activity  string
-	Summary   string
-	Progress  *engine.Progress
-	StartedAt time.Time
-	Duration  int
-	EstSec    int
-	Changes   int
-	Problems  []state.Problem
-	LogLines  []string
+	Index       int
+	ID          string
+	ShortName   string
+	Name        string
+	Lane        state.Lane
+	Status      state.Status
+	Activity    string
+	Summary     string
+	Progress    *engine.Progress
+	ActiveSince map[string]time.Time
+	activeLabel string
+	StartedAt   time.Time
+	Duration    int
+	EstSec      int
+	Changes     int
+	Problems    []state.Problem
+	LogLines    []string
 }
 
 type tuiPhase int
@@ -349,6 +351,9 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				r.Status = state.StatusRunning
 				r.StartedAt = time.Now()
 				r.Activity = "starting…"
+				r.Progress = nil
+				r.ActiveSince = nil
+				r.activeLabel = ""
 			}
 			m.clampCursor()
 		case engine.EventStepActivity:
@@ -358,6 +363,25 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case engine.EventStepProgress:
 			if r := m.rowByID[ev.StepID]; r != nil {
 				r.Progress = ev.Progress
+				if ev.Progress == nil || len(ev.Progress.Active) == 0 {
+					r.ActiveSince = nil
+					r.activeLabel = ""
+				} else {
+					if r.activeLabel != ev.Progress.Label {
+						r.ActiveSince = nil
+						r.activeLabel = ev.Progress.Label
+					}
+					now := time.Now()
+					next := make(map[string]time.Time, len(ev.Progress.Active))
+					for _, name := range ev.Progress.Active {
+						if ts, ok := r.ActiveSince[name]; ok {
+							next[name] = ts
+						} else {
+							next[name] = now
+						}
+					}
+					r.ActiveSince = next
+				}
 			}
 		case engine.EventStepLog:
 			if r := m.rowByID[ev.StepID]; r != nil {
@@ -374,6 +398,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				r.Changes = len(ev.Record.Changes)
 				r.Problems = ev.Record.Problems
 				r.Progress = nil
+				r.ActiveSince = nil
 			}
 			m.clampCursor()
 			doneN, selN := m.counts()

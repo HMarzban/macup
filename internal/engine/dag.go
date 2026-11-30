@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -250,6 +251,7 @@ type StepContext struct {
 	SafeMode         bool
 	MinAutonomy      Autonomy
 	KeepRollbackKegs bool
+	IncludeSnoozed   bool
 
 	mu       sync.Mutex
 	rec      *state.StepRecord
@@ -453,8 +455,26 @@ func (sc *StepContext) SetHeadline(text string) {
 	sc.mu.Unlock()
 }
 
+func isSilentInstallerCmd(spec runner.CmdSpec) bool {
+	base := filepath.Base(spec.Name)
+	switch base {
+	case "mas", "softwareupdate", "go", "sudo":
+		return true
+	case "brew":
+		for _, a := range spec.Args {
+			if a == "upgrade" || a == "install" || a == "reinstall" || a == "fetch" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // RunCmd executes a command while streaming its lines to the step log and live activity.
 func (sc *StepContext) RunCmd(ctx context.Context, spec runner.CmdSpec) runner.Result {
+	if spec.StallTimeout == 0 && !spec.DisableStall && !spec.AttachTTY && !isSilentInstallerCmd(spec) && sc.Config != nil && sc.Config.StallSec > 0 {
+		spec.StallTimeout = time.Duration(sc.Config.StallSec) * time.Second
+	}
 	origOnLine := spec.OnLine
 	spec.OnLine = func(line string) {
 		sc.Log(line)
@@ -514,7 +534,7 @@ func (sc *StepContext) RunCmdSmart(ctx context.Context, spec runner.CmdSpec) run
 	if sc.Config != nil && !sc.Config.AutoRetryTransient {
 		return res
 	}
-	if !IsTransientError(res.Output, res.TimedOut) {
+	if res.Stalled || !IsTransientError(res.Output, res.TimedOut) {
 		return res
 	}
 	sc.Log("   transient error detected; retrying once after backoff...")
@@ -541,6 +561,7 @@ type Options struct {
 	SafeMode         bool
 	MinAutonomy      Autonomy // enforced when SafeMode == true (defaults to AutonomySafe)
 	KeepRollbackKegs bool
+	IncludeSnoozed   bool
 	LogWriter        io.Writer
 	Events           chan<- Event
 	Shared           *SharedState
@@ -905,6 +926,7 @@ func runStep(ctx context.Context, st *Step, rec *state.StepRecord, opts Options,
 		SafeMode:         opts.SafeMode,
 		MinAutonomy:      reqAutonomy,
 		KeepRollbackKegs: opts.KeepRollbackKegs,
+		IncludeSnoozed:   opts.IncludeSnoozed,
 		rec:              rec,
 		emit:             emit,
 		logWrite:         writeLog,
