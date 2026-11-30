@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest a new provider, CLI command, or UX improvement for macup
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or workflow
+      description: What workflow, package manager, or pain point are you trying to solve?
+      placeholder: "e.g. I update tools via <provider> every week and currently have to run it manually outside macup."
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: How should macup handle this (CLI command, config key, TUI behavior, or Autopilot guard)?
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Environment or alternatives considered
+      description: Optional macOS version, shell/terminal, or workarounds you currently use.
+      placeholder: "e.g. macOS 15.x, Apple Silicon, Ghostty, zsh"
+    validations:
+      required: false

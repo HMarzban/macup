@@ -11,4 +11,10 @@
       <image:title>macup v6.1.0 — DAG-Parallel macOS Update Orchestrator, Autopilot &amp; Bubble Tea TUI</image:title>
     </image:image>
   </url>
+  <url>
+    <loc>https://hmarzban.github.io/macup/changelog/</loc>
+    <lastmod>2026-11-30</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
 </urlset>

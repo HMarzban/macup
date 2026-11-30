@@ -31,11 +31,14 @@ cmd/macup/               CLI entrypoint & subcommands:
                          icons, touchid, completion, exec_actions (+ _test)
 docs/                    GitHub Pages responsive single-viewport landing page (index.html,
                          styles.css, app.js — 320px–1920px, navbar Star CTA, touch swipe &
-                         mobile lightbox dock), upgraded macOS squircle app icon (favicon.svg,
-                         icon-512.png, apple-touch-icon.png), 1200x630 og-image.png, SEO/GEO
-                         files (robots.txt, sitemap.xml, llms.txt, site.webmanifest, .nojekyll),
-                         Retina README preview screenshots (preview*.png), and zero-RAM menu-bar
-                         integration scripts (docs/integrations/: SwiftBar, SketchyBar, Raycast)
+                         mobile lightbox dock), dedicated interactive changelog page
+                         (changelog/index.html, changelog.css, changelog.js — scroll-spy
+                         version rail, live search & highlighting, category filters), upgraded
+                         macOS squircle app icon (favicon.svg, icon-512.png, apple-touch-icon.png),
+                         1200x630 og-image.png, SEO/GEO files (robots.txt, sitemap.xml, llms.txt,
+                         site.webmanifest, .nojekyll), Retina README preview screenshots
+                         (preview*.png), and zero-RAM menu-bar integration scripts
+                         (docs/integrations/: SwiftBar, SketchyBar, Raycast)
 .github/workflows/       SHA-pinned CI (ci.yml), GoReleaser release (release.yml), and
                          GitHub Pages deployment (pages.yml)
 internal/
@@ -116,7 +119,7 @@ Run before every commit:
 make fmt-check                                  # verify gofmt cleanliness across cmd/ and internal/
 make vet                                        # go vet ./...
 make test                                       # go test -race -count=1 ./...
-node --check docs/app.js                        # syntax-check GitHub Pages landing page script (bump ?v= in docs/index.html when changing CSS/JS)
+node --check docs/app.js docs/changelog.js      # syntax-check GitHub Pages scripts (bump ?v= in docs/*.html when changing CSS/JS)
 wc -l cmd/macup/*.go internal/*/*.go | sort -n  # verify every .go file < 1,000 LOC
 make install && ~/.local/bin/macup --version    # atomic Apple Silicon install + provenance check
 git status --short                              # confirm clean tree & Note/ stays untracked
