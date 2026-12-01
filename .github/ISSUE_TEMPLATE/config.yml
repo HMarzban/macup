@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a Security Vulnerability (Private)
+    url: https://github.com/HMarzban/macup/security/advisories/new
+    about: Please report security issues privately via GitHub Security Advisories instead of opening a public issue.
+  - name: Questions & Ideas (GitHub Discussions)
+    url: https://github.com/HMarzban/macup/discussions
+    about: Ask usage questions, share configs or menu-bar setups, or discuss ideas with the community.
+  - name: Documentation & Reference
+    url: https://hmarzban.github.io/macup/docs/
+    about: Read the Quickstart, Autopilot guide, Rollback instructions, config.toml reference, and 13 Doctor checks.

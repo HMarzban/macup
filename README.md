@@ -10,6 +10,7 @@
   </p>
 
   <p>
+    <a href="https://github.com/HMarzban/macup/actions/workflows/ci.yml"><img src="https://github.com/HMarzban/macup/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="https://hmarzban.github.io/macup/"><img src="https://img.shields.io/badge/Homepage-hmarzban.github.io%2Fmacup-F06E43?style=flat-square" alt="Homepage" /></a>
     <a href="https://hmarzban.github.io/macup/docs/"><img src="https://img.shields.io/badge/Docs-Guide%20%26%20Reference-7D72F0?style=flat-square" alt="Documentation" /></a>
     <a href="https://github.com/HMarzban/macup/releases/tag/v6.1.0"><img src="https://img.shields.io/badge/Release-v6.1.0-5CD4E8?style=flat-square" alt="Release v6.1.0" /></a>
@@ -23,6 +24,7 @@
     <a href="https://hmarzban.github.io/macup/"><strong>Website</strong></a> ·
     <a href="https://hmarzban.github.io/macup/docs/"><strong>Docs</strong></a> ·
     <a href="https://hmarzban.github.io/macup/changelog/"><strong>Changelog</strong></a> ·
+    <a href="https://github.com/HMarzban/macup/discussions"><strong>Discussions</strong></a> ·
     <a href="https://github.com/HMarzban/macup/issues/new/choose"><strong>Feedback</strong></a>
   </p>
 </div>
@@ -425,10 +427,44 @@ make clean     # remove bin/
 
 </details>
 
+<details>
+<summary><strong>Verify releases &amp; clean uninstall</strong></summary>
+
+### Verify Release Binaries
+
+Every tagged release is built in GitHub Actions with `CGO_ENABLED=0 -trimpath -buildid=` and publishes SHA-256 checksums (plus SLSA Build Provenance attestations from the next release onward):
+
+```zsh
+# Verify tarball SHA-256 against checksums.txt
+shasum -a 256 -c checksums.txt --ignore-missing
+
+# Verify SLSA Build Provenance attestation (releases after v6.1.0)
+gh attestation verify macup-v*.tar.gz --repo HMarzban/macup
+
+# Inspect every compiled-in Go module directly from the installed binary
+go version -m "$(command -v macup)"
+```
+
+> **Note on macOS Gatekeeper:** Because `macup` is a free MIT project without a paid Apple Developer ID certificate yet, the Homebrew cask removes `com.apple.quarantine` during install. If you prefer zero pre-built binaries, install straight from source with `go install github.com/HMarzban/macup/cmd/macup@latest`.
+
+### Clean Uninstall (Zero Residue)
+
+```zsh
+# 1. Remove optional Autopilot agent and Touch ID sudo config (safe no-ops if never enabled)
+macup schedule uninstall
+macup touchid --disable
+
+# 2. Uninstall the binary and remove local config, state, and logs
+brew uninstall --cask macup
+rm -rf ~/.config/macup ~/.local/share/macup ~/Library/Logs/macup
+```
+
+</details>
+
 ---
 
 ## Security, Contributing & License
 
-- **Security:** Hardened via a full OWASP & macOS AppSec audit — SIP-pinned system binary paths, `--` option terminators, `0700`/`0600` + `O_NOFOLLOW` local files, `codesign` `TeamIdentifier` + `CFBundleIdentifier` continuity verification, MDM/root-owned app protection, DNS-validated public-HTTPS update feeds & webhooks, bounded plist/Mach-O parsers, CWE-150 terminal/Markdown sanitization, expanded secret redaction, and SHA-pinned CI. See [SECURITY.md](SECURITY.md) for the complete threat model and disclosure policy.
-- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
-- **License:** [MIT](LICENSE) © 2026 HMarzban · [Homepage](https://hmarzban.github.io/macup/) · [Docs](https://hmarzban.github.io/macup/docs/) · [Changelog](https://hmarzban.github.io/macup/changelog/) · [Feedback](https://github.com/HMarzban/macup/issues/new/choose)
+- **Security:** Hardened via a full OWASP & macOS AppSec audit — SIP-pinned system binary paths, `--` option terminators, `0700`/`0600` + `O_NOFOLLOW` local files, `codesign` `TeamIdentifier` + `CFBundleIdentifier` continuity verification, MDM/root-owned app protection, DNS-validated public-HTTPS update feeds & webhooks, bounded plist/Mach-O parsers, CWE-150 terminal/Markdown sanitization, expanded secret redaction, `govulncheck`, CodeQL SAST, OpenSSF Scorecard, Dependabot, Secret Scanning, and SHA-pinned CI. See [SECURITY.md](SECURITY.md) for the complete threat model and disclosure policy.
+- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [AGENTS.md](AGENTS.md).
+- **License:** [MIT](LICENSE) © 2026 HMarzban · [Homepage](https://hmarzban.github.io/macup/) · [Docs](https://hmarzban.github.io/macup/docs/) · [Changelog](https://hmarzban.github.io/macup/changelog/) · [Discussions](https://github.com/HMarzban/macup/discussions) · [Feedback](https://github.com/HMarzban/macup/issues/new/choose)
