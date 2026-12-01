@@ -27,10 +27,10 @@
 
 <p align="center">
   <a href="https://hmarzban.github.io/macup/demo.mp4">
-    <img src="docs/demo.gif" alt="macup 20-second terminal walkthrough showing parallel macOS updates, 7-tab interactive report, Autopilot control plane, offline rollback, and adaptive themes" width="860" />
+    <img src="docs/demo.gif" alt="macup v6.1.1 terminal walkthrough showing parallel macOS updates, 7-tab interactive report, Doctor self-check, Autopilot control plane, offline rollback, and adaptive themes" width="860" />
   </a>
   <br />
-  <sub>20-second walkthrough: parallel updates, 7-tab report, Autopilot guards, and offline rollback · <a href="https://hmarzban.github.io/macup/demo.mp4">Watch full-HD MP4</a></sub>
+  <sub>22-second walkthrough: parallel updates, 7-tab report, Doctor checks, Autopilot guards, and offline rollback · <a href="https://hmarzban.github.io/macup/demo.mp4">Watch full-HD MP4</a></sub>
 </p>
 
 ## Quickstart
