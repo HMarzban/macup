@@ -11,11 +11,19 @@
 
   <p>
     <a href="https://hmarzban.github.io/macup/"><img src="https://img.shields.io/badge/Homepage-hmarzban.github.io%2Fmacup-F06E43?style=flat-square" alt="Homepage" /></a>
-    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Release-v6.1.0-5CD4E8?style=flat-square" alt="Release v6.1.0" /></a>
+    <a href="https://hmarzban.github.io/macup/docs/"><img src="https://img.shields.io/badge/Docs-Guide%20%26%20Reference-7D72F0?style=flat-square" alt="Documentation" /></a>
+    <a href="https://github.com/HMarzban/macup/releases/tag/v6.1.0"><img src="https://img.shields.io/badge/Release-v6.1.0-5CD4E8?style=flat-square" alt="Release v6.1.0" /></a>
     <img src="https://img.shields.io/badge/macOS-14%2B%20(arm64%20%7C%20x86__64)-202638?style=flat-square&logo=apple&logoColor=white" alt="macOS 14+ arm64 and x86_64" />
     <img src="https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.26" />
     <a href="https://pkg.go.dev/github.com/HMarzban/macup"><img src="https://img.shields.io/badge/pkg.go.dev-reference-007D9C?style=flat-square&logo=go&logoColor=white" alt="Go Reference" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3B82F6?style=flat-square" alt="MIT License" /></a>
+  </p>
+
+  <p>
+    <a href="https://hmarzban.github.io/macup/"><strong>Website</strong></a> ·
+    <a href="https://hmarzban.github.io/macup/docs/"><strong>Docs</strong></a> ·
+    <a href="https://hmarzban.github.io/macup/changelog/"><strong>Changelog</strong></a> ·
+    <a href="https://github.com/HMarzban/macup/issues/new/choose"><strong>Feedback</strong></a>
   </p>
 </div>
 
