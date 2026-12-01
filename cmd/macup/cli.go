@@ -42,6 +42,7 @@ type cliFlags struct {
 	noStay         bool
 	touchID        bool
 	enable         bool
+	disable        bool
 	deep           bool
 	prompt         bool
 	greeting       bool
@@ -307,6 +308,8 @@ func parseFlags(args []string) (cliFlags, error) {
 			fl.touchID = true
 		case arg == "--enable":
 			fl.enable = true
+		case arg == "--disable":
+			fl.disable = true
 		case arg == "--deep":
 			fl.deep = true
 		case arg == "--prompt":

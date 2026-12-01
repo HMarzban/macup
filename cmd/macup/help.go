@@ -112,6 +112,14 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 			"font                    Show detected terminal/font/bg telemetry and font sizing guide",
 			"show / --plain / --json Print current preference summary",
 		}
+	case "touchid":
+		title = "macup touchid"
+		usage = "macup touchid [--enable|--disable] [--json|--plain]"
+		rows = []string{
+			"(default)               Show current Touch ID sudo status in /etc/pam.d/sudo_local",
+			"--enable                Enable Touch ID first (password fallback) atomically in /etc/pam.d/sudo_local",
+			"--disable               Disable pam_tid.so in /etc/pam.d/sudo_local (preserves other PAM entries)",
+		}
 	default:
 		return false
 	}
@@ -171,7 +179,8 @@ Setup:
   doctor                  Environment & shell self-check (config, icons, Touch ID, completions, Brew, Docker)
   config [show|init|edit|path]
                           Inspect, initialize, or edit ~/.config/macup/config.toml (validates TOML)
-  touchid [--enable]      Show or enable Touch ID first (password fallback) for sudo
+  touchid [--enable|--disable]
+                          Show, enable, or disable Touch ID first (password fallback) for sudo
   completion [zsh|bash|fish|install]
                           Output or install native shell completions
 
@@ -243,7 +252,7 @@ Logs:    ~/Library/Logs/macup/
 		row("icons [status|setup]", "Inspect, preview, or set up Nerd Font / Unicode / ASCII icons"),
 		row("doctor", "Environment & shell self-check (config, icons, Touch ID, Brew, schedule)"),
 		row("config [show|edit|init]", "Inspect, create, or edit config.toml with TOML validation"),
-		row("touchid [--enable]", "Show or enable Touch ID first (password fallback) for sudo"),
+		row("touchid [--enable|--disable]", "Show, enable, or disable Touch ID first (password fallback) for sudo"),
 		row("completion [zsh|bash|fish]", "Generate or install native shell tab completions"),
 	}
 	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(ic.Terminal, "Commands"), "subcommand help: macup <cmd> --help", cmds, w, 0, theme.Border, theme.BorderFg, theme), termWidth()))

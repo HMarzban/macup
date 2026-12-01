@@ -6,13 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+---
+
+## [6.1.1] - 2026-12-01
+
 ### Added
 
+- **Safe Touch ID Disable (`macup touchid --disable`):** Implemented `runner.DisableTouchID` and `runner.BuildDisabledSudoLocalContent` (`internal/runner/sudo.go`), wired `--disable`/`disable` in `cmdTouchID`, added per-subcommand `macup touchid --help`, updated Zsh/Bash/Fish completions, and added unit tests covering zero-residue Touch ID-only removal, preserving unrelated custom PAM entries (such as `pam_reattach.so`), symlink rejection, and refusing to modify Apple's `/etc/pam.d/sudo`.
 - **Dedicated Interactive Documentation Portal (`/macup/docs/`):** Built a zero-dependency, canvas-first documentation site (`docs/docs/index.html`, `docs/docs.css`, `docs/docs.js`) organized into 6 task-first Guide & Reference chapters with a 3-card Start Here chooser, a 4-tab Reference Workbench (`CLI & Flags` defaulting to 5 everyday commands, `config.toml` starting with a 10-line Starter tab, `Work Macs & Doctor` with all 13 checks, and `Security & Privacy` with exact outbound network endpoints and runtime paths), progressive `<details>` drawers, multi-word tokenized search (`/` & `⌘K`, `Enter`/`Shift+Enter` highlight cycling, auto-opening matching drawers and nested tabs), a zero-dependency real-terminal syntax highlighter (`zsh`, `toml`, `toml / zsh`, `json` with macOS dots and `$`-free Copy), and a single-row mobile Search + `Jump ▾` drawer with stacked reference tables.
-- **Dedicated Editorial Changelog Page (`/macup/changelog/`):** Built and refined a visual-twin release history page (`docs/changelog/index.html`, `docs/changelog.css`, `docs/changelog.js`) featuring a canvas-first reading column, sidebar-integrated search and category filters (`All`, `Added`, `Changed`, `Security`, `Fixed`), a syntax-colored `$ brew upgrade --cask macup` pill, `v6.1.0` expanded upfront, scannable Highlights + auto-opening full release drawers for `v6.0.0`–`v4.0.0`, and a single-row mobile Jump & Filter drawer.
-- **Structured GitHub Feature Request Template & Feedback Flows:** Added `.github/ISSUE_TEMPLATE/feature_request.yml` alongside `bug_report.yml`, wired unified `Overview · Docs · Changelog` navigation across all three GitHub Pages views, added quiet `Feedback` footer links, and added non-intrusive Bug/Feature callout cards on `/docs/` and `/changelog/`.
-- **Cookie-Free Pages Analytics (GoatCounter + SRI):** Added SRI-pinned, cookie-free GoatCounter pageview counting (`count.v5.js`) across `/`, `/docs/`, and `/changelog/`, and clarified on `/docs/` that the `macup` CLI itself collects zero telemetry.
-- **Supply-Chain Hardening, Quality Audits & 100% Community Health:** Added OpenSSF Scorecard (`.github/workflows/scorecard.yml`), CodeQL Go SAST (`.github/workflows/codeql.yml`), `govulncheck` in CI, SLSA Build Provenance attestations (`actions/attest-build-provenance`) in `release.yml`, `.github/dependabot.yml` (`gomod` + `github-actions`), split `pages.yml` into `build` + `deploy` jobs with top-level `permissions: {}` and Node 24 pinned action SHAs across all workflows, added `CODE_OF_CONDUCT.md`, `.github/PULL_REQUEST_TEMPLATE.md`, and `.github/ISSUE_TEMPLATE/config.yml`, enabled GitHub Discussions / Secret Scanning / Push Protection / Dependabot Security Updates, and added CI badge + Verify & Clean Uninstall documentation to `README.md`.
+- **Dedicated Editorial Changelog Page (`/macup/changelog/`):** Built and refined a visual-twin release history page (`docs/changelog/index.html`, `docs/changelog.css`, `docs/changelog.js`) featuring a canvas-first reading column, sidebar-integrated search and category filters (`All`, `Added`, `Changed`, `Security`, `Fixed`), a syntax-colored `$ brew upgrade --cask macup` pill, latest release expanded upfront, scannable Highlights + auto-opening full release drawers for earlier releases, and a single-row mobile Jump & Filter drawer.
+- **Structured GitHub Feedback Flows & 100% Community Health:** Added `.github/ISSUE_TEMPLATE/feature_request.yml`, `.github/ISSUE_TEMPLATE/config.yml`, `.github/PULL_REQUEST_TEMPLATE.md`, `CODE_OF_CONDUCT.md`, enabled GitHub Discussions, wired unified `Overview · Docs · Changelog` navigation across all three GitHub Pages views, and added non-intrusive Feedback links and end-of-page callout cards.
+- **Cookie-Free Pages Analytics (GoatCounter + SRI):** Added SRI-pinned, cookie-free GoatCounter pageview counting (`count.v5.js`) across `/`, `/docs/`, and `/changelog/`, clarifying on `/docs/` that the `macup` CLI itself collects zero telemetry.
+- **Go Native Fuzz Tests:** Added `FuzzParsePlist` (`internal/plist/fuzz_test.go`) and `FuzzSanitizeText` (`internal/ui/fuzz_test.go`) to continuously fuzz the pure-Go binary/XML plist parser and CWE-150 ANSI/7-bit ASCII terminal sanitizer.
+
+### Security
+
+- **Patched Go `1.26.x` CI & Release Toolchain:** Switched `.github/workflows/ci.yml` and `.github/workflows/release.yml` from exact `go-version-file: go.mod` (`go1.26.0`) to `go-version: "1.26.x"` (`check-latest: true`), eliminating 28 `go1.26.0` stdlib CVEs caught by `govulncheck` and ensuring releases compile with the latest security-patched Go `1.26.x` compiler (`go1.26.11`).
+- **SLSA Level 3 Build Provenance, CodeQL, OpenSSF Scorecard & Dependabot:** Added `actions/attest-build-provenance` to `.github/workflows/release.yml` (verifiable via `gh attestation verify`), `govulncheck` to CI, CodeQL Go SAST (`.github/workflows/codeql.yml`), OpenSSF Scorecard (`.github/workflows/scorecard.yml`, achieving `10/10` on 11 checks), `.github/dependabot.yml` (`gomod` + `github-actions`), GitHub Secret Scanning + Push Protection + Dependabot Security Updates, top-level `permissions: {}` + Node 24 SHA-pinned actions across all workflows, and SSH-signed verified commits & tags.
+
+### Changed
+
+- **Streamlined, High-Trust `README.md`:** Reduced `README.md` from 471 to ~200 lines by eliminating duplicated reference manuals in favor of verified deep links into `/docs/`, trimming the badge row to 4 uniform `flat-square` badges (`CI`, `OpenSSF Scorecard`, dynamic `Release`, `MIT`), elevating **Safety, Verification & Uninstall**, documenting explicit rollback scope boundaries, and standardizing `<10ms` local-cache status timing across `README.md` and `docs/integrations/README.md`.
+- **Hardened GitHub Pages Workflow:** Split `.github/workflows/pages.yml` into separate `build` and `deploy` jobs with minimal job-level permissions to eliminate transient artifact-API deployment races.
+- **Dependency Update:** Bumped `github.com/charmbracelet/x/ansi` from `v0.11.6` to `v0.12.0` (`#1`).
 
 ---
 

@@ -6,8 +6,8 @@
 
   <!-- Primary SEO Metadata -->
   <title>Changelog — macup Release History</title>
-  <meta name="description" content="Full release history for macup — every added feature, improvement, security hardening pass, and bug fix from v4.0.0 through v6.1.0.">
-  <meta name="keywords" content="macup changelog, macup release notes, macup v6.1.0, macOS updater releases, Homebrew orchestrator changelog">
+  <meta name="description" content="Full release history for macup — every added feature, improvement, security hardening pass, and bug fix from v4.0.0 through v6.1.1.">
+  <meta name="keywords" content="macup changelog, macup release notes, macup v6.1.1, macOS updater releases, Homebrew orchestrator changelog">
   <meta name="author" content="HMarzban">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
   <link rel="canonical" href="https://hmarzban.github.io/macup/changelog/">
@@ -30,11 +30,11 @@
   <meta property="og:site_name" content="macup">
   <meta property="og:locale" content="en_US">
   <meta property="og:title" content="Changelog — macup Release History">
-  <meta property="og:description" content="Explore every feature, security hardening pass, and bug fix shipped in macup from v4.0.0 through v6.1.0.">
+  <meta property="og:description" content="Explore every feature, security hardening pass, and bug fix shipped in macup from v4.0.0 through v6.1.1.">
   <meta property="og:image" content="https://hmarzban.github.io/macup/og-image.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="macup v6.1.0 — parallel macOS and Homebrew update orchestrator">
+  <meta property="og:image:alt" content="macup v6.1.1 — parallel macOS and Homebrew update orchestrator">
 
   <!-- Twitter / X Card -->
   <meta name="twitter:card" content="summary_large_image">
@@ -76,7 +76,7 @@
         "name": "Changelog — macup Release History",
         "description": "Full release history for macup — every added feature, improvement, security hardening pass, and bug fix across every version.",
         "isPartOf": { "@id": "https://hmarzban.github.io/macup/#website" },
-        "dateModified": "2026-11-30",
+        "dateModified": "2026-12-01",
         "inLanguage": "en-US"
       },
       {
@@ -131,14 +131,14 @@
         </nav>
         <h1 class="cl-title">Changelog</h1>
         <p class="cl-subtitle">
-          Every feature, security hardening pass, and bug fix shipped in <code>macup</code> — from the Go rewrite through <code>v6.1.0</code>.
+          Every feature, security hardening pass, and bug fix shipped in <code>macup</code> — from the Go rewrite through <code>v6.1.1</code>.
         </p>
       </div>
 
       <div class="cl-upgrade">
         <span class="cl-upgrade__label">
           <span class="eyebrow__dot" aria-hidden="true"></span>
-          Upgrade to <strong>v6.1.0</strong>
+          Upgrade to <strong>v6.1.1</strong>
         </span>
         <div class="cl-upgrade__pill">
           <span class="cl-upgrade__dots" aria-hidden="true"><i></i><i></i><i></i></span>
@@ -174,7 +174,7 @@
         </div>
 
         <button type="button" class="cl-jump-btn" id="cl-jump-btn" aria-expanded="false" aria-controls="cl-jump-menu">
-          <span id="cl-jump-label">v6.1.0</span>
+          <span id="cl-jump-label">v6.1.1</span>
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
         </button>
       </div>
@@ -188,17 +188,18 @@
         <div>
           <div class="cl-jump-menu__group">Filter by category</div>
           <div class="cl-filters" role="group" aria-label="Mobile category filter">
-            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">99</span></button>
-            <button type="button" class="cl-filter" data-category="added" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>Added</span><span class="cl-filter__count" data-count-for="added">73</span></button>
-            <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">9</span></button>
-            <button type="button" class="cl-filter" data-category="security" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>Security</span><span class="cl-filter__count" data-count-for="security">7</span></button>
+            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">110</span></button>
+            <button type="button" class="cl-filter" data-category="added" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>Added</span><span class="cl-filter__count" data-count-for="added">79</span></button>
+            <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">12</span></button>
+            <button type="button" class="cl-filter" data-category="security" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>Security</span><span class="cl-filter__count" data-count-for="security">9</span></button>
             <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">10</span></button>
           </div>
         </div>
         <div>
           <div class="cl-jump-menu__group">Jump to release</div>
           <nav class="cl-jump-menu__list" aria-label="Mobile version jump">
-            <a class="cl-jump-menu__link is-active" href="#v6.1.0" data-target="v6.1.0"><span class="cl-jump-menu__ver">v6.1.0</span><span class="cl-jump-menu__date">Nov 30, 2026</span></a>
+            <a class="cl-jump-menu__link is-active" href="#v6.1.1" data-target="v6.1.1"><span class="cl-jump-menu__ver">v6.1.1</span><span class="cl-jump-menu__date">Dec 1, 2026</span></a>
+            <a class="cl-jump-menu__link" href="#v6.1.0" data-target="v6.1.0"><span class="cl-jump-menu__ver">v6.1.0</span><span class="cl-jump-menu__date">Nov 30, 2026</span></a>
             <a class="cl-jump-menu__link" href="#v6.0.0" data-target="v6.0.0"><span class="cl-jump-menu__ver">v6.0.0</span><span class="cl-jump-menu__date">Nov 29, 2026</span></a>
             <a class="cl-jump-menu__link" href="#v5.0.0" data-target="v5.0.0"><span class="cl-jump-menu__ver">v5.0.0</span><span class="cl-jump-menu__date">Nov 28, 2026</span></a>
             <a class="cl-jump-menu__link" href="#v4.1.0" data-target="v4.1.0"><span class="cl-jump-menu__ver">v4.1.0</span><span class="cl-jump-menu__date">Nov 28, 2026</span></a>
@@ -236,10 +237,10 @@
         <div class="cl-sidebar__group">
           <span class="cl-sidebar__label">Filter</span>
           <div class="cl-filters" role="group" aria-label="Filter by change category">
-            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">99</span></button>
-            <button type="button" class="cl-filter" data-category="added" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>Added</span><span class="cl-filter__count" data-count-for="added">73</span></button>
-            <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">9</span></button>
-            <button type="button" class="cl-filter" data-category="security" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>Security</span><span class="cl-filter__count" data-count-for="security">7</span></button>
+            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">110</span></button>
+            <button type="button" class="cl-filter" data-category="added" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>Added</span><span class="cl-filter__count" data-count-for="added">79</span></button>
+            <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">12</span></button>
+            <button type="button" class="cl-filter" data-category="security" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>Security</span><span class="cl-filter__count" data-count-for="security">9</span></button>
             <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">10</span></button>
           </div>
         </div>
@@ -248,8 +249,14 @@
           <span class="cl-sidebar__label">Releases</span>
           <ul class="cl-rail__list">
             <li>
-              <a class="cl-rail__link is-active" href="#v6.1.0" data-target="v6.1.0" aria-current="true">
-                <span class="cl-rail__head"><span class="cl-rail__ver">v6.1.0</span><span class="cl-rail__badge">Latest</span></span>
+              <a class="cl-rail__link is-active" href="#v6.1.1" data-target="v6.1.1" aria-current="true">
+                <span class="cl-rail__head"><span class="cl-rail__ver">v6.1.1</span><span class="cl-rail__badge">Latest</span></span>
+                <span class="cl-rail__date">Dec 1, 2026</span>
+              </a>
+            </li>
+            <li>
+              <a class="cl-rail__link" href="#v6.1.0" data-target="v6.1.0">
+                <span class="cl-rail__head"><span class="cl-rail__ver">v6.1.0</span></span>
                 <span class="cl-rail__date">Nov 30, 2026</span>
               </a>
             </li>
@@ -290,14 +297,87 @@
       <main class="cl-feed" id="releases">
 
         <!-- ================================================================
-             v6.1.0 (Latest — Fully Expanded on Canvas)
+             v6.1.1 (Latest — Fully Expanded on Canvas)
              ================================================================ -->
-        <article class="release release--latest reveal" style="--d:2" id="v6.1.0" aria-labelledby="title-v6-1-0">
+        <article class="release release--latest reveal" style="--d:2" id="v6.1.1" aria-labelledby="title-v6-1-1">
+          <header class="release__head">
+            <div class="release__meta-row">
+              <div class="release__id-group">
+                <span class="release__ver">v6.1.1</span>
+                <span class="release__tag release__tag--latest">Latest</span>
+                <time class="release__date" datetime="2026-12-01">December 1, 2026</time>
+              </div>
+              <a class="release__gh-link" href="https://github.com/HMarzban/macup/releases/tag/v6.1.1" target="_blank" rel="noopener noreferrer">GitHub Release ↗</a>
+            </div>
+
+            <div class="release__title-row">
+              <h2 class="release__title" id="title-v6-1-1">Supply-Chain Hardening, Web Portal &amp; Polish</h2>
+              <button type="button" class="cl-anchor-btn" data-copy-hash="v6.1.1" aria-label="Copy link to v6.1.1">#</button>
+            </div>
+
+            <p class="release__summary">
+              Hardens the entire build and release supply chain with patched Go <code>1.26.x</code> builds, SLSA Level 3 Build Provenance, CodeQL, OpenSSF Scorecard, Go native fuzzers, safe <code>macup touchid --disable</code>, and the unified Docs &amp; Changelog web portal.
+            </p>
+
+            <div class="release__stats" aria-label="v6.1.1 change summary">
+              <button type="button" class="release__stat" data-filter-cat="added"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>6 Added</span></button>
+              <button type="button" class="release__stat" data-filter-cat="security"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>2 Security</span></button>
+              <button type="button" class="release__stat" data-filter-cat="changed"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>3 Changed</span></button>
+            </div>
+          </header>
+
+          <div class="release__body">
+            <!-- Added -->
+            <section class="cl-section" data-section="added">
+              <div class="cl-section__head">
+                <span class="cl-badge cl-badge--added">Added</span>
+                <span class="cl-section__count">6 items</span>
+              </div>
+              <ul class="cl-list">
+                <li class="cl-item"><strong>Safe Touch ID Disable (<code>macup touchid --disable</code>):</strong> Added <code>runner.DisableTouchID</code> &amp; <code>BuildDisabledSudoLocalContent</code>, CLI <code>--disable</code>/<code>disable</code> support, <code>macup touchid --help</code>, Zsh/Bash/Fish completions, and isolated unit tests (removes Touch ID-only <code>sudo_local</code> or preserves custom PAM lines like <code>pam_reattach.so</code>, rejects symlinks, and never touches <code>/etc/pam.d/sudo</code>).</li>
+                <li class="cl-item"><strong>Interactive Documentation Portal (<code>/macup/docs/</code>):</strong> Launched a zero-dependency, canvas-first documentation site with 6 task-first chapters, a 4-tab Reference Workbench, tokenized multi-word search (<code>/</code> &amp; <code>⌘K</code>), real-terminal syntax highlighting, and stacked mobile tables.</li>
+                <li class="cl-item"><strong>Editorial Changelog Page (<code>/macup/changelog/</code>):</strong> Launched a matching release-history portal with category filters, tokenized search, auto-opening release drawers, and a syntax-colored upgrade pill.</li>
+                <li class="cl-item"><strong>Structured Feedback Flows &amp; 100% Community Health:</strong> Added <code>feature_request.yml</code>, <code>ISSUE_TEMPLATE/config.yml</code>, <code>PULL_REQUEST_TEMPLATE.md</code>, <code>CODE_OF_CONDUCT.md</code>, enabled GitHub Discussions, and wired unified <code>Overview · Docs · Changelog</code> navigation and Feedback links.</li>
+                <li class="cl-item"><strong>Cookie-Free Pages Analytics (GoatCounter + SRI):</strong> Added SRI-pinned, cookie-free GoatCounter pageviews (<code>count.v5.js</code>) across the website while keeping the <code>macup</code> CLI strictly zero-telemetry.</li>
+                <li class="cl-item"><strong>Go Native Fuzz Tests:</strong> Added <code>FuzzParsePlist</code> (<code>internal/plist</code>) and <code>FuzzSanitizeText</code> (<code>internal/ui</code>) to continuously fuzz binary/XML plist parsing and ANSI/7-bit ASCII terminal sanitization.</li>
+              </ul>
+            </section>
+
+            <!-- Security -->
+            <section class="cl-section" data-section="security">
+              <div class="cl-section__head">
+                <span class="cl-badge cl-badge--security">Security</span>
+                <span class="cl-section__count">2 items</span>
+              </div>
+              <ul class="cl-list">
+                <li class="cl-item"><strong>Patched Go <code>1.26.x</code> CI &amp; Release Builds:</strong> Switched <code>ci.yml</code> and <code>release.yml</code> from unpatched <code>go1.26.0</code> to <code>go-version: "1.26.x"</code> (<code>check-latest: true</code>), eliminating 28 Go stdlib CVEs caught by <code>govulncheck</code>.</li>
+                <li class="cl-item"><strong>SLSA Provenance, CodeQL, OpenSSF Scorecard &amp; Dependabot:</strong> Added <code>actions/attest-build-provenance</code> (<code>gh attestation verify</code>), <code>govulncheck</code> in CI, CodeQL Go SAST (0 alerts), OpenSSF Scorecard, Dependabot (<code>gomod</code> + <code>github-actions</code>), Secret Scanning + Push Protection, top-level <code>permissions: {}</code> with Node 24 SHA-pinned actions, and SSH-signed verified commits &amp; tags.</li>
+              </ul>
+            </section>
+
+            <!-- Changed -->
+            <section class="cl-section" data-section="changed">
+              <div class="cl-section__head">
+                <span class="cl-badge cl-badge--changed">Changed</span>
+                <span class="cl-section__count">3 items</span>
+              </div>
+              <ul class="cl-list">
+                <li class="cl-item"><strong>Streamlined <code>README.md</code>:</strong> Cut duplicated reference walls from 471 to ~200 lines linking into <code>/docs/</code>, unified 4 <code>flat-square</code> badges, elevated Safety / Verification / Clean Uninstall, documented explicit rollback scope boundaries, and standardized <code>&lt;10ms</code> local-cache status timing.</li>
+                <li class="cl-item"><strong>Hardened Pages Workflow:</strong> Split <code>pages.yml</code> into separate <code>build</code> and <code>deploy</code> jobs to eliminate transient Pages artifact-API races.</li>
+                <li class="cl-item"><strong>Dependency Update:</strong> Bumped <code>github.com/charmbracelet/x/ansi</code> from <code>v0.11.6</code> to <code>v0.12.0</code> (<code>#1</code>).</li>
+              </ul>
+            </section>
+          </div>
+        </article>
+
+        <!-- ================================================================
+             v6.1.0
+             ================================================================ -->
+        <article class="release reveal" style="--d:3" id="v6.1.0" aria-labelledby="title-v6-1-0">
           <header class="release__head">
             <div class="release__meta-row">
               <div class="release__id-group">
                 <span class="release__ver">v6.1.0</span>
-                <span class="release__tag release__tag--latest">Latest</span>
                 <time class="release__date" datetime="2026-11-30">November 30, 2026</time>
               </div>
               <a class="release__gh-link" href="https://github.com/HMarzban/macup/releases/tag/v6.1.0" target="_blank" rel="noopener noreferrer">GitHub Release ↗</a>

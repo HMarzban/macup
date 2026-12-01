@@ -167,14 +167,14 @@ Full guides, searchable CLI tables, and `config.toml` examples live at **[hmarzb
 
 ### Verify Release Binaries
 
-Tagged releases are built in GitHub Actions with `CGO_ENABLED=0 -trimpath -buildid=` and publish SHA-256 `checksums.txt` (plus SLSA Build Provenance attestations starting with releases after `v6.1.0`):
+Tagged releases are built in GitHub Actions with `CGO_ENABLED=0 -trimpath -buildid=` on the latest patched Go `1.26.x` toolchain and publish SHA-256 `checksums.txt` plus SLSA Build Provenance attestations (`v6.1.1+`):
 
 ```zsh
 # Verify tarball SHA-256 against checksums.txt
 shasum -a 256 -c checksums.txt --ignore-missing
 
-# Verify SLSA Build Provenance attestation (releases after v6.1.0)
-gh attestation verify macup-vX.Y.Z-darwin-all.tar.gz --repo HMarzban/macup
+# Verify SLSA Build Provenance attestation
+gh attestation verify macup-v6.1.1-darwin-all.tar.gz --repo HMarzban/macup
 
 # Inspect every compiled-in Go module directly from the installed binary
 go version -m "$(command -v macup)"
@@ -183,13 +183,11 @@ go version -m "$(command -v macup)"
 ### Clean Uninstall (Zero Residue)
 
 ```zsh
-# 1. Remove optional Autopilot LaunchAgent (safe no-op if never enabled)
+# 1. Remove optional Autopilot LaunchAgent and Touch ID sudo entry (safe no-ops if never enabled)
 macup schedule uninstall
+macup touchid --disable
 
-# 2. If you enabled Touch ID sudo via `macup touchid --enable`, remove or edit /etc/pam.d/sudo_local:
-#    sudo rm /etc/pam.d/sudo_local   (only if macup created it; otherwise comment out pam_tid.so)
-
-# 3. Uninstall the cask, optional tap, and local config/state/logs
+# 2. Uninstall the cask, optional tap, and local config/state/logs
 brew uninstall --cask macup
 brew untap HMarzban/tap
 rm -rf ~/.config/macup ~/.local/share/macup ~/Library/Logs/macup

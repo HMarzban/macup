@@ -70,7 +70,7 @@ _macup() {
     'last:Open/print report #N'
     'list:List active steps in execution order'
     'config:Show, init, edit, or print path of config.toml'
-    'touchid:Show or enable Touch ID first (password fallback) for sudo'
+    'touchid:Show, enable, or disable Touch ID first (password fallback) for sudo'
     'completion:Generate or install Zsh, Bash, or Fish shell completions'
   )
 
@@ -98,6 +98,7 @@ _macup() {
     '--icons[Icon tier override]:mode:(auto nerd unicode ascii)' \
     '--serial[Disable DAG parallelism]' \
     '--enable[Enable Touch ID in /etc/pam.d/sudo_local]' \
+    '--disable[Disable Touch ID in /etc/pam.d/sudo_local]' \
     '--all[Adopt all adoptable unmanaged apps]' \
     '--force[Force upgrade or bypass daemon guards]' \
     '--include-snoozed[Bypass active rules.json snoozes for this run]' \
@@ -224,7 +225,7 @@ _macup() {
             '2::oldest run:(2 3 4 5 7 10)'
           ;;
         touchid)
-          _arguments '--enable[Configure pam_tid.so in /etc/pam.d/sudo_local]' '--json[Output JSON]'
+          _arguments '--enable[Configure pam_tid.so in /etc/pam.d/sudo_local]' '--disable[Remove pam_tid.so from /etc/pam.d/sudo_local]' '--json[Output JSON]'
           ;;
         report|last)
           _arguments '--full[Static full Bento]' '--md[Markdown]' '--json[JSON]' '--plain[ASCII]' '1::run number:(1 2 3 4 5)'
@@ -254,7 +255,7 @@ _macup_complete() {
   cmd="${COMP_WORDS[1]}"
 
   local commands="run init settings icons report status autopilot rollback schedule daemon check audit adopt pin unpin diff doctor snapshot providers history last list config touchid completion"
-  local global_flags="-n --dry-run -i --interactive --only --list --last --since --icons --deep --prompt --greeting --explain --prune --unquarantine --include-snoozed --exit-code --full --md --json --compact --full-card --stay --no-stay -v --verbose --plain --serial --enable --all --force --version -h --help"
+  local global_flags="-n --dry-run -i --interactive --only --list --last --since --icons --deep --prompt --greeting --explain --prune --unquarantine --include-snoozed --exit-code --full --md --json --compact --full-card --stay --no-stay -v --verbose --plain --serial --enable --disable --all --force --version -h --help"
 
   if [[ $COMP_CWORD -eq 1 ]]; then
     if [[ "$cur" == -* ]]; then
@@ -332,6 +333,9 @@ _macup_complete() {
     completion)
       COMPREPLY=( $(compgen -W "zsh bash fish install" -- "$cur") )
       ;;
+    touchid)
+      COMPREPLY=( $(compgen -W "--enable --disable --json --plain" -- "$cur") )
+      ;;
     adopt)
       if [[ "$cur" == -* ]]; then
         COMPREPLY=( $(compgen -W "--all --force --dry-run --json" -- "$cur") )
@@ -381,7 +385,7 @@ complete -c macup -n "__fish_use_subcommand" -a "history" -d "Show summary table
 complete -c macup -n "__fish_use_subcommand" -a "last" -d "Open/print report #N"
 complete -c macup -n "__fish_use_subcommand" -a "list" -d "List active steps in execution order"
 complete -c macup -n "__fish_use_subcommand" -a "config" -d "Show, init, edit, or print path of config.toml"
-complete -c macup -n "__fish_use_subcommand" -a "touchid" -d "Show or enable Touch ID first for sudo"
+complete -c macup -n "__fish_use_subcommand" -a "touchid" -d "Show, enable, or disable Touch ID first for sudo"
 complete -c macup -n "__fish_use_subcommand" -a "completion" -d "Generate or install shell completions"
 
 # Subcommand arguments
@@ -417,6 +421,7 @@ complete -c macup -l icons -d "Icon tier override" -xa "auto nerd unicode ascii"
 complete -c macup -s v -l verbose -d "Stream raw command output"
 complete -c macup -l serial -d "Disable DAG parallelism"
 complete -c macup -l enable -d "Enable Touch ID in /etc/pam.d/sudo_local"
+complete -c macup -l disable -d "Disable Touch ID in /etc/pam.d/sudo_local"
 complete -c macup -l all -d "Adopt all adoptable apps"
 complete -c macup -l force -d "Force upgrade or bypass daemon guards"
 complete -c macup -l include-snoozed -d "Bypass active rules.json snoozes for this run"

@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,6 +67,68 @@ func TestBuildSudoLocalContentUncommentsAndAppendsSafely(t *testing.T) {
 	out2 := string(BuildSudoLocalContent(noNewline, nil))
 	if !strings.Contains(out2, "pam_reattach.so\nauth       sufficient     pam_tid.so\n") {
 		t.Fatalf("expected clean newline separation before pam_tid.so, got %q", out2)
+	}
+}
+
+func TestDisableTouchIDSafeAndPreservesCustomPAM(t *testing.T) {
+	// 1. Touch ID-only sudo_local is removed cleanly for zero residue.
+	dir1 := t.TempDir()
+	if err := EnableTouchID(context.Background(), dir1, io.Discard); err != nil {
+		t.Fatalf("EnableTouchID failed: %v", err)
+	}
+	if !TouchIDEnabled(dir1) {
+		t.Fatal("expected TouchIDEnabled=true after EnableTouchID")
+	}
+	if err := DisableTouchID(context.Background(), dir1, io.Discard); err != nil {
+		t.Fatalf("DisableTouchID failed: %v", err)
+	}
+	if TouchIDEnabled(dir1) {
+		t.Fatal("expected TouchIDEnabled=false after DisableTouchID")
+	}
+	if _, err := os.Stat(filepath.Join(dir1, "sudo_local")); !os.IsNotExist(err) {
+		t.Fatalf("expected Touch ID-only sudo_local to be removed, stat err=%v", err)
+	}
+	// Idempotent no-op when already disabled.
+	if err := DisableTouchID(context.Background(), dir1, io.Discard); err != nil {
+		t.Fatalf("expected idempotent no-op when already disabled, got: %v", err)
+	}
+
+	// 2. Preserves custom entries like pam_reattach.so while commenting out pam_tid.so.
+	dir2 := t.TempDir()
+	custom := "# custom\nauth       optional       pam_reattach.so\nauth       sufficient     pam_tid.so\n"
+	if err := os.WriteFile(filepath.Join(dir2, "sudo_local"), []byte(custom), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := DisableTouchID(context.Background(), dir2, io.Discard); err != nil {
+		t.Fatalf("DisableTouchID with custom PAM failed: %v", err)
+	}
+	if TouchIDEnabled(dir2) {
+		t.Fatal("expected TouchIDEnabled=false after commenting out pam_tid.so")
+	}
+	gotBytes, err := os.ReadFile(filepath.Join(dir2, "sudo_local"))
+	if err != nil {
+		t.Fatalf("expected sudo_local to remain when other PAM lines exist: %v", err)
+	}
+	if !strings.Contains(string(gotBytes), "pam_reattach.so") {
+		t.Fatalf("expected pam_reattach.so to be preserved, got %q", string(gotBytes))
+	}
+
+	// 3. Rejects symlinks.
+	dir3 := t.TempDir()
+	target := filepath.Join(dir3, "real")
+	_ = os.WriteFile(target, []byte("auth sufficient pam_tid.so\n"), 0o600)
+	_ = os.Symlink(target, filepath.Join(dir3, "sudo_local"))
+	if err := DisableTouchID(context.Background(), dir3, io.Discard); err == nil {
+		t.Fatal("expected DisableTouchID to reject symlinked sudo_local")
+	}
+
+	// 4. Refuses to touch /etc/pam.d/sudo when pam_tid.so lives there instead of sudo_local.
+	dir4 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir4, "sudo"), []byte("auth sufficient pam_tid.so\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := DisableTouchID(context.Background(), dir4, io.Discard); err == nil {
+		t.Fatal("expected error instructing manual edit when pam_tid.so is in sudo rather than sudo_local")
 	}
 }
 

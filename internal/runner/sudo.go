@@ -214,6 +214,110 @@ func EnableTouchID(ctx context.Context, pamDir string, out io.Writer) error {
 	return nil
 }
 
+// BuildDisabledSudoLocalContent comments out active pam_tid.so entries from sudo_local.
+// If no other active PAM directives remain in the file, removeFile is true so callers can
+// cleanly remove a Touch ID-only sudo_local file without leaving stale artifacts behind.
+func BuildDisabledSudoLocalContent(existing []byte) (content []byte, removeFile bool) {
+	lines := strings.Split(strings.TrimSuffix(string(existing), "\n"), "\n")
+	out := make([]string, 0, len(lines))
+	otherActive := false
+	for _, line := range lines {
+		if pamTidRe.MatchString(line) {
+			out = append(out, "# "+strings.TrimLeft(line, " \t"))
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			otherActive = true
+		}
+		out = append(out, line)
+	}
+	if !otherActive {
+		return nil, true
+	}
+	return []byte(strings.Join(out, "\n") + "\n"), false
+}
+
+// DisableTouchID safely reverts pam_tid.so from <pamDir>/sudo_local without modifying Apple's
+// /etc/pam.d/sudo or clobbering unrelated custom entries (such as pam_reattach.so).
+func DisableTouchID(ctx context.Context, pamDir string, out io.Writer) error {
+	if pamDir == "" {
+		pamDir = "/etc/pam.d"
+	}
+	dst := filepath.Join(pamDir, "sudo_local")
+	if info, err := os.Lstat(dst); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to modify symlink %s", dst)
+	}
+	existing, err := os.ReadFile(dst)
+	if err != nil {
+		if os.IsNotExist(err) {
+			if TouchIDEnabled(pamDir) {
+				return fmt.Errorf("pam_tid.so is configured in %s/sudo (not sudo_local); edit %s/sudo manually", pamDir, pamDir)
+			}
+			return nil
+		}
+		return err
+	}
+	if !pamTidRe.Match(existing) {
+		if TouchIDEnabled(pamDir) {
+			return fmt.Errorf("pam_tid.so is configured in %s/sudo (not sudo_local); edit %s/sudo manually", pamDir, pamDir)
+		}
+		return nil
+	}
+
+	content, removeFile := BuildDisabledSudoLocalContent(existing)
+	isSystem := filepath.Clean(pamDir) == "/etc/pam.d"
+	if !isSystem {
+		if removeFile {
+			if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		} else {
+			tmp, err := os.CreateTemp(pamDir, ".sudo_local.tmp-*")
+			if err != nil {
+				return err
+			}
+			tmpName := tmp.Name()
+			if _, err := tmp.Write(content); err != nil {
+				_ = tmp.Close()
+				_ = os.Remove(tmpName)
+				return err
+			}
+			_ = tmp.Chmod(0o444)
+			_ = tmp.Sync()
+			if err := tmp.Close(); err != nil {
+				_ = os.Remove(tmpName)
+				return err
+			}
+			if err := os.Rename(tmpName, dst); err != nil {
+				_ = os.Remove(tmpName)
+				return err
+			}
+		}
+	} else if removeFile {
+		const rmScript = `set -e; dst="$1"; [ ! -L "$dst" ]; /bin/rm -f -- "$dst"`
+		cmd := exec.CommandContext(ctx, "/usr/bin/sudo", "/bin/sh", "-c", rmScript, "_", dst)
+		cmd.Stdout = out
+		cmd.Stderr = out
+		if err := cmd.Run(); err != nil {
+			return err
+		}
+	} else {
+		const writeScript = `set -e; dst="$1"; [ ! -L "$dst" ]; tmp=$(/usr/bin/mktemp /etc/pam.d/.sudo_local.tmp.XXXXXX); trap '/bin/rm -f "$tmp"' EXIT; /bin/cat > "$tmp"; /bin/chmod 0444 "$tmp"; /usr/sbin/chown root:wheel "$tmp"; /bin/mv -f "$tmp" "$dst"; trap - EXIT`
+		cmd := exec.CommandContext(ctx, "/usr/bin/sudo", "/bin/sh", "-c", writeScript, "_", dst)
+		cmd.Stdin = strings.NewReader(string(content))
+		cmd.Stdout = out
+		cmd.Stderr = out
+		if err := cmd.Run(); err != nil {
+			return err
+		}
+	}
+	if TouchIDEnabled(pamDir) {
+		return fmt.Errorf("pam_tid.so is still active in %s (check %s/sudo)", pamDir, pamDir)
+	}
+	return nil
+}
+
 func (s *SudoManager) Valid() bool {
 	return exec.Command("/usr/bin/sudo", "-n", "true").Run() == nil
 }

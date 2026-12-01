@@ -414,10 +414,18 @@ func cmdTouchID(cfg *config.Config, fl cliFlags) int {
 	okGlyph, okSty := theme.StatusGlyph(state.StatusOK)
 
 	doEnable := fl.enable
+	doDisable := fl.disable
 	for _, a := range fl.subArgs {
-		if a == "enable" || a == "--enable" {
+		switch a {
+		case "enable", "--enable":
 			doEnable = true
+		case "disable", "--disable":
+			doDisable = true
 		}
+	}
+	if doEnable && doDisable {
+		fmt.Fprintln(os.Stderr, "macup: cannot combine --enable and --disable")
+		return 2
 	}
 	if doEnable {
 		if runner.TouchIDEnabled(cfg.PAMDir) {
@@ -435,6 +443,19 @@ func cmdTouchID(cfg *config.Config, fl cliFlags) int {
 		}
 		return 0
 	}
+	if doDisable {
+		if !runner.TouchIDEnabled(cfg.PAMDir) {
+			fmt.Printf("%s Touch ID for sudo is already disabled.\n", okSty.Render(okGlyph))
+			return 0
+		}
+		fmt.Println("Disabling Touch ID for sudo in /etc/pam.d/sudo_local...")
+		if err := runner.DisableTouchID(context.Background(), cfg.PAMDir, os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "macup: couldn't disable Touch ID: %v\n", err)
+			return 1
+		}
+		fmt.Printf("%s Touch ID disabled in /etc/pam.d/sudo_local.\n", okSty.Render(okGlyph))
+		return 0
+	}
 	enabled := runner.TouchIDEnabled(cfg.PAMDir)
 	if fl.jsonOut {
 		return printJSON(map[string]any{
@@ -442,15 +463,18 @@ func cmdTouchID(cfg *config.Config, fl cliFlags) int {
 			"prefer_touchid": cfg.PreferTouchID,
 			"pam_dir":        cfg.PAMDir,
 			"enable_cmd":     "macup touchid --enable",
+			"disable_cmd":    "macup touchid --disable",
 		})
 	}
 	statusStr := theme.YellowB.Render("off")
+	actionCmd := "macup touchid --enable"
 	if enabled {
 		statusStr = theme.GreenBold.Render("on (Touch ID first, password fallback)")
+		actionCmd = "macup touchid --disable"
 	}
 	lines := []string{
 		theme.Dim.Render("Status     ") + statusStr,
-		theme.Dim.Render("Quick fix  ") + theme.Cyan.Render("macup touchid --enable"),
+		theme.Dim.Render("Toggle     ") + theme.Cyan.Render(actionCmd),
 		theme.Dim.Render("Safety     ") + "Writes /etc/pam.d/sudo_local safely (survives macOS updates)",
 	}
 	fmt.Println()

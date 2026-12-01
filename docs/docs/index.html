@@ -34,7 +34,7 @@
   <meta property="og:image" content="https://hmarzban.github.io/macup/og-image.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="macup v6.1.0 — parallel macOS and Homebrew update orchestrator">
+  <meta property="og:image:alt" content="macup v6.1.1 — parallel macOS and Homebrew update orchestrator">
 
   <!-- Twitter / X Card -->
   <meta name="twitter:card" content="summary_large_image">
@@ -74,9 +74,9 @@
         "@id": "https://hmarzban.github.io/macup/docs/#article",
         "url": "https://hmarzban.github.io/macup/docs/",
         "headline": "macup Documentation & Reference",
-        "description": "Complete guide and reference for macup v6.1.0 covering quickstart installation, everyday usage, silent background Autopilot, offline rollback, integrations, CLI commands, config.toml, corporate Mac readiness, and security.",
+        "description": "Complete guide and reference for macup v6.1.1 covering quickstart installation, everyday usage, silent background Autopilot, offline rollback, integrations, CLI commands, config.toml, corporate Mac readiness, and security.",
         "isPartOf": { "@id": "https://hmarzban.github.io/macup/#website" },
-        "dateModified": "2026-11-30",
+        "dateModified": "2026-12-01",
         "inLanguage": "en-US",
         "author": { "@id": "https://github.com/HMarzban#person" }
       },
@@ -227,7 +227,7 @@
         </nav>
 
         <div class="doc-sidebar__foot">
-          <a class="doc-sidebar__link" href="../changelog/">Release Notes (v6.1.0) →</a>
+          <a class="doc-sidebar__link" href="../changelog/">Release Notes (v6.1.1) →</a>
           <a class="doc-sidebar__link" href="https://github.com/HMarzban/macup/issues/new/choose" target="_blank" rel="noopener noreferrer">Report an issue or idea ↗</a>
         </div>
       </aside>
@@ -798,7 +798,7 @@ macup report --md &gt; workstation-report.md</code></pre>
                   <tr data-cli-group="setup"><td><code>macup icons [status|preview|setup] [--mode ...]</code></td><td>Test and set Nerd Font, Unicode, or ASCII terminal icons</td></tr>
                   <tr data-cli-group="setup"><td><code>macup doctor</code></td><td>Run 13-check environment, PATH, corporate proxy, Brew, and daemon diagnostics</td></tr>
                   <tr data-cli-group="setup"><td><code>macup config [show|init|edit|path]</code></td><td>Inspect, create, or edit <code>~/.config/macup/config.toml</code> with TOML validation</td></tr>
-                  <tr data-cli-group="setup"><td><code>macup touchid [--enable]</code></td><td>Check or enable Touch ID for <code>sudo</code> in <code>/etc/pam.d/sudo_local</code> (macOS 14+)</td></tr>
+                  <tr data-cli-group="setup"><td><code>macup touchid [--enable|--disable]</code></td><td>Check, enable, or safely disable Touch ID for <code>sudo</code> in <code>/etc/pam.d/sudo_local</code> (macOS 14+)</td></tr>
                   <tr data-cli-group="setup"><td><code>macup completion [zsh|bash|fish|install]</code></td><td>Print or install native shell tab completions</td></tr>
                 </tbody>
               </table>
@@ -1061,7 +1061,7 @@ timeout_sec = 120</code></pre>
                     <ul class="doc-bullets">
                       <li><strong>Pinned system binaries:</strong> Invokes SIP-protected macOS binaries by absolute path (<code>/usr/bin/sudo</code>, <code>/usr/bin/osascript</code>, <code>/bin/launchctl</code>, <code>/usr/bin/codesign</code>), rejects relative/CWD <code>PATH</code> entries, and passes <code>--</code> option terminators before operands.</li>
                       <li><strong>Hardened local storage:</strong> Uses <code>0700</code> directories, <code>0600</code> files (<code>0444 root:wheel</code> atomic write for Touch ID <code>sudo_local</code>), <code>O_NOFOLLOW</code> symlink checks, mutex-serialized state updates, and kernel <code>Flock</code> locks.</li>
-                      <li><strong>Network &amp; output defenses:</strong> Public-IP DNS-validated HTTPS clients (blocking loopback/private/cloud-metadata SSRF), bounded plist/Mach-O parsers, unconditional ANSI/OSC terminal sanitization, Markdown escaping, and SHA-pinned GitHub Actions releases with checksums.</li>
+                      <li><strong>Network, output &amp; supply-chain defenses:</strong> Public-IP DNS-validated HTTPS clients (blocking loopback/private/cloud-metadata SSRF), fuzz-tested bounded plist/Mach-O parsers, unconditional ANSI/OSC terminal sanitization, Markdown escaping, <code>govulncheck</code> + CodeQL Go SAST + OpenSSF Scorecard + Dependabot, and Node 24 SHA-pinned releases compiled on patched Go <code>1.26.x</code> with SHA-256 checksums and SLSA Build Provenance (<code>gh attestation verify</code>).</li>
                     </ul>
                   </div>
                 </details>
