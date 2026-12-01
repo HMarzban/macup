@@ -11,6 +11,7 @@
 
   <p>
     <a href="https://github.com/HMarzban/macup/actions/workflows/ci.yml"><img src="https://github.com/HMarzban/macup/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="https://scorecard.dev/viewer/?uri=github.com/HMarzban/macup"><img src="https://img.shields.io/ossf-scorecard/github.com/HMarzban/macup?label=OpenSSF%20Scorecard&style=flat-square" alt="OpenSSF Scorecard" /></a>
     <a href="https://hmarzban.github.io/macup/"><img src="https://img.shields.io/badge/Homepage-hmarzban.github.io%2Fmacup-F06E43?style=flat-square" alt="Homepage" /></a>
     <a href="https://hmarzban.github.io/macup/docs/"><img src="https://img.shields.io/badge/Docs-Guide%20%26%20Reference-7D72F0?style=flat-square" alt="Documentation" /></a>
     <a href="https://github.com/HMarzban/macup/releases/tag/v6.1.0"><img src="https://img.shields.io/badge/Release-v6.1.0-5CD4E8?style=flat-square" alt="Release v6.1.0" /></a>
