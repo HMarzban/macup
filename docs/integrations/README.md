@@ -1,6 +1,6 @@
 # `macup` Menu Bar & Launcher Integrations
 
-`macup status --json` and `macup status --prompt` read `~/.local/share/macup/pending.json` directly in `<1 ms` with **zero network calls, zero subprocesses, and 0 MB resident RAM**.
+`macup status --json` and `macup status --prompt` read `~/.local/share/macup/pending.json` directly in `<10 ms` with **zero network calls, zero subprocesses, and no resident daemon**.
 
 Use these lightweight scripts to add `macup` to your macOS menu bar or launcher without running an always-on Electron/Swift daemon.
 
