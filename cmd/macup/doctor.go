@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,438 +29,418 @@ import (
 
 func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, brew *providers.BrewEnv) ui.DoctorReport {
 	start := time.Now()
-	checks := make([]ui.DoctorCheck, 13)
-	var wg sync.WaitGroup
-
-	// 0. Binary & version
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		exe, _ := os.Executable()
-		if exe == "" {
-			exe = "macup"
-		}
-		checks[0] = ui.DoctorCheck{
-			Name:   "Binary & version",
-			Status: state.StatusOK,
-			Detail: fmt.Sprintf("v%s · %s", config.BuildVersionString(), state.ShortPath(exe)),
-		}
-	}()
-
-	// 1. Config TOML
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		if _, err := os.Stat(cfg.ConfigPath); os.IsNotExist(err) {
-			checks[1] = ui.DoctorCheck{
+	fns := []func() ui.DoctorCheck{
+		// 0. Binary & version
+		func() ui.DoctorCheck {
+			exe, _ := os.Executable()
+			if exe == "" {
+				exe = "macup"
+			}
+			return ui.DoctorCheck{
+				Name:   "Binary & version",
+				Status: state.StatusOK,
+				Detail: fmt.Sprintf("v%s · %s", config.BuildVersionString(), state.ShortPath(exe)),
+			}
+		},
+		// 1. Config TOML
+		func() ui.DoctorCheck {
+			if _, err := os.Stat(cfg.ConfigPath); os.IsNotExist(err) {
+				return ui.DoctorCheck{
+					Name:   "Config (config.toml)",
+					Status: state.StatusOK,
+					Detail: fmt.Sprintf("Built-in defaults (no file at %s)", state.ShortPath(cfg.ConfigPath)),
+					Fix:    "macup config init",
+				}
+			}
+			var tmp config.Config
+			if _, err := toml.DecodeFile(cfg.ConfigPath, &tmp); err != nil {
+				return ui.DoctorCheck{
+					Name:   "Config (config.toml)",
+					Status: state.StatusFail,
+					Detail: fmt.Sprintf("Invalid TOML: %v", err),
+					Fix:    "macup config edit",
+				}
+			}
+			return ui.DoctorCheck{
 				Name:   "Config (config.toml)",
 				Status: state.StatusOK,
-				Detail: fmt.Sprintf("Built-in defaults (no file at %s)", state.ShortPath(cfg.ConfigPath)),
-				Fix:    "macup config init",
+				Detail: fmt.Sprintf("Valid TOML · fetch_jobs=%d · max_parallel=%d · nvm_prune=%v · touchid=%v",
+					cfg.FetchJobs, cfg.MaxParallelSteps, cfg.NvmPruneOld, cfg.PreferTouchID),
 			}
-			return
-		}
-		var tmp config.Config
-		if _, err := toml.DecodeFile(cfg.ConfigPath, &tmp); err != nil {
-			checks[1] = ui.DoctorCheck{
-				Name:   "Config (config.toml)",
-				Status: state.StatusFail,
-				Detail: fmt.Sprintf("Invalid TOML: %v", err),
-				Fix:    "macup config edit",
+		},
+		// 2. Touch ID for sudo
+		func() ui.DoctorCheck {
+			if runner.TouchIDEnabled(cfg.PAMDir) {
+				return ui.DoctorCheck{
+					Name:   "Touch ID for sudo",
+					Status: state.StatusOK,
+					Detail: "Active in /etc/pam.d/sudo_local (Touch ID first, password fallback)",
+				}
 			}
-			return
-		}
-		checks[1] = ui.DoctorCheck{
-			Name:   "Config (config.toml)",
-			Status: state.StatusOK,
-			Detail: fmt.Sprintf("Valid TOML · fetch_jobs=%d · max_parallel=%d · nvm_prune=%v · touchid=%v",
-				cfg.FetchJobs, cfg.MaxParallelSteps, cfg.NvmPruneOld, cfg.PreferTouchID),
-		}
-	}()
-
-	// 2. Touch ID for sudo
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		if runner.TouchIDEnabled(cfg.PAMDir) {
-			checks[2] = ui.DoctorCheck{
-				Name:   "Touch ID for sudo",
-				Status: state.StatusOK,
-				Detail: "Active in /etc/pam.d/sudo_local (Touch ID first, password fallback)",
-			}
-		} else {
-			checks[2] = ui.DoctorCheck{
+			return ui.DoctorCheck{
 				Name:   "Touch ID for sudo",
 				Status: state.StatusWarn,
 				Detail: "Off — sudo prompts for password instead of Touch ID",
 				Fix:    "macup touchid --enable",
 			}
-		}
-	}()
-
-	// 3. Shell PATH & Zsh completion
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		pathEntries := strings.Split(os.Getenv("PATH"), ":")
-		seen := make(map[string]int)
-		dups := 0
-		for _, p := range pathEntries {
-			if p == "" {
-				continue
-			}
-			seen[p]++
-			if seen[p] == 2 {
-				dups++
-			}
-		}
-		compPath, compSh, compOK := findShellCompletion()
-		switch {
-		case dups == 0 && compOK:
-			checks[3] = ui.DoctorCheck{
-				Name:   "PATH & completions",
-				Status: state.StatusOK,
-				Detail: fmt.Sprintf("PATH clean (%d entries) · %s completion installed (%s)", len(seen), compSh, state.ShortPath(compPath)),
-			}
-		case !compOK && dups > 0:
-			checks[3] = ui.DoctorCheck{
-				Name:   "PATH & completions",
-				Status: state.StatusWarn,
-				Detail: fmt.Sprintf("%d duplicate PATH entries · shell completion not installed", dups),
-				Fix:    "macup completion install",
-			}
-		case !compOK:
-			checks[3] = ui.DoctorCheck{
-				Name:   "PATH & completions",
-				Status: state.StatusWarn,
-				Detail: fmt.Sprintf("PATH clean (%d entries) · shell completion not installed yet", len(seen)),
-				Fix:    "macup completion install",
-			}
-		default:
-			checks[3] = ui.DoctorCheck{
-				Name:   "PATH & completions",
-				Status: state.StatusWarn,
-				Detail: fmt.Sprintf("%d duplicate PATH entries (add 'typeset -U path PATH' to ~/.zshrc)", dups),
-			}
-		}
-	}()
-
-	// 4. Homebrew & Caskroom
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		if brew == nil {
-			checks[4] = ui.DoctorCheck{
-				Name:   "Homebrew & Caskroom",
-				Status: state.StatusFail,
-				Detail: "brew binary not found in PATH or standard prefixes",
-			}
-			return
-		}
-		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		ver := "installed"
-		if out, err := exec.CommandContext(cctx, brew.Bin, "--version").Output(); err == nil {
-			first := strings.SplitN(strings.TrimSpace(string(out)), "\n", 2)[0]
-			ver = strings.TrimPrefix(first, "Homebrew ")
-		}
-		cellarN := countDirEntries(filepath.Join(brew.Prefix, "Cellar"))
-		caskN := countDirEntries(filepath.Join(brew.Prefix, "Caskroom"))
-		prefixNote := brew.Prefix
-		if brew.IsWorkbrew {
-			prefixNote = fmt.Sprintf("Workbrew (%s -> %s)", brew.Bin, brew.Prefix)
-		}
-		if providers.DetectIntelBrewCoexistence() {
-			checks[4] = ui.DoctorCheck{
-				Name:   "Homebrew & Caskroom",
-				Status: state.StatusWarn,
-				Detail: fmt.Sprintf("Homebrew %s (%s) · Intel /usr/local Homebrew also present on Apple Silicon", ver, prefixNote),
-				Fix:    "macup audit --deep",
-			}
-			return
-		}
-		checks[4] = ui.DoctorCheck{
-			Name:   "Homebrew & Caskroom",
-			Status: state.StatusOK,
-			Detail: fmt.Sprintf("Homebrew %s · %d formulae · %d casks (%s)", ver, cellarN, caskN, prefixNote),
-		}
-	}()
-
-	// 5. Container runtime (OrbStack / Docker Desktop / Colima / Podman)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		if cfg.SkipDocker {
-			checks[5] = ui.DoctorCheck{
-				Name:   "Container engine",
-				Status: state.StatusOK,
-				Detail: "Skipped (skip_docker = true)",
-			}
-			return
-		}
-		rt := providers.DetectDockerRuntime(r)
-		if rt.Name == "" {
-			checks[5] = ui.DoctorCheck{
-				Name:   "Container engine",
-				Status: state.StatusOK,
-				Detail: "No container runtime installed (optional)",
-			}
-			return
-		}
-		cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		defer cancel()
-		if err := exec.CommandContext(cctx, rt.CLI, "info").Run(); err != nil {
-			checks[5] = ui.DoctorCheck{
-				Name:   "Container engine",
-				Status: state.StatusWarn,
-				Detail: rt.Name + " daemon is not running",
-				Fix:    rt.FixHint,
-			}
-			return
-		}
-		det := rt.Name + " up"
-		if filter := cfg.EffectiveContainerFilter(); filter != "" && rt.CLI == "docker" {
-			if out, err := exec.CommandContext(cctx, "docker", "ps", "-a", "--filter", "name="+filter, "--format", "{{.State}}").Output(); err == nil {
-				lines := nonEmptyLines(string(out))
-				running := 0
-				for _, l := range lines {
-					if strings.EqualFold(l, "running") {
-						running++
-					}
+		},
+		// 3. Shell PATH & Zsh completion
+		func() ui.DoctorCheck {
+			seen := make(map[string]int)
+			dups := 0
+			for _, p := range strings.Split(os.Getenv("PATH"), ":") {
+				if p == "" {
+					continue
 				}
-				if len(lines) > 0 {
-					det = fmt.Sprintf("%s up · %d/%d %s containers running", rt.Name, running, len(lines), filter)
+				seen[p]++
+				if seen[p] == 2 {
+					dups++
 				}
 			}
-		}
-		checks[5] = ui.DoctorCheck{
-			Name:   "Container engine",
-			Status: state.StatusOK,
-			Detail: det,
-		}
-	}()
-
-	// 6. State, Snapshot & Lock health
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		runs := store.ListRunFiles()
-		snapAge := "not generated yet"
-		if info, err := os.Stat(store.SnapshotPath()); err == nil {
-			snapAge = fmt.Sprintf("updated %s ago", humanAge(time.Since(info.ModTime())))
-		}
-		// Probe kernel flock directly (never recommend `rm macup.lock`, which would break inode-level flock exclusion).
-		if lf, err := os.OpenFile(store.LockPath(), os.O_RDONLY|syscall.O_NOFOLLOW, 0); err == nil {
-			locked := false
-			if ferr := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); ferr != nil {
-				locked = true
-			} else {
-				_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
-			}
-			_ = lf.Close()
-			if locked {
-				pidDetail := "active"
-				if lockBytes, rerr := os.ReadFile(store.LockPath()); rerr == nil {
-					if pid, perr := strconv.Atoi(strings.TrimSpace(string(lockBytes))); perr == nil && pid > 0 {
-						pidDetail = fmt.Sprintf("PID %d running", pid)
-					}
+			compPath, compSh, compOK := findShellCompletion()
+			switch {
+			case dups == 0 && compOK:
+				return ui.DoctorCheck{
+					Name:   "PATH & completions",
+					Status: state.StatusOK,
+					Detail: fmt.Sprintf("PATH clean (%d entries) · %s completion installed (%s)", len(seen), compSh, state.ShortPath(compPath)),
 				}
-				checks[6] = ui.DoctorCheck{
-					Name:   "State & snapshot",
+			case !compOK && dups > 0:
+				return ui.DoctorCheck{
+					Name:   "PATH & completions",
 					Status: state.StatusWarn,
-					Detail: fmt.Sprintf("macup.lock active (%s) · %d saved runs · snapshot %s", pidDetail, len(runs), snapAge),
+					Detail: fmt.Sprintf("%d duplicate PATH entries · shell completion not installed", dups),
+					Fix:    "macup completion install",
 				}
-				return
+			case !compOK:
+				return ui.DoctorCheck{
+					Name:   "PATH & completions",
+					Status: state.StatusWarn,
+					Detail: fmt.Sprintf("PATH clean (%d entries) · shell completion not installed yet", len(seen)),
+					Fix:    "macup completion install",
+				}
+			default:
+				return ui.DoctorCheck{
+					Name:   "PATH & completions",
+					Status: state.StatusWarn,
+					Detail: fmt.Sprintf("%d duplicate PATH entries (add 'typeset -U path PATH' to ~/.zshrc)", dups),
+				}
 			}
-		}
-		checks[6] = ui.DoctorCheck{
-			Name:   "State & snapshot",
-			Status: state.StatusOK,
-			Detail: fmt.Sprintf("%d saved runs · snapshot.json %s · no active lock", len(runs), snapAge),
-		}
-	}()
-
-	// 7. Unmanaged /Applications drift (fast local check — no network stall!)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		apps := providers.ScanUnmanagedApps(ctx, r, cfg, brew, false)
-		adoptable, mdmN := 0, 0
-		for _, a := range apps {
-			if a.MDMManaged {
-				mdmN++
-				continue
+		},
+		// 4. Homebrew & Caskroom
+		func() ui.DoctorCheck {
+			if brew == nil {
+				return ui.DoctorCheck{
+					Name:   "Homebrew & Caskroom",
+					Status: state.StatusFail,
+					Detail: "brew binary not found in PATH or standard prefixes",
+				}
 			}
-			if a.HomebrewCask != "" {
-				adoptable++
+			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			ver := "installed"
+			if out, err := exec.CommandContext(cctx, brew.Bin, "--version").Output(); err == nil {
+				first := strings.SplitN(strings.TrimSpace(string(out)), "\n", 2)[0]
+				ver = strings.TrimPrefix(first, "Homebrew ")
 			}
-		}
-		mdmSuffix := ""
-		if mdmN > 0 {
-			mdmSuffix = fmt.Sprintf(" · %d MDM-protected", mdmN)
-		}
-		// Check latest run for cached Sparkle outdated count so doctor stays sub-second!
-		outdated := 0
-		if lastRec, err := store.LoadRun(1); err == nil {
-			for _, st := range lastRec.Steps {
-				outdated += len(st.SparkleUpdates)
+			cellarN := countDirEntries(filepath.Join(brew.Prefix, "Cellar"))
+			caskN := countDirEntries(filepath.Join(brew.Prefix, "Caskroom"))
+			prefixNote := brew.Prefix
+			if brew.IsWorkbrew {
+				prefixNote = fmt.Sprintf("Workbrew (%s -> %s)", brew.Bin, brew.Prefix)
 			}
-		}
-		if outdated > 0 {
-			checks[7] = ui.DoctorCheck{
+			if providers.DetectIntelBrewCoexistence() {
+				return ui.DoctorCheck{
+					Name:   "Homebrew & Caskroom",
+					Status: state.StatusWarn,
+					Detail: fmt.Sprintf("Homebrew %s (%s) · Intel /usr/local Homebrew also present on Apple Silicon", ver, prefixNote),
+					Fix:    "macup audit --deep",
+				}
+			}
+			return ui.DoctorCheck{
+				Name:   "Homebrew & Caskroom",
+				Status: state.StatusOK,
+				Detail: fmt.Sprintf("Homebrew %s · %d formulae · %d casks (%s)", ver, cellarN, caskN, prefixNote),
+			}
+		},
+		// 5. Container runtime (OrbStack / Docker Desktop / Colima / Podman)
+		func() ui.DoctorCheck {
+			if cfg.SkipDocker {
+				return ui.DoctorCheck{
+					Name:   "Container engine",
+					Status: state.StatusOK,
+					Detail: "Skipped (skip_docker = true)",
+				}
+			}
+			rt := providers.DetectDockerRuntime(r)
+			if rt.Name == "" {
+				return ui.DoctorCheck{
+					Name:   "Container engine",
+					Status: state.StatusOK,
+					Detail: "No container runtime installed (optional)",
+				}
+			}
+			cli := rt.CLI
+			if cli == "" {
+				cli = "docker"
+			}
+			infoRes := r.Run(ctx, runner.CmdSpec{
+				Name:    cli,
+				Args:    []string{"info"},
+				Timeout: 4 * time.Second,
+			})
+			if infoRes.ExitCode != 0 {
+				return ui.DoctorCheck{
+					Name:   "Container engine",
+					Status: state.StatusWarn,
+					Detail: rt.Name + " daemon is not running",
+					Fix:    rt.FixHint,
+				}
+			}
+			det := rt.Name + " up"
+			if filter := cfg.EffectiveContainerFilter(); filter != "" {
+				psRes := r.Run(ctx, runner.CmdSpec{
+					Name:    cli,
+					Args:    []string{"ps", "-a", "--filter", "name=" + filter, "--format", "{{.State}}"},
+					Timeout: 4 * time.Second,
+				})
+				if psRes.ExitCode == 0 {
+					lines := nonEmptyLines(psRes.Output)
+					running := 0
+					for _, l := range lines {
+						if strings.EqualFold(l, "running") {
+							running++
+						}
+					}
+					if len(lines) > 0 {
+						det = fmt.Sprintf("%s up · %d/%d %s containers running", rt.Name, running, len(lines), filter)
+					}
+				}
+			}
+			return ui.DoctorCheck{
+				Name:   "Container engine",
+				Status: state.StatusOK,
+				Detail: det,
+			}
+		},
+		// 6. State, Snapshot & Lock health
+		func() ui.DoctorCheck {
+			runs := store.ListRunFiles()
+			snapAge := "not generated yet"
+			if info, err := os.Stat(store.SnapshotPath()); err == nil {
+				snapAge = fmt.Sprintf("updated %s ago", ui.HumanAge(time.Since(info.ModTime())))
+			}
+			// Probe kernel flock directly (never recommend `rm macup.lock`, which would break inode-level flock exclusion).
+			if lf, err := os.OpenFile(store.LockPath(), os.O_RDONLY|syscall.O_NOFOLLOW, 0); err == nil {
+				locked := false
+				if ferr := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); ferr != nil {
+					locked = true
+				} else {
+					_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
+				}
+				_ = lf.Close()
+				if locked {
+					pidDetail := "active"
+					if lockBytes, rerr := os.ReadFile(store.LockPath()); rerr == nil {
+						if pid, perr := strconv.Atoi(strings.TrimSpace(string(lockBytes))); perr == nil && pid > 0 {
+							pidDetail = fmt.Sprintf("PID %d running", pid)
+						}
+					}
+					return ui.DoctorCheck{
+						Name:   "State & snapshot",
+						Status: state.StatusWarn,
+						Detail: fmt.Sprintf("macup.lock active (%s) · %d saved runs · snapshot %s", pidDetail, len(runs), snapAge),
+					}
+				}
+			}
+			return ui.DoctorCheck{
+				Name:   "State & snapshot",
+				Status: state.StatusOK,
+				Detail: fmt.Sprintf("%d saved runs · snapshot.json %s · no active lock", len(runs), snapAge),
+			}
+		},
+		// 7. Unmanaged /Applications drift (fast local check — no network stall!)
+		func() ui.DoctorCheck {
+			apps := providers.ScanUnmanagedApps(ctx, r, cfg, brew, false)
+			adoptable, mdmN := 0, 0
+			for _, a := range apps {
+				if a.MDMManaged {
+					mdmN++
+					continue
+				}
+				if a.HomebrewCask != "" {
+					adoptable++
+				}
+			}
+			mdmSuffix := ""
+			if mdmN > 0 {
+				mdmSuffix = fmt.Sprintf(" · %d MDM-protected", mdmN)
+			}
+			// Check latest run for cached Sparkle outdated count so doctor stays sub-second!
+			outdated := 0
+			if lastRec, err := store.LoadRun(1); err == nil {
+				for _, st := range lastRec.Steps {
+					outdated += len(st.SparkleUpdates)
+				}
+			}
+			if outdated > 0 {
+				return ui.DoctorCheck{
+					Name:   "Unmanaged apps",
+					Status: state.StatusWarn,
+					Detail: fmt.Sprintf("%d outdated Sparkle apps · %d unmanaged (%d adoptable via Homebrew)%s", outdated, len(apps), adoptable, mdmSuffix),
+					Fix:    "macup adopt --dry-run (or press 6 in macup report)",
+				}
+			}
+			return ui.DoctorCheck{
 				Name:   "Unmanaged apps",
-				Status: state.StatusWarn,
-				Detail: fmt.Sprintf("%d outdated Sparkle apps · %d unmanaged (%d adoptable via Homebrew)%s", outdated, len(apps), adoptable, mdmSuffix),
-				Fix:    "macup adopt --dry-run (or press 6 in macup report)",
-			}
-			return
-		}
-		checks[7] = ui.DoctorCheck{
-			Name:   "Unmanaged apps",
-			Status: state.StatusOK,
-			Detail: fmt.Sprintf("%d unmanaged apps (%d adoptable into Homebrew Cask)%s", len(apps), adoptable, mdmSuffix),
-		}
-	}()
-
-	// 8. Autonomous Background Schedule (launchd)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		info := automate.InspectAgent(ctx, r, cfg.LogDir, cfg.Schedule)
-		switch {
-		case info.Installed && info.StalePath:
-			checks[8] = ui.DoctorCheck{
-				Name:   "Background schedule",
-				Status: state.StatusWarn,
-				Detail: fmt.Sprintf("LaunchAgent points into versioned Cellar (%s) — will break after brew upgrade", state.ShortPath(info.BinaryPath)),
-				Fix:    "macup schedule install",
-			}
-		case info.Installed && info.Paused:
-			checks[8] = ui.DoctorCheck{
-				Name:   "Background schedule",
-				Status: state.StatusWarn,
-				Detail: fmt.Sprintf("Paused (%s · %s)", info.Mode, info.Schedule),
-				Fix:    "macup autopilot resume",
-			}
-		case info.Installed && info.Loaded:
-			checks[8] = ui.DoctorCheck{
-				Name:   "Background schedule",
 				Status: state.StatusOK,
-				Detail: fmt.Sprintf("Active (%s · %s)", info.Mode, info.Schedule),
+				Detail: fmt.Sprintf("%d unmanaged apps (%d adoptable into Homebrew Cask)%s", len(apps), adoptable, mdmSuffix),
 			}
-		default:
-			checks[8] = ui.DoctorCheck{
-				Name:   "Background schedule",
-				Status: state.StatusOK,
-				Detail: "Off (optional — run 'macup autopilot' to enable background pre-warm or smart-apply)",
+		},
+		// 8. Autonomous Background Schedule (launchd)
+		func() ui.DoctorCheck {
+			info := automate.InspectAgent(ctx, r, cfg.LogDir, cfg.Schedule)
+			switch {
+			case info.Installed && info.StalePath:
+				return ui.DoctorCheck{
+					Name:   "Background schedule",
+					Status: state.StatusWarn,
+					Detail: fmt.Sprintf("LaunchAgent points into versioned Cellar (%s) — will break after brew upgrade", state.ShortPath(info.BinaryPath)),
+					Fix:    "macup schedule install",
+				}
+			case info.Installed && info.Paused:
+				return ui.DoctorCheck{
+					Name:   "Background schedule",
+					Status: state.StatusWarn,
+					Detail: fmt.Sprintf("Paused (%s · %s)", info.Mode, info.Schedule),
+					Fix:    "macup autopilot resume",
+				}
+			case info.Installed && info.Loaded && info.LastExit != 0:
+				return ui.DoctorCheck{
+					Name:   "Background schedule",
+					Status: state.StatusWarn,
+					Detail: fmt.Sprintf("Active (%s · %s) but last daemon run exited %d — inspect %s", info.Mode, info.Schedule, info.LastExit, state.ShortPath(info.LogPath)),
+					Fix:    fmt.Sprintf("tail -n 50 %s", state.ShortPath(info.LogPath)),
+				}
+			case info.Installed && info.Loaded:
+				notifyNote := " · macup.app notifier ready"
+				if !automate.NotifierInstalled("") {
+					notifyNote = " · notifier registers on first alert (or 'macup notify setup')"
+				}
+				return ui.DoctorCheck{
+					Name:   "Background schedule",
+					Status: state.StatusOK,
+					Detail: fmt.Sprintf("Active (%s · %s)%s", info.Mode, info.Schedule, notifyNote),
+				}
+			default:
+				return ui.DoctorCheck{
+					Name:   "Background schedule",
+					Status: state.StatusOK,
+					Detail: "Off (optional — run 'macup autopilot' to enable background pre-warm or smart-apply)",
+				}
 			}
-		}
-	}()
-
-	// 9. Deprecated / disabled Homebrew packages (fast local catalog check, ~25ms)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		depF, depC := providers.CheckDeprecatedBrew(brew)
-		total := len(depF) + len(depC)
-		if total > 0 {
-			var names []string
-			for _, f := range depF {
-				names = append(names, f.Name)
+		},
+		// 9. Deprecated / disabled Homebrew packages (fast local catalog check, ~25ms)
+		func() ui.DoctorCheck {
+			depF, depC := providers.CheckDeprecatedBrew(brew)
+			total := len(depF) + len(depC)
+			if total > 0 {
+				var names []string
+				for _, f := range depF {
+					names = append(names, f.Name)
+				}
+				for _, c := range depC {
+					names = append(names, c.Name)
+				}
+				if len(names) > 4 {
+					names = append(names[:4], fmt.Sprintf("+%d more", total-4))
+				}
+				return ui.DoctorCheck{
+					Name:   "Brew hygiene",
+					Status: state.StatusWarn,
+					Detail: fmt.Sprintf("%d deprecated/disabled installed (%s)", total, strings.Join(names, ", ")),
+					Fix:    "macup audit --deep",
+				}
 			}
-			for _, c := range depC {
-				names = append(names, c.Name)
-			}
-			if len(names) > 4 {
-				names = append(names[:4], fmt.Sprintf("+%d more", total-4))
-			}
-			checks[9] = ui.DoctorCheck{
+			return ui.DoctorCheck{
 				Name:   "Brew hygiene",
-				Status: state.StatusWarn,
-				Detail: fmt.Sprintf("%d deprecated/disabled installed (%s)", total, strings.Join(names, ", ")),
-				Fix:    "macup audit --deep",
+				Status: state.StatusOK,
+				Detail: "0 deprecated or disabled Homebrew packages installed",
 			}
-			return
-		}
-		checks[9] = ui.DoctorCheck{
-			Name:   "Brew hygiene",
-			Status: state.StatusOK,
-			Detail: "0 deprecated or disabled Homebrew packages installed",
-		}
-	}()
-
-	// 10. Terminal & icon font readiness (zero subprocesses, <1ms)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		isTTY := term.IsTerminal(int(os.Stdout.Fd()))
-		res := ui.ResolveIconMode(ui.IconResolveInput{
-			RenderMode: ui.ModeColor,
-			EnvVar:     os.Getenv("MACUP_ICONS"),
-			ConfigVal:  cfg.Icons,
-			StdoutTTY:  isTTY,
-		})
-		det := res.Detection
-		fontTxt := "no local Nerd Fonts"
-		if det.BuiltinNerd {
-			fontTxt = "built-in Nerd symbols"
-		} else if det.SymbolsMonoInstalled {
-			fontTxt = fmt.Sprintf("Symbols Nerd Font Mono installed (%d total)", det.TotalNerdFonts)
-		} else if det.TotalNerdFonts > 0 {
-			fontTxt = fmt.Sprintf("%d Nerd fonts installed", det.TotalNerdFonts)
-		}
-		// Only warn when user explicitly forced icons="nerd" on a local non-builtin terminal with 0 Nerd Fonts!
-		if res.Effective == ui.IconNerd && !det.BuiltinNerd && !det.IsSSH && det.TotalNerdFonts == 0 {
-			checks[10] = ui.DoctorCheck{
+		},
+		// 10. Terminal & icon font readiness (zero subprocesses, <1ms)
+		func() ui.DoctorCheck {
+			isTTY := term.IsTerminal(int(os.Stdout.Fd()))
+			res := ui.ResolveIconMode(ui.IconResolveInput{
+				RenderMode: ui.ModeColor,
+				EnvVar:     os.Getenv("MACUP_ICONS"),
+				ConfigVal:  cfg.Icons,
+				StdoutTTY:  isTTY,
+			})
+			det := res.Detection
+			fontTxt := "no local Nerd Fonts"
+			if det.BuiltinNerd {
+				fontTxt = "built-in Nerd symbols"
+			} else if det.SymbolsMonoInstalled {
+				fontTxt = fmt.Sprintf("Symbols Nerd Font Mono installed (%d total)", det.TotalNerdFonts)
+			} else if det.TotalNerdFonts > 0 {
+				fontTxt = fmt.Sprintf("%d Nerd fonts installed", det.TotalNerdFonts)
+			}
+			// Only warn when user explicitly forced icons="nerd" on a local non-builtin terminal with 0 Nerd Fonts!
+			if res.Effective == ui.IconNerd && !det.BuiltinNerd && !det.IsSSH && det.TotalNerdFonts == 0 {
+				return ui.DoctorCheck{
+					Name:   "Terminal & icons",
+					Status: state.StatusWarn,
+					Detail: fmt.Sprintf("%s · nerd forced (%s), but no Nerd Font found in ~/Library/Fonts", det.Terminal, res.Source),
+					Fix:    "macup icons setup",
+				}
+			}
+			return ui.DoctorCheck{
 				Name:   "Terminal & icons",
-				Status: state.StatusWarn,
-				Detail: fmt.Sprintf("%s · nerd forced (%s), but no Nerd Font found in ~/Library/Fonts", det.Terminal, res.Source),
-				Fix:    "macup icons setup",
+				Status: state.StatusOK,
+				Detail: fmt.Sprintf("%s · %s (%s) · %s", det.Terminal, res.Effective.String(), res.Source, fontTxt),
 			}
-			return
-		}
-		checks[10] = ui.DoctorCheck{
-			Name:   "Terminal & icons",
-			Status: state.StatusOK,
-			Detail: fmt.Sprintf("%s · %s (%s) · %s", det.Terminal, res.Effective.String(), res.Source, fontTxt),
-		}
-	}()
-
-	// 11. $PATH binary shadowing check (zero subprocesses, <1ms)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		shadows := detectPathShadows(os.Getenv("PATH"), []string{"brew", "node", "python3", "go", "git", "ruby"})
-		if len(shadows) > 0 {
-			brewPath := "/opt/homebrew/bin/brew"
-			if runtime.GOARCH != "arm64" {
-				brewPath = "/usr/local/bin/brew"
+		},
+		// 11. $PATH binary shadowing check (zero subprocesses, <1ms)
+		func() ui.DoctorCheck {
+			pathTools := []string{"brew", "node", "npm", "python3", "uv", "go", "git", "ruby", "gem", "java", "cargo", "kubectl", "claude"}
+			shadows := detectPathShadows(os.Getenv("PATH"), pathTools)
+			if len(shadows) > 0 {
+				brewPath := "/opt/homebrew/bin/brew"
+				if runtime.GOARCH != "arm64" {
+					brewPath = "/usr/local/bin/brew"
+				}
+				if brew != nil && brew.Bin != "" {
+					brewPath = brew.Bin
+				}
+				return ui.DoctorCheck{
+					Name:   "PATH shadowing",
+					Status: state.StatusWarn,
+					Detail: strings.Join(shadows, " · "),
+					Fix:    fmt.Sprintf(`eval "$(%s shellenv)"`, brewPath),
+				}
 			}
-			if brew != nil && brew.Bin != "" {
-				brewPath = brew.Bin
-			}
-			checks[11] = ui.DoctorCheck{
+			return ui.DoctorCheck{
 				Name:   "PATH shadowing",
-				Status: state.StatusWarn,
-				Detail: strings.Join(shadows, " · "),
-				Fix:    fmt.Sprintf(`eval "$(%s shellenv)"`, brewPath),
+				Status: state.StatusOK,
+				Detail: fmt.Sprintf("No conflicting shadows across %d checked binaries in $PATH", len(pathTools)),
 			}
-			return
-		}
-		checks[11] = ui.DoctorCheck{
-			Name:   "PATH shadowing",
-			Status: state.StatusOK,
-			Detail: "No conflicting brew/node/python3/go/git/ruby shadows in $PATH",
-		}
-	}()
+		},
+		// 12. Corporate TLS / Proxy diagnostics (read-only; never mutates Keychain or shell profiles)
+		func() ui.DoctorCheck {
+			return diagnoseCorporateTLS(ctx, r)
+		},
+	}
 
-	// 12. Corporate TLS / Proxy diagnostics (read-only; never mutates Keychain or shell profiles)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		checks[12] = diagnoseCorporateTLS(ctx)
-	}()
-
+	checks := make([]ui.DoctorCheck, len(fns))
+	var wg sync.WaitGroup
+	wg.Add(len(fns))
+	for i, fn := range fns {
+		go func(idx int, run func() ui.DoctorCheck) {
+			defer wg.Done()
+			checks[idx] = run()
+		}(i, fn)
+	}
 	wg.Wait()
 
 	rep := ui.DoctorReport{
@@ -577,19 +558,6 @@ func nonEmptyLines(s string) []string {
 	return out
 }
 
-func humanAge(d time.Duration) string {
-	if d < time.Minute {
-		return fmt.Sprintf("%ds", int(d.Seconds()))
-	}
-	if d < time.Hour {
-		return fmt.Sprintf("%dm", int(d.Minutes()))
-	}
-	if d < 24*time.Hour {
-		return fmt.Sprintf("%dh", int(d.Hours()))
-	}
-	return fmt.Sprintf("%dd", int(d.Hours()/24))
-}
-
 // detectPathShadows finds duplicate executable paths in $PATH where an earlier directory shadows
 // a later Homebrew/system binary (e.g. /usr/local/bin/brew preceding /opt/homebrew/bin/brew).
 func detectPathShadows(pathEnv string, tools []string) []string {
@@ -648,94 +616,174 @@ func isPathShadowPair(first, second, arch string) bool {
 	return false
 }
 
-func diagnoseCorporateTLS(ctx context.Context) ui.DoctorCheck {
-	proxy := strings.TrimSpace(os.Getenv("HTTPS_PROXY"))
-	if proxy == "" {
-		proxy = strings.TrimSpace(os.Getenv("https_proxy"))
-	}
-	sslCert := strings.TrimSpace(os.Getenv("SSL_CERT_FILE"))
-	nodeCA := strings.TrimSpace(os.Getenv("NODE_EXTRA_CA_CERTS"))
+type corpNetAgentSpec struct {
+	name         string
+	tlsIntercept bool
+	paths        []string
+}
 
-	zscalerPresent := false
-	for _, p := range []string{"/Applications/Zscaler/Zscaler.app", "/Applications/Netskope Client.app"} {
-		if _, err := os.Stat(p); err == nil {
-			zscalerPresent = true
-			break
+var corpNetAgents = []corpNetAgentSpec{
+	{name: "Zscaler", tlsIntercept: true, paths: []string{"/Applications/Zscaler/Zscaler.app", "/Applications/Zscaler.app"}},
+	{name: "Netskope", tlsIntercept: true, paths: []string{"/Applications/Netskope Client.app", "/Library/Application Support/Netskope/STAgent"}},
+	{name: "Cloudflare WARP", paths: []string{"/Applications/Cloudflare WARP.app"}},
+	{name: "GlobalProtect", paths: []string{"/Applications/GlobalProtect.app"}},
+	{name: "Cisco Secure Client", paths: []string{"/Applications/Cisco/Cisco Secure Client.app", "/Applications/Cisco/Cisco AnyConnect Secure Mobility Client.app"}},
+	{name: "FortiClient", paths: []string{"/Applications/FortiClient.app", "/Applications/FortiClientVPN.app"}},
+	{name: "Tailscale", paths: []string{"/Applications/Tailscale.app"}},
+}
+
+func firstNonEmptyEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func tlsCheck(status state.Status, detail, fix string) ui.DoctorCheck {
+	return ui.DoctorCheck{Name: "Corporate TLS / Proxy", Status: status, Detail: detail, Fix: fix}
+}
+
+func pacWarnCheck(pacURL, suffix string) ui.DoctorCheck {
+	const pacFixHint = "export HTTPS_PROXY=http://<proxy>:<port> (or run a local PAC forwarder like px/alpaca)"
+	det := fmt.Sprintf("macOS PAC auto-proxy active (%s); CLI tools don't execute .pac scripts — set HTTPS_PROXY or use a local forwarder like px/alpaca if updates fail", pacURL)
+	if suffix != "" {
+		det += " (" + suffix + ")"
+	}
+	return tlsCheck(state.StatusWarn, det, pacFixHint)
+}
+
+func proxyAuth407Check() ui.DoctorCheck {
+	return tlsCheck(state.StatusWarn,
+		"Proxy authentication required (HTTP 407) — configure corporate proxy credentials or local proxy helper",
+		"Verify HTTPS_PROXY / corporate proxy authentication",
+	)
+}
+
+func diagnoseCorporateTLS(ctx context.Context, r runner.Runner) ui.DoctorCheck {
+	const corpCAHint = `security find-certificate -a -p /Library/Keychains/System.keychain > ~/.config/macup/corp-ca.pem && export SSL_CERT_FILE=~/.config/macup/corp-ca.pem NODE_EXTRA_CA_CERTS=~/.config/macup/corp-ca.pem REQUESTS_CA_BUNDLE=~/.config/macup/corp-ca.pem CURL_CA_BUNDLE=~/.config/macup/corp-ca.pem GIT_SSL_CAINFO=~/.config/macup/corp-ca.pem UV_NATIVE_TLS=true`
+	caEnvVars := []string{"SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "UV_NATIVE_TLS"}
+
+	proxy := firstNonEmptyEnv("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+	caVals := make(map[string]string, len(caEnvVars))
+	var caParts []string
+	for _, k := range caEnvVars {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			caVals[k] = v
+			caParts = append(caParts, k+" set")
+		}
+	}
+	sslCert, nodeCA := caVals["SSL_CERT_FILE"], caVals["NODE_EXTRA_CA_CERTS"]
+	pacURL := automate.DetectMacOSPACURL(ctx, r)
+
+	var detectedAgents, interceptAgents []string
+	for _, agent := range corpNetAgents {
+		for _, p := range agent.paths {
+			if _, err := os.Stat(p); err == nil {
+				detectedAgents = append(detectedAgents, agent.name)
+				if agent.tlsIntercept {
+					interceptAgents = append(interceptAgents, agent.name)
+				}
+				break
+			}
 		}
 	}
 
-	const corpCAHint = `security find-certificate -a -p /Library/Keychains/System.keychain > ~/.config/macup/corp-ca.pem && export SSL_CERT_FILE=~/.config/macup/corp-ca.pem NODE_EXTRA_CA_CERTS=~/.config/macup/corp-ca.pem`
+	// Fast zero-network path when no corporate proxy/TLS/VPN agent or CA override is present.
+	if proxy == "" && len(caParts) == 0 && len(detectedAgents) == 0 {
+		if pacURL != "" {
+			return pacWarnCheck(pacURL, "")
+		}
+		return tlsCheck(state.StatusOK, "No corporate proxy or TLS-intercepting agent detected (standard macOS roots)", "")
+	}
 
-	// Fast zero-network path when no corporate proxy/TLS agent is present.
-	if proxy == "" && sslCert == "" && nodeCA == "" && !zscalerPresent {
-		return ui.DoctorCheck{
-			Name:   "Corporate TLS / Proxy",
-			Status: state.StatusOK,
-			Detail: "No corporate proxy or TLS-intercepting agent detected (standard macOS roots)",
+	if sslCert != "" {
+		if st, err := os.Stat(sslCert); err != nil || st.IsDir() {
+			return tlsCheck(state.StatusWarn, "SSL_CERT_FILE points to a missing or unreadable certificate bundle", corpCAHint)
 		}
 	}
 
-	// Read-only TLS probe (2s timeout, no redirects) only when proxy/Zscaler/custom CA is configured.
-	tlsUnknownAuth := false
-	probeOK := false
+	// Read-only TLS probe (2s timeout, no redirects) using corporate CA pool + dynamic proxy env.
+	tr := &http.Transport{
+		TLSClientConfig: runner.TLSConfigWithCorpCA(),
+		Proxy:           func(req *http.Request) (*url.URL, error) { return runner.ParseProxyEnvForURL(req.URL) },
+	}
+	defer tr.CloseIdleConnections()
+
 	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(pctx, http.MethodHead, "https://formulae.brew.sh/api/formula.jws.json", nil)
-	if err == nil {
+	probeOK := false
+	if req, err := http.NewRequestWithContext(pctx, http.MethodHead, "https://formulae.brew.sh/api/formula.jws.json", nil); err == nil {
 		cl := &http.Client{
-			Timeout: 2 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
+			Timeout:       2 * time.Second,
+			Transport:     tr,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}
 		resp, derr := cl.Do(req)
 		if derr != nil {
-			var ua x509.UnknownAuthorityError
-			if errors.As(derr, &ua) {
-				tlsUnknownAuth = true
+			if warnCheck, handled := classifyTLSProbeError(derr, proxy, corpCAHint); handled {
+				return warnCheck
 			}
 		} else if resp != nil {
-			probeOK = true
+			statusCode := resp.StatusCode
 			_ = resp.Body.Close()
+			if statusCode == http.StatusProxyAuthRequired {
+				return proxyAuth407Check()
+			}
+			probeOK = true
 		}
 	}
 
-	if tlsUnknownAuth {
-		return ui.DoctorCheck{
-			Name:   "Corporate TLS / Proxy",
-			Status: state.StatusWarn,
-			Detail: "TLS interception (x509 UnknownAuthorityError) detected — export System.keychain corporate root CA PEM",
-			Fix:    corpCAHint,
+	if len(interceptAgents) > 0 && sslCert == "" && nodeCA == "" {
+		det := fmt.Sprintf("Corporate security proxy detected (%s) without SSL_CERT_FILE / NODE_EXTRA_CA_CERTS", strings.Join(interceptAgents, "/"))
+		if pacURL != "" {
+			det += fmt.Sprintf(" · macOS PAC auto-proxy active (%s)", pacURL)
 		}
+		return tlsCheck(state.StatusWarn, det, corpCAHint)
 	}
-	if zscalerPresent && sslCert == "" && nodeCA == "" {
-		return ui.DoctorCheck{
-			Name:   "Corporate TLS / Proxy",
-			Status: state.StatusWarn,
-			Detail: "Corporate security proxy detected (Zscaler/Netskope) without SSL_CERT_FILE / NODE_EXTRA_CA_CERTS",
-			Fix:    corpCAHint,
-		}
-	}
+
 	var parts []string
 	if proxy != "" {
-		parts = append(parts, "HTTPS_PROXY set")
-	}
-	if sslCert != "" {
-		parts = append(parts, "SSL_CERT_FILE set")
-	}
-	if nodeCA != "" {
-		parts = append(parts, "NODE_EXTRA_CA_CERTS set")
-	}
-	if !probeOK {
-		return ui.DoctorCheck{
-			Name:   "Corporate TLS / Proxy",
-			Status: state.StatusOK,
-			Detail: "TLS probe offline/skipped (" + strings.Join(parts, " · ") + ")",
+		parts = append(parts, "proxy env set")
+		if pacURL != "" {
+			parts = append(parts, fmt.Sprintf("macOS PAC auto-proxy active (%s)", pacURL))
 		}
 	}
-	return ui.DoctorCheck{
-		Name:   "Corporate TLS / Proxy",
-		Status: state.StatusOK,
-		Detail: "TLS verified (" + strings.Join(parts, " · ") + ")",
+	parts = append(parts, caParts...)
+	if len(detectedAgents) > 0 {
+		parts = append(parts, strings.Join(detectedAgents, ", ")+" detected")
 	}
+	joined := strings.Join(parts, " · ")
+	if pacURL != "" && proxy == "" {
+		return pacWarnCheck(pacURL, joined)
+	}
+	if !probeOK {
+		return tlsCheck(state.StatusOK, "TLS probe offline/skipped ("+joined+")", "")
+	}
+	return tlsCheck(state.StatusOK, "TLS verified ("+joined+")", "")
+}
+
+func classifyTLSProbeError(derr error, proxy, corpCAHint string) (ui.DoctorCheck, bool) {
+	var ua x509.UnknownAuthorityError
+	if errors.As(derr, &ua) {
+		return tlsCheck(state.StatusWarn, "TLS interception (x509 UnknownAuthorityError) detected — export System.keychain corporate root CA PEM", corpCAHint), true
+	}
+	var ci x509.CertificateInvalidError
+	if errors.As(derr, &ci) {
+		return tlsCheck(state.StatusWarn, fmt.Sprintf("TLS certificate invalid (%s) — check corporate root CA bundle or system clock", ci.Error()), corpCAHint), true
+	}
+	var he x509.HostnameError
+	if errors.As(derr, &he) {
+		return tlsCheck(state.StatusWarn, fmt.Sprintf("TLS hostname mismatch (%s) — check corporate proxy or captive portal", he.Error()), corpCAHint), true
+	}
+	redacted := runner.RedactSecrets(derr.Error())
+	errLow := strings.ToLower(redacted)
+	if strings.Contains(errLow, "proxy authentication required") || strings.Contains(errLow, "407") {
+		return proxyAuth407Check(), true
+	}
+	if strings.Contains(errLow, "proxyconnect") || strings.Contains(errLow, "proxy") || proxy != "" {
+		return tlsCheck(state.StatusWarn, fmt.Sprintf("Proxy connection failed (%s) — verify proxy env and VPN connectivity", redacted), "Check HTTPS_PROXY / HTTP_PROXY / NO_PROXY and corporate VPN state"), true
+	}
+	return ui.DoctorCheck{}, false
 }

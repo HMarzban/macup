@@ -168,7 +168,7 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 			return 0
 		}
 		if !p.CheckedAt.IsZero() {
-			fmt.Printf("- **Checked:** %s (%s ago, mode `%s`)\n", p.CheckedAt.Format("2006-01-02 15:04"), humanAge(now.Sub(p.CheckedAt)), mode)
+			fmt.Printf("- **Checked:** %s (%s ago, mode `%s`)\n", p.CheckedAt.Format("2006-01-02 15:04"), ui.HumanAge(now.Sub(p.CheckedAt)), mode)
 		}
 		if p.SkippedReason != "" {
 			fmt.Printf("- **Guard deferred:** %s\n", ui.EscapeMarkdown(p.SkippedReason))

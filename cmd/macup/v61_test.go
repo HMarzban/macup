@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
@@ -189,6 +190,32 @@ func TestV61DetectPathShadowsAndIsolatedSettingsSync(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), "defer_major_casks = true") || !strings.Contains(string(raw), `greedy_casks = "all"`) {
 		t.Fatalf("expected defer_major_casks & greedy_casks in config.toml:\n%s", string(raw))
+	}
+
+	// Corporate-env wipe regression: changing schedule mode/interval in Settings when a non-stale
+	// LaunchAgent plist already exists must NOT overwrite existing corporate env vars in the plist!
+	if err := os.MkdirAll(agentsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	existingPlist := automate.BuildLaunchdPlist("/opt/homebrew/bin/macup", cfg.LogDir, map[string]string{
+		"HOMEBREW_API_DOMAIN": "https://mirror.corp.example/api",
+		"SSL_CERT_FILE":       filepath.Join(tmp, "corp-ca.pem"),
+	})
+	if err := os.WriteFile(automate.PlistPath(), []byte(existingPlist), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s2 := ui.AppSettingsFromConfig(cfg)
+	s2.ScheduleMode = "smart-apply"
+	s2.ScheduleIntervalHours = 4
+	if _, err := saveAppSettingsAndSync(context.Background(), v61CLIRunner{}, cfg, s2); err != nil {
+		t.Fatalf("saveAppSettingsAndSync (preserve plist) failed: %v", err)
+	}
+	afterPlist, err := os.ReadFile(automate.PlistPath())
+	if err != nil {
+		t.Fatalf("read preserved plist: %v", err)
+	}
+	if !strings.Contains(string(afterPlist), "https://mirror.corp.example/api") || !strings.Contains(string(afterPlist), "corp-ca.pem") {
+		t.Fatalf("saveAppSettingsAndSync wiped corporate env from existing LaunchAgent plist:\n%s", string(afterPlist))
 	}
 }
 

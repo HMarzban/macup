@@ -26,8 +26,9 @@ _macup_steps() {
 }
 
 _macup_only_steps() {
-  local -a ids
+  local -aU ids
   local line id
+  ids=(brew python node go jvm ruby rust k8s editors shell docker apps macos clean)
   while IFS= read -r line; do
     id="${${=line}[2]}"
     [[ -n "$id" && "$id" != -* ]] && ids+=("$id")
@@ -54,23 +55,25 @@ _macup() {
     'report:Open Interactive 7-Tab Report for run #N'
     'status:Instant (<10ms) While You Worked status, prompt badge (--prompt), or login greeting (--greeting)'
     'autopilot:Interactive Autopilot Control Plane (live guards, off/prefetch/smart-apply, --explain)'
-    'rollback:Instant offline rollback for formula kegs & APFS CoW cask backups'
+    'rollback:Instant offline rollback for Homebrew formulae & eligible pure-.app casks'
     'schedule:Manage autonomous launchd background pre-warm / smart-apply agent'
     'daemon:Execute one background pre-warm or smart-apply pass (--explain)'
     'check:Fast parallel read-only check of available updates'
-    'audit:Audit unmanaged apps, Sparkle updates, deprecated brew & Rosetta apps (--deep)'
+    'audit:Audit unmanaged apps, Sparkle feeds, deprecated brew, Rosetta apps & Go tools (--deep)'
     'adopt:Adopt unmanaged /Applications apps into Homebrew Cask'
     'pin:Pin formula, cask, --app, --go, --mas (or pin --list)'
     'unpin:Unpin formula, cask, --app, --go, or --mas'
     'diff:Show coalesced changes across runs or --since 7d'
-    'doctor:Run macup environment & shell self-check'
+    'doctor:Run 13-check environment & shell self-check (Brew/Workbrew, PATH, TLS/proxy, schedule)'
     'snapshot:Export snapshot.json + Brewfile, or diff archived snapshots'
-    'providers:Show built-in, auto-discovered, and config.toml providers'
+    'providers:Show built-in, auto-discovered, and config.toml providers (--active)'
     'history:Show summary table of recent runs'
     'last:Open/print report #N'
     'list:List active steps in execution order'
     'config:Show, init, edit, or print path of config.toml'
     'touchid:Show, enable, or disable Touch ID first (password fallback) for sudo'
+    'notify:Manage native macup.app notifications (AppIcon + macup:// click deeplinks)'
+    'open:Open a macup:// deeplink in your preferred terminal'
     'completion:Generate or install Zsh, Bash, or Fish shell completions'
   )
 
@@ -81,7 +84,7 @@ _macup() {
     '--list[List active steps and exit]' \
     '--last[Open/print Nth newest run]::run number:' \
     '--since[Time window for macup diff (e.g. 7d, 2w, 24h)]:duration:(24h 3d 7d 14d 30d)' \
-    '--deep[Deep hygiene audit: deprecated brew, Rosetta apps, orphaned leaves]' \
+    '--deep[Deep hygiene audit: deprecated brew, Rosetta apps & Go tools, Intel Brew, orphaned leaves]' \
     '--prompt[Compact prompt badge for shell prompt (macup status --prompt)]' \
     '--greeting[Single-line login greeting (macup status --greeting)]' \
     '--explain[Explain Autopilot risk tiers & policy verdicts without executing]' \
@@ -92,6 +95,7 @@ _macup() {
     '--json[Output structured JSON]' \
     '--compact[Force compact Hero+KPI card]' \
     '--full-card[Force full Bento card]' \
+    '--stay[Keep interactive report open after live run]' \
     '--no-stay[Auto-exit after live run and print static Bento card]' \
     '(-v --verbose)'{-v,--verbose}'[Stream raw command output]' \
     '--plain[Pure 7-bit ASCII, no color, no TUI]' \
@@ -100,7 +104,7 @@ _macup() {
     '--enable[Enable Touch ID in /etc/pam.d/sudo_local]' \
     '--disable[Disable Touch ID in /etc/pam.d/sudo_local]' \
     '--all[Adopt all adoptable unmanaged apps]' \
-    '--force[Force upgrade or bypass daemon guards]' \
+    '--force[Force upgrade, bypass offline pre-flight, or bypass daemon guards]' \
     '--include-snoozed[Bypass active rules.json snoozes for this run]' \
     '--exit-code[For check: exit 10 if updates pending, 0 if clean]' \
     '--version[Print version and exit]' \
@@ -153,7 +157,7 @@ _macup() {
           sub=(
             'off:Turn Autopilot off and pause background runs'
             'prefetch:Pre-warm downloads in background without applying'
-            'smart-apply:Silently apply low-risk updates with offline rollback safety'
+            'smart-apply:Silently apply low-risk updates (offline rollback for Homebrew formulae & pure-.app casks)'
             'pause:Temporarily pause background runs'
             'resume:Resume paused Autopilot schedule'
             'run-now:Trigger an immediate background pass via launchctl'
@@ -169,7 +173,9 @@ _macup() {
             '--prune[Delete expired rollback snapshots]' \
             '--unquarantine[Clear 3-strike quarantine for a package]:package:' \
             '--force[Allow cask rollback even if app is running]' \
-            '--json[JSON]' '--plain[ASCII]'
+            '--no-pin[Do not pin restored formula after rollback]' \
+            '(-n --dry-run)'{-n,--dry-run}'[Preview offline rollback without mutating]' \
+            '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
           ;;
         status)
           _arguments '--prompt[Compact badge for shell prompt]' '--greeting[Single-line login greeting]' '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
@@ -178,7 +184,27 @@ _macup() {
           _arguments '--mode[Run mode]:mode:(off prefetch smart-apply)' '--explain[Explain policy verdicts dry-run]' '--force[Bypass power/network/call guards]'
           ;;
         audit)
-          _arguments '--deep[Include deprecated brew, Rosetta x86_64 apps, and orphaned leaves]' '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
+          _arguments '--deep[Include deprecated brew, Rosetta x86_64 apps & Go tools, Intel Brew, and orphaned leaves]' '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
+          ;;
+        doctor)
+          _arguments '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
+          ;;
+        providers)
+          _arguments '--active[Show only active providers on this Mac]' '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
+          ;;
+        run)
+          _arguments \
+            '(-n --dry-run)'{-n,--dry-run}'[Preview updates without making changes]' \
+            '(-i --interactive)'{-i,--interactive}'[Open native lane-grouped Step Picker]' \
+            '--only[Run only matching steps or groups]:steps:_macup_only_steps' \
+            '--include-snoozed[Bypass active rules.json snoozes for this run]' \
+            '--force[Bypass offline pre-flight check]' \
+            '--stay[Keep interactive report open after live run]' \
+            '--no-stay[Auto-exit after live run and print static Bento card]' \
+            '--serial[Disable DAG parallelism]' \
+            '(-v --verbose)'{-v,--verbose}'[Stream raw command output]' \
+            '--full[Static full Bento report]' '--compact[Force compact Hero+KPI card]' '--full-card[Force full Bento card]' \
+            '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
           ;;
         snapshot)
           local -a sub
@@ -225,13 +251,19 @@ _macup() {
             '2::oldest run:(2 3 4 5 7 10)'
           ;;
         touchid)
-          _arguments '--enable[Configure pam_tid.so in /etc/pam.d/sudo_local]' '--disable[Remove pam_tid.so from /etc/pam.d/sudo_local]' '--json[Output JSON]'
+          _arguments '--enable[Configure pam_tid.so in /etc/pam.d/sudo_local]' '--disable[Remove pam_tid.so from /etc/pam.d/sudo_local]' '--json[Output JSON]' '--plain[ASCII]'
           ;;
         report|last)
-          _arguments '--full[Static full Bento]' '--md[Markdown]' '--json[JSON]' '--plain[ASCII]' '1::run number:(1 2 3 4 5)'
+          _arguments '--tab[Open report on specific tab]:tab:(overview changes attention steps logs apps history)' '--full[Static full Bento]' '--compact[Compact Hero+KPI card]' '--full-card[Full Bento card]' '--no-stay[Print static Bento card]' '--md[Markdown]' '--json[JSON]' '--plain[ASCII]' '1::run number:(1 2 3 4 5)'
+          ;;
+        notify)
+          _arguments '--test[Send a test macOS notification banner]' '--json[JSON]' '--plain[ASCII]' '1::action:(status setup test)'
+          ;;
+        open)
+          _arguments '1::deeplink:(macup://attention macup://report macup://rollback macup://autopilot macup://doctor macup://settings macup://run)'
           ;;
         check)
-          _arguments '--exit-code[Exit 10 if updates pending, 0 if clean]' '--include-snoozed[Bypass active snoozes]' '--only[Steps]:steps:_macup_only_steps' '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
+          _arguments '--exit-code[Exit 10 if updates pending, 0 if clean]' '--include-snoozed[Bypass active snoozes]' '--force[Bypass offline pre-flight check]' '--only[Steps or groups]:steps:_macup_only_steps' '--stay[Keep interactive report open]' '--no-stay[Auto-exit to static Bento card]' '--serial[Disable DAG parallelism]' '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
           ;;
         pin|unpin)
           _arguments '--list[Show all pinned/ignored items & active snoozes]' '--app[Unmanaged app name]:app:' '--go[Go tool binary]:tool:' '--mas[Mac App Store numeric ID]:id:' '--json[JSON]' '--plain[ASCII]'
@@ -254,8 +286,8 @@ _macup_complete() {
   prev="${COMP_WORDS[COMP_CWORD-1]}"
   cmd="${COMP_WORDS[1]}"
 
-  local commands="run init settings icons report status autopilot rollback schedule daemon check audit adopt pin unpin diff doctor snapshot providers history last list config touchid completion"
-  local global_flags="-n --dry-run -i --interactive --only --list --last --since --icons --deep --prompt --greeting --explain --prune --unquarantine --include-snoozed --exit-code --full --md --json --compact --full-card --stay --no-stay -v --verbose --plain --serial --enable --disable --all --force --version -h --help"
+  local commands="run init settings icons report status autopilot rollback schedule daemon check audit adopt pin unpin diff doctor snapshot providers history last list config touchid notify open completion"
+  local global_flags="-n --dry-run -i --interactive --only --list --last --since --tab --test --icons --deep --prompt --greeting --explain --prune --unquarantine --include-snoozed --exit-code --full --md --json --compact --full-card --stay --no-stay -v --verbose --plain --serial --enable --disable --all --force --version -h --help"
 
   if [[ $COMP_CWORD -eq 1 ]]; then
     if [[ "$cur" == -* ]]; then
@@ -270,13 +302,20 @@ _macup_complete() {
     --only)
       local item
       COMPREPLY=()
+      for item in brew python node go jvm ruby rust k8s editors shell docker apps macos clean; do
+        [[ "$item" == "$cur"* ]] && COMPREPLY+=("$item")
+      done
       while IFS= read -r item; do
-        [[ -n "$item" && "$item" == "$cur"* ]] && COMPREPLY+=("$item")
+        [[ -n "$item" && "$item" == "$cur"* && " ${COMPREPLY[*]} " != *" $item "* ]] && COMPREPLY+=("$item")
       done < <(macup --list --plain 2>/dev/null | awk '{print $2}')
       return 0
       ;;
     --since)
       COMPREPLY=( $(compgen -W "24h 3d 7d 14d 30d" -- "$cur") )
+      return 0
+      ;;
+    --tab)
+      COMPREPLY=( $(compgen -W "overview changes attention steps logs apps history" -- "$cur") )
       return 0
       ;;
     --icons)
@@ -304,7 +343,7 @@ _macup_complete() {
       COMPREPLY=( $(compgen -W "off prefetch smart-apply pause resume run-now status --explain --json --plain" -- "$cur") )
       ;;
     rollback)
-      COMPREPLY=( $(compgen -W "--list --last --prune --unquarantine --force --json --plain" -- "$cur") )
+      COMPREPLY=( $(compgen -W "--list --last --prune --unquarantine --force --no-pin --dry-run --json --md --plain" -- "$cur") )
       ;;
     schedule)
       COMPREPLY=( $(compgen -W "status install pause resume uninstall run-now --mode --every --at --json --plain" -- "$cur") )
@@ -318,8 +357,14 @@ _macup_complete() {
     audit)
       COMPREPLY=( $(compgen -W "--deep --json --md --plain" -- "$cur") )
       ;;
+    doctor)
+      COMPREPLY=( $(compgen -W "--json --md --plain" -- "$cur") )
+      ;;
+    providers)
+      COMPREPLY=( $(compgen -W "--active --json --md --plain" -- "$cur") )
+      ;;
     check)
-      COMPREPLY=( $(compgen -W "--exit-code --include-snoozed --only --json --md --plain --no-stay" -- "$cur") )
+      COMPREPLY=( $(compgen -W "--exit-code --include-snoozed --force --only --stay --no-stay --serial --json --md --plain" -- "$cur") )
       ;;
     pin|unpin)
       COMPREPLY=( $(compgen -W "--list --app --go --mas --json --plain" -- "$cur") )
@@ -335,6 +380,15 @@ _macup_complete() {
       ;;
     touchid)
       COMPREPLY=( $(compgen -W "--enable --disable --json --plain" -- "$cur") )
+      ;;
+    notify)
+      COMPREPLY=( $(compgen -W "status setup test --test --json --plain" -- "$cur") )
+      ;;
+    open)
+      COMPREPLY=( $(compgen -W "macup://attention macup://report macup://rollback macup://autopilot macup://doctor macup://settings macup://run" -- "$cur") )
+      ;;
+    report|last)
+      COMPREPLY=( $(compgen -W "--tab --full --compact --full-card --no-stay --md --json --plain" -- "$cur") )
       ;;
     adopt)
       if [[ "$cur" == -* ]]; then
@@ -369,23 +423,25 @@ complete -c macup -n "__fish_use_subcommand" -a "icons" -d "Inspect, preview, or
 complete -c macup -n "__fish_use_subcommand" -a "report" -d "Open Interactive 7-Tab Report for run #N"
 complete -c macup -n "__fish_use_subcommand" -a "status" -d "Instant While You Worked status, prompt badge (--prompt), or login greeting (--greeting)"
 complete -c macup -n "__fish_use_subcommand" -a "autopilot" -d "Interactive Autopilot Control Plane (live guards, modes, --explain)"
-complete -c macup -n "__fish_use_subcommand" -a "rollback" -d "Instant offline rollback for formula kegs & APFS CoW cask backups"
+complete -c macup -n "__fish_use_subcommand" -a "rollback" -d "Instant offline rollback for Homebrew formulae & eligible pure-.app casks"
 complete -c macup -n "__fish_use_subcommand" -a "schedule" -d "Manage launchd background agent"
 complete -c macup -n "__fish_use_subcommand" -a "daemon" -d "Execute one background pre-warm or smart-apply pass"
 complete -c macup -n "__fish_use_subcommand" -a "check" -d "Fast parallel read-only update check"
-complete -c macup -n "__fish_use_subcommand" -a "audit" -d "Audit unmanaged apps & deep hygiene (--deep)"
+complete -c macup -n "__fish_use_subcommand" -a "audit" -d "Audit unmanaged apps, Sparkle feeds, Rosetta apps & Go tools (--deep)"
 complete -c macup -n "__fish_use_subcommand" -a "adopt" -d "Adopt unmanaged apps into Homebrew Cask"
 complete -c macup -n "__fish_use_subcommand" -a "pin" -d "Pin formula, cask, --app, --go, --mas (or pin --list)"
 complete -c macup -n "__fish_use_subcommand" -a "unpin" -d "Unpin formula, cask, --app, --go, or --mas"
 complete -c macup -n "__fish_use_subcommand" -a "diff" -d "Show coalesced changes across runs or --since 7d"
-complete -c macup -n "__fish_use_subcommand" -a "doctor" -d "Environment & shell self-check"
+complete -c macup -n "__fish_use_subcommand" -a "doctor" -d "13-check environment & shell self-check (Brew/Workbrew, PATH, TLS/proxy, schedule)"
 complete -c macup -n "__fish_use_subcommand" -a "snapshot" -d "Export snapshot.json + Brewfile, or diff snapshots"
-complete -c macup -n "__fish_use_subcommand" -a "providers" -d "List built-in, auto-discovered, and custom providers"
+complete -c macup -n "__fish_use_subcommand" -a "providers" -d "List built-in, auto-discovered, and custom providers (--active)"
 complete -c macup -n "__fish_use_subcommand" -a "history" -d "Show summary table of recent runs"
 complete -c macup -n "__fish_use_subcommand" -a "last" -d "Open/print report #N"
 complete -c macup -n "__fish_use_subcommand" -a "list" -d "List active steps in execution order"
 complete -c macup -n "__fish_use_subcommand" -a "config" -d "Show, init, edit, or print path of config.toml"
 complete -c macup -n "__fish_use_subcommand" -a "touchid" -d "Show, enable, or disable Touch ID first for sudo"
+complete -c macup -n "__fish_use_subcommand" -a "notify" -d "Manage native macup.app notifications (AppIcon + macup:// deeplinks)"
+complete -c macup -n "__fish_use_subcommand" -a "open" -d "Open a macup:// deeplink in your preferred terminal"
 complete -c macup -n "__fish_use_subcommand" -a "completion" -d "Generate or install shell completions"
 
 # Subcommand arguments
@@ -401,19 +457,31 @@ complete -c macup -n "__fish_seen_subcommand_from pin unpin" -l list -d "List al
 complete -c macup -n "__fish_seen_subcommand_from pin unpin" -l app -d "Target unmanaged app"
 complete -c macup -n "__fish_seen_subcommand_from pin unpin" -l go -d "Target Go tool binary"
 complete -c macup -n "__fish_seen_subcommand_from pin unpin" -l mas -d "Target Mac App Store ID"
+complete -c macup -n "__fish_seen_subcommand_from providers" -l active -d "Show only active providers on this Mac"
+complete -c macup -n "__fish_seen_subcommand_from rollback" -l no-pin -d "Do not pin restored formula after rollback"
+complete -c macup -n "__fish_seen_subcommand_from report last" -l tab -d "Open report on specific tab" -xa "overview changes attention steps logs apps history"
+complete -c macup -n "__fish_seen_subcommand_from notify" -a "status setup test"
+complete -c macup -n "__fish_seen_subcommand_from notify" -l test -d "Send a test macOS notification banner"
+complete -c macup -n "__fish_seen_subcommand_from open" -xa "macup://attention macup://report macup://rollback macup://autopilot macup://doctor macup://settings macup://run"
 
 # Common flags
 complete -c macup -s n -l dry-run -d "Preview updates without making changes"
 complete -c macup -s i -l interactive -d "Open native Step Picker"
-complete -c macup -l only -d "Run only matching steps" -xa "(macup --list --plain 2>/dev/null | awk '{print \$2}')"
+complete -c macup -l only -d "Run only matching steps or groups" -xa "(string join \n brew python node go jvm ruby rust k8s editors shell docker apps macos clean; macup --list --plain 2>/dev/null | awk '{print \$2}')"
+complete -c macup -l list -d "List active steps or rollback snapshots"
+complete -c macup -l last -d "Open or print Nth newest run (or roll back latest snapshot)"
 complete -c macup -l since -d "Time window for diff" -xa "24h 3d 7d 14d 30d"
-complete -c macup -l deep -d "Deep hygiene audit (deprecated brew, Rosetta, orphans)"
+complete -c macup -l deep -d "Deep hygiene audit (deprecated brew, Rosetta apps & Go tools, orphans)"
 complete -c macup -l prompt -d "Compact shell prompt badge"
 complete -c macup -l greeting -d "Single-line login greeting for status"
 complete -c macup -l explain -d "Explain Autopilot risk & policy verdicts without applying"
 complete -c macup -l prune -d "Delete expired rollback snapshots"
 complete -c macup -l unquarantine -d "Clear 3-strike quarantine for a package"
 complete -c macup -l full -d "Static full Bento report"
+complete -c macup -l compact -d "Force compact Hero+KPI card"
+complete -c macup -l full-card -d "Force full Bento card"
+complete -c macup -l stay -d "Keep interactive report open after live run"
+complete -c macup -l no-stay -d "Auto-exit after live run and print static Bento card"
 complete -c macup -l md -d "Output GitHub-flavored Markdown"
 complete -c macup -l json -d "Output structured JSON"
 complete -c macup -l plain -d "Pure 7-bit ASCII, no color"
@@ -423,7 +491,7 @@ complete -c macup -l serial -d "Disable DAG parallelism"
 complete -c macup -l enable -d "Enable Touch ID in /etc/pam.d/sudo_local"
 complete -c macup -l disable -d "Disable Touch ID in /etc/pam.d/sudo_local"
 complete -c macup -l all -d "Adopt all adoptable apps"
-complete -c macup -l force -d "Force upgrade or bypass daemon guards"
+complete -c macup -l force -d "Force upgrade, bypass offline pre-flight, or bypass daemon guards"
 complete -c macup -l include-snoozed -d "Bypass active rules.json snoozes for this run"
 complete -c macup -l exit-code -d "For check: exit 10 if updates pending, 0 if clean"
 complete -c macup -l version -d "Print version and exit"

@@ -26,7 +26,7 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 		}
 	case "rollback":
 		title = "macup rollback"
-		usage = "macup rollback [pkg|--list|--last|--prune|--unquarantine <pkg>] [--force] [--json|--plain]"
+		usage = "macup rollback [pkg|--list|--last|--prune|--unquarantine <pkg>] [--force] [--no-pin] [--json|--plain]"
 		rows = []string{
 			"--list                  List reversible formula keg & APFS CoW cask snapshots + quarantined packages",
 			"<pkg>                   Restore the latest reversible snapshot for <pkg> offline",
@@ -34,6 +34,9 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 			"--prune                 Delete expired rollback snapshots beyond rollback_retention_days",
 			"--unquarantine <pkg>    Clear 3-strike quarantine so Autopilot retries <pkg> again",
 			"--force                 Allow cask rollback even if the target app is currently running",
+			"--no-pin                Do not pin restored formula after rollback",
+			"",
+			"Scope: " + rollbackScopeHint,
 		}
 	case "status":
 		title = "macup status"
@@ -70,7 +73,65 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 		usage = "macup audit [--deep] [--json|--md|--plain]"
 		rows = []string{
 			"(default)               Audit unmanaged /Applications apps & Sparkle appcast updates",
-			"--deep                  Also check deprecated/disabled Brew packages, Rosetta x86_64 apps, and orphaned leaves",
+			"--deep                  Also check deprecated/disabled Brew packages, Rosetta x86_64 apps & Go tools, Intel Brew, and orphaned leaves",
+		}
+	case "check":
+		title = "macup check"
+		usage = "macup check [--only LIST] [--exit-code] [--include-snoozed] [--stay|--no-stay] [--json|--md|--plain]"
+		rows = []string{
+			"(default)               Fast parallel read-only check of available updates (equivalent to --dry-run)",
+			"--only LIST             Check only matching step numbers, IDs, aliases (e.g. go,python), or lanes",
+			"--exit-code             Exit 10 if updates are pending, 0 if clean, 1 on failure (disables TUI)",
+			"--include-snoozed       Bypass active rules.json snoozes for this check",
+			"--stay / --no-stay      Keep interactive report open or auto-exit to static Bento card",
+			"--json / --md / --plain Output structured JSON, GitHub Markdown, or pure 7-bit ASCII",
+		}
+	case "providers":
+		title = "macup providers"
+		usage = "macup providers [--active] [--json|--md|--plain]"
+		rows = []string{
+			"(default)               List built-in, auto-discovered, and config.toml providers with status & autonomy",
+			"--active                Show only providers currently active on this Mac",
+			"--json / --md / --plain Output structured JSON, GitHub Markdown table, or pure 7-bit ASCII",
+			"",
+			`Tip: disable any step via disable_steps = ["<id>"] in ~/.config/macup/config.toml`,
+		}
+	case "snapshot":
+		title = "macup snapshot"
+		usage = "macup snapshot [list|diff [A] [B]] [--json|--md|--plain]"
+		rows = []string{
+			"(default)               Export snapshot.json + Brewfile (Brew, MAS, unmanaged apps, Go/npm/editor inventory)",
+			"list                    List archived timestamped snapshots",
+			"diff [A] [B]            Compare two archived snapshots for out-of-band machine drift (default: 1 vs 2)",
+			"--json / --md / --plain Output structured JSON, GitHub Markdown, or pure 7-bit ASCII",
+		}
+	case "doctor":
+		title = "macup doctor"
+		usage = "macup doctor [--json|--md|--plain]"
+		rows = []string{
+			"(default)               Run 13-check environment & shell self-check (binary, config, Touch ID, completions,",
+			"                        Homebrew/Workbrew, container engine, state/logs, disk space, schedule, Brew hygiene,",
+			"                        terminal icons, $PATH binary shadowing, corporate TLS/proxy)",
+			"--json / --md / --plain Output structured JSON, GitHub Markdown, or pure 7-bit ASCII",
+		}
+	case "config":
+		title = "macup config"
+		usage = "macup config [show|init|edit|path] [--json|--plain]"
+		rows = []string{
+			"show (default)          Print ~/.config/macup/config.toml (or built-in defaults if not created yet)",
+			"init                    Create starter ~/.config/macup/config.toml (never overwrites an existing file)",
+			"edit                    Edit config.toml in $VISUAL/$EDITOR with automatic TOML validation",
+			"path                    Print resolved path to config.toml",
+			"--json                  Print effective parsed configuration as JSON",
+		}
+	case "init":
+		title = "macup init"
+		usage = "macup init [--plain]"
+		rows = []string{
+			"(default)               Interactive first-run setup wizard (zero silent system edits)",
+			"                        Initializes config.toml if absent and offers opt-in setup for icons,",
+			"                        shell completions, Touch ID sudo, and background schedule",
+			"--plain                 Non-interactive 7-bit ASCII summary (initializes config.toml if missing)",
 		}
 	case "diff":
 		title = "macup diff"
@@ -120,6 +181,23 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 			"--enable                Enable Touch ID first (password fallback) atomically in /etc/pam.d/sudo_local",
 			"--disable               Disable pam_tid.so in /etc/pam.d/sudo_local (preserves other PAM entries)",
 		}
+	case "notify":
+		title = "macup notify"
+		usage = "macup notify [status|setup|test] [--test] [--json|--plain]"
+		rows = []string{
+			"status (default)        Show native macup.app notifier bundle status, terminal & deeplink scheme",
+			"setup                   Create and ad-hoc sign ~/Library/Application Support/macup/macup.app (AppIcon + macup://)",
+			"test / --test           Send a live test notification banner (click it to open your report)",
+		}
+	case "open":
+		title = "macup open"
+		usage = "macup open [macup://<route>]"
+		rows = []string{
+			"(default)               Open the last notification's deeplink in your preferred terminal",
+			"macup://attention       Open the 7-tab report directly on Tab 3 Attention",
+			"macup://report          Open the latest 7-tab report (also changes, steps, logs, apps, history)",
+			"macup://rollback        Open offline rollback inspector (also autopilot, doctor, settings, status, run)",
+		}
 	default:
 		return false
 	}
@@ -163,34 +241,38 @@ Autopilot & Safety:
   daemon [--explain]      Run one background pass (or --explain policy verdicts dry-run)
 
 Inspect & Hygiene:
-  audit [--deep]          Audit unmanaged apps, Sparkle feeds (--deep: deprecated brew, Rosetta, orphans)
+  audit [--deep]          Audit unmanaged apps & Sparkle (--deep: deprecated brew, Rosetta apps & Go tools, orphans)
   adopt [cask...]         Adopt unmanaged /Applications apps into Homebrew Cask (--all|--force|--dry-run)
   pin / unpin <pkg...>    Pin/unpin formula, cask, --app, --go, --mas (or pin --list)
   diff [A] [B]            Show coalesced changes across runs or --since 7d
   history                 Show summary table of recent runs
   snapshot [diff|list]    Export snapshot.json + Brewfile, or diff archived snapshots
-  providers / list        Show discovered providers or list active steps in execution order
+  providers [--active]    Show discovered providers with status & autonomy (or 'list' active steps)
 
 Setup:
   init                    Interactive first-run setup (config, icons, completions, Touch ID, schedule)
   settings [theme|...]    Interactive Preferences & Theme Studio (themes, Autopilot, icons, density)
   icons [status|preview|setup]
                           Inspect, preview, or configure Nerd Font / Unicode / ASCII terminal icons
-  doctor                  Environment & shell self-check (config, icons, Touch ID, completions, Brew, Docker)
+  doctor                  13-check environment & shell self-check (Brew/Workbrew, PATH, TLS/proxy, schedule)
   config [show|init|edit|path]
                           Inspect, initialize, or edit ~/.config/macup/config.toml (validates TOML)
   touchid [--enable|--disable]
                           Show, enable, or disable Touch ID first (password fallback) for sudo
+  notify [status|setup|--test]
+                          Manage native macup.app notifications (AppIcon + macup:// click deeplinks)
+  open [macup://<route>]  Open a macup:// deeplink route in your preferred terminal
   completion [zsh|bash|fish|install]
                           Output or install native shell completions
 
 Options:
   -i, --interactive       Launch native lane-grouped Step Picker, then interactive report
   -n, --dry-run           Preview what would be updated without making changes
-      --only LIST         Run only matching step numbers or IDs/names (comma-separated)
+      --only LIST         Run only matching step numbers, IDs, aliases (go,python), or lanes (comma-separated)
       --since DUR         Window for 'macup diff' (e.g. 7d, 2w, 24h)
       --icons MODE        Icon tier override: auto | nerd | unicode | ascii
       --include-snoozed   Bypass active rules.json snoozes for this run
+      --force             Bypass offline pre-flight check (also used by adopt, rollback, daemon)
       --exit-code         For 'macup check': exit 10 if updates pending, 0 if clean, 1 on error
       --explain           Explain per-package Autopilot risk & policy verdicts without executing
       --greeting          Single-line login greeting for 'macup status --greeting'
@@ -239,20 +321,22 @@ Logs:    ~/Library/Logs/macup/
 		row("daemon [--explain]", "Run one background pass (or --explain policy verdicts dry-run)"),
 		"",
 		theme.LaneHdr.Render(ui.IconPrefix(ic.TabApps, "INSPECT & HYGIENE")),
-		row("audit [--deep]", "Unmanaged apps & Sparkle (--deep: deprecated brew, Rosetta, orphans)"),
+		row("audit [--deep]", "Unmanaged apps & Sparkle (--deep: deprecated brew, Rosetta apps & Go, orphans)"),
 		row("adopt [cask...]", "Adopt unmanaged apps into Homebrew Cask (--all | --force | --dry-run)"),
 		row("pin / unpin <pkg>", "Pin/unpin formula, cask, --app, --go, --mas (or pin --list)"),
 		row("diff [A] [B]", "Show coalesced changes across runs or --since 7d"),
 		row("history / snapshot", "Browse recent runs, export Brewfile, or diff archived snapshots"),
-		row("providers / list", "List discovered providers or active steps in execution order"),
+		row("providers [--active]", "List discovered providers with status & autonomy (or 'list' active steps)"),
 		"",
 		theme.LaneHdr.Render(ui.IconPrefix(ic.Shield, "SETUP")),
 		row("init", "Interactive first-run setup (config, icons, completions, Touch ID, schedule)"),
 		row("settings [theme|...]", "Interactive Preferences & Theme Studio (6 themes, Autopilot, brand icon)"),
 		row("icons [status|setup]", "Inspect, preview, or set up Nerd Font / Unicode / ASCII icons"),
-		row("doctor", "Environment & shell self-check (config, icons, Touch ID, Brew, schedule)"),
+		row("doctor", "13-check environment & shell self-check (Brew/Workbrew, PATH, TLS/proxy)"),
 		row("config [show|edit|init]", "Inspect, create, or edit config.toml with TOML validation"),
 		row("touchid [--enable|--disable]", "Show, enable, or disable Touch ID first (password fallback) for sudo"),
+		row("notify [status|setup|--test]", "Native macup.app notifications (AppIcon + macup:// click deeplinks)"),
+		row("open [macup://<route>]", "Open a macup:// deeplink route in your preferred terminal"),
 		row("completion [zsh|bash|fish]", "Generate or install native shell tab completions"),
 	}
 	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(ic.Terminal, "Commands"), "subcommand help: macup <cmd> --help", cmds, w, 0, theme.Border, theme.BorderFg, theme), termWidth()))
@@ -263,10 +347,11 @@ Logs:    ~/Library/Logs/macup/
 	opts := []string{
 		optRow("-i, --interactive", "Native lane-grouped Step Picker → Live DAG → 7-Tab Report"),
 		optRow("-n, --dry-run", "Preview updates without making changes"),
-		optRow("--only LIST", "Run only matching step numbers or IDs/names (comma-separated)"),
+		optRow("--only LIST", "Run matching step numbers, IDs, aliases (go,python), or lanes"),
 		optRow("--since DUR", "Time window for 'macup diff' (e.g. 7d, 2w, 24h)"),
 		optRow("--icons MODE", "Icon tier override: auto | nerd | unicode | ascii"),
 		optRow("--include-snoozed", "Bypass active rules.json snoozes for this run"),
+		optRow("--force", "Bypass offline pre-flight check (also adopt, rollback, daemon)"),
 		optRow("--exit-code", "For 'macup check': exit 10 if updates pending, 0 if clean"),
 		optRow("--explain | --greeting", "Explain Autopilot policy verdicts or print 1-line status greeting"),
 		optRow("--full | --compact", "Full static Bento card or compact Hero+KPI summary (--full-card)"),

@@ -5,15 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
+	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
@@ -53,6 +56,8 @@ type cliFlags struct {
 	includeSnoozed bool
 	exitCode       bool
 	since          string
+	tab            string
+	testFlag       bool
 	complete       bool
 	version        bool
 	help           bool
@@ -96,43 +101,226 @@ func firstErrSummary(out string, code int) string {
 	return fmt.Sprintf("exit %d", code)
 }
 
-func selectSteps(steps []*engine.Step, est map[string]int, host, macos string, theme ui.Theme, fl cliFlags) (map[string]bool, error) {
-	sel := make(map[string]bool, len(steps))
-	if fl.only != "" {
-		tokens := strings.Split(fl.only, ",")
-		matchedAny := false
-		for _, raw := range tokens {
-			tok := strings.TrimSpace(raw)
-			if tok == "" {
-				continue
-			}
-			hit := false
-			if n, err := strconv.Atoi(tok); err == nil {
-				if n >= 1 && n <= len(steps) {
-					sel[steps[n-1].ID] = true
-					hit = true
-				}
-			} else {
-				lc := strings.ToLower(tok)
-				for _, st := range steps {
-					if strings.Contains(strings.ToLower(st.ID), lc) ||
-						strings.Contains(strings.ToLower(st.Name), lc) ||
-						strings.Contains(strings.ToLower(st.ShortName), lc) {
-						sel[st.ID] = true
-						hit = true
-					}
-				}
-			}
-			if !hit {
-				return nil, fmt.Errorf("no step matches %q (see 'macup --list')", tok)
-			}
-			matchedAny = true
+var onlyStepAliasGroups = []struct {
+	aliases []string
+	targets []string
+}{
+	{[]string{"go", "golang"}, []string{"go-tools"}},
+	{[]string{"python", "py"}, []string{"uv", "uv-python", "pipx", "poetry", "pdm", "pixi", "conda", "pyenv"}},
+	{[]string{"node", "js", "javascript", "ts", "typescript"}, []string{"brew-npm", "npm-global", "nvm", "fnm", "volta", "bun", "deno-self", "pnpm-global", "yarn-global"}},
+	{[]string{"npm"}, []string{"brew-npm", "npm-global"}},
+	{[]string{"pnpm"}, []string{"pnpm-global"}},
+	{[]string{"yarn"}, []string{"yarn-global"}},
+	{[]string{"jvm", "java"}, []string{"sdkman", "coursier", "jbang"}},
+	{[]string{"ruby", "gem", "gems"}, []string{"rbenv", "ruby-gems", "cocoapods"}},
+	{[]string{"rust", "cargo"}, []string{"rust"}},
+	{[]string{"dotnet", ".net"}, []string{"dotnet-tools"}},
+	{[]string{"elixir", "mix"}, []string{"elixir-mix"}},
+	{[]string{"php", "composer"}, []string{"composer-global"}},
+	{[]string{"k8s", "kubernetes"}, []string{"krew", "helm-plugins"}},
+	{[]string{"helm"}, []string{"helm-plugins"}},
+	{[]string{"editors", "editor", "ide"}, []string{"editor-extensions", "nvim-lazy", "vim-plug"}},
+	{[]string{"vim", "nvim", "neovim"}, []string{"nvim-lazy", "vim-plug"}},
+	{[]string{"brew", "homebrew"}, []string{"brew-update", "brew-upgrade", "brew-cleanup"}},
+	{[]string{"claude"}, []string{"claude-code"}},
+	{[]string{"supabase"}, []string{"supabase-cli"}},
+	{[]string{"docker", "orbstack", "podman", "colima", "rancher"}, []string{"docker", "containers"}},
+	{[]string{"shell"}, []string{"shell-plugins", "tmux-plugins"}},
+	{[]string{"omz", "oh-my-zsh", "zsh", "fish", "prezto"}, []string{"shell-plugins"}},
+	{[]string{"tmux"}, []string{"tmux-plugins"}},
+	{[]string{"vscode", "cursor", "windsurf", "antigravity", "vscodium", "zed", "kiro", "positron"}, []string{"editor-extensions"}},
+	{[]string{"port", "macports"}, []string{"macports"}},
+	{[]string{"nix"}, []string{"nix-profile"}},
+	{[]string{"az", "azure"}, []string{"azure-cli"}},
+	{[]string{"gcp", "gcloud"}, []string{"gcloud"}},
+	{[]string{"pod", "cocoapods"}, []string{"cocoapods"}},
+	{[]string{"clean", "cleanup"}, []string{"brew-cleanup", "housekeeping"}},
+	{[]string{"final", "check", "verify"}, []string{"final-check"}},
+	{[]string{"macos", "apple", "os", "clt"}, []string{"macos-updates"}},
+	{[]string{"apps", "app", "sparkle"}, []string{"apps-audit"}},
+	{[]string{"gh", "github"}, []string{"gh-extensions"}},
+	{[]string{"chezmoi"}, []string{"chezmoi-self"}},
+	{[]string{"deno"}, []string{"deno-self"}},
+}
+
+var onlyStepAliases map[string][]string
+
+func init() {
+	onlyStepAliases = make(map[string][]string, 96)
+	for _, g := range onlyStepAliasGroups {
+		for _, a := range g.aliases {
+			onlyStepAliases[a] = g.targets
 		}
-		if !matchedAny {
-			return nil, fmt.Errorf("--only requires at least one step number or name")
-		}
-		return sel, nil
 	}
+}
+
+var onlyLaneAliases = map[string]state.Lane{
+	"toolchains": state.LaneToolchains,
+	"runtimes":   state.LaneToolchains,
+	"system":     state.LaneSystem,
+	"services":   state.LaneServices,
+	"wrapup":     state.LaneWrapup,
+	"wrap-up":    state.LaneWrapup,
+}
+
+func sliceContainsFold(list []string, target string) bool {
+	for _, item := range list {
+		if strings.EqualFold(item, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchOnlyToken(tok string, steps []*engine.Step, catalog []providers.ProviderInfo) []string {
+	numIdx, numErr := strconv.Atoi(tok)
+	isNumeric := numErr == nil
+	if isNumeric && numIdx >= 1 && numIdx <= len(steps) {
+		return []string{steps[numIdx-1].ID}
+	}
+
+	lc := strings.ToLower(tok)
+	var hits []string
+	for _, st := range steps {
+		if strings.EqualFold(st.ID, lc) {
+			hits = append(hits, st.ID)
+		}
+	}
+	if len(hits) > 0 || isNumeric {
+		return hits
+	}
+
+	if targets, ok := onlyStepAliases[lc]; ok {
+		for _, st := range steps {
+			if sliceContainsFold(targets, st.ID) {
+				hits = append(hits, st.ID)
+			}
+		}
+		return hits
+	}
+
+	laneTarget, isLaneAlias := onlyLaneAliases[lc]
+	for _, st := range steps {
+		if strings.EqualFold(string(st.Lane), lc) || (isLaneAlias && st.Lane == laneTarget) {
+			hits = append(hits, st.ID)
+		}
+	}
+	if len(hits) > 0 || isLaneAlias || len(lc) < 2 {
+		return hits
+	}
+
+	// Never fall through to substring matching for exact inactive catalog step IDs.
+	for _, p := range catalog {
+		if !p.Active && strings.EqualFold(p.ID, lc) {
+			return nil
+		}
+	}
+	for _, st := range steps {
+		if strings.Contains(strings.ToLower(st.ID), lc) ||
+			strings.Contains(strings.ToLower(st.ShortName), lc) {
+			hits = append(hits, st.ID)
+		}
+	}
+	return hits
+}
+
+func resolveOnlySteps(steps []*engine.Step, catalog []providers.ProviderInfo, onlyCSV string) (map[string]bool, error) {
+	sel := make(map[string]bool, len(steps))
+	matchedAny := false
+
+	for _, raw := range strings.Split(onlyCSV, ",") {
+		tok := strings.TrimSpace(raw)
+		if tok == "" {
+			continue
+		}
+		hits := matchOnlyToken(tok, steps, catalog)
+		if len(hits) == 0 {
+			return nil, diagnoseMissingStep(tok, steps, catalog)
+		}
+		for _, id := range hits {
+			sel[id] = true
+		}
+		matchedAny = true
+	}
+
+	if !matchedAny {
+		return nil, fmt.Errorf("--only requires at least one step number or name")
+	}
+	return sel, nil
+}
+
+func diagnoseInactiveCatalog(tok string, catalog []providers.ProviderInfo, pred func(providers.ProviderInfo) bool) error {
+	matched, disabled := 0, 0
+	for _, p := range catalog {
+		if p.Active || !pred(p) {
+			continue
+		}
+		matched++
+		if p.Disabled {
+			disabled++
+		}
+	}
+	if matched == 0 {
+		return nil
+	}
+	if disabled == matched {
+		return fmt.Errorf("step %q is disabled on this Mac via config (see 'macup providers')", tok)
+	}
+	return fmt.Errorf("step %q is dormant/disabled on this Mac (see 'macup providers')", tok)
+}
+
+func diagnoseMissingStep(tok string, steps []*engine.Step, catalog []providers.ProviderInfo) error {
+	if numIdx, err := strconv.Atoi(tok); err == nil {
+		if len(steps) == 0 {
+			return fmt.Errorf("no step matches %q (no active steps; see 'macup providers')", tok)
+		}
+		return fmt.Errorf("step index %d out of range (1..%d; see 'macup --list')", numIdx, len(steps))
+	}
+	lc := strings.ToLower(tok)
+	targets, isAlias := onlyStepAliases[lc]
+	laneTarget, isLaneAlias := onlyLaneAliases[lc]
+
+	if err := diagnoseInactiveCatalog(tok, catalog, func(p providers.ProviderInfo) bool {
+		return strings.EqualFold(p.ID, lc)
+	}); err != nil {
+		return err
+	}
+	if isAlias {
+		if err := diagnoseInactiveCatalog(tok, catalog, func(p providers.ProviderInfo) bool {
+			return sliceContainsFold(targets, p.ID)
+		}); err != nil {
+			return err
+		}
+	} else if err := diagnoseInactiveCatalog(tok, catalog, func(p providers.ProviderInfo) bool {
+		return strings.EqualFold(string(p.Lane), lc) || (isLaneAlias && p.Lane == laneTarget)
+	}); err != nil {
+		return err
+	}
+	if !isAlias && !isLaneAlias && len(lc) >= 2 {
+		if err := diagnoseInactiveCatalog(tok, catalog, func(p providers.ProviderInfo) bool {
+			return strings.Contains(strings.ToLower(p.ID), lc) ||
+				strings.Contains(strings.ToLower(p.ShortName), lc) ||
+				strings.Contains(strings.ToLower(p.Name), lc)
+		}); err != nil {
+			return err
+		}
+	}
+
+	if len(steps) == 0 {
+		return fmt.Errorf("no step matches %q (no active steps; see 'macup providers')", tok)
+	}
+	ids := make([]string, 0, len(steps))
+	for _, st := range steps {
+		ids = append(ids, st.ID)
+	}
+	return fmt.Errorf("no step matches %q (active steps: %s; see 'macup --list')", tok, strings.Join(ids, ", "))
+}
+
+func selectSteps(steps []*engine.Step, catalog []providers.ProviderInfo, est map[string]int, host, macos string, theme ui.Theme, fl cliFlags) (map[string]bool, error) {
+	if fl.only != "" {
+		return resolveOnlySteps(steps, catalog, fl.only)
+	}
+	sel := make(map[string]bool, len(steps))
 
 	// Native Bubble Tea lane-grouped Step Picker (zero external `gum` dependency!).
 	if fl.interactive && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) {
@@ -167,12 +355,171 @@ func selectSteps(steps []*engine.Step, est map[string]int, host, macos string, t
 	return sel, nil
 }
 
-func streamPlainEvents(events <-chan engine.Event, theme ui.Theme, verbose, silent bool) {
+func applyNetworkOptions(opts *engine.Options, r runner.Runner) {
+	opts.CheckRoute = func(ctx context.Context) (bool, string) {
+		return automate.HasActiveNetworkRoute(ctx, r)
+	}
+	opts.CheckCaptive = func(ctx context.Context) (bool, string) {
+		_, captive, detail := automate.ProbeNetworkHealth(ctx, r)
+		return captive, detail
+	}
+	opts.OnNetworkRecovered = providers.ResetFastHTTPIdleConnections
+}
+
+type plainNetPrinter struct {
+	wasOffline           bool
+	lastStatus           engine.NetworkStatus
+	offlineSince         time.Time
+	lastOfflineElapsed   time.Duration
+	lastHeartbeatElapsed time.Duration
+}
+
+func (p *plainNetPrinter) handle(w io.Writer, ns *engine.NetworkState) {
+	if ns == nil || w == nil {
+		return
+	}
+	if ns.Elapsed > p.lastOfflineElapsed {
+		p.lastOfflineElapsed = ns.Elapsed
+	}
+	effectiveElapsed := ns.Elapsed
+	if effectiveElapsed <= 0 {
+		effectiveElapsed = p.lastOfflineElapsed
+	}
+	roundedSecs := func(d time.Duration) int {
+		if d <= 0 {
+			return 0
+		}
+		return int(d.Round(time.Second) / time.Second)
+	}
+	switch ns.Status {
+	case engine.NetworkReconnecting:
+		if p.lastStatus != engine.NetworkReconnecting {
+			p.wasOffline = true
+			p.lastStatus = engine.NetworkReconnecting
+			if p.offlineSince.IsZero() {
+				p.offlineSince = time.Now()
+			}
+			p.lastHeartbeatElapsed = ns.Elapsed
+			_, _ = fmt.Fprintln(w, " -- [NET] offline - waiting for network route...")
+		} else if ns.Elapsed-p.lastHeartbeatElapsed >= 30*time.Second {
+			p.lastHeartbeatElapsed = ns.Elapsed
+			_, _ = fmt.Fprintf(w, " -- [NET] still offline (%ds elapsed)...\n", roundedSecs(ns.Elapsed))
+		}
+	case engine.NetworkCaptive:
+		if p.lastStatus != engine.NetworkCaptive {
+			p.wasOffline = true
+			p.lastStatus = engine.NetworkCaptive
+			_, _ = fmt.Fprintln(w, " !! [NET] captive portal detected - sign in in browser, then retry")
+		}
+	case engine.NetworkOffline:
+		if p.lastStatus != engine.NetworkOffline {
+			p.wasOffline = true
+			p.lastStatus = engine.NetworkOffline
+			_, _ = fmt.Fprintf(w, " !! [NET] still offline after %ds - skipping remaining retries\n", roundedSecs(effectiveElapsed))
+		}
+	case engine.NetworkOnline:
+		if p.wasOffline {
+			if effectiveElapsed <= 0 && !p.offlineSince.IsZero() {
+				effectiveElapsed = time.Since(p.offlineSince)
+			}
+			_, _ = fmt.Fprintf(w, " OK [NET] reconnected after %ds - resuming\n", roundedSecs(effectiveElapsed))
+		}
+		p.wasOffline = false
+		p.lastStatus = engine.NetworkOnline
+		p.offlineSince = time.Time{}
+		p.lastOfflineElapsed = 0
+		p.lastHeartbeatElapsed = 0
+	}
+}
+
+func streamPlainEvents(events <-chan engine.Event, steps []*engine.Step, theme ui.Theme, verbose, silent bool) {
+	streamPlainEventsTo(os.Stdout, events, steps, theme, verbose, silent)
+}
+
+func streamPlainEventsTo(w io.Writer, events <-chan engine.Event, steps []*engine.Step, theme ui.Theme, verbose, silent bool) {
+	if w == nil {
+		w = io.Discard
+	}
+	type plainStepMeta struct {
+		index     int
+		shortName string
+	}
+	metaByID := make(map[string]plainStepMeta, len(steps))
+	stepIdx := 0
+	for _, st := range steps {
+		if st == nil || st.ID == "" {
+			continue
+		}
+		if _, dup := metaByID[st.ID]; dup {
+			continue
+		}
+		stepIdx++
+		name := st.ShortName
+		if name == "" {
+			name = st.Name
+		}
+		if name == "" {
+			name = st.ID
+		}
+		metaByID[st.ID] = plainStepMeta{index: stepIdx, shortName: name}
+	}
+	stepLabel := func(stepID string) (int, string) {
+		idx, name := 0, stepID
+		if m, ok := metaByID[stepID]; ok {
+			idx, name = m.index, m.shortName
+		}
+		return idx, ui.PadRightRunes(ui.SanitizeText(name, true), 20, true)
+	}
+
+	type retryKey struct {
+		stepID  string
+		attempt int
+	}
+	seenRetry := make(map[retryKey]bool)
+	seenFetchRetry := make(map[string]bool)
+	var netPrint plainNetPrinter
+
 	for ev := range events {
 		if silent {
 			continue
 		}
-		if ev.Kind == engine.EventStepDone && ev.Record != nil {
+		switch ev.Kind {
+		case engine.EventNetworkState:
+			netPrint.handle(w, ev.Network)
+
+		case engine.EventStepActivity:
+			if ev.RetryAttempt <= 0 || ev.NetWaiting || strings.EqualFold(strings.TrimSpace(ev.RetryCause), "captive portal") {
+				continue
+			}
+			rk := retryKey{stepID: ev.StepID, attempt: ev.RetryAttempt}
+			if seenRetry[rk] {
+				continue
+			}
+			seenRetry[rk] = true
+			idx, paddedName := stepLabel(ev.StepID)
+			cause := ui.SanitizeText(strings.TrimSpace(ev.RetryCause), true)
+			if cause == "" {
+				cause = "network drop"
+			}
+			waitPart := ""
+			if ev.RetryWaitSec > 0 {
+				waitPart = fmt.Sprintf(" in %ds", ev.RetryWaitSec)
+			}
+			_, _ = fmt.Fprintf(w, " !! %02d %-20s retry %d/%d%s (%s)\n", idx, paddedName, ev.RetryAttempt, max(ev.RetryMax, ev.RetryAttempt), waitPart, cause)
+
+		case engine.EventStepProgress:
+			if ev.Progress == nil || ev.Progress.Retrying <= 0 || seenFetchRetry[ev.StepID] {
+				continue
+			}
+			seenFetchRetry[ev.StepID] = true
+			idx, paddedName := stepLabel(ev.StepID)
+			_, _ = fmt.Fprintf(w, " !! %02d %-20s Downloading %d/%d (retrying %d dropped)\n",
+				idx, paddedName, ev.Progress.Current, ev.Progress.Total, ev.Progress.Retrying)
+
+		case engine.EventStepDone:
+			if ev.Record == nil {
+				continue
+			}
 			r := ev.Record
 			if r.Status == state.StatusSkip && r.Summary == "not selected" {
 				continue
@@ -182,7 +529,7 @@ func streamPlainEvents(events <-chan engine.Event, theme ui.Theme, verbose, sile
 			if r.Status != state.StatusSkip {
 				dur = ui.FormatDur(r.DurationSec)
 			}
-			fmt.Printf(" %s %02d %-20s %-48s %8s\n",
+			_, _ = fmt.Fprintf(w, " %s %02d %-20s %-48s %8s\n",
 				gs.Render(g), r.Index,
 				ui.PadRightRunes(ui.SanitizeText(r.ShortName, theme.IsASCII()), 20, theme.IsASCII()),
 				ui.ClipRunes(ui.SanitizeText(r.Summary, theme.IsASCII()), 48, theme.IsASCII()),
@@ -190,11 +537,24 @@ func streamPlainEvents(events <-chan engine.Event, theme ui.Theme, verbose, sile
 			for _, p := range r.Problems {
 				if p.Message != r.Summary {
 					pg, pgs := theme.StatusGlyph(p.Severity)
-					fmt.Printf("       %s %s\n", pgs.Render(pg), ui.SanitizeText(p.Message, theme.IsASCII()))
+					_, _ = fmt.Fprintf(w, "       %s %s\n", pgs.Render(pg), ui.SanitizeText(p.Message, theme.IsASCII()))
 				}
 			}
 		}
 	}
+}
+
+// consumeFlagVal reads the value for a "--flag val" or "--flag=val" option at args[*idx],
+// advancing *idx when consuming the next argument. Returns ok=false if missing, empty, or flag-like.
+func consumeFlagVal(args []string, idx *int, name string) (string, bool) {
+	if v, hasEq := strings.CutPrefix(args[*idx], name+"="); hasEq {
+		return v, strings.TrimSpace(v) != ""
+	}
+	if *idx+1 >= len(args) || strings.HasPrefix(args[*idx+1], "-") {
+		return "", false
+	}
+	*idx++
+	return args[*idx], strings.TrimSpace(args[*idx]) != ""
 }
 
 func parseFlags(args []string) (cliFlags, error) {
@@ -212,15 +572,21 @@ func parseFlags(args []string) (cliFlags, error) {
 		"history": true, "last": true, "list": true, "touchid": true,
 		"config": true, "completion": true,
 		"status": true, "schedule": true, "daemon": true, "autopilot": true, "rollback": true, "pin": true, "unpin": true,
+		"open": true, "notify": true,
 	}
 	subcmdsAcceptingArgs := map[string]bool{
 		"adopt": true, "config": true, "icons": true, "settings": true, "last": true, "report": true, "history": true,
-		"touchid": true, "diff": true, "completion": true, "schedule": true,
+		"touchid": true, "diff": true, "completion": true, "schedule": true, "providers": true,
 		"daemon": true, "autopilot": true, "rollback": true, "snapshot": true, "pin": true, "unpin": true, "audit": true, "status": true,
+		"open": true, "notify": true,
 	}
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		if arg == "--" {
+			fl.subArgs = append(fl.subArgs, args[i+1:]...)
+			break
+		}
 		if fl.subcmd == "" && knownSubcmds[arg] {
 			fl.subcmd = arg
 			continue
@@ -230,25 +596,18 @@ func parseFlags(args []string) (cliFlags, error) {
 			fl.interactive = true
 		case arg == "--dry-run" || arg == "-n":
 			fl.dryRun = true
-		case arg == "--only":
-			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+		case arg == "--only" || strings.HasPrefix(arg, "--only="):
+			val, ok := consumeFlagVal(args, &i, "--only")
+			if !ok {
 				return fl, fmt.Errorf("--only requires a step list (e.g. --only brew,rust)")
 			}
-			i++
-			fl.only = args[i]
-		case strings.HasPrefix(arg, "--only="):
-			fl.only = strings.TrimPrefix(arg, "--only=")
-			if strings.TrimSpace(fl.only) == "" {
-				return fl, fmt.Errorf("--only requires a non-empty step list")
-			}
-		case arg == "--since":
-			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+			fl.only = val
+		case arg == "--since" || strings.HasPrefix(arg, "--since="):
+			val, ok := consumeFlagVal(args, &i, "--since")
+			if !ok {
 				return fl, fmt.Errorf("--since requires a duration (e.g. --since 7d)")
 			}
-			i++
-			fl.since = args[i]
-		case strings.HasPrefix(arg, "--since="):
-			fl.since = strings.TrimPrefix(arg, "--since=")
+			fl.since = val
 		case arg == "--complete":
 			fl.complete = true
 		case arg == "--list":
@@ -283,18 +642,10 @@ func parseFlags(args []string) (cliFlags, error) {
 			fl.verbose = true
 		case arg == "--plain":
 			fl.plain = true
-		case arg == "--icons":
-			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
-				return fl, fmt.Errorf("--icons must be one of: auto, nerd, unicode, ascii")
-			}
-			i++
-			if _, ok := ui.ParseIconMode(args[i]); !ok {
-				return fl, fmt.Errorf("--icons must be one of: auto, nerd, unicode, ascii")
-			}
-			fl.icons = strings.ToLower(strings.TrimSpace(args[i]))
-		case strings.HasPrefix(arg, "--icons="):
-			val := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(arg, "--icons=")))
-			if _, ok := ui.ParseIconMode(val); !ok {
+		case arg == "--icons" || strings.HasPrefix(arg, "--icons="):
+			val, ok := consumeFlagVal(args, &i, "--icons")
+			val = strings.ToLower(strings.TrimSpace(val))
+			if _, valid := ui.ParseIconMode(val); !ok || !valid {
 				return fl, fmt.Errorf("--icons must be one of: auto, nerd, unicode, ascii")
 			}
 			fl.icons = val
@@ -320,23 +671,26 @@ func parseFlags(args []string) (cliFlags, error) {
 			fl.explain = true
 		case arg == "--prune":
 			fl.prune = true
-		case arg == "--unquarantine":
-			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+		case arg == "--unquarantine" || strings.HasPrefix(arg, "--unquarantine="):
+			val, ok := consumeFlagVal(args, &i, "--unquarantine")
+			if !ok {
 				return fl, fmt.Errorf("--unquarantine requires a package name")
 			}
-			i++
-			fl.unquarantine = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--unquarantine="):
-			fl.unquarantine = strings.TrimSpace(strings.TrimPrefix(arg, "--unquarantine="))
-			if fl.unquarantine == "" {
-				return fl, fmt.Errorf("--unquarantine requires a non-empty package name")
-			}
+			fl.unquarantine = strings.TrimSpace(val)
 		case arg == "--force":
 			fl.force = true
 		case arg == "--include-snoozed":
 			fl.includeSnoozed = true
 		case arg == "--exit-code":
 			fl.exitCode = true
+		case arg == "--tab" || strings.HasPrefix(arg, "--tab="):
+			val, ok := consumeFlagVal(args, &i, "--tab")
+			if !ok {
+				return fl, fmt.Errorf("--tab requires a tab name (overview, changes, attention, steps, logs, apps, history)")
+			}
+			fl.tab = strings.ToLower(strings.TrimSpace(val))
+		case arg == "--test":
+			fl.testFlag = true
 		case arg == "--version" || arg == "-V" || (arg == "version" && fl.subcmd == ""):
 			fl.version = true
 		case arg == "-h" || arg == "--help" || (arg == "help" && fl.subcmd == ""):
@@ -417,8 +771,8 @@ func detectRebootNotice(logPath string) string {
 		}
 		if reReboot.MatchString(line) {
 			clean := runner.CleanActivityLine(line)
-			if len(clean) > 120 {
-				clean = clean[:120]
+			if runes := []rune(clean); len(runes) > 120 {
+				clean = string(runes[:120])
 			}
 			return clean
 		}
@@ -442,23 +796,4 @@ func readMacOSVersion() string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
-}
-
-func sendNotification(ctx context.Context, r runner.Runner, title, msg string) {
-	_ = automate.SendNotification(ctx, r, title, msg)
-}
-
-func notificationSummary(rec *state.RunRecord) string {
-	v := "All good"
-	if len(rec.Failures) > 0 {
-		v = fmt.Sprintf("%d failure(s)", len(rec.Failures))
-		if len(rec.Warnings) > 0 {
-			v += fmt.Sprintf(", %d warning(s)", len(rec.Warnings))
-		}
-	} else if len(rec.Warnings) > 0 {
-		v = fmt.Sprintf("%d warning(s)", len(rec.Warnings))
-	} else if rec.TotalChanges > 0 {
-		v = fmt.Sprintf("%d updated", rec.TotalChanges)
-	}
-	return fmt.Sprintf("%s · %s", v, ui.FormatDur(rec.DurationSec))
 }

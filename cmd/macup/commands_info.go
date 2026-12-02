@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -129,7 +130,14 @@ func cmdConfig(cfg *config.Config, fl cliFlags) int {
 	}
 }
 
-func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, fl cliFlags) int {
+func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, fl cliFlags) (int, ui.RelaunchMode) {
+	if fl.tab != "" {
+		var probe ui.ReportModel
+		if !probe.SetInitialTab(fl.tab) {
+			fmt.Fprintf(os.Stderr, "macup report: unknown --tab %q (valid tabs: overview, changes, attention, steps, logs, apps, history)\n", fl.tab)
+			return 1, ui.RelaunchNone
+		}
+	}
 	n := fl.lastN
 	if n < 1 {
 		n = 1
@@ -146,12 +154,12 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 	rec, err := store.LoadRun(n)
 	if err != nil {
 		if fl.jsonOut {
-			return printJSON(map[string]any{"runs": 0, "record": nil})
+			return printJSON(map[string]any{"runs": 0, "record": nil}), ui.RelaunchNone
 		}
 		if n == 1 {
 			if legacy, lerr := os.ReadFile(store.LastSummaryPath()); lerr == nil && len(legacy) > 0 {
 				fmt.Print(string(legacy))
-				return 0
+				return 0, ui.RelaunchNone
 			}
 			lines := []string{
 				theme.Dim.Render("No macup runs recorded yet."),
@@ -164,14 +172,14 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 		} else {
 			fmt.Printf("No run #%d recorded (macup keeps the last %d).\n", n, store.RunsKeep)
 		}
-		return 0
+		return 0, ui.RelaunchNone
 	}
 	if fl.jsonOut {
-		return printJSON(rec)
+		return printJSON(rec), ui.RelaunchNone
 	}
 	if fl.md {
 		fmt.Print(ui.RenderReport(rec, ui.ReportOptions{Width: 100, Mode: ui.ModeMD, Full: true}))
-		return 0
+		return 0, ui.RelaunchNone
 	}
 
 	staticRequested := fl.plain || fl.full || fl.noStay || fl.cardMode != "auto"
@@ -181,16 +189,23 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 	if canInteractive {
 		sudoMgr := runner.NewSudoManager(cfg.PAMDir, cfg.BrewSudoReset, cfg.PreferTouchID, false)
 		defer sudoMgr.Stop()
-		actions := buildReportActions(cfg, store, execRunner, brew, nil, sudoMgr, nil)
+		actions := buildReportActions(cfg, store, execRunner, brew, nil, sudoMgr, nil, theme)
 		actions.Standalone = true
 		if n != 1 {
 			actions.PersistRun = nil
 		}
 		tw, th, _ := term.GetSize(int(os.Stdout.Fd()))
 		rm := ui.NewReportModel(rec, theme, tw, th, actions)
+		if fl.tab != "" && !rm.SetInitialTab(fl.tab) {
+			fmt.Fprintf(os.Stderr, "macup report: unknown --tab %q (valid tabs: overview, changes, attention, steps, logs, apps, history)\n", fl.tab)
+			return 1, ui.RelaunchNone
+		}
 		prog := tea.NewProgram(rm, tea.WithAltScreen(), tea.WithMouseCellMotion())
-		_, _ = prog.Run()
-		return 0
+		finalModel, _ := prog.Run()
+		if fm, ok := finalModel.(ui.ReportModel); ok && fm.RelaunchMode() != ui.RelaunchNone {
+			return 0, fm.RelaunchMode()
+		}
+		return 0, ui.RelaunchNone
 	}
 
 	card := ui.RenderReport(rec, ui.ReportOptions{
@@ -201,7 +216,7 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 		CardMode: fl.cardMode,
 	})
 	fmt.Print(ui.ShellMargin(card, cols))
-	return 0
+	return 0, ui.RelaunchNone
 }
 
 func cmdHistory(cfg *config.Config, store *state.Store, fl cliFlags) int {
@@ -288,26 +303,151 @@ func cmdHistory(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	return 0
 }
 
+func providerStatusInfo(p providers.ProviderInfo) (status string, rank int) {
+	if p.Disabled {
+		return "disabled", 2
+	}
+	if p.Active {
+		return "active", 0
+	}
+	return "dormant", 1
+}
+
+func providerStatus(p providers.ProviderInfo) string {
+	s, _ := providerStatusInfo(p)
+	return s
+}
+
+func providerLaneRank(l state.Lane) int {
+	for i, known := range state.LaneOrder {
+		if l == known {
+			return i
+		}
+	}
+	return len(state.LaneOrder)
+}
+
+func providerAutonomyLabel(a engine.Autonomy) string {
+	switch a {
+	case engine.AutonomySafe:
+		return "safe"
+	case engine.AutonomyIdleOnly:
+		return "idle-only"
+	default:
+		return "interactive"
+	}
+}
+
+func providerOrigin(p providers.ProviderInfo) string {
+	if p.AutoDiscovered {
+		return "auto-discovered"
+	}
+	if p.Custom {
+		return "config.toml"
+	}
+	return "built-in"
+}
+
+func sortProviders(catalog []providers.ProviderInfo) []providers.ProviderInfo {
+	out := make([]providers.ProviderInfo, len(catalog))
+	copy(out, catalog)
+	sort.SliceStable(out, func(i, j int) bool {
+		_, ri := providerStatusInfo(out[i])
+		_, rj := providerStatusInfo(out[j])
+		if ri != rj {
+			return ri < rj
+		}
+		li, lj := providerLaneRank(out[i].Lane), providerLaneRank(out[j].Lane)
+		if li != lj {
+			return li < lj
+		}
+		idi, idj := strings.ToLower(out[i].ID), strings.ToLower(out[j].ID)
+		if idi != idj {
+			return idi < idj
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
 func cmdProviders(cfg *config.Config, catalog []providers.ProviderInfo, fl cliFlags) int {
+	activeOnly := false
+	for _, a := range fl.subArgs {
+		switch a {
+		case "--active":
+			activeOnly = true
+		case "-h", "--help":
+			_, _, theme := resolveUI(cfg, fl)
+			printSubcmdUsage("providers", theme)
+			return 0
+		default:
+			fmt.Fprintf(os.Stderr, "macup providers: unknown option %q (try 'macup providers --help')\n", a)
+			return 2
+		}
+	}
+
+	sorted := sortProviders(catalog)
+	activeN, dormantN, disabledN := 0, 0, 0
+	for _, p := range sorted {
+		switch providerStatus(p) {
+		case "active":
+			activeN++
+		case "disabled":
+			disabledN++
+		default:
+			dormantN++
+		}
+	}
+
+	items := sorted
+	if activeOnly {
+		items = make([]providers.ProviderInfo, 0, activeN)
+		for _, p := range sorted {
+			if p.Active && !p.Disabled {
+				items = append(items, p)
+			}
+		}
+	}
+
 	if fl.jsonOut {
-		return printJSON(catalog)
+		type providerJSON struct {
+			ID             string `json:"id"`
+			Name           string `json:"name"`
+			Lane           string `json:"lane"`
+			Status         string `json:"status"`
+			Active         bool   `json:"active"`
+			Disabled       bool   `json:"disabled"`
+			AutoDiscovered bool   `json:"auto_discovered"`
+			Autonomy       string `json:"autonomy"`
+			Origin         string `json:"origin"`
+		}
+		out := make([]providerJSON, 0, len(items))
+		for _, p := range items {
+			out = append(out, providerJSON{
+				ID:             p.ID,
+				Name:           p.Name,
+				Lane:           string(p.Lane),
+				Status:         providerStatus(p),
+				Active:         p.Active && !p.Disabled,
+				Disabled:       p.Disabled,
+				AutoDiscovered: p.AutoDiscovered,
+				Autonomy:       providerAutonomyLabel(p.Autonomy),
+				Origin:         providerOrigin(p),
+			})
+		}
+		return printJSON(out)
 	}
 	if fl.md {
 		fmt.Println("# macup providers")
-		fmt.Println("\n| ID | Status | Origin | Name |")
-		fmt.Println("|---|---|---|---|")
-		for _, p := range catalog {
-			st := "dormant"
-			if p.Active {
-				st = "active"
-			}
-			origin := "built-in"
-			if p.AutoDiscovered {
-				origin = "auto-discovered"
-			} else if p.Custom {
-				origin = "config.toml"
-			}
-			fmt.Printf("| `%s` | %s | %s | %s |\n", p.ID, st, origin, p.Name)
+		fmt.Println("\n| ID | Status | Autonomy | Origin | Name |")
+		fmt.Println("|---|---|---|---|---|")
+		for _, p := range items {
+			fmt.Printf("| `%s` | %s | %s | %s | %s |\n",
+				ui.EscapeMarkdownCell(p.ID),
+				ui.EscapeMarkdownCell(providerStatus(p)),
+				ui.EscapeMarkdownCell(providerAutonomyLabel(p.Autonomy)),
+				ui.EscapeMarkdownCell(providerOrigin(p)),
+				ui.EscapeMarkdownCell(p.Name))
 		}
 		return 0
 	}
@@ -316,39 +456,76 @@ func cmdProviders(cfg *config.Config, catalog []providers.ProviderInfo, fl cliFl
 	ascii := theme.IsASCII()
 	cols := termWidth()
 	w := ui.StaticWidth(cols)
-	activeN := 0
-	for _, p := range catalog {
-		if p.Active {
-			activeN++
-		}
-	}
+	iw := ui.CardInnerWidth(w, theme)
+	showOrigin := iw >= 88
+
 	var lines []string
-	idColW := 22
+	idColW := 20
 	if ascii {
-		idColW = 20
+		idColW = 18
 	}
-	lines = append(lines, theme.Label.Render(fmt.Sprintf("%s  %-10s  %-16s  %s", ui.PadRightRunes("ID", idColW, ascii), "Status", "Origin", "Name")))
-	for _, p := range catalog {
-		st := theme.Green.Render(ui.PadRightRunes("active", 10, ascii))
-		if !p.Active {
-			st = theme.Dim.Render(ui.PadRightRunes("dormant", 10, ascii))
+	originHdr := ""
+	if showOrigin {
+		originHdr = fmt.Sprintf("%-15s  ", "Origin")
+	}
+	lines = append(lines, theme.Label.Render(fmt.Sprintf("%s  %-8s  %-11s  %s%s",
+		ui.PadRightRunes("ID", idColW, ascii), "Status", "Autonomy", originHdr, "Name")))
+	if len(items) == 0 && activeOnly {
+		lines = append(lines, theme.Dim.Render("No active providers detected on this Mac (omit --active to view all)."))
+	}
+	for _, p := range items {
+		stText := providerStatus(p)
+		stSty := theme.Dim
+		switch stText {
+		case "active":
+			stSty = theme.Green
+		case "disabled":
+			stSty = theme.Yellow
 		}
-		origin := "built-in"
-		if p.AutoDiscovered {
-			origin = "auto-discovered"
-		} else if p.Custom {
-			origin = "config.toml"
+		stCell := stSty.Render(ui.PadRightRunes(stText, 8, ascii))
+
+		autText := providerAutonomyLabel(p.Autonomy)
+		autSty := theme.Dim
+		switch p.Autonomy {
+		case engine.AutonomySafe:
+			autSty = theme.Green
+		case engine.AutonomyIdleOnly:
+			autSty = theme.Cyan
 		}
-		idDisp := ui.IconPrefix(theme.Icons.Step(p.ID, state.LaneToolchains), p.ID)
-		lines = append(lines, fmt.Sprintf("%s  %s  %s  %s",
+		autCell := autSty.Render(ui.PadRightRunes(autText, 11, ascii))
+
+		idText := ui.SanitizeText(p.ID, ascii)
+		idDisp := ui.IconPrefix(theme.Icons.Step(p.ID, p.Lane), idText)
+		nameText := ui.SanitizeText(p.Name, ascii)
+		originCol := ""
+		if showOrigin {
+			originCol = theme.Dim.Render(ui.PadRightRunes(providerOrigin(p), 15, ascii)) + "  "
+		}
+		lines = append(lines, fmt.Sprintf("%s  %s  %s  %s%s",
 			theme.Bold.Render(ui.PadRightRunes(idDisp, idColW, ascii)),
-			st,
-			theme.Dim.Render(ui.PadRightRunes(origin, 16, ascii)),
-			p.Name))
+			stCell,
+			autCell,
+			originCol,
+			nameText))
 	}
-	lines = append(lines, "", theme.Dim.Render("Add any custom CLI or git repo via [[custom_steps]] in ~/.config/macup/config.toml (macup config edit)"))
+	lines = append(lines,
+		"",
+		theme.Dim.Render(`Disable a step via disable_steps = ["<id>"] in config.toml`),
+		theme.Dim.Render("Add custom tools via [[custom_steps]] (macup config edit)"),
+	)
+
+	sep := " · "
+	if ascii {
+		sep = " | "
+	}
+	meta := fmt.Sprintf("%d active%s%d total", activeN, sep, len(sorted))
+	if activeOnly {
+		meta = fmt.Sprintf("%d active (of %d total)", activeN, len(sorted))
+	} else if disabledN > 0 {
+		meta = fmt.Sprintf("%d active%s%d dormant%s%d disabled", activeN, sep, dormantN, sep, disabledN)
+	}
 	fmt.Println()
-	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.LaneToolchains, "macup providers"), fmt.Sprintf("%d active · %d total", activeN, len(catalog)), lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
+	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.LaneToolchains, "macup providers"), meta, lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 	return 0
 }
 

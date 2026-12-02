@@ -1,0 +1,899 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/engine"
+	"github.com/HMarzban/macup/internal/providers"
+	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/ui"
+)
+
+func savePreflightHooks(t *testing.T) {
+	t.Helper()
+	origCheck := preflightRouteCheck
+	origPoll := preflightPollInterval
+	origGrace := preflightGraceWait
+	t.Cleanup(func() {
+		preflightRouteCheck = origCheck
+		preflightPollInterval = origPoll
+		preflightGraceWait = origGrace
+	})
+}
+
+func TestPreflightNetworkCheck(t *testing.T) {
+	netSteps := []*engine.Step{
+		{ID: "brew-update", ShortName: "Homebrew update"},
+		{ID: "housekeeping", ShortName: "Housekeeping", LocalOnly: true},
+	}
+	localSteps := []*engine.Step{
+		{ID: "housekeeping", ShortName: "Housekeeping", LocalOnly: true},
+		{ID: "final-check", ShortName: "Final check", LocalOnly: true},
+	}
+
+	t.Run("online_fast", func(t *testing.T) {
+		savePreflightHooks(t)
+		var calls int32
+		preflightRouteCheck = func(context.Context, runner.Runner) (bool, string) {
+			atomic.AddInt32(&calls, 1)
+			return true, "online"
+		}
+		var errBuf bytes.Buffer
+		start := time.Now()
+		code, offlineDry, stop := preflightNetworkCheck(context.Background(), nil, netSteps, cliFlags{}, true, &errBuf)
+		elapsed := time.Since(start)
+		if code != 0 || offlineDry || stop {
+			t.Fatalf("got (%d, %v, %v), want (0, false, false)", code, offlineDry, stop)
+		}
+		if atomic.LoadInt32(&calls) != 1 {
+			t.Fatalf("expected 1 probe call, got %d", calls)
+		}
+		if errBuf.Len() != 0 {
+			t.Fatalf("expected empty stderr when online, got %q", errBuf.String())
+		}
+		if elapsed > 100*time.Millisecond {
+			t.Fatalf("online preflight took too long: %v", elapsed)
+		}
+	})
+
+	t.Run("tty_offline_recovers_during_grace", func(t *testing.T) {
+		savePreflightHooks(t)
+		preflightPollInterval = 10 * time.Millisecond
+		preflightGraceWait = 500 * time.Millisecond
+		var calls int32
+		preflightRouteCheck = func(context.Context, runner.Runner) (bool, string) {
+			n := atomic.AddInt32(&calls, 1)
+			if n >= 3 {
+				return true, "online"
+			}
+			return false, "no active network route"
+		}
+		var errBuf bytes.Buffer
+		code, offlineDry, stop := preflightNetworkCheck(context.Background(), nil, netSteps, cliFlags{}, true, &errBuf)
+		if code != 0 || offlineDry || stop {
+			t.Fatalf("got (%d, %v, %v), want (0, false, false)", code, offlineDry, stop)
+		}
+		if got := atomic.LoadInt32(&calls); got != 3 {
+			t.Fatalf("expected 3 probe calls before recovery, got %d", got)
+		}
+		msg := errBuf.String()
+		if !strings.Contains(msg, "Network offline") || !strings.Contains(msg, "Network connected") {
+			t.Fatalf("unexpected recovery stderr:\n%s", msg)
+		}
+	})
+
+	t.Run("tty_offline_exhausted_exit_1", func(t *testing.T) {
+		savePreflightHooks(t)
+		preflightPollInterval = 10 * time.Millisecond
+		preflightGraceWait = 45 * time.Millisecond
+		preflightRouteCheck = func(context.Context, runner.Runner) (bool, string) {
+			return false, "no active network route"
+		}
+		var errBuf bytes.Buffer
+		code, offlineDry, stop := preflightNetworkCheck(context.Background(), nil, netSteps, cliFlags{}, true, &errBuf)
+		if code != 1 || offlineDry || !stop {
+			t.Fatalf("got (%d, %v, %v), want (1, false, true)", code, offlineDry, stop)
+		}
+		msg := errBuf.String()
+		if !strings.Contains(msg, "waiting up to") || !strings.Contains(msg, "Reconnect to Wi-Fi/VPN") || !strings.Contains(msg, "--force") {
+			t.Fatalf("unexpected exhausted stderr:\n%s", msg)
+		}
+	})
+
+	t.Run("nontty_and_plain_fail_fast_ascii", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			isTTY bool
+			fl    cliFlags
+		}{
+			{name: "non-tty", isTTY: false, fl: cliFlags{}},
+			{name: "plain", isTTY: true, fl: cliFlags{plain: true}},
+			{name: "json", isTTY: true, fl: cliFlags{jsonOut: true}},
+			{name: "md", isTTY: true, fl: cliFlags{md: true}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				savePreflightHooks(t)
+				preflightPollInterval = 1 * time.Second
+				preflightGraceWait = 5 * time.Second
+				var calls int32
+				preflightRouteCheck = func(context.Context, runner.Runner) (bool, string) {
+					atomic.AddInt32(&calls, 1)
+					return false, "no active network route — Wi-Fi\x1b[31m"
+				}
+				var errBuf bytes.Buffer
+				start := time.Now()
+				code, offlineDry, stop := preflightNetworkCheck(context.Background(), nil, netSteps, tc.fl, tc.isTTY, &errBuf)
+				elapsed := time.Since(start)
+				if code != 1 || offlineDry || !stop {
+					t.Fatalf("got (%d, %v, %v), want (1, false, true)", code, offlineDry, stop)
+				}
+				if elapsed > 100*time.Millisecond {
+					t.Fatalf("expected fail-fast (<100ms), took %v", elapsed)
+				}
+				if atomic.LoadInt32(&calls) != 1 {
+					t.Fatalf("expected 1 probe call on fail-fast, got %d", calls)
+				}
+				msg := errBuf.String()
+				if !strings.Contains(msg, "macup: network offline") || !strings.Contains(msg, "--force") {
+					t.Fatalf("unexpected fail-fast stderr: %q", msg)
+				}
+				assertPure7BitASCII(t, "preflight "+tc.name, msg)
+			})
+		}
+	})
+
+	t.Run("force_bypass", func(t *testing.T) {
+		savePreflightHooks(t)
+		var calls int32
+		preflightRouteCheck = func(context.Context, runner.Runner) (bool, string) {
+			atomic.AddInt32(&calls, 1)
+			return false, "offline"
+		}
+		code, offlineDry, stop := preflightNetworkCheck(context.Background(), nil, netSteps, cliFlags{force: true}, true, &bytes.Buffer{})
+		if code != 0 || offlineDry || stop {
+			t.Fatalf("got (%d, %v, %v), want (0, false, false)", code, offlineDry, stop)
+		}
+		if atomic.LoadInt32(&calls) != 0 {
+			t.Fatalf("expected --force to skip route probe, got %d calls", calls)
+		}
+	})
+
+	t.Run("local_only_bypass", func(t *testing.T) {
+		savePreflightHooks(t)
+		var calls int32
+		preflightRouteCheck = func(context.Context, runner.Runner) (bool, string) {
+			atomic.AddInt32(&calls, 1)
+			return false, "offline"
+		}
+		code, offlineDry, stop := preflightNetworkCheck(context.Background(), nil, localSteps, cliFlags{}, true, &bytes.Buffer{})
+		if code != 0 || offlineDry || stop {
+			t.Fatalf("got (%d, %v, %v), want (0, false, false)", code, offlineDry, stop)
+		}
+		if atomic.LoadInt32(&calls) != 0 {
+			t.Fatalf("expected LocalOnly steps to skip route probe, got %d calls", calls)
+		}
+	})
+
+	t.Run("dry_run_non_blocking_offline", func(t *testing.T) {
+		savePreflightHooks(t)
+		preflightGraceWait = 5 * time.Second
+		preflightRouteCheck = func(context.Context, runner.Runner) (bool, string) {
+			return false, "no active network route"
+		}
+
+		var ttyBuf bytes.Buffer
+		start := time.Now()
+		code, offlineDry, stop := preflightNetworkCheck(context.Background(), nil, netSteps, cliFlags{dryRun: true}, true, &ttyBuf)
+		if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+			t.Fatalf("dry-run preflight stalled: %v", elapsed)
+		}
+		if code != 0 || !offlineDry || stop {
+			t.Fatalf("got (%d, %v, %v), want (0, true, false)", code, offlineDry, stop)
+		}
+		if !strings.Contains(ttyBuf.String(), "Network offline") {
+			t.Fatalf("expected concise TTY offline check notice, got %q", ttyBuf.String())
+		}
+
+		var plainBuf bytes.Buffer
+		code, offlineDry, stop = preflightNetworkCheck(context.Background(), nil, netSteps, cliFlags{dryRun: true, plain: true}, true, &plainBuf)
+		if code != 0 || !offlineDry || stop {
+			t.Fatalf("plain dry-run got (%d, %v, %v), want (0, true, false)", code, offlineDry, stop)
+		}
+		assertPure7BitASCII(t, "dry-run plain notice", plainBuf.String())
+
+		var jsonBuf bytes.Buffer
+		code, offlineDry, stop = preflightNetworkCheck(context.Background(), nil, netSteps, cliFlags{dryRun: true, jsonOut: true}, true, &jsonBuf)
+		if code != 0 || !offlineDry || stop || jsonBuf.Len() != 0 {
+			t.Fatalf("json dry-run got (%d, %v, %v, stderr=%q), want (0, true, false, empty)", code, offlineDry, stop, jsonBuf.String())
+		}
+	})
+
+	t.Run("ctrl_c_cancel_during_grace_poll", func(t *testing.T) {
+		savePreflightHooks(t)
+		preflightPollInterval = 1 * time.Second
+		preflightGraceWait = 10 * time.Second
+		preflightRouteCheck = func(context.Context, runner.Runner) (bool, string) {
+			return false, "no active network route"
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancelledAt := make(chan time.Time, 1)
+		go func() {
+			time.Sleep(15 * time.Millisecond)
+			cancelledAt <- time.Now()
+			cancel()
+		}()
+		var errBuf bytes.Buffer
+		code, offlineDry, stop := preflightNetworkCheck(ctx, nil, netSteps, cliFlags{}, true, &errBuf)
+		wakeLatency := time.Since(<-cancelledAt)
+		if code != 130 || offlineDry || !stop {
+			t.Fatalf("got (%d, %v, %v), want (130, false, true)", code, offlineDry, stop)
+		}
+		if wakeLatency > 50*time.Millisecond {
+			t.Fatalf("Ctrl+C wake latency too slow: %v (want <50ms)", wakeLatency)
+		}
+	})
+}
+
+func TestStreamPlainEventsNetworkResilienceASCII(t *testing.T) {
+	steps := []*engine.Step{
+		{ID: "brew-upgrade", ShortName: "Homebrew upgrade"},
+		{ID: "rust", ShortName: "Rust & Cargo"},
+	}
+	events := make(chan engine.Event, 32)
+
+	// 1. Spurious initial online state must NOT print "reconnected".
+	events <- engine.Event{
+		Kind:    engine.EventNetworkState,
+		Network: &engine.NetworkState{Status: engine.NetworkOnline},
+	}
+	// 2. Initial offline + duplicate before 30s + 30s heartbeat + duplicate at 35s.
+	events <- engine.Event{
+		Kind:    engine.EventNetworkState,
+		Network: &engine.NetworkState{Status: engine.NetworkReconnecting, Elapsed: 0},
+	}
+	events <- engine.Event{
+		Kind:    engine.EventNetworkState,
+		Network: &engine.NetworkState{Status: engine.NetworkReconnecting, Elapsed: 10 * time.Second},
+	}
+	events <- engine.Event{
+		Kind:    engine.EventNetworkState,
+		Network: &engine.NetworkState{Status: engine.NetworkReconnecting, Elapsed: 30 * time.Second},
+	}
+	events <- engine.Event{
+		Kind:    engine.EventNetworkState,
+		Network: &engine.NetworkState{Status: engine.NetworkReconnecting, Elapsed: 35 * time.Second},
+	}
+	// 3. Reconnect (Elapsed == 0 mirrors NetworkGate snapshot after clearing session) + duplicate online.
+	events <- engine.Event{
+		Kind:    engine.EventNetworkState,
+		Network: &engine.NetworkState{Status: engine.NetworkOnline, Elapsed: 0},
+	}
+	events <- engine.Event{
+		Kind:    engine.EventNetworkState,
+		Network: &engine.NetworkState{Status: engine.NetworkOnline, Elapsed: 0},
+	}
+	// 4. NetWaiting pause activity must NOT emit a premature retry line.
+	events <- engine.Event{
+		Kind:         engine.EventStepActivity,
+		StepID:       "rust",
+		NetWaiting:   true,
+		RetryAttempt: 2,
+		RetryMax:     3,
+		RetryCause:   "connection reset",
+	}
+	// 5. Step retry (with ANSI + Unicode in cause) + duplicate attempt 2 + attempt 3 with wait=0.
+	events <- engine.Event{
+		Kind:         engine.EventStepActivity,
+		StepID:       "rust",
+		RetryAttempt: 2,
+		RetryMax:     3,
+		RetryWaitSec: 5,
+		RetryCause:   "connection reset — \x1b[31mdrop",
+	}
+	events <- engine.Event{
+		Kind:         engine.EventStepActivity,
+		StepID:       "rust",
+		RetryAttempt: 2,
+		RetryMax:     3,
+		RetryWaitSec: 5,
+		RetryCause:   "connection reset",
+	}
+	events <- engine.Event{
+		Kind:         engine.EventStepActivity,
+		StepID:       "rust",
+		RetryAttempt: 3,
+		RetryMax:     3,
+		RetryWaitSec: 0,
+		RetryCause:   "DNS lookup",
+	}
+	// 6. Fetch retry pass progress (must emit once per step).
+	events <- engine.Event{
+		Kind:     engine.EventStepProgress,
+		StepID:   "brew-upgrade",
+		Progress: &engine.Progress{Current: 4, Total: 9, Retrying: 2},
+	}
+	events <- engine.Event{
+		Kind:     engine.EventStepProgress,
+		StepID:   "brew-upgrade",
+		Progress: &engine.Progress{Current: 5, Total: 9, Retrying: 1},
+	}
+	// 7. Offline exhaustion + duplicate.
+	events <- engine.Event{
+		Kind:    engine.EventNetworkState,
+		Network: &engine.NetworkState{Status: engine.NetworkOffline, Elapsed: 45 * time.Second},
+	}
+	events <- engine.Event{
+		Kind:    engine.EventNetworkState,
+		Network: &engine.NetworkState{Status: engine.NetworkOffline, Elapsed: 45 * time.Second},
+	}
+	// 8. Captive portal + duplicate.
+	events <- engine.Event{
+		Kind:    engine.EventNetworkState,
+		Network: &engine.NetworkState{Status: engine.NetworkCaptive},
+	}
+	events <- engine.Event{
+		Kind:    engine.EventNetworkState,
+		Network: &engine.NetworkState{Status: engine.NetworkCaptive},
+	}
+	close(events)
+
+	var buf bytes.Buffer
+	streamPlainEventsTo(&buf, events, steps, ui.NewTheme(ui.ModeASCII), false, false)
+	out := buf.String()
+
+	assertPure7BitASCII(t, "streamPlainEvents", out)
+
+	expectedOnce := []string{
+		" -- [NET] offline - waiting for network route...",
+		" -- [NET] still offline (30s elapsed)...",
+		" OK [NET] reconnected after 35s - resuming",
+		" !! 02 Rust & Cargo         retry 2/3 in 5s (connection reset - drop)",
+		" !! 02 Rust & Cargo         retry 3/3 (DNS lookup)",
+		" !! 01 Homebrew upgrade     Downloading 4/9 (retrying 2 dropped)",
+		" !! [NET] still offline after 45s - skipping remaining retries",
+		" !! [NET] captive portal detected - sign in in browser, then retry",
+	}
+	for _, want := range expectedOnce {
+		if cnt := strings.Count(out, want); cnt != 1 {
+			t.Errorf("expected %q exactly once, got %d in:\n%s", want, cnt, out)
+		}
+	}
+	if strings.Contains(out, "Downloading 5/9") {
+		t.Errorf("expected duplicate fetch retry progress to be suppressed, got:\n%s", out)
+	}
+	if strings.Contains(out, "still offline (10s elapsed)") || strings.Contains(out, "still offline (35s elapsed)") {
+		t.Errorf("expected sub-30s heartbeats to be suppressed, got:\n%s", out)
+	}
+
+	// Verify silent=true emits nothing.
+	silentCh := make(chan engine.Event, 2)
+	silentCh <- engine.Event{
+		Kind:    engine.EventNetworkState,
+		Network: &engine.NetworkState{Status: engine.NetworkReconnecting},
+	}
+	close(silentCh)
+	var silentBuf bytes.Buffer
+	streamPlainEventsTo(&silentBuf, silentCh, steps, ui.NewTheme(ui.ModeASCII), false, true)
+	if silentBuf.Len() != 0 {
+		t.Fatalf("expected empty output when silent=true, got %q", silentBuf.String())
+	}
+}
+
+func TestRollbackHooksTransientFailureSkipsQuarantineStrike(t *testing.T) {
+	tmp := t.TempDir()
+	store := state.NewStore(tmp, tmp, 10, 10)
+	cfg := config.Default()
+	cfg.StateDir = tmp
+	cfg.LogDir = tmp
+
+	brewPrefix := filepath.Join(tmp, "brew")
+	brew := &providers.BrewEnv{
+		Bin:    filepath.Join(brewPrefix, "bin", "brew"),
+		Prefix: brewPrefix,
+	}
+
+	// Prepare fake Cellar formula keg so CaptureFormulaIntent writes an intent manifest.
+	kegDir := filepath.Join(brewPrefix, "Cellar", "jq", "1.7")
+	if err := os.MkdirAll(kegDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Prepare fake pure-.app cask inside isolated --appdir so BackupCaskCoW creates a CoW backup + intent.
+	appsDir := filepath.Join(tmp, "Applications")
+	appPath := filepath.Join(appsDir, "DemoApp.app")
+	if err := os.MkdirAll(filepath.Join(appPath, "Contents", "MacOS"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plistBody := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>DemoApp</string>
+  <key>CFBundleIdentifier</key><string>com.example.demo</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+</dict></plist>`
+	if err := os.WriteFile(filepath.Join(appPath, "Contents", "Info.plist"), []byte(plistBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appPath, "Contents", "MacOS", "DemoApp"), []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Seed Caskroom/<token>/<ver>/DemoApp.app so FirstCaskAppName discovers DemoApp.app without touching real Brew cache.
+	if err := os.MkdirAll(filepath.Join(brewPrefix, "Caskroom", "demoapp", "1.0", "DemoApp.app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOMEBREW_CASK_OPTS", "--appdir="+appsDir)
+
+	ds := state.NewDaemonState()
+	hooks := buildRollbackHooks(cfg, store, v61CLIRunner{}, brew, ds)
+	baseCtx := context.Background()
+	transientCtx := engine.WithTransientFailure(baseCtx)
+
+	// 1. Formula: transient !upgradeOK cleans up intent AND skips quarantine strike.
+	if err := hooks.Before(baseCtx, "formula", "jq", "1.7", "1.8"); err != nil {
+		t.Fatalf("formula Before failed: %v", err)
+	}
+	if len(store.ListRollbacks()) != 1 {
+		t.Fatalf("expected 1 formula intent manifest before After, got %d", len(store.ListRollbacks()))
+	}
+	hooks.After(transientCtx, "formula", "jq", "1.7", "1.8", false)
+	if len(store.ListRollbacks()) != 0 {
+		t.Fatalf("expected formula intent to be cleaned up on transient failure, got %d", len(store.ListRollbacks()))
+	}
+	if q, ok := ds.Quarantine[state.RuleKey("formula", "jq")]; ok || q.FailCount != 0 {
+		t.Fatalf("expected transient formula failure to skip quarantine strike, got %+v", q)
+	}
+
+	// 2. Formula: non-transient !upgradeOK STILL records quarantine strike.
+	hooks.After(baseCtx, "formula", "jq", "1.7", "1.8", false)
+	if q := ds.Quarantine[state.RuleKey("formula", "jq")]; q.FailCount != 1 {
+		t.Fatalf("expected non-transient formula failure to record strike=1, got %+v", q)
+	}
+
+	// 3. Cask without CoW intent (st == nil path): transient skips strike, non-transient records strike.
+	hooks.After(transientCtx, "cask", "no-intent-cask", "1.0", "1.1", false)
+	if q, ok := ds.Quarantine[state.RuleKey("cask", "no-intent-cask")]; ok || q.FailCount != 0 {
+		t.Fatalf("expected transient cask (no-intent) failure to skip strike, got %+v", q)
+	}
+	hooks.After(baseCtx, "cask", "no-intent-cask", "1.0", "1.1", false)
+	if q := ds.Quarantine[state.RuleKey("cask", "no-intent-cask")]; q.FailCount != 1 {
+		t.Fatalf("expected non-transient cask (no-intent) failure to record strike=1, got %+v", q)
+	}
+
+	// 4. Cask WITH CoW backup & healthy app: transient !upgradeOK cleans CoW backup + intent AND skips strike.
+	if err := hooks.Before(baseCtx, "cask", "demoapp", "1.0", "1.1"); err != nil {
+		t.Fatalf("cask Before failed: %v", err)
+	}
+	rbs := store.ListRollbacks()
+	if len(rbs) != 1 || rbs[0].BackupPath == "" {
+		t.Fatalf("expected 1 cask CoW intent with BackupPath, got %+v", rbs)
+	}
+	cowDir := rbs[0].BackupPath
+	hooks.After(transientCtx, "cask", "demoapp", "1.0", "1.1", false)
+	if _, err := os.Stat(cowDir); !os.IsNotExist(err) {
+		t.Fatalf("expected unused CoW backup dir %s to be removed on transient failure", cowDir)
+	}
+	if len(store.ListRollbacks()) != 0 {
+		t.Fatalf("expected cask intent to be cleaned up on transient failure, got %d", len(store.ListRollbacks()))
+	}
+	if q, ok := ds.Quarantine[state.RuleKey("cask", "demoapp")]; ok || q.FailCount != 0 {
+		t.Fatalf("expected transient cask (with CoW) failure to skip strike, got %+v", q)
+	}
+
+	// 5. Cask WITH CoW backup & healthy app: non-transient !upgradeOK cleans up AND records strike.
+	if err := hooks.Before(baseCtx, "cask", "demoapp", "1.0", "1.1"); err != nil {
+		t.Fatalf("cask Before (non-transient) failed: %v", err)
+	}
+	hooks.After(baseCtx, "cask", "demoapp", "1.0", "1.1", false)
+	if q := ds.Quarantine[state.RuleKey("cask", "demoapp")]; q.FailCount != 1 {
+		t.Fatalf("expected non-transient cask (with CoW) failure to record strike=1, got %+v", q)
+	}
+
+	// 6. Cask WITH CoW backup & corrupted .app (v.HardFailure): STILL records immediate quarantine strike even with transient ctx!
+	dsCorrupt := state.NewDaemonState()
+	hooksCorrupt := buildRollbackHooks(cfg, store, v61CLIRunner{}, brew, dsCorrupt)
+	if err := hooksCorrupt.Before(baseCtx, "cask", "demoapp", "1.0", "1.1"); err != nil {
+		t.Fatalf("cask Before (corrupt) failed: %v", err)
+	}
+	if err := os.Remove(filepath.Join(appPath, "Contents", "Info.plist")); err != nil {
+		t.Fatal(err)
+	}
+	rolledBack, _ := hooksCorrupt.After(transientCtx, "cask", "demoapp", "1.0", "1.1", false)
+	if !rolledBack {
+		t.Fatalf("expected corrupted cask to trigger rollback even with transient ctx")
+	}
+	if q := dsCorrupt.Quarantine[state.RuleKey("cask", "demoapp")]; !q.Quarantined || q.FailCount != 1 {
+		t.Fatalf("expected corrupted cask HardFailure to immediately quarantine, got %+v", q)
+	}
+}
+
+type funcReader func([]byte) (int, error)
+
+func (f funcReader) Read(p []byte) (int, error) { return f(p) }
+
+func TestRetryExecCmdDryRunLockNeutralDirAndNetEvents(t *testing.T) {
+	t.Run("buildReportActions_propagates_dryRun", func(t *testing.T) {
+		tmp := t.TempDir()
+		store := state.NewStore(tmp, tmp, 5, 5)
+		actions := buildReportActions(nil, store, nil, nil, nil, nil, nil)
+		cmdDry, _ := actions.BuildRetryExec([]string{"rust"}, true)
+		if rc, ok := cmdDry.(*retryExecCmd); !ok || !rc.dryRun {
+			t.Fatalf("expected BuildRetryExec(..., true) to produce dryRun=true retryExecCmd, got %#v", cmdDry)
+		}
+		cmdLive, _ := actions.BuildRetryExec([]string{"rust"}, false)
+		if rc, ok := cmdLive.(*retryExecCmd); !ok || rc.dryRun {
+			t.Fatalf("expected BuildRetryExec(..., false) to produce dryRun=false retryExecCmd, got %#v", cmdLive)
+		}
+	})
+
+	t.Run("dry_run_fidelity", func(t *testing.T) {
+		tmp := t.TempDir()
+		store := state.NewStore(tmp, tmp, 5, 5)
+		cfg := config.Default()
+		cfg.StateDir = tmp
+		cfg.LogDir = tmp
+		cfg.Schedule.RollbackRetentionDays = 7
+
+		// Hold macup.lock to prove dry-run re-check does NOT acquire or block on it.
+		heldLock, err := store.AcquireLock()
+		if err != nil {
+			t.Fatalf("AcquireLock failed: %v", err)
+		}
+		defer heldLock.Release()
+
+		sudoMgr := runner.NewSudoManager(tmp, false, false, true)
+		defer sudoMgr.Stop()
+
+		var (
+			gotDryRun       bool
+			gotSudoNil      bool
+			gotBeforeNil    bool
+			gotAfterNil     bool
+			gotKeepRollback bool
+			gotNeutralDir   string
+			neutralIsDir    bool
+			neutralPerm     os.FileMode
+			gotNetMaxWait   time.Duration
+		)
+
+		steps := []*engine.Step{{
+			ID:        "rust",
+			ShortName: "Rust & Cargo",
+			Lane:      state.LaneToolchains,
+			NeedsSudo: true, // verifies dry-run never primes sudo
+			Run: func(ctx context.Context, sc *engine.StepContext) {
+				gotDryRun = sc.DryRun
+				gotSudoNil = sc.Sudo == nil
+				gotBeforeNil = sc.BeforePkgUpgrade == nil
+				gotAfterNil = sc.AfterPkgUpgrade == nil
+				gotKeepRollback = sc.KeepRollbackKegs
+				gotNeutralDir = sc.NeutralDir
+				if info, statErr := os.Stat(sc.NeutralDir); statErr == nil {
+					neutralIsDir = info.IsDir()
+					neutralPerm = info.Mode().Perm()
+				}
+				sc.OK("up to date")
+			},
+		}}
+
+		res := &ui.RetryExecResult{StepIDs: []string{"rust"}}
+		cmd := &retryExecCmd{
+			cfg:      cfg,
+			store:    store,
+			allSteps: steps,
+			sudoMgr:  sudoMgr,
+			stepIDs:  []string{"rust"},
+			dryRun:   true,
+			res:      res,
+			customizeOpts: func(opts *engine.Options) {
+				gotNetMaxWait = opts.NetworkMaxWait
+			},
+		}
+		var outBuf bytes.Buffer
+		cmd.SetStdout(&outBuf)
+
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("dry-run retryExecCmd.Run returned error: %v", err)
+		}
+		if res.Err != nil {
+			t.Fatalf("dry-run res.Err = %v, want nil", res.Err)
+		}
+		if len(res.Records) != 1 || res.Records[0].Status != state.StatusOK {
+			t.Fatalf("unexpected dry-run records: %+v", res.Records)
+		}
+		if !strings.Contains(outBuf.String(), "==> Re-checking rust (dry-run)") {
+			t.Fatalf("expected dry-run header in stdout, got %q", outBuf.String())
+		}
+		if !gotDryRun || !gotSudoNil || !gotBeforeNil || !gotAfterNil || gotKeepRollback {
+			t.Fatalf("dry-run fidelity failed: dryRun=%v sudoNil=%v beforeNil=%v afterNil=%v keepRollback=%v",
+				gotDryRun, gotSudoNil, gotBeforeNil, gotAfterNil, gotKeepRollback)
+		}
+		if gotNetMaxWait != -1 {
+			t.Fatalf("expected dry-run NetworkMaxWait=-1, got %v", gotNetMaxWait)
+		}
+		if gotNeutralDir == "" || !neutralIsDir || neutralPerm != 0o700 {
+			t.Fatalf("expected 0700 NeutralDir, got dir=%q isDir=%v perm=%o", gotNeutralDir, neutralIsDir, neutralPerm)
+		}
+	})
+
+	t.Run("live_mode_lock_contention_fails_fast", func(t *testing.T) {
+		tmp := t.TempDir()
+		store := state.NewStore(tmp, tmp, 5, 5)
+		cfg := config.Default()
+		cfg.StateDir = tmp
+		cfg.LogDir = tmp
+
+		heldLock, err := store.AcquireLock()
+		if err != nil {
+			t.Fatalf("AcquireLock failed: %v", err)
+		}
+		defer heldLock.Release()
+
+		var stepRan atomic.Bool
+		steps := []*engine.Step{{
+			ID:        "rust",
+			ShortName: "Rust & Cargo",
+			Lane:      state.LaneToolchains,
+			Run: func(ctx context.Context, sc *engine.StepContext) {
+				stepRan.Store(true)
+				sc.OK("should not run")
+			},
+		}}
+
+		res := &ui.RetryExecResult{StepIDs: []string{"rust"}}
+		cmd := &retryExecCmd{
+			cfg:      cfg,
+			store:    store,
+			allSteps: steps,
+			stepIDs:  []string{"rust"},
+			dryRun:   false,
+			res:      res,
+		}
+		var outBuf bytes.Buffer
+		cmd.SetStdout(&outBuf)
+		cmd.SetStdin(funcReader(func([]byte) (int, error) {
+			t.Error("waitEnter must not be called when AcquireLock fails")
+			return 0, io.EOF
+		}))
+
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("expected nil return from Run() on lock failure, got %v", err)
+		}
+		if res.Err == nil {
+			t.Fatal("expected res.Err != nil when macup.lock is already held")
+		}
+		if stepRan.Load() {
+			t.Fatal("expected zero step execution when macup.lock is already held")
+		}
+		if len(res.Records) != 0 {
+			t.Fatalf("expected zero records on lock contention, got %+v", res.Records)
+		}
+	})
+
+	t.Run("live_mode_lock_lifecycle_neutral_dir_and_net_events", func(t *testing.T) {
+		tmp := t.TempDir()
+		store := state.NewStore(tmp, tmp, 5, 5)
+		cfg := config.Default()
+		cfg.StateDir = tmp
+		cfg.LogDir = tmp
+		cfg.Schedule.RollbackRetentionDays = 7
+
+		sudoMgr := runner.NewSudoManager(tmp, false, false, true)
+		defer sudoMgr.Stop()
+		execRunner := runner.NewExecRunner(nil)
+
+		var (
+			gotDryRun          bool
+			gotSudoMatch       bool
+			gotHooksPresent    bool
+			gotKeepRollback    bool
+			gotNeutralDir      string
+			neutralIsDir       bool
+			neutralPerm        os.FileMode
+			lockHeldDuringStep bool
+			waitOutcome        engine.GateOutcome
+		)
+
+		steps := []*engine.Step{{
+			ID:        "rust",
+			ShortName: "Rust & Cargo",
+			Lane:      state.LaneToolchains,
+			Run: func(ctx context.Context, sc *engine.StepContext) {
+				gotDryRun = sc.DryRun
+				gotSudoMatch = sc.Sudo == sudoMgr
+				gotHooksPresent = sc.BeforePkgUpgrade != nil && sc.AfterPkgUpgrade != nil
+				gotKeepRollback = sc.KeepRollbackKegs
+				gotNeutralDir = sc.NeutralDir
+				if info, statErr := os.Stat(sc.NeutralDir); statErr == nil {
+					neutralIsDir = info.IsDir()
+					neutralPerm = info.Mode().Perm()
+				}
+				if l, lockErr := store.AcquireLock(); lockErr != nil {
+					lockHeldDuringStep = true
+				} else {
+					l.Release()
+				}
+				waitOutcome = sc.WaitForNetwork(ctx)
+				sc.Warn("network offline")
+			},
+		}}
+
+		res := &ui.RetryExecResult{StepIDs: []string{"rust"}}
+		cmd := &retryExecCmd{
+			cfg:        cfg,
+			store:      store,
+			execRunner: execRunner,
+			allSteps:   steps,
+			sudoMgr:    sudoMgr,
+			stepIDs:    []string{"rust"},
+			dryRun:     false,
+			res:        res,
+			customizeOpts: func(opts *engine.Options) {
+				opts.CheckRoute = func(context.Context) (bool, string) { return false, "no active route" }
+				opts.CheckCaptive = nil
+				opts.NetworkMaxWait = 15 * time.Millisecond
+			},
+		}
+		var outBuf bytes.Buffer
+		cmd.SetStdout(&outBuf)
+
+		var lockReleasedBeforeEnter atomic.Bool
+		var stdinReadDone atomic.Bool
+		cmd.SetStdin(funcReader(func(p []byte) (int, error) {
+			if stdinReadDone.Swap(true) {
+				return 0, io.EOF
+			}
+			if l, lockErr := store.AcquireLock(); lockErr == nil {
+				lockReleasedBeforeEnter.Store(true)
+				l.Release()
+			}
+			n := copy(p, "\n")
+			return n, nil
+		}))
+
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("live retryExecCmd.Run returned error: %v", err)
+		}
+		if res.Err != nil {
+			t.Fatalf("live res.Err = %v, want nil", res.Err)
+		}
+		if len(res.Records) != 1 || res.Records[0].Status != state.StatusWarn {
+			t.Fatalf("unexpected live records: %+v", res.Records)
+		}
+		if gotDryRun || !gotSudoMatch || !gotHooksPresent || !gotKeepRollback {
+			t.Fatalf("live mode options mismatch: dryRun=%v sudoMatch=%v hooks=%v keepRollback=%v",
+				gotDryRun, gotSudoMatch, gotHooksPresent, gotKeepRollback)
+		}
+		if gotNeutralDir == "" || !neutralIsDir || neutralPerm != 0o700 {
+			t.Fatalf("expected 0700 NeutralDir, got dir=%q isDir=%v perm=%o", gotNeutralDir, neutralIsDir, neutralPerm)
+		}
+		if !lockHeldDuringStep {
+			t.Fatal("expected macup.lock to be held during live retry step execution")
+		}
+		if !lockReleasedBeforeEnter.Load() {
+			t.Fatal("expected macup.lock to be released BEFORE waitEnter prompt")
+		}
+		if l, lockErr := store.AcquireLock(); lockErr != nil {
+			t.Fatalf("expected macup.lock to be released after Run(), got %v", lockErr)
+		} else {
+			l.Release()
+		}
+		if waitOutcome != engine.GateStillOffline {
+			t.Fatalf("expected GateStillOffline, got %v", waitOutcome)
+		}
+
+		out := outBuf.String()
+		if !strings.Contains(out, "==> Retrying rust") {
+			t.Fatalf("expected live header in stdout, got %q", out)
+		}
+		if !strings.Contains(out, " -- [NET] offline - waiting for network route...") {
+			t.Fatalf("expected [NET] offline line in stdout, got:\n%s", out)
+		}
+		if !strings.Contains(out, " !! [NET] still offline after ") {
+			t.Fatalf("expected [NET] exhaustion line in stdout, got:\n%s", out)
+		}
+		netLines := 0
+		for _, line := range strings.Split(out, "\n") {
+			if strings.Contains(line, "[NET]") {
+				netLines++
+				assertPure7BitASCII(t, "retry [NET] line", line)
+			}
+		}
+		if netLines < 2 {
+			t.Fatalf("expected at least 2 [NET] lines, got %d in:\n%s", netLines, out)
+		}
+	})
+}
+
+func TestHelpUsageDocumentsForceAndStaysPlainASCII(t *testing.T) {
+	_, plainOut := captureStdout(t, func() int {
+		printUsage(ui.ModeASCII, ui.NewTheme(ui.ModeASCII))
+		return 0
+	})
+	if !strings.Contains(plainOut, "--force") {
+		t.Fatalf("plain usage missing --force:\n%s", plainOut)
+	}
+	assertPure7BitASCII(t, "printUsage --plain", plainOut)
+
+	_, colorOut := captureStdout(t, func() int {
+		printUsage(ui.ModeColor, ui.NewTheme(ui.ModeColor))
+		return 0
+	})
+	if !strings.Contains(colorOut, "--force") {
+		t.Fatalf("styled usage missing --force:\n%s", colorOut)
+	}
+}
+
+func TestPreflightStyledCountdownAndRetrySummary(t *testing.T) {
+	netSteps := []*engine.Step{{ID: "brew-update", ShortName: "Homebrew update"}}
+
+	t.Run("styled_tty_live_countdown_and_reconnect", func(t *testing.T) {
+		savePreflightHooks(t)
+		preflightPollInterval = 25 * time.Millisecond
+		preflightGraceWait = 1200 * time.Millisecond
+		var calls int32
+		preflightRouteCheck = func(context.Context, runner.Runner) (bool, string) {
+			if atomic.AddInt32(&calls, 1) >= 28 {
+				return true, "online"
+			}
+			return false, "no active network route"
+		}
+		var errBuf bytes.Buffer
+		theme := ui.NewThemeWithIcons(ui.ModeColor, ui.IconUnicode)
+		code, offlineDry, stop := preflightNetworkCheckWithTheme(context.Background(), nil, netSteps, cliFlags{}, true, theme, &errBuf)
+		if code != 0 || offlineDry || stop {
+			t.Fatalf("got (%d, %v, %v), want (0, false, false)", code, offlineDry, stop)
+		}
+		out := errBuf.String()
+		if !strings.Contains(out, "\r\033[2K") {
+			t.Fatalf("expected in-place TTY countdown/clear sequence in stderr, got %q", out)
+		}
+		if !strings.Contains(out, "Network offline") || !strings.Contains(out, "Network connected") {
+			t.Fatalf("unexpected styled preflight output: %q", out)
+		}
+	})
+
+	t.Run("styled_retryExecCmd_header_and_summary", func(t *testing.T) {
+		tmp := t.TempDir()
+		cfg := config.Default()
+		cfg.StateDir = tmp
+		store := state.NewStore(tmp, filepath.Join(tmp, "logs"), 5, 5)
+		st := &engine.Step{
+			ID:        "rust",
+			ShortName: "Rust",
+			Lane:      state.LaneToolchains,
+			Run: func(ctx context.Context, sc *engine.StepContext) {
+				sc.OK("up to date")
+			},
+		}
+		theme := ui.NewThemeWithIcons(ui.ModeColor, ui.IconUnicode)
+		actions := buildReportActions(cfg, store, nil, nil, []*engine.Step{st}, nil, nil, theme)
+		execCmd, res := actions.BuildRetryExec([]string{"rust"}, true)
+		var outBuf bytes.Buffer
+		execCmd.SetStdout(&outBuf)
+		execCmd.SetStderr(&outBuf)
+		execCmd.SetStdin(strings.NewReader(""))
+		if err := execCmd.Run(); err != nil {
+			t.Fatalf("styled dry-run retryExecCmd error: %v", err)
+		}
+		if res.Err != nil || len(res.Records) != 1 {
+			t.Fatalf("unexpected res: %+v", res)
+		}
+		out := outBuf.String()
+		for _, want := range []string{"DRY RUN", "Re-checking rust", "Rust", "up to date"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("styled retryExecCmd output missing %q:\n%s", want, out)
+			}
+		}
+	})
+}

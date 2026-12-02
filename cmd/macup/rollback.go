@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"sort"
 	"strings"
 	"time"
 
@@ -15,6 +14,8 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
 )
+
+const rollbackScopeHint = "Offline rollback covers Homebrew formulae and eligible pure-.app casks only."
 
 // cmdRollback inspects, prunes, un-quarantines, or executes offline rollbacks of
 // Homebrew formulae (Cellar offline relink) and pure-.app casks (APFS CoW swap).
@@ -40,11 +41,10 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			force = true
 		case a == "--no-pin":
 			noPin = true
-		case a == "--unquarantine" && i+1 < len(fl.subArgs):
-			i++
-			unquarantine = strings.TrimSpace(fl.subArgs[i])
-		case strings.HasPrefix(a, "--unquarantine="):
-			unquarantine = strings.TrimSpace(strings.TrimPrefix(a, "--unquarantine="))
+		case a == "--unquarantine" || strings.HasPrefix(a, "--unquarantine="):
+			if val, ok := consumeFlagVal(fl.subArgs, &i, "--unquarantine"); ok {
+				unquarantine = strings.TrimSpace(val)
+			}
 		case strings.HasPrefix(a, "-"):
 			fmt.Fprintf(os.Stderr, "macup rollback: unknown option %q (try 'macup rollback --help')\n", a)
 			return 2
@@ -112,15 +112,7 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 
 	records := store.ListRollbacks()
 	ds, _ := store.LoadDaemonState()
-	var quarantined []state.QuarantineEntry
-	if ds != nil {
-		for _, q := range ds.Quarantine {
-			if q.Quarantined {
-				quarantined = append(quarantined, q)
-			}
-		}
-		sort.Slice(quarantined, func(i, j int) bool { return quarantined[i].Key < quarantined[j].Key })
-	}
+	quarantined := ds.ActiveQuarantined(now)
 
 	// 3. Default / --list view.
 	if listMode || (!lastMode && targetPkg == "") {
@@ -134,17 +126,26 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			fmt.Printf("# macup rollback (%d snapshots)\n\n", len(records))
 			if len(records) == 0 {
 				fmt.Println("No rollback snapshots recorded yet.")
+				fmt.Printf("\n%s\n", rollbackScopeHint)
 				return 0
 			}
 			fmt.Println("| Package | Version | Kind | Status |")
 			fmt.Println("|---|---|---|---|")
 			for _, rec := range records {
-				fmt.Printf("| `%s` | `%s -> %s` | %s | %s |\n", rec.Name, rec.NewVer, rec.OldVer, rec.Kind, rec.Status)
+				fmt.Printf("| `%s` | `%s -> %s` | %s | %s |\n",
+					ui.EscapeMarkdownCell(rec.Name),
+					ui.EscapeMarkdownCell(rec.NewVer),
+					ui.EscapeMarkdownCell(rec.OldVer),
+					ui.EscapeMarkdownCell(rec.Kind),
+					ui.EscapeMarkdownCell(rec.Status))
 			}
 			return 0
 		}
 		fmt.Println()
 		fmt.Println(ui.ShellMargin(ui.RenderRollbackCard(records, quarantined, theme, w), cols))
+		if len(records) == 0 {
+			fmt.Println(ui.ShellMargin(" "+theme.Dim.Render(rollbackScopeHint), cols))
+		}
 		return 0
 	}
 
@@ -165,9 +166,9 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 	}
 	if target == nil {
 		if lastMode {
-			fmt.Fprintln(os.Stderr, "macup rollback: no active rollback snapshot available")
+			fmt.Fprintf(os.Stderr, "macup rollback: no active rollback snapshot available (%s)\n", rollbackScopeHint)
 		} else {
-			fmt.Fprintf(os.Stderr, "macup rollback: no active rollback snapshot found for %q (run 'macup rollback --list')\n", targetPkg)
+			fmt.Fprintf(os.Stderr, "macup rollback: no active rollback snapshot found for %q (run 'macup rollback --list'; %s)\n", targetPkg, rollbackScopeHint)
 		}
 		return 1
 	}

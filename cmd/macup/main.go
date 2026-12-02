@@ -7,10 +7,12 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/providers"
@@ -19,6 +21,12 @@ import (
 	"github.com/HMarzban/macup/internal/ui"
 	tea "github.com/charmbracelet/bubbletea"
 	"golang.org/x/term"
+)
+
+var (
+	preflightRouteCheck   = runner.CheckNetworkRoute
+	preflightPollInterval = 1500 * time.Millisecond
+	preflightGraceWait    = 15 * time.Second
 )
 
 func main() {
@@ -76,6 +84,7 @@ func runMain(args []string) int {
 
 	store := state.NewStore(cfg.StateDir, cfg.LogDir, cfg.RunsKeep, cfg.LogsKeep)
 	store.SnapshotsKeep = cfg.SnapshotsKeep
+	recordPreferredTerminal(store)
 	switch fl.subcmd {
 	case "status":
 		return cmdStatus(cfg, store, fl)
@@ -83,6 +92,14 @@ func runMain(args []string) int {
 		return cmdHistory(cfg, store, fl)
 	case "diff":
 		return cmdDiff(cfg, store, fl)
+	case "open":
+		ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stopSignals()
+		return cmdOpen(ctx, cfg, store, runner.NewExecRunner(nil), fl)
+	case "notify":
+		ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stopSignals()
+		return cmdNotify(ctx, cfg, store, runner.NewExecRunner(nil), fl)
 	}
 
 	// Build runner + find Homebrew (needed by run, check, doctor, audit, adopt, snapshot, and interactive report actions).
@@ -90,6 +107,8 @@ func runMain(args []string) int {
 	brew, baseEnv, brewErr := providers.FindBrew(cfg, execRunner)
 	if brewErr == nil {
 		execRunner.SetBaseEnv(baseEnv)
+	} else {
+		execRunner.SetBaseEnv(providers.DefaultUserBaseEnv())
 	}
 
 	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -115,22 +134,53 @@ func runMain(args []string) int {
 	case "audit":
 		return cmdAudit(ctx, cfg, execRunner, brew, fl)
 	case "adopt":
-		return cmdAdopt(ctx, cfg, execRunner, brew, fl)
+		return cmdAdopt(ctx, cfg, store, execRunner, brew, fl)
 	case "snapshot":
 		return cmdSnapshot(ctx, cfg, store, brew, execRunner, fl)
 	}
 	if fl.last || fl.subcmd == "last" || fl.subcmd == "report" {
-		return cmdLastOrReport(ctx, cfg, store, execRunner, brew, fl)
-	}
-
-	steps, catalog := providers.BuildSteps(ctx, cfg, execRunner, brew)
-
-	if fl.subcmd == "providers" {
-		return cmdProviders(cfg, catalog, fl)
-	}
-	if fl.list || fl.subcmd == "list" {
+		code, relaunch := cmdLastOrReport(ctx, cfg, store, execRunner, brew, fl)
+		if relaunch == ui.RelaunchNone || ctx.Err() != nil {
+			return code
+		}
+		applyRelaunchFlags(&fl, relaunch)
+		if freshCfg, err := config.Load(); err == nil {
+			cfg = freshCfg
+		}
+	} else if fl.subcmd == "providers" || fl.list || fl.subcmd == "list" {
+		steps, catalog := providers.BuildSteps(ctx, cfg, execRunner, brew)
+		if fl.subcmd == "providers" {
+			return cmdProviders(cfg, catalog, fl)
+		}
 		return cmdList(cfg, steps, fl)
 	}
+
+	for {
+		code, relaunch := runInteractivePipeline(ctx, cfg, store, execRunner, brew, fl)
+		if relaunch == ui.RelaunchNone || ctx.Err() != nil {
+			return code
+		}
+		applyRelaunchFlags(&fl, relaunch)
+		if freshCfg, err := config.Load(); err == nil {
+			cfg = freshCfg
+		}
+	}
+}
+
+func applyRelaunchFlags(fl *cliFlags, mode ui.RelaunchMode) {
+	fl.subcmd = "run"
+	fl.last = false
+	fl.tab = ""
+	fl.only = ""
+	fl.exitCode = false
+	fl.noStay = false
+	fl.stayOpen = true
+	fl.dryRun = mode == ui.RelaunchCheck
+	fl.interactive = mode == ui.RelaunchPicker
+}
+
+func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, fl cliFlags) (int, ui.RelaunchMode) {
+	steps, catalog := providers.BuildSteps(ctx, cfg, execRunner, brew)
 
 	if fl.subcmd == "check" {
 		fl.dryRun = true
@@ -142,14 +192,26 @@ func runMain(args []string) int {
 	mode, iconRes, theme := resolveUI(cfg, fl)
 
 	// Select steps (--only, native -i Step Picker, or all).
-	selected, err := selectSteps(steps, estMap, host, macosVer, theme, fl)
+	selected, err := selectSteps(steps, catalog, estMap, host, macosVer, theme, fl)
 	if err != nil {
 		if errors.Is(err, errCancelled) {
 			fmt.Println("Cancelled.")
-			return 0
+			return 0, ui.RelaunchNone
 		}
 		fmt.Fprintf(os.Stderr, "macup: %v\n", err)
-		return 2
+		return 2, ui.RelaunchNone
+	}
+
+	isInteractiveTTY := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+	selectedSteps := make([]*engine.Step, 0, len(steps))
+	for _, st := range steps {
+		if selected[st.ID] {
+			selectedSteps = append(selectedSteps, st)
+		}
+	}
+	preflightCode, offlineDryRun, preflightStop := preflightNetworkCheckWithTheme(ctx, execRunner, selectedSteps, fl, isInteractiveTTY, theme, os.Stderr)
+	if preflightStop {
+		return preflightCode, ui.RelaunchNone
 	}
 
 	// Single-instance lock (skipped for read-only dry-run checks).
@@ -166,14 +228,13 @@ func runMain(args []string) int {
 		lock, err = store.AcquireLock()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
-			return 3
+			return 3, ui.RelaunchNone
 		}
 		defer releaseLock()
 	}
 
 	ascii := mode == ui.ModeASCII
-	isInteractiveTTY := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
-	useTUI := mode != ui.ModeASCII && !fl.verbose && !fl.jsonOut && !fl.md && isInteractiveTTY
+	useTUI := mode != ui.ModeASCII && !fl.verbose && !fl.jsonOut && !fl.md && !fl.exitCode && isInteractiveTTY
 
 	// Sudo management: prime once upfront BEFORE starting the run clock/timeline
 	// so time spent on Touch ID or typing a password doesn't show up as idle dots!
@@ -187,26 +248,32 @@ func runMain(args []string) int {
 		}
 	}
 	sudoMgr := runner.NewSudoManager(cfg.PAMDir, cfg.BrewSudoReset, cfg.PreferTouchID, ascii)
+	defer sudoMgr.Stop()
 	sudoMgr.SetOnDeclineTouchID(func() {
 		cfg.PreferTouchID = false
 		_ = config.SetTOMLBool(cfg.ConfigPath, "prefer_touchid", false)
 	})
 	if sudoNeeded {
 		sudoMgr.Prime(ctx, os.Stdout)
-		defer sudoMgr.Stop()
 	}
 
 	runStart := time.Now()
 	logFile, logPath, err := store.CreateLogFile(runStart)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "macup: couldn't create log file: %v\n", err)
-		return 1
+		return 1, ui.RelaunchNone
 	}
 	defer logFile.Close()
+
+	neutralDir, cleanupNeutralDir := runner.PrepareNeutralWorkDir(cfg.StateDir)
+	defer cleanupNeutralDir()
 
 	estTotal := engine.EstimateCriticalPathSec(steps, selected, estMap, !fl.serial)
 	diskBefore := state.FreeDiskKiB()
 	shared := engine.NewSharedState()
+	if offlineDryRun {
+		shared.SetNetworkAborted(false)
+	}
 	if brew != nil {
 		shared.BrewBin = brew.Bin
 		shared.BrewPrefix = brew.Prefix
@@ -237,7 +304,11 @@ func runMain(args []string) int {
 		if !fl.dryRun {
 			rbHooks = buildRollbackHooks(cfg, store, execRunner, brew, nil)
 		}
-		rec := engine.Execute(runCtx, engine.Options{
+		netMaxWait := time.Duration(0)
+		if fl.dryRun || fl.exitCode {
+			netMaxWait = -1
+		}
+		opts := engine.Options{
 			Steps:            steps,
 			Selected:         selected,
 			Estimates:        estMap,
@@ -247,6 +318,7 @@ func runMain(args []string) int {
 			Verbose:          fl.verbose,
 			KeepRollbackKegs: cfg.Schedule.RollbackRetentionDays > 0,
 			IncludeSnoozed:   fl.includeSnoozed,
+			NeutralDir:       neutralDir,
 			Store:            store,
 			Plan:             plan,
 			Rules:            rules,
@@ -259,7 +331,10 @@ func runMain(args []string) int {
 			Runner:           execRunner,
 			Sudo:             sudoMgr,
 			RunStart:         runStart,
-		})
+			NetworkMaxWait:   netMaxWait,
+		}
+		applyNetworkOptions(&opts, execRunner)
+		rec := engine.Execute(runCtx, opts)
 		close(events)
 
 		// Enrich, snapshot, persist, and release macup.lock BEFORE handing off to Interactive Report!
@@ -282,30 +357,41 @@ func runMain(args []string) int {
 		rec.RebootNotice = detectRebootNotice(logPath)
 
 		if !fl.dryRun && cfg.AutoSnapshot && rec.Result != "interrupted" && rec.SelectedSteps == rec.TotalSteps {
-			brewBin := ""
+			brewBin, brewPrefix := "", ""
 			if brew != nil {
 				brewBin = brew.Bin
+				brewPrefix = brew.Prefix
 			}
-			if _, err := state.CaptureSnapshot(context.Background(), store, brewBin, cfg.NVMDir, host, macosVer, shared.GetUnmanagedApps()); err == nil {
+			snapOpts := state.SnapshotOptions{
+				BrewPrefix: brewPrefix,
+				NeutralDir: neutralDir,
+			}
+			if _, err := state.CaptureSnapshot(context.Background(), store, brewBin, cfg.NVMDir, host, macosVer, shared.GetUnmanagedApps(), snapOpts); err == nil {
 				rec.SnapshotPath = state.ShortPath(store.SnapshotPath())
 			}
 		}
 
+		netAborted, _ := shared.NetworkAborted()
 		summaryASCII := persistRunRecord(store, rec, !fl.dryRun)
 		if !fl.dryRun {
-			_ = store.SavePending(buildPendingFromRun(rec, "manual"))
-			runPostHooks(context.Background(), cfg, execRunner, rec)
-		} else if rec.SelectedSteps == rec.TotalSteps {
+			if !netAborted || rec.TotalChanges > 0 {
+				_ = store.SavePending(buildPendingFromRun(rec, "manual"))
+			}
+			if rec.Result != "interrupted" {
+				runPostHooks(context.Background(), cfg, execRunner, rec)
+			}
+		} else if !offlineDryRun && !netAborted && rec.SelectedSteps == rec.TotalSteps {
 			// Persist read-only check findings so `macup status` works right after `macup check`!
 			_ = store.SavePending(buildPendingFromRun(rec, "check"))
 		}
 		_, _ = fmt.Fprintf(logFile, "\n%s", summaryASCII)
 		releaseLock()
 
-		// Deliver macOS notification synchronously (5s timeout) and suppress fast (<15s) clean interactive runs.
+		// Deliver macOS notification synchronously (25s ceiling for cold macup.app build;
+		// SendRichNotification enforces tighter per-phase budgets internally).
 		if cfg.Notify && !fl.plain && !fl.dryRun && term.IsTerminal(int(os.Stdout.Fd())) && (rec.DurationSec >= 15 || len(rec.Failures) > 0) {
-			nctx, ncancel := context.WithTimeout(context.Background(), 5*time.Second)
-			sendNotification(nctx, execRunner, "macup", notificationSummary(rec))
+			nctx, ncancel := context.WithTimeout(context.Background(), 25*time.Second)
+			_, _ = automate.SendRichNotification(nctx, execRunner, buildRunNotification(rec), notifierConfigFor(cfg, store))
 			ncancel()
 		}
 
@@ -319,8 +405,9 @@ func runMain(args []string) int {
 	}
 
 	openedReport := false
+	relaunch := ui.RelaunchNone
 	if useTUI {
-		actions := buildReportActions(cfg, store, execRunner, brew, steps, sudoMgr, shared)
+		actions := buildReportActions(cfg, store, execRunner, brew, steps, sudoMgr, shared, theme)
 		model := ui.NewTUIModel(ui.TUIConfig{
 			Theme:    theme,
 			Steps:    steps,
@@ -357,17 +444,22 @@ func runMain(args []string) int {
 		<-engDone
 		if tm, ok := finalModel.(ui.TUIModel); ok {
 			openedReport = tm.OpenedReport()
+			relaunch = tm.RelaunchMode()
 			if tm.Result() != nil {
 				runRec = tm.Result()
 			}
 		}
 	} else {
-		streamPlainEvents(events, theme, fl.verbose, fl.jsonOut)
+		streamPlainEvents(events, steps, theme, fl.verbose, fl.jsonOut)
 		<-engDone
 	}
 
+	if relaunch != ui.RelaunchNone {
+		return 0, relaunch
+	}
+
 	if runRec == nil {
-		return 1
+		return 1, ui.RelaunchNone
 	}
 
 	// Output final scrollback card / JSON / Markdown.
@@ -398,17 +490,205 @@ func runMain(args []string) int {
 	}
 
 	if runRec.Result == "interrupted" {
-		return 130
+		return 130, ui.RelaunchNone
 	}
 	if len(runRec.Failures) > 0 {
-		return 1
+		return 1, ui.RelaunchNone
 	}
 	if fl.exitCode && fl.dryRun {
+		if aborted, _ := shared.NetworkAborted(); offlineDryRun || aborted {
+			return 1, ui.RelaunchNone
+		}
 		if hasPendingDryRunUpdates(runRec) {
-			return 10
+			return 10, ui.RelaunchNone
 		}
 	}
-	return 0
+	return 0, ui.RelaunchNone
+}
+
+func preflightNetworkCheck(ctx context.Context, r runner.Runner, selected []*engine.Step, fl cliFlags, isTTY bool, stderr io.Writer) (exitCode int, offlineDryRun bool, stop bool) {
+	theme := ui.NewTheme(ui.ModeASCII)
+	if isTTY && !fl.plain && !fl.jsonOut && !fl.md {
+		theme = ui.NewThemeWithIcons(ui.ModeColor, ui.IconUnicode)
+	}
+	return preflightNetworkCheckWithTheme(ctx, r, selected, fl, isTTY, theme, stderr)
+}
+
+func preflightNetworkCheckWithTheme(ctx context.Context, r runner.Runner, selected []*engine.Step, fl cliFlags, isTTY bool, theme ui.Theme, stderr io.Writer) (exitCode int, offlineDryRun bool, stop bool) {
+	if fl.force {
+		return 0, false, false
+	}
+	needsNetwork := false
+	for _, st := range selected {
+		if st != nil && !st.LocalOnly {
+			needsNetwork = true
+			break
+		}
+	}
+	if !needsNetwork {
+		return 0, false, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return 130, false, true
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+
+	online, detail := preflightRouteCheck(ctx, r)
+	if ctx.Err() != nil {
+		return 130, false, true
+	}
+	if online {
+		return 0, false, false
+	}
+	detail = strings.TrimSpace(detail)
+	if detail == "" {
+		detail = "no active network route"
+	}
+
+	ascii := fl.plain || !isTTY || theme.IsASCII()
+	ic := theme.Icons
+	warnIcon := ic.Wifi
+	if warnIcon == "" {
+		warnIcon = ic.StatusWarn
+	}
+
+	if fl.dryRun {
+		if isTTY && !fl.jsonOut && !fl.md {
+			if ascii {
+				_, _ = fmt.Fprintf(stderr, "macup: network offline (%s) - running offline check.\n", ui.SanitizeText(detail, true))
+			} else {
+				_, _ = fmt.Fprintf(stderr, "%s  %s%s\n",
+					theme.YellowB.Render(warnIcon),
+					theme.Bold.Render("Network offline"),
+					theme.Dim.Render(" ("+ui.SanitizeText(detail, false)+") — running offline check (local scans still run)."),
+				)
+			}
+		}
+		return 0, true, false
+	}
+
+	if !isTTY || fl.plain || fl.jsonOut || fl.md {
+		cleanDetail := ui.SanitizeText(detail, true)
+		if cleanDetail == "" {
+			cleanDetail = "no active network route"
+		}
+		_, _ = fmt.Fprintf(stderr, "macup: network offline (%s). Reconnect and re-run, or pass --force.\n", cleanDetail)
+		return 1, false, true
+	}
+
+	clearLine := ""
+	if !ascii {
+		clearLine = "\r\033[2K"
+	}
+	printOfflineErr := func(d string, hadWait bool) {
+		clean := ui.SanitizeText(d, ascii)
+		if ascii {
+			_, _ = fmt.Fprintf(stderr, "Network offline (%s). Reconnect to Wi-Fi/VPN and re-run, or pass --force to run anyway.\n", clean)
+			return
+		}
+		prefix := ""
+		if hadWait {
+			prefix = clearLine
+		}
+		_, _ = fmt.Fprintf(stderr, "%s%s  %s%s%s%s\n",
+			prefix,
+			theme.RedBold.Render(ic.StatusFail),
+			theme.Bold.Render("Network offline"),
+			theme.Dim.Render(" ("+clean+"). Reconnect to Wi-Fi/VPN and re-run, or pass "),
+			theme.Cyan.Render("--force"),
+			theme.Dim.Render(" to run anyway."),
+		)
+	}
+	grace := preflightGraceWait
+	if grace <= 0 {
+		printOfflineErr(detail, false)
+		return 1, false, true
+	}
+	graceSec := max(1, int(grace.Round(time.Second)/time.Second))
+	writeWait := func(remSec int, initial bool) {
+		if ascii {
+			if initial {
+				_, _ = fmt.Fprintf(stderr, "Network offline - waiting up to %ds for Wi-Fi/VPN (Ctrl+C to cancel)...\n", remSec)
+			}
+			return
+		}
+		prefix := clearLine
+		waitTxt := fmt.Sprintf(" — waiting %ds for Wi-Fi/VPN (Ctrl+C to cancel)…", remSec)
+		if initial {
+			prefix = ""
+			waitTxt = fmt.Sprintf(" — waiting up to %ds for Wi-Fi/VPN (Ctrl+C to cancel)…", remSec)
+		}
+		_, _ = fmt.Fprintf(stderr, "%s%s  %s%s",
+			prefix,
+			theme.YellowB.Render(warnIcon),
+			theme.Bold.Render("Network offline"),
+			theme.Dim.Render(waitTxt),
+		)
+	}
+	writeWait(graceSec, true)
+	lastSec := graceSec
+	deadlineAt := time.Now().Add(grace)
+
+	interval := preflightPollInterval
+	if interval <= 0 {
+		interval = 100 * time.Millisecond
+	}
+	deadline := time.NewTimer(grace)
+	defer deadline.Stop()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	clearCancel := func() {
+		if !ascii {
+			_, _ = fmt.Fprint(stderr, clearLine+"\n")
+		}
+	}
+
+	for {
+		if ctx.Err() != nil {
+			clearCancel()
+			return 130, false, true
+		}
+		select {
+		case <-ctx.Done():
+			clearCancel()
+			return 130, false, true
+		case <-deadline.C:
+			printOfflineErr(detail, true)
+			return 1, false, true
+		case <-ticker.C:
+			on, det := preflightRouteCheck(ctx, r)
+			if ctx.Err() != nil {
+				clearCancel()
+				return 130, false, true
+			}
+			if on {
+				if ascii {
+					_, _ = fmt.Fprintln(stderr, "Network connected - starting update.")
+				} else {
+					_, _ = fmt.Fprintf(stderr, "%s%s  %s%s\n",
+						clearLine,
+						theme.GreenBold.Render(ic.StatusOK),
+						theme.Bold.Render("Network connected"),
+						theme.Dim.Render(" — starting update."),
+					)
+				}
+				return 0, false, false
+			}
+			if d := strings.TrimSpace(det); d != "" {
+				detail = d
+			}
+			if rem := max(1, int((time.Until(deadlineAt)+500*time.Millisecond)/time.Second)); rem < lastSec {
+				lastSec = rem
+				writeWait(rem, false)
+			}
+		}
+	}
 }
 
 func hasPendingDryRunUpdates(rec *state.RunRecord) bool {
@@ -419,15 +699,7 @@ func hasPendingDryRunUpdates(rec *state.RunRecord) bool {
 		return true
 	}
 	for _, st := range rec.Steps {
-		if len(st.Changes) > 0 || len(st.MacOSUpdates) > 0 || len(st.SparkleUpdates) > 0 {
-			return true
-		}
-		for _, dc := range st.DeferredCasks {
-			if !isBlockedOrSnoozedDeferred(dc) {
-				return true
-			}
-		}
-		if st.ID == "mas" && len(st.Details) > 0 {
+		if st.PendingUpdates > 0 || len(st.Changes) > 0 {
 			return true
 		}
 	}

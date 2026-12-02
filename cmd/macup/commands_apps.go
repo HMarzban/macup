@@ -267,7 +267,9 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 	return 0
 }
 
-func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *providers.BrewEnv, fl cliFlags) int {
+var scanUnmanagedAppsFn = providers.ScanUnmanagedApps
+
+func cmdAdopt(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, brew *providers.BrewEnv, fl cliFlags) int {
 	if brew == nil {
 		fmt.Fprintln(os.Stderr, "macup: Homebrew not found")
 		return 1
@@ -276,7 +278,7 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 	ascii := theme.IsASCII()
 	cols := termWidth()
 	w := ui.StaticWidth(cols)
-	apps := providers.ScanUnmanagedApps(ctx, r, cfg, brew, false)
+	apps := scanUnmanagedAppsFn(ctx, r, cfg, brew, false)
 
 	// Fast offline completion mode for Zsh/Bash/Fish completion (strictly sanitized against shell injection).
 	if fl.complete {
@@ -341,6 +343,13 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		return 0
 	}
 
+	releaseLock, err := acquireExecLock(store)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "macup adopt: %v\n", err)
+		return 3
+	}
+	defer releaseLock()
+
 	sudoMgr := runner.NewSudoManager(cfg.PAMDir, cfg.BrewSudoReset, cfg.PreferTouchID, ascii)
 	if !sudoMgr.Valid() && !sudoMgr.IsTTY() {
 		fmt.Fprintln(os.Stderr, "macup adopt needs sudo in an interactive terminal (Homebrew adjusts /Applications ownership during --adopt).")
@@ -350,7 +359,20 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 	sudoMgr.Prime(ctx, os.Stdout)
 	defer sudoMgr.Stop()
 
-	runningApps := providers.DetectRunningApps(ctx, r)
+	_, skipped, failed := runAdoptTargets(ctx, cfg, store, r, brew, adoptable, wantForce, sudoMgr, theme)
+	if skipped > 0 {
+		fmt.Printf("\n %s\n", theme.Dim.Render(fmt.Sprintf("%d skipped because the app is currently open; quit and re-run 'macup adopt <cask>'.", skipped)))
+	}
+	if failed > 0 {
+		return 1
+	}
+	return 0
+}
+
+func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, brew *providers.BrewEnv, adoptable []state.UnmanagedApp, wantForce bool, sudoMgr *runner.SudoManager, theme ui.Theme) (adopted, skipped, failed int) {
+	ascii := theme.IsASCII()
+	neutralDir, cleanupNeutralDir := runner.PrepareNeutralWorkDir(stateDirOf(cfg))
+	defer cleanupNeutralDir()
 
 	timeoutD := time.Duration(cfg.FetchTimeoutSec) * time.Second
 	if timeoutD < 600*time.Second {
@@ -361,8 +383,6 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 	failGlyph, failSty := theme.StatusGlyph(state.StatusFail)
 	warnGlyph, warnSty := theme.StatusGlyph(state.StatusWarn)
 
-	failed := 0
-	skipped := 0
 	for _, a := range adoptable {
 		if ctx.Err() != nil {
 			break
@@ -372,7 +392,13 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 			continue
 		}
 		safeName := ui.SanitizeText(a.Name, ascii)
-		if runningApps[strings.ToLower(a.Name+".app")] {
+		// Refresh running apps per cask to avoid mid-batch TOCTOU if the user opens an app.
+		runningApps := providers.DetectRunningApps(ctx, r)
+		appOpen := runningApps[strings.ToLower(a.Name+".app")]
+		if !appOpen && a.Path != "" {
+			appOpen = runningApps[strings.ToLower(filepath.Base(strings.TrimRight(a.Path, "/")))]
+		}
+		if appOpen {
 			skipped++
 			fmt.Printf(" Skipping %s (%s) -- %s\n", theme.Bold.Render(safeName), a.HomebrewCask, theme.Yellow.Render("app is currently running (quit it first, then run: macup adopt "+a.HomebrewCask+")"))
 			continue
@@ -385,17 +411,23 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		spec := runner.CmdSpec{
 			Name:    brew.Bin,
 			Args:    []string{"install", "--cask", modeFlag, "--", a.HomebrewCask},
+			Dir:     neutralDir,
 			Timeout: timeoutD,
 		}
+		if cfg.Schedule.RollbackRetentionDays > 0 {
+			spec.Env = append(spec.Env, "HOMEBREW_NO_INSTALL_CLEANUP=1")
+		}
 		var ttyFile *os.File
-		if sudoMgr.Valid() && !cfg.BrewSudoReset {
-			spec.Env = []string{"HOMEBREW_SUDO_CHECKED=1"}
-		} else if sudoMgr.IsTTY() {
-			if f, err := os.Open("/dev/tty"); err == nil {
-				ttyFile = f
-				spec.Stdin = f
-				spec.AttachTTY = true
-				spec.RemoveEnv = []string{"SUDO_ASKPASS"}
+		if sudoMgr != nil {
+			if sudoMgr.Valid() && !cfg.BrewSudoReset {
+				spec.Env = append(spec.Env, "HOMEBREW_SUDO_CHECKED=1")
+			} else if sudoMgr.IsTTY() {
+				if f, err := os.Open("/dev/tty"); err == nil {
+					ttyFile = f
+					spec.Stdin = f
+					spec.AttachTTY = true
+					spec.RemoveEnv = []string{"SUDO_ASKPASS"}
+				}
 			}
 		}
 		res := r.Run(ctx, spec)
@@ -403,22 +435,32 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 			_ = ttyFile.Close()
 		}
 		if res.ExitCode == 0 {
+			adopted++
 			fmt.Println(okSty.Render(okGlyph + " adopted"))
-		} else if !wantForce && strings.Contains(res.Output, "bundle short version") {
-			failed++
+			continue
+		}
+		failed++
+		scrubbed := runner.RedactSecrets(res.Output)
+		triage := providers.ClassifyBrewError(a.HomebrewCask, "cask", scrubbed, res.ExitCode)
+		sep := "— "
+		if ascii {
+			sep = "- "
+		}
+		switch {
+		case triage.Tag == "disabled":
+			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" disabled"), theme.Dim.Render(sep+ui.SanitizeText(triage.Summary, ascii)))
+		case !wantForce && strings.Contains(scrubbed, "bundle short version"):
 			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" version mismatch"), theme.Dim.Render("(older than Homebrew latest; run: macup adopt --force "+a.HomebrewCask+")"))
-		} else {
-			failed++
-			fmt.Printf("%s (%s)\n", failSty.Render(failGlyph+" failed"), theme.Dim.Render(firstErrSummary(res.Output, res.ExitCode)))
+		case triage.Tag != "" && strings.TrimSpace(triage.Summary) != "":
+			fmt.Printf("%s (%s)\n", failSty.Render(failGlyph+" failed"), theme.Dim.Render(ui.SanitizeText(triage.Summary, ascii)))
+		default:
+			fmt.Printf("%s (%s)\n", failSty.Render(failGlyph+" failed"), theme.Dim.Render(ui.SanitizeText(firstErrSummary(scrubbed, res.ExitCode), ascii)))
 		}
 	}
-	if skipped > 0 {
-		fmt.Printf("\n %s\n", theme.Dim.Render(fmt.Sprintf("%d skipped because the app is currently open; quit and re-run 'macup adopt <cask>'.", skipped)))
+	if adopted > 0 && store != nil {
+		_ = store.InvalidatePlan()
 	}
-	if failed > 0 {
-		return 1
-	}
-	return 0
+	return adopted, skipped, failed
 }
 
 func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, brew *providers.BrewEnv, r runner.Runner, fl cliFlags) int {
@@ -520,11 +562,13 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 	}
 
 	brewBin := ""
+	var snapOpts state.SnapshotOptions
 	if brew != nil {
 		brewBin = brew.Bin
+		snapOpts.BrewPrefix = brew.Prefix
 	}
 	unmanaged := providers.ScanUnmanagedApps(ctx, r, cfg, brew, false)
-	snap, err := state.CaptureSnapshot(ctx, store, brewBin, cfg.NVMDir, readHostName(), readMacOSVersion(), unmanaged)
+	snap, err := state.CaptureSnapshot(ctx, store, brewBin, cfg.NVMDir, readHostName(), readMacOSVersion(), unmanaged, snapOpts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "macup: snapshot failed: %v\n", err)
 		return 1

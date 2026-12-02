@@ -29,42 +29,24 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 		switch {
 		case a == "status" || a == "install" || a == "pause" || a == "resume" || a == "uninstall" || a == "run-now":
 			sub = a
-		case a == "--mode":
-			if i+1 >= len(fl.subArgs) {
+		case a == "--mode" || strings.HasPrefix(a, "--mode="):
+			val, ok := consumeFlagVal(fl.subArgs, &i, "--mode")
+			if !ok {
 				fmt.Fprintln(os.Stderr, "macup schedule: --mode requires 'off', 'prefetch', or 'smart-apply'")
 				return 2
 			}
-			i++
-			if !config.IsValidScheduleMode(fl.subArgs[i]) {
-				fmt.Fprintf(os.Stderr, "macup schedule: invalid --mode %q (supported: off, prefetch, smart-apply)\n", fl.subArgs[i])
-				return 2
-			}
-			sc.Mode = config.NormalizeScheduleMode(fl.subArgs[i])
-			modeSet = true
-		case strings.HasPrefix(a, "--mode="):
-			val := strings.TrimPrefix(a, "--mode=")
 			if !config.IsValidScheduleMode(val) {
 				fmt.Fprintf(os.Stderr, "macup schedule: invalid --mode %q (supported: off, prefetch, smart-apply)\n", val)
 				return 2
 			}
 			sc.Mode = config.NormalizeScheduleMode(val)
 			modeSet = true
-		case a == "--every":
-			if i+1 >= len(fl.subArgs) {
+		case a == "--every" || strings.HasPrefix(a, "--every="):
+			val, ok := consumeFlagVal(fl.subArgs, &i, "--every")
+			if !ok {
 				fmt.Fprintln(os.Stderr, "macup schedule: --every requires a positive hour interval (e.g. 6h)")
 				return 2
 			}
-			i++
-			hrs := parseEveryHours(fl.subArgs[i])
-			if hrs <= 0 {
-				fmt.Fprintf(os.Stderr, "macup schedule: invalid --every %q (expected e.g. 4h, 6h, 12h)\n", fl.subArgs[i])
-				return 2
-			}
-			sc.IntervalHours = hrs
-			sc.Hour = -1
-			everySet = true
-		case strings.HasPrefix(a, "--every="):
-			val := strings.TrimPrefix(a, "--every=")
 			hrs := parseEveryHours(val)
 			if hrs <= 0 {
 				fmt.Fprintf(os.Stderr, "macup schedule: invalid --every %q (expected e.g. 4h, 6h, 12h)\n", val)
@@ -73,24 +55,14 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 			sc.IntervalHours = hrs
 			sc.Hour = -1
 			everySet = true
-		case a == "--at":
-			if i+1 >= len(fl.subArgs) {
+		case a == "--at" || strings.HasPrefix(a, "--at="):
+			val, ok := consumeFlagVal(fl.subArgs, &i, "--at")
+			if !ok {
 				fmt.Fprintln(os.Stderr, "macup schedule: --at requires 24h time HH:MM (e.g. 08:30)")
 				return 2
 			}
-			i++
-			h, m, ok := parseClockHHMM(fl.subArgs[i])
-			if !ok {
-				fmt.Fprintf(os.Stderr, "macup schedule: invalid --at %q (expected 24h HH:MM, e.g. 08:30)\n", fl.subArgs[i])
-				return 2
-			}
-			sc.Hour = h
-			sc.Minute = m
-			atSet = true
-		case strings.HasPrefix(a, "--at="):
-			val := strings.TrimPrefix(a, "--at=")
-			h, m, ok := parseClockHHMM(val)
-			if !ok {
+			h, m, valid := parseClockHHMM(val)
+			if !valid {
 				fmt.Fprintf(os.Stderr, "macup schedule: invalid --at %q (expected 24h HH:MM, e.g. 08:30)\n", val)
 				return 2
 			}
@@ -122,7 +94,8 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 		}
 		exePath, _ := os.Executable()
 		stableBin := automate.ResolveStableBinaryPath(exePath)
-		if err := automate.InstallAgent(ctx, execRunner, stableBin, sc, cfg.LogDir); err != nil {
+		extraEnv, envWarns := automate.CaptureLaunchdEnv(os.Environ())
+		if err := automate.InstallAgent(ctx, execRunner, stableBin, cfg.LogDir, extraEnv); err != nil {
 			fmt.Fprintf(os.Stderr, "macup schedule install: %v\n", err)
 			return 1
 		}
@@ -135,12 +108,17 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 				sc.MinBatteryPct, sc.MinFreeDiskGB, sc.SkipOnMetered, sc.SkipDuringCalls),
 			theme.Dim.Render("Plist     ") + theme.Cyan.Render(state.ShortPath(automate.PlistPath())),
 			theme.Dim.Render("Logs      ") + theme.Cyan.Render(state.ShortPath(filepath.Join(cfg.LogDir, "daemon.log"))),
-			"",
-			theme.Dim.Render("Manage    ") + theme.Cyan.Render("macup autopilot") +
-				theme.Dim.Render(ui.SanitizeText(" · ", ascii)) + theme.Cyan.Render("macup schedule status") +
-				theme.Dim.Render(ui.SanitizeText(" · ", ascii)) + theme.Cyan.Render("pause") +
-				theme.Dim.Render(ui.SanitizeText(" · ", ascii)) + theme.Cyan.Render("uninstall"),
 		}
+		for _, wMsg := range envWarns {
+			lines = append(lines, theme.YellowB.Render("Warning   ")+ui.SanitizeText(runner.RedactSecrets(wMsg), ascii))
+		}
+		lines = append(lines,
+			"",
+			theme.Dim.Render("Manage    ")+theme.Cyan.Render("macup autopilot")+
+				theme.Dim.Render(ui.SanitizeText(" · ", ascii))+theme.Cyan.Render("macup schedule status")+
+				theme.Dim.Render(ui.SanitizeText(" · ", ascii))+theme.Cyan.Render("pause")+
+				theme.Dim.Render(ui.SanitizeText(" · ", ascii))+theme.Cyan.Render("uninstall"),
+		)
 		fmt.Println()
 		fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Clock, "macup schedule install"), sc.Mode, lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 		return 0
@@ -220,7 +198,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 		}
 		if pending != nil && !pending.CheckedAt.IsZero() {
 			lines = append(lines, theme.Dim.Render("Last scan ")+ui.SanitizeText(fmt.Sprintf("%s ago · %d pending (%d cached)",
-				humanAge(time.Since(pending.CheckedAt)), pending.TotalPending, pending.PrefetchedCount), ascii))
+				ui.HumanAge(time.Since(pending.CheckedAt)), pending.TotalPending, pending.PrefetchedCount), ascii))
 		}
 		if !info.Installed {
 			lines = append(lines, "",
@@ -278,7 +256,11 @@ func applyScheduleMode(ctx context.Context, cfg *config.Config, r *runner.ExecRu
 	}
 	if !info.Installed || info.StalePath {
 		exePath, _ := os.Executable()
-		return automate.InstallAgent(ctx, r, automate.ResolveStableBinaryPath(exePath), cfg.Schedule, cfg.LogDir)
+		extraEnv, envWarns := automate.CaptureLaunchdEnv(os.Environ())
+		for _, wMsg := range envWarns {
+			fmt.Fprintf(os.Stderr, "macup schedule warning: %s\n", runner.RedactSecrets(wMsg))
+		}
+		return automate.InstallAgent(ctx, r, automate.ResolveStableBinaryPath(exePath), cfg.LogDir, extraEnv)
 	}
 	if info.Paused || !info.Loaded {
 		return automate.ResumeAgent(ctx, r)
@@ -319,15 +301,7 @@ func buildAutopilotSnapshot(ctx context.Context, cfg *config.Config, store *stat
 		sort.Slice(staged, func(i, j int) bool { return staged[i].Token < staged[j].Token })
 	}
 
-	var quarantined []state.QuarantineEntry
-	if ds != nil {
-		for _, q := range ds.Quarantine {
-			if q.Quarantined {
-				quarantined = append(quarantined, q)
-			}
-		}
-		sort.Slice(quarantined, func(i, j int) bool { return quarantined[i].Key < quarantined[j].Key })
-	}
+	quarantined := ds.ActiveQuarantined(now)
 
 	nextStr := ""
 	if nt := automate.NextScheduledRun(now, cfg.Schedule, ds); !nt.IsZero() && info.Loaded && !info.Paused {
@@ -339,7 +313,7 @@ func buildAutopilotSnapshot(ctx context.Context, cfg *config.Config, store *stat
 	}
 	lastStr := ""
 	if pending != nil && !pending.CheckedAt.IsZero() {
-		lastStr = humanAge(now.Sub(pending.CheckedAt)) + " ago"
+		lastStr = ui.HumanAge(now.Sub(pending.CheckedAt)) + " ago"
 	}
 
 	mode := config.NormalizeScheduleMode(cfg.Schedule.Mode)

@@ -19,15 +19,29 @@ import (
 )
 
 // explainDaemonPolicy evaluates every currently outdated Homebrew formula & cask through
-// automate.EvaluatePolicy without making any system mutations (used by `--explain`).
+// automate.EvaluatePolicy plus active non-Brew Autopilot steps without making any system mutations (used by `--explain`).
 func explainDaemonPolicy(ctx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv) ([]automate.PolicyDecision, error) {
-	if brew == nil {
-		return nil, fmt.Errorf("Homebrew not found")
-	}
 	now := time.Now()
 	rules, _ := store.LoadRules()
 	ds, _ := store.LoadDaemonState()
 
+	decisions, err := explainBrewPolicy(ctx, cfg, store, r, brew, rules, ds, now)
+	if err != nil {
+		return nil, err
+	}
+
+	activeSteps, _ := providers.BuildStepsForMode(ctx, cfg, r, brew, true)
+	if brew == nil && len(activeSteps) == 0 {
+		return nil, fmt.Errorf("Homebrew not found")
+	}
+	decisions = append(decisions, explainNonBrewSteps(activeSteps, cfg.Schedule.Mode)...)
+	return decisions, nil
+}
+
+func explainBrewPolicy(ctx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv, rules *state.RuleSet, ds *state.DaemonState, now time.Time) ([]automate.PolicyDecision, error) {
+	if brew == nil {
+		return nil, nil
+	}
 	var out *providers.BrewOutdatedJSON
 	if plan, err := store.LoadPlan(); err == nil && plan != nil && len(plan.BrewOutdated) > 0 &&
 		plan.IsBrewFresh(now, providers.CurrentPlanFingerprint(cfg, brew), 30*time.Minute) {
@@ -112,6 +126,72 @@ func explainDaemonPolicy(ctx context.Context, cfg *config.Config, store *state.S
 	return decisions, nil
 }
 
+func explainNonBrewSteps(activeSteps []*engine.Step, rawMode string) []automate.PolicyDecision {
+	mode := config.NormalizeScheduleMode(rawMode)
+	var safeSteps, idleSteps []string
+	interactiveCount := 0
+	for _, st := range activeSteps {
+		if st == nil || st.ID == "brew-update" || st.ID == "brew-upgrade" || st.ID == "brew-cleanup" {
+			continue
+		}
+		eff := st.Autonomy
+		if eff > engine.AutonomySafe || st.NeedsSudo {
+			eff = engine.AutonomyInteractiveOnly
+		}
+		switch eff {
+		case engine.AutonomySafe:
+			safeSteps = append(safeSteps, st.ID)
+		case engine.AutonomyIdleOnly:
+			idleSteps = append(idleSteps, st.ID)
+		default:
+			interactiveCount++
+		}
+	}
+
+	var out []automate.PolicyDecision
+	modePrefix := ""
+	autoAct := automate.ActionAutoApply
+	switch mode {
+	case "smart-apply":
+		autoAct = automate.ActionAutoApply
+	case "off":
+		autoAct = automate.ActionDefer
+		modePrefix = "autopilot off; "
+	default:
+		autoAct = automate.ActionDefer
+		modePrefix = "prefetch mode; "
+	}
+
+	for _, id := range safeSteps {
+		out = append(out, automate.PolicyDecision{
+			Name:        id,
+			Kind:        "step",
+			Action:      autoAct,
+			Assessment:  state.RiskAssessment{Tier: state.RiskLow, SafeForAuto: mode == "smart-apply", Reason: "safe step"},
+			Explanation: modePrefix + "Safe (anytime; no offline rollback)",
+		})
+	}
+	for _, id := range idleSteps {
+		out = append(out, automate.PolicyDecision{
+			Name:        id,
+			Kind:        "step",
+			Action:      autoAct,
+			Assessment:  state.RiskAssessment{Tier: state.RiskMedium, SafeForAuto: mode == "smart-apply", Reason: "idle-only step"},
+			Explanation: modePrefix + "IdleOnly (idle >=5m / locked; no offline rollback)",
+		})
+	}
+	if interactiveCount > 0 {
+		out = append(out, automate.PolicyDecision{
+			Name:        "interactive-only",
+			Kind:        "step",
+			Action:      automate.ActionDefer,
+			Assessment:  state.RiskAssessment{Tier: state.RiskHigh, SafeForAuto: false, Reason: "interactive-only"},
+			Explanation: fmt.Sprintf("%d InteractiveOnly step(s) skipped in background", interactiveCount),
+		})
+	}
+	return out
+}
+
 // cmdDaemon runs one autonomous fast-tick background pass (invoked by launchd every 15m or manually).
 func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, fl cliFlags) int {
 	daemonMode := config.NormalizeScheduleMode(cfg.Schedule.Mode)
@@ -124,11 +204,10 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 			force = true
 		case a == "--explain":
 			explain = true
-		case a == "--mode" && i+1 < len(fl.subArgs):
-			i++
-			daemonMode = config.NormalizeScheduleMode(fl.subArgs[i])
-		case strings.HasPrefix(a, "--mode="):
-			daemonMode = config.NormalizeScheduleMode(strings.TrimPrefix(a, "--mode="))
+		case a == "--mode" || strings.HasPrefix(a, "--mode="):
+			if val, ok := consumeFlagVal(fl.subArgs, &i, "--mode"); ok {
+				daemonMode = config.NormalizeScheduleMode(val)
+			}
 		}
 	}
 
@@ -174,6 +253,12 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 		ds.LastTickAt = now
 		_ = store.SaveDaemonState(ds)
 		return 0
+	}
+
+	// Detect live macOS SystemConfiguration proxy settings (office VPN <-> home Wi-Fi)
+	// and apply them to both process env (Go HTTP probes) and execRunner base env (child CLIs).
+	if proxyEnv := automate.DetectMacOSProxyEnv(ctx, execRunner); len(proxyEnv) > 0 {
+		applyDaemonProxyEnv(execRunner, proxyEnv)
 	}
 
 	// Probe TCC-free macOS SystemContext & evaluate guards.
@@ -262,54 +347,57 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 		}
 
 		if effectiveRunMode == "prefetch" {
-			var plan *state.PrefetchPlan
-			pending, plan = providers.RunPrefetchPlan(ctx, cfg, execRunner, brew, rules)
+			pfPending, plan := providers.RunPrefetchPlan(ctx, cfg, execRunner, brew, rules)
+			if plan != nil && plan.NetworkAborted {
+				recordDaemonNetworkAbort(ds, now, "prefetch aborted", plan.CaptivePortal)
+				_ = store.SaveDaemonState(ds)
+				return 0
+			}
+			pending = pfPending
 			pending.Mode = daemonMode
 			pending.SkippedReason = ""
-			if len(stagedApplied) > 0 {
-				pending.AutoAppliedRecent = append(stagedApplied, pending.AutoAppliedRecent...)
-				pending.LastAutonomousAt = now
-			}
 			_ = store.SavePlan(plan)
-			_ = store.SavePending(pending)
 			ds.LastScanAt = now
 			fmt.Printf("[%s] macup daemon prefetch complete: %d pending (%d cached)\n",
 				time.Now().Format(time.RFC3339), pending.TotalPending, pending.PrefetchedCount)
 		} else {
-			rec, runPending, runRB := runDaemonSmartApply(ctx, cfg, store, execRunner, brew, rules, ds, guard, now)
+			rec, runPending, runRB, netAborted, netCaptive := runDaemonSmartApply(ctx, cfg, store, execRunner, brew, rules, ds, guard, now)
 			rolledBackAll = append(rolledBackAll, runRB...)
+			totalApplied := len(stagedApplied)
 			if rec != nil {
-				failuresAll = append(failuresAll, rec.Failures...)
+				totalApplied += rec.TotalChanges
 			}
-			if len(stagedApplied) > 0 {
-				runPending.AutoAppliedRecent = append(stagedApplied, runPending.AutoAppliedRecent...)
-				runPending.LastAutonomousAt = now
+			if netAborted && totalApplied == 0 && len(rolledBackAll) == 0 {
+				recordDaemonNetworkAbort(ds, now, "smart-apply aborted", netCaptive)
+				_ = store.SaveDaemonState(ds)
+				return 0
 			}
-			if len(rolledBackAll) > 0 {
-				runPending.LastRollbackNote = strings.Join(rolledBackAll, ", ") + " rolled back & quarantined"
+			if netAborted {
+				recordDaemonNetworkAbort(ds, now, fmt.Sprintf("smart-apply interrupted mid-run after %d update(s)", totalApplied), netCaptive)
+				if runPending != nil && len(runPending.AutoAppliedRecent) > 0 {
+					if pending == nil {
+						pending = runPending
+					} else {
+						pending.AutoAppliedRecent = append(runPending.AutoAppliedRecent, pending.AutoAppliedRecent...)
+						pending.LastAutonomousAt = now
+					}
+				} else if pending == nil && (len(stagedApplied) > 0 || len(rolledBackAll) > 0) {
+					pending = &state.PendingStatus{CheckedAt: now, Mode: daemonMode}
+				}
+				if totalApplied > 0 {
+					ds.LastApplyAt = now
+				}
+			} else {
+				if rec != nil {
+					failuresAll = append(failuresAll, rec.Failures...)
+				}
+				pending = runPending
+				ds.LastScanAt = now
+				ds.LastApplyAt = now
 			}
-			pending = runPending
-			_ = store.SavePending(pending)
-			ds.LastScanAt = now
-			ds.LastApplyAt = now
 		}
-	} else if len(stagedApplied) > 0 || len(rolledBackAll) > 0 {
-		if pending == nil {
-			pending = &state.PendingStatus{CheckedAt: now, Mode: daemonMode}
-		}
-		if len(stagedApplied) > 0 {
-			pending.AutoAppliedRecent = append(stagedApplied, pending.AutoAppliedRecent...)
-			pending.LastAutonomousAt = now
-		}
-		if len(rolledBackAll) > 0 {
-			pending.LastRollbackNote = strings.Join(rolledBackAll, ", ") + " rolled back & quarantined"
-		}
-		_ = store.SavePending(pending)
-	}
-
-	if pending != nil {
-		pending.StagedReady = stagedTokens(ds)
-		_ = store.SavePending(pending)
+	} else if pending == nil && (len(stagedApplied) > 0 || len(rolledBackAll) > 0) {
+		pending = &state.PendingStatus{CheckedAt: now, Mode: daemonMode}
 	}
 
 	// 3. Weekly idle hygiene (prune expired rollbacks & snoozes once per 7d when idle).
@@ -321,8 +409,16 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 		ds.LastHygieneAt = now
 	}
 
-	// 4. Zero-spam Notification Center engine (quiet hours + SHA-256 unsnoozed dedup + policy tier).
+	// 4. Unified pending.json update (single atomic write) & zero-spam Notification Center engine.
 	if pending != nil {
+		if len(stagedApplied) > 0 {
+			pending.AutoAppliedRecent = append(stagedApplied, pending.AutoAppliedRecent...)
+			pending.LastAutonomousAt = now
+		}
+		if len(rolledBackAll) > 0 {
+			pending.LastRollbackNote = strings.Join(rolledBackAll, ", ") + " rolled back & quarantined"
+		}
+		pending.StagedReady = stagedTokens(ds)
 		actionable, snoozedN := automate.FilterUnsnoozedActionable(pending, rules, now)
 		pending.SnoozedCount = snoozedN
 		_ = store.SavePending(pending)
@@ -339,7 +435,15 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 			Failures:         failuresAll,
 		})
 		if nd.Send {
-			if serr := automate.SendNotification(ctx, execRunner, nd.Title, nd.Body); serr == nil {
+			nctx, ncancel := context.WithTimeout(ctx, 25*time.Second)
+			_, serr := automate.SendRichNotification(nctx, execRunner, automate.Notification{
+				Title:    nd.Title,
+				Subtitle: nd.Subtitle,
+				Body:     nd.Body,
+				DeepLink: nd.DeepLink,
+			}, notifierConfigFor(cfg, store))
+			ncancel()
+			if serr == nil {
 				ds.LastNotifyHash = nd.Hash
 				ds.LastNotifyAt = now
 			}
@@ -348,6 +452,16 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 
 	_ = store.SaveDaemonState(ds)
 	return 0
+}
+
+func recordDaemonNetworkAbort(ds *state.DaemonState, now time.Time, phase string, captive bool) {
+	reason := "network dropped mid-run"
+	if captive {
+		reason = "captive portal detected mid-run"
+	}
+	delay := ds.RecordBackoff(now, reason, true)
+	fmt.Printf("[%s] macup daemon %s — %s (backoff %s)\n",
+		time.Now().Format(time.RFC3339), phase, reason, delay)
 }
 
 func runDaemonSmartApply(
@@ -360,7 +474,7 @@ func runDaemonSmartApply(
 	ds *state.DaemonState,
 	guard automate.GuardResult,
 	now time.Time,
-) (*state.RunRecord, *state.PendingStatus, []string) {
+) (*state.RunRecord, *state.PendingStatus, []string, bool, bool) {
 	steps, _ := providers.BuildStepsForMode(ctx, cfg, execRunner, brew, true)
 	sel := make(map[string]bool, len(steps))
 	for _, st := range steps {
@@ -372,7 +486,7 @@ func runDaemonSmartApply(
 	logFile, logPath, lerr := store.CreateLogFile(runStart)
 	if lerr != nil {
 		fmt.Fprintf(os.Stderr, "macup daemon: couldn't create log: %v\n", lerr)
-		return nil, &state.PendingStatus{CheckedAt: now, Mode: "smart-apply"}, nil
+		return nil, &state.PendingStatus{CheckedAt: now, Mode: "smart-apply"}, nil, false, false
 	}
 	defer logFile.Close()
 
@@ -402,10 +516,10 @@ func runDaemonSmartApply(
 		return a
 	}
 
-	beforeHook := rbHooks.Before
-	afterHook := rbHooks.After
+	neutralDir, cleanupNeutralDir := runner.PrepareNeutralWorkDir(cfg.StateDir)
+	defer cleanupNeutralDir()
 
-	rec := engine.Execute(ctx, engine.Options{
+	opts := engine.Options{
 		Steps:            steps,
 		Selected:         sel,
 		Estimates:        estMap,
@@ -414,18 +528,21 @@ func runDaemonSmartApply(
 		SafeMode:         true,
 		MinAutonomy:      minAut,
 		KeepRollbackKegs: true,
+		NeutralDir:       neutralDir,
 		LogWriter:        logFile,
 		Shared:           shared,
 		Store:            store,
 		Plan:             cachedPlan,
 		Rules:            rules,
 		CheckPolicy:      checkPolicy,
-		BeforePkgUpgrade: beforeHook,
-		AfterPkgUpgrade:  afterHook,
+		BeforePkgUpgrade: rbHooks.Before,
+		AfterPkgUpgrade:  rbHooks.After,
 		Config:           cfg,
 		Runner:           execRunner,
 		RunStart:         runStart,
-	})
+	}
+	applyNetworkOptions(&opts, execRunner)
+	rec := engine.Execute(ctx, opts)
 	rec.Trigger = "daemon"
 	rec.Host = readHostName()
 	rec.MacOS = readMacOSVersion()
@@ -457,9 +574,14 @@ func runDaemonSmartApply(
 		RolledBack:    append([]string(nil), rolledBack...),
 	}
 
+	netAborted, netCaptive := shared.NetworkAborted()
+	if netAborted && rec.TotalChanges == 0 && len(rolledBack) == 0 {
+		return rec, nil, rolledBack, true, netCaptive
+	}
+
 	// Bug #5 fix: NEVER clobber last-run.json or flood runsKeep=20 with 0-change no-op daemon runs
 	// (routine pending macOS/Sparkle warnings already persist cleanly in pending.json).
-	if rec.TotalChanges > 0 || len(rec.Failures) > 0 || len(rolledBack) > 0 {
+	if rec.TotalChanges > 0 || (!netAborted && len(rec.Failures) > 0) || len(rolledBack) > 0 {
 		persistRunRecord(store, rec, true)
 		runPostHooks(ctx, cfg, execRunner, rec)
 	}
@@ -471,7 +593,7 @@ func runDaemonSmartApply(
 	}
 	fmt.Printf("[%s] macup daemon smart-apply complete: %d updated, %d pending, %d rolled back\n",
 		time.Now().Format(time.RFC3339), rec.TotalChanges, pending.TotalPending, len(rolledBack))
-	return rec, pending, rolledBack
+	return rec, pending, rolledBack, netAborted, netCaptive
 }
 
 func stagedTokens(ds *state.DaemonState) []string {
@@ -524,6 +646,7 @@ func buildPendingFromRun(rec *state.RunRecord, mode string) *state.PendingStatus
 			p.OutdatedCasks = append(p.OutdatedCasks, name)
 		}
 	}
+	extraPending := 0
 	for _, st := range rec.Steps {
 		for _, dc := range st.DeferredCasks {
 			if isBlockedOrSnoozedDeferred(dc) {
@@ -559,6 +682,14 @@ func buildPendingFromRun(rec *state.RunRecord, mode string) *state.PendingStatus
 				}
 			}
 		}
+		switch {
+		case st.ID == "mas" && st.PendingUpdates > 0:
+			extraPending += st.PendingUpdates
+		case st.ID == "mas":
+			extraPending += len(st.Details)
+		case rec.DryRun && st.ID != "brew-upgrade" && st.ID != "macos-updates" && st.ID != "apps-audit" && st.PendingUpdates > 0:
+			extraPending += st.PendingUpdates
+		}
 		p.SparkleUpdates += len(st.SparkleUpdates)
 		for _, mu := range st.MacOSUpdates {
 			if mu.IsCLT {
@@ -568,7 +699,55 @@ func buildPendingFromRun(rec *state.RunRecord, mode string) *state.PendingStatus
 			}
 		}
 	}
-	p.TotalPending = len(p.OutdatedFormulae) + len(p.OutdatedCasks) + p.SparkleUpdates + p.MacOSUpdates + p.CLTUpdates
-	p.EstApplySec = len(p.OutdatedCasks)*5 + len(p.OutdatedFormulae)*3
+	p.TotalPending = len(p.OutdatedFormulae) + len(p.OutdatedCasks) + p.SparkleUpdates + p.MacOSUpdates + p.CLTUpdates + extraPending
+	p.EstApplySec = len(p.OutdatedCasks)*5 + len(p.OutdatedFormulae)*3 + extraPending*5
 	return p
+}
+
+// applyDaemonProxyEnv merges live macOS SystemConfiguration proxy variables into
+// both the current process environment (for Go HTTP probes) and execRunner's base
+// environment (for child CLI tools) without clobbering explicit user env overrides.
+func applyDaemonProxyEnv(r *runner.ExecRunner, proxyEnv []string) {
+	if len(proxyEnv) == 0 {
+		return
+	}
+	overrides := make(map[string]string, len(proxyEnv))
+	var orderedKeys []string
+	for _, kv := range proxyEnv {
+		k, v, ok := strings.Cut(kv, "=")
+		k = strings.TrimSpace(k)
+		if !ok || k == "" || strings.TrimSpace(v) == "" {
+			continue
+		}
+		if strings.TrimSpace(os.Getenv(k)) != "" ||
+			strings.TrimSpace(os.Getenv(strings.ToUpper(k))) != "" ||
+			strings.TrimSpace(os.Getenv(strings.ToLower(k))) != "" {
+			continue
+		}
+		if _, dup := overrides[k]; !dup {
+			orderedKeys = append(orderedKeys, k)
+		}
+		overrides[k] = v
+	}
+	if len(overrides) == 0 {
+		return
+	}
+	for _, k := range orderedKeys {
+		_ = os.Setenv(k, overrides[k])
+	}
+	if r == nil {
+		return
+	}
+	base := r.BaseEnv()
+	merged := make([]string, 0, len(base)+len(orderedKeys))
+	for _, kv := range base {
+		if k, _, ok := strings.Cut(kv, "="); ok && overrides[k] != "" {
+			continue
+		}
+		merged = append(merged, kv)
+	}
+	for _, k := range orderedKeys {
+		merged = append(merged, k+"="+overrides[k])
+	}
+	r.SetBaseEnv(merged)
 }

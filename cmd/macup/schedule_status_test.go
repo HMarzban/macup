@@ -23,11 +23,16 @@ func captureStdout(t *testing.T, fn func() int) (int, string) {
 		t.Fatal(err)
 	}
 	os.Stdout = w
+	var buf bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(&buf, r)
+		close(done)
+	}()
 	code := fn()
 	_ = w.Close()
 	os.Stdout = orig
-	var buf bytes.Buffer
-	_, _ = io.Copy(&buf, r)
+	<-done
 	_ = r.Close()
 	return code, buf.String()
 }

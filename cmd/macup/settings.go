@@ -172,7 +172,15 @@ func saveAppSettingsAndSync(ctx context.Context, r runner.Runner, cfg *config.Co
 		}
 		return "✔ Saved config.toml & unloaded LaunchAgent (autopilot off)", nil
 	}
-	if err := automate.InstallAgent(sctx, r, "", cfg.Schedule, cfg.LogDir); err != nil {
+	info := automate.InspectAgent(sctx, r, cfg.LogDir, cfg.Schedule)
+	var syncErr error
+	if !info.Installed || info.StalePath {
+		extraEnv, _ := automate.CaptureLaunchdEnv(os.Environ())
+		syncErr = automate.InstallAgent(sctx, r, "", cfg.LogDir, extraEnv)
+	} else if info.Paused || !info.Loaded {
+		syncErr = automate.ResumeAgent(sctx, r)
+	}
+	if syncErr != nil {
 		return "✔ Saved config.toml — LaunchAgent sync failed (run 'macup schedule install')", nil
 	}
 	return fmt.Sprintf("✔ Saved config.toml & synced LaunchAgent (%s · %s)", newMode, automate.FormatScheduleCadence(cfg.Schedule)), nil

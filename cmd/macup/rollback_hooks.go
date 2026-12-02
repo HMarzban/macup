@@ -183,7 +183,9 @@ func buildRollbackHooks(
 				if rec != nil {
 					_ = os.Remove(store.RollbackPath(rec.ID))
 				}
-				recordStrike(state.RuleKey("formula", name), newVer, "upgrade failed", false)
+				if !engine.IsTransientFailure(ctx) {
+					recordStrike(state.RuleKey("formula", name), newVer, "upgrade failed", false)
+				}
 				return false, ""
 			}
 			actualVer := automate.DetectCurrentFormulaVersion(brew.Prefix, short)
@@ -231,40 +233,9 @@ func buildRollbackHooks(
 			delete(caskIntents, name)
 			mu.Unlock()
 			if st == nil || st.rec == nil {
-				if !upgradeOK {
+				if !upgradeOK && !engine.IsTransientFailure(ctx) {
 					recordStrike(state.RuleKey("cask", name), newVer, "upgrade failed", false)
 				}
-				return false, ""
-			}
-
-			if !upgradeOK {
-				v := automate.VerifyCaskWithIdentity(ctx, execRunner, st.appPath, st.beforeSig)
-				if v.HardFailure {
-					rbMu.Lock()
-					rbErr := automate.RollbackCask(ctx, execRunner, store, brew.Prefix, st.appDir, st.rec, true)
-					rbMu.Unlock()
-					st.rec.TeamIDAfter = v.AfterSig.TeamID
-					st.rec.BundleIDAfter = v.AfterSig.BundleID
-					if rbErr != nil {
-						st.rec.Status = "failed"
-						st.rec.Error = v.FailureReason + "; rollback failed: " + rbErr.Error()
-					} else {
-						st.rec.Error = v.FailureReason
-					}
-					_ = store.SaveRollback(st.rec)
-					recordStrike(state.RuleKey("cask", name), newVer, v.FailureReason, true)
-					if rbErr != nil {
-						return true, fmt.Sprintf("%s (APFS CoW rollback failed: %v — manual restore required)", v.FailureReason, rbErr)
-					}
-					mu.Lock()
-					rolledBack = append(rolledBack, name)
-					mu.Unlock()
-					return true, v.FailureReason + " — rolled back via APFS CoW"
-				}
-				// Clean upgrade failure without app corruption: remove unused CoW backup & intent.
-				safeRemoveRollbackBackup(st.rec.BackupPath, store.RollbacksDir())
-				_ = os.Remove(store.RollbackPath(st.rec.ID))
-				recordStrike(state.RuleKey("cask", name), newVer, "upgrade failed", false)
 				return false, ""
 			}
 
@@ -289,10 +260,19 @@ func buildRollbackHooks(
 				mu.Lock()
 				rolledBack = append(rolledBack, name)
 				mu.Unlock()
-				if v.TeamIDMismatch {
+				if upgradeOK && v.TeamIDMismatch {
 					return true, fmt.Sprintf("%s — rolled back to %s via APFS CoW; quarantined %s", v.FailureReason, oldVer, newVer)
 				}
 				return true, v.FailureReason + " — rolled back via APFS CoW"
+			}
+			if !upgradeOK {
+				// Clean upgrade failure without app corruption: remove unused CoW backup & intent.
+				safeRemoveRollbackBackup(st.rec.BackupPath, store.RollbacksDir())
+				_ = os.Remove(store.RollbackPath(st.rec.ID))
+				if !engine.IsTransientFailure(ctx) {
+					recordStrike(state.RuleKey("cask", name), newVer, "upgrade failed", false)
+				}
+				return false, ""
 			}
 			_ = automate.MarkRollbackActive(store, st.rec)
 			return false, ""

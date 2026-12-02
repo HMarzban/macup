@@ -168,7 +168,8 @@ func cmdInit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pro
 		okLine(fmt.Sprintf("Background schedule already configured (%s · %s)", agentInfo.Mode, agentInfo.Schedule))
 	} else if askYN(4, 4, fmt.Sprintf("Enable zero-disruption background cache pre-warming (%s · %s)?", cfg.Schedule.Mode, cadenceDesc), false) {
 		binPath := automate.ResolveStableBinaryPath("")
-		if err := automate.InstallAgent(ctx, r, binPath, cfg.Schedule, cfg.LogDir); err == nil {
+		extraEnv, _ := automate.CaptureLaunchdEnv(os.Environ())
+		if err := automate.InstallAgent(ctx, r, binPath, cfg.LogDir, extraEnv); err == nil {
 			okLine(fmt.Sprintf("Installed launchd agent dev.macup.agent (%s · %s)", cfg.Schedule.Mode, cadenceDesc))
 		} else {
 			skipLine("Couldn't install schedule: " + err.Error())
