@@ -48,7 +48,7 @@ func TestBrewCleanupPreservesRollbackKegsAndSafeModeSkips(t *testing.T) {
 
 	// 1. SafeMode must skip brew-cleanup completely.
 	var called []string
-	r := fakeRunner{fn: func(spec runner.CmdSpec) runner.Result {
+	r := &ecoMockRunner{allFound: true, runFn: func(spec runner.CmdSpec) runner.Result {
 		called = append(called, spec.Name+" "+strings.Join(spec.Args, " "))
 		return runner.Result{ExitCode: 0}
 	}}
@@ -108,7 +108,7 @@ func TestSafeModeFormulaKindCalVerAndRollbackHook(t *testing.T) {
 	var mu sync.Mutex
 	var upgradeEnv []string
 	var upgradedCmds []string
-	r := fakeRunner{fn: func(spec runner.CmdSpec) runner.Result {
+	r := &ecoMockRunner{allFound: true, runFn: func(spec runner.CmdSpec) runner.Result {
 		cmd := spec.Name + " " + strings.Join(spec.Args, " ")
 		mu.Lock()
 		if len(spec.Args) >= 2 && spec.Args[0] == "upgrade" {
@@ -202,7 +202,7 @@ func TestPrefetchPlanHandoffReuseAndInvalidation(t *testing.T) {
 	}
 
 	var calls []string
-	r := fakeRunner{fn: func(spec runner.CmdSpec) runner.Result {
+	r := &ecoMockRunner{allFound: true, runFn: func(spec runner.CmdSpec) runner.Result {
 		calls = append(calls, spec.Name+" "+strings.Join(spec.Args, " "))
 		return runner.Result{ExitCode: 0}
 	}}
@@ -351,12 +351,15 @@ func TestTmuxPluginsDecoupledFromOMZ(t *testing.T) {
 	fakeHome := t.TempDir()
 	t.Setenv("HOME", fakeHome)
 	_ = os.MkdirAll(filepath.Join(fakeHome, ".tmux", "plugins", "tpm", ".git"), 0o755)
+	gitBin := filepath.Join(fakeHome, "bin", "git")
+	_ = os.MkdirAll(filepath.Dir(gitBin), 0o755)
+	_ = os.WriteFile(gitBin, []byte("#!/bin/sh\n"), 0o755)
 
 	st := tmuxPluginsStep()
-	if st.Autonomy != engine.AutonomySafe {
-		t.Errorf("tmux-plugins Autonomy = %v, want AutonomySafe", st.Autonomy)
+	if st.Autonomy != engine.AutonomyIdleOnly {
+		t.Errorf("tmux-plugins Autonomy = %v, want AutonomyIdleOnly", st.Autonomy)
 	}
-	if !st.Detect(context.Background(), emptyEnvRunner{}, testIsolatedConfig(t)) {
+	if !st.Detect(context.Background(), binRunner("git", gitBin), testIsolatedConfig(t)) {
 		t.Fatalf("tmux-plugins must activate even when ~/.oh-my-zsh does not exist")
 	}
 }
@@ -479,7 +482,7 @@ func TestBuildStepsAutonomyTiers(t *testing.T) {
 	cfg := testIsolatedConfig(t)
 	cfg.CustomSteps = []config.CustomStep{{ID: "my-custom", UpdateCmd: "true"}}
 	brew := &BrewEnv{Bin: "/fake/brew", Prefix: t.TempDir()}
-	steps, _ := BuildSteps(context.Background(), cfg, emptyEnvRunner{}, brew)
+	steps, _ := BuildSteps(context.Background(), cfg, emptyRunner(), brew)
 
 	byID := make(map[string]*engine.Step, len(steps))
 	for _, st := range steps {

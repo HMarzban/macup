@@ -183,7 +183,7 @@ func ScanRosettaAppsWithBrew(cfg *config.Config, brew *BrewEnv) []RosettaApp {
 		dirs = append(dirs, filepath.Join(home, "Applications"))
 	}
 	cat := LoadBrew7Catalog()
-	caskByApp := loadHomebrewCaskAppMapFrom(cat)
+	caskByApp, _ := loadHomebrewCaskMapsFrom(cat)
 	brewApps := installedBrewCaskApps(brew)
 
 	var found []RosettaApp
@@ -305,7 +305,7 @@ func FindOrphanedBrewLeaves(ctx context.Context, r runner.Runner, brew *BrewEnv)
 // x86_64/amd64 Go binaries running under Rosetta 2 on Apple Silicon Macs.
 func ScanRosettaGoBinaries(ctx context.Context, r runner.Runner, cfg *config.Config) []string {
 	if r != nil {
-		if _, err := r.LookPath("go"); err != nil {
+		if _, ok := resolveUserToolBin(r, "go", "/usr/local/go/bin/go"); !ok {
 			return nil
 		}
 	}
@@ -313,22 +313,14 @@ func ScanRosettaGoBinaries(ctx context.Context, r runner.Runner, cfg *config.Con
 	if gobin == "" {
 		return nil
 	}
-	entries, err := os.ReadDir(gobin)
+	tools, err := discoverGoBinaries(gobin, cfg)
 	if err != nil {
 		return nil
 	}
 	var found []string
-	for _, e := range entries {
-		if e.IsDir() || (cfg != nil && cfg.IsIgnored(cfg.IgnoreGoTools, e.Name())) {
-			continue
-		}
-		full := filepath.Join(gobin, e.Name())
-		info, err := os.Stat(full)
-		if err != nil || info.Mode()&0o111 == 0 {
-			continue
-		}
-		if t, ok := ReadGoBinaryInfo(e.Name(), full); ok && (t.Arch == "amd64" || t.Arch == "x86_64") {
-			found = append(found, e.Name())
+	for _, t := range tools {
+		if t.Arch == "amd64" || t.Arch == "x86_64" {
+			found = append(found, t.Binary)
 		}
 	}
 	sort.Strings(found)

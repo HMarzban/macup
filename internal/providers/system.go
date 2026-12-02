@@ -2,8 +2,10 @@ package providers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -27,6 +29,7 @@ var (
 // (IsCLT: true) and Background Security Improvements (IsBSI: true) from macOS OS updates.
 func ParseMacOSUpdates(out string) []state.MacOSUpdate {
 	var updates []state.MacOSUpdate
+	seen := make(map[string]bool)
 	var pendingLabel string
 	for _, line := range strings.Split(out, "\n") {
 		if m := reMacOSLabel.FindStringSubmatch(line); len(m) == 2 {
@@ -57,19 +60,27 @@ func ParseMacOSUpdates(out string) []state.MacOSUpdate {
 			strings.Contains(lowLabel, "rsr")
 		u.Restart = strings.Contains(line, "Action: restart") && !u.IsCLT
 		if u.Name != "" {
+			key := u.Label
+			if key == "" {
+				key = u.Name + "\x00" + u.Version
+			}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 			updates = append(updates, u)
 		}
 	}
 	return updates
 }
 
-func macOSStep(cfg *config.Config) *engine.Step {
+func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 	return &engine.Step{
 		ID:        "macos-updates",
 		Name:      "macOS updates (report only)",
 		ShortName: "macOS updates",
 		Lane:      state.LaneSystem,
-		NeedsSudo: cfg != nil && cfg.InstallMacOSCLT,
+		NeedsSudo: !safeMode && cfg != nil && cfg.InstallMacOSCLT,
 		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.ReportMacOS {
@@ -85,7 +96,7 @@ func macOSStep(cfg *config.Config) *engine.Step {
 				reusedPlan = true
 				sc.Logf("   reused fresh prefetch macOS check (%d updates)", len(updates))
 			} else {
-				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "/usr/sbin/softwareupdate", Args: []string{"-l"}, Timeout: 120 * time.Second})
+				res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: "/usr/sbin/softwareupdate", Args: []string{"-l"}, Timeout: 120 * time.Second})
 				if strings.Contains(res.Output, "No new software available") {
 					ver := currentMacOSVersion(ctx, sc.Runner)
 					if ver == "" {
@@ -129,33 +140,14 @@ func macOSStep(cfg *config.Config) *engine.Step {
 			for _, u := range updates {
 				lbl := strings.TrimSpace(u.Label)
 				if !sc.DryRun && !sc.SafeMode && sc.Config.InstallMacOSCLT && u.IsCLT && !u.Restart && !u.IsBSI && lbl != "" && !strings.HasPrefix(lbl, "-") {
-					if sc.Sudo != nil && sc.Sudo.IsTTY() {
-						sc.Sudo.RefreshIfNeeded(ctx, os.Stdout)
-					}
-					if os.Geteuid() != 0 && (sc.Sudo == nil || !sc.Sudo.Valid()) {
+					if !ensurePrimedSudo(ctx, sc) {
 						sc.Warn(fmt.Sprintf("CLT install skipped for %s (sudo not primed — run manually)", u.Name))
-						sc.AddFix(fmt.Sprintf("sudo softwareupdate -i %q", lbl))
+						sc.AddFix("sudo softwareupdate -i " + runner.ShellQuote(lbl))
 						remaining = append(remaining, u)
 						continue
 					}
 					sc.SetActivity("Installing rebootless CLT: " + u.Name)
-					var spec runner.CmdSpec
-					if os.Geteuid() == 0 {
-						spec = runner.CmdSpec{
-							Name:         "/usr/sbin/softwareupdate",
-							Args:         []string{"-i", lbl},
-							Timeout:      300 * time.Second,
-							DisableStall: true,
-						}
-					} else {
-						spec = runner.CmdSpec{
-							Name:         "/usr/bin/sudo",
-							Args:         []string{"-n", "--", "/usr/sbin/softwareupdate", "-i", lbl},
-							Timeout:      300 * time.Second,
-							DisableStall: true,
-						}
-					}
-					ires := sc.RunCmd(ctx, spec)
+					ires := sc.RunCmd(ctx, sudoNonInteractiveSpec("/usr/sbin/softwareupdate", 300*time.Second, true, nil, "-i", lbl))
 					if ires.ExitCode == 0 {
 						installedCLT++
 						sc.AddChange(state.Change{Group: "macOS CLT", Name: u.Name, New: u.Version, Display: u.Name + " " + u.Version})
@@ -176,6 +168,7 @@ func macOSStep(cfg *config.Config) *engine.Step {
 				return
 			}
 
+			sc.AddPendingUpdates(len(remaining))
 			var names []string
 			hasOS, hasCLT := false, false
 			for _, u := range remaining {
@@ -187,13 +180,13 @@ func macOSStep(cfg *config.Config) *engine.Step {
 					hasCLT = true
 					nm += " (CLT, no reboot)"
 					if lbl != "" && !strings.HasPrefix(lbl, "-") {
-						sc.AddFix(fmt.Sprintf("sudo softwareupdate -i %q", lbl))
+						sc.AddFix("sudo softwareupdate -i " + runner.ShellQuote(lbl))
 					}
 				case u.IsBSI:
 					hasOS = true
 					nm += " (BSI security)"
 					if lbl != "" && !strings.HasPrefix(lbl, "-") {
-						sc.AddFix(fmt.Sprintf("sudo softwareupdate -i %q", lbl))
+						sc.AddFix("sudo softwareupdate -i " + runner.ShellQuote(lbl))
 					}
 				case u.Restart:
 					hasOS = true
@@ -279,8 +272,8 @@ func masErrorReason(out string) (why, hint string) {
 	if why == "" {
 		why = firstErrorLine(out, 1)
 	}
-	if len(why) > 100 {
-		why = why[:100]
+	if runes := []rune(why); len(runes) > 100 {
+		why = string(runes[:100])
 	}
 	low := strings.ToLower(out)
 	switch {
@@ -359,6 +352,7 @@ func masStep() *engine.Step {
 				return
 			}
 			if sc.DryRun {
+				sc.AddPendingUpdates(len(apps))
 				for _, a := range apps {
 					sc.AddDetail(fmt.Sprintf("%s (%s)", a.Name, fallbackStr(a.Version, "update")))
 				}
@@ -433,9 +427,31 @@ type DockerRuntime struct {
 	FixHint   string
 }
 
+func readDockerCurrentContext() string {
+	dir := envOrHomeDir("DOCKER_CONFIG", ".docker")
+	if dir == "" {
+		return ""
+	}
+	data, ok := readBoundedRegularFile(filepath.Join(dir, "config.json"), 256*1024)
+	if !ok {
+		return ""
+	}
+	var doc struct {
+		CurrentContext string `json:"currentContext"`
+	}
+	if json.Unmarshal(data, &doc) != nil {
+		return ""
+	}
+	return strings.TrimSpace(doc.CurrentContext)
+}
+
 // DetectDockerRuntime discovers OrbStack, Docker Desktop, Colima, Rancher Desktop, Podman, or generic Docker CLI.
+// Active DOCKER_HOST, DOCKER_CONTEXT, and ~/.docker/config.json currentContext take precedence before static probing.
 func DetectDockerRuntime(r runner.Runner) DockerRuntime {
 	has := func(bin string) bool {
+		if r == nil {
+			return false
+		}
 		_, err := r.LookPath(bin)
 		return err == nil
 	}
@@ -443,19 +459,62 @@ func DetectDockerRuntime(r runner.Runner) DockerRuntime {
 		_, err := os.Stat(path)
 		return err == nil
 	}
+
+	orbRT := DockerRuntime{Name: "OrbStack", CLI: "docker", Cask: "orbstack", StartCmd: "orb", StartArgs: []string{"start"}, FixHint: "orb start"}
+	desktopRT := DockerRuntime{Name: "Docker Desktop", CLI: "docker", Cask: "docker-desktop", StartCmd: "/usr/bin/open", StartArgs: []string{"-ga", "Docker"}, FixHint: "open -a Docker"}
+	colimaRT := DockerRuntime{Name: "Colima", CLI: "docker", StartCmd: "colima", StartArgs: []string{"start"}, FixHint: "colima start"}
+	rancherRT := DockerRuntime{Name: "Rancher Desktop", CLI: "docker", Cask: "rancher", StartCmd: "/usr/bin/open", StartArgs: []string{"-ga", "Rancher Desktop"}, FixHint: `open -a "Rancher Desktop"`}
+	podmanRT := DockerRuntime{Name: "Podman", CLI: "podman", StartCmd: "podman", StartArgs: []string{"machine", "start"}, FixHint: "podman machine start"}
+
+	matchHint := func(hint string) (DockerRuntime, bool) {
+		h := strings.ToLower(strings.TrimSpace(hint))
+		if h == "" || h == "default" {
+			return DockerRuntime{}, false
+		}
+		switch {
+		case strings.Contains(h, "orbstack"):
+			if has("orb") || hasApp("/Applications/OrbStack.app") {
+				return orbRT, true
+			}
+		case h == "colima" || strings.HasPrefix(h, "colima-") || strings.Contains(h, "/colima/") || strings.Contains(h, ".colima"):
+			if has("colima") {
+				return colimaRT, true
+			}
+		case strings.Contains(h, "rancher") || strings.Contains(h, "/.rd/"):
+			if hasApp("/Applications/Rancher Desktop.app") {
+				return rancherRT, true
+			}
+		case strings.Contains(h, "podman"):
+			if has("podman") {
+				return podmanRT, true
+			}
+		case h == "desktop-linux" || strings.Contains(h, "docker-desktop"):
+			if hasApp("/Applications/Docker.app") {
+				return desktopRT, true
+			}
+		}
+		return DockerRuntime{}, false
+	}
+
+	for _, hint := range []string{os.Getenv("DOCKER_HOST"), os.Getenv("DOCKER_CONTEXT"), readDockerCurrentContext()} {
+		if rt, ok := matchHint(hint); ok {
+			return rt
+		}
+	}
+
 	switch {
 	case has("orb") || hasApp("/Applications/OrbStack.app"):
-		return DockerRuntime{Name: "OrbStack", CLI: "docker", Cask: "orbstack", StartCmd: "orb", StartArgs: []string{"start"}, FixHint: "orb start"}
+		return orbRT
 	case hasApp("/Applications/Docker.app"):
-		return DockerRuntime{Name: "Docker Desktop", CLI: "docker", Cask: "docker-desktop", StartCmd: "open", StartArgs: []string{"-ga", "Docker"}, FixHint: "open -a Docker"}
+		return desktopRT
 	case has("colima"):
-		return DockerRuntime{Name: "Colima", CLI: "docker", StartCmd: "colima", StartArgs: []string{"start"}, FixHint: "colima start"}
+		return colimaRT
 	case hasApp("/Applications/Rancher Desktop.app"):
-		return DockerRuntime{Name: "Rancher Desktop", CLI: "docker", Cask: "rancher", StartCmd: "open", StartArgs: []string{"-ga", "Rancher Desktop"}, FixHint: `open -a "Rancher Desktop"`}
+		return rancherRT
 	case has("docker"):
 		return DockerRuntime{Name: "Docker", CLI: "docker", FixHint: "Start your Docker runtime"}
 	case has("podman"):
-		return DockerRuntime{Name: "Podman", CLI: "podman", StartCmd: "podman", StartArgs: []string{"machine", "start"}, FixHint: "podman machine start"}
+		return podmanRT
 	default:
 		return DockerRuntime{}
 	}
@@ -473,11 +532,25 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 }
 
 func dockerUp(ctx context.Context, r runner.Runner) bool {
-	if _, err := r.LookPath("docker"); err == nil {
-		return r.Run(ctx, runner.CmdSpec{Name: "docker", Args: []string{"info"}, Timeout: 10 * time.Second}).ExitCode == 0
+	if r == nil {
+		return false
 	}
-	if _, err := r.LookPath("podman"); err == nil {
-		return r.Run(ctx, runner.CmdSpec{Name: "podman", Args: []string{"info"}, Timeout: 10 * time.Second}).ExitCode == 0
+	rt := DetectDockerRuntime(r)
+	var clis []string
+	if rt.CLI != "" {
+		clis = append(clis, rt.CLI)
+	}
+	for _, c := range []string{"docker", "podman"} {
+		if c != rt.CLI {
+			clis = append(clis, c)
+		}
+	}
+	for _, cli := range clis {
+		if _, err := r.LookPath(cli); err == nil {
+			if r.Run(ctx, runner.CmdSpec{Name: cli, Args: []string{"info"}, Timeout: 10 * time.Second}).ExitCode == 0 {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -485,18 +558,28 @@ func dockerUp(ctx context.Context, r runner.Runner) bool {
 func dockerEngineStep(r runner.Runner) *engine.Step {
 	rt := DetectDockerRuntime(r)
 	short := "Docker"
-	fullName := "Container engine (Docker / OrbStack / Colima)"
+	fullName := "Container engine (Docker/OrbStack)"
 	if rt.Name != "" {
 		short = rt.Name
 		fullName = rt.Name + " engine"
 	}
+	var waitFormulae []string
+	if rt.Cask == "" {
+		if rt.CLI == "podman" {
+			waitFormulae = []string{"podman"}
+		} else {
+			waitFormulae = []string{"colima", "docker"}
+		}
+	}
 	return &engine.Step{
-		ID:          "docker",
-		Name:        fullName,
-		ShortName:   short,
-		Lane:        state.LaneServices,
-		WaitForCask: rt.Cask,
-		Autonomy:    engine.AutonomyInteractiveOnly,
+		ID:              "docker",
+		Name:            fullName,
+		ShortName:       short,
+		Lane:            state.LaneServices,
+		WaitForCask:     rt.Cask,
+		WaitForFormulae: waitFormulae,
+		LocalOnly:       true,
+		Autonomy:        engine.AutonomyInteractiveOnly,
 		Detect: func(_ context.Context, rr runner.Runner, cfg *config.Config) bool {
 			if cfg.SkipDocker || cfg.IsStepDisabled("orbstack") {
 				return false
@@ -572,12 +655,13 @@ func containersStep() *engine.Step {
 		ShortName:     "Containers",
 		Lane:          state.LaneServices,
 		HardDependsOn: []string{"docker"},
+		LocalOnly:     true,
 		Autonomy:      engine.AutonomyInteractiveOnly,
 		Detect: func(_ context.Context, r runner.Runner, cfg *config.Config) bool {
 			if cfg.SkipDocker || cfg.IsStepDisabled("supabase-containers") || cfg.EffectiveContainerFilter() == "" {
 				return false
 			}
-			_, err := r.LookPath("docker")
+			_, err := r.LookPath(effectiveContainerCLI(r))
 			return err == nil
 		},
 		Run: func(ctx context.Context, sc *engine.StepContext) {
@@ -592,10 +676,11 @@ func containersStep() *engine.Step {
 				sc.SetHeadline("not configured")
 				return
 			}
-			// Always check live Docker status so `macup --only containers` works standalone.
+			cli := effectiveContainerCLI(sc.Runner)
+			// Always check live container engine status so `macup --only containers` works standalone.
 			if !sc.Shared.IsDockerUp() && !dockerUp(ctx, sc.Runner) {
-				sc.Note("Skipped (Docker engine not running)")
-				sc.SetHeadline("skipped (Docker not running)")
+				sc.Note("Skipped (container engine not running)")
+				sc.SetHeadline("skipped (engine not running)")
 				return
 			}
 			sc.Shared.SetDockerUp(true)
@@ -603,7 +688,7 @@ func containersStep() *engine.Step {
 				args := []string{"ps", "-a", "--filter", "name=" + filter}
 				args = append(args, extra...)
 				args = append(args, "--format", "{{.Names}}")
-				res := sc.Runner.Run(ctx, runner.CmdSpec{Name: "docker", Args: args, Timeout: 15 * time.Second})
+				res := sc.Runner.Run(ctx, runner.CmdSpec{Name: cli, Args: args, Timeout: 15 * time.Second})
 				return nonEmptyLines(res.Output)
 			}
 			settle := func() {
@@ -625,8 +710,8 @@ func containersStep() *engine.Step {
 			settle()
 			all := listAll()
 			if len(all) == 0 {
-				sc.Fail("No Docker containers matching '" + filter + "'")
-				sc.AddFix("docker ps -a")
+				sc.Fail("No containers matching '" + filter + "'")
+				sc.AddFix(cli + " ps -a")
 				sc.AddHealth("Containers", "no matching containers")
 				sc.SetHeadline("no containers")
 				return
@@ -635,12 +720,12 @@ func containersStep() *engine.Step {
 			started := 0
 			if !sc.DryRun {
 				stateRes := sc.Runner.Run(ctx, runner.CmdSpec{
-					Name: "docker", Args: []string{"ps", "-a", "--filter", "name=" + filter, "--format", "{{.Names}} {{.State}}"}, Timeout: 15 * time.Second,
+					Name: cli, Args: []string{"ps", "-a", "--filter", "name=" + filter, "--format", "{{.Names}} {{.State}}"}, Timeout: 15 * time.Second,
 				})
 				for _, line := range nonEmptyLines(stateRes.Output) {
 					f := strings.Fields(line)
 					if len(f) >= 2 && f[1] != "running" {
-						r := sc.RunCmd(ctx, runner.CmdSpec{Name: "docker", Args: []string{"start", f[0]}, Timeout: 30 * time.Second})
+						r := sc.RunCmd(ctx, runner.CmdSpec{Name: cli, Args: []string{"start", f[0]}, Timeout: 30 * time.Second})
 						if r.ExitCode == 0 {
 							sc.OK("Started " + f[0])
 							started++
@@ -652,10 +737,10 @@ func containersStep() *engine.Step {
 				// Ensure matched containers auto-restart.
 				for _, c := range all {
 					pol := firstLine(sc.Runner.Run(ctx, runner.CmdSpec{
-						Name: "docker", Args: []string{"inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", c}, Timeout: 5 * time.Second,
+						Name: cli, Args: []string{"inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", c}, Timeout: 5 * time.Second,
 					}).Output)
 					if pol == "no" {
-						if sc.Runner.Run(ctx, runner.CmdSpec{Name: "docker", Args: []string{"update", "--restart", "unless-stopped", c}, Timeout: 10 * time.Second}).ExitCode == 0 {
+						if sc.Runner.Run(ctx, runner.CmdSpec{Name: cli, Args: []string{"update", "--restart", "unless-stopped", c}, Timeout: 10 * time.Second}).ExitCode == 0 {
 							sc.Note("Set " + c + " to restart automatically")
 						}
 					}
@@ -664,7 +749,7 @@ func containersStep() *engine.Step {
 			}
 
 			running := nonEmptyLines(sc.Runner.Run(ctx, runner.CmdSpec{
-				Name: "docker", Args: []string{"ps", "--filter", "name=" + filter, "--format", "{{.Names}}"}, Timeout: 15 * time.Second,
+				Name: cli, Args: []string{"ps", "--filter", "name=" + filter, "--format", "{{.Names}}"}, Timeout: 15 * time.Second,
 			}).Output)
 			want := len(all)
 			if sc.Config.ExpectedContainers > 0 {
@@ -675,7 +760,7 @@ func containersStep() *engine.Step {
 				sc.AddHealth("Containers", fmt.Sprintf("%d/%d containers running", len(running), want))
 			} else {
 				sc.Fail(fmt.Sprintf("Only %d/%d containers running (filter: %s)", len(running), want, filter))
-				sc.AddFix("docker ps -a --filter name=" + filter)
+				sc.AddFix(cli + " ps -a --filter name=" + filter)
 				sc.AddHealth("Containers", fmt.Sprintf("only %d/%d containers running", len(running), want))
 			}
 			hl := fmt.Sprintf("%d/%d running", len(running), want)

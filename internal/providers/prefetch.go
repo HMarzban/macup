@@ -13,8 +13,15 @@ import (
 	"time"
 
 	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
+)
+
+var (
+	prefetchGateMaxWait      = 15 * time.Second
+	prefetchGatePollInterval = 2 * time.Second
+	prefetchRetryBackoff     = 1500 * time.Millisecond
 )
 
 // CurrentPlanFingerprint computes a deterministic <1ms machine & config fingerprint
@@ -100,19 +107,42 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 
+	// Local SafeMode NetworkGate (15s budget) scoped to this prefetch run.
+	gate := engine.NewNetworkGate(ctx, engine.NetworkGateConfig{
+		Probe: func(c context.Context) (bool, string) {
+			return runner.CheckNetworkRoute(c, r)
+		},
+		MaxWait:      prefetchGateMaxWait,
+		PollInterval: prefetchGatePollInterval,
+		OnRecovered:  ResetFastHTTPIdleConnections,
+	})
+	defer gate.Close()
+
+	markAborted := func() {
+		mu.Lock()
+		plan.NetworkAborted = true
+		plan.CaptivePortal = gate.CaptivePortal()
+		mu.Unlock()
+	}
+
 	// 1. Homebrew update + outdated + parallel brew fetch pre-warm (capped at <=3 workers in background).
 	if brew != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = r.Run(ctx, runner.CmdSpec{
-				Name:    brew.Bin,
-				Args:    []string{"update"},
-				Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
-				Timeout: 90 * time.Second,
-			})
+			autoRetry := cfg == nil || cfg.AutoRetryTransient
+			if aborted, stop := prefetchBrewUpdate(ctx, r, brew.Bin, gate, autoRetry); stop {
+				if aborted {
+					markAborted()
+				}
+				return
+			}
+
 			out, err := queryBrewOutdated(ctx, r, brew.Bin, cfg.GreedyCasks)
 			if err != nil || out == nil {
+				if gate.HasOutageFailure() || (err != nil && ctx.Err() == nil && isGateOffline(gate.WaitIfOffline(ctx))) {
+					markAborted()
+				}
 				return
 			}
 			rawOutdated, _ := json.Marshal(out)
@@ -122,13 +152,8 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			depF, depC := CheckDeprecatedBrew(brew)
 
 			var formulae, casks, majors, runningDeferred []string
+			var targets []brewPkg
 			snoozedN := 0
-			type fetchTarget struct {
-				key  string
-				name string
-				flag string
-			}
-			var targets []fetchTarget
 			for _, f := range out.Formulae {
 				if f.Pinned {
 					continue
@@ -141,17 +166,17 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 				if state.IsMajorBump(oldV, newV) {
 					majors = append(majors, f.Name)
 				}
-				targets = append(targets, fetchTarget{key: "formula:" + f.Name, name: f.Name, flag: "--formula"})
+				if IsValidBrewToken(f.Name) {
+					targets = append(targets, brewPkg{Kind: "formula", Name: f.Name})
+				}
 			}
 			curMacOS := currentMacOSVersion(ctx, r)
 			for _, c := range out.Casks {
 				if cfg.IsIgnored(cfg.IgnoreCasks, c.Name) {
 					continue
 				}
-				if cat != nil {
-					if meta, ok := cat.Casks[c.Name]; ok && meta.MinMacOS != "" && !MacOSVersionSatisfies(curMacOS, meta.MinMacOS) {
-						continue
-					}
+				if meta, ok := caskMeta(cat, c.Name); ok && meta.MinMacOS != "" && !MacOSVersionSatisfies(curMacOS, meta.MinMacOS) {
+					continue
 				}
 				oldV, newV, _ := FormatBrewVersionBump(c.InstalledVersions, c.CurrentVersion)
 				if rules != nil && rules.IsSnoozed(state.RuleKey("cask", c.Name), newV, now) {
@@ -164,58 +189,15 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 				if app := findRunningAppForCask(cat, brew, c.Name, running); app != "" {
 					runningDeferred = append(runningDeferred, c.Name)
 				}
-				targets = append(targets, fetchTarget{key: "cask:" + c.Name, name: c.Name, flag: "--cask"})
+				if IsValidBrewToken(c.Name) {
+					targets = append(targets, brewPkg{Kind: "cask", Name: c.Name})
+				}
 			}
 
-			// Pre-warm Homebrew download cache concurrently (whisper-quiet cap <= 3 in background).
-			fetchedMap := make(map[string]bool, len(targets))
-			prefetched := 0
-			if len(targets) > 0 && ctx.Err() == nil {
-				jobs := cfg.FetchJobs
-				if jobs < 1 {
-					jobs = 3
-				}
-				if jobs > 3 {
-					jobs = 3
-				}
-				if jobs > len(targets) {
-					jobs = len(targets)
-				}
-				ch := make(chan fetchTarget, len(targets))
-				for _, t := range targets {
-					ch <- t
-				}
-				close(ch)
-				var fwg sync.WaitGroup
-				var fmu sync.Mutex
-				timeoutD := time.Duration(cfg.FetchTimeoutSec) * time.Second
-				for w := 0; w < jobs; w++ {
-					fwg.Add(1)
-					go func() {
-						defer fwg.Done()
-						for t := range ch {
-							if ctx.Err() != nil {
-								return
-							}
-							if !IsValidBrewToken(t.name) {
-								continue
-							}
-							res := r.Run(ctx, runner.CmdSpec{
-								Name:    brew.Bin,
-								Args:    []string{"fetch", "--retry", t.flag, "--", t.name},
-								Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
-								Timeout: timeoutD,
-							})
-							if res.ExitCode == 0 {
-								fmu.Lock()
-								prefetched++
-								fetchedMap[t.key] = true
-								fmu.Unlock()
-							}
-						}
-					}()
-				}
-				fwg.Wait()
+			fetchedMap, prefetched, aborted := prefetchBrewTargets(ctx, cfg, r, brew, gate, targets)
+			if aborted || gate.HasOutageFailure() {
+				markAborted()
+				return
 			}
 
 			mu.Lock()
@@ -288,6 +270,11 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 
 	wg.Wait()
 
+	if gate.HasOutageFailure() {
+		plan.NetworkAborted = true
+		plan.CaptivePortal = gate.CaptivePortal()
+	}
+
 	// Capture fingerprint AFTER brew update & scans complete so APICatalogMtime reflects the updated catalog.
 	plan.GeneratedAt = time.Now()
 	plan.Fingerprint = CurrentPlanFingerprint(cfg, brew)
@@ -298,4 +285,86 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 		p.EstApplySec = 5
 	}
 	return p, plan
+}
+
+func prefetchBrewUpdate(ctx context.Context, r runner.Runner, brewBin string, gate *engine.NetworkGate, autoRetry bool) (aborted, stop bool) {
+	spec := runner.CmdSpec{
+		Name:         brewBin,
+		Args:         []string{"update"},
+		Env:          []string{"SUDO_ASKPASS=/usr/bin/false"},
+		Timeout:      90 * time.Second,
+		DisableStall: true,
+	}
+	res := r.Run(ctx, spec)
+	if (res.ExitCode == 0 && !res.TimedOut) || ctx.Err() != nil || !engine.IsNetworkError(res.Output, res.TimedOut) {
+		return false, false
+	}
+	outcome := gate.WaitIfOffline(ctx)
+	if isGateOffline(outcome) {
+		return true, true
+	}
+	if outcome == engine.GateCancelled {
+		return false, true
+	}
+	if !autoRetry {
+		return false, false
+	}
+	if outcome != engine.GateRecovered {
+		if err := sleepWithJitter(ctx, prefetchRetryBackoff, nil, nil); err != nil {
+			return false, true
+		}
+	}
+	res = r.Run(ctx, spec)
+	if (res.ExitCode != 0 || res.TimedOut) && ctx.Err() == nil && engine.IsNetworkError(res.Output, res.TimedOut) {
+		if isGateOffline(gate.WaitIfOffline(ctx)) {
+			return true, true
+		}
+	}
+	return false, false
+}
+
+func prefetchBrewTargets(
+	ctx context.Context,
+	cfg *config.Config,
+	r runner.Runner,
+	brew *BrewEnv,
+	gate *engine.NetworkGate,
+	targets []brewPkg,
+) (map[string]bool, int, bool) {
+	fetchedMap := make(map[string]bool, len(targets))
+	prefetched := 0
+	if len(targets) == 0 || ctx.Err() != nil {
+		return fetchedMap, 0, gate.HasOutageFailure()
+	}
+
+	jobs := 3
+	timeoutD := 300 * time.Second
+	autoRetry := true
+	if cfg != nil {
+		if cfg.FetchJobs > 0 {
+			jobs = min(cfg.FetchJobs, 3)
+		}
+		timeoutD = time.Duration(cfg.FetchTimeoutSec) * time.Second
+		autoRetry = cfg.AutoRetryTransient
+	}
+
+	aborted := runBrewFetchPool(ctx, brewFetchPoolOpts{
+		runner:     r,
+		brewBin:    brew.Bin,
+		pkgs:       targets,
+		workers:    min(jobs, len(targets)),
+		timeout:    timeoutD,
+		autoRetry:  autoRetry,
+		skipPureTO: true,
+		backoff:    prefetchRetryBackoff,
+		gate:       gate,
+		probeFinal: true,
+		onDone: func(_ int, p brewPkg, res runner.Result, _ time.Duration, _ bool, _ engine.TransientKind) {
+			if res.ExitCode == 0 && !res.TimedOut && !res.Stalled {
+				prefetched++
+				fetchedMap[p.Kind+":"+p.Name] = true
+			}
+		},
+	})
+	return fetchedMap, prefetched, aborted
 }

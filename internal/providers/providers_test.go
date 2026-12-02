@@ -173,14 +173,6 @@ func TestFindSupersededNvmVersions(t *testing.T) {
 	}
 }
 
-type fakeRunner struct {
-	fn func(spec runner.CmdSpec) runner.Result
-}
-
-func (f fakeRunner) Run(_ context.Context, spec runner.CmdSpec) runner.Result { return f.fn(spec) }
-func (f fakeRunner) LookPath(file string) (string, error)                     { return "/fake/" + file, nil }
-func (f fakeRunner) BaseEnv() []string                                        { return nil }
-
 func TestClaudeStepDoesNotFalsePositiveOnFailedNpmInstall(t *testing.T) {
 	// Keep fast HTTP client strictly offline so the test never queries live registry.npmjs.org
 	// or writes cache files outside t.TempDir().
@@ -197,7 +189,7 @@ func TestClaudeStepDoesNotFalsePositiveOnFailedNpmInstall(t *testing.T) {
 	_ = os.WriteFile(claudeBin, []byte("#!/bin/sh\n"), 0o755)
 
 	brew := &BrewEnv{Bin: "/fake/brew", Prefix: tmp, NPM: npmBin, Node: "/fake/node", Claude: claudeBin}
-	r := fakeRunner{fn: func(spec runner.CmdSpec) runner.Result {
+	r := &ecoMockRunner{allFound: true, runFn: func(spec runner.CmdSpec) runner.Result {
 		cmd := spec.Name + " " + strings.Join(spec.Args, " ")
 		switch {
 		case strings.Contains(cmd, "list --cask"):

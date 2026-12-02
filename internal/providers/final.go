@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,39 +19,36 @@ func finalCheckStep(brew *BrewEnv) *engine.Step {
 		ShortName: "Final check",
 		Lane:      state.LaneWrapup,
 		DependsOn: []string{"housekeeping"},
+		LocalOnly: true,
 		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
-			// Verify Claude Code runs (if installed).
+			// Verify Claude Code runs (if installed via Homebrew or native binary).
 			cv := ""
-			if brew != nil {
+			claudePath := ""
+			if brew != nil && brew.Claude != "" {
 				if _, err := os.Stat(brew.Claude); err == nil {
-					cv = claudeVersion(ctx, sc.Runner, brew.Claude)
-					if cv != "" {
-						sc.OK("Claude Code " + cv + " runs")
-						sc.AddHealth("Claude Code", cv)
-					} else {
-						sc.Fail("Claude Code doesn't run (" + brew.Claude + " --version failed)")
-						sc.AddFix("macup --only claude-code")
-						sc.AddHealth("Claude Code", "doesn't run")
-					}
+					claudePath = brew.Claude
+				}
+			}
+			if claudePath == "" {
+				if nativeBin, ok := resolveNativeClaudeBin(sc.Runner, brew); ok {
+					claudePath = nativeBin
+				}
+			}
+			if claudePath != "" {
+				cv = claudeVersion(ctx, sc.Runner, claudePath)
+				if cv != "" {
+					sc.OK("Claude Code " + cv + " runs")
+					sc.AddHealth("Claude Code", cv)
+				} else {
+					sc.Fail("Claude Code doesn't run (" + claudePath + " --version failed)")
+					sc.AddFix("macup --only claude-code")
+					sc.AddHealth("Claude Code", "doesn't run")
 				}
 			}
 
 			// Capture Node/npm versions ONCE each (zero-bash fast path via $NVM_DIR/alias!).
-			nvmVer := ResolveNVMDefaultVersion(sc.Config.NVMDir)
-			if nvmVer == "" {
-				nvmSh := filepath.Join(sc.Config.NVMDir, "nvm.sh")
-				if _, err := os.Stat(nvmSh); err == nil {
-					nvmVer = lastNonEmptyLine(sc.Runner.Run(ctx, runner.CmdSpec{
-						Name:    "/bin/bash",
-						Args:    []string{"-c", `export NVM_DIR="$1"; . "$2" --no-use; nvm version default`, "_", sc.Config.NVMDir, nvmSh},
-						Timeout: 10 * time.Second,
-					}).Output)
-					if nvmVer == "N/A" {
-						nvmVer = ""
-					}
-				}
-			}
+			nvmVer := resolveNVMDefaultWithFallback(ctx, sc.Runner, sc.Config.NVMDir, "", 10*time.Second)
 			hbNodeVer, hbNpmVer := "", ""
 			if brew != nil {
 				if _, err := os.Stat(brew.Node); err == nil {
@@ -115,10 +111,8 @@ func finalCheckStep(brew *BrewEnv) *engine.Step {
 			var hlParts []string
 			if cv != "" {
 				hlParts = append(hlParts, "Claude Code "+cv+" runs")
-			} else if brew != nil {
-				if _, err := os.Stat(brew.Claude); err == nil {
-					hlParts = append(hlParts, "Claude Code broken")
-				}
+			} else if claudePath != "" {
+				hlParts = append(hlParts, "Claude Code broken")
 			}
 			if brew != nil {
 				hlParts = append(hlParts, fmt.Sprintf("Homebrew: %d outdated", nl))

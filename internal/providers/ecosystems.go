@@ -2,9 +2,11 @@ package providers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,10 +17,10 @@ import (
 )
 
 func hasPNPMGlobalDeps() bool {
-	home, _ := os.UserHomeDir()
+	home := userHomeDir()
 	var bases []string
-	if ph := strings.TrimSpace(os.Getenv("PNPM_HOME")); ph != "" {
-		bases = append(bases, filepath.Join(ph, "global"))
+	if ph := strings.TrimSpace(os.Getenv("PNPM_HOME")); ph != "" && filepath.IsAbs(ph) {
+		bases = append(bases, filepath.Join(filepath.Clean(ph), "global"))
 	}
 	if home != "" {
 		bases = append(bases,
@@ -29,7 +31,7 @@ func hasPNPMGlobalDeps() bool {
 	for _, base := range bases {
 		matches, _ := filepath.Glob(filepath.Join(base, "*", "package.json"))
 		for _, m := range matches {
-			if hasJSONDeps(m) {
+			if hasJSONObjectKey(m, "dependencies") {
 				return true
 			}
 		}
@@ -51,67 +53,200 @@ func hasNonHiddenSubdir(dir string) bool {
 }
 
 func ghExtensionsDir() string {
-	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
-		return filepath.Join(xdg, "gh", "extensions")
+	return xdgOrHomeDir("", "XDG_DATA_HOME", []string{"gh", "extensions"}, ".local", "share", "gh", "extensions")
+}
+
+func isYarnBerryVersion(raw string) bool {
+	ver := strings.TrimPrefix(sanitizeVersion(raw), "v")
+	if ver == "" {
+		return false
 	}
-	home, _ := os.UserHomeDir()
-	if home == "" {
-		return ""
+	end := strings.IndexAny(ver, ".- \t")
+	if end >= 0 {
+		ver = ver[:end]
 	}
-	return filepath.Join(home, ".local", "share", "gh", "extensions")
+	major, err := strconv.Atoi(ver)
+	return err == nil && major >= 2
+}
+
+func parseMiseOutdated(out string) []string {
+	var tools []string
+	seen := make(map[string]bool)
+	for _, rawLine := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(runner.CleanActivityLine(rawLine))
+		if line == "" {
+			continue
+		}
+		low := strings.ToLower(line)
+		if strings.Contains(low, "up to date") || strings.HasPrefix(low, "mise warn") ||
+			strings.HasPrefix(low, "mise info") || strings.HasPrefix(low, "mise error") {
+			continue
+		}
+		if isDashedTableSep(line) {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		if strings.EqualFold(fields[0], "tool") {
+			continue
+		}
+		if isValidToolName(fields[0]) && !seen[fields[0]] {
+			seen[fields[0]] = true
+			tools = append(tools, fields[0])
+		}
+	}
+	return tools
+}
+
+func isGcloudUpdaterDisabled(binPath string) bool {
+	for _, p := range resolvedAndRawPaths(binPath) {
+		sdkDir := filepath.Dir(filepath.Dir(p))
+		for _, cfgPath := range []string{
+			filepath.Join(sdkDir, "lib", "googlecloudsdk", "core", "config.json"),
+			filepath.Join(sdkDir, "share", "google-cloud-sdk", "lib", "googlecloudsdk", "core", "config.json"),
+		} {
+			data, ok := readBoundedRegularFile(cfgPath, 64*1024)
+			if !ok {
+				continue
+			}
+			var doc struct {
+				DisableUpdater bool `json:"disable_updater"`
+			}
+			if json.Unmarshal(data, &doc) == nil && doc.DisableUpdater {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasMiseState() bool {
+	if configBase := xdgOrHomeDir("", "XDG_CONFIG_HOME", nil, ".config"); configBase != "" {
+		for _, f := range []string{
+			filepath.Join(configBase, "mise", "config.toml"),
+			filepath.Join(configBase, "mise", "config.local.toml"),
+		} {
+			if st, err := os.Stat(f); err == nil && !st.IsDir() {
+				return true
+			}
+		}
+	}
+	if home := userHomeDir(); home != "" {
+		if st, err := os.Stat(filepath.Join(home, ".tool-versions")); err == nil && !st.IsDir() {
+			return true
+		}
+	}
+	if dataDir := miseDataDir(); dataDir != "" {
+		if hasNonHiddenSubdir(filepath.Join(dataDir, "installs")) ||
+			hasNonHiddenSubdir(filepath.Join(dataDir, "shims")) ||
+			hasAnyRegularFile(filepath.Join(dataDir, "shims")) {
+			return true
+		}
+	}
+	return false
 }
 
 // Auto-discovered optional ecosystems: dormant (0 clutter, 0 startup forks) until installed!
 func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
+	pnpmFallbacks := []string{"Library/pnpm/pnpm", ".local/share/pnpm/pnpm"}
+	flutterFallbacks := []string{"development/flutter/bin/flutter", "flutter/bin/flutter", "fvm/default/bin/flutter"}
+	gcloudFallbacks := []string{
+		"google-cloud-sdk/bin/gcloud",
+		"Downloads/google-cloud-sdk/bin/gcloud",
+		"/usr/local/google-cloud-sdk/bin/gcloud",
+		"/opt/homebrew/share/google-cloud-sdk/bin/gcloud",
+	}
+
 	return []*engine.Step{
 		{
-			ID:             "pnpm-global",
-			Name:           "pnpm global packages",
-			ShortName:      "pnpm global",
-			Lane:           state.LaneToolchains,
-			Autonomy:       engine.AutonomySafe,
-			AutoDiscovered: true,
+			ID:              "pnpm-global",
+			Name:            "pnpm global packages",
+			ShortName:       "pnpm global",
+			Lane:            state.LaneToolchains,
+			DependsOn:       []string{"npm-global"},
+			WaitForFormulae: []string{"pnpm", "node", "node@"},
+			Autonomy:        engine.AutonomyInteractiveOnly,
+			AutoDiscovered:  true,
 			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
-				if _, err := r.LookPath("pnpm"); err != nil {
-					return false
-				}
-				return hasPNPMGlobalDeps()
+				_, ok := resolveUserToolBin(r, "pnpm", pnpmFallbacks...)
+				return ok && hasPNPMGlobalDeps()
 			},
 			Run: func(ctx context.Context, sc *engine.StepContext) {
+				cmdBin, _, ok := resolveSafeToolCmd(sc.Runner, "pnpm", pnpmFallbacks...)
+				if !ok {
+					sc.Note("pnpm not found")
+					sc.SetHeadline("not installed")
+					return
+				}
 				if sc.DryRun {
 					sc.OK("pnpm global packages present (dry-run)")
 					return
 				}
-				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "pnpm", Args: []string{"update", "-g", "--latest"}, Timeout: 180 * time.Second})
+				args := []string{"update", "-g", "--latest"}
+				fixCmd := "pnpm update -g --latest"
+				if sc.SafeMode && (sc.Config == nil || !sc.Config.Schedule.AutoApplyMajor) {
+					args = []string{"update", "-g"}
+					fixCmd = "pnpm update -g"
+				}
+				res := sc.RunCmdSmart(ctx, runner.CmdSpec{
+					Name:         cmdBin,
+					Args:         args,
+					Env:          nonInteractiveEnv(),
+					Timeout:      180 * time.Second,
+					DisableStall: true,
+				})
 				if res.ExitCode == 0 {
 					sc.OK("pnpm global packages updated")
 					sc.SetHeadline("globals updated")
 				} else {
 					sc.Warn("pnpm update -g failed: " + firstErrorLine(res.Output, res.ExitCode))
-					sc.AddFix("pnpm update -g --latest")
+					sc.AddFix(fixCmd)
 				}
 			},
 		},
 		{
-			ID:             "yarn-global",
-			Name:           "Yarn global packages",
-			ShortName:      "Yarn global",
-			Lane:           state.LaneToolchains,
-			Autonomy:       engine.AutonomySafe,
-			AutoDiscovered: true,
+			ID:              "yarn-global",
+			Name:            "Yarn global packages",
+			ShortName:       "Yarn global",
+			Lane:            state.LaneToolchains,
+			DependsOn:       []string{"npm-global"},
+			WaitForFormulae: []string{"yarn", "node", "node@"},
+			Autonomy:        engine.AutonomyInteractiveOnly,
+			AutoDiscovered:  true,
 			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
-				if _, err := r.LookPath("yarn"); err != nil {
+				_, ok := resolveUserToolBin(r, "yarn")
+				if !ok {
 					return false
 				}
-				home, _ := os.UserHomeDir()
-				return hasJSONDeps(filepath.Join(home, ".config", "yarn", "global", "package.json"))
+				home := userHomeDir()
+				return home != "" && hasJSONObjectKey(filepath.Join(home, ".config", "yarn", "global", "package.json"), "dependencies")
 			},
 			Run: func(ctx context.Context, sc *engine.StepContext) {
+				cmdBin, _, ok := resolveSafeToolCmd(sc.Runner, "yarn")
+				if !ok {
+					sc.Note("Yarn not found")
+					sc.SetHeadline("not installed")
+					return
+				}
+				ver := probeToolOutput(ctx, sc.Runner, cmdBin, nil, 10*time.Second, "--version")
+				if isYarnBerryVersion(ver) {
+					sc.Note("Yarn Berry detected; 'yarn global' is Yarn v1 only")
+					sc.SetHeadline("Yarn Berry (skipped)")
+					return
+				}
 				if sc.DryRun {
 					sc.OK("Yarn global packages present (dry-run)")
 					return
 				}
-				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "yarn", Args: []string{"global", "upgrade"}, Timeout: 180 * time.Second})
+				res := sc.RunCmdSmart(ctx, runner.CmdSpec{
+					Name:         cmdBin,
+					Args:         []string{"global", "upgrade"},
+					Env:          nonInteractiveEnv(),
+					Timeout:      180 * time.Second,
+					DisableStall: true,
+				})
 				if res.ExitCode == 0 {
 					sc.OK("Yarn global packages updated")
 					sc.SetHeadline("globals updated")
@@ -122,24 +257,28 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			},
 		},
 		{
-			ID:             "gh-extensions",
-			Name:           "GitHub CLI extensions",
-			ShortName:      "gh extensions",
-			Lane:           state.LaneToolchains,
-			Autonomy:       engine.AutonomySafe,
-			AutoDiscovered: true,
+			ID:              "gh-extensions",
+			Name:            "GitHub CLI extensions",
+			ShortName:       "gh extensions",
+			Lane:            state.LaneToolchains,
+			WaitForFormulae: []string{"gh"},
+			Autonomy:        engine.AutonomyIdleOnly,
+			AutoDiscovered:  true,
 			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
-				if _, err := r.LookPath("gh"); err != nil {
-					return false
-				}
-				return hasNonHiddenSubdir(ghExtensionsDir())
+				_, ok := resolveUserToolBin(r, "gh")
+				return ok && hasNonHiddenSubdir(ghExtensionsDir())
 			},
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				if sc.DryRun {
 					sc.OK("gh extensions present (dry-run)")
 					return
 				}
-				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "gh", Args: []string{"extension", "upgrade", "--all"}, Timeout: 120 * time.Second})
+				res := sc.RunCmdSmart(ctx, runner.CmdSpec{
+					Name:    "gh",
+					Args:    []string{"extension", "upgrade", "--all"},
+					Env:     nonInteractiveEnv(),
+					Timeout: 120 * time.Second,
+				})
 				if res.ExitCode == 0 {
 					sc.OK("GitHub CLI extensions upgraded")
 					sc.SetHeadline("extensions current")
@@ -153,26 +292,34 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			},
 		},
 		{
-			ID:             "composer-global",
-			Name:           "Composer global packages",
-			ShortName:      "Composer global",
-			Lane:           state.LaneToolchains,
-			Autonomy:       engine.AutonomySafe,
-			AutoDiscovered: true,
+			ID:              "composer-global",
+			Name:            "Composer global packages",
+			ShortName:       "Composer global",
+			Lane:            state.LaneToolchains,
+			WaitForFormulae: []string{"composer", "php", "php@"},
+			Autonomy:        engine.AutonomyInteractiveOnly,
+			AutoDiscovered:  true,
 			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
-				if _, err := r.LookPath("composer"); err != nil {
+				_, ok := resolveUserToolBin(r, "composer")
+				if !ok {
 					return false
 				}
-				home, _ := os.UserHomeDir()
-				return hasJSONRequire(filepath.Join(home, ".composer", "composer.json")) ||
-					hasJSONRequire(filepath.Join(home, ".config", "composer", "composer.json"))
+				home := userHomeDir()
+				return home != "" && (hasJSONObjectKey(filepath.Join(home, ".composer", "composer.json"), "require") ||
+					hasJSONObjectKey(filepath.Join(home, ".config", "composer", "composer.json"), "require"))
 			},
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				if sc.DryRun {
 					sc.OK("Composer global packages present (dry-run)")
 					return
 				}
-				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "composer", Args: []string{"global", "update", "--no-interaction"}, Timeout: 180 * time.Second})
+				res := sc.RunCmdSmart(ctx, runner.CmdSpec{
+					Name:         "composer",
+					Args:         []string{"global", "update", "--no-interaction"},
+					Env:          nonInteractiveEnv(),
+					Timeout:      180 * time.Second,
+					DisableStall: true,
+				})
 				if res.ExitCode == 0 {
 					sc.OK("Composer global packages updated")
 					sc.SetHeadline("globals updated")
@@ -183,29 +330,29 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			},
 		},
 		{
-			ID:             "asdf",
-			Name:           "asdf plugins",
-			ShortName:      "asdf plugins",
-			Lane:           state.LaneToolchains,
-			Autonomy:       engine.AutonomySafe,
-			AutoDiscovered: true,
+			ID:              "asdf",
+			Name:            "asdf plugins",
+			ShortName:       "asdf plugins",
+			Lane:            state.LaneToolchains,
+			WaitForFormulae: []string{"asdf"},
+			Autonomy:        engine.AutonomySafe,
+			AutoDiscovered:  true,
 			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
-				if _, err := r.LookPath("asdf"); err != nil {
-					return false
-				}
-				dataDir := strings.TrimSpace(os.Getenv("ASDF_DATA_DIR"))
-				if dataDir == "" {
-					home, _ := os.UserHomeDir()
-					dataDir = filepath.Join(home, ".asdf")
-				}
-				return hasNonHiddenSubdir(filepath.Join(dataDir, "plugins"))
+				_, ok := resolveUserToolBin(r, "asdf")
+				dataDir := asdfDataDir()
+				return ok && dataDir != "" && hasNonHiddenSubdir(filepath.Join(dataDir, "plugins"))
 			},
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				if sc.DryRun {
 					sc.OK("asdf plugins present (dry-run)")
 					return
 				}
-				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "asdf", Args: []string{"plugin", "update", "--all"}, Timeout: 120 * time.Second})
+				res := sc.RunCmdSmart(ctx, runner.CmdSpec{
+					Name:    "asdf",
+					Args:    []string{"plugin", "update", "--all"},
+					Env:     nonInteractiveEnv(),
+					Timeout: 120 * time.Second,
+				})
 				if res.ExitCode == 0 {
 					sc.OK("asdf plugins updated")
 					sc.SetHeadline("plugins updated")
@@ -216,131 +363,106 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			},
 		},
 		{
-			ID:             "mise",
-			Name:           "mise tools",
-			ShortName:      "mise",
-			Lane:           state.LaneToolchains,
-			Autonomy:       engine.AutonomyIdleOnly,
-			AutoDiscovered: true,
+			ID:              "mise",
+			Name:            "mise tools",
+			ShortName:       "mise",
+			Lane:            state.LaneToolchains,
+			WaitForFormulae: []string{"mise"},
+			Autonomy:        engine.AutonomyIdleOnly,
+			AutoDiscovered:  true,
 			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
-				_, err := r.LookPath("mise")
-				return err == nil
+				_, ok := resolveUserToolBin(r, "mise", ".local/bin/mise")
+				return ok && hasMiseState()
 			},
 			Run: func(ctx context.Context, sc *engine.StepContext) {
-				if sc.DryRun {
-					res := sc.RunCmd(ctx, runner.CmdSpec{Name: "mise", Args: []string{"outdated"}, Timeout: 30 * time.Second})
-					sc.OK("mise checked: " + fallbackStr(firstLine(res.Output), "up to date"))
+				cmdBin, _, ok := resolveSafeToolCmd(sc.Runner, "mise", ".local/bin/mise")
+				if !ok {
+					sc.Note("mise not found")
+					sc.SetHeadline("not installed")
 					return
 				}
-				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "mise", Args: []string{"upgrade"}, Timeout: 300 * time.Second})
+				if sc.DryRun {
+					res := sc.RunCmd(ctx, runner.CmdSpec{
+						Name:    cmdBin,
+						Args:    []string{"outdated"},
+						Env:     nonInteractiveEnv(),
+						Timeout: 30 * time.Second,
+					})
+					if res.ExitCode != 0 {
+						sc.Warn("mise outdated check failed: " + firstErrorLine(res.Output, res.ExitCode))
+						sc.AddFix("mise outdated")
+						sc.SetHeadline("check failed (dry-run)")
+						return
+					}
+					outdated := parseMiseOutdated(res.Output)
+					if len(outdated) == 0 {
+						sc.OK("mise tools up to date (dry-run)")
+						sc.SetHeadline("up to date (dry-run)")
+					} else {
+						sc.AddPendingUpdates(len(outdated))
+						sc.OK(fmt.Sprintf("mise: %s outdated (dry-run)", plural(len(outdated), "tool", "tools")))
+						sc.SetHeadline(fmt.Sprintf("%s outdated (dry-run)", plural(len(outdated), "tool", "tools")))
+					}
+					return
+				}
+				res := sc.RunCmdSmart(ctx, runner.CmdSpec{
+					Name:         cmdBin,
+					Args:         []string{"upgrade"},
+					Env:          nonInteractiveEnv(),
+					Timeout:      300 * time.Second,
+					DisableStall: true,
+				})
 				if res.ExitCode == 0 {
 					sc.OK("mise tools upgraded")
 					sc.SetHeadline("upgraded")
 				} else {
 					sc.Warn("mise upgrade failed: " + firstErrorLine(res.Output, res.ExitCode))
 					sc.AddFix("mise upgrade")
+					sc.SetHeadline("upgrade failed")
 				}
 			},
 		},
-		{
-			ID:             "deno-self",
-			Name:           "Deno (standalone)",
-			ShortName:      "Deno",
-			Lane:           state.LaneToolchains,
-			Autonomy:       engine.AutonomySafe,
-			AutoDiscovered: true,
-			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
-				p, err := r.LookPath("deno")
-				if err != nil {
-					return false
-				}
-				return brew == nil || p != filepath.Join(brew.Prefix, "bin", "deno")
-			},
-			Run: func(ctx context.Context, sc *engine.StepContext) {
-				before := firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "deno", Args: []string{"--version"}, Timeout: 5 * time.Second}).Output)
-				if sc.DryRun {
-					sc.OK(before + " (dry-run)")
-					return
-				}
-				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "deno", Args: []string{"upgrade"}, Timeout: 180 * time.Second})
-				after := firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "deno", Args: []string{"--version"}, Timeout: 5 * time.Second}).Output)
-				if res.ExitCode == 0 {
-					if before != "" && after != "" && before != after {
-						sc.AddChange(state.Change{Group: "Deno", Old: before, New: after})
-					} else {
-						sc.AddCurrent("Deno", after)
-					}
-					sc.OK("Deno up to date")
-				} else {
-					sc.Warn("deno upgrade failed: " + firstErrorLine(res.Output, res.ExitCode))
-					sc.AddFix("deno upgrade")
-				}
-			},
-		},
-		{
-			ID:             "flutter",
-			Name:           "Flutter SDK",
-			ShortName:      "Flutter",
-			Lane:           state.LaneToolchains,
-			Autonomy:       engine.AutonomyIdleOnly,
-			AutoDiscovered: true,
-			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
-				_, err := r.LookPath("flutter")
-				return err == nil
-			},
-			Run: func(ctx context.Context, sc *engine.StepContext) {
-				if sc.DryRun {
-					sc.OK("Flutter detected (dry-run)")
-					return
-				}
-				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "flutter", Args: []string{"upgrade"}, Timeout: 300 * time.Second})
-				if res.ExitCode == 0 {
-					sc.OK("Flutter upgraded")
-					sc.SetHeadline("upgraded")
-				} else {
-					sc.Warn("flutter upgrade failed")
-					sc.AddFix("flutter upgrade")
-				}
-			},
-		},
-		{
-			ID:             "agy-cli",
-			Name:           "Antigravity CLI (agy)",
-			ShortName:      "agy CLI",
-			Lane:           state.LaneToolchains,
-			Autonomy:       engine.AutonomySafe,
-			AutoDiscovered: true,
-			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
-				_, err := r.LookPath("agy")
-				return err == nil
-			},
-			Run: func(ctx context.Context, sc *engine.StepContext) {
-				before := firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "agy", Args: []string{"--version"}, Timeout: 10 * time.Second}).Output)
-				if sc.DryRun {
-					sc.OK("agy " + fallbackStr(before, "installed") + " (dry-run)")
-					sc.SetHeadline(fallbackStr(before, "installed") + " (dry-run)")
-					return
-				}
-				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "agy", Args: []string{"update"}, Timeout: 120 * time.Second})
-				after := firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "agy", Args: []string{"--version"}, Timeout: 10 * time.Second}).Output)
-				if res.ExitCode == 0 {
-					if before != "" && after != "" && before != after {
-						sc.OK(fmt.Sprintf("agy %s -> %s", before, after))
-						sc.AddChange(state.Change{Group: "agy CLI", Old: before, New: after})
-						sc.SetHeadline(fmt.Sprintf("%s -> %s", before, after))
-					} else {
-						v := fallbackStr(after, before)
-						sc.OK("agy already latest (" + v + ")")
-						sc.AddCurrent("agy CLI", v)
-						sc.SetHeadline(v + " (latest)")
-					}
-				} else {
-					sc.Warn("agy update failed: " + firstErrorLine(res.Output, res.ExitCode))
-					sc.AddFix("agy update")
-					sc.SetHeadline("update failed, on " + fallbackStr(before, "?"))
-				}
-			},
-		},
+		standaloneSelfUpdateStep(brew, selfUpdateSpec{
+			id:              "deno-self",
+			name:            "Deno (standalone)",
+			shortName:       "Deno",
+			binName:         "deno",
+			homeRel:         []string{".deno/bin/deno"},
+			group:           "Deno",
+			waitForFormulae: []string{"deno"},
+			autonomy:        engine.AutonomyIdleOnly,
+			updateArgs:      []string{"upgrade"},
+			fixCmd:          "deno upgrade",
+			timeout:         180 * time.Second,
+			disableStall:    true,
+		}),
+		standaloneSelfUpdateStep(brew, selfUpdateSpec{
+			id:               "flutter",
+			name:             "Flutter SDK",
+			shortName:        "Flutter",
+			binName:          "flutter",
+			homeRel:          flutterFallbacks,
+			autonomy:         engine.AutonomyIdleOnly,
+			updateArgs:       []string{"upgrade"},
+			fixCmd:           "flutter upgrade",
+			timeout:          300 * time.Second,
+			disableStall:     true,
+			caskTokens:       []string{"flutter"},
+			skipVersionProbe: true,
+		}),
+		standaloneSelfUpdateStep(brew, selfUpdateSpec{
+			id:                "agy-cli",
+			name:              "Antigravity CLI (agy)",
+			shortName:         "agy CLI",
+			binName:           "agy",
+			group:             "agy CLI",
+			autonomy:          engine.AutonomyIdleOnly,
+			parseVersion:      sanitizeVersion,
+			updateArgs:        []string{"update"},
+			fixCmd:            "agy update",
+			timeout:           120 * time.Second,
+			skipExternalCheck: true,
+		}),
 		{
 			ID:             "gcloud",
 			Name:           "Google Cloud SDK",
@@ -349,21 +471,41 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Autonomy:       engine.AutonomyIdleOnly,
 			AutoDiscovered: true,
 			Detect: func(_ context.Context, r runner.Runner, _ *config.Config) bool {
-				_, err := r.LookPath("gcloud")
-				return err == nil
+				p, ok := resolveUserToolBin(r, "gcloud", gcloudFallbacks...)
+				return ok && !isManagedByToolWrapper(p) && !isGcloudUpdaterDisabled(p)
 			},
 			Run: func(ctx context.Context, sc *engine.StepContext) {
-				if sc.DryRun {
-					sc.OK("gcloud detected (dry-run)")
+				cmdBin, resolvedPath, ok := resolveSafeToolCmd(sc.Runner, "gcloud", gcloudFallbacks...)
+				if !ok {
+					sc.Note("gcloud not found")
+					sc.SetHeadline("not installed")
 					return
 				}
-				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "gcloud", Args: []string{"components", "update", "--quiet"}, Timeout: 300 * time.Second})
+				if isManagedByToolWrapper(resolvedPath) || isGcloudUpdaterDisabled(resolvedPath) {
+					sc.Note("gcloud updater is disabled or managed externally; skipping")
+					sc.SetHeadline("updater disabled")
+					return
+				}
+				if sc.DryRun {
+					sc.OK("gcloud detected (dry-run)")
+					sc.SetHeadline("detected (dry-run)")
+					return
+				}
+				gcloudEnv := append(withPrependPath(sc.Runner, filepath.Dir(resolvedPath)), "CLOUDSDK_CORE_DISABLE_PROMPTS=1")
+				res := sc.RunCmdSmart(ctx, runner.CmdSpec{
+					Name:         cmdBin,
+					Args:         []string{"components", "update", "--quiet"},
+					Env:          gcloudEnv,
+					Timeout:      300 * time.Second,
+					DisableStall: true,
+				})
 				if res.ExitCode == 0 {
 					sc.OK("gcloud components updated")
 					sc.SetHeadline("updated")
 				} else {
-					sc.Warn("gcloud components update failed")
+					sc.Warn("gcloud components update failed: " + firstErrorLine(res.Output, res.ExitCode))
 					sc.AddFix("gcloud components update")
+					sc.SetHeadline("update failed")
 				}
 			},
 		},

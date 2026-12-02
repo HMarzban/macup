@@ -2,13 +2,17 @@ package providers
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -20,12 +24,40 @@ import (
 
 var fastHTTPClient = &http.Client{
 	Timeout: 6 * time.Second,
+	Transport: &http.Transport{
+		TLSClientConfig: runner.TLSConfigWithCorpCA(),
+		Proxy: func(r *http.Request) (*url.URL, error) {
+			return runner.ParseProxyEnvForURL(r.URL)
+		},
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: 6 * time.Second,
+		IdleConnTimeout:       30 * time.Second,
+		ForceAttemptHTTP2:     true,
+	},
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 3 || !strings.EqualFold(req.URL.Scheme, "https") {
+		if len(via) >= 3 {
+			return http.ErrUseLastResponse
+		}
+		if _, err := runner.ValidateExternalURL(req.URL.String(), false); err != nil {
 			return http.ErrUseLastResponse
 		}
 		return nil
 	},
+}
+
+// ResetFastHTTPIdleConnections closes idle keep-alive sockets on fastHTTPClient
+// so retries open fresh connections after a network drop or VPN transition.
+func ResetFastHTTPIdleConnections() {
+	if fastHTTPClient != nil {
+		fastHTTPClient.CloseIdleConnections()
+	}
+}
+
+func offlineReason(captive bool) string {
+	if captive {
+		return "captive portal detected"
+	}
+	return "network offline"
 }
 
 // ResolveNVMDefaultVersion resolves nvm's default Node version (e.g. "v26.13.1")
@@ -46,36 +78,29 @@ func ResolveNVMDefaultVersion(nvmDir string) string {
 }
 
 func resolveNVMAlias(nvmDir, alias string, installed []string, depth int) string {
+	alias = strings.TrimSpace(alias)
 	if depth > 8 || alias == "" {
 		return ""
 	}
-	alias = strings.TrimSpace(alias)
-	// Exact installed match?
 	norm := alias
-	if !strings.HasPrefix(norm, "v") && len(norm) > 0 && norm[0] >= '0' && norm[0] <= '9' {
+	if !strings.HasPrefix(norm, "v") && norm[0] >= '0' && norm[0] <= '9' {
 		norm = "v" + norm
 	}
-	for _, v := range installed {
-		if v == norm {
-			return v
-		}
+	if slices.Contains(installed, norm) {
+		return norm
 	}
-	// Built-in aliases: node / stable -> highest installed version.
 	if alias == "node" || alias == "stable" {
 		return installed[len(installed)-1]
 	}
-	// Follow alias file in $NVM_DIR/alias/<alias>.
 	if next := readTrimmed(filepath.Join(nvmDir, "alias", alias)); next != "" && next != alias {
 		return resolveNVMAlias(nvmDir, next, installed, depth+1)
 	}
-	// lts/* -> follow alias/lts/* or fall back to highest installed even-major version.
 	if alias == "lts/*" {
 		if next := readTrimmed(filepath.Join(nvmDir, "alias", "lts", "*")); next != "" && next != alias {
 			return resolveNVMAlias(nvmDir, next, installed, depth+1)
 		}
 		return installed[len(installed)-1]
 	}
-	// Prefix match (e.g. "26" or "v26.13" -> highest matching installed version).
 	prefix := norm
 	if !strings.HasSuffix(prefix, ".") {
 		prefix += "."
@@ -99,7 +124,7 @@ func listInstalledNVMVersions(nvmDir string) []string {
 			vers = append(vers, e.Name())
 		}
 	}
-	sort.Slice(vers, func(i, j int) bool { return CompareSemver(vers[i], vers[j]) < 0 })
+	slices.SortFunc(vers, CompareSemver)
 	return vers
 }
 
@@ -117,18 +142,7 @@ func ReadLocalNPMVersion(nvmDir, nodeVer string) string {
 	if nvmDir == "" || nodeVer == "" {
 		return ""
 	}
-	pkgPath := filepath.Join(nvmDir, "versions", "node", nodeVer, "lib", "node_modules", "npm", "package.json")
-	data, err := os.ReadFile(pkgPath)
-	if err != nil {
-		return ""
-	}
-	var pkg struct {
-		Version string `json:"version"`
-	}
-	if json.Unmarshal(data, &pkg) != nil {
-		return ""
-	}
-	return strings.TrimSpace(pkg.Version)
+	return readPackageJSONVersion(filepath.Join(nvmDir, "versions", "node", nodeVer, "lib", "node_modules", "npm", "package.json"))
 }
 
 func readTrimmed(p string) string {
@@ -140,14 +154,14 @@ func readTrimmed(p string) string {
 }
 
 // fetchWithETag fetches a JSON URL using conditional If-None-Match caching on disk.
-func fetchWithETag(ctx context.Context, url, cacheDir, key string) ([]byte, bool) {
+func fetchWithETag(ctx context.Context, rawURL, cacheDir, key string) ([]byte, bool) {
 	var bodyPath, etagPath, savedETag string
 	if cacheDir != "" && key != "" {
 		bodyPath = filepath.Join(cacheDir, key+".json")
 		etagPath = filepath.Join(cacheDir, key+".etag")
 		savedETag = readTrimmed(etagPath)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, false
 	}
@@ -176,18 +190,52 @@ func fetchWithETag(ctx context.Context, url, cacheDir, key string) ([]byte, bool
 		return nil, false
 	}
 	if bodyPath != "" {
-		_ = state.WriteAtomic(bodyPath, data, 0o644)
+		_ = state.WriteAtomic(bodyPath, data, 0o600)
 		if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {
-			_ = state.WriteAtomic(etagPath, []byte(etag), 0o644)
+			_ = state.WriteAtomic(etagPath, []byte(etag), 0o600)
 		}
 	}
 	return data, true
 }
 
+func resolveMirrorBaseURL(defaultBase string, envKeys ...string) (base string, custom bool, ok bool) {
+	sawConfigured := false
+	for _, k := range envKeys {
+		raw := strings.TrimSpace(os.Getenv(k))
+		if raw == "" {
+			continue
+		}
+		sawConfigured = true
+		u, err := runner.ValidateExternalURL(raw, false)
+		if err != nil || u.RawQuery != "" || u.Fragment != "" {
+			continue
+		}
+		return strings.TrimRight(u.String(), "/"), true, true
+	}
+	if sawConfigured {
+		return "", false, false
+	}
+	return defaultBase, false, true
+}
+
+func mirrorCacheKey(baseKey, mirrorBase string, custom bool) string {
+	if !custom {
+		return baseKey
+	}
+	sum := sha256.Sum256([]byte(mirrorBase))
+	return baseKey + "_" + hex.EncodeToString(sum[:4])
+}
+
 // FetchLatestNodeVersion resolves the latest Node LTS or current version directly via
-// https://nodejs.org/dist/index.json with ETag caching (~150ms vs ~6s spawning nvm.sh).
+// https://nodejs.org/dist/index.json (or NVM_NODEJS_ORG_MIRROR / FNM_NODE_DIST_MIRROR
+// when set to a valid external HTTPS URL) with ETag caching (~150ms vs ~6s spawning nvm.sh).
 func FetchLatestNodeVersion(ctx context.Context, cacheDir, channel string) (string, bool) {
-	data, ok := fetchWithETag(ctx, "https://nodejs.org/dist/index.json", cacheDir, "node_index")
+	base, custom, ok := resolveMirrorBaseURL("https://nodejs.org/dist", "NVM_NODEJS_ORG_MIRROR", "FNM_NODE_DIST_MIRROR")
+	if !ok {
+		return "", false
+	}
+	key := mirrorCacheKey("node_index", base, custom)
+	data, ok := fetchWithETag(ctx, base+"/index.json", cacheDir, key)
 	if !ok {
 		return "", false
 	}
@@ -197,8 +245,8 @@ func FetchLatestNodeVersion(ctx context.Context, cacheDir, channel string) (stri
 // ParseNodeIndexVersion extracts the newest Node version for "lts" or "current" from index.json.
 func ParseNodeIndexVersion(data []byte, channel string) (string, bool) {
 	var releases []struct {
-		Version string      `json:"version"`
-		LTS     interface{} `json:"lts"`
+		Version string `json:"version"`
+		LTS     any    `json:"lts"`
 	}
 	if json.Unmarshal(data, &releases) != nil || len(releases) == 0 {
 		return "", false
@@ -221,14 +269,20 @@ func FetchLatestNPMVersion(ctx context.Context, cacheDir string) (string, bool) 
 	return FetchLatestNPMPackageVersion(ctx, cacheDir, "npm")
 }
 
-// FetchLatestNPMPackageVersion queries registry.npmjs.org/<pkg>/latest with ETag caching (~120ms).
+// FetchLatestNPMPackageVersion queries registry.npmjs.org/<pkg>/latest (or
+// NPM_CONFIG_REGISTRY / npm_config_registry when set to a valid external HTTPS URL)
+// with ETag caching (~120ms).
 func FetchLatestNPMPackageVersion(ctx context.Context, cacheDir, pkg string) (string, bool) {
 	pkg = strings.TrimSpace(pkg)
-	if pkg == "" {
+	if pkg == "" || strings.HasPrefix(pkg, "/") || strings.Contains(pkg, "..") || strings.ContainsAny(pkg, " \t\r\n?#") {
 		return "", false
 	}
-	safeKey := "npm_" + strings.NewReplacer("/", "_", "@", "", ".", "_").Replace(pkg)
-	data, ok := fetchWithETag(ctx, "https://registry.npmjs.org/"+pkg+"/latest", cacheDir, safeKey)
+	base, custom, ok := resolveMirrorBaseURL("https://registry.npmjs.org", "NPM_CONFIG_REGISTRY", "npm_config_registry")
+	if !ok {
+		return "", false
+	}
+	safeKey := mirrorCacheKey("npm_"+strings.NewReplacer("/", "_", "@", "", ".", "_").Replace(pkg), base, custom)
+	data, ok := fetchWithETag(ctx, base+"/"+pkg+"/latest", cacheDir, safeKey)
 	if !ok {
 		return "", false
 	}
@@ -244,12 +298,12 @@ func FetchLatestNPMPackageVersion(ctx context.Context, cacheDir, pkg string) (st
 // FetchGoLatestVersion checks proxy.golang.org/<escapedMod>/@latest in ~150ms,
 // returning ("", false) for private modules or network failures so callers safely fall back.
 func FetchGoLatestVersion(ctx context.Context, modPath, goPrivate string) (string, bool) {
-	if !IsValidGoModulePath(modPath) || isGoPrivate(modPath, goPrivate) {
+	if !IsValidGoModulePath(modPath) || MatchGoPrivatePatterns(modPath, goPrivate) {
 		return "", false
 	}
 	escaped := escapeGoModulePath(modPath)
-	url := fmt.Sprintf("https://proxy.golang.org/%s/@latest", escaped)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	reqURL := fmt.Sprintf("https://proxy.golang.org/%s/@latest", escaped)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return "", false
 	}
@@ -288,10 +342,6 @@ func escapeGoModulePath(p string) string {
 	return b.String()
 }
 
-func isGoPrivate(modPath, goPrivate string) bool {
-	return MatchGoPrivatePatterns(modPath, goPrivate)
-}
-
 // DetectRunningApps returns a lowercased set of currently running macOS .app bundle names
 // (e.g. "cursor.app" -> true, "ghostty.app" -> true) using `ps -axo comm=` (~5ms).
 func DetectRunningApps(ctx context.Context, r runner.Runner) map[string]bool {
@@ -303,25 +353,181 @@ func DetectRunningApps(ctx context.Context, r runner.Runner) map[string]bool {
 	return ParseRunningAppsPS(res.Output)
 }
 
-// ParseRunningAppsPS extracts lowercased top-level ".app" bundle names from `ps -axo comm=`.
+// ParseRunningAppsPS extracts lowercased top-level ".app" bundle names from `ps -axo comm=`,
+// ignoring launchd-spawned app extensions (Contents/PlugIns/) and XPC services (Contents/XPCServices/).
 func ParseRunningAppsPS(out string) map[string]bool {
 	running := make(map[string]bool)
 	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		idx := strings.Index(line, ".app/")
+		low := strings.ToLower(strings.TrimSpace(line))
+		idx := strings.Index(low, ".app/")
 		if idx < 0 {
 			continue
 		}
-		prefix := line[:idx+4] // up through ".app"
-		base := filepath.Base(prefix)
-		if strings.HasSuffix(strings.ToLower(base), ".app") {
-			running[strings.ToLower(base)] = true
+		if isIgnoredAppSubprocess(low[idx+5:]) {
+			continue
+		}
+		if base := filepath.Base(low[:idx+4]); strings.HasSuffix(base, ".app") && base != ".app" {
+			running[base] = true
 		}
 	}
 	return running
+}
+
+func isIgnoredAppSubprocess(rest string) bool {
+	return strings.HasPrefix(rest, "contents/plugins/") || strings.HasPrefix(rest, "contents/xpcservices/")
+}
+
+// PSProcess represents one parsed process entry from `/bin/ps -axo pid=,ppid=,uid=,comm=`.
+type PSProcess struct {
+	PID  int
+	PPID int
+	UID  int
+	Comm string
+}
+
+// ParsePSProcesses parses 4-column `/bin/ps -axo pid=,ppid=,uid=,comm=` output in a single pass,
+// preserving spaces inside macOS .app executable paths.
+func ParsePSProcesses(psOut string) []PSProcess {
+	var procs []PSProcess
+	for _, line := range strings.Split(psOut, "\n") {
+		pid, rest, ok := parseLeadingInt(line)
+		if !ok {
+			continue
+		}
+		ppid, rest, ok := parseLeadingInt(rest)
+		if !ok {
+			continue
+		}
+		uid, rest, ok := parseLeadingInt(rest)
+		if !ok {
+			continue
+		}
+		if comm := strings.TrimSpace(rest); comm != "" {
+			procs = append(procs, PSProcess{PID: pid, PPID: ppid, UID: uid, Comm: comm})
+		}
+	}
+	return procs
+}
+
+// FilterAppPIDs extracts PIDs owned by targetUID belonging to a running macOS .app bundle
+// from parsed PSProcess entries, ignoring Contents/PlugIns/ and Contents/XPCServices/.
+// When mainOnly is true, returns only executables directly under Contents/MacOS/ (safe SIGTERM targets).
+func FilterAppPIDs(procs []PSProcess, targetUID int, appPath, appName string, mainOnly bool) []int {
+	var matchPrefix string
+	if p := strings.TrimSpace(appPath); p != "" {
+		low := strings.ToLower(filepath.Clean(p))
+		if strings.HasSuffix(low, ".app") && filepath.Base(low) != ".app" {
+			matchPrefix = low + "/"
+		}
+	}
+	var matchAppBase string
+	if matchPrefix == "" {
+		if n := strings.TrimSpace(appName); n != "" && n != "." && n != ".." && n != "/" {
+			low := strings.ToLower(filepath.Base(n))
+			low = strings.TrimSuffix(low, ".app") + ".app"
+			if low != ".app" && low != "..app" && low != "...app" {
+				matchAppBase = low
+			}
+		}
+	}
+	if matchPrefix == "" && matchAppBase == "" {
+		return nil
+	}
+
+	seen := make(map[int]bool)
+	var pids []int
+	for _, proc := range procs {
+		if proc.PID <= 1 || proc.UID != targetUID {
+			continue
+		}
+		lowComm := strings.ToLower(proc.Comm)
+		var rest string
+		if matchPrefix != "" {
+			if !strings.HasPrefix(lowComm, matchPrefix) {
+				continue
+			}
+			rest = lowComm[len(matchPrefix):]
+		} else {
+			idx := strings.Index(lowComm, ".app/")
+			if idx < 0 || filepath.Base(lowComm[:idx+4]) != matchAppBase {
+				continue
+			}
+			rest = lowComm[idx+5:]
+		}
+		if isIgnoredAppSubprocess(rest) {
+			continue
+		}
+		if mainOnly && !strings.HasPrefix(rest, "contents/macos/") {
+			continue
+		}
+		if !seen[proc.PID] {
+			seen[proc.PID] = true
+			pids = append(pids, proc.PID)
+		}
+	}
+	return pids
+}
+
+// AncestorPIDs walks the parent-PID chain starting at selfPID (stopping at PID <= 1 or cycles)
+// so callers never terminate themselves or their enclosing terminal/IDE app.
+func AncestorPIDs(procs []PSProcess, selfPID int) map[int]bool {
+	ancestors := make(map[int]bool)
+	if selfPID > 1 {
+		ancestors[selfPID] = true
+	}
+	ppidOf := make(map[int]int, len(procs))
+	for _, p := range procs {
+		if p.PID > 0 {
+			ppidOf[p.PID] = p.PPID
+		}
+	}
+	cur := selfPID
+	for cur > 1 {
+		next, ok := ppidOf[cur]
+		if !ok || next <= 1 || ancestors[next] {
+			break
+		}
+		ancestors[next] = true
+		cur = next
+	}
+	return ancestors
+}
+
+// ParseRunningAppPIDs extracts PIDs owned by targetUID belonging to a running macOS .app bundle
+// from `ps -axo pid=,uid=,comm=` output, ignoring Contents/PlugIns/ and Contents/XPCServices/.
+// When mainOnly is true, returns only executables directly under Contents/MacOS/ (safe SIGTERM targets).
+func ParseRunningAppPIDs(psOut string, targetUID int, appPath, appName string, mainOnly bool) []int {
+	var procs []PSProcess
+	for _, line := range strings.Split(psOut, "\n") {
+		pid, rest, ok := parseLeadingInt(line)
+		if !ok {
+			continue
+		}
+		uid, rest, ok := parseLeadingInt(rest)
+		if !ok {
+			continue
+		}
+		if comm := strings.TrimSpace(rest); comm != "" {
+			procs = append(procs, PSProcess{PID: pid, UID: uid, Comm: comm})
+		}
+	}
+	return FilterAppPIDs(procs, targetUID, appPath, appName, mainOnly)
+}
+
+func parseLeadingInt(s string) (val int, rest string, ok bool) {
+	s = strings.TrimLeft(s, " \t")
+	if s == "" {
+		return 0, "", false
+	}
+	i := strings.IndexAny(s, " \t")
+	if i <= 0 {
+		return 0, "", false
+	}
+	v, err := strconv.Atoi(s[:i])
+	if err != nil {
+		return 0, "", false
+	}
+	return v, s[i:], true
 }
 
 // installedCaskAppsByToken resolves .app names for one installed cask token from local Caskroom metadata.
@@ -343,26 +549,23 @@ func installedCaskAppsByToken(brew *BrewEnv, token string) []string {
 			apps = append(apps, a)
 		}
 	}
-	if files, _ := filepath.Glob(filepath.Join(caskDir, ".metadata", "*", "*", "Casks", "*.json")); len(files) > 0 {
-		for _, mf := range files {
-			if data, err := os.ReadFile(mf); err == nil {
-				for _, a := range extractAppsFromCaskJSON(data) {
-					add(a)
-				}
+	files, _ := filepath.Glob(filepath.Join(caskDir, ".metadata", "*", "*", "Casks", "*.json"))
+	for _, mf := range files {
+		if data, err := os.ReadFile(mf); err == nil {
+			for _, a := range extractAppsFromCaskJSON(data) {
+				add(a)
 			}
 		}
 	}
-	if appMatches, _ := filepath.Glob(filepath.Join(caskDir, "*", "*.app")); len(appMatches) > 0 {
-		for _, am := range appMatches {
-			add(filepath.Base(am))
-		}
+	appMatches, _ := filepath.Glob(filepath.Join(caskDir, "*", "*.app"))
+	for _, am := range appMatches {
+		add(filepath.Base(am))
 	}
-	if rbs, _ := filepath.Glob(filepath.Join(caskDir, ".metadata", "*", "*", "Casks", "*.rb")); len(rbs) > 0 {
-		for _, rf := range rbs {
-			if data, err := os.ReadFile(rf); err == nil {
-				for _, a := range extractAppsFromCaskRB(string(data)) {
-					add(a)
-				}
+	rbs, _ := filepath.Glob(filepath.Join(caskDir, ".metadata", "*", "*", "Casks", "*.rb"))
+	for _, rf := range rbs {
+		if data, err := os.ReadFile(rf); err == nil {
+			for _, a := range extractAppsFromCaskRB(string(data)) {
+				add(a)
 			}
 		}
 	}

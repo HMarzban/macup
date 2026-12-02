@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/HMarzban/macup/internal/config"
-	"github.com/HMarzban/macup/internal/runner"
 )
 
 func TestValidatePublicHTTPSURLBlocksSSRFAndHTTP(t *testing.T) {
@@ -126,17 +125,6 @@ func TestPruneAgedSubdirsRefusesSymlinkRoot(t *testing.T) {
 	}
 }
 
-type spyRunner struct {
-	calls int
-}
-
-func (s *spyRunner) Run(_ context.Context, _ runner.CmdSpec) runner.Result {
-	s.calls++
-	return runner.Result{ExitCode: 0}
-}
-func (s *spyRunner) LookPath(_ string) (string, error) { return "", os.ErrNotExist }
-func (s *spyRunner) BaseEnv() []string                 { return nil }
-
 func TestBuildStepsForModeSkipsCustomCheckCmdInSafeMode(t *testing.T) {
 	cfg := config.Default()
 	cfg.AutoDiscoverEcosystems = false
@@ -144,10 +132,10 @@ func TestBuildStepsForModeSkipsCustomCheckCmdInSafeMode(t *testing.T) {
 		{ID: "my-custom", Name: "Custom", CheckCmd: "echo should-not-run", UpdateCmd: "echo hi"},
 		{ID: "brew-upgrade", Name: "Duplicate Builtin", CheckCmd: "echo dup", UpdateCmd: "echo dup"},
 	}
-	spy := &spyRunner{}
+	spy := &ecoMockRunner{}
 	steps, _ := BuildStepsForMode(context.Background(), cfg, spy, nil, true)
-	if spy.calls != 0 {
-		t.Fatalf("expected 0 runner calls in safeMode BuildStepsForMode, got %d", spy.calls)
+	if spy.callCount() != 0 {
+		t.Fatalf("expected 0 runner calls in safeMode BuildStepsForMode, got %d", spy.callCount())
 	}
 	for _, st := range steps {
 		if st.ID == "my-custom" {

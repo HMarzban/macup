@@ -3,9 +3,7 @@ package providers
 import (
 	"context"
 	"encoding/json"
-	"encoding/xml"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -74,14 +72,17 @@ func scanAppBundlesDepth2(dirs []string, fn func(full, base string)) {
 //  4. Classification-only tagging (Squirrel, Setapp, JetBrains Toolbox, none)
 func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config, brew *BrewEnv, checkSparkle bool) []state.UnmanagedApp {
 	dirs := []string{"/Applications"}
-	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
+	home := userHomeDir()
+	if filepath.IsAbs(home) {
 		dirs = append(dirs, filepath.Join(home, "Applications"))
+	} else {
+		home = ""
 	}
+	toolboxInstalled := hasJetBrainsToolboxInstalled(home)
 
 	brewApps := installedBrewCaskApps(brew)
 	cat := LoadBrew7Catalog()
-	caskByApp := loadHomebrewCaskAppMapFrom(cat)
-	caskByBundle := loadHomebrewCaskBundleMapFrom(cat)
+	caskByApp, caskByBundle := loadHomebrewCaskMapsFrom(cat)
 
 	var candidates []string
 	scanAppBundlesDepth2(dirs, func(full, base string) {
@@ -104,15 +105,25 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 8)
 
-	timeoutS := 6
-	if cfg != nil && cfg.SparkleTimeoutS >= 2 {
-		timeoutS = cfg.SparkleTimeoutS
+	var (
+		client           *http.Client
+		noRedirectClient *http.Client
+		feedCache        *FeedCache
+		macosVer         string
+	)
+	if checkSparkle {
+		timeoutS := 6
+		if cfg != nil && cfg.SparkleTimeoutS >= 2 {
+			timeoutS = cfg.SparkleTimeoutS
+		}
+		timeoutD := time.Duration(timeoutS) * time.Second
+		client = newSafeExternalHTTPClient(timeoutD, true)
+		defer client.CloseIdleConnections()
+		noRedirectClient = newSafeExternalHTTPClient(timeoutD, false)
+		defer noRedirectClient.CloseIdleConnections()
+		feedCache = LoadFeedCache(feedCachePathForConfig(cfg))
+		macosVer = currentMacOSVersion(ctx, r)
 	}
-	timeoutD := time.Duration(timeoutS) * time.Second
-	client := newSafeExternalHTTPClient(timeoutD, true)
-	noRedirectClient := newSafeExternalHTTPClient(timeoutD, false)
-	feedCache := LoadFeedCache(feedCachePathForConfig(cfg))
-	macosVer := currentMacOSVersion(ctx, r)
 
 	for _, appPath := range candidates {
 		wg.Add(1)
@@ -164,9 +175,19 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 				ARM64CaskAvailable: arm64Avail,
 			}
 
-			if isMDM {
-				// Corporate MDM / root-owned apps are read-only: never suggest Homebrew adoption or emit false alerts.
-				u.UpdateSource = "mdm"
+			// Guard corporate MDM/root-owned apps, DRM-bound Setapp bundles, and verified JetBrains
+			// Toolbox installs BEFORE Tiers 1-3 so they are never hijacked for Homebrew adoption.
+			var guardedSource string
+			switch {
+			case isMDM:
+				guardedSource = "mdm"
+			case isSetappApp(p, meta.BundleID):
+				guardedSource = "setapp"
+			case isJetBrainsToolboxApp(p, meta.BundleID, home, toolboxInstalled):
+				guardedSource = "jetbrains"
+			}
+			if guardedSource != "" {
+				u.UpdateSource = guardedSource
 				u.HomebrewCask = ""
 				u.ARM64CaskAvailable = false
 				mu.Lock()
@@ -274,12 +295,39 @@ func readPlistMeta(ctx context.Context, path string) plistMeta {
 	}
 }
 
+func isSetappApp(appPath, bundleID string) bool {
+	lowPath := strings.ToLower(filepath.ToSlash(appPath))
+	lowID := strings.ToLower(strings.TrimSpace(bundleID))
+	return strings.Contains(lowPath, "/setapp/") || strings.HasPrefix(lowID, "com.setapp.")
+}
+
+func hasJetBrainsToolboxInstalled(home string) bool {
+	if home != "" {
+		if st, err := os.Stat(filepath.Join(home, "Library", "Application Support", "JetBrains", "Toolbox", "apps")); err == nil && st.IsDir() {
+			return true
+		}
+	}
+	st, err := os.Stat("/Applications/JetBrains Toolbox.app")
+	return err == nil && st.IsDir()
+}
+
+func isJetBrainsToolboxApp(appPath, bundleID, home string, toolboxInstalled bool) bool {
+	if !toolboxInstalled || home == "" {
+		return false
+	}
+	lowID := strings.ToLower(strings.TrimSpace(bundleID))
+	if !strings.HasPrefix(lowID, "com.jetbrains.") {
+		return false
+	}
+	cleanPath := strings.ToLower(filepath.Clean(appPath))
+	userAppsPrefix := strings.ToLower(filepath.Clean(filepath.Join(home, "Applications"))) + string(filepath.Separator)
+	toolboxAppsPrefix := strings.ToLower(filepath.Clean(filepath.Join(home, "Library", "Application Support", "JetBrains", "Toolbox", "apps"))) + string(filepath.Separator)
+	return strings.HasPrefix(cleanPath, userAppsPrefix) || strings.HasPrefix(cleanPath, toolboxAppsPrefix)
+}
+
 func classifyAppUpdateSource(appPath, bundleID string, hasSparkle bool) string {
 	lowID := strings.ToLower(bundleID)
-	lowPath := strings.ToLower(appPath)
 	switch {
-	case strings.Contains(lowPath, "/setapp/") || strings.HasPrefix(lowID, "com.setapp."):
-		return "setapp"
 	case strings.HasPrefix(lowID, "com.jetbrains."):
 		return "jetbrains"
 	case hasSparkle:
@@ -321,171 +369,6 @@ func isMultiPartVersion(v string) bool {
 		return false
 	}
 	return v[0] >= '0' && v[0] <= '9'
-}
-
-func isPrereleaseVersion(v string) bool {
-	low := strings.ToLower(v)
-	for _, tag := range []string{"beta", "alpha", "rc", "nightly", "daily", "dev", "canary", "snapshot", "preview"} {
-		if strings.Contains(low, tag) {
-			return true
-		}
-	}
-	return false
-}
-
-// Electron app-update.yml support (zero external YAML deps).
-type electronUpdateConfig struct {
-	Provider string
-	Owner    string
-	Repo     string
-	URL      string
-	Channel  string
-}
-
-func readElectronUpdateConfig(path string) (electronUpdateConfig, bool) {
-	f, err := os.Open(path)
-	if err != nil {
-		return electronUpdateConfig{}, false
-	}
-	defer f.Close()
-	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() || st.Size() > 256*1024 {
-		return electronUpdateConfig{}, false
-	}
-	data, err := io.ReadAll(io.LimitReader(f, 256*1024))
-	if err != nil {
-		return electronUpdateConfig{}, false
-	}
-	return ParseElectronUpdateYML(string(data))
-}
-
-// ParseElectronUpdateYML extracts provider, owner, repo, url, and channel from Electron's app-update.yml.
-func ParseElectronUpdateYML(src string) (electronUpdateConfig, bool) {
-	var cfg electronUpdateConfig
-	for _, line := range strings.Split(src, "\n") {
-		if idx := strings.IndexByte(line, '#'); idx >= 0 {
-			line = line[:idx]
-		}
-		trim := strings.TrimSpace(line)
-		if trim == "" {
-			continue
-		}
-		k, v, ok := strings.Cut(trim, ":")
-		if !ok {
-			continue
-		}
-		k = strings.ToLower(strings.TrimSpace(k))
-		v = strings.Trim(strings.TrimSpace(v), `"'`)
-		switch k {
-		case "provider":
-			cfg.Provider = strings.ToLower(v)
-		case "owner":
-			cfg.Owner = v
-		case "repo":
-			cfg.Repo = v
-		case "url":
-			cfg.URL = strings.TrimRight(v, "/")
-		case "channel":
-			cfg.Channel = v
-		}
-	}
-	if cfg.Provider == "github" && cfg.Owner != "" && cfg.Repo != "" {
-		return cfg, true
-	}
-	if cfg.Provider == "generic" && cfg.URL != "" {
-		return cfg, true
-	}
-	return electronUpdateConfig{}, false
-}
-
-func fetchElectronLatest(
-	ctx context.Context,
-	client, noRedirectClient *http.Client,
-	fc *FeedCache,
-	eu electronUpdateConfig,
-	allowPrerelease bool,
-) (latest, downloadURL string, ok bool) {
-	ua := "macup/" + config.Version
-	if eu.Provider == "github" {
-		if !IsValidSlug(eu.Owner) || !IsValidSlug(eu.Repo) {
-			return "", "", false
-		}
-		relURL := fmt.Sprintf("https://github.com/%s/%s/releases/latest", eu.Owner, eu.Repo)
-		now := time.Now()
-		if e, fresh := fc.GetFresh(relURL, now, feedCacheTTL); fresh {
-			return e.Latest, e.DownloadURL, true
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodHead, relURL, nil)
-		if err != nil {
-			return "", "", false
-		}
-		req.Header.Set("User-Agent", ua)
-		resp, err := noRedirectClient.Do(req)
-		if err != nil {
-			return "", "", false
-		}
-		_ = resp.Body.Close()
-		loc := strings.TrimSpace(resp.Header.Get("Location"))
-		tag := extractGitHubTagFromLocation(loc)
-		if tag == "" || (!allowPrerelease && isPrereleaseVersion(tag)) {
-			return "", "", false
-		}
-		safeLoc := ""
-		if parsedLoc, lerr := ValidatePublicHTTPSURL(loc); lerr == nil && strings.EqualFold(parsedLoc.Hostname(), "github.com") {
-			safeLoc = parsedLoc.String()
-		}
-		ver := strings.TrimPrefix(tag, "v")
-		fc.Put(relURL, FeedCacheEntry{Latest: ver, DownloadURL: safeLoc, CheckedAt: now})
-		return ver, safeLoc, true
-	}
-
-	if eu.Provider == "generic" {
-		parsedBase, verr := ValidatePublicHTTPSURL(eu.URL)
-		if verr != nil {
-			return "", "", false
-		}
-		fileName := "latest-mac.yml"
-		if eu.Channel != "" && eu.Channel != "latest" {
-			if !IsValidSlug(eu.Channel) {
-				return "", "", false
-			}
-			fileName = eu.Channel + "-mac.yml"
-		}
-		ymlURL := strings.TrimRight(parsedBase.String(), "/") + "/" + fileName
-		ver, dl, ok := fetchCachedURL(ctx, client, fc, ymlURL, ua, 256*1024, func(body []byte) (string, string) {
-			v := ParseElectronLatestMacYML(string(body))
-			if v == "" || (!allowPrerelease && isPrereleaseVersion(v)) {
-				return "", ""
-			}
-			return v, ymlURL
-		})
-		return ver, dl, ok
-	}
-	return "", "", false
-}
-
-func extractGitHubTagFromLocation(loc string) string {
-	idx := strings.Index(loc, "/releases/tag/")
-	if idx < 0 {
-		return ""
-	}
-	tag := loc[idx+len("/releases/tag/"):]
-	if q := strings.IndexAny(tag, "?#/"); q >= 0 {
-		tag = tag[:q]
-	}
-	return strings.TrimSpace(tag)
-}
-
-// ParseElectronLatestMacYML extracts the top-level `version:` field from electron-builder's latest-mac.yml.
-func ParseElectronLatestMacYML(src string) string {
-	for _, line := range strings.Split(src, "\n") {
-		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
-			continue
-		}
-		if k, v, ok := strings.Cut(strings.TrimSpace(line), ":"); ok && strings.TrimSpace(k) == "version" {
-			return strings.TrimPrefix(strings.Trim(strings.TrimSpace(v), `"'`), "v")
-		}
-	}
-	return ""
 }
 
 // currentMacOSVersion reads SystemVersion.plist in pure Go (<0.2ms, zero sw_vers fork).
@@ -582,44 +465,40 @@ func extractQuoted(s string) string {
 	return ""
 }
 
-func loadHomebrewCaskAppMapFrom(cat *Brew7Catalog) map[string]string {
-	out := make(map[string]string)
+func loadHomebrewCaskMapsFrom(cat *Brew7Catalog) (byApp, byBundle map[string]string) {
+	byApp = make(map[string]string)
+	byBundle = make(map[string]string)
 	if cat == nil {
-		return out
+		return byApp, byBundle
+	}
+	putBest := func(dst map[string]string, key, token string, isVariant bool) {
+		existing, exists := dst[key]
+		if !exists {
+			dst[key] = token
+			return
+		}
+		existingVariant := isCaskVariant(existing)
+		if !isVariant && existingVariant {
+			dst[key] = token
+			return
+		}
+		if isVariant == existingVariant && (len(token) < len(existing) || (len(token) == len(existing) && token < existing)) {
+			dst[key] = token
+		}
 	}
 	for token, meta := range cat.Casks {
+		if meta.Disabled {
+			continue
+		}
 		isVariant := isCaskVariant(token)
 		for _, app := range meta.AppNames {
-			key := strings.ToLower(app)
-			existing, exists := out[key]
-			if !exists {
-				out[key] = token
-			} else if !isVariant && (isCaskVariant(existing) || len(token) < len(existing)) {
-				out[key] = token
-			}
+			putBest(byApp, strings.ToLower(app), token, isVariant)
 		}
-	}
-	return out
-}
-
-func loadHomebrewCaskBundleMapFrom(cat *Brew7Catalog) map[string]string {
-	out := make(map[string]string)
-	if cat == nil {
-		return out
-	}
-	for token, meta := range cat.Casks {
-		isVariant := isCaskVariant(token)
 		for _, bid := range meta.QuitBundleIDs {
-			key := strings.ToLower(bid)
-			existing, exists := out[key]
-			if !exists {
-				out[key] = token
-			} else if !isVariant && (isCaskVariant(existing) || len(token) < len(existing)) {
-				out[key] = token
-			}
+			putBest(byBundle, strings.ToLower(bid), token, isVariant)
 		}
 	}
-	return out
+	return byApp, byBundle
 }
 
 func isCaskVariant(token string) bool {
@@ -671,89 +550,23 @@ func extractAppNamesFromRawArtifacts(raw [][]interface{}) []string {
 	return apps
 }
 
-// Sparkle RSS appcast XML structures.
-type sparkleRSS struct {
-	Channel struct {
-		Items []sparkleItem `xml:"item"`
-	} `xml:"channel"`
-}
-
-type sparkleItem struct {
-	ShortVersion string           `xml:"shortVersionString"`
-	Version      string           `xml:"version"`
-	MinSysVer    string           `xml:"minimumSystemVersion"`
-	Enclosure    sparkleEnclosure `xml:"enclosure"`
-}
-
-type sparkleEnclosure struct {
-	URL          string `xml:"url,attr"`
-	ShortVersion string `xml:"shortVersionString,attr"`
-	Version      string `xml:"version,attr"`
-}
-
-// ParseSparkleFeed extracts the highest non-prerelease version from a Sparkle XML appcast.
-func ParseSparkleFeed(xmlData []byte) string {
-	ver, _ := ParseSparkleFeedDetails(xmlData, "")
-	return ver
-}
-
-// ParseSparkleFeedDetails extracts the highest compatible non-prerelease version and enclosure download URL,
-// honoring sparkle:minimumSystemVersion when macosVer is non-empty.
-func ParseSparkleFeedDetails(xmlData []byte, macosVer string) (version, downloadURL string) {
-	var rss sparkleRSS
-	if err := xml.Unmarshal(xmlData, &rss); err != nil {
-		return "", ""
-	}
-	for _, item := range rss.Channel.Items {
-		if macosVer != "" && strings.TrimSpace(item.MinSysVer) != "" {
-			if CompareSemver(macosVer, strings.TrimSpace(item.MinSysVer)) < 0 {
-				continue
-			}
-		}
-		v := strings.TrimSpace(item.Enclosure.ShortVersion)
-		if v == "" {
-			v = strings.TrimSpace(item.ShortVersion)
-		}
-		if v == "" {
-			v = strings.TrimSpace(item.Enclosure.Version)
-		}
-		if v == "" {
-			v = strings.TrimSpace(item.Version)
-		}
-		if v == "" || isPrereleaseVersion(v) {
-			continue
-		}
-		if version == "" || CompareSemver(version, v) < 0 {
-			version = v
-			downloadURL = ""
-			if parsedDL, dlErr := ValidatePublicHTTPSURL(item.Enclosure.URL); dlErr == nil {
-				downloadURL = parsedDL.String()
-			}
-		}
-	}
-	return version, downloadURL
-}
-
-func fetchSparkleLatestCached(ctx context.Context, client *http.Client, fc *FeedCache, feedURL, macosVer string) (string, string, bool) {
-	ua := "macup/" + config.Version + " Sparkle"
-	return fetchCachedURL(ctx, client, fc, feedURL, ua, 2*1024*1024, func(body []byte) (string, string) {
-		return ParseSparkleFeedDetails(body, macosVer)
-	})
-}
-
 func appsAuditStep(brew *BrewEnv) *engine.Step {
 	return &engine.Step{
-		ID:        "apps-audit",
-		Name:      "Unmanaged /Applications & Sparkle check",
-		ShortName: "Apps audit",
-		Lane:      state.LaneSystem,
-		Autonomy:  engine.AutonomySafe,
+		ID:                     "apps-audit",
+		Name:                   "Unmanaged /Applications & Sparkle check",
+		ShortName:              "Apps audit",
+		Lane:                   state.LaneSystem,
+		Autonomy:               engine.AutonomySafe,
+		WaitForAnyOutdatedCask: true,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.AuditUnmanagedApps {
 				sc.Note("Skipped (audit_unmanaged_apps = false)")
 				sc.SetHeadline("skipped")
 				return
 			}
+
+			aborted, captive := sc.NetworkAborted()
+			checkSparkle := sc.Config.CheckSparkleUpdates && !aborted
 
 			var apps []state.UnmanagedApp
 			reusedPlan := false
@@ -762,10 +575,18 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 				reusedPlan = true
 				sc.Logf("   reused fresh prefetch apps audit (%d unmanaged apps)", len(apps))
 			} else {
-				sc.SetActivity("scanning /Applications & checking app feeds…")
-				apps = ScanUnmanagedApps(ctx, sc.Runner, sc.Config, brew, sc.Config.CheckSparkleUpdates)
+				if checkSparkle {
+					sc.SetActivity("scanning /Applications & checking app feeds…")
+				} else {
+					sc.SetActivity("scanning /Applications…")
+				}
+				apps = ScanUnmanagedApps(ctx, sc.Runner, sc.Config, brew, checkSparkle)
 			}
 			sc.Shared.SetUnmanagedApps(apps)
+			skippedRemote := aborted && sc.Config.CheckSparkleUpdates && !reusedPlan
+			if skippedRemote {
+				sc.Note("Skipped remote Sparkle/Electron feed checks (" + offlineReason(captive) + ")")
+			}
 
 			outdated := 0
 			adoptable := 0
@@ -794,8 +615,11 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 			suffix := ""
 			if reusedPlan {
 				suffix = " (cached)"
+			} else if skippedRemote {
+				suffix = " (offline)"
 			}
 			if outdated > 0 {
+				sc.AddPendingUpdates(outdated)
 				sc.Warn(fmt.Sprintf("%s outside Brew/MAS have updates available", plural(outdated, "app", "apps")))
 				if adoptable > 0 {
 					sc.AddFix("macup adopt")

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,8 +26,47 @@ type ProviderInfo struct {
 	AutoDiscovered bool
 	Custom         bool
 	Active         bool
+	Disabled       bool
 	NeedsSudo      bool
 	Autonomy       engine.Autonomy
+}
+
+func isStepPolicyDisabled(id string, cfg *config.Config) bool {
+	if cfg == nil {
+		return false
+	}
+	if cfg.IsStepDisabled(id) {
+		return true
+	}
+	switch id {
+	case "rust":
+		return !cfg.UpdateRust
+	case "uv":
+		return !cfg.UpdateUVTools
+	case "pipx":
+		return !cfg.UpdatePipx
+	case "bun":
+		return !cfg.UpdateBun
+	case "go-tools":
+		return !cfg.UpdateGoTools
+	case "shell-plugins":
+		return !cfg.UpdateOMZ
+	case "editor-extensions":
+		return !cfg.UpdateEditorExtensions
+	case "macos-updates":
+		return !cfg.ReportMacOS
+	case "mas":
+		return !cfg.UpdateMAS
+	case "apps-audit":
+		return !cfg.AuditUnmanagedApps
+	case "docker":
+		return cfg.SkipDocker || cfg.IsStepDisabled("orbstack")
+	case "containers":
+		return cfg.SkipDocker || cfg.IsStepDisabled("supabase-containers")
+	case "macports":
+		return !cfg.UpdateMacPorts
+	}
+	return false
 }
 
 // BuildSteps constructs the full DAG of active built-in, auto-discovered, and custom steps.
@@ -36,9 +76,7 @@ func BuildSteps(ctx context.Context, cfg *config.Config, r runner.Runner, brew *
 	return BuildStepsForMode(ctx, cfg, r, brew, false)
 }
 
-// BuildStepsForMode constructs the DAG, skipping interactive-only custom step CheckCmd probes
-// when safeMode is true so unattended daemon ticks never execute arbitrary user shell checks.
-func BuildStepsForMode(ctx context.Context, cfg *config.Config, r runner.Runner, brew *BrewEnv, safeMode bool) ([]*engine.Step, []ProviderInfo) {
+func builtinCoreSteps(cfg *config.Config, r runner.Runner, brew *BrewEnv, safeMode bool) []*engine.Step {
 	withDetect := func(st *engine.Step, fn func(context.Context, runner.Runner, *config.Config) bool) *engine.Step {
 		st.Detect = fn
 		return st
@@ -53,17 +91,6 @@ func BuildStepsForMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 				_, err := os.Stat(brew.NPM)
 				return err == nil
 			}),
-			withDetect(claudeStep(brew), func(_ context.Context, _ runner.Runner, _ *config.Config) bool {
-				if _, err := os.Stat(brew.Claude); err == nil {
-					return true
-				}
-				for _, cask := range []string{"claude-code@latest", "claude-code"} {
-					if _, err := os.Stat(filepath.Join(brew.Prefix, "Caskroom", cask)); err == nil {
-						return true
-					}
-				}
-				return false
-			}),
 			withDetect(supabaseCLIStep(brew), func(_ context.Context, rr runner.Runner, _ *config.Config) bool {
 				_, err := rr.LookPath("supabase")
 				return err == nil
@@ -71,6 +98,20 @@ func BuildStepsForMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 		)
 	}
 	core = append(core,
+		withDetect(claudeStep(brew), func(_ context.Context, rr runner.Runner, _ *config.Config) bool {
+			if brew != nil {
+				if _, err := os.Stat(brew.Claude); err == nil {
+					return true
+				}
+				for _, cask := range []string{"claude-code@latest", "claude-code"} {
+					if st, err := os.Stat(filepath.Join(brew.Prefix, "Caskroom", cask)); err == nil && st.IsDir() {
+						return true
+					}
+				}
+			}
+			_, ok := resolveNativeClaudeBin(rr, brew)
+			return ok
+		}),
 		withDetect(nvmStep(), func(_ context.Context, _ runner.Runner, c *config.Config) bool {
 			_, err := os.Stat(filepath.Join(c.NVMDir, "nvm.sh"))
 			return err == nil
@@ -107,8 +148,8 @@ func BuildStepsForMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 			if !c.UpdateGoTools {
 				return false
 			}
-			_, err := rr.LookPath("go")
-			return err == nil
+			_, ok := resolveUserToolBin(rr, "go", "/usr/local/go/bin/go")
+			return ok
 		}),
 		withDetect(shellPluginsStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
 			return hasAnyShellPluginManager(rr, c)
@@ -117,45 +158,43 @@ func BuildStepsForMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 			if !c.UpdateEditorExtensions {
 				return false
 			}
-			for _, ed := range knownEditors {
-				if _, err := rr.LookPath(ed.Bin); err == nil {
-					return true
-				}
-			}
-			return false
+			return hasAnyKnownEditor(rr)
 		}),
-		macOSStep(cfg),
+		macOSStep(cfg, safeMode),
 		masStep(),
 		appsAuditStep(brew),
 		dockerEngineStep(r),
 		containersStep(),
 		raycastStep(),
 	)
+	return core
+}
 
+func optionalEcosystemSteps(brew *BrewEnv) []*engine.Step {
+	var optional []*engine.Step
+	optional = append(optional, autoDiscoveredEcosystemSteps(brew)...)
+	optional = append(optional, jsEcosystemSteps(brew)...)
+	optional = append(optional, pythonEcosystemSteps(brew)...)
+	optional = append(optional, jvmAndRubyEcosystemSteps(brew)...)
+	optional = append(optional, systemsLangEcosystemSteps(brew)...)
+	optional = append(optional, devopsEcosystemSteps(brew)...)
+	optional = append(optional, tmuxPluginsStep(), nvimLazyStep(), vimPlugStep())
+	return optional
+}
+
+// BuildStepsForMode constructs the DAG, skipping interactive-only custom step CheckCmd probes
+// when safeMode is true so unattended daemon ticks never execute arbitrary user shell checks.
+func BuildStepsForMode(ctx context.Context, cfg *config.Config, r runner.Runner, brew *BrewEnv, safeMode bool) ([]*engine.Step, []ProviderInfo) {
 	var active []*engine.Step
 	var catalog []ProviderInfo
-
-	for _, st := range core {
-		disabled := cfg.IsStepDisabled(st.ID)
-		detected := !disabled && (st.Detect == nil || st.Detect(ctx, r, cfg))
-		catalog = append(catalog, ProviderInfo{
-			ID: st.ID, Name: st.Name, ShortName: st.ShortName,
-			Lane: st.Lane, Active: detected, NeedsSudo: st.NeedsSudo, Autonomy: st.Autonomy,
-		})
-		if detected {
-			active = append(active, st)
-		}
-	}
-
-	// Auto-discovered optional ecosystems: activate seamlessly when installed!
-	if cfg.AutoDiscoverEcosystems {
-		optional := append(autoDiscoveredEcosystemSteps(brew), tmuxPluginsStep(), nvimLazyStep())
-		for _, st := range optional {
-			disabled := cfg.IsStepDisabled(st.ID)
+	registerSteps := func(steps []*engine.Step, autoDiscovered bool) {
+		for _, st := range steps {
+			disabled := isStepPolicyDisabled(st.ID, cfg)
 			detected := !disabled && (st.Detect == nil || st.Detect(ctx, r, cfg))
 			catalog = append(catalog, ProviderInfo{
 				ID: st.ID, Name: st.Name, ShortName: st.ShortName,
-				Lane: st.Lane, AutoDiscovered: true, Active: detected, NeedsSudo: st.NeedsSudo, Autonomy: st.Autonomy,
+				Lane: st.Lane, AutoDiscovered: autoDiscovered, Active: detected,
+				Disabled: disabled, NeedsSudo: st.NeedsSudo, Autonomy: st.Autonomy,
 			})
 			if detected {
 				active = append(active, st)
@@ -163,33 +202,46 @@ func BuildStepsForMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 		}
 	}
 
-	// Track active/catalog step IDs so a custom step cannot shadow or collide with a built-in step.
-	seenIDs := make(map[string]bool, len(active)+4)
-	for _, st := range active {
-		seenIDs[st.ID] = true
+	registerSteps(builtinCoreSteps(cfg, r, brew, safeMode), false)
+
+	// Auto-discovered optional ecosystems: activate seamlessly when installed!
+	if cfg.AutoDiscoverEcosystems {
+		registerSteps(optionalEcosystemSteps(brew), true)
+	}
+
+	// Track catalog/active step IDs so a custom step cannot shadow or collide with a built-in step.
+	seenIDs := make(map[string]bool, len(catalog)+4)
+	for _, p := range catalog {
+		seenIDs[p.ID] = true
 	}
 	seenIDs["housekeeping"] = true
 	seenIDs["final-check"] = true
 
 	// Declarative custom steps from ~/.config/macup/config.toml (fail-closed: AutonomyInteractiveOnly).
 	for _, cs := range cfg.CustomSteps {
-		if cs.ID == "" || cs.UpdateCmd == "" || cfg.IsStepDisabled(cs.ID) || seenIDs[cs.ID] {
+		if cs.ID == "" || cs.UpdateCmd == "" || seenIDs[cs.ID] {
 			continue
 		}
 		seenIDs[cs.ID] = true
 		st := buildCustomStep(cs)
+		disabled := cfg.IsStepDisabled(cs.ID)
 		detected := false
-		if !safeMode {
+		if !disabled && !safeMode {
 			detected = st.Detect == nil || st.Detect(ctx, r, cfg)
 		}
 		catalog = append(catalog, ProviderInfo{
 			ID: st.ID, Name: st.Name, ShortName: st.ShortName,
-			Lane: st.Lane, Custom: true, Active: detected, Autonomy: st.Autonomy,
+			Lane: st.Lane, Custom: true, Active: detected, Disabled: disabled, Autonomy: st.Autonomy,
 		})
 		if detected {
 			active = append(active, st)
 		}
 	}
+
+	// Dynamic mise ordering (zero forks, zero serialization for non-mise users):
+	// if mise is active and another active step's primary binary lives inside mise's tree,
+	// ensure mise finishes upgrading the runtime before that step runs.
+	applyDynamicMiseDeps(active, r)
 
 	// Stably group non-wrapup steps by LaneOrder so auto-discovered/custom steps
 	// (like agy-cli in toolchains) sit under their lane header instead of splitting lanes.
@@ -224,20 +276,72 @@ func BuildStepsForMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 	for _, st := range active {
 		upIDs = append(upIDs, st.ID)
 	}
-	hk := housekeepingStep(brew, upIDs)
-	fc := finalCheckStep(brew)
-	for _, st := range []*engine.Step{hk, fc} {
-		disabled := cfg.IsStepDisabled(st.ID)
-		catalog = append(catalog, ProviderInfo{
-			ID: st.ID, Name: st.Name, ShortName: st.ShortName,
-			Lane: st.Lane, Active: !disabled, Autonomy: st.Autonomy,
-		})
-		if !disabled {
-			active = append(active, st)
-		}
-	}
+	registerSteps([]*engine.Step{housekeepingStep(brew, upIDs), finalCheckStep(brew)}, false)
 
 	return active, catalog
+}
+
+func applyDynamicMiseDeps(active []*engine.Step, r runner.Runner) {
+	if r == nil || !slices.ContainsFunc(active, func(st *engine.Step) bool { return st.ID == "mise" }) {
+		return
+	}
+	for _, st := range active {
+		if st.ID == "mise" || slices.Contains(st.DependsOn, "mise") {
+			continue
+		}
+		for _, bin := range stepPrimaryBins(st.ID) {
+			if p, err := r.LookPath(bin); err == nil && isMiseManagedBinary(p) {
+				st.DependsOn = append(slices.Clone(st.DependsOn), "mise")
+				break
+			}
+		}
+	}
+}
+
+var stepPrimaryBinsMap = map[string][]string{
+	"rust":            {"rustup", "cargo"},
+	"uv":              {"uv"},
+	"uv-python":       {"uv"},
+	"pipx":            {"pipx"},
+	"bun":             {"bun"},
+	"go-tools":        {"go"},
+	"npm-global":      {"npm"},
+	"pnpm-global":     {"pnpm"},
+	"yarn-global":     {"yarn"},
+	"gh-extensions":   {"gh"},
+	"composer-global": {"composer"},
+	"deno-self":       {"deno"},
+	"flutter":         {"flutter"},
+	"gcloud":          {"gcloud"},
+	"poetry":          {"poetry"},
+	"pdm":             {"pdm"},
+	"pixi":            {"pixi"},
+	"conda":           {"mamba", "conda"},
+	"coursier":        {"cs"},
+	"jbang":           {"jbang"},
+	"ruby-gems":       {"gem"},
+	"dotnet-tools":    {"dotnet"},
+	"elixir-mix":      {"mix"},
+	"juliaup":         {"juliaup"},
+	"opam":            {"opam"},
+	"elan":            {"elan"},
+	"zvm":             {"zvm"},
+	"proto":           {"proto"},
+	"krew":            {"kubectl"},
+	"helm-plugins":    {"helm"},
+	"azure-cli":       {"az"},
+	"cocoapods":       {"pod"},
+	"tldr":            {"tldr"},
+	"chezmoi-self":    {"chezmoi"},
+	"supabase-cli":    {"supabase"},
+	"claude-code":     {"claude"},
+	"shell-plugins":   {"sheldon", "antidote", "fish"},
+	"nvim-lazy":       {"nvim"},
+	"vim-plug":        {"nvim", "vim"},
+}
+
+func stepPrimaryBins(id string) []string {
+	return stepPrimaryBinsMap[id]
 }
 
 // ParseHumanInterval parses human intervals like "30m", "24h", "7d", or "2w".
@@ -300,6 +404,18 @@ func buildCustomStep(cs config.CustomStep) *engine.Step {
 		timeout = 180 * time.Second
 	}
 	minInterval, hasInterval := ParseHumanInterval(cs.Interval)
+	rawDir := strings.TrimSpace(cs.Dir)
+	resolveCustomDir := func() (string, bool) {
+		if rawDir == "" {
+			return "", true
+		}
+		d := expandHomePath(rawDir)
+		st, err := os.Stat(d)
+		if err != nil || !st.IsDir() {
+			return d, false
+		}
+		return d, true
+	}
 
 	var detect func(context.Context, runner.Runner, *config.Config) bool
 	if len(cs.Requires) > 0 || cs.CheckCmd != "" {
@@ -316,21 +432,32 @@ func buildCustomStep(cs config.CustomStep) *engine.Step {
 				}
 			}
 			if checkCmd != "" {
-				return r.Run(ctx, runner.CmdSpec{Name: "bash", Args: []string{"-c", checkCmd}, Timeout: 10 * time.Second}).ExitCode == 0
+				workDir, dirOK := resolveCustomDir()
+				if !dirOK {
+					return false
+				}
+				return r.Run(ctx, runner.CmdSpec{Name: "/bin/bash", Args: []string{"-c", checkCmd}, Dir: workDir, Timeout: 10 * time.Second}).ExitCode == 0
 			}
 			return true
 		}
 	}
 
 	return &engine.Step{
-		ID:        cs.ID,
-		Name:      name,
-		ShortName: short,
-		Lane:      lane,
-		DependsOn: cs.DependsOn,
-		Autonomy:  engine.AutonomyInteractiveOnly,
-		Detect:    detect,
+		ID:          cs.ID,
+		Name:        name,
+		ShortName:   short,
+		Lane:        lane,
+		DependsOn:   cs.DependsOn,
+		PreserveCWD: true,
+		Autonomy:    engine.AutonomyInteractiveOnly,
+		Detect:      detect,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
+			workDir, dirOK := resolveCustomDir()
+			if !dirOK {
+				sc.Warn(fmt.Sprintf("%s working directory not found: %s", name, workDir))
+				sc.SetHeadline("invalid dir")
+				return
+			}
 			if hasInterval && sc.Store != nil && !sc.DryRun {
 				if ds, err := sc.Store.LoadDaemonState(); err == nil && ds != nil {
 					if last, ok := ds.CustomStepLastRun[cs.ID]; ok && !last.IsZero() {
@@ -344,7 +471,7 @@ func buildCustomStep(cs config.CustomStep) *engine.Step {
 			}
 			var before string
 			if cs.VersionCmd != "" {
-				before = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "bash", Args: []string{"-c", cs.VersionCmd}, Timeout: 10 * time.Second}).Output)
+				before = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "/bin/bash", Args: []string{"-c", cs.VersionCmd}, Dir: workDir, Timeout: 10 * time.Second}).Output)
 			}
 			if sc.DryRun {
 				sc.OK(fmt.Sprintf("%s ready (dry-run%s)", name, func() string {
@@ -356,7 +483,7 @@ func buildCustomStep(cs config.CustomStep) *engine.Step {
 				sc.SetHeadline(fallbackStr(before, "ready") + " (dry-run)")
 				return
 			}
-			res := sc.RunCmd(ctx, runner.CmdSpec{Name: "bash", Args: []string{"-c", cs.UpdateCmd}, Timeout: timeout})
+			res := sc.RunCmd(ctx, runner.CmdSpec{Name: "/bin/bash", Args: []string{"-c", cs.UpdateCmd}, Dir: workDir, Timeout: timeout})
 			if res.ExitCode != 0 {
 				sc.Warn(fmt.Sprintf("%s failed: %s", name, firstErrorLine(res.Output, res.ExitCode)))
 				if cs.FixHint != "" {
@@ -374,7 +501,7 @@ func buildCustomStep(cs config.CustomStep) *engine.Step {
 			}
 			after := before
 			if cs.VersionCmd != "" {
-				after = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "bash", Args: []string{"-c", cs.VersionCmd}, Timeout: 10 * time.Second}).Output)
+				after = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "/bin/bash", Args: []string{"-c", cs.VersionCmd}, Dir: workDir, Timeout: 10 * time.Second}).Output)
 			}
 			if before != "" && after != "" && before != after {
 				sc.OK(fmt.Sprintf("%s %s -> %s", name, before, after))
@@ -427,13 +554,14 @@ func firstErrorLine(out string, exitCode int) string {
 	for _, l := range strings.Split(out, "\n") {
 		low := strings.ToLower(l)
 		if strings.Contains(low, "error:") || strings.Contains(low, "failed") || strings.Contains(low, "fatal:") {
-			clean := runner.CleanActivityLine(l)
+			clean := runner.CleanActivityLine(runner.RedactSecrets(l))
 			if i := strings.Index(strings.ToLower(clean), "error:"); i >= 0 {
 				clean = strings.TrimSpace(clean[i+6:])
 			}
+			clean = runner.RedactSecrets(clean)
 			if clean != "" {
-				if len(clean) > 120 {
-					clean = clean[:120]
+				if runes := []rune(clean); len(runes) > 120 {
+					clean = string(runes[:120])
 				}
 				return clean
 			}
@@ -501,26 +629,21 @@ func isDigits(s string) bool {
 	return true
 }
 
-func hasJSONDeps(path string) bool {
-	data, err := os.ReadFile(path)
-	if err != nil {
+func hasJSONObjectKey(path, key string) bool {
+	data, ok := readBoundedRegularFile(path, 256*1024)
+	if !ok {
 		return false
 	}
-	var p struct {
-		Dependencies map[string]interface{} `json:"dependencies"`
-	}
-	return json.Unmarshal(data, &p) == nil && len(p.Dependencies) > 0
-}
-
-func hasJSONRequire(path string) bool {
-	data, err := os.ReadFile(path)
-	if err != nil {
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(data, &doc) != nil {
 		return false
 	}
-	var p struct {
-		Require map[string]interface{} `json:"require"`
+	raw, ok := doc[key]
+	if !ok {
+		return false
 	}
-	return json.Unmarshal(data, &p) == nil && len(p.Require) > 0
+	var entries map[string]json.RawMessage
+	return json.Unmarshal(raw, &entries) == nil && len(entries) > 0
 }
 
 // CompareSemver compares dot-separated numeric versions (e.g. "v24.21.0" vs "v24.22.1", "3.7.7" vs "3.10.0").

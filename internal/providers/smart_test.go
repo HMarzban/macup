@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/HMarzban/macup/internal/config"
-	"github.com/HMarzban/macup/internal/runner"
 )
 
 func TestResolveNVMDefaultAndLocalNPM(t *testing.T) {
@@ -145,10 +144,10 @@ func TestEscapeGoModulePathAndPrivate(t *testing.T) {
 	if got := escapeGoModulePath("github.com/Azure/azure-sdk"); got != "github.com/!azure/azure-sdk" {
 		t.Errorf("escapeGoModulePath = %q", got)
 	}
-	if !isGoPrivate("github.com/mycorp/tool", "github.com/mycorp/*,gitlab.internal") {
+	if !MatchGoPrivatePatterns("github.com/mycorp/tool", "github.com/mycorp/*,gitlab.internal") {
 		t.Errorf("expected private match")
 	}
-	if isGoPrivate("golang.org/x/tools", "github.com/mycorp/*") {
+	if MatchGoPrivatePatterns("golang.org/x/tools", "github.com/mycorp/*") {
 		t.Errorf("unexpected private match for golang.org/x/tools")
 	}
 }
@@ -177,21 +176,13 @@ func TestParseLegacyBrewJWS(t *testing.T) {
 	}
 }
 
-type emptyEnvRunner struct{}
-
-func (emptyEnvRunner) Run(_ context.Context, _ runner.CmdSpec) runner.Result {
-	return runner.Result{ExitCode: 1}
-}
-func (emptyEnvRunner) LookPath(_ string) (string, error) { return "", os.ErrNotExist }
-func (emptyEnvRunner) BaseEnv() []string                 { return nil }
-
 func TestBuildStepsWithoutHomebrewOrOptionalTools(t *testing.T) {
 	cfg := config.Default()
 	cfg.NVMDir = filepath.Join(t.TempDir(), "no-nvm")
 	cfg.ZSHDir = filepath.Join(t.TempDir(), "no-omz")
 	cfg.AutoDiscoverEcosystems = false
 
-	steps, _ := BuildSteps(context.Background(), cfg, emptyEnvRunner{}, nil)
+	steps, _ := BuildSteps(context.Background(), cfg, emptyRunner(), nil)
 	ids := make(map[string]bool)
 	for _, st := range steps {
 		ids[st.ID] = true

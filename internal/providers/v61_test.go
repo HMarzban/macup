@@ -8,30 +8,8 @@ import (
 
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
-	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 )
-
-type v61MockRunner struct {
-	runFn  func(spec runner.CmdSpec) runner.Result
-	lookFn func(file string) (string, error)
-}
-
-func (m *v61MockRunner) Run(_ context.Context, spec runner.CmdSpec) runner.Result {
-	if m.runFn != nil {
-		return m.runFn(spec)
-	}
-	return runner.Result{}
-}
-
-func (m *v61MockRunner) LookPath(file string) (string, error) {
-	if m.lookFn != nil {
-		return m.lookFn(file)
-	}
-	return "/usr/bin/" + file, nil
-}
-
-func (m *v61MockRunner) BaseEnv() []string { return nil }
 
 func TestV61MinMacOSExtractionAndComparison(t *testing.T) {
 	// Symbol codenames (including macOS 15 -> 26 Tahoe -> 27 Golden Gate jump)
@@ -172,11 +150,7 @@ func TestV61CustomStepRequiresAndInterval(t *testing.T) {
 	cfg.StateDir = tmp
 	cfg.LogDir = tmp
 	store := state.NewStore(tmp, tmp, 10, 10)
-	missingRunner := &v61MockRunner{
-		lookFn: func(file string) (string, error) {
-			return "", context.DeadlineExceeded
-		},
-	}
+	missingRunner := &ecoMockRunner{}
 	if st.Detect == nil || st.Detect(context.Background(), missingRunner, cfg) {
 		t.Fatal("expected custom step Detect() to return false when Requires binary is absent")
 	}
@@ -188,7 +162,7 @@ func TestV61CustomStepRequiresAndInterval(t *testing.T) {
 	}
 	ds.CustomStepLastRun = map[string]time.Time{"my-tool": time.Now().Add(-1 * time.Hour)}
 	_ = store.SaveDaemonState(ds)
-	okRunner := &v61MockRunner{}
+	okRunner := &ecoMockRunner{allFound: true}
 	rec := engine.Execute(context.Background(), engine.Options{
 		Steps:    []*engine.Step{st},
 		Selected: map[string]bool{st.ID: true},

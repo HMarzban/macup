@@ -17,9 +17,9 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 )
 
-var reReclaimed = regexp.MustCompile(`(?i)(?:reclaimed space|total):\s*([0-9.]+)\s*([TGMK]?i?B)`)
+var reReclaimed = regexp.MustCompile(`(?i)(?:(?:reclaimed space|total):|(?:reclaimed|freed)\s*:?)\s*([0-9.]+)\s*([TGMK]?i?B)`)
 
-// ParseReclaimedKiB extracts reclaimed bytes in KiB from Docker / BuildKit output.
+// ParseReclaimedKiB extracts reclaimed bytes in KiB from Docker / BuildKit / pnpm output.
 func ParseReclaimedKiB(out string) int64 {
 	m := reReclaimed.FindStringSubmatch(out)
 	if len(m) != 3 {
@@ -63,10 +63,36 @@ func FormatKiB(kib int64) string {
 }
 
 const (
-	goCacheMinCleanKiB  = 1024 * 1024 // 1 GiB: keep warm build caches below threshold
-	npmCacheMinCleanKiB = 256 * 1024  // 256 MiB: keep warm npm cache below threshold
-	npxMaxAge           = 14 * 24 * time.Hour
+	goCacheMinCleanKiB   = 1024 * 1024 // 1 GiB: keep warm build caches below threshold
+	npmCacheMinCleanKiB  = 256 * 1024  // 256 MiB: keep warm npm cache below threshold
+	bunCacheMinCleanKiB  = 256 * 1024  // 256 MiB: keep warm bun cache below threshold
+	yarnCacheMinCleanKiB = 256 * 1024  // 256 MiB: keep warm Yarn v1 cache below threshold
+	npxMaxAge            = 14 * 24 * time.Hour
 )
+
+func cleanSizedCache(
+	ctx context.Context,
+	sc *engine.StepContext,
+	cacheDir string,
+	minKiB int64,
+	warmLabel, thresholdLabel, failNote string,
+	preCheck func() bool,
+	spec runner.CmdSpec,
+) (bool, int64, string) {
+	before := dirSizeKiB(cacheDir)
+	if before < minKiB {
+		return false, 0, fmt.Sprintf("%s %s (<%s, kept warm)", warmLabel, FormatKiB(before), thresholdLabel)
+	}
+	if preCheck != nil && !preCheck() {
+		return false, 0, ""
+	}
+	res := sc.RunCmd(ctx, spec)
+	after := dirSizeKiB(cacheDir)
+	if res.ExitCode != 0 {
+		return false, 0, failNote
+	}
+	return true, max64(0, before-after), ""
+}
 
 func housekeepingStep(brew *BrewEnv, allUpDeps []string) *engine.Step {
 	return &engine.Step{
@@ -75,10 +101,11 @@ func housekeepingStep(brew *BrewEnv, allUpDeps []string) *engine.Step {
 		ShortName: "Housekeeping",
 		Lane:      state.LaneWrapup,
 		DependsOn: allUpDeps,
+		LocalOnly: true,
 		Autonomy:  engine.AutonomyInteractiveOnly,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if sc.DryRun {
-				sc.OK("Would clean stale caches (npm >=256MB, npx >14d, uv, go >=1GB, nvm, docker/podman >7d, backups)")
+				sc.OK("Would clean stale caches (npm/bun/yarn v1 >=256MB, npx >14d, pnpm, uv, conda, go >=1GB, nvm, docker/podman >7d, backups)")
 				sc.SetHeadline("skipped (dry-run)")
 				return
 			}
@@ -92,22 +119,30 @@ func housekeepingStep(brew *BrewEnv, allUpDeps []string) *engine.Step {
 			hasHome := homeErr == nil && filepath.IsAbs(home)
 			var jobs []cleanJob
 
-			if brew != nil && hasHome {
-				if _, err := os.Stat(brew.NPM); err == nil {
+			if hasHome {
+				npmBin, hasNPM := resolveNPMBin(sc.Runner, sc.Config, brew)
+				if !hasNPM && brew != nil && brew.NPM != "" {
+					if _, err := os.Stat(brew.NPM); err == nil {
+						npmBin, hasNPM = brew.NPM, true
+					}
+				}
+				if !hasNPM {
+					if p, ok := resolveUserToolBin(sc.Runner, "npm", ".volta/bin/npm"); ok {
+						npmBin, hasNPM = p, true
+					}
+				}
+				if hasNPM {
 					jobs = append(jobs, cleanJob{
 						name: "npm",
 						run: func(ctx context.Context) (bool, int64, string) {
-							cacheDir := filepath.Join(home, ".npm", "_cacache")
-							before := dirSizeKiB(cacheDir)
-							if before < npmCacheMinCleanKiB {
-								return false, 0, fmt.Sprintf("npm cache %s (<256 MB, kept warm)", FormatKiB(before))
-							}
-							res := sc.RunCmd(ctx, runner.CmdSpec{Name: brew.NPM, Args: []string{"cache", "clean", "--force"}, Timeout: 60 * time.Second})
-							after := dirSizeKiB(cacheDir)
-							if res.ExitCode != 0 {
-								return false, 0, "npm cache clean failed"
-							}
-							return true, max64(0, before-after), ""
+							return cleanSizedCache(ctx, sc, filepath.Join(home, ".npm", "_cacache"),
+								npmCacheMinCleanKiB, "npm cache", "256 MB", "npm cache clean failed", nil,
+								runner.CmdSpec{
+									Name:    npmBin,
+									Args:    []string{"cache", "clean", "--force"},
+									Env:     withPrependPath(sc.Runner, filepath.Dir(npmBin)),
+									Timeout: 60 * time.Second,
+								})
 						},
 					})
 				}
@@ -132,11 +167,76 @@ func housekeepingStep(brew *BrewEnv, allUpDeps []string) *engine.Step {
 				}
 			}
 
+			if _, err := sc.Runner.LookPath("pnpm"); err == nil {
+				if findPNPMStoreDir(home) != "" {
+					jobs = append(jobs, cleanJob{
+						name: "pnpm store",
+						run: func(ctx context.Context) (bool, int64, string) {
+							res := sc.RunCmd(ctx, runner.CmdSpec{
+								Name:    "pnpm",
+								Args:    []string{"store", "prune"},
+								Env:     nonInteractiveEnv(),
+								Timeout: 60 * time.Second,
+							})
+							if res.ExitCode != 0 {
+								return false, 0, "pnpm store prune failed (harmless)"
+							}
+							return true, ParseReclaimedKiB(res.Output), ""
+						},
+					})
+				}
+			}
+
+			if bunDir := bunInstallDir(); bunDir != "" {
+				if bunBin, ok := resolveUserToolBin(sc.Runner, "bun", filepath.Join(bunDir, "bin", "bun")); ok {
+					cacheDir := filepath.Join(bunDir, "install", "cache")
+					if st, err := os.Stat(cacheDir); err == nil && st.IsDir() {
+						jobs = append(jobs, cleanJob{
+							name: "bun cache",
+							run: func(ctx context.Context) (bool, int64, string) {
+								return cleanSizedCache(ctx, sc, cacheDir,
+									bunCacheMinCleanKiB, "bun cache", "256 MB", "bun cache clean failed (harmless)", nil,
+									runner.CmdSpec{
+										Name:    bunBin,
+										Args:    []string{"pm", "cache", "rm"},
+										Env:     nonInteractiveEnv(),
+										Timeout: 60 * time.Second,
+									})
+							},
+						})
+					}
+				}
+			}
+
+			if hasHome {
+				if yarnBin, ok := resolveUserToolBin(sc.Runner, "yarn"); ok {
+					cacheDir := filepath.Join(home, "Library", "Caches", "Yarn")
+					if st, err := os.Stat(cacheDir); err == nil && st.IsDir() {
+						jobs = append(jobs, cleanJob{
+							name: "Yarn v1 cache",
+							run: func(ctx context.Context) (bool, int64, string) {
+								return cleanSizedCache(ctx, sc, cacheDir,
+									yarnCacheMinCleanKiB, "Yarn cache", "256 MB", "yarn cache clean failed (harmless)",
+									func() bool {
+										return strings.HasPrefix(probeToolVersion(ctx, sc.Runner, yarnBin, nil), "1.")
+									},
+									runner.CmdSpec{
+										Name:    yarnBin,
+										Args:    []string{"cache", "clean"},
+										Env:     nonInteractiveEnv(),
+										Timeout: 60 * time.Second,
+									})
+							},
+						})
+					}
+				}
+			}
+
 			if _, err := sc.Runner.LookPath("uv"); err == nil {
 				jobs = append(jobs, cleanJob{
 					name: "uv",
 					run: func(ctx context.Context) (bool, int64, string) {
-						if sc.Runner.Run(ctx, runner.CmdSpec{Name: "pgrep", Args: []string{"-xq", "uv"}, Timeout: 3 * time.Second}).ExitCode == 0 {
+						if sc.Runner.Run(ctx, runner.CmdSpec{Name: "/usr/bin/pgrep", Args: []string{"-xq", "uv"}, Timeout: 3 * time.Second}).ExitCode == 0 {
 							return false, 0, "uv cache not pruned: uv is in use by another program (harmless, skipped)"
 						}
 						res := sc.RunCmd(ctx, runner.CmdSpec{
@@ -155,34 +255,46 @@ func housekeepingStep(brew *BrewEnv, allUpDeps []string) *engine.Step {
 				})
 			}
 
-			if _, err := sc.Runner.LookPath("go"); err == nil {
+			if inst, ok := detectCondaInstall(sc.Runner, brew, true); ok {
+				jobs = append(jobs, cleanJob{
+					name: "conda tarballs",
+					run: func(ctx context.Context) (bool, int64, string) {
+						before := dirSizeKiB(inst.pkgsDir)
+						env := nonInteractiveEnv("CONDA_ALWAYS_YES=true", "MAMBA_ROOT_PREFIX="+inst.prefix)
+						res := sc.RunCmd(ctx, runner.CmdSpec{
+							Name:    inst.binPath,
+							Args:    []string{"clean", "--tarballs", "--yes", "--quiet"},
+							Env:     env,
+							Timeout: 60 * time.Second,
+						})
+						if res.ExitCode != 0 {
+							return false, 0, "conda clean failed (harmless)"
+						}
+						return true, max64(0, before-dirSizeKiB(inst.pkgsDir)), ""
+					},
+				})
+			}
+
+			if goBin, ok := resolveUserToolBin(sc.Runner, "go", "/usr/local/go/bin/go"); ok {
 				jobs = append(jobs, cleanJob{
 					name: "Go build",
 					run: func(ctx context.Context) (bool, int64, string) {
-						cacheDir := firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "go", Args: []string{"env", "GOCACHE"}, Timeout: 5 * time.Second}).Output)
-						before := dirSizeKiB(cacheDir)
-						if before < goCacheMinCleanKiB {
-							return false, 0, fmt.Sprintf("Go build cache %s (<1 GB, kept warm)", FormatKiB(before))
-						}
-						res := sc.RunCmd(ctx, runner.CmdSpec{Name: "go", Args: []string{"clean", "-cache"}, Timeout: 60 * time.Second})
-						after := dirSizeKiB(cacheDir)
-						return res.ExitCode == 0, max64(0, before-after), ""
+						cacheDir := firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: goBin, Args: []string{"env", "GOCACHE"}, Timeout: 5 * time.Second}).Output)
+						return cleanSizedCache(ctx, sc, cacheDir,
+							goCacheMinCleanKiB, "Go build cache", "1 GB", "", nil,
+							runner.CmdSpec{Name: goBin, Args: []string{"clean", "-cache"}, Timeout: 60 * time.Second})
 					},
 				})
 			}
 
 			nvmSh := filepath.Join(sc.Config.NVMDir, "nvm.sh")
-			if _, err := os.Stat(nvmSh); err == nil {
+			if safeNvmSh, ok := resolveSafeNVMScript(nvmSh, sc.Config.NVMDir); ok {
 				jobs = append(jobs, cleanJob{
 					name: "nvm",
 					run: func(ctx context.Context) (bool, int64, string) {
 						cacheDir := filepath.Join(sc.Config.NVMDir, ".cache")
 						before := dirSizeKiB(cacheDir)
-						res := sc.RunCmd(ctx, runner.CmdSpec{
-							Name:    "/bin/bash",
-							Args:    []string{"-c", `export NVM_DIR="$1"; . "$2" --no-use; nvm cache clear`, "_", sc.Config.NVMDir, nvmSh},
-							Timeout: 30 * time.Second,
-						})
+						res := sc.RunCmd(ctx, nvmCmdSpec(sc.Config.NVMDir, safeNvmSh, "nvm cache clear", 30*time.Second))
 						after := dirSizeKiB(cacheDir)
 						return res.ExitCode == 0, max64(0, before-after), ""
 					},
@@ -190,31 +302,27 @@ func housekeepingStep(brew *BrewEnv, allUpDeps []string) *engine.Step {
 			}
 
 			if !sc.Config.SkipDocker && (sc.Shared.IsDockerUp() || dockerUp(ctx, sc.Runner)) {
-				rt := DetectDockerRuntime(sc.Runner)
-				cli := rt.CLI
-				if cli == "" {
-					cli = "docker"
-				}
+				cli := effectiveContainerCLI(sc.Runner)
 				label := "Docker"
 				if cli == "podman" {
 					label = "Podman"
 				}
-				jobs = append(jobs,
-					cleanJob{
-						name: label + " images (>7d)",
-						run: func(ctx context.Context) (bool, int64, string) {
-							res := sc.RunCmd(ctx, runner.CmdSpec{Name: cli, Args: []string{"image", "prune", "-f", "--filter", "until=168h"}, Timeout: 60 * time.Second})
-							return res.ExitCode == 0, ParseReclaimedKiB(res.Output), ""
-						},
+				jobs = append(jobs, cleanJob{
+					name: label + " images (>7d)",
+					run: func(ctx context.Context) (bool, int64, string) {
+						res := sc.RunCmd(ctx, runner.CmdSpec{Name: cli, Args: []string{"image", "prune", "-f", "--filter", "until=168h"}, Timeout: 60 * time.Second})
+						return res.ExitCode == 0, ParseReclaimedKiB(res.Output), ""
 					},
-					cleanJob{
+				})
+				if cli != "podman" {
+					jobs = append(jobs, cleanJob{
 						name: label + " build (>7d)",
 						run: func(ctx context.Context) (bool, int64, string) {
 							res := sc.RunCmd(ctx, runner.CmdSpec{Name: cli, Args: []string{"builder", "prune", "-f", "--filter", "until=168h"}, Timeout: 120 * time.Second})
 							return res.ExitCode == 0, ParseReclaimedKiB(res.Output), ""
 						},
-					},
-				)
+					})
+				}
 			}
 
 			if sc.Config.AutoRemoveOrphans && brew != nil {
@@ -425,4 +533,27 @@ func max64(a, b int64) int64 {
 		return a
 	}
 	return b
+}
+
+func findPNPMStoreDir(home string) string {
+	var dirs []string
+	if sd := strings.TrimSpace(os.Getenv("PNPM_STORE_DIR")); sd != "" && filepath.IsAbs(sd) {
+		dirs = append(dirs, filepath.Clean(sd))
+	}
+	if ph := strings.TrimSpace(os.Getenv("PNPM_HOME")); ph != "" && filepath.IsAbs(ph) {
+		dirs = append(dirs, filepath.Join(filepath.Clean(ph), "store"))
+	}
+	if home != "" && filepath.IsAbs(home) {
+		dirs = append(dirs,
+			filepath.Join(home, "Library", "pnpm", "store"),
+			filepath.Join(home, ".local", "share", "pnpm", "store"),
+			filepath.Join(home, ".pnpm-store"),
+		)
+	}
+	for _, d := range dirs {
+		if st, err := os.Stat(d); err == nil && st.IsDir() {
+			return d
+		}
+	}
+	return ""
 }
