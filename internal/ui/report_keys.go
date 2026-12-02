@@ -11,6 +11,7 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 func moveCursor(cur *int, count int, key string) bool {
@@ -45,6 +46,33 @@ func moveCursor(cur *int, count int, key string) bool {
 	return false
 }
 
+func scrollOffset(scroll *int, maxOff, pageStep int, key string) bool {
+	if maxOff < 0 {
+		maxOff = 0
+	}
+	switch key {
+	case "up", "k":
+		*scroll = maxInt(0, minInt(*scroll, maxOff)-1)
+		return true
+	case "down", "j":
+		*scroll = minInt(maxOff, maxInt(0, *scroll)+1)
+		return true
+	case "pgup", "ctrl+u":
+		*scroll = maxInt(0, minInt(*scroll, maxOff)-pageStep)
+		return true
+	case "pgdown", "ctrl+d":
+		*scroll = minInt(maxOff, maxInt(0, *scroll)+pageStep)
+		return true
+	case "g", "home":
+		*scroll = 0
+		return true
+	case "G", "end":
+		*scroll = maxOff
+		return true
+	}
+	return false
+}
+
 func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "q", "ctrl+c":
@@ -56,9 +84,10 @@ func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.searchIn.SetValue("")
 			m.rebuildChangeRows()
 			m.recomputeLogMatches()
+			m.clampAppsCursor()
 			return m, nil
 		}
-		if m.activeTab == tabApps && len(m.appsSelected) > 0 {
+		if m.activeTab == tabApps && len(m.selectedAppTargets()) > 0 {
 			m.appsSelected = make(map[string]bool)
 			return m, m.setToast("Cleared app selection", false)
 		}
@@ -136,6 +165,12 @@ func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			})
 		}
 		return m, nil
+	case "x", "X":
+		if m.actions.CanRelaunch {
+			m.openRelaunchConfirm()
+			return m, nil
+		}
+		return m, nil
 	}
 
 	switch m.activeTab {
@@ -182,26 +217,13 @@ func (m ReportModel) buildDeferredConfirm(it AttentionItem) (confirmState, bool)
 
 func (m ReportModel) handleOverviewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	bodyH := m.bodyHeight()
-	totalLines := len(m.overviewLines(ShellWidth(m.width), bodyH))
-	maxOff := maxInt(0, totalLines-bodyH)
+	maxOff := maxInt(0, len(m.overviewLines(ShellWidth(m.width), bodyH))-bodyH)
+	key := msg.String()
+	if scrollOffset(&m.overScroll, maxOff, 8, key) {
+		return m, nil
+	}
 
-	switch msg.String() {
-	case "up", "k":
-		if m.overScroll > 0 {
-			m.overScroll--
-		}
-	case "down", "j":
-		if m.overScroll < maxOff {
-			m.overScroll++
-		}
-	case "pgup", "ctrl+u":
-		m.overScroll = maxInt(0, m.overScroll-8)
-	case "pgdown", "ctrl+d":
-		m.overScroll = minInt(maxOff, m.overScroll+8)
-	case "g", "home":
-		m.overScroll = 0
-	case "G", "end":
-		m.overScroll = maxOff
+	switch key {
 	case "enter", " ":
 		if m.digest.UnresolvedAttn > 0 {
 			return m, m.switchTab(tabAttention)
@@ -226,14 +248,7 @@ func (m ReportModel) handleOverviewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "U":
 		return m, m.triggerBatchCachedConfirm()
 	case "R":
-		ids := m.retryableStepIDs()
-		if len(ids) > 0 && m.actions.BuildRetryExec != nil {
-			m.confirm = confirmState{
-				kind:    confirmRetryAll,
-				prompt:  fmt.Sprintf("Retry %d steps (%s)?  [y] run now  [n/Esc] cancel", len(ids), strings.Join(ids, ", ")),
-				stepIDs: ids,
-			}
-		}
+		return m, m.triggerRetryAllConfirm(false)
 	}
 	return m, nil
 }
@@ -254,20 +269,10 @@ func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	viewH := maxInt(1, m.bodyHeight()-3)
 	if m.digest.TotalChanges == 0 {
 		maxOff := maxInt(0, len(m.digest.AllCurrent)+4-viewH)
-		switch key {
-		case "up", "k":
-			m.chgScroll = maxInt(0, m.chgScroll-1)
-		case "down", "j":
-			m.chgScroll = minInt(maxOff, m.chgScroll+1)
-		case "pgup", "ctrl+u":
-			m.chgScroll = maxInt(0, m.chgScroll-8)
-		case "pgdown", "ctrl+d":
-			m.chgScroll = minInt(maxOff, m.chgScroll+8)
-		case "g", "home":
-			m.chgScroll = 0
-		case "G", "end":
-			m.chgScroll = maxOff
-		case "b":
+		if scrollOffset(&m.chgScroll, maxOff, 8, key) {
+			return m, nil
+		}
+		if key == "b" {
 			m.openRollbackInspector("")
 		}
 		return m, nil
@@ -323,8 +328,14 @@ func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "b":
 		filterPkg := ""
-		if m.chgCursor >= 0 && m.chgCursor < len(m.chgRows) && !m.chgRows[m.chgCursor].isGroup {
-			filterPkg = m.chgRows[m.chgCursor].change.Name
+		if m.chgCursor >= 0 && m.chgCursor < len(m.chgRows) {
+			r := m.chgRows[m.chgCursor]
+			if changeKindForGroup(r.group) == "" {
+				return m, m.setToast("Offline rollback covers Homebrew formulae & pure-.app casks only", true)
+			}
+			if !r.isGroup {
+				filterPkg = r.change.Name
+			}
 		}
 		m.openRollbackInspector(filterPkg)
 	case "y":
@@ -338,9 +349,10 @@ func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	items := m.visibleAttentionItems()
 	key := msg.String()
-	viewH := maxInt(1, m.bodyHeight()-3)
+	viewH := maxInt(4, m.bodyHeight()-CardChromeRows(m.theme))
+	listH, _ := m.attentionListHeight(viewH)
 	if moveCursor(&m.attnCursor, len(items), key) {
-		m.attnScroll = keepCursorVisible(m.attnCursor, m.attnScroll, viewH)
+		m.attnScroll = keepCursorVisible(m.attnCursor, m.attnScroll, maxInt(1, listH-1))
 		return m, nil
 	}
 	// Z toggles showing snoozed items dimmed (works even when all active items are snoozed!).
@@ -356,9 +368,15 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "U" {
 		return m, m.triggerBatchCachedConfirm()
 	}
+	if key == "R" {
+		return m, m.triggerRetryAllConfirm(false)
+	}
+	if m.attnCursor < 0 || m.attnCursor >= len(items) {
+		return m, nil
+	}
+	it := items[m.attnCursor]
 
-	if (key == "enter" || key == " ") && m.attnCursor >= 0 && m.attnCursor < len(items) {
-		it := items[m.attnCursor]
+	if key == "enter" || key == " " {
 		if !it.Resolved {
 			switch {
 			case it.TeamIDMismatch && it.AutoRolledBack && m.actions.LoadRollbacks != nil:
@@ -385,125 +403,93 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch key {
 	case "b":
-		if m.attnCursor >= 0 && m.attnCursor < len(items) {
-			it := items[m.attnCursor]
-			if it.AutoRolledBack && m.actions.LoadRollbacks != nil {
-				m.openRollbackInspector(fallbackStr(it.PackageName, it.HomebrewCask))
-			}
+		if it.AutoRolledBack && m.actions.LoadRollbacks != nil {
+			m.openRollbackInspector(fallbackStr(it.PackageName, it.HomebrewCask))
 		}
 	case "a":
-		if m.attnCursor >= 0 && m.attnCursor < len(items) {
-			it := items[m.attnCursor]
-			if it.Kind == AttnSparkle && it.HomebrewCask != "" && !it.Resolved {
-				m.confirm = confirmState{
-					kind:     confirmAdopt,
-					appName:  it.AppName,
-					cask:     it.HomebrewCask,
-					outdated: true,
-					prompt:   fmt.Sprintf("Adopt %s (%s)?  [y] --adopt  [f] --force (upgrade)  [n/Esc] cancel", it.AppName, it.HomebrewCask),
+		if it.Kind == AttnSparkle && it.HomebrewCask != "" && !it.Resolved {
+			if len(m.appsRunning) == 0 {
+				if running := m.detectRunningApps(); running != nil {
+					m.appsRunning = running
 				}
 			}
+			m.confirm = m.buildSingleAdoptConfirm(AdoptTarget{
+				AppName:  it.AppName,
+				Cask:     it.HomebrewCask,
+				Path:     m.appPathFor(it.HomebrewCask, it.AppName),
+				Outdated: true,
+			})
 		}
 	case "u":
-		if m.attnCursor >= 0 && m.attnCursor < len(items) {
-			it := items[m.attnCursor]
-			pkg := fallbackStr(it.PackageName, it.HomebrewCask)
-			if it.canDirectUpgrade() {
-				if m.actions.BuildDeferredItemUpgradeExec == nil && m.actions.BuildDeferredUpgradeExec == nil {
-					if it.PackageKind == "formula" {
-						return m, m.setToast("Run: brew upgrade "+pkg, false)
-					}
-					return m, m.setToast("Run: brew upgrade --cask "+pkg, false)
+		pkg := fallbackStr(it.PackageName, it.HomebrewCask)
+		if it.canDirectUpgrade() {
+			if m.actions.BuildDeferredItemUpgradeExec == nil && m.actions.BuildDeferredUpgradeExec == nil {
+				if it.PackageKind == "formula" {
+					return m, m.setToast("Run: brew upgrade "+pkg, false)
 				}
-				if cs, ok := m.buildDeferredConfirm(it); ok {
-					m.confirm = cs
-				}
+				return m, m.setToast("Run: brew upgrade --cask "+pkg, false)
+			}
+			if cs, ok := m.buildDeferredConfirm(it); ok {
+				m.confirm = cs
 			}
 		}
 	case "m":
-		if m.attnCursor >= 0 && m.attnCursor < len(items) {
-			it := items[m.attnCursor]
-			if it.MDMManaged {
-				return m, m.setToast("Managed by MDM/IT — migration disabled", false)
-			}
-			if it.Resolved {
-				return m, nil
-			}
-			return m, m.triggerMigrateConfirm(it)
+		if it.MDMManaged {
+			return m, m.setToast("Managed by MDM/IT — migration disabled", false)
 		}
+		if it.Resolved {
+			return m, nil
+		}
+		return m, m.triggerMigrateConfirm(it)
 	case "z":
-		if m.attnCursor >= 0 && m.attnCursor < len(items) {
-			it := items[m.attnCursor]
-			if it.RuleKey == "" {
-				return m, m.setToast("This item cannot be snoozed", true)
-			}
-			pkg := fallbackStr(it.PackageName, fallbackStr(it.HomebrewCask, it.AppName))
-			kind := fallbackStr(it.PackageKind, "pkg")
-			return m, m.startSnoozeAction(kind, pkg, it.NewVer, fallbackStr(it.AppName, pkg))
+		if it.RuleKey == "" {
+			return m, m.setToast("This item cannot be snoozed", true)
 		}
+		pkg := fallbackStr(it.PackageName, fallbackStr(it.HomebrewCask, it.AppName))
+		kind := fallbackStr(it.PackageKind, "pkg")
+		return m, m.startSnoozeAction(kind, pkg, it.NewVer, fallbackStr(it.AppName, pkg))
 	case "t":
-		if m.attnCursor >= 0 && m.attnCursor < len(items) {
-			it := items[m.attnCursor]
-			if it.MDMManaged {
-				return m, m.setToast("Managed by MDM/IT — auto-policy disabled", false)
-			}
-			if it.RuleKey == "" {
-				return m, m.setToast("Auto-policy is available on packages and apps", true)
-			}
-			pkg := fallbackStr(it.PackageName, fallbackStr(it.HomebrewCask, it.AppName))
-			kind := fallbackStr(it.PackageKind, "pkg")
-			return m, m.cyclePolicyAction(kind, pkg, fallbackStr(it.AppName, pkg))
+		if it.MDMManaged {
+			return m, m.setToast("Managed by MDM/IT — auto-policy disabled", false)
 		}
+		if it.RuleKey == "" {
+			return m, m.setToast("Auto-policy is available on packages and apps", true)
+		}
+		pkg := fallbackStr(it.PackageName, fallbackStr(it.HomebrewCask, it.AppName))
+		kind := fallbackStr(it.PackageKind, "pkg")
+		return m, m.cyclePolicyAction(kind, pkg, fallbackStr(it.AppName, pkg))
 	case "p":
-		if m.attnCursor >= 0 && m.attnCursor < len(items) {
-			it := items[m.attnCursor]
-			if it.MDMManaged {
-				return m, m.setToast("Managed by MDM/IT — already excluded from upgrades", false)
-			}
-			if it.RuleKey == "" {
-				return m, m.setToast("Nothing pin-able selected", true)
-			}
-			pkg := fallbackStr(it.PackageName, fallbackStr(it.HomebrewCask, it.AppName))
-			kind := fallbackStr(it.PackageKind, "cask")
-			grp := "Casks"
-			if kind == "formula" {
-				grp = "Formulae"
-			} else if kind == "app" {
-				grp = "Apps"
-			}
-			return m, m.startUnifiedPinPrompt(kind, grp, pkg)
+		if it.MDMManaged {
+			return m, m.setToast("Managed by MDM/IT — already excluded from upgrades", false)
 		}
+		if it.RuleKey == "" {
+			return m, m.setToast("Nothing pin-able selected", true)
+		}
+		pkg := fallbackStr(it.PackageName, fallbackStr(it.HomebrewCask, it.AppName))
+		kind := fallbackStr(it.PackageKind, "cask")
+		grp := "Casks"
+		if kind == "formula" {
+			grp = "Formulae"
+		} else if kind == "app" {
+			grp = "Apps"
+		}
+		return m, m.startUnifiedPinPrompt(kind, grp, pkg)
 	case "r":
-		if m.attnCursor >= 0 && m.attnCursor < len(items) {
-			it := items[m.attnCursor]
-			if it.StepID != "" && m.actions.BuildRetryExec != nil {
-				prompt := fmt.Sprintf("Retry step '%s'?  [y] run now  [n/Esc] cancel", it.StepID)
-				if it.TeamIDMismatch {
-					prompt = "Signing identity changed! Verify vendor transfer before retrying!  [y] trust & retry  [n/Esc] cancel"
-				}
-				m.confirm = confirmState{
-					kind:    confirmRetry,
-					stepIDs: []string{it.StepID},
-					prompt:  prompt,
-				}
-			}
-		}
-	case "R":
-		ids := m.retryableStepIDs()
-		if len(ids) > 0 && m.actions.BuildRetryExec != nil {
+		if it.StepID != "" && m.actions.BuildRetryExec != nil {
+			prompt := m.formatSingleRetryPrompt(it.StepID, it.TeamIDMismatch)
 			m.confirm = confirmState{
-				kind:    confirmRetryAll,
-				stepIDs: ids,
-				prompt:  fmt.Sprintf("Retry %d steps (%s)?  [y] run now  [n/Esc] cancel", len(ids), strings.Join(ids, ", ")),
+				kind:    confirmRetry,
+				stepIDs: []string{it.StepID},
+				prompt:  prompt,
 			}
 		}
 	case "l":
-		if m.attnCursor >= 0 && m.attnCursor < len(items) && items[m.attnCursor].StepID != "" {
-			m.jumpToStepLogs(items[m.attnCursor].StepID)
+		if it.StepID != "" {
+			m.jumpToStepLogs(it.StepID)
 		}
 	case "y":
-		if m.attnCursor >= 0 && m.attnCursor < len(items) && len(items[m.attnCursor].FixCommands) > 0 {
-			cmd := items[m.attnCursor].FixCommands[0]
+		if len(it.FixCommands) > 0 {
+			cmd := it.FixCommands[0]
 			return m, copyToClipboardCmd(cmd, "✔ Copied fix command: "+cmd)
 		}
 	}
@@ -541,9 +527,8 @@ func (m ReportModel) filteredSteps() []state.StepRecord {
 func (m ReportModel) handleStepsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	steps := m.filteredSteps()
 	key := msg.String()
-	listH := maxInt(5, m.bodyHeight()-11)
 	if moveCursor(&m.stepCursor, len(steps), key) {
-		m.stepScroll = keepCursorVisible(m.stepCursor, m.stepScroll, listH)
+		m.syncStepScroll(steps)
 		return m, nil
 	}
 	switch key {
@@ -559,6 +544,7 @@ func (m ReportModel) handleStepsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.stepCursor >= 0 && m.stepCursor < len(steps) {
 			id := steps[m.stepCursor].ID
 			m.stepExpanded[id] = !m.stepExpanded[id]
+			m.syncStepScroll(steps)
 		}
 	case "l":
 		if m.stepCursor >= 0 && m.stepCursor < len(steps) {
@@ -570,7 +556,7 @@ func (m ReportModel) handleStepsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.confirm = confirmState{
 				kind:    confirmRetry,
 				stepIDs: []string{st.ID},
-				prompt:  fmt.Sprintf("Retry step '%s'?  [y] run now  [n/Esc] cancel", st.ID),
+				prompt:  m.formatSingleRetryPrompt(st.ID, false),
 			}
 		}
 	}
@@ -599,26 +585,13 @@ func (m *ReportModel) recomputeLogMatches() {
 
 func (m ReportModel) handleLogsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	lines := m.currentLogLines()
-	viewH := maxInt(1, m.bodyHeight()-2)
+	viewH := maxInt(4, m.bodyHeight()-CardChromeRows(m.theme))
 	maxOff := maxInt(0, len(lines)-viewH)
-	sideRows := maxInt(4, m.bodyHeight()-CardChromeRows(m.theme))
-	switch msg.String() {
-	case "up", "k":
-		if m.logScroll > 0 {
-			m.logScroll--
-		}
-	case "down", "j":
-		if m.logScroll < maxOff {
-			m.logScroll++
-		}
-	case "pgup", "ctrl+u":
-		m.logScroll = maxInt(0, m.logScroll-12)
-	case "pgdown", "ctrl+d":
-		m.logScroll = minInt(maxOff, m.logScroll+12)
-	case "g", "home":
-		m.logScroll = 0
-	case "G", "end":
-		m.logScroll = maxOff
+	key := msg.String()
+	if scrollOffset(&m.logScroll, maxOff, 12, key) {
+		return m, nil
+	}
+	switch key {
 	case "[":
 		if len(m.logStepList) > 0 {
 			if m.logStepIdx > 0 {
@@ -626,14 +599,14 @@ func (m ReportModel) handleLogsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			} else {
 				m.logStepIdx = len(m.logStepList) - 1
 			}
-			m.logSideScroll = keepCursorVisible(m.logStepIdx, m.logSideScroll, maxInt(1, sideRows-1))
+			m.logSideScroll = clampScroll(keepCursorVisible(m.logStepIdx, m.logSideScroll, viewH), len(m.logStepList), viewH)
 			m.logScroll = 0
 			m.recomputeLogMatches()
 		}
 	case "]":
 		if len(m.logStepList) > 0 {
 			m.logStepIdx = (m.logStepIdx + 1) % len(m.logStepList)
-			m.logSideScroll = keepCursorVisible(m.logStepIdx, m.logSideScroll, maxInt(1, sideRows-1))
+			m.logSideScroll = clampScroll(keepCursorVisible(m.logStepIdx, m.logSideScroll, viewH), len(m.logStepList), viewH)
 			m.logScroll = 0
 			m.recomputeLogMatches()
 		}
@@ -653,19 +626,147 @@ func (m ReportModel) handleLogsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m ReportModel) retryableStepIDs() []string {
-	seen := make(map[string]bool)
-	var ids []string
+// retryTargets partitions retryable AttentionItems into primary (fail/net) and all warn+fail step IDs,
+// excluding resolved, snoozed, TeamIDMismatch, deferred/Sparkle/macOS/reboot rows, and apps-audit.
+func (m ReportModel) retryTargets() (primary, allWarnFail []string, netOnly bool) {
+	teamBlocked := teamBlockedSteps(m.digest.AttentionItems)
+	seenPri, seenAll, seenNet := make(map[string]bool), make(map[string]bool), make(map[string]bool)
+	var netIDs, priIDs []string
+
 	for _, it := range m.digest.AttentionItems {
-		if it.Resolved || it.Snoozed || it.StepID == "" || it.StepID == "macos-updates" || it.StepID == "apps-audit" {
+		if it.Resolved || it.Snoozed || it.TeamIDMismatch ||
+			(it.Kind != AttnFail && it.Kind != AttnWarn) ||
+			it.StepID == "" || it.StepID == "apps-audit" || teamBlocked[it.StepID] {
 			continue
 		}
-		if !seen[it.StepID] {
-			seen[it.StepID] = true
-			ids = append(ids, it.StepID)
+		if !seenAll[it.StepID] {
+			seenAll[it.StepID] = true
+			allWarnFail = append(allWarnFail, it.StepID)
+		}
+		if it.ErrorTag == "net" && !seenNet[it.StepID] {
+			seenNet[it.StepID] = true
+			netIDs = append(netIDs, it.StepID)
+		}
+		if (it.Kind == AttnFail || it.ErrorTag == "net") && !seenPri[it.StepID] {
+			seenPri[it.StepID] = true
+			priIDs = append(priIDs, it.StepID)
 		}
 	}
-	return ids
+
+	if len(priIDs) > 0 {
+		return priIDs, allWarnFail, len(netIDs) > 0 && len(netIDs) == len(priIDs)
+	}
+	return allWarnFail, allWarnFail, false
+}
+
+func (m ReportModel) isDryRun() bool {
+	return m.rec != nil && m.rec.DryRun
+}
+
+func (m ReportModel) retryVerb() string {
+	if m.isDryRun() {
+		return "re-check"
+	}
+	return "retry"
+}
+
+func (m ReportModel) formatSingleRetryPrompt(stepID string, teamIDMismatch bool) string {
+	if teamIDMismatch {
+		if m.isDryRun() {
+			return fmt.Sprintf("Re-check step '%s' (dry-run; signing identity changed previously)?  [y] run now  [n/Esc] cancel", stepID)
+		}
+		return "Signing identity changed! Verify vendor transfer before retrying!  [y] trust & retry  [n/Esc] cancel"
+	}
+	if m.isDryRun() {
+		return fmt.Sprintf("Re-check step '%s' (dry-run)?  [y] run now  [n/Esc] cancel", stepID)
+	}
+	return fmt.Sprintf("Retry step '%s'?  [y] run now  [n/Esc] cancel", stepID)
+}
+
+func formatRetryConfirmPrompt(primary, altStepIDs []string, netOnly, dryRun bool, maxW int, ascii bool) string {
+	if maxW < 40 {
+		maxW = 40
+	}
+	suffix := "  [y] run now  [n/Esc] cancel"
+	shortSuffix := "  [y] run  [n] cancel"
+	if len(altStepIDs) > 0 {
+		suffix = fmt.Sprintf("  [y] run  [a] all %d warn+fail  [n/Esc] cancel", len(altStepIDs))
+		shortSuffix = "  [y] run  [a] all  [n] cancel"
+	}
+
+	noun := pluralStr(len(primary), "step", "steps")
+	if netOnly {
+		noun = pluralStr(len(primary), "net drop", "net drops")
+	} else if len(altStepIDs) > 0 {
+		noun = pluralStr(len(primary), "failed step", "failed steps")
+	}
+	lead := "Retry " + noun
+	if dryRun {
+		lead = "Re-check " + noun
+	}
+
+	if lipgloss.Width(lead+"?"+suffix) > maxW {
+		suffix = shortSuffix
+	}
+	if dryRun {
+		full := fmt.Sprintf("%s (dry-run: %s)?%s", lead, strings.Join(primary, ", "), suffix)
+		if lipgloss.Width(full) <= maxW {
+			return full
+		}
+		avail := maxW - lipgloss.Width(lead) - lipgloss.Width(" (dry-run: )?") - lipgloss.Width(suffix)
+		if avail >= 10 {
+			packed := oneLineItems(avail, primary, ascii)
+			cand := fmt.Sprintf("%s (dry-run: %s)?%s", lead, packed, suffix)
+			if lipgloss.Width(cand) <= maxW {
+				return cand
+			}
+		}
+		cand := lead + " (dry-run)?" + suffix
+		if lipgloss.Width(cand) <= maxW {
+			return cand
+		}
+		return lead + " (dry-run)?" + shortSuffix
+	}
+	full := fmt.Sprintf("%s (%s)?%s", lead, strings.Join(primary, ", "), suffix)
+	if lipgloss.Width(full) <= maxW {
+		return full
+	}
+	avail := maxW - lipgloss.Width(lead) - lipgloss.Width(suffix) - 4
+	if avail >= 10 {
+		packed := oneLineItems(avail, primary, ascii)
+		cand := fmt.Sprintf("%s (%s)?%s", lead, packed, suffix)
+		if lipgloss.Width(cand) <= maxW {
+			return cand
+		}
+	}
+	return lead + "?" + suffix
+}
+
+func (m *ReportModel) triggerRetryAllConfirm(showEmptyToast bool) tea.Cmd {
+	primary, allWarnFail, netOnly := m.retryTargets()
+	if len(primary) == 0 {
+		if showEmptyToast {
+			return m.setToast("No failed or retryable steps in this run", false)
+		}
+		return nil
+	}
+	if m.actions.BuildRetryExec == nil {
+		if showEmptyToast {
+			return m.setToast("Retry action unavailable in this mode", true)
+		}
+		return nil
+	}
+	var altIDs []string
+	if len(allWarnFail) > len(primary) {
+		altIDs = allWarnFail
+	}
+	m.confirm = confirmState{
+		kind:       confirmRetryAll,
+		stepIDs:    primary,
+		altStepIDs: altIDs,
+		prompt:     formatRetryConfirmPrompt(primary, altIDs, netOnly, m.isDryRun(), ShellWidth(m.width), m.theme.IsASCII()),
+	}
+	return nil
 }
 
 func (m ReportModel) openSoftwareUpdateCmd() tea.Cmd {

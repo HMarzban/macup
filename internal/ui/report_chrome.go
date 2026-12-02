@@ -17,9 +17,11 @@ type tabSpan struct {
 }
 
 type tabBarLayout struct {
-	tabLine  string
-	railLine string
-	spans    []tabSpan
+	tabLine       string
+	railLine      string
+	spans         []tabSpan
+	relaunchStart int
+	relaunchEnd   int
 }
 
 func (m ReportModel) computeTabBar(w int) tabBarLayout {
@@ -28,15 +30,7 @@ func (m ReportModel) computeTabBar(w int) tabBarLayout {
 
 	appsBadgeN := 0
 	if m.appsLoaded && len(m.appsList) > 0 {
-		outdatedN, unmanagedN := 0, 0
-		for _, a := range m.appsList {
-			if a.HomebrewCask == "" || !m.appsAdopted[a.HomebrewCask] {
-				unmanagedN++
-				if a.Outdated && !isAppMDM(a) {
-					outdatedN++
-				}
-			}
-		}
+		unmanagedN, _, outdatedN := m.appsCounts()
 		if outdatedN > 0 {
 			appsBadgeN = outdatedN
 		} else {
@@ -204,16 +198,38 @@ func (m ReportModel) computeTabBar(w int) tabBarLayout {
 
 	// Optional subtle right cue on the tab line when ample space remains (never causes wrap).
 	rightHint := ""
+	isRelaunchPill := false
 	if !m.viewingLatest {
 		rightHint = m.theme.RenderPill(fmt.Sprintf("RUN #%d · [7] switch", m.viewingRunNum), m.theme.PillSoftWarn)
 	} else if m.query != "" && !m.searching {
 		rightHint = m.theme.RenderPill(IconPrefix(ic.Search, ClipRunes(m.query, 18, ascii)), m.theme.PillInfo)
+	} else if m.actions.CanRelaunch {
+		if m.isDryRun() {
+			rightHint = m.theme.RenderPill("x update", m.theme.PillOK)
+		} else {
+			rightHint = m.theme.RenderPill("x run", m.theme.PillAction)
+		}
+		isRelaunchPill = true
 	}
-	if rightHint != "" && lipgloss.Width(tabLine)+lipgloss.Width(rightHint)+3 <= w {
-		tabLine = FitLineLeftRight(tabLine, rightHint, w)
+	relaunchStart, relaunchEnd := -1, -1
+	if rightHint != "" {
+		rw := lipgloss.Width(rightHint)
+		if lipgloss.Width(tabLine)+rw+3 <= w {
+			tabLine = FitLineLeftRight(tabLine, rightHint, w)
+			if isRelaunchPill {
+				relaunchStart = w - rw
+				relaunchEnd = w
+			}
+		}
 	}
 
-	return tabBarLayout{tabLine: tabLine, railLine: rail.String(), spans: spans}
+	return tabBarLayout{
+		tabLine:       tabLine,
+		railLine:      rail.String(),
+		spans:         spans,
+		relaunchStart: relaunchStart,
+		relaunchEnd:   relaunchEnd,
+	}
 }
 
 // renderTopBar renders the unified 3-line Top Chrome:
@@ -279,7 +295,8 @@ func (m ReportModel) helpOverlayLines() []string {
 		"  p                 Pin/ignore Homebrew formula, cask, or unmanaged app (Tabs 2, 3, 6)",
 		"  m                 Migrate deprecated package -> replacement safely (Attention tab)",
 		"  b                 Open Rollback & Version Inspector (Changes, Attention rollbacks, History, Autopilot)",
-		"  r / R             Retry step (Attention, Steps) / retry all (Overview, Attention) or rescan Apps",
+		"  r / R             Retry (or dry-run re-check) step / smart-retry failed & net drops, or rescan Apps",
+		"  x                 Run macup again (update all, dry-run check, or Step Picker)",
 		"  d                 Toggle multi-run Changelog Diff (History tab)",
 		"  o                 Open Software Update, Sparkle URL, or reveal App in Finder (Apps tab)",
 		"  l                 Jump directly to the selected step's logs",
@@ -300,7 +317,7 @@ func (m ReportModel) renderHelpOverlay(w, bodyH int) string {
 	lines := m.helpOverlayLines()
 	viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
 	maxOff := maxInt(0, len(lines)-viewH)
-	scroll := minInt(m.helpScroll, maxOff)
+	scroll := clampScroll(m.helpScroll, len(lines), viewH)
 	vis := slicePlain(lines, scroll, viewH)
 	meta := "? or Esc close"
 	if maxOff > 0 {
@@ -419,6 +436,14 @@ func (m ReportModel) renderBottomBar(w int) string {
 	if m.actions.Standalone {
 		exitLbl = "quit"
 	}
+	retryHint := func(primary []string, netOnly bool) string {
+		hasNet := len(m.digest.NetFailStepIDs) > 0
+		verb := m.retryVerb()
+		if netOnly && hasNet {
+			return kha("R", fmt.Sprintf("%s %d net", verb, len(m.digest.NetFailStepIDs)))
+		}
+		return m.theme.RenderKeyHint("R", fmt.Sprintf("%s %d", verb, len(primary)), hasNet)
+	}
 	var hints []string
 	switch m.activeTab {
 	case tabOverview:
@@ -435,11 +460,18 @@ func (m ReportModel) renderBottomBar(w int) string {
 				break
 			}
 		}
-		if len(m.retryableStepIDs()) > 0 && m.actions.BuildRetryExec != nil {
-			hints = append(hints, kh("R", "retry"))
+		if primary, _, netOnly := m.retryTargets(); len(primary) > 0 && m.actions.BuildRetryExec != nil {
+			hints = append(hints, retryHint(primary, netOnly))
 		}
 		if m.autopilotSnap != nil || m.actions.LoadAutopilot != nil {
 			hints = append(hints, kh("P", "autopilot"))
+		}
+		if m.actions.CanRelaunch {
+			if m.isDryRun() {
+				hints = append(hints, kha("x", "update"))
+			} else {
+				hints = append(hints, kh("x", "run"))
+			}
 		}
 		hints = append(hints, kh("c", "copy md"), kh("q", exitLbl))
 
@@ -500,7 +532,7 @@ func (m ReportModel) renderBottomBar(w int) string {
 						hints = append(hints, kha("b", "rollback"))
 						addedRollback = true
 						if it.StepID != "" && m.actions.BuildRetryExec != nil {
-							hints = append(hints, kh("r", "retry"))
+							hints = append(hints, kh("r", m.retryVerb()))
 						}
 					case it.Kind == AttnDeferred && it.Replacement != "" && !it.MDMManaged:
 						hints = append(hints, kha("m", "migrate"))
@@ -514,7 +546,7 @@ func (m ReportModel) renderBottomBar(w int) string {
 						hints = append(hints, kha("b", "rollback"))
 						addedRollback = true
 					case it.StepID != "" && m.actions.BuildRetryExec != nil:
-						hints = append(hints, kha("r", "retry"))
+						hints = append(hints, kha("r", m.retryVerb()))
 					}
 				}
 				if it.AutoRolledBack && m.actions.LoadRollbacks != nil && !addedRollback {
@@ -522,6 +554,13 @@ func (m ReportModel) renderBottomBar(w int) string {
 				}
 				if m.digest.CachedReadyCount >= 2 {
 					hints = append(hints, kha("U", fmt.Sprintf("apply %d", m.digest.CachedReadyCount)))
+				}
+				if primary, _, netOnly := m.retryTargets(); len(primary) > 0 && m.actions.BuildRetryExec != nil {
+					soleFocused := len(primary) == 1 && !it.Resolved &&
+						(it.Kind == AttnFail || it.Kind == AttnWarn) && it.StepID == primary[0]
+					if len(primary) >= 2 || !soleFocused {
+						hints = append(hints, retryHint(primary, netOnly))
+					}
 				}
 				if it.RuleKey != "" {
 					zLbl := "snooze"
@@ -552,13 +591,13 @@ func (m ReportModel) renderBottomBar(w int) string {
 			hints = append(hints, kh("↑/↓", "nav"))
 			if m.stepCursor >= 0 && m.stepCursor < len(steps) {
 				st := steps[m.stepCursor]
-				if len(st.Changes) > 0 || len(st.Problems) > 0 || len(st.Details) > 0 {
+				if len(st.Changes) > 0 || len(st.Problems) > 0 || len(st.Details) > 0 || st.Retries > 0 {
 					hints = append(hints, kh("Enter", "drawer"))
 				}
 			}
 			hints = append(hints, kh("s", "sort"), kh("f", "filter"), kh("/", "search"))
 			if m.actions.BuildRetryExec != nil {
-				hints = append(hints, kh("r", "retry"))
+				hints = append(hints, kh("r", m.retryVerb()))
 			}
 			hints = append(hints, kh("l", "logs"))
 		} else {
@@ -675,12 +714,7 @@ func sliceViewport(lines []string, scroll, height int, theme Theme) string {
 		return padToHeight(strings.Join(lines, "\n"), height)
 	}
 	maxOff := len(lines) - height
-	if scroll > maxOff {
-		scroll = maxOff
-	}
-	if scroll < 0 {
-		scroll = 0
-	}
+	scroll = clampScroll(scroll, len(lines), height)
 	vis := append([]string(nil), lines[scroll:scroll+height]...)
 	if scroll > 0 && len(vis) > 1 {
 		topMsg := fmt.Sprintf("  ↑ %s above (↑/↓ scroll · g top)", pluralStr(scroll, "line", "lines"))
@@ -691,6 +725,25 @@ func sliceViewport(lines []string, scroll, height int, theme Theme) string {
 		vis[len(vis)-1] = theme.Subtle.Render(SanitizeText(msg, theme.IsASCII()))
 	}
 	return strings.Join(vis, "\n")
+}
+
+func clampScroll(scroll, total, viewH int) int {
+	maxOff := maxInt(0, total-viewH)
+	if scroll > maxOff {
+		scroll = maxOff
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	return scroll
+}
+
+func keepSpanVisible(startLine, endLine, scroll, total, viewH int) int {
+	if endLine > startLine && endLine-startLine < viewH {
+		scroll = keepCursorVisible(endLine, scroll, viewH)
+	}
+	scroll = keepCursorVisible(startLine, scroll, viewH)
+	return clampScroll(scroll, total, viewH)
 }
 
 func slicePlain(lines []string, scroll, height int) []string {

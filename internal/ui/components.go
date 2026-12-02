@@ -50,6 +50,12 @@ func CardChromeRows(theme Theme) int {
 	return 4
 }
 
+// CardHeaderRows returns the vertical rows above the card body (top border + inner header/hairline).
+// Color/Mono titled cards use 3 rows; ASCII uses 1 row.
+func CardHeaderRows(theme Theme) int {
+	return CardChromeRows(theme) - 1
+}
+
 func verdictPillStyle(dryRun bool, status state.Status, theme Theme) lipgloss.Style {
 	switch {
 	case dryRun && status == state.StatusOK:

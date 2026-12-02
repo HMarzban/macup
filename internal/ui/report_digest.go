@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -109,6 +110,10 @@ type RunDigest struct {
 	UnresolvedAttn   int
 	SnoozedAttn      int
 	CachedReadyCount int
+	NetFailCount     int
+	NetFailStepIDs   []string
+	TotalRetries     int
+	RecoveredRetries int
 
 	HealthMap  map[string]string
 	HealthRows []HealthRow
@@ -121,10 +126,19 @@ type RunDigest struct {
 }
 
 var preferredGroupOrder = []string{
-	"Homebrew", "Formulae", "Casks", "Greedy casks", "App Store", "Claude Code",
-	"Node (nvm)", "npm (nvm)", "npm (brew)", "Yarn (global)", "Rust", "Cargo crates", "uv tools",
-	"pipx", "Go tools", "bun", "asdf", "agy CLI", "Supabase CLI", "oh-my-zsh", "tmux plugins",
-	"VS Code extensions", "Cursor extensions",
+	"Homebrew", "Formulae", "Casks", "Greedy casks", "MacPorts", "Nix", "macOS CLT", "App Store", "Claude Code",
+	"Node (nvm)", "Node (fnm)", "Volta", "npm (nvm)", "npm (brew)", "npm global", "pnpm global", "Yarn global",
+	"Rust", "Cargo crates",
+	"uv", "uv tools", "uv Python", "pipx", "Poetry", "PDM", "Pixi", "Conda", "pyenv",
+	"Go tools", "bun", "Deno",
+	"SDKMAN!", "Coursier", "JBang", "rbenv", "RubyGems", ".NET tools", "Elixir Mix",
+	"GHCup", "Juliaup", "OPAM", "Elan", "ZVM",
+	"mise", "asdf", "proto", "kubectl krew", "Helm", "Azure CLI", "CocoaPods",
+	"agy CLI", "Supabase CLI", "tldr", "chezmoi",
+	"oh-my-zsh", "Prezto", "tmux plugins", "vim-plug",
+	"VS Code extensions", "VS Code Insiders extensions", "Cursor extensions",
+	"Windsurf extensions", "Antigravity extensions", "VSCodium extensions",
+	"Kiro extensions", "Positron extensions",
 }
 
 // DigestRun computes the full structured digest for any RunRecord.
@@ -161,6 +175,12 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 		if st.Status != state.StatusSkip && st.Status != state.StatusPending {
 			d.RanByDur = append(d.RanByDur, st)
 			d.StepSumSec += st.DurationSec
+		}
+		if st.Retries > 0 {
+			d.TotalRetries += st.Retries
+			if st.Status == state.StatusOK {
+				d.RecoveredRetries++
+			}
 		}
 		if len(st.Problems) > 0 || len(st.MacOSUpdates) > 0 || len(st.SparkleUpdates) > 0 || len(st.DeferredCasks) > 0 {
 			d.AttentionSteps = append(d.AttentionSteps, st)
@@ -222,17 +242,8 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 				}
 			}
 		}
-		if it.Snoozed {
-			d.SnoozedAttn++
-			continue
-		}
-		if !it.Resolved {
-			d.UnresolvedAttn++
-			if it.Kind == AttnDeferred && it.Cached && it.MinMacOS == "" && !it.MDMManaged {
-				d.CachedReadyCount++
-			}
-		}
 	}
+	d.UnresolvedAttn, d.SnoozedAttn, d.CachedReadyCount, d.NetFailCount, d.NetFailStepIDs = computeAttentionRollups(d.AttentionItems)
 
 	// Verdict
 	switch {
@@ -392,6 +403,13 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 		if !doneH[k] {
 			d.HealthRows = append(d.HealthRows, HealthRow{Label: k, Val: d.HealthMap[k]})
 		}
+	}
+	if d.RecoveredRetries > 0 {
+		netVal := fmt.Sprintf("recovered (%s)", pluralStr(d.TotalRetries, "retry", "retries"))
+		if d.NetFailCount > 0 {
+			netVal = fmt.Sprintf("%s; %s recovered", pluralStr(d.NetFailCount, "drop", "drops"), pluralStr(d.RecoveredRetries, "step", "steps"))
+		}
+		d.HealthRows = append(d.HealthRows, HealthRow{Label: "Network", Val: netVal, Kind: "y"})
 	}
 	return d
 }
@@ -583,24 +601,13 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 			if p.Severity == state.StatusWarn && len(st.MacOSUpdates) > 0 && (strings.Contains(low, "macos update") || strings.Contains(low, "xcode clt update")) && strings.Contains(low, "available") {
 				continue
 			}
-			teamMismatch := strings.Contains(low, "team-id!") || strings.Contains(low, "teamid") ||
-				strings.Contains(low, "team id") || strings.Contains(low, "signing identity") ||
-				strings.Contains(low, "bundleid") || strings.Contains(low, "bundle id")
-			rolledBack := strings.Contains(low, "rolled back") || strings.Contains(low, "auto-rollback") ||
-				strings.Contains(low, "restored previous") || strings.Contains(low, "restored prior")
-			errTag := ""
-			switch {
-			case strings.Contains(low, "sha256") || strings.Contains(low, "checksum mismatch"):
-				errTag = "sha256!"
-			case strings.Contains(low, "http 403") || strings.Contains(low, "github api 403") || strings.Contains(low, "cloudflare") || strings.Contains(low, "403 forbidden"):
-				errTag = "http 403"
-			}
+			teamMismatch, rolledBack, errTag := classifyProblem(p)
 			pkgName := ""
 			if teamMismatch || rolledBack {
 				pkgName = extractProblemPackageToken(p.Message)
 			}
 			cleanMsg := strings.TrimSpace(p.Message)
-			for _, pfx := range []string{"sha256! ", "http 403 ", "team-id! "} {
+			for _, pfx := range []string{"sha256! ", "http 403 ", "team-id! ", "net: "} {
 				if strings.HasPrefix(strings.ToLower(cleanMsg), pfx) {
 					cleanMsg = strings.TrimSpace(cleanMsg[len(pfx):])
 				}
@@ -641,6 +648,65 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 	out = append(out, macos...)
 	out = append(out, sparkles...)
 	return out
+}
+
+func classifyProblem(p state.Problem) (teamMismatch, rolledBack bool, errTag string) {
+	low := strings.ToLower(p.Message)
+	teamMismatch = strings.Contains(low, "team-id!") || strings.Contains(low, "teamid") ||
+		strings.Contains(low, "team id") || strings.Contains(low, "signing identity") ||
+		strings.Contains(low, "bundleid") || strings.Contains(low, "bundle id")
+	rolledBack = strings.Contains(low, "rolled back") || strings.Contains(low, "auto-rollback") ||
+		strings.Contains(low, "restored previous") || strings.Contains(low, "restored prior")
+	switch {
+	case strings.Contains(low, "sha256") || strings.Contains(low, "checksum mismatch"):
+		errTag = "sha256!"
+	case strings.Contains(low, "http 403") || strings.Contains(low, "github api 403") || strings.Contains(low, "cloudflare") || strings.Contains(low, "403 forbidden"):
+		errTag = "http 403"
+	case !teamMismatch && (strings.EqualFold(p.Category, "network") || engine.IsNetworkError(p.Message, false)):
+		errTag = "net"
+	}
+	return teamMismatch, rolledBack, errTag
+}
+
+func isNetworkProblem(p state.Problem) bool {
+	_, _, tag := classifyProblem(p)
+	return tag == "net"
+}
+
+func teamBlockedSteps(items []AttentionItem) map[string]bool {
+	blocked := make(map[string]bool)
+	for _, it := range items {
+		if !it.Resolved && !it.Snoozed && it.TeamIDMismatch && it.StepID != "" {
+			blocked[it.StepID] = true
+		}
+	}
+	return blocked
+}
+
+func computeAttentionRollups(items []AttentionItem) (unresolved, snoozed, cachedReady, netFailCount int, netFailStepIDs []string) {
+	teamBlocked := teamBlockedSteps(items)
+	seenNet := make(map[string]bool)
+	for _, it := range items {
+		if it.Snoozed {
+			snoozed++
+			continue
+		}
+		if it.Resolved {
+			continue
+		}
+		unresolved++
+		if it.Kind == AttnDeferred && it.Cached && it.MinMacOS == "" && !it.MDMManaged {
+			cachedReady++
+		}
+		if it.ErrorTag == "net" && !it.TeamIDMismatch {
+			netFailCount++
+			if it.StepID != "" && it.StepID != "apps-audit" && !teamBlocked[it.StepID] && !seenNet[it.StepID] {
+				seenNet[it.StepID] = true
+				netFailStepIDs = append(netFailStepIDs, it.StepID)
+			}
+		}
+	}
+	return unresolved, snoozed, cachedReady, netFailCount, netFailStepIDs
 }
 
 func formatMinMacOSTag(raw string) string {

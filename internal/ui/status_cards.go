@@ -9,11 +9,14 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 )
 
+const rollbackScopeNote = "Homebrew formulae & pure-.app casks; ecosystems self-manage."
+
 // RenderAutopilotCard renders a static Bento summary of Autopilot state (for --plain / non-TTY `macup autopilot`).
 func RenderAutopilotCard(snap AutopilotSnapshot, theme Theme, w int) string {
 	snap.Mode = config.NormalizeScheduleMode(snap.Mode)
 	ascii := theme.IsASCII()
 	ic := theme.Icons
+	iw := CardInnerWidth(w, theme)
 	stTxt := "active"
 	if snap.Mode == "off" || !snap.Installed {
 		stTxt = "off"
@@ -52,6 +55,7 @@ func RenderAutopilotCard(snap AutopilotSnapshot, theme Theme, w int) string {
 		snz, autoC, manC = snap.Rules.ActiveCounts(time.Now())
 	}
 	lines = append(lines, theme.Dim.Render("Rules       ")+SanitizeText(fmt.Sprintf("%d snoozed · %d auto · %d manual · %d pinned", snz, autoC, manC, snap.PinnedCount), ascii))
+	lines = append(lines, theme.Dim.Render("Rollback    ")+ClipRunes(SanitizeText(rollbackScopeNote, ascii), maxInt(16, iw-12), ascii))
 	if snap.NotifyPolicy != "" {
 		lines = append(lines, theme.Dim.Render("Notify      ")+SanitizeText(snap.NotifyPolicy+" (quiet "+fallbackStr(snap.QuietHours, "22:00-08:00")+")", ascii))
 	}
@@ -88,7 +92,7 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 	var lines []string
 	meta := mode
 	if !p.CheckedAt.IsZero() {
-		meta = mode + " · " + humanShortAge(now.Sub(p.CheckedAt)) + " ago"
+		meta = mode + " · " + HumanAge(now.Sub(p.CheckedAt)) + " ago"
 	}
 
 	if p.CheckedAt.IsZero() && !p.HasAutonomousActivity() {
@@ -107,7 +111,7 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 	} else if p.SkippedReason != "" {
 		ageNote := ""
 		if !p.LastGuardAt.IsZero() {
-			ageNote = " (" + humanShortAge(now.Sub(p.LastGuardAt)) + " ago)"
+			ageNote = " (" + HumanAge(now.Sub(p.LastGuardAt)) + " ago)"
 		}
 		lines = append(lines, theme.Yellow.Render(IconPrefix(ic.StatusDeferred, "Guard deferred: "+SanitizeText(p.SkippedReason+ageNote, ascii))))
 	}
@@ -172,7 +176,15 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 			if p.DeprecatedCount > 0 {
 				parts = append(parts, fmt.Sprintf("%d deprecated", p.DeprecatedCount))
 			}
-			lines = append(lines, "  "+theme.YellowB.Render(fmt.Sprintf("%d available", p.TotalPending))+theme.Dim.Render(" ("+strings.Join(parts, ", ")+")"))
+			known := len(p.OutdatedFormulae) + len(p.OutdatedCasks) + p.SparkleUpdates + p.MacOSUpdates + p.CLTUpdates
+			if extra := p.TotalPending - known; extra > 0 {
+				parts = append(parts, fmt.Sprintf("%d App Store/other", extra))
+			}
+			avail := theme.YellowB.Render(fmt.Sprintf("%d available", p.TotalPending))
+			if len(parts) > 0 {
+				avail += theme.Dim.Render(" (" + strings.Join(parts, ", ") + ")")
+			}
+			lines = append(lines, "  "+TruncateStyled(avail, maxInt(16, iw-2), ascii))
 			if len(p.MajorBumps) > 0 {
 				lines = append(lines, "  "+theme.YellowB.Render("Major bumps   ")+theme.Dim.Render(oneLineItems(maxInt(16, iw-18), p.MajorBumps, ascii)))
 			}
@@ -191,7 +203,9 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 		lines = append(lines, "  "+gs.Render(g)+" "+theme.GreenBold.Render("Up to date — nothing needs your call"))
 	}
 
-	// 1-line CLI footer
+	// 1-line cached-scope note & CLI footer
+	scopeNote := "Cached: Brew, apps, macOS/CLT & mas — run 'macup check' for all tools."
+	lines = append(lines, "  "+theme.Subtle.Render(ClipRunes(SanitizeText(scopeNote, ascii), maxInt(16, iw-2), ascii)))
 	lines = append(lines, RenderHairline(theme, iw))
 	sep := theme.Subtle.Render(SanitizeText("  ·  ", ascii))
 	foot := theme.Cyan.Render("macup") + sep + theme.Cyan.Render("macup autopilot") + sep + theme.Cyan.Render("macup report")
@@ -217,7 +231,10 @@ func RenderRollbackCard(records []*state.RollbackRecord, quarantine []state.Quar
 	iw := CardInnerWidth(w, theme)
 	var lines []string
 	if len(records) == 0 && len(quarantine) == 0 {
-		lines = append(lines, theme.Dim.Render("No rollback snapshots yet (auto-retained for 7 days after upgrades)."))
+		lines = append(lines,
+			theme.Dim.Render(ClipRunes(SanitizeText("No rollback snapshots yet (retained 7 days after Brew upgrades).", ascii), iw, ascii)),
+			theme.Subtle.Render(ClipRunes(SanitizeText("Scope: "+rollbackScopeNote, ascii), iw, ascii)),
+		)
 		return RenderTitledCard(IconPrefix(ic.Rollback, "macup rollback"), "0 snapshots", lines, w, 0, theme.Border, theme.BorderFg, theme)
 	}
 	if len(records) > 0 {
@@ -228,7 +245,7 @@ func RenderRollbackCard(records []*state.RollbackRecord, quarantine []state.Quar
 			if r.Kind == "cask" {
 				mech = "cask · APFS CoW"
 			}
-			age := humanShortAge(time.Since(r.Timestamp))
+			age := HumanAge(time.Since(r.Timestamp))
 			ver := fmt.Sprintf("%s -> %s", r.NewVer, r.OldVer)
 			stSty := theme.Dim
 			switch r.Status {
@@ -258,10 +275,13 @@ func RenderRollbackCard(records []*state.RollbackRecord, quarantine []state.Quar
 			lines = append(lines, "  "+theme.Yellow.Render(SanitizeText(fmt.Sprintf("%s @ %s (%d failures): %s", q.Key, q.BadVersion, q.FailCount, q.LastError), ascii)))
 		}
 	}
+	lines = append(lines, RenderHairline(theme, iw))
+	lines = append(lines, theme.Subtle.Render(ClipRunes(SanitizeText("Scope: "+rollbackScopeNote, ascii), iw, ascii)))
 	return RenderTitledCard(IconPrefix(ic.Rollback, "macup rollback"), fmt.Sprintf("%d snapshots", len(records)), lines, w, 0, theme.Border, theme.BorderFg, theme)
 }
 
-func humanShortAge(d time.Duration) string {
+// HumanAge formats a duration into a compact human-readable age ("42s", "15m", "7h", "2d").
+func HumanAge(d time.Duration) string {
 	if d < 0 {
 		d = 0
 	}

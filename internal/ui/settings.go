@@ -138,14 +138,7 @@ func (s SettingsModel) scrollForCursor(all []settingsDispRow, curLine, viewH int
 	if curLine > 0 && scroll == curLine && all[curLine-1].rowIdx < 0 {
 		scroll = curLine - 1
 	}
-	maxOff := maxInt(0, len(all)-viewH)
-	if scroll > maxOff {
-		scroll = maxOff
-	}
-	if scroll < 0 {
-		scroll = 0
-	}
-	return scroll
+	return clampScroll(scroll, len(all), viewH)
 }
 
 func (s *SettingsModel) syncScroll() {
@@ -367,11 +360,7 @@ func (s *SettingsModel) HandleMouse(x, y, bodyTopY, w, bodyH int) bool {
 	if relX < 0 || relX >= mw {
 		return false
 	}
-	hdrRows := 3
-	if s.theme.IsASCII() {
-		hdrRows = 1
-	}
-	rowY := y - bodyTopY - hdrRows
+	rowY := y - bodyTopY - CardHeaderRows(s.theme)
 	viewH := s.listViewH(bodyH)
 	if rowY < 0 || rowY >= viewH {
 		return false

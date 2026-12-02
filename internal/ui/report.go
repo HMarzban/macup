@@ -135,7 +135,11 @@ func renderMarkdown(rec *state.RunRecord) string {
 	when := rec.Start.Format("Mon 02 Jan 2006 15:04")
 	o = append(o, fmt.Sprintf("# macup %s report · %s", EscapeMarkdown(rec.Version), when), "")
 	o = append(o, fmt.Sprintf("**%s** · %s  ", EscapeMarkdown(d.VerdictText), FormatDur(rec.DurationSec)))
-	o = append(o, EscapeMarkdown(d.CountsText)+"  ")
+	countsLine := EscapeMarkdown(d.CountsText)
+	if d.TotalRetries > 0 && d.RecoveredRetries > 0 {
+		countsLine += fmt.Sprintf(" · recovered (%s)", pluralStr(d.TotalRetries, "retry", "retries"))
+	}
+	o = append(o, countsLine+"  ")
 	o = append(o, fmt.Sprintf("%s · macOS %s · log `%s`", EscapeMarkdown(rec.Host), EscapeMarkdown(rec.MacOS), EscapeMarkdown(rec.LogShort)), "")
 
 	o = append(o, fmt.Sprintf("## What changed (%d)", d.TotalChanges), "")
@@ -163,7 +167,11 @@ func renderMarkdown(rec *state.RunRecord) string {
 		o = append(o, "## Needs attention", "")
 		for _, st := range d.AttentionSteps {
 			for _, p := range st.Problems {
-				o = append(o, fmt.Sprintf("- **%s (%s):** %s", EscapeMarkdown(st.ShortName), EscapeMarkdown(string(p.Severity)), EscapeMarkdown(p.Message)))
+				netTag := ""
+				if isNetworkProblem(p) {
+					netTag = " `net`"
+				}
+				o = append(o, fmt.Sprintf("- **%s (%s):**%s %s", EscapeMarkdown(st.ShortName), EscapeMarkdown(string(p.Severity)), netTag, EscapeMarkdown(p.Message)))
 			}
 			for _, u := range st.MacOSUpdates {
 				o = append(o, fmt.Sprintf("  - %s %s (%s)", EscapeMarkdown(u.Name), EscapeMarkdown(u.Version), formatGB(u.SizeKiB)))

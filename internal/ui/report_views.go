@@ -87,7 +87,7 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 		}
 	}
 
-	if attn := RenderAttentionCardEx(m.rec, m.digest, w, 2, 4, true, m.theme); attn != "" {
+	if attn := RenderAttentionCardEx(m.rec, m.digest, w, 2, 4, true, m.theme, m.actions.BuildRetryExec != nil); attn != "" {
 		blocks = append(blocks, attn)
 	} else if allClean {
 		g, gs := m.theme.StatusGlyph(state.StatusOK)
@@ -102,6 +102,9 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 		}
 		if len(m.digest.AllCurrent) > 0 {
 			metaBits = append(metaBits, fmt.Sprintf("%d verified", len(m.digest.AllCurrent)))
+		}
+		if m.digest.TotalRetries > 0 {
+			metaBits = append(metaBits, fmt.Sprintf("recovered (%s)", pluralStr(m.digest.TotalRetries, "retry", "retries")))
 		}
 		if m.autopilotSnap != nil && (m.autopilotSnap.Installed || m.autopilotSnap.Mode != "off") {
 			apTxt := "autopilot " + m.autopilotSnap.Mode
@@ -235,8 +238,7 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 				lines = append(lines, strings.Join(rowParts, "  "))
 			}
 		}
-		maxOff := maxInt(0, len(lines)-viewH)
-		scroll := minInt(m.chgScroll, maxOff)
+		scroll := clampScroll(m.chgScroll, len(lines), viewH)
 		meta := prependScrollRange(fmt.Sprintf("0 updates · %d verified", len(m.digest.AllCurrent)), scroll, viewH, len(lines), m.theme)
 		card := RenderTitledCard(IconPrefix(ic.TabChanges, "Changes & Verified Versions"), meta, slicePlain(lines, scroll, viewH), w, viewH, m.theme.Border, m.theme.BorderFg, m.theme)
 		return padToHeight(card, bodyH)
@@ -320,6 +322,56 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 	return padToHeight(card, bodyH)
 }
 
+func (m ReportModel) stepsListHeight(w, bodyH int) (wfH, listH int) {
+	if len(m.digest.RanByDur) > 1 && m.rec.DurationSec > 0 && bodyH >= 18 {
+		wfLines := BuildWaterfallLines(m.rec, CardInnerWidth(w, m.theme), "", m.theme)
+		wfH = len(wfLines) + CardChromeRows(m.theme)
+	}
+	return wfH, maxInt(5, bodyH-wfH-CardChromeRows(m.theme))
+}
+
+func (m ReportModel) stepExpandedLineCount(s state.StepRecord) int {
+	if !m.stepExpanded[s.ID] {
+		return 0
+	}
+	n := 0
+	if len(s.Changes) > 0 || s.Retries > 0 {
+		n++
+	}
+	n += len(s.Problems) + len(s.Details)
+	return n
+}
+
+func (m ReportModel) stepLineBounds(steps []state.StepRecord, cursor int) (startLine, endLine, totalLines int) {
+	for i, s := range steps {
+		rowStart := totalLines
+		totalLines++
+		totalLines += m.stepExpandedLineCount(s)
+		if i == cursor {
+			startLine = rowStart
+			endLine = totalLines - 1
+		}
+	}
+	return startLine, endLine, totalLines
+}
+
+func (m *ReportModel) syncStepScroll(steps []state.StepRecord) {
+	if len(steps) == 0 {
+		m.stepCursor = 0
+		m.stepScroll = 0
+		return
+	}
+	if m.stepCursor >= len(steps) {
+		m.stepCursor = len(steps) - 1
+	}
+	if m.stepCursor < 0 {
+		m.stepCursor = 0
+	}
+	_, listH := m.stepsListHeight(ShellWidth(m.width), m.bodyHeight())
+	startLine, endLine, totalLines := m.stepLineBounds(steps, m.stepCursor)
+	m.stepScroll = keepSpanVisible(startLine, endLine, m.stepScroll, totalLines, listH)
+}
+
 func (m ReportModel) renderStepsTab(w, bodyH int) string {
 	ascii := m.theme.IsASCII()
 	ic := m.theme.Icons
@@ -334,17 +386,11 @@ func (m ReportModel) renderStepsTab(w, bodyH int) string {
 	}
 
 	var blocks []string
-	wfH := 0
-	if len(m.digest.RanByDur) > 1 && m.rec.DurationSec > 0 && bodyH >= 18 {
+	wfH, listH := m.stepsListHeight(w, bodyH)
+	if wfH > 0 {
 		wfLines := BuildWaterfallLines(m.rec, CardInnerWidth(w, m.theme), selID, m.theme)
 		wfCard := RenderTitledCard(IconPrefix(ic.KPIDuration, "Execution waterfall"), FormatDur(m.rec.DurationSec)+" wall", wfLines, w, 0, m.theme.Border, m.theme.BorderFg, m.theme)
 		blocks = append(blocks, wfCard)
-		wfH = strings.Count(wfCard, "\n") + 1
-	}
-
-	listH := bodyH - wfH - CardChromeRows(m.theme)
-	if listH < 5 {
-		listH = 5
 	}
 	iw := CardInnerWidth(w, m.theme)
 	showMiniWF := w >= 100 && m.rec.DurationSec > 0
@@ -407,8 +453,15 @@ func (m ReportModel) renderStepsTab(w, bodyH int) string {
 		}
 
 		if m.stepExpanded[s.ID] {
+			var metaParts []string
 			if len(s.Changes) > 0 {
-				lines = append(lines, "      "+m.theme.Green.Render(fmt.Sprintf("changes: %d", len(s.Changes))))
+				metaParts = append(metaParts, m.theme.Green.Render(fmt.Sprintf("changes: %d", len(s.Changes))))
+			}
+			if s.Retries > 0 {
+				metaParts = append(metaParts, m.theme.Subtle.Render("("+pluralStr(s.Retries, "retry", "retries")+")"))
+			}
+			if len(metaParts) > 0 {
+				lines = append(lines, "      "+strings.Join(metaParts, "  "))
 			}
 			for _, p := range s.Problems {
 				pg, ps := m.theme.StatusGlyph(p.Severity)
@@ -427,7 +480,7 @@ func (m ReportModel) renderStepsTab(w, bodyH int) string {
 		lines = append(lines, m.theme.Dim.Render(msg))
 	}
 
-	scroll := keepCursorVisible(curRowLine, m.stepScroll, maxInt(1, listH-1))
+	scroll := clampScroll(keepCursorVisible(curRowLine, m.stepScroll, listH), len(lines), listH)
 	meta := fmt.Sprintf("sort:%s · filter:%s", m.stepSort.label(), m.stepFilter.label())
 	if m.searching {
 		meta = m.renderInHeaderSearch(len(steps), "step", "steps")
@@ -504,10 +557,7 @@ func (m ReportModel) renderLogsTab(w, bodyH int) string {
 	}
 
 	viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
-	logStart := minInt(m.logScroll, maxInt(0, len(lines)-viewH))
-	if logStart < 0 {
-		logStart = 0
-	}
+	logStart := clampScroll(m.logScroll, len(lines), viewH)
 	buildLogBody := func(maxW int) []string {
 		if len(lines) == 0 {
 			return []string{m.theme.Dim.Render("(no log output recorded for " + stepLabel + ")")}
@@ -563,8 +613,9 @@ func (m ReportModel) renderLogsTab(w, bodyH int) string {
 				sLines = append(sLines, "  "+core)
 			}
 		}
-		lScroll := keepCursorVisible(m.logStepIdx, m.logSideScroll, maxInt(1, viewH-1))
-		lCard := RenderTitledCard("Step", "[ / ]", slicePlain(sLines, lScroll, viewH), leftW, viewH, m.theme.Border, m.theme.BorderFg, m.theme)
+		lScroll := clampScroll(m.logSideScroll, len(sLines), viewH)
+		sideMeta := prependScrollRange("[ / ]", lScroll, viewH, len(sLines), m.theme)
+		lCard := RenderTitledCard("Step", sideMeta, slicePlain(sLines, lScroll, viewH), leftW, viewH, m.theme.Border, m.theme.BorderFg, m.theme)
 
 		meta := fmt.Sprintf("%d lines", len(lines))
 		if m.logWrap {

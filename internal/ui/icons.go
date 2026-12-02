@@ -146,64 +146,30 @@ func IconsFor(mode IconMode) IconSet {
 	return ic
 }
 
+var brandGlyphs = map[string][3]string{
+	// name: {IconNerd, IconUnicode, IconASCII}
+	"sparkle":  {"\uF51B", "✦", "*"}, // nf-oct-sparkle_fill
+	"bolt":     {"\uF0E7", "↯", "!"}, // nf-fa-bolt
+	"rocket":   {"\uF427", "↗", "^"}, // nf-oct-rocket
+	"fire":     {"\uF06D", "◈", "#"}, // nf-fa-fire
+	"apple":    {"\uF179", "⌘", "@"}, // nf-fa-apple
+	"terminal": {"\uE795", "❯", ">"}, // nf-dev-terminal
+}
+
 // BrandGlyphFor maps a named brand emblem ("sparkle", "bolt", "rocket", "fire", "apple", "terminal")
 // to a verified 1-cell glyph for the active IconMode (100% v2+v3 Nerd Font compatible).
 func BrandGlyphFor(name string, mode IconMode) string {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "bolt":
-		switch mode {
-		case IconNerd:
-			return "\uF0E7" // nf-fa-bolt
-		case IconASCII:
-			return "!"
-		default:
-			return "↯"
-		}
-	case "rocket":
-		switch mode {
-		case IconNerd:
-			return "\uF427" // nf-oct-rocket
-		case IconASCII:
-			return "^"
-		default:
-			return "↗"
-		}
-	case "fire":
-		switch mode {
-		case IconNerd:
-			return "\uF06D" // nf-fa-fire
-		case IconASCII:
-			return "#"
-		default:
-			return "◈"
-		}
-	case "apple":
-		switch mode {
-		case IconNerd:
-			return "\uF179" // nf-fa-apple
-		case IconASCII:
-			return "@"
-		default:
-			return "⌘"
-		}
-	case "terminal":
-		switch mode {
-		case IconNerd:
-			return "\uE795" // nf-dev-terminal
-		case IconASCII:
-			return ">"
-		default:
-			return "❯"
-		}
-	default: // "sparkle"
-		switch mode {
-		case IconNerd:
-			return "\uF51B" // nf-oct-sparkle_fill
-		case IconASCII:
-			return "*"
-		default:
-			return "✦"
-		}
+	tri, ok := brandGlyphs[strings.ToLower(strings.TrimSpace(name))]
+	if !ok {
+		tri = brandGlyphs["sparkle"]
+	}
+	switch mode {
+	case IconNerd:
+		return tri[0]
+	case IconASCII:
+		return tri[2]
+	default:
+		return tri[1]
 	}
 }
 
@@ -279,43 +245,7 @@ func NerdIcons() IconSet {
 		Therm:     "\uF06D", // nf-fa-fire (v2+v3 universal)
 		CPU:       "\uF2DB", // nf-fa-microchip (v2+v3 universal)
 
-		steps: map[string]string{
-			"brew-update":       "\uF0FC", // nf-fa-beer (v2+v3 universal)
-			"brew-upgrade":      "\uF487", // nf-oct-package
-			"brew-cleanup":      "\uEA81", // nf-cod-trash (v2+v3 universal)
-			"brew-npm":          "\uE71E", // nf-dev-npm
-			"claude-code":       "\uF0D0", // nf-fa-magic (v2+v3 universal)
-			"supabase-cli":      "\uF1C0", // nf-fa-database (v2+v3 universal)
-			"nvm":               "\uE718", // nf-dev-nodejs_small
-			"rust":              "\uE7A8", // nf-dev-rust
-			"uv":                "\uE73C", // nf-dev-python
-			"pipx":              "\uE606", // nf-seti-python
-			"bun":               "\uE76F", // nf-dev-bun
-			"go-tools":          "\uE724", // nf-dev-go
-			"shell-plugins":     "\uE795", // nf-dev-terminal
-			"tmux-plugins":      "\uE795", // nf-dev-terminal
-			"editor-extensions": "\uF121", // nf-fa-code (v2+v3 universal)
-			"nvim-lazy":         "\uE62B", // nf-custom-neovim (v2+v3 universal)
-			"pnpm-global":       "\uE71E", // nf-dev-npm (v2+v3 universal)
-			"yarn-global":       "\uE71E", // nf-dev-npm (v2+v3 universal)
-			"gh-extensions":     "\uE709", // nf-dev-github_badge
-			"composer-global":   "\uE783", // nf-dev-composer
-			"mise":              "\uF1DE", // nf-fa-sliders
-			"asdf":              "\uF1DE", // nf-fa-sliders
-			"deno-self":         "\uE7C0", // nf-dev-denojs
-			"flutter":           "\uF10B", // nf-fa-mobile (v2+v3 universal)
-			"agy-cli":           "\uF427", // nf-oct-rocket
-			"gcloud":            "\uF0C2", // nf-fa-cloud (v2+v3 universal)
-			"macos-updates":     "\uF179", // nf-fa-apple
-			"mas":               "\uF290", // nf-fa-shopping_bag (v2+v3 universal)
-			"apps-audit":        "\uEAE6", // nf-cod-extensions
-			"docker":            "\uF308", // nf-linux-docker
-			"podman":            "\uF308", // nf-linux-docker
-			"containers":        "\uF1B3", // nf-fa-cubes (v2+v3 universal)
-			"raycast":           "\uF0E7", // nf-fa-flash
-			"housekeeping":      "\uF48E", // nf-oct-trash
-			"final-check":       "\uF510", // nf-oct-shield_check
-		},
+		steps: defaultNerdStepIcons,
 	}
 }
 
@@ -391,43 +321,7 @@ func UnicodeIcons() IconSet {
 		Therm:     "▲",
 		CPU:       "◈",
 
-		steps: map[string]string{
-			"brew-update":       "◆",
-			"brew-upgrade":      "↑",
-			"brew-cleanup":      "◇",
-			"brew-npm":          "▣",
-			"claude-code":       "✦",
-			"supabase-cli":      "▲",
-			"nvm":               "◈",
-			"rust":              "◈",
-			"uv":                "◈",
-			"pipx":              "◈",
-			"bun":               "◈",
-			"go-tools":          "◈",
-			"shell-plugins":     "❯",
-			"tmux-plugins":      "❯",
-			"editor-extensions": "⊞",
-			"nvim-lazy":         "▸",
-			"pnpm-global":       "▣",
-			"yarn-global":       "▣",
-			"gh-extensions":     "◉",
-			"composer-global":   "◈",
-			"mise":              "≡",
-			"asdf":              "≡",
-			"deno-self":         "◈",
-			"flutter":           "◇",
-			"agy-cli":           "↗",
-			"gcloud":            "◎",
-			"macos-updates":     "⌘",
-			"mas":               "⊞",
-			"apps-audit":        "◫",
-			"docker":            "◫",
-			"podman":            "◫",
-			"containers":        "▣",
-			"raycast":           "✦",
-			"housekeeping":      "◇",
-			"final-check":       "✓",
-		},
+		steps: defaultUnicodeStepIcons,
 	}
 }
 
@@ -525,102 +419,6 @@ func (ic IconSet) Lane(lane state.Lane) string {
 	}
 }
 
-// Step returns the canonical provider icon for a step ID, falling back to its lane icon.
-func (ic IconSet) Step(id string, lane state.Lane) string {
-	if ic.Mode == IconASCII {
-		return ""
-	}
-	if g, ok := ic.steps[strings.ToLower(strings.TrimSpace(id))]; ok && g != "" {
-		return g
-	}
-	return ic.Lane(lane)
-}
-
-// Group returns an ecosystem icon for a What Changed group heading (e.g. "Formulae", "Casks", "Rust").
-func (ic IconSet) Group(group string) string {
-	if ic.Mode == IconASCII {
-		return ""
-	}
-	low := strings.ToLower(strings.TrimSpace(group))
-	switch {
-	case strings.Contains(low, "formula"):
-		return ic.Step("brew-upgrade", state.LaneBrew)
-	case strings.Contains(low, "cask"):
-		return ic.Step("brew-update", state.LaneBrew)
-	case strings.Contains(low, "npm"):
-		return ic.Step("brew-npm", state.LaneBrew)
-	case strings.Contains(low, "claude"):
-		return ic.Step("claude-code", state.LaneBrew)
-	case strings.Contains(low, "supabase"):
-		return ic.Step("supabase-cli", state.LaneBrew)
-	case strings.Contains(low, "node") || strings.Contains(low, "nvm"):
-		return ic.Step("nvm", state.LaneToolchains)
-	case strings.Contains(low, "rust"):
-		return ic.Step("rust", state.LaneToolchains)
-	case strings.Contains(low, "uv"):
-		return ic.Step("uv", state.LaneToolchains)
-	case strings.Contains(low, "pipx"):
-		return ic.Step("pipx", state.LaneToolchains)
-	case strings.Contains(low, "bun"):
-		return ic.Step("bun", state.LaneToolchains)
-	case strings.Contains(low, "go"):
-		return ic.Step("go-tools", state.LaneToolchains)
-	case strings.Contains(low, "shell") || strings.Contains(low, "oh-my-zsh") || strings.Contains(low, "zsh") || strings.Contains(low, "tmux"):
-		return ic.Step("shell-plugins", state.LaneToolchains)
-	case strings.Contains(low, "vs code") || strings.Contains(low, "cursor") || strings.Contains(low, "windsurf") || strings.Contains(low, "editor") || strings.Contains(low, "antigravity"):
-		return ic.Step("editor-extensions", state.LaneToolchains)
-	case strings.Contains(low, "nvim") || strings.Contains(low, "neovim"):
-		return ic.Step("nvim-lazy", state.LaneToolchains)
-	case strings.Contains(low, "pnpm") || strings.Contains(low, "yarn"):
-		return ic.Step("pnpm-global", state.LaneToolchains)
-	case strings.Contains(low, "gh") || strings.Contains(low, "github"):
-		return ic.Step("gh-extensions", state.LaneToolchains)
-	case strings.Contains(low, "composer"):
-		return ic.Step("composer-global", state.LaneToolchains)
-	case strings.Contains(low, "mise") || strings.Contains(low, "asdf"):
-		return ic.Step("mise", state.LaneToolchains)
-	case strings.Contains(low, "deno"):
-		return ic.Step("deno-self", state.LaneToolchains)
-	case strings.Contains(low, "flutter"):
-		return ic.Step("flutter", state.LaneToolchains)
-	case strings.Contains(low, "agy"):
-		return ic.Step("agy-cli", state.LaneToolchains)
-	case strings.Contains(low, "gcloud"):
-		return ic.Step("gcloud", state.LaneToolchains)
-	case strings.Contains(low, "app store") || strings.Contains(low, "mas"):
-		return ic.Step("mas", state.LaneSystem)
-	case strings.Contains(low, "macos"):
-		return ic.Step("macos-updates", state.LaneSystem)
-	case strings.Contains(low, "docker") || strings.Contains(low, "orbstack") || strings.Contains(low, "podman"):
-		return ic.Step("docker", state.LaneServices)
-	default:
-		return ic.LaneFallback
-	}
-}
-
-// HealthIcon returns the aligned leading icon for a Health card row label.
-func (ic IconSet) HealthIcon(label string) string {
-	if ic.Mode == IconASCII {
-		return ""
-	}
-	switch strings.ToLower(strings.TrimSpace(label)) {
-	case "disk":
-		return ic.Disk
-	case "freed":
-		return ic.Broom
-	case "homebrew":
-		return ic.LaneBrew
-	case "docker":
-		return ic.Docker
-	case "auth":
-		return ic.TouchID
-	case "versions":
-		return ic.LaneToolchains
-	default:
-		return ic.Shield
-	}
-}
-
 // IconPrefix joins an icon and label with a single space, omitting the space when icon is empty.
 // Enforcing one trailing space guarantees 1-cell Mono and proportional Nerd Fonts never drift borders.
 func IconPrefix(icon, label string) string {
@@ -631,83 +429,4 @@ func IconPrefix(icon, label string) string {
 		return icon
 	}
 	return icon + " " + label
-}
-
-// AllNerdGlyphs returns all Nerd Font glyphs with labels for diagnostics and invariant tests.
-func AllNerdGlyphs() []struct {
-	Name  string
-	Glyph string
-} {
-	n := NerdIcons()
-	out := []struct {
-		Name  string
-		Glyph string
-	}{
-		{"Brand", n.Brand},
-		{"TabOverview", n.TabOverview},
-		{"TabChanges", n.TabChanges},
-		{"TabAttention", n.TabAttention},
-		{"TabSteps", n.TabSteps},
-		{"TabLogs", n.TabLogs},
-		{"TabApps", n.TabApps},
-		{"TabHistory", n.TabHistory},
-		{"LaneBrew", n.LaneBrew},
-		{"LaneToolchains", n.LaneToolchains},
-		{"LaneSystem", n.LaneSystem},
-		{"LaneServices", n.LaneServices},
-		{"LaneWrapup", n.LaneWrapup},
-		{"LaneFallback", n.LaneFallback},
-		{"KPIUpdates", n.KPIUpdates},
-		{"KPIDuration", n.KPIDuration},
-		{"KPISpace", n.KPISpace},
-		{"KPIHealth", n.KPIHealth},
-		{"StatusOK", n.StatusOK},
-		{"StatusChanged", n.StatusChanged},
-		{"StatusWarn", n.StatusWarn},
-		{"StatusFail", n.StatusFail},
-		{"StatusRunning", n.StatusRunning},
-		{"StatusPending", n.StatusPending},
-		{"StatusSkip", n.StatusSkip},
-		{"StatusDeferred", n.StatusDeferred},
-		{"StatusParallel", n.StatusParallel},
-		{"Cursor", n.Cursor},
-		{"Expanded", n.Expanded},
-		{"Collapsed", n.Collapsed},
-		{"Checked", n.Checked},
-		{"Unchecked", n.Unchecked},
-		{"Arrow", n.Arrow},
-		{"Filter", n.Filter},
-		{"Search", n.Search},
-		{"Palette", n.Palette},
-		{"Lock", n.Lock},
-		{"TouchID", n.TouchID},
-		{"Disk", n.Disk},
-		{"Docker", n.Docker},
-		{"Clock", n.Clock},
-		{"Shield", n.Shield},
-		{"Broom", n.Broom},
-		{"Apple", n.Apple},
-		{"Package", n.Package},
-		{"Terminal", n.Terminal},
-		{"Autopilot", n.Autopilot},
-		{"Play", n.Play},
-		{"Snooze", n.Snooze},
-		{"Pin", n.Pin},
-		{"Rollback", n.Rollback},
-		{"Migrate", n.Migrate},
-		{"Cached", n.Cached},
-		{"Blocked", n.Blocked},
-		{"Battery", n.Battery},
-		{"Wifi", n.Wifi},
-		{"Call", n.Call},
-		{"Therm", n.Therm},
-		{"CPU", n.CPU},
-	}
-	for id, g := range n.steps {
-		out = append(out, struct {
-			Name  string
-			Glyph string
-		}{"Step:" + id, g})
-	}
-	return out
 }

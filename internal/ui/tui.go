@@ -2,17 +2,13 @@ package ui
 
 import (
 	"context"
-	"fmt"
 	"os"
-	"strings"
 	"time"
 
-	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 )
 
 type engineEventMsg engine.Event
@@ -39,23 +35,38 @@ func (f filterMode) label() string {
 }
 
 type stepRowState struct {
-	Index       int
-	ID          string
-	ShortName   string
-	Name        string
-	Lane        state.Lane
-	Status      state.Status
-	Activity    string
-	Summary     string
-	Progress    *engine.Progress
-	ActiveSince map[string]time.Time
-	activeLabel string
-	StartedAt   time.Time
-	Duration    int
-	EstSec      int
-	Changes     int
-	Problems    []state.Problem
-	LogLines    []string
+	Index        int
+	ID           string
+	ShortName    string
+	Name         string
+	Lane         state.Lane
+	Status       state.Status
+	Activity     string
+	Summary      string
+	Progress     *engine.Progress
+	ActiveSince  map[string]time.Time
+	activeLabel  string
+	NetWaiting   bool
+	NetWaitSince time.Time
+	RetryAttempt int
+	RetryMax     int
+	RetryUntil   time.Time
+	RetryCause   string
+	StartedAt    time.Time
+	Duration     int
+	EstSec       int
+	Changes      int
+	Problems     []state.Problem
+	LogLines     []string
+}
+
+func (r *stepRowState) clearTransient() {
+	r.NetWaiting = false
+	r.NetWaitSince = time.Time{}
+	r.RetryAttempt = 0
+	r.RetryMax = 0
+	r.RetryUntil = time.Time{}
+	r.RetryCause = ""
 }
 
 type tuiPhase int
@@ -98,13 +109,17 @@ type TUIModel struct {
 	autoExit        bool
 	finalizing      bool
 
-	width      int
-	height     int
-	done       bool
-	cancelling bool
-	runRec     *state.RunRecord
-	report     ReportModel
-	quitting   bool
+	width            int
+	height           int
+	done             bool
+	cancelling       bool
+	netOffline       bool
+	netCaptive       bool
+	netOfflineSince  time.Time
+	netReconnectedAt time.Time
+	runRec           *state.RunRecord
+	report           ReportModel
+	quitting         bool
 }
 
 type TUIConfig struct {
@@ -228,33 +243,51 @@ func (m *TUIModel) clampCursor() {
 	}
 }
 
-func (m TUIModel) cardInnerHeight() int {
-	// 3 top rows + 1 top breathing + 1 bottom breathing + 2 footer + 1 alt-screen buffer = 8.
-	bodyH := m.height - 8
-	if bodyH < 8 {
-		bodyH = 8
+func (m *TUIModel) cancelOrQuit() tea.Cmd {
+	if !m.done && !m.cancelling && m.cancel != nil {
+		m.cancelling = true
+		m.cancel()
+		return nil
 	}
-	h := bodyH - CardChromeRows(m.theme)
-	if h < 5 {
-		h = 5
+	m.quitting = true
+	if m.theme.Mode == ModeColor {
+		EmitOSCProgress(os.Stdout, 0, 0)
 	}
-	return h
+	return tea.Quit
 }
 
-func (m TUIModel) focusedLogMaxScroll() int {
-	vis := m.visibleRows()
-	if len(vis) == 0 {
-		return 0
+func (m *TUIModel) finishToReport(rec *state.RunRecord) tea.Cmd {
+	m.done = true
+	m.finalizing = false
+	m.cancelling = false
+	m.confirmCancel = false
+	m.netOffline = false
+	m.netCaptive = false
+	m.runRec = rec
+	if m.runRec != nil {
+		for i := range m.runRec.Steps {
+			if r := m.rowByID[m.runRec.Steps[i].ID]; r != nil && len(m.runRec.Steps[i].LogLines) == 0 {
+				m.runRec.Steps[i].LogLines = r.LogLines
+			}
+		}
 	}
-	idx := m.cursor
-	if idx >= len(vis) {
-		idx = len(vis) - 1
+	if m.theme.Mode == ModeColor {
+		EmitOSCProgress(os.Stdout, 0, 0)
 	}
-	maxOff := len(vis[idx].LogLines) - m.cardInnerHeight()
-	if maxOff < 0 {
-		return 0
+	if m.autoExit || (m.runRec != nil && m.runRec.Result == "interrupted") {
+		m.quitting = true
+		return tea.Quit
 	}
-	return maxOff
+	m.report = NewReportModel(m.runRec, m.theme, m.width, m.height, m.actions)
+	// If the user was inspecting a step's full logs when the run finished, preserve context!
+	if m.fullLog {
+		vis := m.visibleRows()
+		if m.cursor >= 0 && m.cursor < len(vis) {
+			m.report.jumpToStepLogs(vis[m.cursor].ID)
+		}
+	}
+	m.phase = phaseReport
+	return m.report.Init()
 }
 
 func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -276,6 +309,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.keepCursorVisible()
 		return m, nil
 
 	case tea.MouseMsg:
@@ -299,6 +333,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.expanded[id] = !m.expanded[id]
 					}
 				}
+				m.keepCursorVisible()
 			}
 		}
 		return m, nil
@@ -315,37 +350,44 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tickEvery()
 
 	case RunReadyMsg:
-		m.done = true
-		m.finalizing = false
-		m.cancelling = false
-		m.confirmCancel = false
-		m.runRec = msg.Run
-		for i := range m.runRec.Steps {
-			if r := m.rowByID[m.runRec.Steps[i].ID]; r != nil && len(m.runRec.Steps[i].LogLines) == 0 {
-				m.runRec.Steps[i].LogLines = r.LogLines
-			}
-		}
-		if m.theme.Mode == ModeColor {
-			EmitOSCProgress(os.Stdout, 0, 0)
-		}
-		if m.autoExit || (m.runRec != nil && m.runRec.Result == "interrupted") {
-			m.quitting = true
-			return m, tea.Quit
-		}
-		m.report = NewReportModel(m.runRec, m.theme, m.width, m.height, m.actions)
-		// If the user was inspecting a step's full logs when the run finished, preserve context!
-		if m.fullLog {
-			vis := m.visibleRows()
-			if m.cursor >= 0 && m.cursor < len(vis) {
-				m.report.jumpToStepLogs(vis[m.cursor].ID)
-			}
-		}
-		m.phase = phaseReport
-		return m, m.report.Init()
+		return m, m.finishToReport(msg.Run)
 
 	case engineEventMsg:
 		ev := engine.Event(msg)
 		switch ev.Kind {
+		case engine.EventNetworkState:
+			if ev.Network != nil {
+				doneN, selN := m.counts()
+				pct := 0
+				if selN > 0 {
+					pct = doneN * 100 / selN
+				}
+				switch ev.Network.Status {
+				case engine.NetworkReconnecting, engine.NetworkOffline, engine.NetworkCaptive:
+					m.netOffline = true
+					m.netCaptive = ev.Network.Status == engine.NetworkCaptive
+					m.netReconnectedAt = time.Time{}
+					if m.netOfflineSince.IsZero() {
+						m.netOfflineSince = time.Now()
+						if ev.Network.Elapsed > 0 {
+							m.netOfflineSince = m.netOfflineSince.Add(-ev.Network.Elapsed)
+						}
+					}
+					if m.theme.Mode == ModeColor {
+						EmitOSCProgress(os.Stdout, 4, pct)
+					}
+				case engine.NetworkOnline:
+					if m.netOffline || m.netCaptive {
+						m.netOffline = false
+						m.netCaptive = false
+						m.netOfflineSince = time.Time{}
+						m.netReconnectedAt = time.Now()
+						if m.theme.Mode == ModeColor {
+							EmitOSCProgress(os.Stdout, 1, pct)
+						}
+					}
+				}
+			}
 		case engine.EventStepStart:
 			if r := m.rowByID[ev.StepID]; r != nil {
 				r.Status = state.StatusRunning
@@ -354,11 +396,28 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				r.Progress = nil
 				r.ActiveSince = nil
 				r.activeLabel = ""
+				r.clearTransient()
 			}
-			m.clampCursor()
+			m.keepCursorVisible()
 		case engine.EventStepActivity:
 			if r := m.rowByID[ev.StepID]; r != nil {
 				r.Activity = ev.Activity
+				r.NetWaiting = ev.NetWaiting
+				if ev.NetWaiting {
+					if r.NetWaitSince.IsZero() {
+						r.NetWaitSince = time.Now()
+					}
+				} else {
+					r.NetWaitSince = time.Time{}
+				}
+				r.RetryAttempt = ev.RetryAttempt
+				r.RetryMax = ev.RetryMax
+				r.RetryCause = ev.RetryCause
+				if ev.RetryWaitSec > 0 {
+					r.RetryUntil = time.Now().Add(time.Duration(ev.RetryWaitSec) * time.Second)
+				} else {
+					r.RetryUntil = time.Time{}
+				}
 			}
 		case engine.EventStepProgress:
 			if r := m.rowByID[ev.StepID]; r != nil {
@@ -383,6 +442,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					r.ActiveSince = next
 				}
 			}
+			m.keepCursorVisible()
 		case engine.EventStepLog:
 			if r := m.rowByID[ev.StepID]; r != nil {
 				r.LogLines = append(r.LogLines, ev.LogLine)
@@ -399,29 +459,25 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				r.Problems = ev.Record.Problems
 				r.Progress = nil
 				r.ActiveSince = nil
+				r.clearTransient()
 			}
-			m.clampCursor()
+			m.keepCursorVisible()
 			doneN, selN := m.counts()
 			if selN > 0 && m.theme.Mode == ModeColor {
-				EmitOSCProgress(os.Stdout, 1, doneN*100/selN)
+				oscState := 1
+				if m.netOffline || m.netCaptive {
+					oscState = 4
+				}
+				EmitOSCProgress(os.Stdout, oscState, doneN*100/selN)
 			}
 		case engine.EventRunDone:
-			m.done = true
-			m.runRec = ev.Run
 			if m.readyCh != nil {
+				m.done = true
+				m.runRec = ev.Run
 				m.finalizing = true
 				return m, nil
 			}
-			if m.theme.Mode == ModeColor {
-				EmitOSCProgress(os.Stdout, 0, 0)
-			}
-			if m.autoExit || (ev.Run != nil && ev.Run.Result == "interrupted") {
-				m.quitting = true
-				return m, tea.Quit
-			}
-			m.report = NewReportModel(m.runRec, m.theme, m.width, m.height, m.actions)
-			m.phase = phaseReport
-			return m, m.report.Init()
+			return m, m.finishToReport(ev.Run)
 		}
 		return m, waitEvent(m.events)
 
@@ -433,16 +489,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch key {
 			case "y", "Y", "enter", "ctrl+c":
 				m.confirmCancel = false
-				if !m.done && !m.cancelling && m.cancel != nil {
-					m.cancelling = true
-					m.cancel()
-					return m, nil
-				}
-				m.quitting = true
-				if m.theme.Mode == ModeColor {
-					EmitOSCProgress(os.Stdout, 0, 0)
-				}
-				return m, tea.Quit
+				return m, m.cancelOrQuit()
 			case "n", "N", "esc":
 				m.confirmCancel = false
 				return m, nil
@@ -452,16 +499,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch key {
 		case "ctrl+c":
-			if !m.done && !m.cancelling && m.cancel != nil {
-				m.cancelling = true
-				m.cancel()
-				return m, nil
-			}
-			m.quitting = true
-			if m.theme.Mode == ModeColor {
-				EmitOSCProgress(os.Stdout, 0, 0)
-			}
-			return m, tea.Quit
+			return m, m.cancelOrQuit()
 		case "esc":
 			if m.fullLog {
 				m.fullLog = false
@@ -476,11 +514,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.confirmCancel = true
 				return m, nil
 			}
-			m.quitting = true
-			if m.theme.Mode == ModeColor {
-				EmitOSCProgress(os.Stdout, 0, 0)
-			}
-			return m, tea.Quit
+			return m, m.cancelOrQuit()
 		case "up", "k":
 			if m.fullLog {
 				if m.logFollow {
@@ -493,6 +527,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else if m.cursor > 0 {
 				m.cursor--
 				m.userMovedCursor = true
+				m.keepCursorVisible()
 			}
 		case "down", "j":
 			if m.fullLog {
@@ -508,6 +543,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.cursor < len(vis)-1 {
 					m.cursor++
 					m.userMovedCursor = true
+					m.keepCursorVisible()
 				}
 			}
 		case "pgup", "ctrl+u":
@@ -520,6 +556,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else if m.cursor > 0 {
 				m.cursor = maxInt(0, m.cursor-8)
 				m.userMovedCursor = true
+				m.keepCursorVisible()
 			}
 		case "pgdown", "ctrl+d":
 			if m.fullLog {
@@ -533,6 +570,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if len(vis) > 0 {
 					m.cursor = minInt(len(vis)-1, m.cursor+8)
 					m.userMovedCursor = true
+					m.keepCursorVisible()
 				}
 			}
 		case "g", "home":
@@ -542,6 +580,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				m.cursor = 0
 				m.userMovedCursor = true
+				m.keepCursorVisible()
 			}
 		case "G", "end":
 			if m.fullLog {
@@ -552,6 +591,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if len(vis) > 0 {
 					m.cursor = len(vis) - 1
 					m.userMovedCursor = true
+					m.keepCursorVisible()
 				}
 			}
 		case "enter", " ":
@@ -560,9 +600,18 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			vis := m.visibleRows()
 			if m.cursor >= 0 && m.cursor < len(vis) {
-				id := vis[m.cursor].ID
-				m.expanded[id] = !m.expanded[id]
-				m.userMovedCursor = true
+				_, splitWide := m.dagLayout()
+				if splitWide {
+					m.fullLog = true
+					m.logFollow = true
+					m.logScroll = m.focusedLogMaxScroll()
+					m.userMovedCursor = true
+				} else {
+					id := vis[m.cursor].ID
+					m.expanded[id] = !m.expanded[id]
+					m.userMovedCursor = true
+					m.keepCursorVisible()
+				}
 			}
 		case "l":
 			m.fullLog = !m.fullLog
@@ -574,6 +623,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.filter = (m.filter + 1) % 3
 			m.cursor = 0
 			m.dagScroll = 0
+			m.keepCursorVisible()
 		case "p":
 			m.autoExit = !m.autoExit
 		}
@@ -634,209 +684,23 @@ func (m TUIModel) runningCount() int {
 	return n
 }
 
-func (m TUIModel) View() string {
-	if m.quitting {
-		return ""
-	}
-	if m.phase == phaseReport {
-		return m.report.View()
-	}
-
-	ascii := m.theme.IsASCII()
-	ic := m.theme.Icons
-	w := ShellWidth(m.width)
-
-	var b strings.Builder
-
-	doneN, selN := m.counts()
-	runningN := m.runningCount()
-	chgN, warnN, failN := m.liveTallies()
-	elapsed := int(time.Since(m.runStart).Seconds())
-	if m.done && m.runRec != nil {
-		elapsed = m.runRec.DurationSec
-	}
-
-	var metaParts []string
-	metaParts = append(metaParts, m.runStart.Format("Mon 02 Jan 15:04"))
-	if m.host != "" && w >= BPStandard {
-		metaParts = append(metaParts, m.host)
-	}
-	if m.macos != "" {
-		metaParts = append(metaParts, IconPrefix(ic.Apple, "macOS "+m.macos))
-	}
-
-	var statusPill string
-	var statusStyle lipgloss.Style
-	switch {
-	case m.cancelling:
-		statusPill, statusStyle = "STOPPING…", m.theme.PillWarn
-	case m.finalizing:
-		statusPill, statusStyle = m.spinner.View()+" FINALIZING…", m.theme.PillInfo
-	case runningN > 1:
-		statusPill, statusStyle = fmt.Sprintf("%s %d PARALLEL", ic.StatusParallel, runningN), m.theme.PillPar
-	case runningN == 1:
-		statusPill, statusStyle = IconPrefix(ic.StatusRunning, "1 RUNNING"), m.theme.PillInfo
-	case m.done:
-		statusPill, statusStyle = IconPrefix(ic.StatusOK, "FINISHED"), m.theme.PillOK
-	default:
-		statusPill, statusStyle = "STARTING…", m.theme.PillInfo
-	}
-	extra := ""
-	if m.dryRun {
-		extra = m.theme.RenderPill("DRY RUN", m.theme.PillDryTag)
-	}
-
-	b.WriteString(RenderShellMasthead(m.theme, config.Version, statusPill, statusStyle, extra, strings.Join(metaParts, " · "), w))
-	b.WriteString("\n")
-
-	// Full-width Progress Rail with soft signal pills + continuous baseline rail + breathing gap!
-	etaStr := ""
-	if !m.done && m.estTotal > 0 {
-		rem := m.estTotal - elapsed
-		if rem > 5 {
-			etaStr = " · " + FormatEst(rem) + " left"
+func (m TUIModel) waitingCount() int {
+	n := 0
+	for _, r := range m.rows {
+		if r.Status == state.StatusRunning && r.NetWaiting {
+			n++
 		}
 	}
-	var tallyParts []string
-	if chgN > 0 {
-		if m.theme.Mode == ModeColor {
-			tallyParts = append(tallyParts, m.theme.RenderPill(fmt.Sprintf("%d upd", chgN), m.theme.PillSoftOK))
-		} else {
-			tallyParts = append(tallyParts, fmt.Sprintf("%d upd", chgN))
-		}
-	}
-	if warnN > 0 {
-		if m.theme.Mode == ModeColor {
-			tallyParts = append(tallyParts, m.theme.RenderPill(fmt.Sprintf("%d warn", warnN), m.theme.PillSoftWarn))
-		} else {
-			tallyParts = append(tallyParts, fmt.Sprintf("%d warn", warnN))
-		}
-	}
-	if failN > 0 {
-		if m.theme.Mode == ModeColor {
-			tallyParts = append(tallyParts, m.theme.RenderPill(fmt.Sprintf("%d fail", failN), m.theme.PillSoftDanger))
-		} else {
-			tallyParts = append(tallyParts, fmt.Sprintf("%d fail", failN))
-		}
-	}
-	tallyStr := ""
-	if len(tallyParts) > 0 {
-		tallyStr = "  " + strings.Join(tallyParts, " ")
-	}
-	logSuffix := ""
-	if w >= 122 && m.logShort != "" {
-		logDisplay := leftClipPath(m.logShort, maxInt(18, w/4), ascii)
-		logSuffix = " · log " + logDisplay
-	}
-	pct := 0
-	if selN > 0 {
-		pct = doneN * 100 / selN
-	}
-	buildRightProg := func(withLog, withETA, withTally bool) string {
-		tStr := ""
-		if withTally {
-			tStr = tallyStr
-		}
-		eStr := ""
-		if withETA {
-			eStr = etaStr
-		}
-		lStr := ""
-		if withLog {
-			lStr = logSuffix
-		}
-		return m.theme.Bold.Render(fmt.Sprintf("%d%%", pct)) + "  " +
-			m.theme.Dim.Render(fmt.Sprintf("%d/%d", doneN, selN)) +
-			tStr + "  " +
-			m.theme.Dim.Render(SanitizeText(fmt.Sprintf("%s%s%s", FormatDur(elapsed), eStr, lStr), ascii))
-	}
-	// Progressively drop optional right-side metadata on narrow (<80 col) panes so progress bar NEVER wraps!
-	rightProg := buildRightProg(true, true, true)
-	if w-lipgloss.Width(rightProg)-3 < 14 {
-		rightProg = buildRightProg(false, true, true)
-	}
-	if w-lipgloss.Width(rightProg)-3 < 14 {
-		rightProg = buildRightProg(false, false, true)
-	}
-	if w-lipgloss.Width(rightProg)-3 < 10 {
-		rightProg = buildRightProg(false, false, false)
-	}
-	barW := w - lipgloss.Width(rightProg) - 3
-	if barW < 8 {
-		barW = 8
-		rightProg = TruncateStyled(rightProg, maxInt(10, w-barW-2), ascii)
-	}
-	bar := RenderProgressBar(doneN, selN, barW, m.theme)
-	b.WriteString(FitLineLeftRight(bar, rightProg, w))
-	b.WriteString("\n" + RenderRule(m.theme, w) + "\n\n")
-
-	cardInnerH := m.cardInnerHeight()
-
-	vis := m.visibleRows()
-	curIdx := m.cursor
-	if curIdx >= len(vis) && len(vis) > 0 {
-		curIdx = len(vis) - 1
-	}
-
-	// Full-screen tail-following Live Logs viewer (`l`).
-	if m.fullLog && len(vis) > 0 {
-		r := vis[curIdx]
-		lines := r.LogLines
-		maxOff := maxInt(0, len(lines)-cardInnerH)
-		start := m.logScroll
-		if m.logFollow {
-			start = maxOff
-		}
-		if start > maxOff {
-			start = maxOff
-		}
-		if start < 0 {
-			start = 0
-		}
-		end := minInt(len(lines), start+cardInnerH)
-		innerW := CardInnerWidth(w, m.theme)
-		logView := make([]string, 0, cardInnerH)
-		for _, ln := range lines[start:end] {
-			logView = append(logView, ColorizeLogLine(ln, innerW, "", m.theme))
-		}
-		if len(logView) == 0 {
-			logView = append(logView, m.theme.Dim.Render("(waiting for log output…)"))
-		}
-		followMeta := m.theme.RenderPill("FOLLOW", m.theme.PillSoftOK)
-		if !m.logFollow {
-			followMeta = m.theme.RenderPill("PAUSED · G follow", m.theme.PillSoftWarn)
-		}
-		title := IconPrefix(ic.Step(r.ID, r.Lane), fmt.Sprintf("Live Logs: %s", r.Name))
-		meta := fmt.Sprintf("%d lines", len(lines))
-		if m.theme.Mode == ModeColor {
-			meta = followMeta + "  " + m.theme.Dim.Render(meta)
-		} else {
-			meta = fmt.Sprintf("%d lines · %s", len(lines), SanitizeText(followMeta, ascii))
-		}
-		b.WriteString(RenderTitledCard(title, meta, logView, w, cardInnerH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme))
-		b.WriteString("\n\n" + m.footerBar(w))
-		return ShellMargin(b.String(), m.width)
-	}
-
-	// Wide desktop split (>=130 cols): 60% Live DAG | 40% Live Step Log Inspector!
-	splitWide := w >= BPWide && len(vis) > 0
-	dagW := w
-	inspectorW := 0
-	if splitWide {
-		dagW = (w - BentoGap) * 60 / 100
-		inspectorW = w - BentoGap - dagW
-	}
-
-	dagCard := m.renderDAGCard(vis, curIdx, dagW, cardInnerH, splitWide)
-	if splitWide {
-		inspCard := m.renderLiveInspectorCard(vis[curIdx], inspectorW, cardInnerH)
-		b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, dagCard, strings.Repeat(" ", BentoGap), inspCard))
-	} else {
-		b.WriteString(dagCard)
-	}
-	b.WriteString("\n\n" + m.footerBar(w))
-	return ShellMargin(b.String(), m.width)
+	return n
 }
 
 func (m TUIModel) Result() *state.RunRecord { return m.runRec }
 func (m TUIModel) OpenedReport() bool       { return m.phase == phaseReport }
+
+// RelaunchMode reports any post-exit full-TUI relaunch requested from the Interactive Report.
+func (m TUIModel) RelaunchMode() RelaunchMode {
+	if m.phase == phaseReport {
+		return m.report.RelaunchMode()
+	}
+	return RelaunchNone
+}

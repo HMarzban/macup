@@ -40,7 +40,8 @@ func TestIconCatalogWidthAndPurityInvariants(t *testing.T) {
 		"KPIUpdates": u.KPIUpdates, "KPIDuration": u.KPIDuration,
 		"KPISpace": u.KPISpace, "KPIHealth": u.KPIHealth,
 		"StatusOK": u.StatusOK, "StatusWarn": u.StatusWarn, "StatusFail": u.StatusFail,
-		"Checked": u.Checked, "Unchecked": u.Unchecked, "Cursor": u.Cursor,
+		"StatusDeferred": u.StatusDeferred,
+		"Checked":        u.Checked, "Unchecked": u.Unchecked, "Cursor": u.Cursor,
 		"Autopilot": u.Autopilot, "Play": u.Play, "Snooze": u.Snooze, "Pin": u.Pin,
 		"Rollback": u.Rollback, "Migrate": u.Migrate, "Cached": u.Cached, "Blocked": u.Blocked,
 		"Battery": u.Battery, "Wifi": u.Wifi, "Call": u.Call, "Therm": u.Therm, "CPU": u.CPU,
@@ -53,6 +54,16 @@ func TestIconCatalogWidthAndPurityInvariants(t *testing.T) {
 		}
 		if w := lipgloss.Width(g); w != 1 {
 			t.Errorf("unicode glyph %s (%q) has lipgloss.Width=%d, want 1", name, g, w)
+		}
+	}
+	for id, g := range u.steps {
+		for _, r := range g {
+			if r >= 0xE000 && r <= 0xF8FF {
+				t.Errorf("unicode step glyph %s contains PUA rune U+%04X", id, r)
+			}
+		}
+		if w := lipgloss.Width(g); w != 1 {
+			t.Errorf("unicode step glyph %s (%q) has lipgloss.Width=%d, want 1", id, g, w)
 		}
 	}
 

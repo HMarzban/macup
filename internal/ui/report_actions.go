@@ -8,13 +8,15 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// AdoptExecResult captures the outcome of an interactive `tea.Exec` cask adopt.
-type AdoptExecResult struct {
-	AppName         string
-	Cask            string
-	VersionMismatch bool
-	Err             error
-}
+// RelaunchMode requests a clean full-TUI relaunch after exiting the Interactive Report.
+type RelaunchMode int
+
+const (
+	RelaunchNone   RelaunchMode = iota
+	RelaunchUpdate              // full live `macup` parallel update
+	RelaunchCheck               // read-only `macup check` dry-run
+	RelaunchPicker              // interactive `macup -i` Step Picker -> live update
+)
 
 // RetryExecResult captures updated StepRecords from an interactive `tea.Exec` step retry.
 type RetryExecResult struct {
@@ -61,9 +63,9 @@ type RollbackExecResult struct {
 
 // ReportActions injects executable callbacks from cmd/macup without coupling ui to providers/runner/automate.
 type ReportActions struct {
-	BuildAdoptExec               func(appName, cask string, force bool) (tea.ExecCommand, *AdoptExecResult)
-	BuildBatchAdoptExec          func(targets []AdoptTarget, forceAll bool) (tea.ExecCommand, *BatchAdoptExecResult)
-	BuildRetryExec               func(stepIDs []string) (tea.ExecCommand, *RetryExecResult)
+	BuildAdoptExec               func(appName, cask, appPath string, force, quitOpen bool) (tea.ExecCommand, *AdoptExecResult)
+	BuildBatchAdoptExec          func(targets []AdoptTarget, forceAll, quitOpen bool) (tea.ExecCommand, *BatchAdoptExecResult)
+	BuildRetryExec               func(stepIDs []string, dryRun bool) (tea.ExecCommand, *RetryExecResult)
 	BuildDeferredUpgradeExec     func(appName, cask string) (tea.ExecCommand, *DeferredUpgradeExecResult)
 	BuildDeferredItemUpgradeExec func(appName, pkg, kind string) (tea.ExecCommand, *DeferredUpgradeExecResult)
 	BuildBatchCachedExec         func(targets []CachedUpgradeTarget) (tea.ExecCommand, *BatchCachedExecResult)
@@ -79,6 +81,7 @@ type ReportActions struct {
 	BuildRollbackExec            func(rec *state.RollbackRecord) (tea.ExecCommand, *RollbackExecResult)
 	ClearQuarantine              func(key string) error
 	ScanApps                     func(force bool) []state.UnmanagedApp
+	DetectRunningApps            func() map[string]bool
 	LoadHistory                  func() []*state.RunRecord
 	RunDoctor                    func() DoctorReport
 	PersistRun                   func(rec *state.RunRecord)
@@ -88,6 +91,7 @@ type ReportActions struct {
 	PreloadedApps                []state.UnmanagedApp
 	ScheduleHint                 string // optional background schedule summary for All-Clean banner
 	Standalone                   bool   // true when opened via `macup report` / `macup last`
+	CanRelaunch                  bool   // true when host loop can relaunch a fresh Live DAG / check / Step Picker
 }
 
 type toastClearMsg struct{ seq int }
@@ -95,7 +99,6 @@ type toastMsg struct {
 	text string
 	warn bool
 }
-type adoptDoneMsg struct{ res *AdoptExecResult }
 type retryDoneMsg struct{ res *RetryExecResult }
 type deferredUpgradeDoneMsg struct{ res *DeferredUpgradeExecResult }
 type batchCachedDoneMsg struct{ res *BatchCachedExecResult }
@@ -121,18 +124,23 @@ const (
 	confirmSnooze
 	confirmRollback
 	confirmPin
+	confirmRelaunch
 )
 
 type confirmState struct {
 	kind          confirmKind
 	prompt        string
 	appName       string
+	appPath       string
 	cask          string
 	pkgKind       string // "cask" | "formula" | "app"
-	outdated      bool
+	adoptPrimary  adoptExecOpts
+	adoptAltKey   string // "" | "u" | "f"
+	adoptAlt      adoptExecOpts
 	targets       []AdoptTarget
 	cachedTargets []CachedUpgradeTarget
 	stepIDs       []string
+	altStepIDs    []string
 	pinGroup      string
 	pinKind       string
 	pinPkg        string
@@ -142,34 +150,6 @@ type confirmState struct {
 	snoozeLabel   string
 	snoozeVer     string
 	rollbackRec   *state.RollbackRecord
-}
-
-func (m *ReportModel) markCaskAdopted(cask string) {
-	if cask == "" {
-		return
-	}
-	if m.appsAdopted == nil {
-		m.appsAdopted = make(map[string]bool)
-	}
-	m.appsAdopted[cask] = true
-	delete(m.appsSelected, cask)
-	for i := range m.digest.AttentionItems {
-		it := &m.digest.AttentionItems[i]
-		if it.Kind == AttnSparkle && it.HomebrewCask == cask {
-			it.Resolved = true
-			it.ResolvedNote = "adopted into Homebrew Cask"
-		}
-	}
-	for si := range m.rec.Steps {
-		var kept []state.SparkleUpdate
-		for _, sp := range m.rec.Steps[si].SparkleUpdates {
-			if sp.HomebrewCask != cask {
-				kept = append(kept, sp)
-			}
-		}
-		m.rec.Steps[si].SparkleUpdates = kept
-	}
-	m.recomputeUnresolved()
 }
 
 func (m *ReportModel) markDeferredUpgraded(pkg string) {
@@ -219,24 +199,12 @@ func (m *ReportModel) markMigrated(oldPkg, replacement string) {
 }
 
 func (m *ReportModel) recomputeUnresolved() {
-	n := 0
-	snoozed := 0
-	cachedReady := 0
-	for _, it := range m.digest.AttentionItems {
-		if it.Snoozed {
-			snoozed++
-			continue
-		}
-		if !it.Resolved {
-			n++
-			if it.Kind == AttnDeferred && it.Cached && it.MinMacOS == "" && !it.MDMManaged {
-				cachedReady++
-			}
-		}
-	}
+	n, snoozed, cachedReady, netCount, netIDs := computeAttentionRollups(m.digest.AttentionItems)
 	m.digest.UnresolvedAttn = n
 	m.digest.SnoozedAttn = snoozed
 	m.digest.CachedReadyCount = cachedReady
+	m.digest.NetFailCount = netCount
+	m.digest.NetFailStepIDs = netIDs
 	if m.rec.Result == "interrupted" || len(m.rec.Failures) > 0 || m.rec.Result == "failed" {
 		return
 	}
@@ -256,9 +224,44 @@ func (m *ReportModel) recomputeUnresolved() {
 	}
 }
 
+func (m *ReportModel) execRetryCmd(stepIDs []string) tea.Cmd {
+	if m.actions.BuildRetryExec == nil {
+		return m.setToast("Retry action unavailable in this mode", true)
+	}
+	execCmd, res := m.actions.BuildRetryExec(stepIDs, m.rec != nil && m.rec.DryRun)
+	return tea.Exec(execCmd, func(err error) tea.Msg {
+		if err != nil && res.Err == nil {
+			res.Err = err
+		}
+		return retryDoneMsg{res: res}
+	})
+}
+
+func (m *ReportModel) openRelaunchConfirm() {
+	prompt := "Run macup again?  [u] update all  [c] check (dry-run)  [i] pick steps  [Esc] cancel"
+	if m.isDryRun() {
+		prompt = "Run macup now?  [u/Enter] update all  [c] re-check  [i] pick steps  [Esc] cancel"
+	}
+	m.confirm = confirmState{
+		kind:   confirmRelaunch,
+		prompt: prompt,
+	}
+}
+
+func (m *ReportModel) requestRelaunch(mode RelaunchMode) tea.Cmd {
+	m.confirm = confirmState{}
+	m.relaunch = mode
+	m.quitting = true
+	return tea.Quit
+}
+
 func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	c := m.confirm
 	key := msg.String()
+	if key == "ctrl+c" {
+		m.quitting = true
+		return m, tea.Quit
+	}
 
 	// Dedicated 1-line inline Snooze picker: [1] 7 days  [2] until next version  [Esc] cancel
 	if c.kind == confirmSnooze {
@@ -279,6 +282,26 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	// Dedicated 1-line inline Relaunch picker: [u] update all  [c] check  [i] pick steps  [Esc] cancel
+	if c.kind == confirmRelaunch {
+		switch key {
+		case "esc", "n", "N":
+			m.confirm = confirmState{}
+			return m, nil
+		case "u", "U":
+			return m, m.requestRelaunch(RelaunchUpdate)
+		case "enter":
+			if m.isDryRun() {
+				return m, m.requestRelaunch(RelaunchUpdate)
+			}
+		case "c", "C":
+			return m, m.requestRelaunch(RelaunchCheck)
+		case "i", "I":
+			return m, m.requestRelaunch(RelaunchPicker)
+		}
+		return m, nil
+	}
+
 	switch key {
 	case "esc", "n", "N":
 		m.confirm = confirmState{}
@@ -286,39 +309,10 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "y", "Y", "enter":
 		m.confirm = confirmState{}
 		switch c.kind {
-		case confirmAdopt:
-			if m.actions.BuildAdoptExec == nil {
-				return m, m.setToast("Adopt action unavailable in this mode", true)
-			}
-			execCmd, res := m.actions.BuildAdoptExec(c.appName, c.cask, c.outdated)
-			return m, tea.Exec(execCmd, func(err error) tea.Msg {
-				if err != nil && res.Err == nil {
-					res.Err = err
-				}
-				return adoptDoneMsg{res: res}
-			})
-		case confirmBatchAdopt:
-			if m.actions.BuildBatchAdoptExec == nil {
-				return m, m.setToast("Batch adopt action unavailable in this mode", true)
-			}
-			execCmd, res := m.actions.BuildBatchAdoptExec(c.targets, false)
-			return m, tea.Exec(execCmd, func(err error) tea.Msg {
-				if err != nil && res.Err == nil {
-					res.Err = err
-				}
-				return batchAdoptDoneMsg{adopted: res.Adopted, failed: res.Failed, err: res.Err}
-			})
+		case confirmAdopt, confirmBatchAdopt:
+			return m.dispatchAdoptConfirm(c, c.adoptPrimary)
 		case confirmRetry, confirmRetryAll:
-			if m.actions.BuildRetryExec == nil {
-				return m, m.setToast("Retry action unavailable in this mode", true)
-			}
-			execCmd, res := m.actions.BuildRetryExec(c.stepIDs)
-			return m, tea.Exec(execCmd, func(err error) tea.Msg {
-				if err != nil && res.Err == nil {
-					res.Err = err
-				}
-				return retryDoneMsg{res: res}
-			})
+			return m, m.execRetryCmd(c.stepIDs)
 		case confirmDeferredUpgrade:
 			if m.actions.BuildDeferredItemUpgradeExec != nil {
 				execCmd, res := m.actions.BuildDeferredItemUpgradeExec(c.appName, c.cask, fallbackStr(c.pkgKind, "cask"))
@@ -390,36 +384,14 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case "a", "A":
-		if c.kind == confirmAdopt && m.actions.BuildAdoptExec != nil {
+		if c.kind == confirmRetryAll && len(c.altStepIDs) > 0 {
 			m.confirm = confirmState{}
-			execCmd, res := m.actions.BuildAdoptExec(c.appName, c.cask, false)
-			return m, tea.Exec(execCmd, func(err error) tea.Msg {
-				if err != nil && res.Err == nil {
-					res.Err = err
-				}
-				return adoptDoneMsg{res: res}
-			})
+			return m, m.execRetryCmd(c.altStepIDs)
 		}
-	case "f", "F":
-		if c.kind == confirmAdopt && m.actions.BuildAdoptExec != nil {
-			m.confirm = confirmState{}
-			execCmd, res := m.actions.BuildAdoptExec(c.appName, c.cask, true)
-			return m, tea.Exec(execCmd, func(err error) tea.Msg {
-				if err != nil && res.Err == nil {
-					res.Err = err
-				}
-				return adoptDoneMsg{res: res}
-			})
-		}
-		if c.kind == confirmBatchAdopt && m.actions.BuildBatchAdoptExec != nil {
-			m.confirm = confirmState{}
-			execCmd, res := m.actions.BuildBatchAdoptExec(c.targets, true)
-			return m, tea.Exec(execCmd, func(err error) tea.Msg {
-				if err != nil && res.Err == nil {
-					res.Err = err
-				}
-				return batchAdoptDoneMsg{adopted: res.Adopted, failed: res.Failed, err: res.Err}
-			})
+	case "u", "U", "f", "F":
+		if (c.kind == confirmAdopt || c.kind == confirmBatchAdopt) &&
+			c.adoptAltKey != "" && strings.EqualFold(key, c.adoptAltKey) {
+			return m.dispatchAdoptConfirm(c, c.adoptAlt)
 		}
 	}
 	return m, nil

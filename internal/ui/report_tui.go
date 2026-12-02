@@ -90,6 +90,7 @@ type ReportModel struct {
 	brandClicks    int
 	lastBrandTap   time.Time
 	quitting       bool
+	relaunch       RelaunchMode
 
 	// Toast & inline confirmation & search
 	toastText string
@@ -141,6 +142,7 @@ type ReportModel struct {
 	appsRunning  map[string]bool
 	appsSelected map[string]bool
 	appsAdopted  map[string]bool
+	appsOutcomes map[string]AdoptOutcome
 	appsFilter   appsFilterMode
 	appsCursor   int
 	appsScroll   int
@@ -237,9 +239,12 @@ func NewReportModel(rec *state.RunRecord, theme Theme, width, height int, action
 		appsRunning:   make(map[string]bool),
 		appsSelected:  make(map[string]bool),
 		appsAdopted:   make(map[string]bool),
+		appsOutcomes:  make(map[string]AdoptOutcome),
 	}
 	if m.appsLoaded {
-		m.appsRunning = detectRunningAppNames()
+		if running := m.detectRunningApps(); running != nil {
+			m.appsRunning = running
+		}
 	}
 	m.rebuildChangeRows()
 	return m
@@ -249,7 +254,34 @@ func (m ReportModel) Init() tea.Cmd {
 	return m.ensureHistoryLoadedCmd()
 }
 
+// RelaunchMode reports any post-exit full-TUI relaunch requested via `x` or the Command Palette.
+func (m ReportModel) RelaunchMode() RelaunchMode { return m.relaunch }
+
 func (m ReportModel) Record() *state.RunRecord { return m.rec }
+
+// SetInitialTab selects the starting tab by name (overview, changes, attention,
+// steps, logs, apps, history) for `macup report --tab` and macup:// deeplinks.
+func (m *ReportModel) SetInitialTab(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "overview", "1":
+		m.activeTab = tabOverview
+	case "changes", "2":
+		m.activeTab = tabChanges
+	case "attention", "triage", "3":
+		m.activeTab = tabAttention
+	case "steps", "4":
+		m.activeTab = tabSteps
+	case "logs", "5":
+		m.activeTab = tabLogs
+	case "apps", "6":
+		m.activeTab = tabApps
+	case "history", "7":
+		m.activeTab = tabHistory
+	default:
+		return false
+	}
+	return true
+}
 
 func (m *ReportModel) openSettings() {
 	var cur AppSettings
@@ -371,6 +403,7 @@ func (m *ReportModel) switchTab(t reportTab) tea.Cmd {
 		m.searchIn.SetValue("")
 		m.rebuildChangeRows()
 		m.recomputeLogMatches()
+		m.clampAppsCursor()
 	}
 	m.activeTab = t
 	switch t {
@@ -400,7 +433,7 @@ func (m *ReportModel) jumpToStepLogs(stepID string) {
 		if id == stepID {
 			m.logStepIdx = i
 			viewH := maxInt(4, m.bodyHeight()-CardChromeRows(m.theme))
-			m.logSideScroll = keepCursorVisible(i, m.logSideScroll, maxInt(1, viewH-1))
+			m.logSideScroll = clampScroll(keepCursorVisible(i, m.logSideScroll, viewH), len(m.logStepList), viewH)
 			return
 		}
 	}
@@ -409,11 +442,15 @@ func (m *ReportModel) jumpToStepLogs(stepID string) {
 }
 
 func (m *ReportModel) setToast(text string, warn bool) tea.Cmd {
+	return m.setToastFor(text, warn, 3500*time.Millisecond)
+}
+
+func (m *ReportModel) setToastFor(text string, warn bool, d time.Duration) tea.Cmd {
 	m.toastSeq++
 	m.toastText = text
 	m.toastWarn = warn
 	seq := m.toastSeq
-	return tea.Tick(3500*time.Millisecond, func(time.Time) tea.Msg {
+	return tea.Tick(d, func(time.Time) tea.Msg {
 		return toastClearMsg{seq: seq}
 	})
 }
@@ -430,6 +467,9 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.showArcade {
 			m.arcade.Resize(ShellWidth(m.width), m.bodyHeight())
 		}
+		if m.activeTab == tabSteps {
+			m.syncStepScroll(m.filteredSteps())
+		}
 		return m, nil
 
 	case tea.MouseMsg:
@@ -445,46 +485,33 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.setToast(msg.text, msg.warn)
 
 	case adoptDoneMsg:
-		if msg.res == nil {
-			return m, nil
-		}
-		if msg.res.Err == nil {
-			m.markCaskAdopted(msg.res.Cask)
-			if m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
-				m.actions.PersistRun(m.rec)
-			}
-			return m, m.setToast("✔ Approved "+msg.res.AppName+" into Homebrew — future macup runs will auto-update it", false)
-		}
-		if msg.res.VersionMismatch {
-			return m, m.setToast("Version mismatch for "+msg.res.AppName+" — press [a] then [f] to force-update & adopt", true)
-		}
-		return m, m.setToast("Adopt failed for "+msg.res.AppName+": "+msg.res.Err.Error(), true)
+		return m.handleAdoptDone(msg)
 
 	case batchAdoptDoneMsg:
-		for _, cask := range msg.adopted {
-			m.markCaskAdopted(cask)
-		}
-		if len(msg.adopted) > 0 && m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
-			m.actions.PersistRun(m.rec)
-		}
-		if len(msg.adopted) > 0 && len(msg.failed) == 0 {
-			return m, m.setToast(fmt.Sprintf("✔ Approved %d %s into Homebrew — future macup runs will auto-update them", len(msg.adopted), pluralWord(len(msg.adopted), "app", "apps")), false)
-		}
-		if len(msg.adopted) > 0 {
-			return m, m.setToast(fmt.Sprintf("Approved %d into Homebrew; %d skipped/failed (%s)", len(msg.adopted), len(msg.failed), strings.Join(msg.failed, ", ")), true)
-		}
-		if msg.err != nil {
-			return m, m.setToast("Batch adopt failed: "+msg.err.Error(), true)
-		}
-		return m, m.setToast("No apps were adopted", true)
+		return m.handleBatchAdoptDone(msg)
 
 	case appsLoadedMsg:
 		m.appsLoading = false
 		m.appsLoaded = true
 		m.appsList = msg.apps
+		m.appsOutcomes = make(map[string]AdoptOutcome)
 		if msg.running != nil {
 			m.appsRunning = msg.running
 		}
+		if len(m.appsSelected) > 0 {
+			adoptable := make(map[string]bool, len(m.appsList))
+			for _, a := range m.appsList {
+				if m.isAppAdoptable(a) {
+					adoptable[a.HomebrewCask] = true
+				}
+			}
+			for cask := range m.appsSelected {
+				if !adoptable[cask] {
+					delete(m.appsSelected, cask)
+				}
+			}
+		}
+		m.clampAppsCursor()
 		return m, nil
 
 	case historyLoadedMsg:
@@ -541,14 +568,20 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
 				m.actions.PersistRun(m.rec)
 			}
+			pastVerb := "Retried"
+			dryTag := ""
+			if m.isDryRun() {
+				pastVerb = "Re-checked"
+				dryTag = " (dry-run)"
+			}
 			if len(msg.res.Records) == 1 {
 				nr := msg.res.Records[0]
 				if nr.Status == state.StatusOK {
-					return m, m.setToast(fmt.Sprintf("✔ Retried %s — ok (%s)", nr.ShortName, FormatDur(nr.DurationSec)), false)
+					return m, m.setToast(fmt.Sprintf("✔ %s %s%s — ok (%s)", pastVerb, nr.ShortName, dryTag, FormatDur(nr.DurationSec)), false)
 				}
-				return m, m.setToast(fmt.Sprintf("! Retried %s — %s (%s)", nr.ShortName, nr.Status, nr.Summary), true)
+				return m, m.setToast(fmt.Sprintf("! %s %s%s — %s (%s)", pastVerb, nr.ShortName, dryTag, nr.Status, nr.Summary), true)
 			}
-			return m, m.setToast(fmt.Sprintf("✔ Retried %d steps", len(msg.res.Records)), false)
+			return m, m.setToast(fmt.Sprintf("✔ %s %d steps%s", pastVerb, len(msg.res.Records), dryTag), false)
 		}
 		if msg.res.Err != nil {
 			return m, m.setToast("Retry failed: "+msg.res.Err.Error(), true)
@@ -708,27 +741,14 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if m.showDoctor {
-			maxOff := m.doctorMaxScroll()
-			switch msg.String() {
+			key := msg.String()
+			if scrollOffset(&m.docScroll, m.doctorMaxScroll(), 8, key) {
+				return m, nil
+			}
+			switch key {
 			case "esc", "q", "enter":
 				m.showDoctor = false
 				m.docScroll = 0
-			case "up", "k":
-				if m.docScroll > 0 {
-					m.docScroll--
-				}
-			case "down", "j":
-				if m.docScroll < maxOff {
-					m.docScroll++
-				}
-			case "pgup", "ctrl+u":
-				m.docScroll = maxInt(0, m.docScroll-8)
-			case "pgdown", "ctrl+d":
-				m.docScroll = minInt(maxOff, m.docScroll+8)
-			case "g", "home":
-				m.docScroll = 0
-			case "G", "end":
-				m.docScroll = maxOff
 			case "r":
 				if m.actions.RunDoctor != nil {
 					m.doctorLoading = true
@@ -751,27 +771,14 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if m.showHelp {
-			maxOff := m.helpMaxScroll()
-			switch msg.String() {
+			key := msg.String()
+			if scrollOffset(&m.helpScroll, m.helpMaxScroll(), 8, key) {
+				return m, nil
+			}
+			switch key {
 			case "?", "esc", "q", "enter":
 				m.showHelp = false
 				m.helpScroll = 0
-			case "up", "k":
-				if m.helpScroll > 0 {
-					m.helpScroll--
-				}
-			case "down", "j":
-				if m.helpScroll < maxOff {
-					m.helpScroll++
-				}
-			case "pgup", "ctrl+u":
-				m.helpScroll = maxInt(0, m.helpScroll-8)
-			case "pgdown", "ctrl+d":
-				m.helpScroll = minInt(maxOff, m.helpScroll+8)
-			case "g", "home":
-				m.helpScroll = 0
-			case "G", "end":
-				m.helpScroll = maxOff
 			case "ctrl+c":
 				m.quitting = true
 				return m, tea.Quit
@@ -791,12 +798,14 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.searchIn.SetValue("")
 				m.rebuildChangeRows()
 				m.recomputeLogMatches()
+				m.clampAppsCursor()
 				return m, nil
 			case "enter":
 				m.searching = false
 				m.query = m.searchIn.Value()
 				m.rebuildChangeRows()
 				m.recomputeLogMatches()
+				m.clampAppsCursor()
 				if m.activeTab == tabLogs && len(m.logMatchIdx) > 0 {
 					m.logCurMatch = 0
 					m.logScroll = m.logMatchIdx[0]
@@ -808,6 +817,7 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.query = m.searchIn.Value()
 				m.rebuildChangeRows()
 				m.recomputeLogMatches()
+				m.clampAppsCursor()
 				return m, cmd
 			}
 		}

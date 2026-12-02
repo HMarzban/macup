@@ -8,35 +8,39 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-func (m ReportModel) attentionItemGlyph(it AttentionItem) (string, lipgloss.Style) {
-	ic := m.theme.Icons
+func attentionItemGlyphFor(theme Theme, it AttentionItem) (string, lipgloss.Style) {
+	ic := theme.Icons
 	if it.Resolved {
-		return m.theme.StatusGlyph(state.StatusOK)
+		return theme.StatusGlyph(state.StatusOK)
 	}
 	if it.Snoozed {
-		return firstIcon(ic.Snooze, ic.StatusDeferred), m.theme.Subtle
+		return firstIcon(ic.Snooze, ic.StatusDeferred), theme.Subtle
 	}
 	if it.TeamIDMismatch {
-		return firstIcon(ic.Blocked, ic.StatusFail), m.theme.RedBold
+		return firstIcon(ic.Blocked, ic.StatusFail), theme.RedBold
 	}
 	if it.MDMManaged {
-		return firstIcon(ic.Lock, ic.StatusDeferred), m.theme.Subtle
+		return firstIcon(ic.Lock, ic.StatusDeferred), theme.Subtle
 	}
 	if it.MinMacOS != "" {
-		return firstIcon(ic.Blocked, ic.StatusDeferred), m.theme.Dim
+		return firstIcon(ic.Blocked, ic.StatusDeferred), theme.Dim
 	}
 	switch it.Kind {
 	case AttnFail:
-		return ic.StatusFail, m.theme.RedBold
+		return ic.StatusFail, theme.RedBold
 	case AttnDeferred:
-		return ic.StatusDeferred, m.theme.YellowB
+		return ic.StatusDeferred, theme.YellowB
 	case AttnMacOS:
-		return firstIcon(ic.Apple, ic.StatusWarn), m.theme.YellowB
+		return firstIcon(ic.Apple, ic.StatusWarn), theme.YellowB
 	case AttnSparkle:
-		return firstIcon(ic.TabApps, ic.StatusWarn), m.theme.CyanBold
+		return firstIcon(ic.TabApps, ic.StatusWarn), theme.CyanBold
 	default:
-		return m.theme.StatusGlyph(it.Severity)
+		return theme.StatusGlyph(it.Severity)
 	}
+}
+
+func (m ReportModel) attentionItemGlyph(it AttentionItem) (string, lipgloss.Style) {
+	return attentionItemGlyphFor(m.theme, it)
 }
 
 func (m ReportModel) attentionRowTag(it AttentionItem) string {
@@ -53,6 +57,8 @@ func (m ReportModel) attentionRowTag(it AttentionItem) string {
 		return m.theme.RenderPill("http 403", m.theme.PillSoftWarn)
 	case it.AutoRolledBack:
 		return m.theme.RenderPill("rolled-back", m.theme.PillSoftWarn)
+	case it.ErrorTag == "net":
+		return m.theme.RenderPill("net", m.theme.PillSoftWarn)
 	case it.Replacement != "":
 		return m.theme.RenderPill("deprecated", m.theme.PillSoftWarn)
 	case it.MinMacOS != "":
@@ -138,7 +144,7 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 			case it.AutoRolledBack && m.actions.LoadRollbacks != nil && !it.Resolved:
 				hintBits = append(hintBits, "[b] rollback")
 				if it.StepID != "" && m.actions.BuildRetryExec != nil {
-					hintBits = append(hintBits, "[r] retry")
+					hintBits = append(hintBits, "[r] "+m.retryVerb())
 				}
 				if it.StepID != "" {
 					hintBits = append(hintBits, "[l] logs")
@@ -167,7 +173,7 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 				}
 			default:
 				if !it.Resolved && it.StepID != "" && m.actions.BuildRetryExec != nil {
-					hintBits = append(hintBits, "[r] retry")
+					hintBits = append(hintBits, "[r] "+m.retryVerb())
 				}
 				if it.StepID != "" {
 					hintBits = append(hintBits, "[l] logs")
@@ -186,6 +192,40 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 		}
 	}
 	return lines, curLineIdx, lineToItem
+}
+
+func (m ReportModel) attentionListHeight(viewH int) (listH int, showNetDock bool) {
+	if len(m.digest.NetFailStepIDs) > 0 && viewH >= 8 {
+		return viewH - 2, true
+	}
+	return viewH, false
+}
+
+func (m ReportModel) appendAttentionNetDock(vis []string, listH, innerW int, narrow bool) []string {
+	for len(vis) < listH {
+		vis = append(vis, "")
+	}
+	ascii := m.theme.IsASCII()
+	n := len(m.digest.NetFailStepIDs)
+	canRetry := m.actions.BuildRetryExec != nil
+	verb := m.retryVerb()
+	cmdPrefix := "macup --only "
+	if m.isDryRun() {
+		cmdPrefix = "macup check --only "
+	}
+	var msg string
+	switch {
+	case narrow && canRetry:
+		msg = pluralStr(n, "step hit a network drop", "steps hit network drops") + " — R " + verb + " once online"
+	case narrow:
+		msg = pluralStr(n, "step hit a network drop", "steps hit network drops") + " — " + cmdPrefix + strings.Join(m.digest.NetFailStepIDs, ",")
+	case canRetry:
+		msg = pluralStr(n, "network drop", "network drops") + " — R " + verb
+	default:
+		msg = pluralStr(n, "network drop", "network drops")
+	}
+	dockLine := m.theme.Yellow.Render(ClipRunes(SanitizeText(IconPrefix(m.theme.Icons.Wifi, msg), ascii), maxInt(10, innerW), ascii))
+	return append(vis, RenderHairline(m.theme, maxInt(1, innerW)), dockLine)
 }
 
 func (m ReportModel) renderAttentionTab(w, bodyH int) string {
@@ -423,7 +463,9 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 		}
 		if !selItem.Resolved && selItem.StepID != "" && (selItem.Kind == AttnFail || selItem.Kind == AttnWarn) && m.actions.BuildRetryExec != nil {
 			rLbl := "Retry step '" + selItem.StepID + "' now"
-			if selItem.TeamIDMismatch {
+			if m.isDryRun() {
+				rLbl = "Re-check step '" + selItem.StepID + "' (dry-run)"
+			} else if selItem.TeamIDMismatch {
 				rLbl = "Trust vendor transfer & retry '" + selItem.StepID + "'"
 			}
 			isPri := !hasPrimary && !selItem.TeamIDMismatch
@@ -431,6 +473,9 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 				hasPrimary = true
 			}
 			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("r", rLbl, isPri))
+		}
+		if len(m.digest.NetFailStepIDs) >= 2 && m.actions.BuildRetryExec != nil {
+			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("R", fmt.Sprintf("Retry all %d network-dropped steps", len(m.digest.NetFailStepIDs)), false))
 		}
 		if selItem.Kind == AttnMacOS {
 			hasPrimary = true
@@ -466,8 +511,12 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 				rBdrSty, rBdrCol = m.theme.BorderWarn, m.theme.BorderWarnC
 			}
 		}
-		scroll := keepCursorVisible(cur, m.attnScroll, maxInt(1, viewH-1))
-		leftVis := slicePlain(leftLines, scroll, viewH)
+		listH, showNetDock := m.attentionListHeight(viewH)
+		scroll := keepCursorVisible(cur, m.attnScroll, maxInt(1, listH-1))
+		leftVis := slicePlain(leftLines, scroll, listH)
+		if showNetDock {
+			leftVis = m.appendAttentionNetDock(leftVis, listH, lInner, false)
+		}
 		qMeta := fmt.Sprintf("%d open", m.digest.UnresolvedAttn)
 		if m.theme.Mode == ModeColor && m.digest.UnresolvedAttn > 0 {
 			qMeta = m.theme.RenderPill(qMeta, m.theme.PillSoftWarn)
@@ -479,16 +528,21 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 			}
 			qMeta += "  " + m.theme.Subtle.Render(snzCue)
 		}
-		qMeta = prependScrollRange(qMeta, scroll, viewH, len(leftLines), m.theme)
+		qMeta = prependScrollRange(qMeta, scroll, listH, len(leftLines), m.theme)
 		lCard := RenderTitledCard(IconPrefix(ic.TabAttention, "Attention queue"), qMeta, leftVis, leftW, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 		rCard := RenderTitledCard("Details & Actions", selItem.StepID, slicePlain(rightLines, 0, viewH), rightW, viewH, rBdrSty, rBdrCol, m.theme)
 		return padToHeight(lipgloss.JoinHorizontal(lipgloss.Top, lCard, strings.Repeat(" ", BentoGap), rCard), bodyH)
 	}
 
 	// Narrow single-column accordion with cursor-tracked scrolling + exact lineToItem click map!
+	listH, showNetDock := m.attentionListHeight(viewH)
 	lines, curLineIdx, _ := m.buildNarrowAttentionLines(items, w)
-	scroll := keepCursorVisible(curLineIdx, m.attnScroll, maxInt(1, viewH-2))
-	meta := prependScrollRange(fmt.Sprintf("%d open", m.digest.UnresolvedAttn), scroll, viewH, len(lines), m.theme)
-	card := RenderTitledCard(IconPrefix(ic.TabAttention, "Attention"), meta, slicePlain(lines, scroll, viewH), w, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
+	scroll := keepCursorVisible(curLineIdx, m.attnScroll, maxInt(1, listH-2))
+	visLines := slicePlain(lines, scroll, listH)
+	if showNetDock {
+		visLines = m.appendAttentionNetDock(visLines, listH, CardInnerWidth(w, m.theme), true)
+	}
+	meta := prependScrollRange(fmt.Sprintf("%d open", m.digest.UnresolvedAttn), scroll, listH, len(lines), m.theme)
+	card := RenderTitledCard(IconPrefix(ic.TabAttention, "Attention"), meta, visLines, w, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 	return padToHeight(card, bodyH)
 }

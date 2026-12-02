@@ -240,11 +240,7 @@ func (a *AutopilotModel) HandleMouse(x, y, bodyTopY, w, bodyH int) (AutopilotInt
 	if relX < 0 || relX >= mw {
 		return AutopilotNone, ""
 	}
-	hdrRows := 3
-	if a.theme.IsASCII() {
-		hdrRows = 1
-	}
-	contentY := y - bodyTopY - hdrRows
+	contentY := y - bodyTopY - CardHeaderRows(a.theme)
 	// Row 0 inside card is the segmented Mode Bar: `[ off ]  [ prefetch ]  [ smart-apply ]   ... [STATUS]`
 	if contentY == 0 {
 		padX := CardPadX(mw, a.theme)
@@ -534,7 +530,7 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 			nm := fallbackStr(sc.AppName, sc.Token)
 			stateTxt := "open (applies 5m after quit)"
 			if !sc.ClosedSince.IsZero() {
-				stateTxt = fmt.Sprintf("closed %s — ready soon", humanShortAge(time.Since(sc.ClosedSince)))
+				stateTxt = fmt.Sprintf("closed %s — ready soon", HumanAge(time.Since(sc.ClosedSince)))
 			}
 			ver := ColorizeArrows(fmt.Sprintf("%s -> %s", sc.OldVer, sc.NewVer), t, t.Dim)
 			row := "  " + t.Bold.Render(SanitizeText(nm, ascii)) + "  " + ver + "  " + t.Subtle.Render(SanitizeText(stateTxt, ascii))
@@ -567,13 +563,14 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 		lines = append(lines, "  "+t.Yellow.Render(IconPrefix(ic.Rollback, SanitizeText(strings.Join(rbBits, " · "), ascii))))
 	}
 
-	// 1-line rules summary
+	// 1-line rules & rollback scope summary
 	snz, autoC, manC := 0, 0, 0
 	if a.snap.Rules != nil {
 		snz, autoC, manC = a.snap.Rules.ActiveCounts(time.Now())
 	}
 	ruleLine := fmt.Sprintf("Rules: %d snoozed · %d always-auto · %d manual-only · %d pinned", snz, autoC, manC, a.snap.PinnedCount)
 	lines = append(lines, "  "+t.Subtle.Render(ClipRunes(SanitizeText(ruleLine, ascii), iw-2, ascii)))
+	lines = append(lines, "  "+t.Subtle.Render(ClipRunes(SanitizeText("Rollback: "+rollbackScopeNote, ascii), iw-2, ascii)))
 
 	if a.statusMsg != "" {
 		lines = append(lines, RenderHairline(t, iw))

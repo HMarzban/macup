@@ -109,8 +109,14 @@ type paletteCmd struct {
 	hint  string
 }
 
-func defaultPaletteCmds(ic IconSet) []paletteCmd {
-	return []paletteCmd{
+func defaultPaletteCmds(ic IconSet, dryRun, canRelaunch bool) []paletteCmd {
+	retryLbl := "Retry failed / network-dropped steps"
+	retryHint := "R · retry"
+	if dryRun {
+		retryLbl = "Re-check failed / network-dropped steps (dry-run)"
+		retryHint = "R · re-check"
+	}
+	cmds := []paletteCmd{
 		{id: "tab-1", icon: ic.TabOverview, label: "Jump to Tab 1: Overview Bento", hint: "1 · Overview"},
 		{id: "tab-2", icon: ic.TabChanges, label: "Jump to Tab 2: Changes & Verified Versions", hint: "2 · Changes"},
 		{id: "tab-3", icon: ic.TabAttention, label: "Jump to Tab 3: Attention Triage Queue", hint: "3 · Attention"},
@@ -118,19 +124,28 @@ func defaultPaletteCmds(ic IconSet) []paletteCmd {
 		{id: "tab-5", icon: ic.TabLogs, label: "Jump to Tab 5: Step-Scoped Logs", hint: "5 · Logs"},
 		{id: "tab-6", icon: ic.TabApps, label: "Jump to Tab 6: Apps Audit & Multi-Select Adopt", hint: "6 · macup audit"},
 		{id: "tab-7", icon: ic.TabHistory, label: "Jump to Tab 7: Run History & Changelog Diff", hint: "7 · macup history"},
-		{id: "autopilot", icon: ic.Autopilot, label: "Autopilot Control Plane (mode, pause, guards)", hint: "P · macup autopilot"},
-		{id: "rollback", icon: ic.Rollback, label: "Rollback & Version Inspector (Cellar / APFS)", hint: "b · macup rollback"},
-		{id: "settings", icon: ic.Brand, label: "Preferences & Theme Studio (themes, autopilot)", hint: "S · macup settings"},
-		{id: "diff-runs", icon: ic.TabChanges, label: "Open Multi-Run Changelog Diff (last runs)", hint: "d · History"},
-		{id: "doctor", icon: ic.Shield, label: "Run macup doctor (environment self-check)", hint: "D · macup doctor"},
-		{id: "rescan-apps", icon: ic.TabApps, label: "Refresh unmanaged /Applications & Sparkle scan", hint: "Apps tab"},
-		{id: "retry-all", icon: ic.StatusRunning, label: "Retry all failed / warned steps", hint: "R · retry"},
-		{id: "copy-md", icon: ic.TabLogs, label: "Copy full Markdown report to clipboard", hint: "c · pbcopy"},
-		{id: "open-swu", icon: ic.Apple, label: "Open macOS Software Update settings", hint: "System Settings"},
-		{id: "open-pager", icon: ic.Terminal, label: "Open full run log in $PAGER (less)", hint: "e · pager"},
-		{id: "help", icon: ic.Palette, label: "Show keyboard shortcuts", hint: "? · help"},
-		{id: "quit", icon: ic.StatusFail, label: "Exit interactive report", hint: "q · quit"},
 	}
+	if canRelaunch {
+		cmds = append(cmds,
+			paletteCmd{id: "run-update", icon: ic.StatusRunning, label: "Run full macup update now", hint: "x · update"},
+			paletteCmd{id: "run-check", icon: ic.Search, label: "Run read-only update check (dry-run)", hint: "x · check"},
+			paletteCmd{id: "run-picker", icon: ic.Palette, label: "Run interactive Step Picker (-i)", hint: "x · pick"},
+		)
+	}
+	return append(cmds,
+		paletteCmd{id: "autopilot", icon: ic.Autopilot, label: "Autopilot Control Plane (mode, pause, guards)", hint: "P · macup autopilot"},
+		paletteCmd{id: "rollback", icon: ic.Rollback, label: "Rollback & Version Inspector (Cellar / APFS)", hint: "b · macup rollback"},
+		paletteCmd{id: "settings", icon: ic.Brand, label: "Preferences & Theme Studio (themes, autopilot)", hint: "S · macup settings"},
+		paletteCmd{id: "diff-runs", icon: ic.TabChanges, label: "Open Multi-Run Changelog Diff (last runs)", hint: "d · History"},
+		paletteCmd{id: "doctor", icon: ic.Shield, label: "Run macup doctor (environment self-check)", hint: "D · macup doctor"},
+		paletteCmd{id: "rescan-apps", icon: ic.TabApps, label: "Refresh unmanaged /Applications & Sparkle scan", hint: "Apps tab"},
+		paletteCmd{id: "retry-all", icon: ic.StatusRunning, label: retryLbl, hint: retryHint},
+		paletteCmd{id: "copy-md", icon: ic.TabLogs, label: "Copy full Markdown report to clipboard", hint: "c · pbcopy"},
+		paletteCmd{id: "open-swu", icon: ic.Apple, label: "Open macOS Software Update settings", hint: "System Settings"},
+		paletteCmd{id: "open-pager", icon: ic.Terminal, label: "Open full run log in $PAGER (less)", hint: "e · pager"},
+		paletteCmd{id: "help", icon: ic.Palette, label: "Show keyboard shortcuts", hint: "? · help"},
+		paletteCmd{id: "quit", icon: ic.StatusFail, label: "Exit interactive report", hint: "q · quit"},
+	)
 }
 
 func newPaletteInput(theme Theme) textinput.Model {
@@ -146,7 +161,7 @@ func newPaletteInput(theme Theme) textinput.Model {
 
 func (m ReportModel) filteredPaletteCmds() []paletteCmd {
 	q := strings.ToLower(strings.TrimSpace(m.paletteIn.Value()))
-	all := defaultPaletteCmds(m.theme.Icons)
+	all := defaultPaletteCmds(m.theme.Icons, m.isDryRun(), m.actions.CanRelaunch)
 	if q == "" {
 		return all
 	}
@@ -244,6 +259,21 @@ func (m ReportModel) executePaletteCmd(id string) (tea.Model, tea.Cmd) {
 		return m, m.switchTab(tabApps)
 	case "tab-7":
 		return m, m.switchTab(tabHistory)
+	case "run-update":
+		if !m.actions.CanRelaunch {
+			return m, nil
+		}
+		return m, m.requestRelaunch(RelaunchUpdate)
+	case "run-check":
+		if !m.actions.CanRelaunch {
+			return m, nil
+		}
+		return m, m.requestRelaunch(RelaunchCheck)
+	case "run-picker":
+		if !m.actions.CanRelaunch {
+			return m, nil
+		}
+		return m, m.requestRelaunch(RelaunchPicker)
 	case "autopilot":
 		m.openAutopilot()
 		return m, nil
@@ -264,19 +294,7 @@ func (m ReportModel) executePaletteCmd(id string) (tea.Model, tea.Cmd) {
 		m.activeTab = tabApps
 		return m, m.ensureAppsLoadedCmd(true)
 	case "retry-all":
-		ids := m.retryableStepIDs()
-		if len(ids) == 0 {
-			return m, m.setToast("No failed or retryable steps in this run", false)
-		}
-		if m.actions.BuildRetryExec == nil {
-			return m, m.setToast("Retry action unavailable in this mode", true)
-		}
-		m.confirm = confirmState{
-			kind:    confirmRetryAll,
-			stepIDs: ids,
-			prompt:  fmt.Sprintf("Retry %d steps (%s)?  [y] run now  [n/Esc] cancel", len(ids), strings.Join(ids, ", ")),
-		}
-		return m, nil
+		return m, m.triggerRetryAllConfirm(true)
 	case "copy-md":
 		md := RenderReport(m.rec, ReportOptions{Mode: ModeMD, Full: true})
 		return m, copyToClipboardCmd(md, "✔ Copied Markdown report to clipboard")
@@ -401,8 +419,7 @@ func (m ReportModel) renderDoctorOverlay(w, bodyH int) string {
 		return padToHeight(RenderTitledCard(IconPrefix(ic.Shield, "macup doctor"), "scanning", lines, w, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme), bodyH)
 	}
 	lines, meta, bdrSty, bdrCol := buildDoctorCardLines(m.doctorRep, w, m.theme)
-	maxOff := maxInt(0, len(lines)-viewH)
-	scroll := minInt(m.docScroll, maxOff)
+	scroll := clampScroll(m.docScroll, len(lines), viewH)
 	vis := slicePlain(lines, scroll, viewH)
 	meta = prependScrollRange(meta, scroll, viewH, len(lines), m.theme)
 	title := IconPrefix(ic.Shield, "macup doctor — Environment & Shell Self-Check")

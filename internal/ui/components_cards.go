@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/HMarzban/macup/internal/state"
@@ -188,9 +189,13 @@ func RenderAttentionCard(rec *state.RunRecord, d RunDigest, outerW int, maxLines
 
 // RenderAttentionCardEx renders the Needs Attention callout card with optional item capping
 // and interactive TUI jump cues ([3] triage) when shown on the Overview tab.
-func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLines, maxItems int, interactive bool, theme Theme) string {
+func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLines, maxItems int, interactive bool, theme Theme, canRetryOpt ...bool) string {
 	if len(d.AttentionSteps) == 0 && rec.RebootNotice == "" {
 		return ""
+	}
+	canRetry := interactive
+	if len(canRetryOpt) > 0 {
+		canRetry = interactive && canRetryOpt[0]
 	}
 	ascii := theme.IsASCII()
 	iw := CardInnerWidth(outerW, theme)
@@ -216,37 +221,22 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 				continue
 			}
 			shown++
-			var g string
-			var gs lipgloss.Style
-			switch {
-			case it.TeamIDMismatch:
-				g, gs = firstIcon(theme.Icons.Blocked, theme.Icons.StatusFail), theme.RedBold
-			case it.MDMManaged:
-				g, gs = firstIcon(theme.Icons.Lock, theme.Icons.StatusDeferred), theme.Subtle
-			case it.MinMacOS != "":
-				g, gs = firstIcon(theme.Icons.Blocked, theme.Icons.StatusDeferred), theme.Dim
-			case it.Kind == AttnFail:
-				g, gs = theme.Icons.StatusFail, theme.RedBold
-			case it.Kind == AttnDeferred:
-				g, gs = theme.Icons.StatusDeferred, theme.YellowB
-			case it.Kind == AttnMacOS:
-				g, gs = firstIcon(theme.Icons.Apple, theme.Icons.StatusWarn), theme.YellowB
-			case it.Kind == AttnSparkle:
-				g, gs = firstIcon(theme.Icons.TabApps, theme.Icons.StatusWarn), theme.CyanBold
-			default:
-				g, gs = theme.StatusGlyph(it.Severity)
-			}
+			g, gs := attentionItemGlyphFor(theme, it)
 			// Strict max-1-pill per Overview row matching actual actionable keys.
 			tag := ""
 			switch {
 			case it.TeamIDMismatch:
 				tag = theme.RenderPill("team-id!", theme.PillSoftDanger)
-			case it.AutoRolledBack:
-				tag = theme.RenderPill("rolled-back", theme.PillSoftWarn)
 			case it.ErrorTag == "sha256!":
 				tag = theme.RenderPill("sha256!", theme.PillSoftDanger)
+			case it.Kind == AttnMacOS && it.IsBSI:
+				tag = theme.RenderPill("BSI", theme.PillSoftDanger)
 			case it.ErrorTag == "http 403":
 				tag = theme.RenderPill("http 403", theme.PillSoftWarn)
+			case it.AutoRolledBack:
+				tag = theme.RenderPill("rolled-back", theme.PillSoftWarn)
+			case it.ErrorTag == "net":
+				tag = theme.RenderPill("net", theme.PillSoftWarn)
 			case it.Kind == AttnDeferred && it.MinMacOS != "":
 				tag = theme.RenderPill(it.MinMacOS, theme.PillTag)
 			case it.Kind == AttnDeferred && it.MDMManaged:
@@ -259,14 +249,16 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 				tag = theme.RenderPill("a adopt", theme.PillAction)
 			case it.Kind == AttnSparkle:
 				tag = theme.RenderPill("in-app", theme.PillTag)
-			case it.Kind == AttnMacOS && it.IsBSI:
-				tag = theme.RenderPill("BSI", theme.PillSoftDanger)
 			case it.Kind == AttnMacOS && it.IsCLT:
 				tag = theme.RenderPill("CLT", theme.PillInfo)
 			case it.Kind == AttnMacOS:
 				tag = theme.RenderPill("o settings", theme.PillAction)
 			case it.Kind == AttnFail:
-				tag = theme.RenderPill("r retry", theme.PillSoftWarn)
+				if rec.DryRun {
+					tag = theme.RenderPill("r re-check", theme.PillSoftWarn)
+				} else {
+					tag = theme.RenderPill("r retry", theme.PillSoftWarn)
+				}
 			case it.Kind == AttnWarn:
 				tag = theme.RenderPill("l logs", theme.PillTag)
 			}
@@ -294,6 +286,9 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 		}
 		if d.SnoozedAttn > 0 && len(body) > 0 {
 			body = append(body, theme.Subtle.Render(SanitizeText(fmt.Sprintf("   · %d snoozed (press [3] then [Z] to review)", d.SnoozedAttn), ascii)))
+		}
+		if len(d.NetFailStepIDs) > 0 && len(body) > 0 {
+			body = append(body, formatNetDropCallout(d.NetFailStepIDs, iw, true, canRetry, rec.DryRun, theme))
 		}
 		if len(body) == 0 {
 			return ""
@@ -328,9 +323,21 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			if maxLines < 1 {
 				maxLines = 1
 			}
+			msgText := strings.TrimSpace(p.Message)
+			if strings.HasPrefix(strings.ToLower(msgText), "net: ") {
+				msgText = strings.TrimSpace(msgText[len("net: "):])
+			}
+			netBadge := ""
+			if isNetworkProblem(p) {
+				if ascii {
+					netBadge = "[net] "
+				} else {
+					netBadge = theme.RenderPill("net", theme.PillSoftWarn) + " "
+				}
+			}
 			safeShort := SanitizeText(st.ShortName, ascii)
 			pre := fmt.Sprintf("%s %s  ", g, safeShort)
-			lines := wrapText(p.Message, iw-lipgloss.Width(pre), ascii)
+			lines := wrapText(msgText, iw-lipgloss.Width(pre)-lipgloss.Width(netBadge), ascii)
 			if len(lines) == 0 {
 				lines = []string{""}
 			}
@@ -342,7 +349,7 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 				}
 				lines[len(lines)-1] += " " + ell
 			}
-			body = append(body, gs.Render(g)+" "+theme.Bold.Render(safeShort)+"  "+msgSty.Render(lines[0]))
+			body = append(body, gs.Render(g)+" "+theme.Bold.Render(safeShort)+"  "+netBadge+msgSty.Render(lines[0]))
 			pad := strings.Repeat(" ", lipgloss.Width(pre))
 			for _, ex := range lines[1:] {
 				body = append(body, pad+msgSty.Render(ex))
@@ -463,11 +470,49 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			body = append(body, "                  "+theme.Yellow.Render(ex))
 		}
 	}
-	if len(retryIDs) > 1 {
-		body = append(body, theme.Dim.Render("  retry all  ")+theme.Cyan.Render("macup --only "+strings.Join(retryIDs, ",")))
+	if len(d.NetFailStepIDs) > 0 {
+		body = append(body, formatNetDropCallout(d.NetFailStepIDs, iw, false, false, rec.DryRun, theme))
+	}
+	if len(retryIDs) > 1 && !slices.Equal(retryIDs, d.NetFailStepIDs) {
+		retryPrefix := "macup --only "
+		retryLabel := "  retry all  "
+		if rec.DryRun {
+			retryPrefix = "macup check --only "
+			retryLabel = "  re-check   "
+		}
+		body = append(body, theme.Dim.Render(retryLabel)+theme.Cyan.Render(retryPrefix+strings.Join(retryIDs, ",")))
 	}
 
 	meta := pluralStr(max1(d.UnresolvedAttn), "issue", "issues")
 	title := IconPrefix(theme.Icons.TabAttention, "Needs attention")
 	return RenderTitledCard(title, meta, body, outerW, 0, bdrStyle, bdrColor, theme)
+}
+
+func formatNetDropCallout(stepIDs []string, iw int, interactive, canRetry, dryRun bool, theme Theme) string {
+	ascii := theme.IsASCII()
+	cmdPrefix := "macup --only "
+	verb := "retry"
+	if dryRun {
+		cmdPrefix = "macup check --only "
+		verb = "re-check"
+	}
+	cmd := cmdPrefix + strings.Join(stepIDs, ",")
+	if !interactive && ascii {
+		line := fmt.Sprintf("  net %s  %s  (%s; %s once online)", verb, cmd, pluralStr(len(stepIDs), "network drop", "network drops"), verb)
+		return ClipRunes(line, iw, true)
+	}
+	lead := pluralStr(len(stepIDs), "step hit a network drop", "steps hit network drops")
+	var msg string
+	switch {
+	case canRetry && iw < 68:
+		msg = lead + " — R " + verb + " when online"
+	case canRetry:
+		msg = lead + " — press R to " + verb + " once back online"
+	default:
+		msg = lead + " — run: " + cmd + " once online"
+		if lipgloss.Width(IconPrefix(theme.Icons.Wifi, msg))+3 > iw {
+			msg = lead + " — " + cmd
+		}
+	}
+	return "   " + theme.Yellow.Render(ClipRunes(SanitizeText(IconPrefix(theme.Icons.Wifi, msg), ascii), maxInt(10, iw-3), ascii))
 }

@@ -125,7 +125,7 @@ func settingsSchema() []settingRow {
 		{id: "defer_major_casks", section: "SAFETY & BEHAVIOR", label: "Defer Major Casks", desc: "Defer major-version GUI cask upgrades (may include breaking changes or paid upgrades) for manual review.", hint: "Space toggle"},
 		{id: "touchid", section: "SAFETY & BEHAVIOR", label: "Touch ID for Sudo", desc: "Use macOS Touch ID first with password fallback for privileged cask installs.", hint: "Space toggle"},
 		{id: "sparkle", section: "SAFETY & BEHAVIOR", label: "Audit /Applications", desc: "Scan unmanaged /Applications apps and check Sparkle/Electron/Brew feeds for updates.", hint: "Space toggle"},
-		{id: "retry", section: "SAFETY & BEHAVIOR", label: "Auto-Retry Transient", desc: "Automatically retry flaky network, HTTP 429/5xx, or Brew lock errors once.", hint: "Space toggle"},
+		{id: "retry", section: "SAFETY & BEHAVIOR", label: "Auto-Retry Transient", desc: "Auto-retry transient network, HTTP 429/5xx, or Brew lock errors with jittered backoff & offline route-recovery wait.", hint: "Space toggle"},
 		{id: "orphans", section: "SAFETY & BEHAVIOR", label: "Auto-Remove Orphans", desc: "Run 'brew autoremove' during parallel housekeeping to prune unused dependencies.", hint: "Space toggle"},
 		{id: "notify", section: "SAFETY & BEHAVIOR", label: "Desktop Notifications", desc: "Send macOS Notification Center summaries after interactive runs complete.", hint: "Space toggle"},
 

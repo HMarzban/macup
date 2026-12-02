@@ -6,14 +6,356 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/charmbracelet/lipgloss"
 )
+
+func (m TUIModel) cardInnerHeight() int {
+	// 3 top rows + 1 top breathing + 1 bottom breathing + 2 footer + 1 alt-screen buffer = 8.
+	bodyH := m.height - 8
+	if bodyH < 8 {
+		bodyH = 8
+	}
+	h := bodyH - CardChromeRows(m.theme)
+	if h < 5 {
+		h = 5
+	}
+	return h
+}
+
+func (m TUIModel) focusedLogMaxScroll() int {
+	vis := m.visibleRows()
+	if len(vis) == 0 {
+		return 0
+	}
+	idx := m.cursor
+	if idx >= len(vis) {
+		idx = len(vis) - 1
+	}
+	maxOff := len(vis[idx].LogLines) - m.cardInnerHeight()
+	if maxOff < 0 {
+		return 0
+	}
+	return maxOff
+}
+
+func (m TUIModel) View() string {
+	if m.quitting {
+		return ""
+	}
+	if m.phase == phaseReport {
+		return m.report.View()
+	}
+
+	ascii := m.theme.IsASCII()
+	ic := m.theme.Icons
+	w := ShellWidth(m.width)
+
+	var b strings.Builder
+
+	doneN, selN := m.counts()
+	runningN := m.runningCount()
+	chgN, warnN, failN := m.liveTallies()
+	elapsed := int(time.Since(m.runStart).Seconds())
+	if m.done && m.runRec != nil {
+		elapsed = m.runRec.DurationSec
+	}
+
+	var metaParts []string
+	metaParts = append(metaParts, m.runStart.Format("Mon 02 Jan 15:04"))
+	if m.host != "" && w >= BPStandard {
+		metaParts = append(metaParts, m.host)
+	}
+	if m.macos != "" {
+		metaParts = append(metaParts, IconPrefix(ic.Apple, "macOS "+m.macos))
+	}
+
+	var statusPill string
+	var statusStyle lipgloss.Style
+	switch {
+	case m.cancelling:
+		statusPill, statusStyle = "STOPPING…", m.theme.PillWarn
+	case m.finalizing:
+		if ascii {
+			statusPill, statusStyle = "FINALIZING...", m.theme.PillInfo
+		} else {
+			statusPill, statusStyle = m.spinner.View()+" FINALIZING…", m.theme.PillInfo
+		}
+	case m.netCaptive:
+		statusPill, statusStyle = "CAPTIVE PORTAL", m.theme.PillWarn
+	case m.netOffline:
+		offSec := 0
+		if !m.netOfflineSince.IsZero() {
+			offSec = maxInt(0, int(time.Since(m.netOfflineSince).Seconds()))
+		}
+		if ascii {
+			statusPill = fmt.Sprintf("OFFLINE %s", FormatDur(offSec))
+		} else if w < BPNarrow && m.dryRun {
+			statusPill = fmt.Sprintf("OFFLINE · %s", FormatDur(offSec))
+		} else {
+			statusPill = fmt.Sprintf("OFFLINE · waiting %s", FormatDur(offSec))
+		}
+		statusStyle = m.theme.PillWarn
+	case !m.netReconnectedAt.IsZero() && time.Since(m.netReconnectedAt) < 3*time.Second:
+		statusPill = IconPrefix(ic.StatusOK, "RECONNECTED")
+		if ascii {
+			statusPill = "RECONNECTED"
+		}
+		statusStyle = m.theme.PillSoftOK
+	case runningN > 1:
+		statusPill, statusStyle = fmt.Sprintf("%s %d PARALLEL", ic.StatusParallel, runningN), m.theme.PillPar
+	case runningN == 1:
+		statusPill, statusStyle = IconPrefix(ic.StatusRunning, "1 RUNNING"), m.theme.PillInfo
+	case m.done:
+		statusPill, statusStyle = IconPrefix(ic.StatusOK, "FINISHED"), m.theme.PillOK
+	default:
+		statusPill, statusStyle = "STARTING…", m.theme.PillInfo
+	}
+	extra := ""
+	if m.dryRun {
+		extra = m.theme.RenderPill("DRY RUN", m.theme.PillDryTag)
+	}
+
+	b.WriteString(RenderShellMasthead(m.theme, config.Version, statusPill, statusStyle, extra, strings.Join(metaParts, " · "), w))
+	b.WriteString("\n")
+
+	// Full-width Progress Rail with soft signal pills + continuous baseline rail + breathing gap!
+	etaStr := ""
+	if !m.done && !m.netOffline && m.estTotal > 0 {
+		if rem := m.estTotal - elapsed; rem > 5 {
+			etaStr = " · " + FormatEst(rem) + " left"
+		}
+	}
+	var tallyParts []string
+	addTally := func(n int, label string, pill lipgloss.Style) {
+		if n <= 0 {
+			return
+		}
+		txt := fmt.Sprintf("%d %s", n, label)
+		if m.theme.Mode == ModeColor {
+			txt = m.theme.RenderPill(txt, pill)
+		}
+		tallyParts = append(tallyParts, txt)
+	}
+	addTally(chgN, "upd", m.theme.PillSoftOK)
+	addTally(warnN, "warn", m.theme.PillSoftWarn)
+	addTally(failN, "fail", m.theme.PillSoftDanger)
+	tallyStr := ""
+	if len(tallyParts) > 0 {
+		tallyStr = "  " + strings.Join(tallyParts, " ")
+	}
+	logSuffix := ""
+	if w >= 122 && m.logShort != "" {
+		logDisplay := leftClipPath(m.logShort, maxInt(18, w/4), ascii)
+		logSuffix = " · log " + logDisplay
+	}
+	pct := 0
+	if selN > 0 {
+		pct = doneN * 100 / selN
+	}
+	buildRightProg := func(withLog, withETA, withTally bool) string {
+		tStr := ""
+		if withTally {
+			tStr = tallyStr
+		}
+		eStr := ""
+		if withETA {
+			eStr = etaStr
+		}
+		lStr := ""
+		if withLog {
+			lStr = logSuffix
+		}
+		return m.theme.Bold.Render(fmt.Sprintf("%d%%", pct)) + "  " +
+			m.theme.Dim.Render(fmt.Sprintf("%d/%d", doneN, selN)) +
+			tStr + "  " +
+			m.theme.Dim.Render(SanitizeText(fmt.Sprintf("%s%s%s", FormatDur(elapsed), eStr, lStr), ascii))
+	}
+	// Progressively drop optional right-side metadata on narrow (<80 col) panes so progress bar NEVER wraps!
+	rightProg := buildRightProg(true, true, true)
+	if w-lipgloss.Width(rightProg)-3 < 14 {
+		rightProg = buildRightProg(false, true, true)
+	}
+	if w-lipgloss.Width(rightProg)-3 < 14 {
+		rightProg = buildRightProg(false, false, true)
+	}
+	if w-lipgloss.Width(rightProg)-3 < 10 {
+		rightProg = buildRightProg(false, false, false)
+	}
+	barW := w - lipgloss.Width(rightProg) - 3
+	if barW < 8 {
+		barW = 8
+		rightProg = TruncateStyled(rightProg, maxInt(10, w-barW-2), ascii)
+	}
+	bar := RenderProgressBar(doneN, selN, barW, m.theme)
+	b.WriteString(FitLineLeftRight(bar, rightProg, w))
+	b.WriteString("\n" + RenderRule(m.theme, w) + "\n\n")
+
+	cardInnerH := m.cardInnerHeight()
+
+	vis := m.visibleRows()
+	curIdx := m.cursor
+	if curIdx >= len(vis) && len(vis) > 0 {
+		curIdx = len(vis) - 1
+	}
+
+	// Full-screen tail-following Live Logs viewer (`l`).
+	if m.fullLog && len(vis) > 0 {
+		r := vis[curIdx]
+		lines := r.LogLines
+		start := m.logScroll
+		if m.logFollow {
+			start = len(lines)
+		}
+		start = clampScroll(start, len(lines), cardInnerH)
+		end := minInt(len(lines), start+cardInnerH)
+		innerW := CardInnerWidth(w, m.theme)
+		logView := make([]string, 0, cardInnerH)
+		for _, ln := range lines[start:end] {
+			logView = append(logView, ColorizeLogLine(ln, innerW, "", m.theme))
+		}
+		if len(logView) == 0 {
+			logView = append(logView, m.theme.Dim.Render("(waiting for log output…)"))
+		}
+		followMeta := m.theme.RenderPill("FOLLOW", m.theme.PillSoftOK)
+		if !m.logFollow {
+			followMeta = m.theme.RenderPill("PAUSED · G follow", m.theme.PillSoftWarn)
+		}
+		title := IconPrefix(ic.Step(r.ID, r.Lane), fmt.Sprintf("Live Logs: %s", r.Name))
+		meta := fmt.Sprintf("%d lines", len(lines))
+		if m.theme.Mode == ModeColor {
+			meta = followMeta + "  " + m.theme.Dim.Render(meta)
+		} else {
+			meta = fmt.Sprintf("%d lines · %s", len(lines), SanitizeText(followMeta, ascii))
+		}
+		b.WriteString(RenderTitledCard(title, meta, logView, w, cardInnerH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme))
+		b.WriteString("\n\n" + m.footerBar(w))
+		return ShellMargin(b.String(), m.width)
+	}
+
+	// Wide desktop split (>=130 cols): 60% Live DAG | 40% Live Step Log Inspector!
+	dagW, splitWide := m.dagLayout()
+	dagCard := m.renderDAGCard(vis, curIdx, dagW, cardInnerH, splitWide)
+	if splitWide {
+		inspCard := m.renderLiveInspectorCard(vis[curIdx], w-BentoGap-dagW, cardInnerH)
+		b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, dagCard, strings.Repeat(" ", BentoGap), inspCard))
+	} else {
+		b.WriteString(dagCard)
+	}
+	b.WriteString("\n\n" + m.footerBar(w))
+	return ShellMargin(b.String(), m.width)
+}
 
 type dagRenderedLine struct {
 	text      string
 	rowCursor int
 	running   bool
+}
+
+var shortNetCauses = map[string]string{
+	"connection reset":   "conn reset",
+	"timed out":          "timeout",
+	"DNS lookup":         "dns",
+	"TLS handshake":      "tls drop",
+	"connection refused": "refused",
+	"unexpected EOF":     "eof",
+}
+
+func shortenNetCause(cause string) string {
+	if short, ok := shortNetCauses[cause]; ok {
+		return short
+	}
+	return cause
+}
+
+func isAmberRunningRow(r *stepRowState) bool {
+	return r != nil && (r.NetWaiting || r.RetryAttempt > 0 || (r.Progress != nil && r.Progress.Retrying > 0))
+}
+
+// formatRunningActivity builds the 1-line adaptive status message for a running step.
+func formatRunningActivity(r *stepRowState, detW int, ascii bool) (string, bool) {
+	ell := "…"
+	if ascii {
+		ell = "..."
+	}
+	if r == nil {
+		return "working" + ell, false
+	}
+	if r.NetWaiting {
+		waitSec := 0
+		if !r.NetWaitSince.IsZero() {
+			waitSec = maxInt(0, int(time.Since(r.NetWaitSince).Seconds()))
+		}
+		dur := FormatDur(waitSec)
+		if detW >= 38 {
+			sep := " — "
+			if ascii {
+				sep = " - "
+			}
+			return fmt.Sprintf("offline%swaiting for network (%s)%s", sep, dur, ell), true
+		}
+		sep := " · "
+		if ascii {
+			sep = " - "
+		}
+		return fmt.Sprintf("offline%swaiting (%s)%s", sep, dur, ell), true
+	}
+	if r.RetryAttempt > 0 {
+		att := fmt.Sprintf("%d", r.RetryAttempt)
+		if r.RetryMax > 0 {
+			att = fmt.Sprintf("%d/%d", r.RetryAttempt, r.RetryMax)
+		}
+		remSec := 0
+		if !r.RetryUntil.IsZero() {
+			if rem := time.Until(r.RetryUntil); rem > 0 {
+				remSec = maxInt(1, int((rem+500*time.Millisecond)/time.Second))
+			}
+		}
+		cause := strings.TrimSpace(r.RetryCause)
+		if detW < 38 && cause != "" {
+			cause = shortenNetCause(cause)
+		}
+		if cause != "" {
+			cause = " (" + cause + ")"
+		}
+		if remSec > 0 {
+			return fmt.Sprintf("retry %s in %ds%s%s", att, remSec, cause, ell), true
+		}
+		return fmt.Sprintf("retry %s running%s%s", att, cause, ell), true
+	}
+	if r.Progress != nil && r.Progress.Retrying > 0 {
+		p := r.Progress
+		lbl := strings.TrimSpace(p.Label)
+		if lbl == "" || strings.HasPrefix(strings.ToLower(lbl), "retrying") {
+			lbl = "Downloading"
+		}
+		if detW >= 38 {
+			return fmt.Sprintf("%s %d/%d (retrying %d dropped)", lbl, p.Current, p.Total, p.Retrying), true
+		}
+		return fmt.Sprintf("%s %d/%d (retry %d)", lbl, p.Current, p.Total, p.Retrying), true
+	}
+	if r.Activity != "" {
+		return r.Activity, false
+	}
+	return "working" + ell, false
+}
+
+func (m TUIModel) runningGlyph(r *stepRowState) string {
+	ascii := m.theme.IsASCII()
+	if r != nil && r.NetWaiting {
+		return m.theme.Yellow.Render(m.theme.Icons.StatusDeferred)
+	}
+	if isAmberRunningRow(r) {
+		if ascii {
+			return m.theme.Yellow.Render(m.theme.Icons.StatusRunning)
+		}
+		return m.theme.Yellow.Render(StripTerminalControl(m.spinner.View()))
+	}
+	if ascii {
+		return m.theme.Icons.StatusRunning
+	}
+	return m.spinner.View()
 }
 
 // formatActiveProgressItems formats active fetch targets sorted slowest-first with an inline
@@ -108,7 +450,7 @@ func (m TUIModel) buildDAGLines(vis []*stepRowState, curIdx, cardW int, splitWid
 		isCur := idx == curIdx
 		var glyph string
 		if r.Status == state.StatusRunning {
-			glyph = m.spinner.View()
+			glyph = m.runningGlyph(r)
 		} else {
 			g, gStyle := m.theme.StatusGlyph(r.Status)
 			glyph = gStyle.Render(g)
@@ -131,11 +473,13 @@ func (m TUIModel) buildDAGLines(vis []*stepRowState, curIdx, cardW int, splitWid
 		detStyle := lipgloss.NewStyle()
 		switch r.Status {
 		case state.StatusRunning:
-			detRaw = r.Activity
-			if detRaw == "" {
-				detRaw = "working…"
+			var isAmber bool
+			detRaw, isAmber = formatRunningActivity(r, detW, ascii)
+			if isAmber {
+				detStyle = m.theme.Yellow
+			} else {
+				detStyle = m.theme.Dim
 			}
-			detStyle = m.theme.Dim
 		case state.StatusWarn:
 			detStyle = m.theme.Yellow
 		case state.StatusFail:
@@ -186,8 +530,12 @@ func (m TUIModel) buildDAGLines(vis []*stepRowState, curIdx, cardW int, splitWid
 			}
 			pct := p.Current * 100 / p.Total
 			subBar := RenderProgressBar(p.Current, p.Total, pBarW, m.theme)
+			lblSty := m.theme.Cyan
+			if p.Retrying > 0 {
+				lblSty = m.theme.Yellow
+			}
 			prefix := fmt.Sprintf("     %s %s %d/%d (%d%%)",
-				m.theme.Cyan.Render(SanitizeText(p.Label, ascii)), subBar, p.Current, p.Total, pct)
+				lblSty.Render(SanitizeText(p.Label, ascii)), subBar, p.Current, p.Total, pct)
 			actMax := innerW - lipgloss.Width(prefix) - 2
 			subTxt := prefix
 			if actMax >= 6 && len(p.Active) > 0 {
@@ -225,27 +573,75 @@ func (m TUIModel) buildDAGLines(vis []*stepRowState, curIdx, cardW int, splitWid
 	return body
 }
 
-func (m TUIModel) dagScrollStart(body []dagRenderedLine, curIdx, cardInnerH int) int {
-	focusLine := 0
+func (m TUIModel) dagLayout() (cardW int, splitWide bool) {
+	w := ShellWidth(m.width)
+	vis := m.visibleRows()
+	splitWide = w >= BPWide && len(vis) > 0
+	cardW = w
+	if splitWide {
+		cardW = (w - BentoGap) * 60 / 100
+	}
+	return cardW, splitWide
+}
+
+// autoFollowRowIndex picks the first active/running step, preferring brew-upgrade when active.
+func autoFollowRowIndex(vis []*stepRowState) (int, bool) {
+	firstRunning := -1
+	for i, r := range vis {
+		if r.Status != state.StatusRunning {
+			continue
+		}
+		if r.ID == "brew-upgrade" {
+			return i, true
+		}
+		if firstRunning < 0 {
+			firstRunning = i
+		}
+	}
+	if firstRunning >= 0 {
+		return firstRunning, true
+	}
+	return 0, false
+}
+
+func dagFocusLine(body []dagRenderedLine, curIdx int) int {
+	for i, rl := range body {
+		if rl.rowCursor == curIdx {
+			return i
+		}
+	}
+	return 0
+}
+
+// keepCursorVisible updates the persistent m.dagScroll offset so the focused DAG line
+// stays inside the viewport without bottom-pinning or jittering when navigating upward.
+func (m *TUIModel) keepCursorVisible() {
+	vis := m.visibleRows()
+	if len(vis) == 0 {
+		m.cursor = 0
+		m.dagScroll = 0
+		return
+	}
+	m.clampCursor()
 	if !m.userMovedCursor {
-		for i, rl := range body {
-			if rl.running {
-				focusLine = i
-			}
-		}
-	} else {
-		for i, rl := range body {
-			if rl.rowCursor == curIdx {
-				focusLine = i
-				break
-			}
+		if idx, ok := autoFollowRowIndex(vis); ok {
+			m.cursor = idx
 		}
 	}
-	start := keepCursorVisible(focusLine, m.dagScroll, maxInt(1, cardInnerH-2))
-	if start+cardInnerH > len(body) {
-		start = maxInt(0, len(body)-cardInnerH)
+	cardW, splitWide := m.dagLayout()
+	cardInnerH := m.cardInnerHeight()
+	body := m.buildDAGLines(vis, m.cursor, cardW, splitWide)
+	focusLine := dagFocusLine(body, m.cursor)
+
+	endLine := focusLine
+	if focusLine+1 < len(body) && body[focusLine+1].rowCursor == -1 && body[focusLine+1].running {
+		endLine = focusLine + 1
 	}
-	return start
+	scroll := keepSpanVisible(focusLine, endLine, m.dagScroll, len(body), cardInnerH)
+	if scroll == 1 && focusLine == 1 && len(body) > 0 && body[0].rowCursor == -1 {
+		scroll = 0
+	}
+	m.dagScroll = scroll
 }
 
 // dagRowAtPoint resolves a terminal mouse click (x, y) inside the DAG card to a visible step index.
@@ -254,21 +650,12 @@ func (m TUIModel) dagRowAtPoint(x, y int) (idx int, splitWide bool, ok bool) {
 	if len(vis) == 0 {
 		return 0, false, false
 	}
-	w := ShellWidth(m.width)
 	relX := x - ShellMarginCols(m.width)
-	splitWide = w >= BPWide
-	cardW := w
-	if splitWide {
-		cardW = (w - BentoGap) * 60 / 100
-	}
+	cardW, splitWide := m.dagLayout()
 	if relX < 0 || relX >= cardW {
 		return 0, splitWide, false
 	}
-	hdrRows := 3
-	if m.theme.IsASCII() {
-		hdrRows = 1
-	}
-	contentY := y - 4 - hdrRows // 3 top rows + 1 breathing + card header
+	contentY := y - 4 - CardHeaderRows(m.theme) // 3 top rows + 1 breathing + card header
 	cardInnerH := m.cardInnerHeight()
 	if contentY < 0 || contentY >= cardInnerH {
 		return 0, splitWide, false
@@ -278,7 +665,7 @@ func (m TUIModel) dagRowAtPoint(x, y int) (idx int, splitWide bool, ok bool) {
 		curIdx = len(vis) - 1
 	}
 	body := m.buildDAGLines(vis, curIdx, cardW, splitWide)
-	start := m.dagScrollStart(body, curIdx, cardInnerH)
+	start := clampScroll(m.dagScroll, len(body), cardInnerH)
 	lineIdx := start + contentY
 	if lineIdx >= 0 && lineIdx < len(body) && body[lineIdx].rowCursor >= 0 {
 		return body[lineIdx].rowCursor, splitWide, true
@@ -289,7 +676,7 @@ func (m TUIModel) dagRowAtPoint(x, y int) (idx int, splitWide bool, ok bool) {
 func (m TUIModel) renderDAGCard(vis []*stepRowState, curIdx, cardW, cardInnerH int, splitWide bool) string {
 	ic := m.theme.Icons
 	body := m.buildDAGLines(vis, curIdx, cardW, splitWide)
-	start := m.dagScrollStart(body, curIdx, cardInnerH)
+	start := clampScroll(m.dagScroll, len(body), cardInnerH)
 	end := minInt(len(body), start+cardInnerH)
 	cardLines := make([]string, 0, cardInnerH)
 	for _, rl := range body[start:end] {
@@ -319,14 +706,27 @@ func (m TUIModel) renderLiveInspectorCard(r *stepRowState, cardW, cardInnerH int
 	iw := CardInnerWidth(cardW, m.theme)
 
 	var lines []string
-	g, gs := m.theme.StatusGlyph(r.Status)
+	var leadGlyph string
 	if r.Status == state.StatusRunning {
-		g = m.spinner.View()
-		gs = m.theme.CyanBold
+		leadGlyph = m.runningGlyph(r)
+	} else {
+		g, gs := m.theme.StatusGlyph(r.Status)
+		leadGlyph = gs.Render(g)
 	}
-	lines = append(lines, gs.Render(g)+" "+m.theme.CardTitle.Render(ClipRunes(SanitizeText(r.Name, ascii), iw-4, ascii)))
-	if r.Status == state.StatusRunning && r.Activity != "" {
-		lines = append(lines, m.theme.Cyan.Render(ClipRunes(SanitizeText(r.Activity, ascii), iw, ascii)))
+	lines = append(lines, leadGlyph+" "+m.theme.CardTitle.Render(ClipRunes(SanitizeText(r.Name, ascii), iw-4, ascii)))
+	if r.Status == state.StatusRunning {
+		isAmber := isAmberRunningRow(r)
+		act := r.Activity
+		if act == "" && isAmber {
+			act, _ = formatRunningActivity(r, iw, ascii)
+		}
+		if act != "" {
+			actSty := m.theme.Cyan
+			if isAmber {
+				actSty = m.theme.Yellow
+			}
+			lines = append(lines, actSty.Render(ClipRunes(SanitizeText(act, ascii), iw, ascii)))
+		}
 	} else if r.Summary != "" {
 		lines = append(lines, m.theme.Dim.Render(ClipRunes(SanitizeText(r.Summary, ascii), iw, ascii)))
 	}
@@ -349,7 +749,7 @@ func (m TUIModel) renderLiveInspectorCard(r *stepRowState, cardW, cardInnerH int
 		}
 	}
 	title := IconPrefix(ic.TabLogs, "Step Inspector")
-	meta := fmt.Sprintf("%d lines · l full", len(r.LogLines))
+	meta := fmt.Sprintf("%d lines · Enter/l full", len(r.LogLines))
 	if m.theme.Mode == ModeColor {
 		meta = m.theme.RenderPill("FOLLOW", m.theme.PillSoftOK) + "  " + m.theme.Dim.Render(fmt.Sprintf("%d lines", len(r.LogLines)))
 	}
@@ -382,14 +782,25 @@ func (m TUIModel) footerBar(w int) string {
 	}
 	rightParts := []string{kha("p", exitTxt)}
 	if runN := m.runningCount(); runN > 0 {
-		rightParts = append(rightParts, m.theme.RenderPill(fmt.Sprintf("%s %d active", ic.StatusParallel, runN), m.theme.PillPar))
+		waitN := m.waitingCount()
+		if m.netOffline && waitN > 0 && waitN == runN {
+			wTxt := IconPrefix(ic.StatusDeferred, fmt.Sprintf("%d waiting", waitN))
+			if m.theme.IsASCII() {
+				wTxt = fmt.Sprintf("%d waiting", waitN)
+			}
+			rightParts = append(rightParts, m.theme.RenderPill(wTxt, m.theme.PillSoftWarn))
+		} else {
+			rightParts = append(rightParts, m.theme.RenderPill(fmt.Sprintf("%s %d active", ic.StatusParallel, runN), m.theme.PillPar))
+		}
 	}
 	right := strings.Join(rightParts, "  ")
 	hints := []string{kh("↑/↓", "select")}
 	if w < BPWide {
-		hints = append(hints, kh("Enter", "drawer"))
+		hints = append(hints, kh("Enter", "drawer"), kh("l", "full-log"))
+	} else {
+		hints = append(hints, kh("Enter/l", "full-log"))
 	}
-	hints = append(hints, kh("l", "full-log"), kh("f", "filter["+m.filter.label()+"]"), kh("q", "stop"))
+	hints = append(hints, kh("f", "filter["+m.filter.label()+"]"), kh("q", "stop"))
 	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
 	return RenderShellFooter(m.theme, left, right, w)
 }

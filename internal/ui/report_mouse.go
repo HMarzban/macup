@@ -18,8 +18,10 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.Action == tea.MouseActionPress && (msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown) {
 		keyType := tea.KeyUp
+		wheelKey := "up"
 		if msg.Button == tea.MouseButtonWheelDown {
 			keyType = tea.KeyDown
+			wheelKey = "down"
 		}
 		if m.showSettings {
 			m.settingsMod.HandleKey(tea.KeyMsg{Type: keyType})
@@ -36,22 +38,21 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return m.handlePaletteKey(tea.KeyMsg{Type: keyType})
 		}
 		if m.showDoctor {
-			maxOff := m.doctorMaxScroll()
-			if keyType == tea.KeyUp && m.docScroll > 0 {
-				m.docScroll--
-			} else if keyType == tea.KeyDown && m.docScroll < maxOff {
-				m.docScroll++
-			}
+			scrollOffset(&m.docScroll, m.doctorMaxScroll(), 8, wheelKey)
 			return m, nil
 		}
 		if m.showHelp {
-			maxOff := m.helpMaxScroll()
-			if keyType == tea.KeyUp && m.helpScroll > 0 {
-				m.helpScroll--
-			} else if keyType == tea.KeyDown && m.helpScroll < maxOff {
-				m.helpScroll++
-			}
+			scrollOffset(&m.helpScroll, m.helpMaxScroll(), 8, wheelKey)
 			return m, nil
+		}
+		if m.activeTab == tabLogs {
+			w := ShellWidth(m.width)
+			relX := msg.X - ShellMarginCols(m.width)
+			if w >= BPStandard && relX >= 0 && relX < 32 {
+				viewH := maxInt(4, m.bodyHeight()-CardChromeRows(m.theme))
+				scrollOffset(&m.logSideScroll, maxInt(0, len(m.logStepList)-viewH), 8, wheelKey)
+				return m, nil
+			}
 		}
 		return m.handleKey(tea.KeyMsg{Type: keyType})
 	}
@@ -95,12 +96,8 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		if mw < w {
 			padLeft = (w - mw) / 2
 		}
-		hdrRows := 3
-		if m.theme.IsASCII() {
-			hdrRows = 1
-		}
 		// 2 header rows inside card (column header + hairline)
-		rowY := msg.Y - bodyTopY - hdrRows - 2
+		rowY := msg.Y - bodyTopY - CardHeaderRows(m.theme) - 2
 		viewH := maxInt(5, bodyH-CardChromeRows(m.theme)-4)
 		listRows := maxInt(3, viewH-2)
 		if relX >= padLeft && relX < padLeft+mw && rowY >= 0 && rowY < listRows && len(recs) > 0 {
@@ -145,11 +142,7 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				topPad = 3
 			}
 		}
-		hdrRows := 3
-		if m.theme.IsASCII() {
-			hdrRows = 1
-		}
-		firstItemY := bodyTopY + topPad + hdrRows + 2
+		firstItemY := bodyTopY + topPad + CardHeaderRows(m.theme) + 2
 		if relX >= padLeft && relX < padLeft+mw && msg.Y >= firstItemY {
 			rowOff := msg.Y - firstItemY
 			visIdx := 0
@@ -206,14 +199,15 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				return m, m.switchTab(sp.id)
 			}
 		}
+		if tb.relaunchStart >= 0 && relX >= tb.relaunchStart && relX < tb.relaunchEnd {
+			m.openRelaunchConfirm()
+			return m, nil
+		}
 		return m, nil
 	}
 
 	// Body row click-to-focus & toggle across interactive tabs!
-	cardHeaderRows := 3
-	if m.theme.IsASCII() {
-		cardHeaderRows = 1
-	}
+	cardHeaderRows := CardHeaderRows(m.theme)
 	contentY := msg.Y - bodyTopY - cardHeaderRows
 	if contentY < 0 || msg.Y >= bodyTopY+bodyH || relX < 0 || relX >= w {
 		return m, nil
@@ -240,11 +234,12 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 	case tabAttention:
 		items := m.visibleAttentionItems()
-		if len(items) > 0 {
+		listH, _ := m.attentionListHeight(viewH)
+		if len(items) > 0 && contentY < listH {
 			if w >= BPStandard {
 				leftW := (w - BentoGap) * 55 / 100
 				if relX < leftW {
-					scroll := keepCursorVisible(m.attnCursor, m.attnScroll, maxInt(1, viewH-1))
+					scroll := keepCursorVisible(m.attnCursor, m.attnScroll, maxInt(1, listH-1))
 					idx := scroll + contentY
 					if idx >= 0 && idx < len(items) {
 						m.attnCursor = idx
@@ -254,7 +249,7 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			} else {
 				// Narrow accordion (< 94 cols): map displayed line back to exact item via shared lineToItem builder!
 				_, curLineIdx, lineToItem := m.buildNarrowAttentionLines(items, w)
-				scroll := keepCursorVisible(curLineIdx, m.attnScroll, maxInt(1, viewH-2))
+				scroll := keepCursorVisible(curLineIdx, m.attnScroll, maxInt(1, listH-2))
 				lineIdx := scroll + contentY
 				if lineIdx >= 0 && lineIdx < len(lineToItem) {
 					m.attnCursor = lineToItem[lineIdx]
@@ -264,60 +259,61 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 	case tabSteps:
 		steps := m.filteredSteps()
-		if len(steps) > 0 {
-			wfH := 0
-			if len(m.digest.RanByDur) > 1 && m.rec.DurationSec > 0 && bodyH >= 18 {
-				wfLines := BuildWaterfallLines(m.rec, CardInnerWidth(w, m.theme), "", m.theme)
-				wfH = len(wfLines) + CardChromeRows(m.theme)
+		if len(steps) == 0 {
+			return m, nil
+		}
+		wfH, listH := m.stepsListHeight(w, bodyH)
+		listContentY := msg.Y - bodyTopY - wfH - cardHeaderRows
+		if listContentY < 0 || listContentY >= listH {
+			return m, nil
+		}
+		var lineToStep []int
+		curLine := 0
+		for i, s := range steps {
+			if i == m.stepCursor {
+				curLine = len(lineToStep)
 			}
-			listContentY := msg.Y - bodyTopY - wfH - cardHeaderRows
-			listH := maxInt(5, bodyH-wfH-CardChromeRows(m.theme))
-			if listContentY >= 0 && listContentY < listH {
-				var lineToStep []int
-				curLine := 0
-				for i, s := range steps {
-					if i == m.stepCursor {
-						curLine = len(lineToStep)
-					}
-					lineToStep = append(lineToStep, i)
-					if m.stepExpanded[s.ID] {
-						if len(s.Changes) > 0 {
-							lineToStep = append(lineToStep, i)
-						}
-						for range s.Problems {
-							lineToStep = append(lineToStep, i)
-						}
-						for range s.Details {
-							lineToStep = append(lineToStep, i)
-						}
-					}
-				}
-				scroll := keepCursorVisible(curLine, m.stepScroll, maxInt(1, listH-1))
-				lineIdx := scroll + listContentY
-				if lineIdx >= 0 && lineIdx < len(lineToStep) {
-					idx := lineToStep[lineIdx]
-					wasCur := m.stepCursor == idx
-					m.stepCursor = idx
-					m.stepScroll = scroll
-					if wasCur {
-						m.stepExpanded[steps[idx].ID] = !m.stepExpanded[steps[idx].ID]
-					}
-				}
+			for n := 0; n < 1+m.stepExpandedLineCount(s); n++ {
+				lineToStep = append(lineToStep, i)
 			}
+		}
+		scroll := clampScroll(keepCursorVisible(curLine, m.stepScroll, listH), len(lineToStep), listH)
+		lineIdx := scroll + listContentY
+		if lineIdx >= 0 && lineIdx < len(lineToStep) {
+			idx := lineToStep[lineIdx]
+			wasCur := m.stepCursor == idx
+			m.stepCursor = idx
+			m.stepScroll = scroll
+			if wasCur {
+				m.stepExpanded[steps[idx].ID] = !m.stepExpanded[steps[idx].ID]
+			}
+			m.syncStepScroll(steps)
 		}
 	case tabLogs:
 		if w >= BPStandard && relX < 32 && len(m.logStepList) > 0 {
-			lScroll := keepCursorVisible(m.logStepIdx, m.logSideScroll, maxInt(1, viewH-1))
+			lScroll := clampScroll(m.logSideScroll, len(m.logStepList), viewH)
 			idx := lScroll + contentY
 			if idx >= 0 && idx < len(m.logStepList) {
 				m.logStepIdx = idx
-				m.logSideScroll = keepCursorVisible(idx, lScroll, maxInt(1, viewH-1))
+				m.logSideScroll = keepCursorVisible(idx, lScroll, viewH)
 				m.logScroll = 0
 				m.recomputeLogMatches()
 			}
 		}
 	case tabApps:
 		apps := m.filteredApps()
+		if !m.appsLoading && contentY == 0 {
+			tb := m.appsToolbarLayout(w)
+			if tb.ctaStart >= 0 && relX >= tb.ctaStart && relX < tb.ctaEnd {
+				return m.buildAppsApproveConfirm(apps)
+			}
+			if relX >= tb.filterStart && relX < tb.filterEnd {
+				m.appsFilter = (m.appsFilter + 1) % 3
+				m.appsCursor = 0
+				m.appsScroll = 0
+			}
+			return m, nil
+		}
 		rowY := contentY - 4
 		availRows := m.appsTableAvailRows(viewH, len(apps))
 		if rowY >= 0 && rowY < availRows && len(apps) > 0 {
@@ -328,8 +324,16 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				m.appsCursor = idx
 				m.appsScroll = scroll
 				a := apps[idx]
-				if (relX <= 10 || wasCur) && m.isAppAdoptable(a) {
-					m.appsSelected[a.HomebrewCask] = !m.appsSelected[a.HomebrewCask]
+				if relX <= 10 || wasCur {
+					if msg, warn := m.nonAdoptableToast(a); msg != "" {
+						if warn {
+							return m, m.setToastFor(msg, true, 5*time.Second)
+						}
+						return m, m.setToast(msg, false)
+					}
+					if m.isAppAdoptable(a) {
+						m.setAppSelected(a.HomebrewCask, !m.appsSelected[a.HomebrewCask])
+					}
 				}
 			}
 		}

@@ -342,7 +342,8 @@ func (m ReportModel) renderRollbackOverlay(w, bodyH int) string {
 		lines = append(lines,
 			"",
 			"  "+t.Dim.Render("No reversible rollback snapshots available."),
-			"  "+t.Subtle.Render("macup preserves prior Cellar kegs & APFS CoW cask backups automatically for 7 days."),
+			"  "+t.Subtle.Render(ClipRunes("Covers Homebrew formulae (Cellar) & pure-.app casks (APFS CoW) for 7d.", iw-2, ascii)),
+			"  "+t.Subtle.Render(ClipRunes("Language & toolchain ecosystems self-manage their own versions.", iw-2, ascii)),
 		)
 	} else {
 		narrow := iw < 80
@@ -359,7 +360,7 @@ func (m ReportModel) renderRollbackOverlay(w, bodyH int) string {
 			if r.Kind == "cask" {
 				mech = "cask · APFS CoW"
 			}
-			age := humanShortAge(time.Since(r.Timestamp))
+			age := HumanAge(time.Since(r.Timestamp))
 			ver := fmt.Sprintf("%s -> %s", r.NewVer, r.OldVer)
 			stDisp := r.Status
 			stSty := t.Dim

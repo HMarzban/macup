@@ -321,7 +321,8 @@ func ColorizeLogLine(line string, maxW int, query string, theme Theme) string {
 		return theme.CyanBold.Render(clean)
 	case strings.Contains(low, "fail:") || strings.Contains(low, "error:") || strings.HasPrefix(trim, "✗") || strings.HasPrefix(trim, "✘"):
 		return theme.Red.Render(clean)
-	case strings.Contains(low, "warn:") || strings.Contains(low, "warning:") || strings.Contains(low, "deferred"):
+	case strings.Contains(low, "warn:") || strings.Contains(low, "warning:") || strings.Contains(low, "deferred") ||
+		strings.Contains(low, "retrying") || strings.Contains(low, "offline") || strings.Contains(low, "captive portal"):
 		return theme.Yellow.Render(clean)
 	case strings.Contains(low, "changed:") || strings.HasPrefix(trim, "✓") || strings.HasPrefix(trim, "✔"):
 		return theme.Green.Render(clean)
@@ -558,7 +559,7 @@ func SupportsOSC() bool {
 	return os.Getenv("KITTY_WINDOW_ID") != ""
 }
 
-// EmitOSCProgress emits an OSC 9;4 native terminal progress bar (state: 0=clear, 1=normal, 2=error).
+// EmitOSCProgress emits an OSC 9;4 native terminal progress bar (state: 0=clear, 1=normal, 2=error, 4=paused).
 func EmitOSCProgress(w io.Writer, stateCode, pct int) {
 	if w == nil || !SupportsOSC() {
 		return

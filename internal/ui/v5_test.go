@@ -766,6 +766,15 @@ func TestSmartContextAwareFooters(t *testing.T) {
 	if !strings.Contains(footSelected, "approve 1") {
 		t.Errorf("Tab 6 with 1 selected app should show 'approve 1': %s", footSelected)
 	}
+	// Disabled outcome on focused row hides select, approve, and policy!
+	delete(rmApps.appsSelected, "appcleaner")
+	rmApps.setAppOutcome(AdoptOutcome{Cask: "appcleaner", AppName: "AppCleaner", Status: AdoptStatusDisabled, Reason: "disabled"})
+	footDisabled := stripANSI(rmApps.renderBottomBar(118))
+	for _, dead := range []string{"select", "approve", "policy"} {
+		if strings.Contains(footDisabled, dead) {
+			t.Errorf("Tab 6 disabled row should NOT advertise %q: %s", dead, footDisabled)
+		}
+	}
 
 	// 4. Tab 5 Logs with no search matches must NOT show n/N match!
 	rmClean.activeTab = tabLogs
@@ -804,7 +813,7 @@ func TestSmartContextAwareFooters(t *testing.T) {
 	}
 	rmV61 := NewReportModel(v61Rec, theme, 122, 36, ReportActions{
 		LoadRollbacks:  func() ([]*state.RollbackRecord, []state.QuarantineEntry) { return nil, nil },
-		BuildRetryExec: func(stepIDs []string) (tea.ExecCommand, *RetryExecResult) { return nil, nil },
+		BuildRetryExec: func(stepIDs []string, dryRun bool) (tea.ExecCommand, *RetryExecResult) { return nil, nil },
 	})
 	rmV61.activeTab = tabAttention
 	rmV61.attnCursor = 0 // team-id! auto-rolled-back item pinned at index 0
@@ -838,5 +847,36 @@ func TestSmartContextAwareFooters(t *testing.T) {
 		if strings.Contains(footMDMApp, dead) {
 			t.Errorf("Tab 6 MDM-locked row MUST hide %q: %s", dead, footMDMApp)
 		}
+	}
+
+	// 8. Overview relaunch hint: only appears on Overview when CanRelaunch == true ('x run' on live, 'x update' on dry-run).
+	rmNoRelaunch := NewReportModel(cleanRec, theme, 122, 36, ReportActions{Standalone: true, CanRelaunch: false})
+	rmNoRelaunch.activeTab = tabOverview
+	footNoRelaunch := stripANSI(rmNoRelaunch.renderBottomBar(118))
+	if strings.Contains(footNoRelaunch, "x  run") || strings.Contains(footNoRelaunch, "x run") || strings.Contains(footNoRelaunch, "x  update") || strings.Contains(footNoRelaunch, "x update") {
+		t.Errorf("Overview with CanRelaunch=false must NOT advertise x run/update: %s", footNoRelaunch)
+	}
+	rmRelaunchLive := NewReportModel(cleanRec, theme, 122, 36, ReportActions{Standalone: true, CanRelaunch: true})
+	rmRelaunchLive.activeTab = tabOverview
+	footRelaunchLive := stripANSI(rmRelaunchLive.renderBottomBar(118))
+	if !strings.Contains(footRelaunchLive, "x") || !strings.Contains(footRelaunchLive, "run") {
+		t.Errorf("Overview with CanRelaunch=true (live) must advertise 'x run': %s", footRelaunchLive)
+	}
+	rmRelaunchLive.activeTab = tabChanges
+	footRelaunchChg := stripANSI(rmRelaunchLive.renderBottomBar(118))
+	if strings.Contains(footRelaunchChg, "run") || strings.Contains(footRelaunchChg, "update") {
+		t.Errorf("Tab 2 Changes footer must NOT show Overview's x run/update hint: %s", footRelaunchChg)
+	}
+	dryRec := &state.RunRecord{
+		Version: "6.2.0",
+		Result:  "ok",
+		DryRun:  true,
+		Steps:   cleanRec.Steps,
+	}
+	rmRelaunchDry := NewReportModel(dryRec, theme, 122, 36, ReportActions{Standalone: true, CanRelaunch: true})
+	rmRelaunchDry.activeTab = tabOverview
+	footRelaunchDry := stripANSI(rmRelaunchDry.renderBottomBar(118))
+	if !strings.Contains(footRelaunchDry, "x") || !strings.Contains(footRelaunchDry, "update") {
+		t.Errorf("Overview with CanRelaunch=true (dry-run) must advertise 'x update': %s", footRelaunchDry)
 	}
 }
