@@ -2,6 +2,8 @@ package automate
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"net/http"
 	"net/http/httptest"
@@ -202,16 +204,38 @@ func TestProbeBrewHTTPSCaptiveAndOnline(t *testing.T) {
 		t.Errorf("cross-host 302 expected captive=true, got (on=%v, cap=%v, detail=%q)", on, cap, detail)
 	}
 
-	// 3. TLS untrusted cert -> captive portal MITM!
+	// 3. TLS untrusted cert -> corporate TLS inspection (NOT captive Wi-Fi portal!).
 	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer tlsSrv.Close()
 	// Default http.Client does NOT trust httptest's self-signed CA.
-	if on, cap, detail := probeBrewHTTPS(context.Background(), &http.Client{Timeout: 2 * time.Second}, tlsSrv.URL); !on || !cap {
-		t.Errorf("untrusted TLS expected captive=true, got (on=%v, cap=%v, detail=%q)", on, cap, detail)
+	if on, cap, detail := probeBrewHTTPS(context.Background(), &http.Client{Timeout: 2 * time.Second}, tlsSrv.URL); !on || cap || !strings.Contains(detail, "corporate TLS") {
+		t.Errorf("untrusted TLS expected online corporate TLS (cap=false), got (on=%v, cap=%v, detail=%q)", on, cap, detail)
+	}
+
+	// 4. Explicit defaultConnectivityURL must NOT be clobbered by HOMEBREW_API_DOMAIN; empty endpoint resolves it.
+	t.Setenv("HOMEBREW_API_DOMAIN", "https://mirror.corp.example/api")
+	var seenURL string
+	stubClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			seenURL = req.URL.String()
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: make(http.Header)}, nil
+		}),
+	}
+	probeBrewHTTPS(context.Background(), stubClient, defaultConnectivityURL)
+	if seenURL != defaultConnectivityURL {
+		t.Errorf("explicit defaultConnectivityURL was clobbered: got %q, want %q", seenURL, defaultConnectivityURL)
+	}
+	probeBrewHTTPS(context.Background(), stubClient, "")
+	if seenURL != "https://mirror.corp.example/api" {
+		t.Errorf("empty endpoint should resolve HOMEBREW_API_DOMAIN: got %q", seenURL)
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestEvaluateGuardsFromContextAllCases(t *testing.T) {
 	baseSC := config.Default().Schedule
@@ -305,5 +329,122 @@ func TestEvaluateGuardsFromContextAllCases(t *testing.T) {
 	})
 	if !probed.OnAC || probed.BatteryPct != 95 || probed.IdleSec != 400 || !probed.Online {
 		t.Errorf("unexpected ProbeContext output: %+v", probed)
+	}
+}
+
+func TestProbeBrewHTTPSCaptivePortalVariantsAndCorporateCA(t *testing.T) {
+	// 1. HTTP 511 Network Authentication Required -> (online: false, captive: true).
+	srv511 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNetworkAuthenticationRequired)
+	}))
+	defer srv511.Close()
+	if on, cap, detail := probeBrewHTTPS(context.Background(), srv511.Client(), srv511.URL); on || !cap || !strings.Contains(detail, "captive portal") {
+		t.Errorf("HTTP 511 expected (false, true, captive), got (on=%v, cap=%v, detail=%q)", on, cap, detail)
+	}
+
+	// 2. x509.HostnameError (trusted CA serving mismatched captive portal cert) -> (online: false, captive: true).
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer tlsSrv.Close()
+	mismatchTr := tlsSrv.Client().Transport.(*http.Transport).Clone()
+	mismatchTr.TLSClientConfig.ServerName = "formulae.brew.sh"
+	mismatchClient := &http.Client{Timeout: 2 * time.Second, Transport: mismatchTr}
+	if on, cap, detail := probeBrewHTTPS(context.Background(), mismatchClient, tlsSrv.URL); on || !cap || !strings.Contains(detail, "captive portal") {
+		t.Errorf("x509.HostnameError expected (false, true, captive), got (on=%v, cap=%v, detail=%q)", on, cap, detail)
+	}
+
+	// 3. tls.RecordHeaderError (plaintext HTTP portal speaking on TLS port 443) -> (online: false, captive: true).
+	plainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer plainSrv.Close()
+	httpsToPlainURL := "https://" + strings.TrimPrefix(plainSrv.URL, "http://")
+	if on, cap, detail := probeBrewHTTPS(context.Background(), &http.Client{Timeout: 2 * time.Second}, httpsToPlainURL); on || !cap || !strings.Contains(detail, "captive portal") {
+		t.Errorf("tls.RecordHeaderError (real HTTP on TLS) expected (false, true, captive), got (on=%v, cap=%v, detail=%q)", on, cap, detail)
+	}
+
+	// Also test direct tls.RecordHeaderError (HTML body on TLS port) and x509.HostnameError via RoundTripper.
+	htmlRecClient := &http.Client{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, tls.RecordHeaderError{
+				Msg:          "first record does not look like a TLS handshake",
+				RecordHeader: [5]byte{'<', 'h', 't', 'm', 'l'},
+			}
+		}),
+	}
+	if on, cap, detail := probeBrewHTTPS(context.Background(), htmlRecClient, defaultConnectivityURL); on || !cap || !strings.Contains(detail, "captive portal") {
+		t.Errorf("synthetic tls.RecordHeaderError expected (false, true, captive), got (on=%v, cap=%v, detail=%q)", on, cap, detail)
+	}
+
+	// 4. x509.UnknownAuthorityError MUST remain (online: true, captive: false) for corporate TLS CA inspection.
+	unkClient := &http.Client{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, x509.UnknownAuthorityError{}
+		}),
+	}
+	if on, cap, detail := probeBrewHTTPS(context.Background(), unkClient, defaultConnectivityURL); !on || cap || !strings.Contains(detail, "corporate TLS") {
+		t.Errorf("x509.UnknownAuthorityError expected (true, false, corporate TLS), got (on=%v, cap=%v, detail=%q)", on, cap, detail)
+	}
+
+	// 5. ProbeContext + EvaluateGuardsFromContext with HTTP 511 classifies as captive portal (not generic offline).
+	baseSC := config.Default().Schedule
+	mr := &mockRunner{
+		handler: func(spec runner.CmdSpec) runner.Result {
+			if spec.Name == "/usr/sbin/scutil" {
+				return runner.Result{Output: "en0 : flags : 0x5 (IPv4,DNS)\n reach : 0x2 (Reachable)\n"}
+			}
+			return runner.Result{}
+		},
+	}
+	scx := ProbeContext(context.Background(), mr, baseSC, ProbeOptions{
+		CheckEndpoint: srv511.URL,
+		HTTPClient:    srv511.Client(),
+		DiskFreeKiBFn: func() int64 { return 20 * 1024 * 1024 },
+		WakeTimeFn:    func() time.Time { return time.Now().Add(-10 * time.Minute) },
+		LoadAvgFn:     func() (float64, float64, float64, int, bool) { return 1.0, 1.0, 1.0, 8, true },
+	})
+	if !scx.CaptivePortal {
+		t.Fatalf("expected ProbeContext.CaptivePortal=true on HTTP 511, got %+v", scx)
+	}
+	guard := EvaluateGuardsFromContext(baseSC, scx)
+	if guard.Allowed || !strings.Contains(guard.Reason, "captive") {
+		t.Errorf("expected guard to block with captive portal reason, got %+v", guard)
+	}
+}
+
+func TestScutilDelegationHasActiveRouteAndProbeNetworkHealth(t *testing.T) {
+	// ParseScutilNWI delegates to runner.ParseScutilNWI (Hotspot, VPN utun, Intervention Required).
+	if !ParseScutilNWI("en0 : flags : 0x5 (IPv4,DNS)\n reach : 0x3 (Reachable,Transient Connection)\n") {
+		t.Errorf("expected Personal Hotspot Transient Connection -> true")
+	}
+	if !ParseScutilNWI("utun4 : flags : 0x5 (IPv4,DNS)\n reach : 0x20002 (Reachable,Directly Reachable Address)\n") {
+		t.Errorf("expected VPN utun Directly Reachable Address -> true")
+	}
+	if ParseScutilNWI("en0 : flags : 0x5 (IPv4,DNS)\n reach : 0x12 (Reachable,Intervention Required)\n") {
+		t.Errorf("expected Intervention Required -> false")
+	}
+
+	// HasActiveNetworkRoute + ProbeNetworkHealth short-circuit offline with zero network calls.
+	offRunner := &mockRunner{
+		handler: func(spec runner.CmdSpec) runner.Result {
+			if spec.Name == "/usr/sbin/scutil" {
+				return runner.Result{Output: "No network configuration\n"}
+			}
+			return runner.Result{}
+		},
+	}
+	if on, detail := HasActiveNetworkRoute(context.Background(), offRunner); on || detail != "no active network route" {
+		t.Errorf("HasActiveNetworkRoute offline = (%v, %q), want (false, \"no active network route\")", on, detail)
+	}
+	if on, cap, detail := ProbeNetworkHealth(context.Background(), offRunner); on || cap || detail != "no active network route" {
+		t.Errorf("ProbeNetworkHealth offline = (%v, %v, %q), want (false, false, \"no active network route\")", on, cap, detail)
+	}
+
+	// Cancelled ctx returns immediately without network dial.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if on, cap, detail := ProbeNetworkHealth(cctx, nil); on || cap || detail != "cancelled" {
+		t.Errorf("ProbeNetworkHealth cancelled = (%v, %v, %q), want (false, false, \"cancelled\")", on, cap, detail)
 	}
 }

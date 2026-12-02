@@ -5,9 +5,11 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -68,12 +70,12 @@ func ResolveStableBinaryPath(exePath string) string {
 		exePath = filepath.Clean(exePath)
 	}
 
-	home, _ := os.UserHomeDir()
-	stableCandidates := []string{
-		"/opt/homebrew/bin/macup",
-		"/usr/local/bin/macup",
+	brewPrefixes := []string{"/opt/workbrew", "/opt/homebrew", "/usr/local"}
+	stableCandidates := make([]string, 0, len(brewPrefixes)+1)
+	for _, pfx := range brewPrefixes {
+		stableCandidates = append(stableCandidates, pfx+"/bin/macup")
 	}
-	if home != "" {
+	if home, _ := os.UserHomeDir(); home != "" {
 		stableCandidates = append(stableCandidates, filepath.Join(home, ".local", "bin", "macup"))
 	}
 
@@ -84,15 +86,12 @@ func ResolveStableBinaryPath(exePath string) string {
 		}
 	}
 
-	// If running from a versioned Homebrew Cellar path, map directly to Homebrew's stable bin symlink.
-	if strings.Contains(exePath, "/opt/homebrew/Cellar/") {
-		if isExecutableFile("/opt/homebrew/bin/macup") {
-			return "/opt/homebrew/bin/macup"
-		}
-	}
-	if strings.Contains(exePath, "/usr/local/Cellar/") {
-		if isExecutableFile("/usr/local/bin/macup") {
-			return "/usr/local/bin/macup"
+	// If running from a versioned Homebrew/Workbrew Cellar path, map directly to its stable bin symlink.
+	for _, pfx := range brewPrefixes {
+		if strings.Contains(exePath, pfx+"/Cellar/") {
+			if bin := pfx + "/bin/macup"; isExecutableFile(bin) {
+				return bin
+			}
 		}
 	}
 
@@ -129,12 +128,241 @@ func FormatScheduleCadence(sc config.ScheduleConfig) string {
 	return fmt.Sprintf("every %dh", hrs)
 }
 
-// BuildLaunchdPlist generates a valid macOS LaunchAgent XML plist for `macup daemon`.
-// Uses a 15-minute StartInterval fast-tick (0 MB resident RAM, ~8ms no-op exit),
+var (
+	launchdCAPathKeys = map[string]bool{
+		"SSL_CERT_FILE":       true,
+		"SSL_CERT_DIR":        true,
+		"NODE_EXTRA_CA_CERTS": true,
+		"REQUESTS_CA_BUNDLE":  true,
+		"CURL_CA_BUNDLE":      true,
+		"GIT_SSL_CAINFO":      true,
+		"HOMEBREW_CURLRC":     true,
+	}
+	launchdRoutingKeys = map[string]bool{
+		"HOMEBREW_FORCE_BREW_WRAPPER": true,
+		"HOMEBREW_API_DOMAIN":         true,
+		"HOMEBREW_BOTTLE_DOMAIN":      true,
+		"HOMEBREW_ARTIFACT_DOMAIN":    true,
+		"HOMEBREW_CASK_OPTS":          true,
+		"HOMEBREW_PREFIX":             true,
+		"GOPRIVATE":                   true,
+		"GONOPROXY":                   true,
+		"GONOSUMDB":                   true,
+		"GOPATH":                      true,
+		"GOBIN":                       true,
+		"NO_PROXY":                    true,
+		"no_proxy":                    true,
+		"MACUP_CONFIG":                true,
+		"MACUP_BREW":                  true,
+	}
+	launchdDomainURLKeys = map[string]bool{
+		"HOMEBREW_API_DOMAIN":      true,
+		"HOMEBREW_BOTTLE_DOMAIN":   true,
+		"HOMEBREW_ARTIFACT_DOMAIN": true,
+	}
+	launchdToolchainRootKeys = map[string]bool{
+		"XDG_CONFIG_HOME":        true,
+		"XDG_DATA_HOME":          true,
+		"XDG_STATE_HOME":         true,
+		"XDG_CACHE_HOME":         true,
+		"NVM_DIR":                true,
+		"FNM_DIR":                true,
+		"VOLTA_HOME":             true,
+		"PNPM_HOME":              true,
+		"NPM_CONFIG_PREFIX":      true,
+		"CARGO_HOME":             true,
+		"RUSTUP_HOME":            true,
+		"UV_PYTHON_INSTALL_DIR":  true,
+		"PIXI_HOME":              true,
+		"PYENV_ROOT":             true,
+		"RBENV_ROOT":             true,
+		"SDKMAN_DIR":             true,
+		"ASDF_DATA_DIR":          true,
+		"MISE_DATA_DIR":          true,
+		"GEM_HOME":               true,
+		"MIX_HOME":               true,
+		"OPAMROOT":               true,
+		"ELAN_HOME":              true,
+		"KREW_ROOT":              true,
+		"HELM_PLUGINS":           true,
+		"HELM_REPOSITORY_CONFIG": true,
+		"AZURE_EXTENSION_DIR":    true,
+		"AZURE_CONFIG_DIR":       true,
+	}
+)
+
+func stripXMLControlBytes(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 && r != '\t' && r != '\n' && r != '\r' {
+			return -1
+		}
+		if r == 0x7f || r == 0xfffe || r == 0xffff {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func isValidEnvVarName(k string) bool {
+	if k == "" {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		c := k[i]
+		isAlpha := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+		isDigit := c >= '0' && c <= '9'
+		if !isAlpha && (i == 0 || !isDigit) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasUnsafeURLInRoutingValue(key, val string) bool {
+	if launchdDomainURLKeys[key] {
+		u, err := url.Parse(val)
+		return err != nil || u.Scheme == "" || u.Hostname() == "" || u.User != nil || u.RawQuery != ""
+	}
+	if !strings.Contains(val, "://") {
+		return false
+	}
+	for _, tok := range strings.Fields(val) {
+		if !strings.Contains(tok, "://") {
+			continue
+		}
+		if idx := strings.Index(tok, "="); idx >= 0 && strings.Contains(tok[idx+1:], "://") {
+			tok = tok[idx+1:]
+		}
+		tok = strings.Trim(tok, `"'`)
+		u, err := url.Parse(tok)
+		if err != nil || u.User != nil || u.RawQuery != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// CaptureLaunchdEnv filters environ against a strict static non-secret allowlist
+// suitable for persisting into a LaunchAgent plist (mode 0600).
+// Tokens and dynamic proxy variables (HTTPS_PROXY/HTTP_PROXY/ALL_PROXY) are never captured.
+func CaptureLaunchdEnv(environ []string) (env map[string]string, warnings []string) {
+	env = make(map[string]string)
+	for _, kv := range environ {
+		k, rawVal, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		isCA := launchdCAPathKeys[k]
+		isRoute := launchdRoutingKeys[k]
+		isRoot := launchdToolchainRootKeys[k]
+		if !isCA && !isRoute && !isRoot {
+			continue
+		}
+
+		val := strings.TrimSpace(stripXMLControlBytes(rawVal))
+		if val == "" {
+			continue
+		}
+		if runner.RedactSecrets(rawVal) != rawVal || runner.RedactSecrets(val) != val {
+			warnings = append(warnings, fmt.Sprintf("skipped %s: value appears to contain credentials or secrets", k))
+			continue
+		}
+
+		switch {
+		case isRoute:
+			if hasUnsafeURLInRoutingValue(k, val) {
+				warnings = append(warnings, fmt.Sprintf("skipped %s: URL must not include credentials or query parameters", k))
+				continue
+			}
+			env[k] = val
+
+		case isCA, isRoot:
+			if !filepath.IsAbs(val) {
+				continue
+			}
+			clean := filepath.Clean(val)
+			if clean == "/" {
+				continue
+			}
+			st, err := os.Stat(clean)
+			if err != nil {
+				continue
+			}
+			dirOnly := (isRoot && k != "HELM_REPOSITORY_CONFIG") || k == "SSL_CERT_DIR"
+			if dirOnly && !st.IsDir() {
+				continue
+			}
+			if !dirOnly && !st.Mode().IsRegular() && !st.IsDir() {
+				continue
+			}
+			env[k] = clean
+		}
+	}
+	return env, warnings
+}
+
+func defaultLaunchdPath(binPath string) string {
+	var parts []string
+	if strings.HasPrefix(binPath, "/opt/workbrew/") {
+		parts = append(parts, "/opt/workbrew/bin")
+	} else if st, err := os.Stat("/opt/workbrew/bin"); err == nil && st.IsDir() {
+		parts = append(parts, "/opt/workbrew/bin")
+	}
+	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
+		parts = append(parts,
+			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".cargo", "bin"),
+			filepath.Join(home, ".bun", "bin"),
+		)
+	}
+	parts = append(parts,
+		"/usr/local/go/bin",
+		"/opt/homebrew/bin",
+		"/opt/homebrew/sbin",
+		"/usr/local/bin",
+		"/usr/bin",
+		"/bin",
+		"/usr/sbin",
+		"/sbin",
+	)
+	return strings.Join(parts, ":")
+}
+
+// BuildLaunchdPlist generates a deterministic macOS LaunchAgent XML plist for `macup daemon`,
+// using a 15-minute StartInterval fast-tick (0 MB resident RAM, ~8ms no-op exit),
 // ThrottleInterval=120, LowPriorityIO + LowPriorityBackgroundIO, Nice=10, NO WatchPaths,
-// and omits hardcoded `--mode` so mode changes in config.toml take effect immediately.
-func BuildLaunchdPlist(binPath string, _ config.ScheduleConfig, logDir string) string {
+// omitting hardcoded `--mode` so mode changes in config.toml take effect immediately,
+// and merging sanitized extraEnv variables (sorted by key) alongside the canonical default PATH.
+func BuildLaunchdPlist(binPath, logDir string, extraEnv map[string]string) string {
 	logPath := filepath.Join(logDir, "daemon.log")
+
+	envVars := map[string]string{
+		"PATH": defaultLaunchdPath(binPath),
+	}
+	for k, v := range extraEnv {
+		if k == "PATH" || !isValidEnvVarName(k) {
+			continue
+		}
+		cleaned := stripXMLControlBytes(v)
+		if strings.TrimSpace(cleaned) == "" {
+			continue
+		}
+		if runner.RedactSecrets(v) != v || runner.RedactSecrets(cleaned) != cleaned {
+			continue
+		}
+		envVars[k] = cleaned
+	}
+
+	keys := make([]string, 0, len(envVars))
+	for k := range envVars {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var envXML strings.Builder
+	for _, k := range keys {
+		fmt.Fprintf(&envXML, "\t\t<key>%s</key>\n\t\t<string>%s</string>\n", xmlEscape(k), xmlEscape(envVars[k]))
+	}
 
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -161,16 +389,14 @@ func BuildLaunchdPlist(binPath string, _ config.ScheduleConfig, logDir string) s
 	<integer>10</integer>
 	<key>EnvironmentVariables</key>
 	<dict>
-		<key>PATH</key>
-		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-	</dict>
+%s	</dict>
 	<key>StandardOutPath</key>
 	<string>%s</string>
 	<key>StandardErrorPath</key>
 	<string>%s</string>
 </dict>
 </plist>
-`, xmlEscape(AgentLabel), xmlEscape(binPath), FastTickIntervalSec, DefaultThrottleIntervalSec, xmlEscape(logPath), xmlEscape(logPath))
+`, xmlEscape(AgentLabel), xmlEscape(binPath), FastTickIntervalSec, DefaultThrottleIntervalSec, envXML.String(), xmlEscape(logPath), xmlEscape(logPath))
 }
 
 // RotateDaemonLog rotates daemon.log -> daemon.log.1 and truncates daemon.log in place
@@ -203,29 +429,32 @@ func RotateDaemonLog(logPath string, maxBytes int64) (bool, error) {
 		return false, err
 	}
 	tmpPath := tmp.Name()
+	closed, committed := false, false
+	defer func() {
+		if !closed {
+			_ = tmp.Close()
+		}
+		if !committed {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 	if _, err := io.Copy(tmp, src); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
 		return false, err
 	}
 	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
 		return false, err
 	}
 	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
 		return false, err
 	}
+	closed = true
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
 		return false, err
 	}
 	if err := os.Rename(tmpPath, logPath+".1"); err != nil {
-		_ = os.Remove(tmpPath)
 		return false, err
 	}
+	committed = true
 	if err := src.Truncate(0); err != nil {
 		return false, err
 	}
@@ -246,8 +475,8 @@ func serviceTarget() string {
 	return fmt.Sprintf("gui/%d/%s", os.Getuid(), AgentLabel)
 }
 
-// InstallAgent writes the LaunchAgent plist and registers it with launchctl.
-func InstallAgent(ctx context.Context, r runner.Runner, binPath string, sc config.ScheduleConfig, logDir string) error {
+// InstallAgent writes the LaunchAgent plist (mode 0600) with optional extraEnv and registers it with launchctl.
+func InstallAgent(ctx context.Context, r runner.Runner, binPath, logDir string, extraEnv map[string]string) error {
 	plist := PlistPath()
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return err
@@ -256,8 +485,8 @@ func InstallAgent(ctx context.Context, r runner.Runner, binPath string, sc confi
 	if stableBin == "" || !filepath.IsAbs(stableBin) {
 		return fmt.Errorf("cannot resolve absolute binary path for LaunchAgent")
 	}
-	content := BuildLaunchdPlist(stableBin, sc, logDir)
-	if err := state.WriteAtomic(plist, []byte(content), 0o644); err != nil {
+	content := BuildLaunchdPlist(stableBin, logDir, extraEnv)
+	if err := state.WriteAtomic(plist, []byte(content), 0o600); err != nil {
 		return err
 	}
 

@@ -1,0 +1,528 @@
+package automate
+
+import (
+	"context"
+	"encoding/xml"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/HMarzban/macup/internal/runner"
+)
+
+func TestEmbeddedAppIconICNSValid(t *testing.T) {
+	if len(embeddedAppIconICNS) < 1024 {
+		t.Fatalf("embedded AppIcon.icns unexpectedly small: %d bytes", len(embeddedAppIconICNS))
+	}
+	if string(embeddedAppIconICNS[:4]) != "icns" {
+		t.Fatalf("embedded AppIcon.icns missing 'icns' magic header: %q", string(embeddedAppIconICNS[:4]))
+	}
+}
+
+func TestParseDeepLinkAllowlistAndSecurity(t *testing.T) {
+	valid := []struct {
+		raw       string
+		wantRoute string
+		wantArgs  string
+	}{
+		{"", "report", "report"},
+		{"macup://report", "report", "report"},
+		{"macup://overview", "report", "report"},
+		{"macup://attention", "attention", "report --tab attention"},
+		{"macup://report/attention", "attention", "report --tab attention"},
+		{"macup://changes", "changes", "report --tab changes"},
+		{"macup://apps", "apps", "report --tab apps"},
+		{"macup://history", "history", "report --tab history"},
+		{"macup://rollback", "rollback", "rollback"},
+		{"macup://autopilot", "autopilot", "autopilot"},
+		{"macup://doctor", "doctor", "doctor"},
+		{"macup://settings", "settings", "settings"},
+		{"macup://run", "run", "run"},
+		{"attention", "attention", "report --tab attention"},
+	}
+	for _, tc := range valid {
+		route, args, ok := ParseDeepLink(tc.raw)
+		if !ok || route != tc.wantRoute || strings.Join(args, " ") != tc.wantArgs {
+			t.Errorf("ParseDeepLink(%q) = (%q, %v, %v); want (%q, %q, true)", tc.raw, route, args, ok, tc.wantRoute, tc.wantArgs)
+		}
+	}
+
+	rejected := []string{
+		"https://evil.example/attention",
+		"javascript:alert(1)",
+		"macup://user:pass@attention",
+		"macup://attention?cmd=id",
+		"macup://attention?",
+		"macup://attention#frag",
+		"macup://attention#",
+		"macup://report/attention?x=1",
+		"macup://report/attention#top",
+		"macup://attention;rm -rf /",
+		"macup://exec/whoami",
+		"macup://../etc/passwd",
+		"macup://unknown-route",
+		"--force",
+	}
+	for _, raw := range rejected {
+		if route, args, ok := ParseDeepLink(raw); ok {
+			t.Errorf("ParseDeepLink(%q) should reject, got (%q, %v)", raw, route, args)
+		}
+	}
+
+	// Verify declarative route table parity with IsInteractiveRoute.
+	if !IsInteractiveRoute("report") || !IsInteractiveRoute("attention") || !IsInteractiveRoute("autopilot") {
+		t.Errorf("expected report/attention/autopilot to be interactive")
+	}
+	if IsInteractiveRoute("rollback") || IsInteractiveRoute("doctor") || IsInteractiveRoute("status") || IsInteractiveRoute("") {
+		t.Errorf("expected rollback/doctor/status/empty to be non-interactive")
+	}
+}
+
+func TestNormalizeTerminalAppAllowlist(t *testing.T) {
+	cases := map[string]string{
+		"iTerm.app":      "iTerm",
+		"iTerm2":         "iTerm",
+		"ghostty":        "Ghostty",
+		"WarpTerminal":   "Warp",
+		"WezTerm":        "WezTerm",
+		"kitty":          "kitty",
+		"Alacritty":      "Alacritty",
+		"Apple_Terminal": "Terminal",
+		"Evil.app;id":    "",
+		"":               "",
+	}
+	for in, want := range cases {
+		if got := NormalizeTerminalApp(in); got != want {
+			t.Errorf("NormalizeTerminalApp(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestDecideNotificationMatureCopyAndDeepLink(t *testing.T) {
+	t14 := time.Date(2026, 12, 7, 14, 0, 0, 0, time.Local)
+
+	// 1. Auto-updated + 10 pending items: must use middle-dot (never "1 - 10") and preview top 3 names.
+	items := []ActionableItem{
+		{Kind: "cask", Name: "Slack", Reason: "app running"},
+		{Kind: "formula", Name: "node", Reason: "major bump", Critical: true},
+		{Kind: "app", Name: "AppCleaner", Reason: "outdated"},
+		{Kind: "cask", Name: "Zoom", Reason: "app running"},
+	}
+	d := DecideNotification(NotifyInput{
+		Policy:           "actionable",
+		Now:              t14,
+		AutoAppliedCount: 1,
+		ActionableItems:  items,
+	})
+	if !d.Send {
+		t.Fatalf("expected Send=true, got reason=%q", d.Reason)
+	}
+	if d.Title != "macup" {
+		t.Errorf("Title = %q, want macup", d.Title)
+	}
+	if d.Subtitle != "1 auto-updated · 4 ready for review" {
+		t.Errorf("Subtitle = %q, want '1 auto-updated · 4 ready for review'", d.Subtitle)
+	}
+	if strings.Contains(d.Subtitle, " - ") || strings.Contains(d.Body, " - ") {
+		t.Errorf("notification must not use ambiguous ' - ' dash separator: sub=%q body=%q", d.Subtitle, d.Body)
+	}
+	if !strings.Contains(d.Body, "node (major)") || !strings.Contains(d.Body, "+ 1 more") || !strings.Contains(d.Body, "Click to review") {
+		t.Errorf("unexpected Body = %q", d.Body)
+	}
+	if d.DeepLink != "macup://attention" {
+		t.Errorf("DeepLink = %q, want macup://attention", d.DeepLink)
+	}
+
+	// 2. Rollback alert routes straight to macup://rollback.
+	dRB := DecideNotification(NotifyInput{
+		Policy:     "critical",
+		Now:        t14,
+		RolledBack: []string{"slack"},
+	})
+	if !dRB.Send || dRB.Title != "macup · Rollback Alert" || dRB.DeepLink != "macup://rollback" {
+		t.Errorf("unexpected rollback decision: %+v", dRB)
+	}
+	if !strings.Contains(dRB.Subtitle, "Restored slack") {
+		t.Errorf("unexpected rollback subtitle: %q", dRB.Subtitle)
+	}
+
+	// 3. Weekly all-clean auto-applied summary routes to macup://report.
+	dWeek := DecideNotification(NotifyInput{
+		Policy:           "weekly",
+		Now:              t14,
+		AutoAppliedCount: 5,
+	})
+	if !dWeek.Send || dWeek.DeepLink != "macup://report" || !strings.Contains(dWeek.Subtitle, "5 auto-updated") {
+		t.Errorf("unexpected weekly decision: %+v", dWeek)
+	}
+}
+
+func TestSaveLoadNotifyActionAndLaunchDeepLink(t *testing.T) {
+	dir := t.TempDir()
+	if err := SaveNotifyAction(dir, NotifyAction{URL: "macup://attention", Terminal: "iTerm.app"}); err != nil {
+		t.Fatalf("SaveNotifyAction: %v", err)
+	}
+	st, err := os.Stat(filepath.Join(dir, notifyActionFile))
+	if err != nil {
+		t.Fatalf("stat action file: %v", err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Errorf("notify-action.json perms = %o, want 0600", st.Mode().Perm())
+	}
+	act, err := LoadNotifyAction(dir)
+	if err != nil || act.URL != "macup://attention" || act.Terminal != "iTerm" {
+		t.Fatalf("LoadNotifyAction = (%+v, %v)", act, err)
+	}
+
+	// Invalid URL clamps safely to macup://report.
+	if err := SaveNotifyAction(dir, NotifyAction{URL: "macup://;evil"}); err != nil {
+		t.Fatalf("SaveNotifyAction invalid: %v", err)
+	}
+	act2, _ := LoadNotifyAction(dir)
+	if act2.URL != "macup://report" {
+		t.Errorf("invalid URL should clamp to macup://report, got %q", act2.URL)
+	}
+
+	// LaunchDeepLink writes 0700 script and calls /usr/bin/open cleanly.
+	mr := &mockRunner{}
+	route, err := LaunchDeepLink(context.Background(), mr, dir, "/opt/homebrew/bin/macup", "macup://attention", "Terminal")
+	if err != nil || route != "attention" {
+		t.Fatalf("LaunchDeepLink = (%q, %v)", route, err)
+	}
+	scriptPath := filepath.Join(dir, notifyLauncherFile)
+	sst, err := os.Stat(scriptPath)
+	if err != nil || sst.Mode().Perm() != 0o700 {
+		t.Fatalf("launcher script perms = %o, err = %v", sst.Mode().Perm(), err)
+	}
+	rawScript, _ := os.ReadFile(scriptPath)
+	if !strings.Contains(string(rawScript), "'/opt/homebrew/bin/macup' 'report' '--tab' 'attention'") {
+		t.Errorf("unexpected launcher script:\n%s", string(rawScript))
+	}
+
+	// Malicious deeplink is rejected without invoking /usr/bin/open.
+	if _, err := LaunchDeepLink(context.Background(), mr, dir, "/opt/homebrew/bin/macup", "macup://evil;id", "Terminal"); err == nil {
+		t.Fatalf("expected LaunchDeepLink to reject malicious URL")
+	}
+}
+
+func TestEnsureNotifierAppBuildVerifyAndCache(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/osacompile"); err != nil {
+		t.Skip("osacompile not available")
+	}
+	appDir := filepath.Join(t.TempDir(), "app-support")
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	execR := runner.NewExecRunner(nil)
+	cfg := NotifierConfig{
+		AppDir:   appDir,
+		StateDir: stateDir,
+		MacupBin: "/opt/homebrew/bin/macup",
+		Terminal: "Terminal",
+	}
+
+	appPath, created, err := EnsureNotifierApp(context.Background(), execR, cfg)
+	if err != nil {
+		t.Fatalf("EnsureNotifierApp failed: %v", err)
+	}
+	if !created {
+		t.Fatalf("expected first EnsureNotifierApp call to create bundle")
+	}
+	if !NotifierInstalled(appDir) {
+		t.Fatalf("NotifierInstalled(%q) = false after creation", appDir)
+	}
+
+	// Verify ad-hoc codesign signature + Info.plist validity + AppIcon.icns presence.
+	ver := execR.Run(context.Background(), runner.CmdSpec{
+		Name:    "/usr/bin/codesign",
+		Args:    []string{"--verify", "--deep", "--strict", "--", appPath},
+		Timeout: 10 * time.Second,
+	})
+	if ver.ExitCode != 0 {
+		t.Fatalf("codesign --verify failed (exit %d): %s", ver.ExitCode, ver.Output)
+	}
+	plistBytes, err := os.ReadFile(filepath.Join(appPath, "Contents", "Info.plist"))
+	if err != nil {
+		t.Fatalf("read Info.plist: %v", err)
+	}
+	plistStr := string(plistBytes)
+	for _, want := range []string{"<string>AppIcon.icns</string>", "<string>dev.macup.app</string>", "<key>LSUIElement</key>", "<string>macup</string>"} {
+		if !strings.Contains(plistStr, want) {
+			t.Errorf("Info.plist missing %q", want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(appPath, "Contents", "Resources", "AppIcon.icns")); err != nil {
+		t.Fatalf("AppIcon.icns missing from bundle: %v", err)
+	}
+
+	// Second call hits stamp cache and skips rebuild.
+	appPath2, created2, err := EnsureNotifierApp(context.Background(), execR, cfg)
+	if err != nil || created2 || appPath2 != appPath {
+		t.Fatalf("expected cached no-op on 2nd EnsureNotifierApp: path=%q created=%v err=%v", appPath2, created2, err)
+	}
+
+	// Changing MacupBin triggers atomic rebuild over existing bundle and stays validly signed.
+	cfg2 := cfg
+	cfg2.MacupBin = "/opt/workbrew/bin/macup"
+	appPath3, created3, err := EnsureNotifierApp(context.Background(), execR, cfg2)
+	if err != nil || !created3 || appPath3 != appPath {
+		t.Fatalf("expected atomic rebuild on changed MacupBin: path=%q created=%v err=%v", appPath3, created3, err)
+	}
+	ver2 := execR.Run(context.Background(), runner.CmdSpec{
+		Name:    "/usr/bin/codesign",
+		Args:    []string{"--verify", "--deep", "--strict", "--", appPath3},
+		Timeout: 10 * time.Second,
+	})
+	if ver2.ExitCode != 0 {
+		t.Fatalf("codesign --verify after atomic swap failed (exit %d): %s", ver2.ExitCode, ver2.Output)
+	}
+
+	// Refuse symlinked appDir (AppSec guard).
+	linkDir := filepath.Join(t.TempDir(), "sym-app")
+	if err := os.Symlink(appDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := EnsureNotifierApp(context.Background(), execR, NotifierConfig{AppDir: linkDir, StateDir: stateDir, MacupBin: "/opt/homebrew/bin/macup"}); err == nil {
+		t.Fatalf("expected symlinked appDir to be rejected")
+	}
+}
+
+func TestSendRichNotificationFallbackToOsascriptWithSubtitle(t *testing.T) {
+	mr := &mockRunner{}
+
+	// With empty AppDir/StateDir, SendRichNotification falls back to osascript with -- and subtitle.
+	usedApp, err := SendRichNotification(context.Background(), mr, Notification{
+		Title:    "macup",
+		Subtitle: "1 auto-updated · 3 ready for review",
+		Body:     "node (major), Slack · Click to review",
+		DeepLink: "macup://attention",
+	}, NotifierConfig{})
+	if err != nil {
+		t.Fatalf("SendRichNotification fallback failed: %v", err)
+	}
+	if usedApp {
+		t.Fatalf("expected usedApp=false on osascript fallback")
+	}
+	if len(mr.calls) != 1 {
+		t.Fatalf("expected 1 osascript call, got %d: %v", len(mr.calls), mr.calls)
+	}
+	call := mr.calls[0]
+	if !strings.HasPrefix(call, "/usr/bin/osascript ") || !strings.Contains(call, "-- macup 1 auto-updated") || !strings.Contains(call, "subtitle (item 2 of argv)") {
+		t.Errorf("unexpected osascript call: %q", call)
+	}
+}
+
+func TestSendRichNotificationTokenDeliveryAndStaleCleanup(t *testing.T) {
+	appDir := filepath.Join(t.TempDir(), "app-support")
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(filepath.Join(appDir, NotifierAppName, "Contents", "MacOS"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, NotifierAppName, "Contents", "MacOS", "applet"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	macupBin := "/opt/homebrew/bin/macup"
+	stamp := notifierBundleStamp(appDir, macupBin)
+	if err := os.WriteFile(filepath.Join(appDir, ".notifier-stamp"), []byte(stamp+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed one stale (>5m) and one fresh (<5m) payload file in appDir.
+	stalePath := filepath.Join(appDir, "notify-00000000000000000000000000000001.txt")
+	freshPath := filepath.Join(appDir, "notify-00000000000000000000000000000002.txt")
+	if err := os.WriteFile(stalePath, []byte("stale\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-10 * time.Minute)
+	if err := os.Chtimes(stalePath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(freshPath, []byte("fresh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var capturedArgs []string
+	var capturedPayload string
+	var capturedPerm os.FileMode
+	mr := &mockRunner{
+		handler: func(spec runner.CmdSpec) runner.Result {
+			if spec.Name == "/usr/bin/open" {
+				capturedArgs = append([]string(nil), spec.Args...)
+				for i, a := range spec.Args {
+					if a == "--env" && i+1 < len(spec.Args) {
+						if tok, ok := strings.CutPrefix(spec.Args[i+1], "MACUP_NOTIFY_TOKEN="); ok {
+							p := filepath.Join(appDir, "notify-"+tok+".txt")
+							if st, serr := os.Stat(p); serr == nil {
+								capturedPerm = st.Mode().Perm()
+							}
+							if b, rerr := os.ReadFile(p); rerr == nil {
+								capturedPayload = string(b)
+							}
+						}
+					}
+				}
+			}
+			return runner.Result{ExitCode: 0}
+		},
+	}
+
+	usedApp, err := SendRichNotification(context.Background(), mr, Notification{
+		Title:    "macup",
+		Subtitle: "2 updated · 1 ready",
+		Body:     "node (major) · Click to review",
+		DeepLink: "macup://attention",
+	}, NotifierConfig{
+		AppDir:   appDir,
+		StateDir: stateDir,
+		MacupBin: macupBin,
+		Terminal: "WarpTerminal",
+	})
+	if err != nil || !usedApp {
+		t.Fatalf("SendRichNotification = (usedApp=%v, err=%v), want (true, nil)", usedApp, err)
+	}
+	if len(capturedArgs) < 7 || capturedArgs[0] != "-g" || capturedArgs[1] != "-W" || capturedArgs[2] != "-n" || capturedArgs[3] != "--env" || !strings.HasPrefix(capturedArgs[4], "MACUP_NOTIFY_TOKEN=") || capturedArgs[5] != "--" {
+		t.Fatalf("unexpected open args: %v", capturedArgs)
+	}
+	tok := strings.TrimPrefix(capturedArgs[4], "MACUP_NOTIFY_TOKEN=")
+	if len(tok) != 32 {
+		t.Errorf("expected 32-char hex token, got %q (len %d)", tok, len(tok))
+	}
+	if capturedPerm != 0o600 {
+		t.Errorf("notify payload perms = %o, want 0600", capturedPerm)
+	}
+	if !strings.Contains(capturedPayload, "2 updated · 1 ready\n") {
+		t.Errorf("UTF-8 payload not preserved in notify-<token>.txt: %q", capturedPayload)
+	}
+	if _, err := os.Stat(stalePath); !os.IsNotExist(err) {
+		t.Errorf("expected stale notify payload to be cleaned up, stat err=%v", err)
+	}
+	if _, err := os.Stat(freshPath); err != nil {
+		t.Errorf("expected fresh notify payload to be retained, stat err=%v", err)
+	}
+}
+
+type ctxCapturingRunner struct {
+	handler func(ctx context.Context, spec runner.CmdSpec) runner.Result
+}
+
+func (c *ctxCapturingRunner) Run(ctx context.Context, spec runner.CmdSpec) runner.Result {
+	return c.handler(ctx, spec)
+}
+func (c *ctxCapturingRunner) LookPath(file string) (string, error) { return "/usr/bin/" + file, nil }
+func (c *ctxCapturingRunner) BaseEnv() []string                    { return nil }
+
+func TestSendRichNotificationColdBuildExpiryFallsBackWithFreshCtx(t *testing.T) {
+	appDir := filepath.Join(t.TempDir(), "app-support")
+	stateDir := filepath.Join(t.TempDir(), "state")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	var fallbackCtxErr error
+	sawFallback := false
+	cr := &ctxCapturingRunner{
+		handler: func(runCtx context.Context, spec runner.CmdSpec) runner.Result {
+			if spec.Name == "/usr/bin/osacompile" {
+				<-ctx.Done() // simulate cold build exceeding caller deadline
+				return runner.Result{ExitCode: 124, TimedOut: true}
+			}
+			if spec.Name == "/usr/bin/osascript" {
+				sawFallback = true
+				fallbackCtxErr = runCtx.Err()
+				return runner.Result{ExitCode: 0}
+			}
+			return runner.Result{ExitCode: 0}
+		},
+	}
+
+	usedApp, err := SendRichNotification(ctx, cr, Notification{
+		Title: "macup",
+		Body:  "2 updates ready",
+	}, NotifierConfig{
+		AppDir:   appDir,
+		StateDir: stateDir,
+		MacupBin: "/opt/homebrew/bin/macup",
+	})
+	if err != nil || usedApp {
+		t.Fatalf("expected clean osascript fallback after cold build timeout, got usedApp=%v err=%v", usedApp, err)
+	}
+	if !sawFallback || fallbackCtxErr != nil {
+		t.Fatalf("expected osascript fallback to run with fresh non-expired ctx, saw=%v ctxErr=%v", sawFallback, fallbackCtxErr)
+	}
+}
+
+func TestNotifierAppleScriptTokenDeliverOnlyAndLauncherPaths(t *testing.T) {
+	src, err := buildNotifierAppleScript("/Users/test/Library/Application Support/macup", "/opt/workbrew/bin/macup")
+	if err != nil {
+		t.Fatalf("buildNotifierAppleScript: %v", err)
+	}
+	// Deliver-only branch checks MACUP_NOTIFY_TOKEN first, validates hex, and returns BEFORE macup open.
+	tokIdx := strings.Index(src, `system attribute "MACUP_NOTIFY_TOKEN"`)
+	retIdx := strings.Index(src[tokIdx:], "\n\t\treturn\n\tend if")
+	openIdx := strings.Index(src, `open >/dev/null 2>&1 &`)
+	if tokIdx < 0 || retIdx < 0 || openIdx < 0 || !(tokIdx < tokIdx+retIdx && tokIdx+retIdx < openIdx) {
+		t.Fatalf("AppleScript handleTrigger must return inside MACUP_NOTIFY_TOKEN branch before macup open:\n%s", src)
+	}
+	for _, want := range []string{"isValidHexToken", "/opt/workbrew/bin", `LANG=\"${LANG:-en_US.UTF-8}\"`, `appDir & "/notify-" & tok & ".txt"`} {
+		if !strings.Contains(src, want) {
+			t.Errorf("AppleScript missing %q", want)
+		}
+	}
+
+	// Generated .command launcher includes Workbrew PATH, UTF-8 LANG, and POSIX single-quoting.
+	script := BuildLaunchCommandScript("/opt/workbrew/bin/macup", "rollback", []string{"rollback"})
+	for _, want := range []string{"/opt/workbrew/bin", `export LANG="${LANG:-en_US.UTF-8}"`, "'/opt/workbrew/bin/macup' 'rollback'", "Press Enter to close"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("launcher script missing %q:\n%s", want, script)
+		}
+	}
+
+	// Terminal open args: Warp explicitly targeted, and Ghostty/Alacritty/WezTerm/kitty omit -n.
+	if got := terminalOpenArgs("Warp", "/tmp/a.command"); !slices.Equal(got, []string{"-a", "Warp", "--", "/tmp/a.command"}) {
+		t.Errorf("terminalOpenArgs(Warp) = %v", got)
+	}
+	for _, termApp := range []string{"Ghostty", "Alacritty", "WezTerm", "kitty"} {
+		args := terminalOpenArgs(termApp, "/tmp/a.command")
+		if len(args) == 0 || args[0] != "-a" || args[1] != termApp {
+			t.Errorf("terminalOpenArgs(%s) = %v; want leading [-a %s ...]", termApp, args, termApp)
+		}
+	}
+}
+
+func TestBuildNotifierInfoPlistXMLEscapeAndSwapRollback(t *testing.T) {
+	xmlOut := buildNotifierInfoPlist(`6.2.0-rc1<dev>&"test"`)
+	var parsed any
+	if err := xml.Unmarshal([]byte(xmlOut), &parsed); err != nil {
+		t.Fatalf("buildNotifierInfoPlist produced invalid XML: %v\n%s", err, xmlOut)
+	}
+	if !strings.Contains(xmlOut, "6.2.0-rc1&lt;dev&gt;&amp;&#34;test&#34;") {
+		t.Errorf("expected XML-escaped version in Info.plist:\n%s", xmlOut)
+	}
+
+	// Verify swapNotifierBundle restores existing bundle if new bundle rename fails.
+	dir := t.TempDir()
+	appPath := filepath.Join(dir, NotifierAppName)
+	marker := filepath.Join(appPath, "Contents", "marker.txt")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tmpDir := filepath.Join(dir, "tmp")
+	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Missing tmpApp forces second os.Rename to fail -> original bundle must be restored intact.
+	if err := swapNotifierBundle(filepath.Join(tmpDir, "missing.app"), appPath, tmpDir); err == nil {
+		t.Fatalf("expected swapNotifierBundle to fail when tmpApp is missing")
+	}
+	got, err := os.ReadFile(marker)
+	if err != nil || string(got) != "original" {
+		t.Fatalf("expected original macup.app restored after failed swap, got (%q, %v)", string(got), err)
+	}
+}

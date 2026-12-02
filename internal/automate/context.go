@@ -2,11 +2,13 @@ package automate
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -93,7 +95,7 @@ func ProbeContext(ctx context.Context, r runner.Runner, sc config.ScheduleConfig
 	}
 	endpoint := strings.TrimSpace(opts.CheckEndpoint)
 	if endpoint == "" {
-		endpoint = defaultConnectivityURL
+		endpoint = resolveConnectivityEndpoint()
 	}
 
 	start := nowFn()
@@ -229,22 +231,7 @@ func ProbeContext(ctx context.Context, r runner.Runner, sc config.ScheduleConfig
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		nwi := r.Run(pctx, runner.CmdSpec{Name: "/usr/sbin/scutil", Args: []string{"--nwi"}, Timeout: 2 * time.Second})
-		online := true
-		detail := "online"
-		if nwi.ExitCode == 0 && strings.TrimSpace(nwi.Output) != "" {
-			online = ParseScutilNWI(nwi.Output)
-			if !online {
-				detail = "no reachable route"
-			}
-		} else {
-			// Fallback if scutil --nwi unavailable (e.g. legacy mock runner).
-			reach := r.Run(pctx, runner.CmdSpec{Name: "/usr/sbin/scutil", Args: []string{"-r", "1.1.1.1"}, Timeout: 2 * time.Second})
-			if reach.ExitCode == 0 && strings.Contains(reach.Output, "Not Reachable") {
-				online = false
-				detail = "unreachable"
-			}
-		}
+		online, detail := HasActiveNetworkRoute(pctx, r)
 
 		metered := false
 		meteredIface := ""
@@ -269,6 +256,8 @@ func ProbeContext(ctx context.Context, r runner.Runner, sc config.ScheduleConfig
 			} else if !netOK {
 				online = false
 				detail = probeDetail
+			} else if probeDetail != "" {
+				detail = probeDetail
 			}
 		}
 
@@ -286,16 +275,67 @@ func ProbeContext(ctx context.Context, r runner.Runner, sc config.ScheduleConfig
 	return res
 }
 
-// probeBrewHTTPS performs a proxy-aware HEAD request to formulae.brew.sh (no redirects).
-// Same-host 2xx/3xx = online; cross-host redirect or TLS trust error = captive portal;
+func resolveConnectivityEndpoint() string {
+	if raw := strings.TrimSpace(os.Getenv("HOMEBREW_API_DOMAIN")); raw != "" {
+		if u, err := runner.ValidateExternalURL(raw, false); err == nil {
+			return u.String()
+		}
+	}
+	return defaultConnectivityURL
+}
+
+// HasActiveNetworkRoute probes macOS network route and DNS readiness via
+// `/usr/sbin/scutil --nwi` (~2ms, zero network traffic, zero TCC prompts).
+func HasActiveNetworkRoute(ctx context.Context, r runner.Runner) (online bool, detail string) {
+	return runner.CheckNetworkRoute(ctx, r)
+}
+
+// ProbeNetworkHealth runs a fast zero-network route check via scutil --nwi first,
+// then probes HTTPS connectivity (3s timeout) only when a route is active so
+// mid-run captive portals are detected cleanly.
+func ProbeNetworkHealth(ctx context.Context, r runner.Runner) (online bool, captive bool, detail string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return false, false, "cancelled"
+	}
+	if ok, d := runner.CheckNetworkRoute(ctx, r); !ok {
+		return false, false, d
+	}
+	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	online, captive, detail = probeBrewHTTPS(pctx, nil, "")
+	if captive {
+		return false, true, detail
+	}
+	return online, false, detail
+}
+
+// probeBrewHTTPS performs a corporate-CA and proxy-aware HEAD request to $HOMEBREW_API_DOMAIN
+// (when set to a valid HTTPS URL) or formulae.brew.sh (no redirects).
+// Same-host 2xx/3xx = online; cross-host/non-TLS login redirect, HTTP 511, TLS hostname
+// mismatch, or non-TLS record header on port 443 = captive portal;
+// x509.UnknownAuthorityError = corporate TLS inspection (online, NOT captive portal);
 // dial/timeout error = offline. Works cleanly behind corporate VPNs & HTTPS proxies.
 func probeBrewHTTPS(ctx context.Context, client *http.Client, endpoint string) (online bool, captive bool, detail string) {
+	endpoint = strings.TrimSpace(endpoint)
+	if endpoint == "" {
+		endpoint = resolveConnectivityEndpoint()
+	}
 	if client == nil {
-		client = &http.Client{
-			Timeout: 2200 * time.Millisecond,
-			Transport: &http.Transport{
-				Proxy: http.ProxyFromEnvironment,
+		tr := &http.Transport{
+			TLSClientConfig: runner.TLSConfigWithCorpCA(),
+			Proxy: func(r *http.Request) (*url.URL, error) {
+				return runner.ParseProxyEnvForURL(r.URL)
 			},
+			TLSHandshakeTimeout:   2 * time.Second,
+			ResponseHeaderTimeout: 2200 * time.Millisecond,
+		}
+		defer tr.CloseIdleConnections()
+		client = &http.Client{
+			Timeout:   2200 * time.Millisecond,
+			Transport: tr,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -308,26 +348,54 @@ func probeBrewHTTPS(ctx context.Context, client *http.Client, endpoint string) (
 	req.Header.Set("User-Agent", "macup/"+config.Version)
 	resp, err := client.Do(req)
 	if err != nil {
+		var recErr tls.RecordHeaderError
+		if errors.Is(err, http.ErrSchemeMismatch) || errors.As(err, &recErr) {
+			return false, true, "captive portal detected (non-TLS response)"
+		}
 		var unkAuth x509.UnknownAuthorityError
+		if errors.As(err, &unkAuth) {
+			return true, false, "corporate TLS inspection (untrusted CA; set SSL_CERT_FILE)"
+		}
 		var hostErr x509.HostnameError
+		if errors.As(err, &hostErr) {
+			return false, true, "captive portal detected (TLS hostname mismatch)"
+		}
 		var certInv x509.CertificateInvalidError
-		if errors.As(err, &unkAuth) || errors.As(err, &hostErr) || errors.As(err, &certInv) {
-			return true, true, "TLS intercepted (captive portal)"
+		if errors.As(err, &certInv) {
+			return true, false, "TLS certificate verification failed (check proxy/CA)"
 		}
 		return false, false, "endpoint unreachable"
 	}
 	_ = resp.Body.Close()
 
-	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		if loc := strings.TrimSpace(resp.Header.Get("Location")); loc != "" {
-			origURL, err1 := url.Parse(endpoint)
-			locURL, err2 := url.Parse(loc)
-			if err1 == nil && err2 == nil && locURL.Host != "" &&
-				!strings.EqualFold(locURL.Host, origURL.Host) &&
-				!strings.HasSuffix(strings.ToLower(locURL.Host), ".brew.sh") {
-				return true, true, "redirected to " + locURL.Host
-			}
+	if resp.StatusCode == http.StatusNetworkAuthenticationRequired {
+		return false, true, "captive portal detected"
+	}
+	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return true, false, "online"
+	}
+	loc := strings.TrimSpace(resp.Header.Get("Location"))
+	if loc == "" {
+		return true, false, "online"
+	}
+	origURL, err1 := url.Parse(endpoint)
+	locURL, err2 := url.Parse(loc)
+	if err1 != nil || err2 != nil {
+		return true, false, "online"
+	}
+	if strings.EqualFold(origURL.Scheme, "https") && strings.EqualFold(locURL.Scheme, "http") {
+		host := locURL.Host
+		if host == "" {
+			host = origURL.Host
 		}
+		return true, true, "non-TLS redirect to " + host
+	}
+	origHost := strings.ToLower(origURL.Host)
+	locHost := strings.ToLower(locURL.Host)
+	sameBrewFamily := (origHost == "brew.sh" || strings.HasSuffix(origHost, ".brew.sh")) &&
+		strings.HasSuffix(locHost, ".brew.sh")
+	if locHost != "" && locHost != origHost && !sameBrewFamily {
+		return true, true, "redirected to " + locURL.Host
 	}
 	return true, false, "online"
 }
@@ -580,23 +648,9 @@ func ParseScreenLocked(out string) bool {
 		strings.Contains(low, "cgssessionscreenislocked\"=1")
 }
 
-// ParseScutilNWI returns true when at least one IPv4 or IPv6 interface has Reachable + DNS.
+// ParseScutilNWI delegates to runner.ParseScutilNWI for backwards compatibility.
 func ParseScutilNWI(out string) bool {
-	if strings.Contains(out, "No network configuration") {
-		return false
-	}
-	hasReach := false
-	hasDNS := false
-	for _, line := range strings.Split(out, "\n") {
-		low := strings.ToLower(line)
-		if strings.Contains(low, "(reachable)") && !strings.Contains(low, "not reachable") {
-			hasReach = true
-		}
-		if strings.Contains(low, ",dns)") || strings.Contains(low, "(dns") {
-			hasDNS = true
-		}
-	}
-	return hasReach && hasDNS
+	return runner.ParseScutilNWI(out)
 }
 
 func defaultRouteInterface(ctx context.Context, r runner.Runner) string {
@@ -662,7 +716,8 @@ func DetectActiveBuild(psOut string) string {
 		}
 		base := strings.ToLower(filepath.Base(line))
 		switch base {
-		case "xcodebuild", "cargo", "rustc", "swiftc", "docker-buildx", "clang++":
+		case "xcodebuild", "cargo", "rustc", "swiftc", "docker-buildx", "clang++",
+			"javac", "gradle", "mvn", "ghc", "bazel", "zig":
 			return base
 		}
 	}

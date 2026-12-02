@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,10 +17,7 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 )
 
-const (
-	interactiveNotifyMinSec = 15
-	weeklyCooldown          = 7 * 24 * time.Hour
-)
+const weeklyCooldown = 7 * 24 * time.Hour
 
 // ActionableItem represents one unsnoozed item that requires user attention.
 type ActionableItem struct {
@@ -37,8 +36,6 @@ type NotifyInput struct {
 	Now              time.Time
 	LastHash         string
 	LastNotifyAt     time.Time
-	IsInteractive    bool
-	RunDurationSec   int
 	AutoAppliedCount int
 	ActionableItems  []ActionableItem
 	RolledBack       []string
@@ -47,11 +44,13 @@ type NotifyInput struct {
 
 // NotifyDecision is the pure, testable outcome of DecideNotification.
 type NotifyDecision struct {
-	Send   bool
-	Title  string
-	Body   string
-	Hash   string
-	Reason string
+	Send     bool
+	Title    string
+	Subtitle string
+	Body     string
+	DeepLink string
+	Hash     string
+	Reason   string
 }
 
 // InQuietHours reports whether now falls inside [startHHMM, endHHMM).
@@ -108,7 +107,7 @@ func FingerprintActionable(items []ActionableItem, rolledBack, failures []string
 	return hex.EncodeToString(sum[:])
 }
 
-// DecideNotification enforces policy tiers, quiet hours, fast interactive suppression,
+// DecideNotification enforces policy tiers, quiet hours, weekly cooldowns,
 // and SHA-256 deduplication over unsnoozed items.
 func DecideNotification(in NotifyInput) NotifyDecision {
 	now := in.Now
@@ -119,21 +118,17 @@ func DecideNotification(in NotifyInput) NotifyDecision {
 	if policy == "off" {
 		return NotifyDecision{Send: false, Reason: "policy off"}
 	}
-	if in.IsInteractive && in.RunDurationSec < interactiveNotifyMinSec {
-		return NotifyDecision{Send: false, Reason: "interactive fast run"}
-	}
-	if !in.IsInteractive && InQuietHours(now, in.QuietStart, in.QuietEnd) {
+	if InQuietHours(now, in.QuietStart, in.QuietEnd) {
 		return NotifyDecision{Send: false, Reason: "quiet hours"}
 	}
 
-	hasCritical := len(in.RolledBack) > 0 || len(in.Failures) > 0
-	criticalCount := len(in.RolledBack) + len(in.Failures)
+	criticalUpdateCount := 0
 	for _, it := range in.ActionableItems {
 		if it.Critical {
-			hasCritical = true
-			criticalCount++
+			criticalUpdateCount++
 		}
 	}
+	hasCritical := len(in.RolledBack) > 0 || len(in.Failures) > 0 || criticalUpdateCount > 0
 
 	switch policy {
 	case "critical":
@@ -155,71 +150,288 @@ func DecideNotification(in NotifyInput) NotifyDecision {
 
 	hash := FingerprintActionable(in.ActionableItems, in.RolledBack, in.Failures)
 	if policy == "weekly" && hash == "" && in.AutoAppliedCount > 0 {
-		hash = fmt.Sprintf("weekly-auto-%d-%s", in.AutoAppliedCount, now.Format("2006-W01"))
+		isoYear, isoWeek := now.ISOWeek()
+		hash = fmt.Sprintf("weekly-auto-%d-%04d-W%02d", in.AutoAppliedCount, isoYear, isoWeek)
 	}
-	if !in.IsInteractive && hash != "" && hash == in.LastHash && policy != "weekly" {
+	if hash != "" && hash == in.LastHash && policy != "weekly" {
 		return NotifyDecision{Send: false, Hash: hash, Reason: "duplicate fingerprint"}
 	}
 
-	title := "macup Autopilot"
-	if len(in.RolledBack) > 0 {
-		title = "macup Rollback Alert"
-	}
-
-	var parts []string
-	if len(in.RolledBack) > 0 {
-		parts = append(parts, fmt.Sprintf("Rolled back %s", strings.Join(in.RolledBack, ", ")))
-	}
-	if in.AutoAppliedCount > 0 {
-		parts = append(parts, fmt.Sprintf("Auto-updated %d", in.AutoAppliedCount))
-	}
-	if len(in.ActionableItems) > 0 {
-		if policy == "critical" {
-			parts = append(parts, fmt.Sprintf("%d critical need your call", criticalCount))
-		} else {
-			parts = append(parts, fmt.Sprintf("%d need your call", len(in.ActionableItems)))
-		}
-	} else if len(in.Failures) > 0 {
-		parts = append(parts, fmt.Sprintf("%d failure(s)", len(in.Failures)))
-	}
-	body := strings.Join(parts, " - ")
-	if body == "" {
-		body = "Updates ready"
-	}
-	body += " (run macup)"
+	title, subtitle, body, deepLink := formatNotificationCopy(policy, in, criticalUpdateCount)
 
 	return NotifyDecision{
-		Send:   true,
-		Title:  title,
-		Body:   body,
-		Hash:   hash,
-		Reason: "send",
+		Send:     true,
+		Title:    title,
+		Subtitle: subtitle,
+		Body:     body,
+		DeepLink: deepLink,
+		Hash:     hash,
+		Reason:   "send",
 	}
 }
 
-// SendNotification delivers a macOS Notification Center banner synchronously (5s timeout)
-// using safe argv passing so launchd never SIGKILLs a detached osascript child on daemon exit.
-func SendNotification(ctx context.Context, r runner.Runner, title, body string) error {
+func formatNotificationCopy(policy string, in NotifyInput, criticalUpdateCount int) (title, subtitle, body, deepLink string) {
+	title = "macup"
+	deepLink = "macup://report"
+
+	if len(in.RolledBack) > 0 {
+		title = "macup · Rollback Alert"
+		deepLink = "macup://rollback"
+		if len(in.RolledBack) == 1 {
+			subtitle = fmt.Sprintf("Restored %s automatically", in.RolledBack[0])
+		} else {
+			subtitle = fmt.Sprintf("Restored %d packages automatically", len(in.RolledBack))
+		}
+		if len(in.Failures) > 0 {
+			subtitle += fmt.Sprintf(" · %d failed", len(in.Failures))
+		}
+		body = "Health check failed and version was quarantined · Click to inspect"
+		return title, subtitle, body, deepLink
+	}
+
+	showUpdates := len(in.ActionableItems) > 0 && (policy != "critical" || criticalUpdateCount > 0)
+	hasFailures := len(in.Failures) > 0
+
+	var subParts []string
+	if in.AutoAppliedCount > 0 {
+		if policy == "weekly" && !showUpdates && !hasFailures {
+			subParts = append(subParts, fmt.Sprintf("Weekly summary · %d auto-updated", in.AutoAppliedCount))
+		} else {
+			subParts = append(subParts, fmt.Sprintf("%d auto-updated", in.AutoAppliedCount))
+		}
+	}
+
+	if showUpdates {
+		deepLink = "macup://attention"
+		if policy == "critical" {
+			subParts = append(subParts, fmt.Sprintf("%d critical %s ready", criticalUpdateCount, pluralWord(criticalUpdateCount, "update", "updates")))
+		} else if in.AutoAppliedCount > 0 {
+			subParts = append(subParts, fmt.Sprintf("%d ready for review", len(in.ActionableItems)))
+		} else {
+			subParts = append(subParts, fmt.Sprintf("%d %s ready for review", len(in.ActionableItems), pluralWord(len(in.ActionableItems), "update", "updates")))
+		}
+	}
+
+	if hasFailures {
+		deepLink = "macup://attention"
+		if showUpdates {
+			subParts = append(subParts, fmt.Sprintf("%d failed", len(in.Failures)))
+		} else {
+			subParts = append(subParts, fmt.Sprintf("%d %s failed", len(in.Failures), pluralWord(len(in.Failures), "step", "steps")))
+		}
+	}
+
+	subtitle = strings.Join(subParts, " · ")
+	if subtitle == "" {
+		subtitle = "Updates ready"
+	}
+
+	switch {
+	case hasFailures && showUpdates:
+		failPrev := formatFailuresPreview(in.Failures)
+		updPrev := formatActionablePreview(in.ActionableItems, policy == "critical", 2)
+		var parts []string
+		if failPrev != "" {
+			parts = append(parts, failPrev)
+		}
+		if updPrev != "" {
+			parts = append(parts, updPrev)
+		}
+		if len(parts) > 0 {
+			body = strings.Join(parts, " · ") + " · Click to inspect"
+		} else {
+			body = "Click to inspect failures and pending updates"
+		}
+	case hasFailures:
+		if failPrev := formatFailuresPreview(in.Failures); failPrev != "" {
+			body = failPrev + " · Click to inspect"
+		} else {
+			body = "Click to inspect failed steps"
+		}
+	case showUpdates:
+		if preview := formatActionablePreview(in.ActionableItems, policy == "critical", 3); preview != "" {
+			body = preview + " · Click to review"
+		} else {
+			body = "Click to review pending updates"
+		}
+	default:
+		body = "All packages up to date · Click to view report"
+	}
+
+	return title, subtitle, body, deepLink
+}
+
+func formatFailuresPreview(failures []string) string {
+	var clean []string
+	for _, f := range failures {
+		if s := strings.TrimSpace(f); s != "" {
+			clean = append(clean, s)
+		}
+	}
+	if len(clean) == 0 {
+		return ""
+	}
+	if len(clean) > 1 {
+		return fmt.Sprintf("%s + %d more", clean[0], len(clean)-1)
+	}
+	return clean[0]
+}
+
+func formatActionablePreview(items []ActionableItem, criticalOnly bool, maxNames int) string {
+	ordered := make([]ActionableItem, 0, len(items))
+	for _, it := range items {
+		if criticalOnly && !it.Critical {
+			continue
+		}
+		ordered = append(ordered, it)
+	}
+	if len(ordered) == 0 {
+		return ""
+	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		if ordered[i].Critical != ordered[j].Critical {
+			return ordered[i].Critical
+		}
+		return strings.ToLower(ordered[i].Name) < strings.ToLower(ordered[j].Name)
+	})
+	seen := make(map[string]bool, len(ordered))
+	names := make([]string, 0, maxNames)
+	totalUnique := 0
+	for _, it := range ordered {
+		name := strings.TrimSpace(it.Name)
+		if name == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		totalUnique++
+		if len(names) < maxNames {
+			label := name
+			if strings.Contains(strings.ToLower(it.Reason), "major") {
+				label += " (major)"
+			}
+			names = append(names, label)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	out := strings.Join(names, ", ")
+	if extra := totalUnique - len(names); extra > 0 {
+		out += fmt.Sprintf(" + %d more", extra)
+	}
+	return out
+}
+
+func pluralWord(n int, singular, plural string) string {
+	if n == 1 {
+		return singular
+	}
+	return plural
+}
+
+func freshTimeoutIfExpired(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if ctx == nil || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return context.WithTimeout(context.Background(), d)
+	}
+	return context.WithTimeout(ctx, d)
+}
+
+// SendRichNotification delivers a macOS Notification Center banner with the native
+// macup.app icon, Title/Subtitle/Body hierarchy, and click-to-open macup:// deeplink.
+// Falls back cleanly to safe osascript argv delivery when the helper bundle cannot run.
+// Returns usedApp=true when delivered through macup.app and usedApp=false on fallback/no-op.
+func SendRichNotification(ctx context.Context, r runner.Runner, n Notification, cfg NotifierConfig) (usedApp bool, err error) {
+	if r == nil {
+		return false, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	title := sanitizeNotifyLine(n.Title)
+	subtitle := sanitizeNotifyLine(n.Subtitle)
+	body := sanitizeNotifyLine(n.Body)
+	if body == "" {
+		return false, nil
+	}
+	if title == "" {
+		title = "macup"
+	}
+	deepLink := strings.TrimSpace(n.DeepLink)
+	if _, _, ok := ParseDeepLink(deepLink); !ok {
+		deepLink = "macup://report"
+	}
+
+	appDir := strings.TrimSpace(cfg.AppDir)
+	stateDir := strings.TrimSpace(cfg.StateDir)
+	if stateDir != "" && appDir != "" {
+		buildCtx, buildCancel := context.WithTimeout(ctx, notifierBuildTimeout)
+		appPath, _, ensureErr := EnsureNotifierApp(buildCtx, r, cfg)
+		buildCancel()
+
+		if ensureErr == nil && appPath != "" {
+			cleanupStaleNotifyPayloads(appDir, notifyStalePayloadAge)
+			_ = SaveNotifyAction(stateDir, NotifyAction{
+				URL:       deepLink,
+				Terminal:  cfg.Terminal,
+				UpdatedAt: time.Now(),
+			})
+			if token, terr := generateNotifyToken(); terr == nil {
+				payload := title + "\n" + subtitle + "\n" + body + "\n"
+				if payloadPath, werr := writeNotifyPayload(appDir, token, []byte(payload)); werr == nil {
+					delivCtx, delivCancel := freshTimeoutIfExpired(ctx, notifierDeliverTimeout)
+					res := r.Run(delivCtx, runner.CmdSpec{
+						Name:    "/usr/bin/open",
+						Args:    []string{"-g", "-W", "-n", "--env", "MACUP_NOTIFY_TOKEN=" + token, "--", appPath},
+						Timeout: notifierDeliverTimeout,
+					})
+					delivCancel()
+					if res.ExitCode == 0 {
+						return true, nil
+					}
+					if !res.TimedOut {
+						_ = os.Remove(payloadPath)
+					}
+				}
+			}
+		}
+	}
+
+	fbCtx, fbCancel := freshTimeoutIfExpired(ctx, notifierFallbackTimeout)
+	defer fbCancel()
+	return false, sendOsascriptNotification(fbCtx, r, title, subtitle, body)
+}
+
+func sendOsascriptNotification(ctx context.Context, r runner.Runner, title, subtitle, body string) error {
 	if r == nil || strings.TrimSpace(body) == "" {
 		return nil
 	}
 	if _, err := r.LookPath("/usr/bin/osascript"); err != nil {
-		if _, err2 := r.LookPath("osascript"); err2 != nil {
-			return nil
-		}
+		return nil
 	}
-	if strings.TrimSpace(title) == "" {
+	title = sanitizeNotifyLine(title)
+	subtitle = sanitizeNotifyLine(subtitle)
+	body = sanitizeNotifyLine(body)
+	if title == "" {
 		title = "macup"
 	}
+	args := []string{
+		"-e", "on run argv",
+		"-e", `if (item 2 of argv) is "" then`,
+		"-e", "display notification (item 3 of argv) with title (item 1 of argv)",
+		"-e", "else",
+		"-e", "display notification (item 3 of argv) with title (item 1 of argv) subtitle (item 2 of argv)",
+		"-e", "end if",
+		"-e", "end run",
+		"--", title, subtitle, body,
+	}
 	res := r.Run(ctx, runner.CmdSpec{
-		Name: "/usr/bin/osascript",
-		Args: []string{
-			"-e", "on run argv",
-			"-e", "display notification (item 2 of argv) with title (item 1 of argv)",
-			"-e", "end run",
-			"--", title, body,
-		},
-		Timeout: 5 * time.Second,
+		Name:    "/usr/bin/osascript",
+		Args:    args,
+		Timeout: notifierFallbackTimeout,
 	})
 	if res.ExitCode != 0 {
 		return fmt.Errorf("osascript notification failed (exit %d)", res.ExitCode)
@@ -239,44 +451,31 @@ func FilterUnsnoozedActionable(p *state.PendingStatus, rules *state.RuleSet, now
 		majorSet[strings.ToLower(m)] = true
 	}
 
-	for _, f := range p.OutdatedFormulae {
-		if rules != nil && rules.IsSnoozed(state.RuleKey("formula", f), "", now) {
-			snoozedCount++
-			continue
+	appendBrew := func(kind, defaultReason string, names []string) {
+		for _, name := range names {
+			if rules != nil && rules.IsSnoozed(state.RuleKey(kind, name), "", now) {
+				snoozedCount++
+				continue
+			}
+			isMaj := majorSet[strings.ToLower(name)]
+			reason := defaultReason
+			if isMaj {
+				reason = "major bump"
+			}
+			items = append(items, ActionableItem{
+				Kind:     kind,
+				Name:     name,
+				Reason:   reason,
+				Critical: isMaj,
+			})
 		}
-		isMaj := majorSet[strings.ToLower(f)]
-		reason := "outdated formula"
-		if isMaj {
-			reason = "major bump"
-		}
-		items = append(items, ActionableItem{
-			Kind:     "formula",
-			Name:     f,
-			Reason:   reason,
-			Critical: isMaj,
-		})
 	}
-	for _, c := range p.OutdatedCasks {
-		if rules != nil && rules.IsSnoozed(state.RuleKey("cask", c), "", now) {
-			snoozedCount++
-			continue
-		}
-		isMaj := majorSet[strings.ToLower(c)]
-		reason := "outdated cask"
-		if isMaj {
-			reason = "major bump"
-		}
-		items = append(items, ActionableItem{
-			Kind:     "cask",
-			Name:     c,
-			Reason:   reason,
-			Critical: isMaj,
-		})
-	}
+	appendBrew("formula", "outdated formula", p.OutdatedFormulae)
+	appendBrew("cask", "outdated cask", p.OutdatedCasks)
+
 	for i := 0; i < p.SparkleUpdates; i++ {
 		items = append(items, ActionableItem{
 			Kind:   "app",
-			Name:   fmt.Sprintf("app-%d", i+1),
 			Reason: "unmanaged app update",
 		})
 	}

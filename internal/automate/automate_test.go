@@ -51,8 +51,7 @@ func (m *mockRunner) recordedCalls() []string {
 }
 
 func TestBuildLaunchdPlistFastTickAndNoWatchPaths(t *testing.T) {
-	sc := config.ScheduleConfig{Mode: "smart-apply", IntervalHours: 6, Hour: -1}
-	plist := BuildLaunchdPlist("/opt/homebrew/bin/macup", sc, "/Users/test/Library/Logs/macup")
+	plist := BuildLaunchdPlist("/opt/homebrew/bin/macup", "/Users/test/Library/Logs/macup", nil)
 	var parsed any
 	if err := xml.Unmarshal([]byte(plist), &parsed); err != nil {
 		t.Fatalf("generated plist is not valid XML: %v\n%s", err, plist)
@@ -189,19 +188,11 @@ func TestNotificationEngine(t *testing.T) {
 		t.Errorf("expected quiet hours suppression, got %+v", d)
 	}
 
-	// Interactive fast run (<15s) suppressed.
-	d = DecideNotification(NotifyInput{
-		Policy: "actionable", Now: t14, IsInteractive: true, RunDurationSec: 8, ActionableItems: items,
-	})
-	if d.Send || d.Reason != "interactive fast run" {
-		t.Errorf("expected fast interactive suppression, got %+v", d)
-	}
-
 	// Daytime actionable sends with stable SHA-256 hash; duplicate hash suppresses repeat.
 	d1 := DecideNotification(NotifyInput{
 		Policy: "actionable", QuietStart: "22:00", QuietEnd: "08:00", Now: t14, ActionableItems: items, AutoAppliedCount: 3,
 	})
-	if !d1.Send || d1.Hash == "" || !strings.Contains(d1.Body, "Auto-updated 3") {
+	if !d1.Send || d1.Hash == "" || !strings.Contains(d1.Subtitle, "3 auto-updated") || d1.DeepLink != "macup://attention" {
 		t.Fatalf("expected send on first actionable pass, got %+v", d1)
 	}
 	d2 := DecideNotification(NotifyInput{
@@ -227,13 +218,107 @@ func TestNotificationEngine(t *testing.T) {
 		t.Errorf("weekly policy should suppress within 7d: %+v", dWeek)
 	}
 
-	// Synchronous SendNotification runs osascript with safe argv.
-	mr := &mockRunner{}
-	if err := SendNotification(context.Background(), mr, "macup", "2 ready"); err != nil {
-		t.Fatalf("SendNotification failed: %v", err)
+	// Weekly auto-only hash must use ISO week (not month "01"!).
+	tJan15 := time.Date(2026, 1, 15, 14, 0, 0, 0, time.Local) // 2026-W03 (month 01 != week 03)
+	dWeekISO := DecideNotification(NotifyInput{
+		Policy: "weekly", Now: tJan15, AutoAppliedCount: 4,
+	})
+	if !dWeekISO.Send || dWeekISO.Hash != "weekly-auto-4-2026-W03" {
+		t.Errorf("expected ISO week hash weekly-auto-4-2026-W03, got %+v", dWeekISO)
 	}
-	if calls := mr.recordedCalls(); len(calls) != 1 || !strings.Contains(calls[0], "osascript") {
-		t.Errorf("expected synchronous osascript call, got %v", calls)
+	tISOYearWrap := time.Date(2024, 12, 30, 14, 0, 0, 0, time.Local) // ISO 2025-W01
+	dWeekWrap := DecideNotification(NotifyInput{
+		Policy: "weekly", Now: tISOYearWrap, AutoAppliedCount: 2,
+	})
+	if !dWeekWrap.Send || dWeekWrap.Hash != "weekly-auto-2-2025-W01" {
+		t.Errorf("expected ISO year-boundary hash weekly-auto-2-2025-W01, got %+v", dWeekWrap)
+	}
+
+	// Synchronous SendRichNotification fallback runs /usr/bin/osascript with safe argv.
+	mr := &mockRunner{}
+	if usedApp, err := SendRichNotification(context.Background(), mr, Notification{Title: "macup", Body: "2 ready"}, NotifierConfig{}); err != nil || usedApp {
+		t.Fatalf("SendRichNotification fallback failed: usedApp=%v err=%v", usedApp, err)
+	}
+	if calls := mr.recordedCalls(); len(calls) != 1 || !strings.HasPrefix(calls[0], "/usr/bin/osascript ") {
+		t.Errorf("expected synchronous /usr/bin/osascript call, got %v", calls)
+	}
+}
+
+func TestNotificationCriticalFailuresAndNoSyntheticAppNames(t *testing.T) {
+	t14 := time.Date(2026, 12, 7, 14, 0, 0, 0, time.Local)
+
+	// 1. policy=critical + Failures + only non-critical items: must report failure, NOT "1 critical update ready" or non-critical item.
+	dFailCrit := DecideNotification(NotifyInput{
+		Policy:          "critical",
+		Now:             t14,
+		ActionableItems: []ActionableItem{{Kind: "cask", Name: "Slack", Reason: "minor"}},
+		Failures:        []string{"brew-upgrade: timeout"},
+	})
+	if !dFailCrit.Send || dFailCrit.DeepLink != "macup://attention" {
+		t.Fatalf("expected send for critical+failures, got %+v", dFailCrit)
+	}
+	if strings.Contains(dFailCrit.Subtitle, "critical update") || !strings.Contains(dFailCrit.Subtitle, "1 step failed") {
+		t.Errorf("critical+failures subtitle must report failure cleanly, got %q", dFailCrit.Subtitle)
+	}
+	if strings.Contains(dFailCrit.Body, "Slack") || !strings.Contains(dFailCrit.Body, "brew-upgrade: timeout") {
+		t.Errorf("critical+failures body must preview failure and exclude non-critical Slack, got %q", dFailCrit.Body)
+	}
+
+	// 2. policy=critical + critical item + non-critical item + failure: both critical update & failure shown, non-critical excluded.
+	dBothCrit := DecideNotification(NotifyInput{
+		Policy: "critical",
+		Now:    t14,
+		ActionableItems: []ActionableItem{
+			{Kind: "formula", Name: "node", Reason: "major bump", Critical: true},
+			{Kind: "cask", Name: "Slack", Reason: "minor"},
+		},
+		Failures: []string{"cargo: build failed"},
+	})
+	if !dBothCrit.Send || dBothCrit.Subtitle != "1 critical update ready · 1 failed" {
+		t.Errorf("unexpected critical+update+failure subtitle: %+v", dBothCrit)
+	}
+	if !strings.Contains(dBothCrit.Body, "cargo: build failed") || !strings.Contains(dBothCrit.Body, "node (major)") || strings.Contains(dBothCrit.Body, "Slack") {
+		t.Errorf("unexpected critical+update+failure body: %q", dBothCrit.Body)
+	}
+
+	// 3. policy=actionable + actionable items + failure: never drop failures!
+	dBothAct := DecideNotification(NotifyInput{
+		Policy:          "actionable",
+		Now:             t14,
+		ActionableItems: []ActionableItem{{Kind: "cask", Name: "Slack", Reason: "outdated cask"}},
+		Failures:        []string{"brew-upgrade: network error"},
+	})
+	if !dBothAct.Send || !strings.Contains(dBothAct.Subtitle, "1 update ready for review") || !strings.Contains(dBothAct.Subtitle, "1 failed") {
+		t.Errorf("actionable+failure must show both counts in subtitle, got %+v", dBothAct)
+	}
+	if !strings.Contains(dBothAct.Body, "brew-upgrade: network error") || !strings.Contains(dBothAct.Body, "Slack") {
+		t.Errorf("actionable+failure must show both previews in body, got %q", dBothAct.Body)
+	}
+
+	// 4. FilterUnsnoozedActionable must never invent synthetic "app-1"/"app-2" names in banner previews.
+	p1 := &state.PendingStatus{SparkleUpdates: 1}
+	p2 := &state.PendingStatus{SparkleUpdates: 2}
+	items1, _ := FilterUnsnoozedActionable(p1, state.NewRuleSet(), t14)
+	items2, _ := FilterUnsnoozedActionable(p2, state.NewRuleSet(), t14)
+	if len(items2) != 2 {
+		t.Fatalf("expected 2 actionable items for 2 SparkleUpdates, got %d", len(items2))
+	}
+	if FingerprintActionable(items1, nil, nil) == FingerprintActionable(items2, nil, nil) {
+		t.Errorf("expected distinct fingerprints for 1 vs 2 SparkleUpdates")
+	}
+	dApps := DecideNotification(NotifyInput{
+		Policy:          "actionable",
+		Now:             t14,
+		ActionableItems: items2,
+	})
+	if !dApps.Send || dApps.Subtitle != "2 updates ready for review" {
+		t.Fatalf("unexpected SparkleUpdates notification: %+v", dApps)
+	}
+	if strings.Contains(dApps.Body, "app-1") || strings.Contains(dApps.Body, "app-2") {
+		t.Errorf("banner body must not contain synthetic placeholder names: %q", dApps.Body)
+	}
+	if dApps.Body != "Click to review pending updates" {
+		t.Errorf("expected clean fallback body for unnamed app updates, got %q", dApps.Body)
 	}
 }
 

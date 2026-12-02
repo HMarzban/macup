@@ -11,14 +11,21 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 )
 
-func TestSendNotificationPassesOptionTerminator(t *testing.T) {
+func TestSendRichNotificationPassesOptionTerminator(t *testing.T) {
 	mr := &mockRunner{}
-	if err := SendNotification(context.Background(), mr, "-eproperty p : 1", "body"); err != nil {
+	usedApp, err := SendRichNotification(context.Background(), mr, Notification{
+		Title: "-eproperty p : 1",
+		Body:  "body",
+	}, NotifierConfig{})
+	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	if usedApp {
+		t.Fatalf("expected osascript fallback (usedApp=false) with empty NotifierConfig")
+	}
 	calls := mr.recordedCalls()
-	if len(calls) != 1 || !strings.Contains(calls[0], "-- -eproperty p : 1 body") {
-		t.Fatalf("SendNotification missing '--' before argv: %v", calls)
+	if len(calls) != 1 || !strings.Contains(calls[0], "-- -eproperty p : 1  body") {
+		t.Fatalf("SendRichNotification missing '--' before argv: %v", calls)
 	}
 }
 
