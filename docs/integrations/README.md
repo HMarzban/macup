@@ -2,7 +2,7 @@
 
 `macup status --json` and `macup status --prompt` read `~/.local/share/macup/pending.json` directly in `<10 ms` with **zero network calls, zero subprocesses, and no resident daemon**.
 
-Use these lightweight scripts to add `macup` to your macOS menu bar or launcher without running an always-on Electron/Swift daemon.
+Use these lightweight scripts to add `macup` to your macOS menu bar or launcher without running an always-on Electron/Swift daemon. All scripts resolve Homebrew, Workbrew, and Go `PATH` locations automatically, prefer `jq` when installed, and fall back to built-in macOS JXA (`/usr/bin/osascript -l JavaScript`) so they never trigger an Xcode Command Line Tools popup.
 
 ## Available Recipes
 

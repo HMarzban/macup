@@ -6,8 +6,8 @@
 
   <!-- Primary SEO Metadata -->
   <title>Changelog — macup Release History</title>
-  <meta name="description" content="Full release history for macup — every added feature, improvement, security hardening pass, and bug fix from v4.0.0 through v6.1.1.">
-  <meta name="keywords" content="macup changelog, macup release notes, macup v6.1.1, macOS updater releases, Homebrew orchestrator changelog">
+  <meta name="description" content="Full release history for macup — every added feature, improvement, security hardening pass, and bug fix from v4.0.0 through v6.2.0.">
+  <meta name="keywords" content="macup changelog, macup release notes, macup v6.2.0, macOS updater releases, Homebrew orchestrator changelog">
   <meta name="author" content="HMarzban">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
   <link rel="canonical" href="https://hmarzban.github.io/macup/changelog/">
@@ -30,25 +30,25 @@
   <meta property="og:site_name" content="macup">
   <meta property="og:locale" content="en_US">
   <meta property="og:title" content="Changelog — macup Release History">
-  <meta property="og:description" content="Explore every feature, security hardening pass, and bug fix shipped in macup from v4.0.0 through v6.1.1.">
-  <meta property="og:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.1.1">
+  <meta property="og:description" content="Explore every feature, security hardening pass, and bug fix shipped in macup from v4.0.0 through v6.2.0.">
+  <meta property="og:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.2.0">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="macup v6.1.1 — parallel macOS and Homebrew update orchestrator">
+  <meta property="og:image:alt" content="macup v6.2.0 — parallel macOS and Homebrew update orchestrator">
 
   <!-- Twitter / X Card -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:url" content="https://hmarzban.github.io/macup/changelog/">
   <meta name="twitter:title" content="Changelog — macup Release History">
   <meta name="twitter:description" content="Full release history for macup — every added feature, security hardening pass, and bug fix across every version.">
-  <meta name="twitter:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.1.1">
+  <meta name="twitter:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.2.0">
 
   <!-- Typography & Shared Design System -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap">
-  <link rel="stylesheet" href="../styles.css?v=6.1.1">
-  <link rel="stylesheet" href="../changelog.css?v=6.1.4">
+  <link rel="stylesheet" href="../styles.css?v=6.2.0-3">
+  <link rel="stylesheet" href="../changelog.css?v=6.2.0">
 
   <!-- Pre-paint theme detection (zero flash, synced across Home, Docs & Changelog) -->
   <script>
@@ -76,7 +76,7 @@
         "name": "Changelog — macup Release History",
         "description": "Full release history for macup — every added feature, improvement, security hardening pass, and bug fix across every version.",
         "isPartOf": { "@id": "https://hmarzban.github.io/macup/#website" },
-        "dateModified": "2026-12-01",
+        "dateModified": "2026-12-07",
         "inLanguage": "en-US"
       },
       {
@@ -101,7 +101,7 @@
       <a class="brand" href="../" aria-label="Back to macup home">
         <img class="brand__mark" src="../favicon.svg" width="28" height="28" alt="" aria-hidden="true">
         <span class="brand__name">macup</span>
-        <span class="brand__ver">v6.1</span>
+        <span class="brand__ver">v6.2</span>
       </a>
 
       <nav class="topnav" aria-label="Primary links">
@@ -131,14 +131,14 @@
         </nav>
         <h1 class="cl-title">Changelog</h1>
         <p class="cl-subtitle">
-          Every feature, security hardening pass, and bug fix shipped in <code>macup</code> — from the Go rewrite through <code>v6.1.1</code>.
+          Every feature, security hardening pass, and bug fix shipped in <code>macup</code> — from the Go rewrite through <code>v6.2.0</code>.
         </p>
       </div>
 
       <div class="cl-upgrade">
         <span class="cl-upgrade__label">
           <span class="eyebrow__dot" aria-hidden="true"></span>
-          Upgrade to <strong>v6.1.1</strong>
+          Upgrade to <strong>v6.2.0</strong>
         </span>
         <div class="cl-upgrade__pill">
           <span class="cl-upgrade__dots" aria-hidden="true"><i></i><i></i><i></i></span>
@@ -174,7 +174,7 @@
         </div>
 
         <button type="button" class="cl-jump-btn" id="cl-jump-btn" aria-expanded="false" aria-controls="cl-jump-menu">
-          <span id="cl-jump-label">v6.1.1</span>
+          <span id="cl-jump-label">v6.2.0</span>
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
         </button>
       </div>
@@ -188,17 +188,18 @@
         <div>
           <div class="cl-jump-menu__group">Filter by category</div>
           <div class="cl-filters" role="group" aria-label="Mobile category filter">
-            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">110</span></button>
-            <button type="button" class="cl-filter" data-category="added" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>Added</span><span class="cl-filter__count" data-count-for="added">79</span></button>
-            <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">12</span></button>
-            <button type="button" class="cl-filter" data-category="security" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>Security</span><span class="cl-filter__count" data-count-for="security">9</span></button>
-            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">10</span></button>
+            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">132</span></button>
+            <button type="button" class="cl-filter" data-category="added" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>Added</span><span class="cl-filter__count" data-count-for="added">88</span></button>
+            <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">17</span></button>
+            <button type="button" class="cl-filter" data-category="security" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>Security</span><span class="cl-filter__count" data-count-for="security">12</span></button>
+            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">15</span></button>
           </div>
         </div>
         <div>
           <div class="cl-jump-menu__group">Jump to release</div>
           <nav class="cl-jump-menu__list" aria-label="Mobile version jump">
-            <a class="cl-jump-menu__link is-active" href="#v6.1.1" data-target="v6.1.1"><span class="cl-jump-menu__ver">v6.1.1</span><span class="cl-jump-menu__date">Dec 1, 2026</span></a>
+            <a class="cl-jump-menu__link is-active" href="#v6.2.0" data-target="v6.2.0"><span class="cl-jump-menu__ver">v6.2.0</span><span class="cl-jump-menu__date">Dec 7, 2026</span></a>
+            <a class="cl-jump-menu__link" href="#v6.1.1" data-target="v6.1.1"><span class="cl-jump-menu__ver">v6.1.1</span><span class="cl-jump-menu__date">Dec 1, 2026</span></a>
             <a class="cl-jump-menu__link" href="#v6.1.0" data-target="v6.1.0"><span class="cl-jump-menu__ver">v6.1.0</span><span class="cl-jump-menu__date">Nov 30, 2026</span></a>
             <a class="cl-jump-menu__link" href="#v6.0.0" data-target="v6.0.0"><span class="cl-jump-menu__ver">v6.0.0</span><span class="cl-jump-menu__date">Nov 29, 2026</span></a>
             <a class="cl-jump-menu__link" href="#v5.0.0" data-target="v5.0.0"><span class="cl-jump-menu__ver">v5.0.0</span><span class="cl-jump-menu__date">Nov 28, 2026</span></a>
@@ -237,11 +238,11 @@
         <div class="cl-sidebar__group">
           <span class="cl-sidebar__label">Filter</span>
           <div class="cl-filters" role="group" aria-label="Filter by change category">
-            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">110</span></button>
-            <button type="button" class="cl-filter" data-category="added" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>Added</span><span class="cl-filter__count" data-count-for="added">79</span></button>
-            <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">12</span></button>
-            <button type="button" class="cl-filter" data-category="security" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>Security</span><span class="cl-filter__count" data-count-for="security">9</span></button>
-            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">10</span></button>
+            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">132</span></button>
+            <button type="button" class="cl-filter" data-category="added" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>Added</span><span class="cl-filter__count" data-count-for="added">88</span></button>
+            <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">17</span></button>
+            <button type="button" class="cl-filter" data-category="security" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>Security</span><span class="cl-filter__count" data-count-for="security">12</span></button>
+            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">15</span></button>
           </div>
         </div>
 
@@ -249,8 +250,14 @@
           <span class="cl-sidebar__label">Releases</span>
           <ul class="cl-rail__list">
             <li>
-              <a class="cl-rail__link is-active" href="#v6.1.1" data-target="v6.1.1" aria-current="true">
-                <span class="cl-rail__head"><span class="cl-rail__ver">v6.1.1</span><span class="cl-rail__badge">Latest</span></span>
+              <a class="cl-rail__link is-active" href="#v6.2.0" data-target="v6.2.0" aria-current="true">
+                <span class="cl-rail__head"><span class="cl-rail__ver">v6.2.0</span><span class="cl-rail__badge">Latest</span></span>
+                <span class="cl-rail__date">Dec 7, 2026</span>
+              </a>
+            </li>
+            <li>
+              <a class="cl-rail__link" href="#v6.1.1" data-target="v6.1.1">
+                <span class="cl-rail__head"><span class="cl-rail__ver">v6.1.1</span></span>
                 <span class="cl-rail__date">Dec 1, 2026</span>
               </a>
             </li>
@@ -297,14 +304,109 @@
       <main class="cl-feed" id="releases">
 
         <!-- ================================================================
-             v6.1.1 (Latest — Fully Expanded on Canvas)
+             v6.2.0 (Latest — Fully Expanded on Canvas)
              ================================================================ -->
-        <article class="release release--latest reveal" style="--d:2" id="v6.1.1" aria-labelledby="title-v6-1-1">
+        <article class="release release--latest reveal" style="--d:2" id="v6.2.0" aria-labelledby="title-v6-2-0">
+          <header class="release__head">
+            <div class="release__meta-row">
+              <div class="release__id-group">
+                <span class="release__ver">v6.2.0</span>
+                <span class="release__tag release__tag--latest">Latest</span>
+                <time class="release__date" datetime="2026-12-07">December 7, 2026</time>
+              </div>
+              <a class="release__gh-link" href="https://github.com/HMarzban/macup/releases/tag/v6.2.0" target="_blank" rel="noopener noreferrer">GitHub Release ↗</a>
+            </div>
+
+            <div class="release__title-row">
+              <h2 class="release__title" id="title-v6-2-0">65 Update Providers, Network Recovery &amp; Corporate Mac Support</h2>
+              <button type="button" class="cl-anchor-btn" data-copy-hash="v6.2.0" aria-label="Copy link to v6.2.0">#</button>
+            </div>
+
+            <p class="release__summary">
+              Adds 43 auto-detected providers (65 total) with 3-tier Autopilot permissions, shared offline wait and automatic retries, native <code>macup.app</code> notifications with <code>macup://</code> click deeplinks, smarter open-app adoption and verified quit/reopen, corporate TLS/proxy/folder isolation, and improved <code>--only</code>, <code>macup providers</code>, and <code>macup -i</code> filtering.
+            </p>
+
+            <div class="release__stats" aria-label="v6.2.0 change summary">
+              <button type="button" class="release__stat" data-filter-cat="added"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>9 Added</span></button>
+              <button type="button" class="release__stat" data-filter-cat="changed"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>5 Changed</span></button>
+              <button type="button" class="release__stat" data-filter-cat="security"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>3 Security</span></button>
+              <button type="button" class="release__stat" data-filter-cat="fixed"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>5 Fixed</span></button>
+            </div>
+          </header>
+
+          <div class="release__body">
+            <!-- Added -->
+            <section class="cl-section" data-section="added">
+              <div class="cl-section__head">
+                <span class="cl-badge cl-badge--added">Added</span>
+                <span class="cl-section__count">9 items</span>
+              </div>
+              <ul class="cl-list">
+                <li class="cl-item"><strong>43 Auto-Detected Providers (65 Total):</strong> Auto-detects tools via file checks without spawning subprocesses for JS/Node (<code>npm-global</code>, <code>fnm</code>, <code>volta</code>), Python (<code>uv-python</code>, <code>poetry</code>, <code>pdm</code>, <code>pixi</code>, <code>conda</code>/<code>mamba</code> base, <code>pyenv</code>), JVM/Ruby/.NET/Elixir (<code>sdkman</code>, <code>coursier</code>, <code>jbang</code>, <code>rbenv</code>, <code>ruby-gems</code>, <code>dotnet-tools</code>, <code>elixir-mix</code>), Systems (<code>ghcup</code>, <code>juliaup</code>, <code>opam --no-depexts</code>, <code>elan</code>, <code>zvm</code>, <code>proto</code>), DevOps/Packages (<code>krew</code>, <code>helm-plugins</code>, <code>azure-cli</code>, <code>cocoapods</code>, <code>nix-profile</code>, opt-in <code>macports</code>, <code>tldr</code>, <code>chezmoi-self</code>), <code>vim-plug</code>, Prezto, Oh My Fish, Kiro, and Positron.</li>
+                <li class="cl-item"><strong>Offline Detection &amp; Automatic Retries:</strong> Added ~2ms macOS route detection with zero privacy prompts (Personal Hotspot and VPN compatible; skip with <code>--force</code>), a shared offline wait (45s interactive, 15s Autopilot, 0s dry-run) with captive-portal detection, automatic retries for Brew downloads and updaters (skipping auth, 403/404, captive-portal, checksum, and TLS errors without quarantining healthy packages), and instant offline skip for remote feeds while keeping local app scans.</li>
+                <li class="cl-item"><strong>Live DAG Status, Report Recovery, <code>x</code> Re-Run &amp; Step Picker Filter:</strong> Added Live DAG status badges (<code>OFFLINE</code>, <code>CAPTIVE PORTAL</code>, <code>RECONNECTED</code>) and 1-line retry countdowns, an updating pre-flight offline countdown, Report <code>net</code> badges, an Attention recovery bar, <code>recovered (N retries)</code> counts, <code>R</code> retry targeting (read-only on dry-runs), a global <code>x</code> re-run shortcut &amp; clickable top-right <code>x run</code> / <code>x update</code> button (launching a fresh update, dry-run check, or Step Picker directly from the report), and live <code>/</code> filtering in <code>macup -i</code> by name, lane, <code>safe</code>, <code>idle</code>, or <code>sudo</code>.</li>
+                <li class="cl-item"><strong>Native macOS Notifications &amp; <code>macup://</code> Deeplinks:</strong> Added an ad-hoc signed <code>macup.app</code> helper bundle with the official <code>macup</code> icon, 3-line Title / Subtitle / Body banners with top pending package previews, click-to-open <code>macup://</code> deeplinks (<code>macup://attention</code>, <code>macup://report</code>, <code>macup://rollback</code>, <code>macup://autopilot</code>) launching your preferred terminal with zero privacy prompts, plus <code>macup notify --test</code>, <code>macup open</code>, and <code>macup report --tab</code>.</li>
+                <li class="cl-item"><strong><code>--only</code> Group Aliases &amp; <code>macup providers [--active]</code>:</strong> <code>--only</code> now matches step numbers, exact IDs, or group aliases (<code>python</code>, <code>go</code>, <code>node</code>, <code>k8s</code>, <code>jvm</code>, <code>ruby</code>, <code>editors</code>) with clear notes if a tool is missing or disabled; <code>macup providers</code> sorts active tools first with autonomy tiers, <code>disabled</code> status, <code>--active</code>, <code>--md</code>, <code>--json</code>, and 7-bit ASCII <code>--plain</code>.</li>
+                <li class="cl-item"><strong>Per-Step Timeouts &amp; Dynamic Scheduling:</strong> Added a 15-minute per-step timeout ceiling in Autopilot, automatic dependency-cycle checks so misconfigured steps cannot hang, and dynamic waiting so dependent steps only wait when Homebrew actually has outdated formulae or casks.</li>
+                <li class="cl-item"><strong>Corporate CA Certificates, Live Proxies &amp; PAC Diagnostics:</strong> Trusts <code>SSL_CERT_FILE</code> (corporate CA bundle) alongside macOS certificates, blocks redirects to local or private network addresses, reads live macOS system proxies during Autopilot runs, and reports Proxy Auto-Config (PAC) URLs in <code>macup doctor</code>.</li>
+                <li class="cl-item"><strong>Dry-Run Exit Parity &amp; 8-Editor Snapshots:</strong> Tracks pending update counts explicitly for <code>macup check --exit-code</code> and <code>macup status</code>; <code>macup snapshot</code> reads <code>extensions.json</code> across all 8 editors without launching editor CLIs, detects Workbrew prefixes, and prioritizes <code>$GOBIN</code>.</li>
+                <li class="cl-item"><strong>CI Guardrails &amp; Expanded Tests:</strong> Added a CI file-size check (<code>&lt; 1,000</code> lines per Go file) and race-detector test suites covering all 65 providers, Brew fetch retries, offline waits, corporate TLS/PAC, TUI recovery/picker, and pre-flight checks.</li>
+              </ul>
+            </section>
+
+            <!-- Changed -->
+            <section class="cl-section" data-section="changed">
+              <div class="cl-section__head">
+                <span class="cl-badge cl-badge--changed">Changed</span>
+                <span class="cl-section__count">5 items</span>
+              </div>
+              <ul class="cl-list">
+                <li class="cl-item"><strong>Broader Automatic Network Retries:</strong> Added automatic retries on temporary network errors across ecosystem updaters, git plugin pulls, <code>supabase-cli</code>, <code>bun</code>, <code>cargo</code>, <code>nvm</code>, <code>sdk</code>, shell plugins, 8-editor extension updates, <code>nvim-lazy</code>, <code>vim-plug</code>, and <code>softwareupdate -l</code>, merging partial output without duplicates.</li>
+                <li class="cl-item"><strong>Claude Code Without Homebrew:</strong> <code>claude-code</code> now runs even on Macs without Homebrew (checking Brew Cask → Brew npm → native <code>~/.local/bin/claude</code>), and user-bin <code>PATH</code> setup no longer depends on Homebrew.</li>
+                <li class="cl-item"><strong>TUI Polish &amp; Menu-Bar Scripts Without Xcode Popups:</strong> Persisted Live DAG scroll position, added wide-mode <code>Enter</code> full-log view, added a rollback-scope notice on non-Brew rows in Changes, standardized 1-cell step icons, updated Zsh/Bash/Fish completions with <code>--force</code>, <code>notify</code>, <code>open</code>, <code>report --tab</code>, and <code>--only</code> group aliases, and replaced <code>/usr/bin/python3</code> in <code>docs/integrations/*.sh</code> with <code>jq</code> and built-in macOS JavaScript automation (<code>osascript</code>) so menu-bar widgets never trigger Xcode Command Line Tools prompts.</li>
+                <li class="cl-item"><strong>Smarter App Adoption &amp; Verified Zero-Popup Quit/Reopen:</strong> Made Tab 6 Apps and Tab 3 Attention adoption prompts open-app aware with optional verified quit, update, and reopen (<code>u</code>/<code>y</code>, using zero-popup user-owned termination, exit polling, an active terminal/IDE guard, and safe bundle-path reopen); added per-app Tab 6 outcome status (<code>adopted</code>, <code>open</code>, <code>disabled</code>, <code>failed</code>) in rows, the bottom inspector, and breakdown toasts, auto-unchecking resolved/disabled/failed rows while keeping open apps selected for immediate follow-up, plus <code>f</code>/<code>F</code> filter cycling and clickable Filter/Approve header pills.</li>
+                <li class="cl-item"><strong>Codebase Simplification &amp; Website Polish:</strong> Split Go files over 1,000 lines and removed duplicate updater, download, plain-output, and scroll helpers (~3,400 net lines removed); added the interactive <code>v6.2.0</code> release modal, Dark/Light preview toggle across all 4 tabs, and a clickable macOS notification banner preview on the website’s Autopilot tab.</li>
+              </ul>
+            </section>
+
+            <!-- Security -->
+            <section class="cl-section" data-section="security">
+              <div class="cl-section__head">
+                <span class="cl-badge cl-badge--security">Security</span>
+                <span class="cl-section__count">3 items</span>
+              </div>
+              <ul class="cl-list">
+                <li class="cl-item"><strong>Isolated Owner-Only Working Directory &amp; Retry Locking:</strong> Built-in updaters, snapshots, and interactive <code>r</code>/<code>R</code> retries run in an isolated owner-only (<code>0700</code>) empty folder so stray repo files cannot hijack tools (<code>[[custom_steps]]</code> keep your working directory or accept <code>dir</code>); live retries acquire the single-instance lock, while dry-run retries skip locks, <code>sudo</code>, and rollback hooks.</li>
+                <li class="cl-item"><strong>3-Tier Autonomy Enforcement &amp; Path Checks:</strong> Enforced <code>12 safe-anytime</code>, <code>29 idle-only</code>, and <code>24 manual-only</code> provider tiers (fixing standalone self-updaters running unattended), verified root ownership on opt-in <code>/opt/local/bin/port</code>, validated SDKMAN! directories and Homebrew Cellar <code>nvm.sh</code> symlinks, and restricted snapshot lookups to absolute <code>PATH</code> directories.</li>
+                <li class="cl-item"><strong>Owner-Only Storage, Allowlisted <code>launchd</code> Env &amp; Secret Redaction:</strong> Set LaunchAgent plists, snapshots, and version caches to owner-only (<code>0600</code>); stored only non-secret allowlisted variables in <code>launchd</code>; validated webhook URLs before reading Pushover credentials; and stripped terminal escape codes and secrets before trimming logs, TUI output, or webhooks.</li>
+              </ul>
+            </section>
+
+            <!-- Fixed -->
+            <section class="cl-section" data-section="fixed">
+              <div class="cl-section__head">
+                <span class="cl-badge cl-badge--fixed">Fixed</span>
+                <span class="cl-section__count">5 items</span>
+              </div>
+              <ul class="cl-list">
+                <li class="cl-item"><strong>Corporate LaunchAgent Variables:</strong> Fixed <code>macup settings</code> and <code>macup init</code> clearing corporate environment variables (<code>SSL_CERT_FILE</code>, <code>HOMEBREW_API_DOMAIN</code>, <code>CARGO_HOME</code>) from existing <code>launchd</code> plists.</li>
+                <li class="cl-item"><strong>Engine &amp; Autopilot Fixes:</strong> Fixed <code>MACUP_STALL_SECS=0</code> (disable stall timeout) being ignored, custom connectivity endpoints being overwritten, <code>macos-updates</code> double-counting, cask-wait mismatches, a rare dependency deadlock, and missing daemon rollback status tracking.</li>
+                <li class="cl-item"><strong>Provider &amp; TUI Fixes:</strong> Fixed Setapp and JetBrains Toolbox detection in <code>apps-audit</code>, Caskroom cleanup, <code>gcloud-cli</code> updates, <code>uv 0.13+</code> Python upgrade parsing, Homebrew Cellar <code>nvm.sh</code> symlinks, <code>XDG_DATA_HOME/mise</code> detection, <code>/usr/local/go/bin/go</code> hygiene lookup, History diff scroll sync, Steps/Logs mouse-wheel routing, and masked errors in the SwiftBar script <code>macup.15m.sh</code>.</li>
+                <li class="cl-item"><strong>Offline, Retry &amp; Shutdown Fixes:</strong> Fixed captive portals reporting online on TLS/HTTP <code>511</code> responses, offline <code>macup check --exit-code</code> returning <code>0</code> or overwriting cached pending status, daemon outages overwriting state, retries ignoring <code>Ctrl+C</code> or mutating dry-runs, sudo keepalive timers lingering on early exit, post-<code>Ctrl+C</code> webhook hangs, and temporary network drops triggering 3-failure quarantine.</li>
+                <li class="cl-item"><strong>Disabled Casks &amp; App-Extension Detection:</strong> Fixed disabled Homebrew casks (such as <code>muse</code>) still being offered as adoptable across Tab 6 Apps, Tab 3 Attention, Overview, <code>macup adopt</code>, and <code>macup doctor</code> (with runtime disabled-cask detection as a fallback), and fixed macOS app extensions (<code>Contents/PlugIns/*.appex</code>) and <code>Contents/XPCServices/</code> helpers falsely marking closed apps as <code>[open]</code>.</li>
+              </ul>
+            </section>
+          </div>
+        </article>
+
+        <!-- ================================================================
+             v6.1.1
+             ================================================================ -->
+        <article class="release reveal" style="--d:3" id="v6.1.1" aria-labelledby="title-v6-1-1">
           <header class="release__head">
             <div class="release__meta-row">
               <div class="release__id-group">
                 <span class="release__ver">v6.1.1</span>
-                <span class="release__tag release__tag--latest">Latest</span>
                 <time class="release__date" datetime="2026-12-01">December 1, 2026</time>
               </div>
               <a class="release__gh-link" href="https://github.com/HMarzban/macup/releases/tag/v6.1.1" target="_blank" rel="noopener noreferrer">GitHub Release ↗</a>
@@ -948,7 +1050,7 @@
     <span>Top</span>
   </button>
 
-  <script type="module" src="../changelog.js?v=6.1.4"></script>
+  <script type="module" src="../changelog.js?v=6.2.0"></script>
   <script data-goatcounter="https://macup.goatcounter.com/count" async src="https://gc.zgo.at/count.v5.js" crossorigin="anonymous" integrity="sha384-atnOLvQb9t+jTSipvd75X2yginT4PjVbqDdlJAmxMm+wYElFmeR6EmLP5bYeoRVQ"></script>
 </body>
 </html>

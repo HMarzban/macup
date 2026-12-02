@@ -31,24 +31,24 @@
   <meta property="og:locale" content="en_US">
   <meta property="og:title" content="Documentation — macup Guide &amp; Reference">
   <meta property="og:description" content="Keep Homebrew, developer toolchains, and Mac apps up to date with one command. Start in 30 seconds, automate safely in the background, and undo broken updates offline.">
-  <meta property="og:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.1.1">
+  <meta property="og:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.2.0">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="macup v6.1.1 — parallel macOS and Homebrew update orchestrator">
+  <meta property="og:image:alt" content="macup v6.2.0 — parallel macOS and Homebrew update orchestrator">
 
   <!-- Twitter / X Card -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:url" content="https://hmarzban.github.io/macup/docs/">
   <meta name="twitter:title" content="Documentation — macup Guide &amp; Reference">
   <meta name="twitter:description" content="Install macup in 30 seconds, enable silent background Autopilot, roll back broken updates offline, or look up any CLI command or config key.">
-  <meta name="twitter:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.1.1">
+  <meta name="twitter:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.2.0">
 
   <!-- Typography & Shared Design System -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap">
-  <link rel="stylesheet" href="../styles.css?v=6.1.1">
-  <link rel="stylesheet" href="../docs.css?v=6.1.4">
+  <link rel="stylesheet" href="../styles.css?v=6.2.0-3">
+  <link rel="stylesheet" href="../docs.css?v=6.2.0">
 
   <!-- Pre-paint theme detection (zero flash, synced across Home, Docs & Changelog) -->
   <script>
@@ -74,9 +74,9 @@
         "@id": "https://hmarzban.github.io/macup/docs/#article",
         "url": "https://hmarzban.github.io/macup/docs/",
         "headline": "macup Documentation & Reference",
-        "description": "Complete guide and reference for macup v6.1.1 covering quickstart installation, everyday usage, silent background Autopilot, offline rollback, integrations, CLI commands, config.toml, corporate Mac readiness, and security.",
+        "description": "Complete guide and reference for macup v6.2.0 covering quickstart installation, everyday usage, silent background Autopilot, offline rollback, integrations, CLI commands, config.toml, corporate Mac readiness, and security.",
         "isPartOf": { "@id": "https://hmarzban.github.io/macup/#website" },
-        "dateModified": "2026-12-01",
+        "dateModified": "2026-12-07",
         "inLanguage": "en-US",
         "author": { "@id": "https://github.com/HMarzban#person" }
       },
@@ -102,7 +102,7 @@
       <a class="brand" href="../" aria-label="Back to macup home">
         <img class="brand__mark" src="../favicon.svg" width="28" height="28" alt="" aria-hidden="true">
         <span class="brand__name">macup</span>
-        <span class="brand__ver">v6.1</span>
+        <span class="brand__ver">v6.2</span>
       </a>
 
       <nav class="topnav" aria-label="Primary links">
@@ -227,7 +227,7 @@
         </nav>
 
         <div class="doc-sidebar__foot">
-          <a class="doc-sidebar__link" href="../changelog/">Release Notes (v6.1.1) →</a>
+          <a class="doc-sidebar__link" href="../changelog/#v6.2.0">Release Notes (v6.2.0) →</a>
           <a class="doc-sidebar__link" href="https://github.com/HMarzban/macup/issues/new/choose" target="_blank" rel="noopener noreferrer">Report an issue or idea ↗</a>
         </div>
       </aside>
@@ -388,20 +388,28 @@ make install</code></pre>
           <h3 class="doc-subhead">What <code>macup</code> updates</h3>
           <div class="doc-strip-2">
             <div>
-              <h4 class="doc-strip__title">Apps &amp; Homebrew</h4>
-              <p class="doc-strip__desc">Homebrew &amp; Workbrew formulae and casks (open GUI apps wait until you’re ready), Mac App Store apps, macOS update notices, and unmanaged <code>/Applications</code> checks.</p>
+              <h4 class="doc-strip__title doc-strip__title--icon"><svg class="doc-strip__icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><path d="m3.3 7 7.7 4.73a2 2 0 0 0 2 0L20.7 7"/></svg><span>Apps &amp; Package Managers</span></h4>
+              <p class="doc-strip__desc">Homebrew &amp; Workbrew formulae and casks (open GUI apps wait until you’re ready), MacPorts (opt-in via <code>update_macports = true</code>, verified root-owned <code>/opt/local/bin/port</code>), Nix user profiles, Mac App Store apps, macOS update notices (opt-in Command Line Tools), and unmanaged <code>/Applications</code> checks.</p>
             </div>
             <div>
-              <h4 class="doc-strip__title">Languages &amp; Toolchains</h4>
-              <p class="doc-strip__desc">Node via nvm, Rust &amp; Cargo, Python tools (uv, pipx), Bun, Go tools, pnpm, yarn, Composer, Deno, Flutter, mise, and asdf.</p>
+              <h4 class="doc-strip__title doc-strip__title--icon"><svg class="doc-strip__icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg><span>JS/TS &amp; Python</span></h4>
+              <p class="doc-strip__desc">Node (<code>nvm</code>, <code>fnm</code> via <code>nodejs.org</code>), <code>volta</code> (global packages only), user <code>npm</code>/<code>pnpm</code>/<code>yarn</code>/<code>bun</code> globals, standalone <code>deno</code>, Claude Code, plus <code>uv</code> (tools + self-update/Python), <code>pipx</code>, <code>poetry</code>, <code>pdm</code>, <code>pixi</code>, <code>conda</code>/<code>mamba</code> (<code>base</code> manager only), and <code>pyenv</code>.</p>
             </div>
             <div>
-              <h4 class="doc-strip__title">Editors &amp; Shell</h4>
-              <p class="doc-strip__desc">VS Code, Cursor, Windsurf, Antigravity, VSCodium, Neovim (lazy.nvim), Oh My Zsh, Antidote, Sheldon, Fisher, tmux plugins, and GitHub CLI extensions.</p>
+              <h4 class="doc-strip__title doc-strip__title--icon"><svg class="doc-strip__icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg><span>JVM, Systems &amp; Polyglot</span></h4>
+              <p class="doc-strip__desc"><code>sdkman</code> (Java, Maven, Gradle, Kotlin, Scala, sbt), <code>coursier</code>, <code>jbang</code>, Rust &amp; Cargo, Go (<code>$GOBIN</code>), <code>rbenv</code>, user <code>RubyGems</code> (skips macOS system Ruby), <code>.NET</code>, Elixir (<code>mix</code>), Composer, Flutter, <code>ghcup</code>, <code>juliaup</code>, <code>opam</code>, <code>elan</code>, <code>zvm</code>, <code>mise</code>, <code>asdf</code>, and <code>proto</code>.</p>
             </div>
             <div>
-              <h4 class="doc-strip__title">Containers &amp; Cleanup</h4>
-              <p class="doc-strip__desc">OrbStack, Docker Desktop, Colima, Rancher Desktop, Podman, Raycast, safe cache cleanup, Brewfile snapshots, and your own custom steps.</p>
+              <h4 class="doc-strip__title doc-strip__title--icon"><svg class="doc-strip__icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg><span>Cloud, K8s &amp; CLIs</span></h4>
+              <p class="doc-strip__desc">GitHub CLI extensions, standalone <code>gcloud</code>, Azure CLI extensions, <code>kubectl krew</code>, Helm repos &amp; plugins, CocoaPods specs, Supabase CLI, <code>agy</code>, <code>tldr</code> cache, and standalone <code>chezmoi</code>.</p>
+            </div>
+            <div>
+              <h4 class="doc-strip__title doc-strip__title--icon"><svg class="doc-strip__icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg><span>Editors &amp; Shell</span></h4>
+              <p class="doc-strip__desc">VS Code, VS Code Insiders, Cursor, Windsurf, Antigravity, VSCodium, Kiro, and Positron extensions; Neovim (<code>lazy.nvim</code>) &amp; <code>vim-plug</code>; <code>tmux</code> (TPM); Oh My Zsh, Prezto, Antidote, Sheldon, Fisher, and Oh My Fish.</p>
+            </div>
+            <div>
+              <h4 class="doc-strip__title doc-strip__title--icon"><svg class="doc-strip__icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg><span>Containers &amp; Cleanup</span></h4>
+              <p class="doc-strip__desc">OrbStack, Docker Desktop, Colima, Rancher Desktop, Podman, Raycast, parallel cache cleanup (<code>npm</code>, <code>npx</code>, <code>pnpm</code>, <code>uv</code>, <code>conda</code>, <code>go</code>, <code>nvm</code>, <code>bun</code>, <code>yarn</code>, <code>docker</code>/<code>podman</code>), Brewfile snapshots, and your own custom steps.</p>
             </div>
           </div>
 
@@ -431,7 +439,7 @@ make install</code></pre>
           <div class="doc-disclosures">
             <details class="doc-disclosure" id="ecosystems">
               <summary>
-                <span>All 25+ auto-detected tools &amp; parallel engine details</span>
+                <span>All 65 providers (22 core + 43 auto-detected) &amp; parallel engine details</span>
                 <span class="doc-disclosure__meta">
                   <span class="doc-disclosure__match" hidden></span>
                   <svg class="doc-disclosure__chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
@@ -439,10 +447,13 @@ make install</code></pre>
               </summary>
               <div class="doc-disclosure__body">
                 <ul class="doc-bullets">
-                  <li><strong>Homebrew &amp; CLI extras:</strong> Homebrew / Workbrew formulae &amp; casks (<code>--greedy-auto-updates</code> default, sliding-window concurrent downloads casks-first, batched formula upgrades), cache cleanup, Brew npm, Claude Code, and Supabase CLI.</li>
-                  <li><strong>Toolchains &amp; editors:</strong> ETag-cached nvm (Node/npm), rustup (+ cargo-install-update), uv, pipx, bun, concurrent <code>proxy.golang.org</code> Go binaries (honoring <code>GOPRIVATE</code> + undo hints), pnpm, yarn, gh extensions, composer, asdf, mise, deno, flutter, agy, gcloud, oh-my-zsh, antidote, sheldon, fisher, tmux (TPM), lazy.nvim, and VS Code / Cursor / Windsurf / Antigravity / VSCodium extensions.</li>
-                  <li><strong>System &amp; unmanaged apps:</strong> Report-only macOS Software Update (with <code>BSI</code> / <code>CLT</code> tags and opt-in <code>install_macos_clt</code>), Mac App Store via <code>mas</code> (skips Xcode by default; supports <code>ignore_mas</code>), and depth-2 scanning of <code>/Applications</code> and <code>~/Applications</code> using Homebrew 7 JWS offline catalogs, Sparkle, and Electron update feeds.</li>
-                  <li><strong>Zero-fork performance engine:</strong> Uses an EWMA critical-path scheduler (<code>max_parallel_steps = 8</code>, <code>fetch_jobs = 6</code>, automatic single transient retry), pure-Go binary/XML plist parsing (avoiding 50+ <code>plutil</code> subprocesses), age/size-gated cache pruning, and <code>plan.json</code> prefetch handoff from background runs.</li>
+                  <li><strong>Apps &amp; package managers:</strong> Homebrew / Workbrew formulae &amp; casks (<code>--greedy-auto-updates</code> default, sliding-window concurrent downloads casks-first, batched formula upgrades), MacPorts (<code>/opt/local/bin/port</code>, strictly opt-in via <code>update_macports = false</code> default in <code>config.toml</code>; requires verified root-owned binary &amp; interactive <code>sudo</code>), Nix user profiles (<code>nix profile</code>), Mac App Store via <code>mas</code> (skips Xcode by default; supports <code>ignore_mas</code>), report-only macOS Software Update (with <code>BSI</code> / <code>CLT</code> tags and opt-in rebootless <code>install_macos_clt</code>), and depth-2 scanning of <code>/Applications</code> and <code>~/Applications</code> using Homebrew 7 JWS offline catalogs, Sparkle, and Electron update feeds.</li>
+                  <li><strong>JavaScript / TypeScript:</strong> ETag-cached <code>nvm</code> (Node/npm), <code>fnm</code> (checks <code>nodejs.org</code> or <code>$FNM_NODE_DIST_MIRROR</code>), <code>volta</code> (updates globally installed Volta packages/tools — never pinned project toolchains), user-installed <code>npm</code> globals, <code>bun</code> + globals, standalone <code>deno</code>, <code>pnpm</code> &amp; <code>yarn</code> globals, and Claude Code.</li>
+                  <li><strong>Python &amp; data science:</strong> <code>uv</code> tools (+ standalone <code>uv</code> self-update &amp; patch-safe <code>uv python upgrade</code>), <code>pipx</code>, standalone <code>poetry</code> &amp; <code>pdm</code>, <code>pixi</code> + global tools, user-writable <code>conda</code> / <code>mamba</code> (updates the <code>base</code> package manager only — never mutates named or project environments), and git-backed <code>pyenv</code> &amp; plugins.</li>
+                  <li><strong>JVM, systems &amp; polyglot languages:</strong> <code>sdkman</code> (Java, Maven, Gradle, Kotlin, Scala, sbt), <code>coursier</code> (<code>cs</code>), standalone <code>jbang</code>, <code>rustup</code> (+ <code>cargo-update</code>), concurrent <code>proxy.golang.org</code> Go binaries in <code>$GOBIN</code> (honoring <code>GOPRIVATE</code> + undo hints), git-backed <code>rbenv</code>/<code>ruby-build</code>, user-managed <code>RubyGems</code> (strictly skips Apple SIP <code>/usr/bin/gem</code>), <code>.NET</code> global tools (<code>dotnet tool</code>), Elixir (<code>mix</code> Hex &amp; Rebar), PHP (<code>composer</code> global), Dart (<code>flutter</code>), Haskell (<code>ghcup</code>), Julia (<code>juliaup</code>), OCaml (<code>opam</code>), Lean 4 (<code>elan</code>), Zig (<code>zvm</code>), plus polyglot <code>mise</code>, <code>asdf</code>, and <code>proto</code>.</li>
+                  <li><strong>Cloud, Kubernetes, mobile &amp; CLIs:</strong> <code>gh</code> extensions, standalone <code>gcloud</code>, <code>az</code> CLI extensions, <code>kubectl krew</code>, <code>helm</code> repos &amp; plugins, <code>cocoapods</code> specs repos, Supabase CLI, <code>agy</code> CLI, <code>tldr</code> cache, and standalone <code>chezmoi</code>.</li>
+                  <li><strong>Editors, shell &amp; containers:</strong> VS Code, VS Code Insiders, Cursor, Windsurf, Antigravity, VSCodium, Kiro, and Positron extensions; Neovim (<code>lazy.nvim</code>) &amp; <code>vim-plug</code>; <code>tmux</code> (TPM); <code>oh-my-zsh</code>, <code>prezto</code>, <code>antidote</code>, <code>sheldon</code>, <code>fisher</code>, and <code>oh-my-fish</code>; plus OrbStack, Docker Desktop, Colima, Rancher Desktop, Podman, Raycast, parallel cache housekeeping (<code>npm</code>, <code>npx</code>, <code>pnpm</code>, <code>uv</code>, <code>conda</code>, <code>go</code>, <code>nvm</code>, <code>bun</code>, <code>yarn</code>, <code>docker</code>/<code>podman</code>), <code>Brewfile</code> snapshots, and custom <code>[[custom_steps]]</code>.</li>
+                  <li><strong>Auto-detection, <code>macup providers</code> &amp; <code>--only</code> groups:</strong> All 43 optional ecosystems are detected automatically (<code>auto_discover_ecosystems = true</code>) and stay hidden unless installed with user-managed packages or tools. Run <code>macup providers</code> or <code>macup providers --active</code> to view each provider’s status and Autopilot tier, or target groups with <code>--only</code> aliases (<code>python</code>, <code>go</code>, <code>node</code>, <code>k8s</code>, <code>jvm</code>, <code>ruby</code>, <code>editors</code>). Standalone self-updaters skip Homebrew, wrapper-managed (<code>pipx</code>/<code>uv</code>/<code>SDKMAN!</code>), and protected macOS system paths (<code>/usr/bin/gem</code>, <code>/usr/bin/python3</code>). Steps run in parallel (<code>max_parallel_steps = 8</code>, <code>fetch_jobs = 6</code>) with automatic transient network retries, shared offline/captive-portal wait, age/size-gated cache pruning, and <code>plan.json</code> prefetch reuse.</li>
                 </ul>
               </div>
             </details>
@@ -468,8 +479,8 @@ make install</code></pre>
                     <tr><td><kbd class="doc-keycap">z</kbd> · <kbd class="doc-keycap">Z</kbd></td><td>Snooze item (7 days or until next version) / toggle showing snoozed items</td></tr>
                     <tr><td><kbd class="doc-keycap">t</kbd> · <kbd class="doc-keycap">p</kbd></td><td>Cycle auto-policy (default → always-auto → manual-only) / pin or ignore package or app</td></tr>
                     <tr><td><kbd class="doc-keycap">m</kbd> · <kbd class="doc-keycap">b</kbd></td><td>Migrate deprecated formula to replacement / open Offline Rollback Inspector</td></tr>
-                    <tr><td><kbd class="doc-keycap">Space</kbd> · <kbd class="doc-keycap">a</kbd> · <kbd class="doc-keycap">A</kbd></td><td>Multi-select unmanaged apps and adopt/update them into Homebrew Cask</td></tr>
-                    <tr><td><kbd class="doc-keycap">r</kbd> · <kbd class="doc-keycap">R</kbd> · <kbd class="doc-keycap">d</kbd></td><td>Retry failed step(s) or rescan Apps; <kbd class="doc-keycap">d</kbd> toggles Changelog Diff in History</td></tr>
+                    <tr><td><kbd class="doc-keycap">Space</kbd> · <kbd class="doc-keycap">a</kbd> · <kbd class="doc-keycap">A</kbd> · <kbd class="doc-keycap">f</kbd></td><td>Multi-select unmanaged apps (excludes MDM and disabled casks), cycle filter (<kbd class="doc-keycap">f</kbd>/<kbd class="doc-keycap">F</kbd>), click Filter/Approve pills, and adopt or quit &amp; update open apps (<kbd class="doc-keycap">u</kbd>/<kbd class="doc-keycap">y</kbd>) with inline per-app outcomes</td></tr>
+                    <tr><td><kbd class="doc-keycap">r</kbd> · <kbd class="doc-keycap">R</kbd> · <kbd class="doc-keycap">x</kbd> · <kbd class="doc-keycap">d</kbd></td><td>Retry focused step (<kbd class="doc-keycap">r</kbd>), retry failed/network-dropped steps (<kbd class="doc-keycap">R</kbd> — read-only on dry-runs; skips security rollbacks &amp; open apps), or rescan Apps; <kbd class="doc-keycap">x</kbd> (or clicking the top-right <code>x run</code> / <code>x update</code> button) runs a fresh update, dry-run check, or Step Picker; <kbd class="doc-keycap">d</kbd> toggles Changelog Diff in History</td></tr>
                     <tr><td><kbd class="doc-keycap">l</kbd> · <kbd class="doc-keycap">[</kbd> <kbd class="doc-keycap">]</kbd> · <kbd class="doc-keycap">e</kbd></td><td>Jump to step logs / cycle steps / open full redacted log in <code>$PAGER</code></td></tr>
                     <tr><td><kbd class="doc-keycap">c</kbd> · <kbd class="doc-keycap">y</kbd> · <kbd class="doc-keycap">o</kbd> · <kbd class="doc-keycap">q</kbd></td><td>Copy Markdown report / copy fix command / reveal in Finder or open Software Update / quit</td></tr>
                   </tbody>
@@ -566,10 +577,10 @@ macup daemon --explain</code></pre>
               </summary>
               <div class="doc-disclosure__body">
                 <ul class="doc-bullets">
-                  <li><strong>Zero-RAM LaunchAgent:</strong> Installs a single <code>~/Library/LaunchAgents/dev.macup.agent.plist</code> pointing to a stable symlink (<code>/opt/homebrew/bin/macup</code>), with 15-minute fast-tick checks, kernel single-instance locking, adaptive backoff (<code>5m → 15m → 30m → 60m</code>), and log rotation at 2 MiB.</li>
-                  <li><strong>No privacy prompts (TCC-free):</strong> Guard probes complete in ~15ms using standard macOS utilities (<code>pmset</code>, <code>ipconfig</code>, <code>scutil</code>, <code>ioreg</code>, <code>statfs</code>) — never touching Calendar, Screen Recording, or Full Disk Access.</li>
-                  <li><strong>Fail-closed safety:</strong> Every step defaults to interactive-only so background runs never launch Docker, OrbStack, GUI apps, destructive cleanups, or custom shell hooks.</li>
-                  <li><strong>Zero-spam notifications:</strong> Respects quiet hours (<code>22:00–08:00</code>), deduplicates alerts by SHA-256 hash, and supports <code>actionable</code>, <code>critical</code>, <code>weekly</code>, and <code>off</code> policies.</li>
+                  <li><strong>Zero-RAM LaunchAgent (<code>0600</code>):</strong> Installs a single <code>~/Library/LaunchAgents/dev.macup.agent.plist</code> pointing to a stable symlink (<code>/opt/homebrew/bin/macup</code>), with 15-minute fast-tick checks, kernel single-instance locking, adaptive backoff (<code>5m → 15m → 30m → 60m</code>), and log rotation at 2 MiB. Zero tokens or transient proxies are stored in the plist — daemon runs read live macOS proxy settings via <code>/usr/sbin/scutil --proxy</code>.</li>
+                  <li><strong>No privacy prompts (TCC-free):</strong> Guard probes complete in ~15ms using standard macOS utilities (<code>pmset</code>, <code>ipconfig</code>, <code>scutil</code>, <code>ioreg</code>) and a free disk space check — never touching Calendar, Screen Recording, or Full Disk Access.</li>
+                  <li><strong>3-tier step autonomy (<code>safe-anytime</code> / <code>idle-only</code> / <code>manual-only</code>):</strong> Every step defaults fail-closed to <code>manual-only</code>. Background <code>smart-apply</code> runs only <code>safe-anytime</code> steps (read-only probes, policy-gated Brew upgrades, major-deferred Go tools, index repos) and <code>idle-only</code> steps when your Mac is idle/locked (major-deferred runtimes &amp; standalone updaters/plugins without offline rollback), while never launching Docker, OrbStack, GUI apps, <code>sudo</code>/MacPorts, destructive cleanups, or <code>[[custom_steps]]</code>. Inspect tiers with <code>macup providers</code> or <code>macup daemon --explain</code>.</li>
+                  <li><strong>Native <code>macup.app</code> &amp; zero-spam notifications:</strong> Sends native alerts with the official <code>macup</code> icon, a 3-line summary, and clickable <code>macup://</code> deeplinks into your terminal (test with <code>macup notify --test</code>); respects quiet hours (<code>22:00–08:00</code>), deduplicates alerts by SHA-256 hash, and supports <code>actionable</code>, <code>critical</code>, <code>weekly</code>, and <code>off</code> policies.</li>
                 </ul>
               </div>
             </details>
@@ -586,7 +597,7 @@ macup daemon --explain</code></pre>
               <button type="button" class="doc-anchor-btn" data-copy-hash="rollback" aria-label="Copy link to Undo &amp; Safety">#</button>
             </div>
             <p class="doc-section__lead">
-              Every interactive run and Autopilot update automatically saves local backups for 7 days. If an upgrade breaks a CLI tool or desktop app, roll it back offline in one command.
+              Every interactive run and Autopilot update automatically saves local backups for 7 days for <strong>Homebrew formulae and eligible pure-<code>.app</code> casks</strong>. If a covered upgrade breaks a CLI tool or desktop app, roll it back offline in one command.
             </p>
           </header>
 
@@ -603,6 +614,7 @@ macup rollback --unquarantine &lt;pkg&gt;   # Allow macup to retry a previously 
 
           <ul class="doc-bullets">
             <li><strong>Zero-cost instant backups:</strong> Prior Homebrew kegs stay preserved on disk and eligible desktop apps are cloned via instant APFS Copy-on-Write (taking virtually zero extra disk space).</li>
+            <li><strong>Explicit rollback scope:</strong> Offline rollback covers <strong>Homebrew formulae and eligible pure-<code>.app</code> casks only</strong>. Language/toolchain ecosystems (<code>rustup</code>, <code>nvm</code>, <code>uv</code>, <code>sdkman</code>, etc.), <code>.pkg</code>/sudo installers, Mac App Store apps, and macOS updates self-manage and do not create <code>macup</code> rollback snapshots.</li>
             <li><strong>Automatic post-update verification:</strong> After upgrading, <code>macup</code> checks shared libraries, runs a quick crash test, and verifies Apple code-signing identity — rolling back automatically if anything fails.</li>
             <li><strong>3-strike quarantine:</strong> Repeatedly broken versions are quarantined automatically so Autopilot won’t keep reinstalling them until upstream releases a newer version.</li>
           </ul>
@@ -638,7 +650,7 @@ macup rollback --unquarantine &lt;pkg&gt;   # Allow macup to retry a previously 
               <button type="button" class="doc-anchor-btn" data-copy-hash="integrations" aria-label="Copy link to Prompts, Menu Bar &amp; Automation">#</button>
             </div>
             <p class="doc-section__lead">
-              <code>macup status</code> reads local cached state in <strong>under 1ms</strong> with zero network calls — ideal for shell prompts, zero-RAM menu-bar widgets, and scripts.
+              <code>macup status</code> reads local cached state in <strong>under 10ms</strong> with zero network calls — ideal for shell prompts, zero-RAM menu-bar widgets, and scripts.
             </p>
           </header>
 
@@ -674,15 +686,15 @@ macup status --greeting 2&gt;/dev/null</code></pre>
             <div class="doc-tabpanel" data-panel="menubar" hidden>
               <div class="doc-strip-3">
                 <div class="doc-strip-3__item">
-                  <h3 class="doc-strip__title">SwiftBar</h3>
+                  <h3 class="doc-strip__title doc-strip__title--icon"><svg class="doc-strip__icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/></svg><span>SwiftBar</span></h3>
                   <p class="doc-strip__desc">Copy <code>macup.15m.sh</code> into your SwiftBar plugins folder. <a href="https://github.com/HMarzban/macup/blob/main/docs/integrations/macup.15m.sh" target="_blank" rel="noopener noreferrer" style="color: var(--accent);">Script ↗</a></p>
                 </div>
                 <div class="doc-strip-3__item">
-                  <h3 class="doc-strip__title">SketchyBar</h3>
+                  <h3 class="doc-strip__title doc-strip__title--icon"><svg class="doc-strip__icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg><span>SketchyBar</span></h3>
                   <p class="doc-strip__desc">Attach <code>sketchybar_macup.sh</code> with <code>update_freq=300</code>. <a href="https://github.com/HMarzban/macup/blob/main/docs/integrations/sketchybar_macup.sh" target="_blank" rel="noopener noreferrer" style="color: var(--accent);">Script ↗</a></p>
                 </div>
                 <div class="doc-strip-3__item">
-                  <h3 class="doc-strip__title">Raycast</h3>
+                  <h3 class="doc-strip__title doc-strip__title--icon"><svg class="doc-strip__icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/></svg><span>Raycast</span></h3>
                   <p class="doc-strip__desc">Add <code>raycast-macup-status.sh</code> to Script Commands. <a href="https://github.com/HMarzban/macup/blob/main/docs/integrations/raycast-macup-status.sh" target="_blank" rel="noopener noreferrer" style="color: var(--accent);">Script ↗</a></p>
                 </div>
               </div>
@@ -726,7 +738,7 @@ macup status --greeting 2&gt;/dev/null</code></pre>
                   <span class="doc-code__lang">zsh · Exit codes &amp; pure 7-bit ASCII scripting</span>
                   <button type="button" class="doc-copy-code"><span class="doc-copy-code__label">Copy</span></button>
                 </div>
-                <pre><code># Exit 0 = clean · Exit 10 = updates available · Exit 1 = error
+                <pre><code># Exit 0 = clean · Exit 10 = updates available · Exit 1 = error or offline
 macup check --exit-code --plain
 
 # Machine-readable audit &amp; Markdown reports
@@ -765,8 +777,8 @@ macup report --md &gt; workstation-report.md</code></pre>
                 <button type="button" class="doc-subfilter" data-cli-group="daily" aria-pressed="true">Everyday (5)</button>
                 <button type="button" class="doc-subfilter" data-cli-group="autopilot" aria-pressed="false">Autopilot (4)</button>
                 <button type="button" class="doc-subfilter" data-cli-group="hygiene" aria-pressed="false">Hygiene (6)</button>
-                <button type="button" class="doc-subfilter" data-cli-group="setup" aria-pressed="false">Setup (7)</button>
-                <button type="button" class="doc-subfilter" data-cli-group="all" aria-pressed="false">All (22)</button>
+                <button type="button" class="doc-subfilter" data-cli-group="setup" aria-pressed="false">Setup (9)</button>
+                <button type="button" class="doc-subfilter" data-cli-group="all" aria-pressed="false">All (24)</button>
                 <span class="doc-subfilter-note" id="cli-filter-note" hidden></span>
               </div>
 
@@ -777,25 +789,27 @@ macup report --md &gt; workstation-report.md</code></pre>
                 <tbody>
                   <tr data-cli-group="daily"><td><code>macup</code> / <code>macup run</code></td><td>Run parallel updates across all detected ecosystems and open the 7-tab report</td></tr>
                   <tr data-cli-group="daily"><td><code>macup -i</code></td><td>Choose which lanes or steps to run before starting</td></tr>
-                  <tr data-cli-group="daily"><td><code>macup check [--exit-code]</code></td><td>Preview available updates read-only (<code>--exit-code</code> exits <code>0</code> clean, <code>10</code> pending, <code>1</code> error)</td></tr>
-                  <tr data-cli-group="daily"><td><code>macup report [N]</code></td><td>Re-open the 7-tab report for run <code>#N</code> (default latest)</td></tr>
-                  <tr data-cli-group="daily"><td><code>macup status [--prompt|--greeting|--json]</code></td><td>Instant <code>&lt;1ms</code> summary, shell badge, 1-line greeting, or <code>schema_version: 2</code> JSON</td></tr>
+                  <tr data-cli-group="daily"><td><code>macup check [--exit-code]</code></td><td>Preview available updates read-only (<code>--exit-code</code> exits <code>0</code> clean, <code>10</code> pending, <code>1</code> error or offline)</td></tr>
+                  <tr data-cli-group="daily"><td><code>macup report [N] [--tab &lt;tab&gt;]</code></td><td>Re-open the 7-tab report for run <code>#N</code> (default latest), optionally jumping directly to a tab</td></tr>
+                  <tr data-cli-group="daily"><td><code>macup status [--prompt|--greeting|--json]</code></td><td>Instant <code>&lt;10ms</code> summary, shell badge, 1-line greeting, or <code>schema_version: 2</code> JSON</td></tr>
 
-                  <tr data-cli-group="autopilot"><td><code>macup autopilot [mode|pause|resume|run-now]</code></td><td>Interactive Autopilot Control Plane (<code>off</code>, <code>prefetch</code>, <code>smart-apply</code>)</td></tr>
+                  <tr data-cli-group="autopilot"><td><code>macup autopilot [mode|status|pause|resume|run-now|--explain]</code></td><td>Interactive Autopilot Control Plane, status card, or policy preview (<code>off</code>, <code>prefetch</code>, <code>smart-apply</code>)</td></tr>
                   <tr data-cli-group="autopilot"><td><code>macup rollback [--list|&lt;pkg&gt;|--last|--prune|--unquarantine]</code></td><td>Inspect or restore offline 7-day backups (pass <code>--force</code> if app is running)</td></tr>
                   <tr data-cli-group="autopilot"><td><code>macup schedule [status|install|pause|resume|uninstall|run-now]</code></td><td>Manage the background LaunchAgent (<code>--mode</code>, <code>--every 6h</code>, <code>--at HH:MM</code>)</td></tr>
                   <tr data-cli-group="autopilot"><td><code>macup daemon [--mode ...|--explain|--force]</code></td><td>Run one background pass or preview policy decisions with <code>--explain</code></td></tr>
 
                   <tr data-cli-group="hygiene"><td><code>macup audit [--deep]</code></td><td>Find unmanaged apps (<code>--deep</code> adds deprecated Brew, Rosetta apps &amp; Go tools, orphans, stale nvm)</td></tr>
-                  <tr data-cli-group="hygiene"><td><code>macup adopt [cask...] [--all|--force|--dry-run]</code></td><td>Move unmanaged <code>/Applications</code> apps under Homebrew Cask management</td></tr>
+                  <tr data-cli-group="hygiene"><td><code>macup adopt [cask...] [--all|--force|--dry-run]</code></td><td>Move unmanaged <code>/Applications</code> apps under Homebrew Cask management (skips MDM and disabled casks)</td></tr>
                   <tr data-cli-group="hygiene"><td><code>macup pin / unpin [--list|--app|--go|--mas] &lt;pkg...&gt;</code></td><td>Pin or ignore formulae, casks, apps, Go tools, or App Store IDs (<code>--list</code> shows all rules)</td></tr>
                   <tr data-cli-group="hygiene"><td><code>macup diff [A] [B] [--since 7d]</code></td><td>See a combined changelog across past runs or a time window (<code>24h</code>, <code>7d</code>, <code>30d</code>)</td></tr>
                   <tr data-cli-group="hygiene"><td><code>macup snapshot [diff|list]</code></td><td>Export <code>snapshot.json</code> + <code>Brewfile</code> or diff snapshots to spot drift</td></tr>
-                  <tr data-cli-group="hygiene"><td><code>macup history</code> / <code>providers</code> / <code>list</code></td><td>Show past runs, detected providers, or active execution steps</td></tr>
+                  <tr data-cli-group="hygiene"><td><code>macup history</code> / <code>providers [--active]</code> / <code>list</code></td><td>Show past runs, detected providers (active/dormant/disabled &amp; autonomy), or active steps</td></tr>
 
                   <tr data-cli-group="setup"><td><code>macup init</code></td><td>Guided first-run setup (config, icons, completions, Touch ID, optional schedule)</td></tr>
                   <tr data-cli-group="setup"><td><code>macup settings [theme|brand|icons|density|width|font|show]</code></td><td>Live-preview Preferences &amp; Theme Studio (syncs Autopilot changes to LaunchAgent)</td></tr>
                   <tr data-cli-group="setup"><td><code>macup icons [status|preview|setup] [--mode ...]</code></td><td>Test and set Nerd Font, Unicode, or ASCII terminal icons</td></tr>
+                  <tr data-cli-group="setup"><td><code>macup notify [status|setup|--test]</code></td><td>Inspect, install, or test the <code>macup.app</code> macOS notification helper and <code>macup://</code> click deeplinks</td></tr>
+                  <tr data-cli-group="setup"><td><code>macup open [macup://route]</code></td><td>Open a <code>macup://</code> route (<code>attention</code>, <code>report</code>, <code>rollback</code>, <code>autopilot</code>) directly in your terminal</td></tr>
                   <tr data-cli-group="setup"><td><code>macup doctor</code></td><td>Run 13-check environment, PATH, corporate proxy, Brew, and daemon diagnostics</td></tr>
                   <tr data-cli-group="setup"><td><code>macup config [show|init|edit|path]</code></td><td>Inspect, create, or edit <code>~/.config/macup/config.toml</code> with TOML validation</td></tr>
                   <tr data-cli-group="setup"><td><code>macup touchid [--enable|--disable]</code></td><td>Check, enable, or safely disable Touch ID for <code>sudo</code> in <code>/etc/pam.d/sudo_local</code> (macOS 14+)</td></tr>
@@ -806,7 +820,7 @@ macup report --md &gt; workstation-report.md</code></pre>
               <div class="doc-disclosures">
                 <details class="doc-disclosure">
                   <summary>
-                    <span>Global flags &amp; output modes (10)</span>
+                    <span>Global flags &amp; output modes (11)</span>
                     <span class="doc-disclosure__meta">
                       <span class="doc-disclosure__match" hidden></span>
                       <svg class="doc-disclosure__chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
@@ -818,11 +832,12 @@ macup report --md &gt; workstation-report.md</code></pre>
                         <tr><th>Flag</th><th>Behavior</th></tr>
                       </thead>
                       <tbody>
-                        <tr><td><code>-i, --interactive</code></td><td>Open lane-grouped Step Picker before running</td></tr>
+                        <tr><td><code>-i, --interactive</code></td><td>Open lane-grouped Step Picker (with live <code>/</code> filter &amp; autonomy cues) before running</td></tr>
                         <tr><td><code>-n, --dry-run</code></td><td>Preview available updates without making changes</td></tr>
-                        <tr><td><code>--only LIST</code></td><td>Run only matching step numbers, IDs, or names (e.g. <code>--only brew,rust,go-tools</code>)</td></tr>
+                        <tr><td><code>--only LIST</code></td><td>Run only matching step numbers, exact IDs, group aliases (<code>--only python</code>, <code>--only go</code>, <code>--only node</code>, <code>--only k8s</code>, <code>--only jvm</code>, <code>--only ruby</code>, <code>--only editors</code>), lanes, or bounded substrings</td></tr>
                         <tr><td><code>--include-snoozed</code></td><td>Temporarily bypass active <code>rules.json</code> snoozes for this run</td></tr>
-                        <tr><td><code>--exit-code</code></td><td>For <code>macup check</code>: exit <code>0</code> clean, <code>10</code> updates available, or <code>1</code> error</td></tr>
+                        <tr><td><code>--force</code></td><td>Bypass offline pre-flight network check (also used by <code>adopt</code>, <code>rollback</code>, and <code>daemon</code>)</td></tr>
+                        <tr><td><code>--exit-code</code></td><td>For <code>macup check</code>: exit <code>0</code> clean, <code>10</code> updates available, or <code>1</code> error or offline</td></tr>
                         <tr><td><code>--explain</code></td><td>Explain per-package Autopilot risk tiers &amp; tags without modifying anything</td></tr>
                         <tr><td><code>--icons MODE</code></td><td>Override icon tier for this run: <code>auto</code>, <code>nerd</code>, <code>unicode</code>, or <code>ascii</code></td></tr>
                         <tr><td><code>--json</code> · <code>--md</code> · <code>--plain</code></td><td>Structured JSON, GitHub Markdown, or pure 7-bit ASCII (zero ANSI color codes)</td></tr>
@@ -872,13 +887,14 @@ interval_hours = 6                 # check every 6 hours (0 MB idle RAM)</code><
                 <div class="doc-tabpanel" data-panel="core" hidden>
                   <div class="doc-code">
                     <div class="doc-code__bar">
-                      <span class="doc-code__lang">toml · All core policies, concurrency &amp; exclusions (v6.1.0 defaults)</span>
+                      <span class="doc-code__lang">toml · All core policies, concurrency &amp; exclusions (defaults)</span>
                       <button type="button" class="doc-copy-code"><span class="doc-copy-code__label">Copy</span></button>
                     </div>
                     <pre><code>node_channel = "lts"               # "lts" | "current"
 nvm_prune_old = false
 greedy_casks = "auto-updates"      # "auto-updates" (default) | "all" | "none"
 update_mas_xcode = false           # set true to upgrade Xcode via App Store
+update_macports = false            # opt-in: MacPorts (/opt/local/bin/port, root-owned check, sudo)
 report_macos = true                # report-only, never installs OS updates
 install_macos_clt = false          # opt-in: install rebootless Command Line Tools
 auto_discover_ecosystems = true
@@ -890,7 +906,7 @@ stall_sec = 120                    # silent-hang timeout in seconds (0 disables)
 prefer_touchid = true              # Touch ID first, password fallback
 defer_running_apps = true
 defer_major_casks = false          # opt-in: hold major GUI cask jumps for review
-auto_retry_transient = true
+auto_retry_transient = true        # retry temporary network/lock errors (up to 3 tries) + offline wait
 auto_remove_orphans = false        # opt-in: run 'brew autoremove' in cleanup
 auto_snapshot = true               # archive snapshot.json + Brewfile after runs
 
@@ -962,12 +978,60 @@ id = "my-cli"
 name = "My Custom CLI"
 lane = "toolchains"                # brew | toolchains | system | services
 requires = ["my-cli"]              # skip cleanly if binary isn't on PATH
-interval = "7d"                    # optional minimum cadence ("24h", "7d")
+interval = "7d"                    # optional minimum cadence ("30m", "24h", "7d", "2w")
+dir = "~"                          # optional working dir (supports ~/; omit to keep caller CWD)
 check_cmd = "command -v my-cli"
 version_cmd = "my-cli --version"
 update_cmd = "my-cli self-update"
 fix_hint = "my-cli self-update"
 timeout_sec = 120</code></pre>
+                  </div>
+
+                  <p class="doc-p">
+                    <code>[[custom_steps]]</code> are always <code>manual-only</code> (skipped in background Autopilot) and stay dormant unless every binary in <code>requires</code> exists on <code>PATH</code>. Ready-to-copy recipes for niche or project-sensitive CLIs:
+                  </p>
+
+                  <div class="doc-code">
+                    <div class="doc-code__bar">
+                      <span class="doc-code__lang">toml · Ready-to-copy recipes (flyctl, steampipe, opencode, goose)</span>
+                      <button type="button" class="doc-copy-code"><span class="doc-copy-code__label">Copy</span></button>
+                    </div>
+                    <pre><code>[[custom_steps]]
+id = "flyctl"
+name = "Fly.io CLI"
+lane = "toolchains"
+requires = ["flyctl"]
+interval = "7d"
+version_cmd = "flyctl version"
+update_cmd = "flyctl version upgrade"
+
+[[custom_steps]]
+id = "steampipe-plugins"
+name = "Steampipe plugins"
+lane = "toolchains"
+requires = ["steampipe"]
+interval = "7d"
+dir = "~"
+version_cmd = "steampipe --version"
+update_cmd = "steampipe plugin update --all"
+
+[[custom_steps]]
+id = "opencode"
+name = "OpenCode CLI"
+lane = "toolchains"
+requires = ["opencode"]
+interval = "24h"
+version_cmd = "opencode --version"
+update_cmd = "opencode upgrade"
+
+[[custom_steps]]
+id = "goose"
+name = "Goose CLI"
+lane = "toolchains"
+requires = ["goose"]
+interval = "7d"
+version_cmd = "goose --version"
+update_cmd = "goose update"</code></pre>
                   </div>
                 </div>
               </div>
@@ -977,19 +1041,19 @@ timeout_sec = 120</code></pre>
             <div class="doc-tabpanel" data-panel="corporate" id="corporate" hidden>
               <div class="doc-strip-2">
                 <div>
-                  <h3 class="doc-strip__title">Workbrew &amp; MDM Protection</h3>
+                  <h3 class="doc-strip__title doc-strip__title--icon"><svg class="doc-strip__icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><span>Workbrew &amp; MDM Protection</span></h3>
                   <p class="doc-strip__desc">Automatically honors Workbrew wrappers (<code>HOMEBREW_FORCE_BREW_WRAPPER</code> / <code>/opt/workbrew/bin/brew</code>) and protects Jamf/Kandji root-owned apps from auto-upgrade or cask adoption.</p>
                 </div>
                 <div>
-                  <h3 class="doc-strip__title">macOS Version Compatibility Guard</h3>
+                  <h3 class="doc-strip__title doc-strip__title--icon"><svg class="doc-strip__icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg><span>macOS Version Compatibility Guard</span></h3>
                   <p class="doc-strip__desc">Checks local Homebrew <code>depends_on :macos</code> metadata upfront (Sequoia 15, Tahoe 26, Golden Gate 27) so incompatible apps are skipped before downloading.</p>
                 </div>
                 <div>
-                  <h3 class="doc-strip__title">Actionable Error Triage</h3>
+                  <h3 class="doc-strip__title doc-strip__title--icon"><svg class="doc-strip__icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg><span>Actionable Error Triage</span></h3>
                   <p class="doc-strip__desc">Recognizes SHA-256 mismatches, Cloudflare/GitHub HTTP 403 rate limits, <code>ghcr.io</code> errors, and App Store sign-in issues — surfacing exact recovery commands.</p>
                 </div>
                 <div>
-                  <h3 class="doc-strip__title">Deep Hygiene &amp; Rosetta Audit</h3>
+                  <h3 class="doc-strip__title doc-strip__title--icon"><svg class="doc-strip__icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><span>Deep Hygiene &amp; Rosetta Audit</span></h3>
                   <p class="doc-strip__desc"><code>macup audit --deep</code> flags deprecated Brew packages, Rosetta <code>x86_64</code> apps and Go tools (with ARM64 cask hints), orphaned leaves, and stale Node versions.</p>
                 </div>
               </div>
@@ -1017,11 +1081,11 @@ timeout_sec = 120</code></pre>
                       <li class="doc-check"><div><strong>Container engine</strong>OrbStack, Docker Desktop, Colima, Rancher Desktop, Podman, or CLI.</div></li>
                       <li class="doc-check"><div><strong>State &amp; snapshot</strong>Probes <code>flock</code> locks safely, file permissions, and snapshot archive.</div></li>
                       <li class="doc-check"><div><strong>Unmanaged apps</strong>Depth-2 unmanaged <code>/Applications</code> &amp; <code>~/Applications</code> + MDM count.</div></li>
-                      <li class="doc-check"><div><strong>Background schedule</strong>LaunchAgent installation, mode, guard state, and next run time.</div></li>
+                      <li class="doc-check"><div><strong>Background schedule</strong>LaunchAgent installation, stale Cellar paths, paused state, mode/cadence, last exit status, and <code>macup.app</code> notifier status.</div></li>
                       <li class="doc-check"><div><strong>Brew hygiene</strong>Deprecated or disabled installed Homebrew packages.</div></li>
                       <li class="doc-check"><div><strong>Terminal &amp; icons</strong>Terminal emulator detection, active icon tier, and Nerd Fonts.</div></li>
                       <li class="doc-check"><div><strong>PATH shadowing</strong>Flags duplicate shadowed binaries across <code>$PATH</code>.</div></li>
-                      <li class="doc-check"><div><strong>Corporate TLS / Proxy</strong>Read-only corporate proxy/TLS diagnostics with <code>System.keychain</code> PEM guidance.</div></li>
+                      <li class="doc-check"><div><strong>Corporate TLS / Proxy</strong>Read-only corporate proxy/TLS probe honoring <code>SSL_CERT_FILE</code>, macOS PAC auto-proxy URLs, HTTP <code>407</code> proxy-auth checks, and <code>System.keychain</code> PEM guidance.</div></li>
                     </ol>
                   </div>
                 </details>
@@ -1059,9 +1123,9 @@ timeout_sec = 120</code></pre>
                   </summary>
                   <div class="doc-disclosure__body">
                     <ul class="doc-bullets">
-                      <li><strong>Pinned system binaries:</strong> Invokes SIP-protected macOS binaries by absolute path (<code>/usr/bin/sudo</code>, <code>/usr/bin/osascript</code>, <code>/bin/launchctl</code>, <code>/usr/bin/codesign</code>), rejects relative/CWD <code>PATH</code> entries, and passes <code>--</code> option terminators before operands.</li>
-                      <li><strong>Hardened local storage:</strong> Uses <code>0700</code> directories, <code>0600</code> files (<code>0444 root:wheel</code> atomic write for Touch ID <code>sudo_local</code>), <code>O_NOFOLLOW</code> symlink checks, mutex-serialized state updates, and kernel <code>Flock</code> locks.</li>
-                      <li><strong>Network, output &amp; supply-chain defenses:</strong> Public-IP DNS-validated HTTPS clients (blocking loopback/private/cloud-metadata SSRF), fuzz-tested bounded plist/Mach-O parsers, unconditional ANSI/OSC terminal sanitization, Markdown escaping, <code>govulncheck</code> + CodeQL Go SAST + OpenSSF Scorecard + Dependabot, and Node 24 SHA-pinned releases compiled on patched Go <code>1.26.x</code> with SHA-256 checksums and SLSA Build Provenance (<code>gh attestation verify</code>).</li>
+                      <li><strong>Pinned binaries, neutral working directory &amp; safe app quits:</strong> Runs system binaries by absolute path (<code>/usr/bin/sudo</code>, <code>/usr/bin/osascript</code>, <code>/bin/launchctl</code>, <code>/usr/bin/codesign</code>, <code>/usr/bin/open</code>), ignores relative <code>PATH</code> entries, and passes <code>--</code> before package or path arguments. Built-in providers, snapshots, app adoptions, and <code>r</code>/<code>R</code> retries run in a per-user <code>0700</code> working directory so untrusted local files cannot hijack commands (<code>[[custom_steps]]</code> keep your current folder or use <code>dir</code>; live retries and adoptions hold <code>macup.lock</code>, while dry-run retries stay read-only). Interactive open-app quit &amp; reopen sends user-owned termination signals without macOS privacy popups, verifies exit before upgrading, and refuses to close your active terminal or IDE. Opt-in MacPorts (<code>update_macports = false</code>) verifies root ownership of <code>/opt/local/bin/port</code>, and SDKMAN! validates its directory tree before sourcing.</li>
+                      <li><strong>Private local files &amp; zero-secret LaunchAgent:</strong> Creates <code>0700</code> directories and <code>0600</code> files — including <code>dev.macup.agent.plist</code>, <code>snapshots/</code>, and version caches (plus <code>0444 root:wheel</code> atomic writes for Touch ID <code>sudo_local</code>) — with symlink protection and single-instance file locking. No tokens or proxy secrets are saved in the LaunchAgent plist; background runs read active macOS System Settings proxies live.</li>
+                      <li><strong>Corporate CA, proxy-safe networking &amp; release verification:</strong> Loads <code>SSL_CERT_FILE</code> alongside the macOS system certificate store and routes external feeds and webhooks through a proxy-aware HTTPS client that blocks local, private, and cloud-metadata addresses. Scrubs secrets before truncating logs, TUI status lines, and webhooks; strips untrusted terminal escape codes; escapes Markdown output; runs <code>govulncheck</code>, CodeQL, OpenSSF Scorecard, and Dependabot; and publishes Go <code>1.26.x</code> releases with SHA-256 checksums and SLSA provenance (<code>gh attestation verify</code>).</li>
                     </ul>
                   </div>
                 </details>
@@ -1080,12 +1144,12 @@ timeout_sec = 120</code></pre>
                         <tr><th>Endpoint</th><th>When contacted &amp; how to control</th></tr>
                       </thead>
                       <tbody>
-                        <tr><td><code>https://formulae.brew.sh</code></td><td><code>HEAD</code> reachability check in Autopilot guards; read-only TLS check in <code>doctor</code> only when a proxy/agent is detected.</td></tr>
-                        <tr><td><code>nodejs.org</code> &amp; <code>registry.npmjs.org</code></td><td>ETag-cached check, only when nvm / npm is installed.</td></tr>
+                        <tr><td><code>https://formulae.brew.sh</code></td><td><code>HEAD</code> reachability check in Autopilot guards (or <code>$HOMEBREW_API_DOMAIN</code>); read-only TLS check in <code>doctor</code> only when a proxy/agent is detected.</td></tr>
+                        <tr><td><code>nodejs.org</code> &amp; <code>registry.npmjs.org</code></td><td>ETag-cached check via <code>nodejs.org</code> (or <code>$NVM_NODEJS_ORG_MIRROR</code> / <code>$FNM_NODE_DIST_MIRROR</code>) when <code>nvm</code> or <code>fnm</code> is installed, and <code>registry.npmjs.org</code> (or <code>$NPM_CONFIG_REGISTRY</code>) when Homebrew <code>npm</code> or npm Claude Code is installed.</td></tr>
                         <tr><td><code>https://proxy.golang.org</code></td><td>Only for public Go tools; strictly honors <code>GOPRIVATE</code> / <code>GONOPROXY</code> / <code>GONOSUMDB</code>.</td></tr>
                         <tr><td>App Sparkle / Electron Feeds</td><td>Public HTTPS feeds declared by unmanaged apps (disable with <code>check_sparkle_updates = false</code>).</td></tr>
                         <tr><td>Optional <code>hooks.webhook_url</code></td><td>Only if configured by you (HTTPS public IP only; Pushover host-locked to <code>api.pushover.net</code>).</td></tr>
-                        <tr><td>Installed Package Managers</td><td>Standard registries contacted directly by tools you run (Homebrew, rustup, uv, pipx, bun, mas).</td></tr>
+                        <tr><td>Installed Package Managers</td><td>Standard official registries contacted directly by user-installed tools you run (Homebrew/Workbrew, opt-in MacPorts when <code>update_macports = true</code>, Nix, <code>mas</code>, <code>nvm</code>/<code>fnm</code>/<code>volta</code> globals/<code>npm</code>/<code>pnpm</code>/<code>yarn</code>/<code>bun</code>/<code>deno</code>/Claude Code, <code>uv</code>/<code>pipx</code>/<code>poetry</code>/<code>pdm</code>/<code>pixi</code>/<code>conda</code>/<code>mamba</code> <code>base</code> manager/<code>pyenv</code>, <code>sdkman</code>/<code>coursier</code>/<code>jbang</code>, <code>rustup</code>/<code>cargo</code>, <code>rbenv</code>/user <code>RubyGems</code>, <code>.NET</code>/<code>mix</code>/<code>composer</code>/<code>flutter</code>, <code>ghcup</code>/<code>juliaup</code>/<code>opam</code>/<code>elan</code>/<code>zvm</code>, <code>mise</code>/<code>asdf</code>/<code>proto</code>, <code>gh</code>/<code>gcloud</code>/<code>az</code>/<code>krew</code>/<code>helm</code>/<code>cocoapods</code>/Supabase/<code>agy</code>/<code>tldr</code>/<code>chezmoi</code>, editor &amp; shell plugin managers) — dormant unless installed; standalone self-updaters skip SIP &amp; Homebrew/wrapper-managed binaries.</td></tr>
                       </tbody>
                     </table>
                   </div>
@@ -1093,7 +1157,7 @@ timeout_sec = 120</code></pre>
 
                 <details class="doc-disclosure">
                   <summary>
-                    <span>Local runtime files &amp; permissions (4)</span>
+                    <span>Local runtime files &amp; permissions (5)</span>
                     <span class="doc-disclosure__meta">
                       <span class="doc-disclosure__match" hidden></span>
                       <svg class="doc-disclosure__chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
@@ -1106,9 +1170,10 @@ timeout_sec = 120</code></pre>
                       </thead>
                       <tbody>
                         <tr><td><code>~/.config/macup/config.toml</code></td><td>User settings, policies, exclusions, hooks &amp; custom steps (<code>0700</code> / <code>0600</code>)</td></tr>
-                        <tr><td><code>~/.local/share/macup/</code></td><td>Run history, <code>pending.json</code>, <code>rules.json</code>, <code>rollbacks/</code>, <code>snapshots/</code>, <code>Brewfile</code>, <code>last-report.md</code></td></tr>
+                        <tr><td><code>~/.local/share/macup/</code></td><td>Run history, <code>pending.json</code>, <code>rules.json</code>, <code>rollbacks/</code>, <code>snapshots/</code>, <code>cache/</code>, <code>Brewfile</code>, <code>last-report.md</code> (<code>0700</code> / <code>0600</code>)</td></tr>
                         <tr><td><code>~/Library/Logs/macup/</code></td><td>Redacted run logs and auto-rotated <code>daemon.log</code> (<code>&gt; 2 MiB</code>)</td></tr>
-                        <tr><td><code>~/Library/LaunchAgents/dev.macup.agent.plist</code></td><td>Created only when you explicitly turn on Autopilot</td></tr>
+                        <tr><td><code>~/Library/LaunchAgents/dev.macup.agent.plist</code></td><td>Created only when you explicitly turn on Autopilot (<code>0600</code>, zero stored secrets or transient proxies)</td></tr>
+                        <tr><td><code>~/Library/Application Support/macup/macup.app</code></td><td>Ad-hoc signed notification helper bundle carrying the <code>macup</code> icon and <code>macup://</code> click deeplink handler (created on first alert or via <code>macup notify setup</code>)</td></tr>
                       </tbody>
                     </table>
                   </div>
@@ -1175,7 +1240,7 @@ timeout_sec = 120</code></pre>
     <span>Top</span>
   </button>
 
-  <script type="module" src="../docs.js?v=6.1.4"></script>
+  <script type="module" src="../docs.js?v=6.2.0"></script>
   <script data-goatcounter="https://macup.goatcounter.com/count" async src="https://gc.zgo.at/count.v5.js" crossorigin="anonymous" integrity="sha384-atnOLvQb9t+jTSipvd75X2yginT4PjVbqDdlJAmxMm+wYElFmeR6EmLP5bYeoRVQ"></script>
 </body>
 </html>

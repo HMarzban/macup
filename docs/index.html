@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 
   <!-- Primary SEO Metadata -->
-  <title>macup — Fast, Parallel macOS &amp; Homebrew Update Orchestrator</title>
-  <meta name="description" content="Keep Homebrew, toolchains, editor extensions, and macOS apps updated in one fast parallel pass — with a silent launchd Autopilot and instant rollback.">
+  <title>macup — Parallel macOS &amp; Homebrew Update Orchestrator</title>
+  <meta name="description" content="65 providers for Homebrew, toolchains, editors, and apps — with network recovery, Autopilot, and offline rollback.">
   <meta name="keywords" content="macup, macOS updater, Homebrew updater, parallel brew upgrade, macOS Autopilot, APFS rollback, Homebrew Cellar rollback, macOS developer CLI">
   <meta name="author" content="HMarzban">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
@@ -32,30 +32,30 @@
   <meta property="og:url" content="https://hmarzban.github.io/macup/">
   <meta property="og:site_name" content="macup">
   <meta property="og:locale" content="en_US">
-  <meta property="og:title" content="macup — Fast, Parallel macOS &amp; Homebrew Update Orchestrator">
-  <meta property="og:description" content="Keep Homebrew, toolchains, editor extensions, and macOS apps updated in one fast parallel pass — with a silent launchd Autopilot and instant rollback.">
-  <meta property="og:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.1.1">
-  <meta property="og:image:secure_url" content="https://hmarzban.github.io/macup/og-image.png?v=6.1.1">
+  <meta property="og:title" content="macup — Parallel macOS &amp; Homebrew Update Orchestrator">
+  <meta property="og:description" content="65 providers for Homebrew, toolchains, editors, and apps — with network recovery, Autopilot, and offline rollback.">
+  <meta property="og:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.2.0">
+  <meta property="og:image:secure_url" content="https://hmarzban.github.io/macup/og-image.png?v=6.2.0">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="macup v6.1.1 — parallel macOS and Homebrew update orchestrator with silent Autopilot and instant rollback">
+  <meta property="og:image:alt" content="macup v6.2.0 — parallel macOS and Homebrew update orchestrator with scheduled Autopilot and offline rollback">
 
   <!-- Twitter / X Card -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:url" content="https://hmarzban.github.io/macup/">
-  <meta name="twitter:title" content="macup — Fast, Parallel macOS &amp; Homebrew Update Orchestrator">
-  <meta name="twitter:description" content="Keep Homebrew, toolchains, editor extensions, and macOS apps updated in one fast parallel pass — with a silent launchd Autopilot and instant rollback.">
-  <meta name="twitter:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.1.1">
-  <meta name="twitter:image:alt" content="macup v6.1.1 — parallel macOS and Homebrew update orchestrator">
+  <meta name="twitter:title" content="macup — Parallel macOS &amp; Homebrew Update Orchestrator">
+  <meta name="twitter:description" content="65 providers for Homebrew, toolchains, editors, and apps — with network recovery, Autopilot, and offline rollback.">
+  <meta name="twitter:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.2.0">
+  <meta name="twitter:image:alt" content="macup v6.2.0 — parallel macOS and Homebrew update orchestrator">
 
   <!-- Typography -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap">
-  <link rel="stylesheet" href="./styles.css?v=6.1.1">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap">
+  <link rel="stylesheet" href="./styles.css?v=6.2.0-3">
 
-  <!-- Pre-paint theme detection (zero flash) -->
+  <!-- Pre-paint theme & seen-release detection (zero flash) -->
   <script>
     (function () {
       try {
@@ -64,6 +64,9 @@
           document.documentElement.dataset.mode = saved;
         } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
           document.documentElement.dataset.mode = 'light';
+        }
+        if (localStorage.getItem('macup.seenRelease') === '6.2.0') {
+          document.documentElement.dataset.releaseSeen = 'true';
         }
       } catch (_) {}
     })();
@@ -96,9 +99,9 @@
         "url": "https://hmarzban.github.io/macup/",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "macOS 14+ (Apple Silicon arm64 & Intel x86_64)",
-        "softwareVersion": "6.1.1",
+        "softwareVersion": "6.2.0",
         "datePublished": "2026-11-28",
-        "dateModified": "2026-12-01",
+        "dateModified": "2026-12-07",
         "programmingLanguage": "Go",
         "license": "https://github.com/HMarzban/macup/blob/main/LICENSE",
         "isAccessibleForFree": true,
@@ -136,11 +139,20 @@
   <div class="page">
     <!-- Minimal Header -->
     <header class="topbar reveal" style="--d:0">
-      <a class="brand" href="./" aria-label="macup home">
-        <img class="brand__mark" src="./favicon.svg" width="28" height="28" alt="" aria-hidden="true">
-        <span class="brand__name">macup</span>
-        <span class="brand__ver">v6.1</span>
-      </a>
+      <div class="brand-group">
+        <a class="brand" href="./" aria-label="macup home">
+          <img class="brand__mark" src="./favicon.svg" width="28" height="28" alt="" aria-hidden="true">
+          <span class="brand__name">macup</span>
+        </a>
+        <button
+          type="button"
+          class="brand__ver brand__ver--btn"
+          id="btn-release-nav"
+          data-open-release
+          aria-haspopup="dialog"
+          title="What’s new in v6.2.0"
+        >v6.2</button>
+      </div>
 
       <nav class="topnav" aria-label="Primary links">
         <a class="nav-link" href="./docs/">Docs</a>
@@ -162,17 +174,30 @@
     <main class="hero">
       <!-- Intro: Sculptural Copy + Quiet Install Deck -->
       <section class="hero-intro">
-        <div class="eyebrow reveal" style="--d:1">
-          <span class="eyebrow__dot" aria-hidden="true"></span>
-          <span>macOS 14+ · Apple Silicon &amp; Intel<span class="eyebrow__ext"> · Open Source</span></span>
-        </div>
+        <button
+          type="button"
+          class="release-trigger reveal"
+          style="--d:1"
+          id="btn-release"
+          data-open-release
+          aria-haspopup="dialog"
+        >
+          <span class="release-trigger__dot" aria-hidden="true"></span>
+          <span class="release-trigger__ver">v6.2.0</span>
+          <span class="release-trigger__sep" aria-hidden="true"></span>
+          <span class="release-trigger__label">
+            <span class="release-trigger__full">65 providers, retries, alerts &amp; work Macs</span>
+            <span class="release-trigger__short">What’s new</span>
+          </span>
+          <svg class="release-trigger__arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+        </button>
 
         <h1 class="headline reveal" style="--d:2">
-          Update your Mac<br>in one <span class="headline__accent">fast pass.</span>
+          Update your Mac<br>in one <span class="headline__accent">parallel pass.</span>
         </h1>
 
         <p class="lead reveal" style="--d:3">
-          Parallel updates for Homebrew, toolchains, editors, and apps — with a silent background Autopilot and instant offline rollback.
+          65 providers for Homebrew, toolchains, editors, and apps — with network recovery, Autopilot, and offline rollback.
         </p>
 
         <!-- Refined Install Command Deck -->
@@ -181,7 +206,7 @@
             <button type="button" class="method-pill" data-method="brew" aria-pressed="true">Homebrew</button>
             <button type="button" class="method-pill" data-method="go" aria-pressed="false">Go 1.26+</button>
             <button type="button" class="method-pill" data-method="source" aria-pressed="false">Source</button>
-            <span class="install-methods__note" id="install-note">Universal binary + completions</span>
+            <span class="install-methods__note" id="install-note">macOS 14+ universal binary + completions</span>
           </div>
 
           <div class="install-pill" id="install-pill">
@@ -208,15 +233,37 @@
           <img
             id="preview-img"
             class="preview-img"
-            src="./preview.png"
-            width="2150"
-            height="2268"
+            src="./preview.png?v=6.2.0"
+            width="1932"
+            height="2272"
             decoding="async"
             fetchpriority="high"
-            alt="macup v6.1.1 overview report showing parallel macOS updates, system health, and 5-lane timeline"
+            alt="macup v6.2.0 overview report showing parallel macOS updates, system health, and 5-lane timeline"
           >
           <span class="preview-zoom-hint" aria-hidden="true">Expand ↗</span>
         </div>
+
+        <!-- Native macOS Notification Center preview (shown on Autopilot tab; clicking mirrors macup://attention) -->
+        <button
+          type="button"
+          class="mac-notify"
+          id="autopilot-notify"
+          aria-label="Preview macup Autopilot notification — click to jump to Overview report"
+          title="Click to jump to Overview (mirrors macup://attention)"
+          aria-hidden="true"
+          tabindex="-1"
+          hidden
+        >
+          <img class="mac-notify__icon" src="./favicon.svg" width="36" height="36" alt="" aria-hidden="true">
+          <span class="mac-notify__body">
+            <span class="mac-notify__head">
+              <span class="mac-notify__title">macup Autopilot</span>
+              <span class="mac-notify__time">now</span>
+            </span>
+            <span class="mac-notify__sub">3 auto-updated · 2 need your call</span>
+            <span class="mac-notify__text">node, slack · Click to review</span>
+          </span>
+        </button>
 
         <div class="stage-controls">
           <div class="switcher" role="tablist" aria-label="Switch application preview" id="preview-switcher">
@@ -236,35 +283,35 @@
           <li class="highlight">
             <div class="highlight__head">
               <svg class="highlight__icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg>
-              <strong>5-lane DAG</strong>
+              <strong>65 providers</strong>
             </div>
-            <span>Zero-fork parallel updates.</span>
+            <span>5 parallel lanes with auto-detection &amp; network retries.</span>
           </li>
           <li class="highlight">
             <div class="highlight__head">
               <svg class="highlight__icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>
               <strong>0 MB Autopilot</strong>
             </div>
-            <span>TCC-free launchd guards.</span>
+            <span>Scheduled runs, clickable alerts &amp; zero privacy popups.</span>
           </li>
           <li class="highlight">
             <div class="highlight__head">
               <svg class="highlight__icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-              <strong>Instant rollback</strong>
+              <strong>Offline rollback</strong>
             </div>
-            <span>APFS CoW &amp; 7d Cellar kegs.</span>
+            <span>APFS app snapshots, 7-day Brew backups &amp; signing checks.</span>
           </li>
         </ul>
 
         <p class="ecosystems reveal" style="--d:6">
-          <span>Works with</span> Homebrew · nvm · rustup · Go · uv · VS&nbsp;Code · Cursor · OrbStack · App&nbsp;Store
+          <span>Works with</span> Homebrew · nvm · uv · rustup · Go · VS&nbsp;Code · Cursor · OrbStack · <a class="ecosystems__more" href="./docs/#ecosystems">+57&nbsp;more&nbsp;→</a>
         </p>
       </section>
     </main>
 
     <!-- Quiet 1-Line Footer -->
     <footer class="foot reveal" style="--d:6">
-      <span class="foot__meta">MIT License · Built in Go for macOS</span>
+      <span class="foot__meta">macOS 14+ · Apple Silicon &amp; Intel · MIT License</span>
       <div class="foot__links">
         <a class="foot__link--mobile" href="./docs/">Docs</a>
         <a class="foot__link--mobile" href="./changelog/">Changelog</a>
@@ -283,13 +330,129 @@
     <button type="button" class="lightbox__close" id="lightbox-close" aria-label="Close preview">✕</button>
     <button type="button" class="lightbox__nav lightbox__nav--prev" id="lightbox-prev" aria-label="Previous preview">‹</button>
     <figure class="lightbox__figure">
-      <img class="lightbox__img" id="lightbox-img" src="./preview.png" alt="Expanded macup screenshot">
+      <img class="lightbox__img" id="lightbox-img" src="./preview.png?v=6.2.0" alt="Expanded macup screenshot">
       <figcaption class="lightbox__caption" id="lightbox-caption"></figcaption>
     </figure>
     <button type="button" class="lightbox__nav lightbox__nav--next" id="lightbox-next" aria-label="Next preview">›</button>
   </div>
 
-  <script type="module" src="./app.js?v=6.1.2"></script>
+  <!-- Interactive Release Spotlight & Productivity Impact Modal (Native <dialog>) -->
+  <dialog class="release-dialog" id="release-dialog" closedby="any" aria-labelledby="release-dialog-title">
+    <div class="rel-shell">
+      <div class="rel-grab" id="rel-grab" aria-hidden="true"><span></span></div>
+
+      <header class="rel-head" id="rel-head">
+        <div class="rel-head__copy">
+          <div class="rel-head__meta">
+            <span class="rel-ver-badge">v6.2.0</span>
+            <span class="rel-head__date">Latest Release · Dec 7, 2026</span>
+          </div>
+          <h1 class="rel-head__title" id="release-dialog-title">What’s new in macup 6.2</h1>
+        </div>
+        <button type="button" class="rel-close" id="release-close" aria-label="Close release summary" autofocus>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </header>
+
+      <div class="rel-body">
+        <dl class="rel-stats" aria-label="v6.2.0 highlights">
+          <div class="rel-stat">
+            <dt class="rel-stat__val">65 providers</dt>
+            <dd class="rel-stat__label">22 core + 43 auto-detected</dd>
+          </div>
+          <div class="rel-stat">
+            <dt class="rel-stat__val">0 MB · 0 popups</dt>
+            <dd class="rel-stat__label">idle RAM &amp; macOS privacy prompts</dd>
+          </div>
+          <div class="rel-stat">
+            <dt class="rel-stat__val">Up to 3 tries</dt>
+            <dd class="rel-stat__label">auto-retry + shared offline wait</dd>
+          </div>
+        </dl>
+
+        <div class="rel-tabs" role="tablist" aria-label="Release productivity pillars" id="rel-tabs">
+          <span class="rel-tabs__thumb" id="rel-tabs-thumb" aria-hidden="true"></span>
+          <button type="button" class="rel-tab" role="tab" id="rel-tab-providers" aria-selected="true" data-pillar="providers">
+            <svg class="rel-tab__icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+            <span>65 Providers</span>
+          </button>
+          <button type="button" class="rel-tab" role="tab" id="rel-tab-net" aria-selected="false" data-pillar="net" tabindex="-1">
+            <svg class="rel-tab__icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1" fill="currentColor"/></svg>
+            <span>Net Recovery</span>
+          </button>
+          <button type="button" class="rel-tab" role="tab" id="rel-tab-corp" aria-selected="false" data-pillar="corp" tabindex="-1">
+            <svg class="rel-tab__icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>
+            <span>Work Macs</span>
+          </button>
+          <button type="button" class="rel-tab" role="tab" id="rel-tab-tui" aria-selected="false" data-pillar="tui" tabindex="-1">
+            <svg class="rel-tab__icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
+            <span>TUI &amp; CLI</span>
+          </button>
+        </div>
+
+        <div class="rel-panel" id="rel-panel" role="tabpanel" aria-labelledby="rel-tab-providers">
+          <p class="rel-summary" id="rel-summary">22 core providers and 43 auto-detected ecosystems. Optional tools activate only when installed.</p>
+
+          <div class="rel-compare">
+            <div class="rel-compare__col rel-compare__col--before">
+              <span class="rel-compare__tag">Before</span>
+              <p class="rel-compare__text" id="rel-before">Running separate commands for Python, Node, JVM, Ruby, Kubernetes, and editor tools.</p>
+            </div>
+            <span class="rel-compare__arrow" aria-hidden="true">→</span>
+            <div class="rel-compare__col rel-compare__col--now">
+              <span class="rel-compare__tag">Now in v6.2</span>
+              <p class="rel-compare__text" id="rel-now">One run auto-detects 43 extra ecosystems via fast file checks, grouped into safe-anytime, idle-only, and manual-only tiers.</p>
+            </div>
+          </div>
+
+          <ul class="rel-list" id="rel-list">
+            <li class="rel-item"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>New ecosystems:</strong> JS/Node, Python, JVM, Ruby, .NET, Elixir, Haskell, Julia, OCaml, Lean, Zig, Cloud/K8s, Kiro, Positron &amp; Claude Code without Homebrew.</span></li>
+            <li class="rel-item"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Autopilot tiers:</strong> <code>12 safe-anytime</code>, <code>29 idle-only</code>, and <code>24 manual-only</code> steps, with a 15-minute step timeout in Autopilot.</span></li>
+            <li class="rel-item"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Provider list:</strong> Run <code>macup providers</code> to list all tools and tiers, or <code>--active</code> for installed tools only.</span></li>
+          </ul>
+
+          <div class="rel-action-row">
+            <button type="button" class="rel-try-chip" id="rel-try-chip" aria-label="Copy example command">
+              <span class="rel-try-chip__badge">Try</span>
+              <span class="rel-try-chip__prompt" aria-hidden="true">$</span>
+              <code class="rel-try-chip__cmd" id="rel-try-cmd">macup providers --active</code>
+              <span class="rel-try-chip__state" aria-hidden="true">
+                <svg class="rel-try-chip__icon--idle" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                <svg class="rel-try-chip__icon--done" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+              </span>
+            </button>
+            <a class="rel-docs-link" id="rel-docs-link" href="./docs/#ecosystems">
+              <span>View all 65 providers</span><span class="rel-docs-link__arrow" aria-hidden="true">→</span>
+            </a>
+          </div>
+        </div>
+      </div>
+
+      <footer class="rel-foot">
+        <div class="rel-upgrade-pill">
+          <code class="rel-upgrade-pill__cmd" data-raw-cmd="brew upgrade --cask macup"><span class="tok-prompt" aria-hidden="true">$</span><span class="tok-cmd">brew</span> <span class="tok-sub">upgrade</span> <span class="tok-flag">--cask</span> <span class="tok-str">macup</span></code>
+          <button type="button" class="rel-copy-btn" id="rel-copy-upgrade" aria-label="Copy upgrade command">
+            <span class="rel-copy-btn__state rel-copy-btn__state--idle">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span>Copy</span>
+            </span>
+            <span class="rel-copy-btn__state rel-copy-btn__state--done">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+              <span>Copied</span>
+            </span>
+          </button>
+        </div>
+
+        <a class="rel-changelog-link" href="./changelog/#v6.2.0">
+          <span>Full changelog</span><span class="rel-changelog-link__arrow" aria-hidden="true">→</span>
+        </a>
+      </footer>
+
+      <span class="sr-only" id="rel-live" aria-live="polite"></span>
+    </div>
+  </dialog>
+
+  <script type="module" src="./app.js?v=6.2.0-2"></script>
   <script data-goatcounter="https://macup.goatcounter.com/count" async src="https://gc.zgo.at/count.v5.js" crossorigin="anonymous" integrity="sha384-atnOLvQb9t+jTSipvd75X2yginT4PjVbqDdlJAmxMm+wYElFmeR6EmLP5bYeoRVQ"></script>
 </body>
 </html>

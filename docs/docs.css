@@ -676,6 +676,11 @@ html.page-scroll body {
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
 }
+.doc-strip-2 > div {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
 
 .doc-strip__kicker {
   font-family: var(--font-mono);
@@ -696,6 +701,18 @@ html.page-scroll body {
   font-weight: 600;
   color: var(--text);
   letter-spacing: -0.01em;
+}
+.doc-strip__title--icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.doc-strip__icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  color: var(--accent);
+  opacity: 0.92;
 }
 .doc-strip__desc {
   margin: 0;
