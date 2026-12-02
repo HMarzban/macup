@@ -129,6 +129,7 @@ type Problem struct {
 	StepID   string `json:"step_id"`
 	StepName string `json:"step_name"`
 	Message  string `json:"message"`
+	Category string `json:"category,omitempty"` // "" | "network"
 }
 
 type HealthEntry struct {
@@ -186,6 +187,8 @@ type StepRecord struct {
 	EstSec         int             `json:"est_sec,omitempty"`
 	StartedAt      time.Time       `json:"started_at,omitempty"`
 	FinishedAt     time.Time       `json:"finished_at,omitempty"`
+	PendingUpdates int             `json:"pending_updates,omitempty"`
+	Retries        int             `json:"retries,omitempty"`
 	Changes        []Change        `json:"changes,omitempty"`
 	Current        []CurrentItem   `json:"current,omitempty"`
 	Problems       []Problem       `json:"problems,omitempty"`

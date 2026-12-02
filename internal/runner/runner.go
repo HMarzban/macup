@@ -49,24 +49,45 @@ type Runner interface {
 	BaseEnv() []string
 }
 
+type lookCacheEntry struct {
+	path string
+	err  error
+}
+
 // ExecRunner executes real OS subprocesses with process-group isolation (Setpgid),
 // clean cancellation (SIGTERM -> SIGKILL to -pgid), and streaming line callbacks.
 type ExecRunner struct {
-	mu      sync.RWMutex
-	baseEnv []string
+	mu            sync.RWMutex
+	baseEnv       []string
+	hasBasePath   bool
+	basePathVal   string
+	cachedPathVal string
+	pathDirs      []string
+	lookCache     map[string]lookCacheEntry
 }
 
 func NewExecRunner(baseEnv []string) *ExecRunner {
 	if baseEnv == nil {
 		baseEnv = os.Environ()
 	}
-	return &ExecRunner{baseEnv: baseEnv}
+	r := &ExecRunner{}
+	r.SetBaseEnv(baseEnv)
+	return r
 }
 
 func (r *ExecRunner) SetBaseEnv(env []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.baseEnv = append([]string(nil), env...)
+	r.basePathVal, r.hasBasePath = envLookup(r.baseEnv, "PATH")
+	r.cachedPathVal = ""
+	r.pathDirs = nil
+	r.lookCache = nil
+	if r.hasBasePath {
+		r.cachedPathVal = r.basePathVal
+		r.pathDirs = parseAbsPathDirs(r.basePathVal)
+		r.lookCache = make(map[string]lookCacheEntry)
+	}
 }
 
 func (r *ExecRunner) BaseEnv() []string {
@@ -75,15 +96,61 @@ func (r *ExecRunner) BaseEnv() []string {
 	return append([]string(nil), r.baseEnv...)
 }
 
-func (r *ExecRunner) LookPath(file string) (string, error) {
-	// Search PATH from baseEnv first so Homebrew/cargo/bun/local bins are respected.
-	pathVal := envGet(r.BaseEnv(), "PATH")
-	if pathVal != "" {
-		if p, err := lookPathIn(file, pathVal); err == nil {
-			return p, nil
-		}
+func (r *ExecRunner) currentPathLocked() string {
+	if r.hasBasePath {
+		return r.basePathVal
 	}
-	return exec.LookPath(file)
+	return os.Getenv("PATH")
+}
+
+func (r *ExecRunner) LookPath(file string) (string, error) {
+	if file == "" {
+		return "", exec.ErrNotFound
+	}
+	if strings.Contains(file, "/") {
+		if !filepath.IsAbs(file) {
+			return "", exec.ErrNotFound
+		}
+		if info, err := os.Stat(file); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return file, nil
+		}
+		return "", exec.ErrNotFound
+	}
+
+	var dirs []string
+	r.mu.RLock()
+	pathVal := r.currentPathLocked()
+	if r.lookCache != nil && r.cachedPathVal == pathVal {
+		if entry, ok := r.lookCache[file]; ok {
+			r.mu.RUnlock()
+			return entry.path, entry.err
+		}
+		dirs = r.pathDirs
+		r.mu.RUnlock()
+	} else {
+		r.mu.RUnlock()
+		r.mu.Lock()
+		pathVal = r.currentPathLocked()
+		if r.lookCache == nil || r.cachedPathVal != pathVal {
+			r.cachedPathVal = pathVal
+			r.pathDirs = parseAbsPathDirs(pathVal)
+			r.lookCache = make(map[string]lookCacheEntry)
+		}
+		if entry, ok := r.lookCache[file]; ok {
+			r.mu.Unlock()
+			return entry.path, entry.err
+		}
+		dirs = r.pathDirs
+		r.mu.Unlock()
+	}
+
+	p, err := lookPathInDirs(file, dirs)
+	r.mu.Lock()
+	if r.lookCache != nil && r.cachedPathVal == pathVal {
+		r.lookCache[file] = lookCacheEntry{path: p, err: err}
+	}
+	r.mu.Unlock()
+	return p, err
 }
 
 func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
@@ -317,21 +384,39 @@ func mergeEnv(base, add, remove []string) []string {
 	return out
 }
 
-func envGet(env []string, key string) string {
+func envLookup(env []string, key string) (string, bool) {
 	prefix := key + "="
 	for i := len(env) - 1; i >= 0; i-- {
 		if strings.HasPrefix(env[i], prefix) {
-			return strings.TrimPrefix(env[i], prefix)
+			return strings.TrimPrefix(env[i], prefix), true
 		}
 	}
-	return ""
+	return "", false
 }
 
-func lookPathIn(file, pathVal string) (string, error) {
-	for _, dir := range strings.Split(pathVal, ":") {
+func parseAbsPathDirs(pathVal string) []string {
+	if pathVal == "" {
+		return nil
+	}
+	parts := strings.Split(pathVal, ":")
+	seen := make(map[string]struct{}, len(parts))
+	dirs := make([]string, 0, len(parts))
+	for _, dir := range parts {
 		if dir == "" || !filepath.IsAbs(dir) {
 			continue
 		}
+		cleaned := filepath.Clean(dir)
+		if _, dup := seen[cleaned]; dup {
+			continue
+		}
+		seen[cleaned] = struct{}{}
+		dirs = append(dirs, cleaned)
+	}
+	return dirs
+}
+
+func lookPathInDirs(file string, dirs []string) (string, error) {
+	for _, dir := range dirs {
 		full := filepath.Join(dir, file)
 		if info, err := os.Stat(full); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
 			return full, nil
@@ -340,13 +425,73 @@ func lookPathIn(file, pathVal string) (string, error) {
 	return "", exec.ErrNotFound
 }
 
-var (
-	noiseLineRe = regexp.MustCompile(`^[#=O\s-]*[0-9.]+%$|^#+$`)
-)
+func isSafeOwnedDir(info os.FileInfo) bool {
+	if info == nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return false
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Getuid()
+}
 
-// CleanActivityLine strips all ANSI/CSI/OSC/DCS/C0/C1 control sequences and brew/check noise prefixes.
+func tryCreateTempWorkDir(tmp string) string {
+	if tmp == "" {
+		return ""
+	}
+	cleanTmp := filepath.Clean(tmp)
+	info, err := os.Lstat(cleanTmp)
+	if err != nil || !isSafeOwnedDir(info) {
+		return ""
+	}
+	d, err := os.MkdirTemp(cleanTmp, "macup-cwd-")
+	if err != nil {
+		return ""
+	}
+	if err := os.Chmod(d, 0o700); err != nil {
+		_ = os.RemoveAll(d)
+		return ""
+	}
+	di, err := os.Lstat(d)
+	if err != nil || !isSafeOwnedDir(di) {
+		_ = os.RemoveAll(d)
+		return ""
+	}
+	return d
+}
+
+// PrepareNeutralWorkDir returns a clean, user-owned 0700 working directory so
+// subprocesses (pip, npm, composer, bundler, etc.) never inherit project files
+// from an arbitrary caller CWD.
+func PrepareNeutralWorkDir(fallbackStateDir string) (dir string, cleanup func()) {
+	noop := func() {}
+	if d := tryCreateTempWorkDir(strings.TrimSpace(os.TempDir())); d != "" {
+		return d, func() { _ = os.RemoveAll(d) }
+	}
+	if fallbackStateDir == "" {
+		return "", noop
+	}
+	d := filepath.Join(filepath.Clean(fallbackStateDir), "cwd")
+	if info, err := os.Lstat(d); err == nil && (info.Mode()&os.ModeSymlink != 0 || !info.IsDir()) {
+		return "", noop
+	}
+	if err := os.MkdirAll(d, 0o700); err != nil {
+		return "", noop
+	}
+	if info, err := os.Lstat(d); err == nil && isSafeOwnedDir(info) {
+		return d, noop
+	}
+	return "", noop
+}
+
+var noiseLineRe = regexp.MustCompile(`^[#=O\s-]*[0-9.]+%$|^#+$`)
+
+// CleanActivityLine redacts secrets, strips all ANSI/CSI/OSC/DCS/C0/C1 control sequences
+// and brew/check noise prefixes, and bounds output to 160 runes.
 func CleanActivityLine(s string) string {
-	s = ansi.Strip(s)
+	redacted := RedactSecrets(s)
+	s = ansi.Strip(redacted)
 	s = strings.Map(func(r rune) rune {
 		if r == '\t' {
 			return ' '
@@ -360,6 +505,10 @@ func CleanActivityLine(s string) string {
 		}
 		return r
 	}, s)
+	if s != redacted {
+		// Re-run secret scrubbing if ANSI/control stripping unmasked adjacent token boundaries.
+		s = RedactSecrets(s)
+	}
 	s = strings.TrimSpace(s)
 	if s == "" || noiseLineRe.MatchString(s) {
 		return ""
@@ -371,4 +520,9 @@ func CleanActivityLine(s string) string {
 		s = string(runes[:160])
 	}
 	return s
+}
+
+// ShellQuote wraps s in POSIX single quotes so $(...), `...`, and $VAR never expand.
+func ShellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
 }

@@ -177,19 +177,12 @@ func (s *Store) SaveRun(rec *RunRecord, summaryASCII, fullASCII, markdown string
 }
 
 func (s *Store) pruneRuns() {
-	entries, err := os.ReadDir(s.RunsDir)
-	if err != nil {
+	if s.RunsKeep <= 0 {
 		return
 	}
-	var files []string
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "macup-") && strings.HasSuffix(e.Name(), ".json") {
-			files = append(files, e.Name())
-		}
-	}
-	sort.Sort(sort.Reverse(sort.StringSlice(files)))
+	files := s.ListRunFiles()
 	for i := s.RunsKeep; i < len(files); i++ {
-		_ = os.Remove(filepath.Join(s.RunsDir, files[i]))
+		_ = os.Remove(files[i])
 	}
 }
 
@@ -272,6 +265,48 @@ var defaultStepPriors = map[string]int{
 	"shell-plugins":     4,
 	"tmux-plugins":      3,
 	"editor-extensions": 10,
+	"nvim-lazy":         8,
+	"pnpm-global":       6,
+	"yarn-global":       6,
+	"gh-extensions":     5,
+	"composer-global":   8,
+	"asdf":              6,
+	"mise":              8,
+	"deno-self":         5,
+	"flutter":           25,
+	"agy-cli":           5,
+	"gcloud":            20,
+	"npm-global":        8,
+	"fnm":               8,
+	"volta":             6,
+	"uv-python":         8,
+	"poetry":            6,
+	"pdm":               6,
+	"pixi":              8,
+	"conda":             20,
+	"pyenv":             4,
+	"sdkman":            10,
+	"coursier":          10,
+	"jbang":             6,
+	"rbenv":             4,
+	"ruby-gems":         12,
+	"dotnet-tools":      10,
+	"elixir-mix":        6,
+	"ghcup":             12,
+	"juliaup":           10,
+	"opam":              18,
+	"elan":              10,
+	"zvm":               8,
+	"proto":             8,
+	"krew":              8,
+	"helm-plugins":      5,
+	"azure-cli":         18,
+	"cocoapods":         10,
+	"nix-profile":       20,
+	"macports":          30,
+	"tldr":              3,
+	"chezmoi-self":      5,
+	"vim-plug":          6,
 	"macos-updates":     8,
 	"mas":               20,
 	"apps-audit":        4,
@@ -398,29 +433,32 @@ func WriteAtomic(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	tmp := f.Name()
+	closed, committed := false, false
+	defer func() {
+		if !closed {
+			_ = f.Close()
+		}
+		if !committed {
+			_ = os.Remove(tmp)
+		}
+	}()
 	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
 		return err
 	}
 	if err := f.Chmod(perm); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
 		return err
 	}
 	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
 		return err
 	}
+	closed = true
 	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
 		return err
 	}
+	committed = true
 	return nil
 }
 

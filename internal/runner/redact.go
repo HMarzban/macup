@@ -8,84 +8,75 @@ var secretRedactors = []struct {
 	re   *regexp.Regexp
 	repl string
 }{
-	// HTTP Authorization headers (Bearer / Basic / token, optional quotes)
+	// 1. HTTP Authorization headers (Bearer / Basic / token, optional quotes)
 	{
 		re:   regexp.MustCompile(`(?i)(authorization\s*[:=]\s*["']?(?:bearer|basic|token)\s+)[^\s'",;]+`),
 		repl: `${1}[REDACTED]`,
 	},
-	// Standalone Bearer / Basic credentials
+	// 2. Standalone Bearer / Basic credentials
 	{
 		re:   regexp.MustCompile(`(?i)\b((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{16,}`),
 		repl: `${1}[REDACTED]`,
 	},
-	// URL embedded credentials: scheme://user:secret@host or scheme://token@host
+	// 3. URL embedded credentials: scheme://user:secret@host or scheme://:secret@host
 	{
-		re:   regexp.MustCompile(`((?:https?|git|ssh|socks5h?)://[^/\s:@]+:)[^/\s@]+(@)`),
+		re:   regexp.MustCompile(`((?:https?|ftp|git|ssh|oci|socks5h?)://[^/\s:@]*:)[^/\s@]+(@)`),
 		repl: `${1}[REDACTED]${2}`,
 	},
+	// 4. URL embedded single token: scheme://token@host
 	{
-		re:   regexp.MustCompile(`((?:https?|git|socks5h?)://)[A-Za-z0-9._~-]{20,}(@)`),
+		re:   regexp.MustCompile(`((?:https?|ftp|git|oci|socks5h?)://)[A-Za-z0-9._~-]{20,}(@)`),
 		repl: `${1}[REDACTED]${2}`,
 	},
-	// URL query string secrets (?token=..., &api_key=..., &X-Amz-Signature=..., etc.)
+	// 5. URL query string secrets (?token=..., &api_key=..., &X-Amz-Signature=..., etc.)
 	{
 		re:   regexp.MustCompile(`(?i)([?&](?:token|access_token|api_key|apikey|private_token|secret|sig|x-amz-signature|x-amz-security-token)=)[^&\s'"]+`),
 		repl: `${1}[REDACTED]`,
 	},
-	// Toolchain & CI secret env vars
-	{
-		re:   regexp.MustCompile(`(?i)\b((?:HOMEBREW_GITHUB_API_TOKEN|GITHUB_TOKEN|GH_TOKEN|NPM_TOKEN|CARGO_REGISTRY_TOKEN|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|PYPI_API_TOKEN|PRIVATE_TOKEN|MACUP_PUSHOVER_TOKEN|MACUP_PUSHOVER_USER|_authToken)\s*=\s*["']?)[^\s'"]+`),
-		repl: `${1}[REDACTED]`,
-	},
-	// Slack & Discord webhook URLs containing embedded secret tokens
+	// 6. Slack webhook URLs containing embedded secret tokens
 	{
 		re:   regexp.MustCompile(`(https?://hooks\.slack\.com/services/)[^\s'"<>]+`),
 		repl: `${1}[REDACTED_SLACK_WEBHOOK]`,
 	},
+	// 7. Discord webhook URLs containing embedded secret tokens
 	{
 		re:   regexp.MustCompile(`(https?://(?:discord\.com|discordapp\.com)/api/webhooks/[^/\s'"<>]+/)[^\s'"<>]+`),
 		repl: `${1}[REDACTED_DISCORD_WEBHOOK]`,
 	},
-	// GitHub personal/OAuth/fine-grained tokens
+	// 8. Composer JSON auth env var (may contain inner quotes, braces, and spaces)
 	{
-		re:   regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b`),
-		repl: `[REDACTED_GH_TOKEN]`,
+		re:   regexp.MustCompile(`(?i)\b(COMPOSER_AUTH\s*=\s*)(?:'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|\{[^\r\n]*\})`),
+		repl: `${1}[REDACTED]`,
 	},
-	{
-		re:   regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}\b`),
-		repl: `[REDACTED_GH_TOKEN]`,
-	},
-	// GitLab, PyPI, Supabase, Slack tokens
-	{
-		re:   regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{20,}\b`),
-		repl: `[REDACTED_GL_TOKEN]`,
-	},
-	{
-		re:   regexp.MustCompile(`\bpypi-[A-Za-z0-9_-]{20,}\b`),
-		repl: `[REDACTED_PYPI_TOKEN]`,
-	},
-	{
-		re:   regexp.MustCompile(`\bsbp_[A-Za-z0-9]{20,}\b`),
-		repl: `[REDACTED_SUPABASE_TOKEN]`,
-	},
-	{
-		re:   regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`),
-		repl: `[REDACTED_SLACK_TOKEN]`,
-	},
-	// npm granular/classic tokens
-	{
-		re:   regexp.MustCompile(`\bnpm_[A-Za-z0-9]{20,}\b`),
-		repl: `[REDACTED_NPM_TOKEN]`,
-	},
-	// Anthropic / OpenAI API keys
+	// 9. Anthropic / OpenAI API keys (run before generic env-var redactor to preserve specific tag)
 	{
 		re:   regexp.MustCompile(`\bsk-(?:ant-)?[A-Za-z0-9_-]{20,}\b`),
 		repl: `[REDACTED_API_KEY]`,
 	},
-	// AWS access key IDs (long-term AKIA & STS ASIA)
+	// 10. Generic sensitive env vars, toolchain auth keys, and secret HTTP headers
+	{
+		re:   regexp.MustCompile(`(?i)\b((?:[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|AUTH_KEY|ACCESS_KEY|SAS_TOKEN|CLIENT_SECRET|PRIVATE_TOKEN)(?:S|_[A-Z0-9_]+)*|MACUP_PUSHOVER_USER|COMPOSER_AUTH|_auth(?:Token)?|access-tokens|x-api-key|x-auth-token|private-token)\s*[:=]\s*["']?)[^\[\s'",;][^\s'",;]*`),
+		repl: `${1}[REDACTED]`,
+	},
+	// 11. GitHub personal / OAuth / fine-grained tokens
+	{
+		re:   regexp.MustCompile(`\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b`),
+		repl: `[REDACTED_GH_TOKEN]`,
+	},
+	// 12. AWS access key IDs (long-term AKIA & STS ASIA)
 	{
 		re:   regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`),
 		repl: `[REDACTED_AWS_KEY]`,
+	},
+	// 13. Azure Storage account keys and Shared Access Signatures
+	{
+		re:   regexp.MustCompile(`(?i)\b(?:(AccountKey=)[A-Za-z0-9+/=]{16,}|(SharedAccessSignature=)[^\s;"']+)`),
+		repl: `${1}${2}[REDACTED]`,
+	},
+	// 14. Provider tokens: Google OAuth (ya29.), GitLab, PyPI, Supabase, Slack, npm, RubyGems
+	{
+		re:   regexp.MustCompile(`\b(?:ya29\.[A-Za-z0-9._-]{20,}|(?:glpat-[A-Za-z0-9_-]{20,}|pypi-[A-Za-z0-9_-]{20,}|sbp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|rubygems_[a-fA-F0-9]{48})\b)`),
+		repl: `[REDACTED_TOKEN]`,
 	},
 }
 

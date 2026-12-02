@@ -89,51 +89,7 @@ func toggleRootStringList(cfgPath, key, item string, add bool) error {
 		quoted[i] = tomlQuote(entry)
 	}
 	newLine := key + " = [" + strings.Join(quoted, ", ") + "]"
-
-	lines := strings.Split(string(data), "\n")
-	// Scan ONLY the root TOML table (before the first [section] header) so we never
-	// accidentally match or append root arrays inside [schedule] or [hooks].
-	firstSection := len(lines)
-	replaceStart, replaceEnd := -1, -1
-	for i, ln := range lines {
-		trim := stripTOMLComment(strings.TrimSpace(ln))
-		if strings.HasPrefix(trim, "[") {
-			firstSection = i
-			break
-		}
-		if trim == "" {
-			continue
-		}
-		if k, rhs, ok := strings.Cut(trim, "="); ok && strings.TrimSpace(k) == key {
-			replaceStart = i
-			replaceEnd = i
-			if hasUnquotedChar(rhs, '[') && !hasUnquotedChar(rhs, ']') {
-				for j := i + 1; j < len(lines); j++ {
-					replaceEnd = j
-					if hasUnquotedChar(stripTOMLComment(lines[j]), ']') {
-						break
-					}
-				}
-			}
-			break
-		}
-	}
-
-	var outLines []string
-	if replaceStart >= 0 {
-		outLines = append(outLines, lines[:replaceStart]...)
-		outLines = append(outLines, newLine)
-		outLines = append(outLines, lines[replaceEnd+1:]...)
-	} else {
-		outLines = append(outLines, lines[:firstSection]...)
-		outLines = append(outLines, newLine)
-		if firstSection < len(lines) {
-			outLines = append(outLines, "")
-			outLines = append(outLines, lines[firstSection:]...)
-		}
-	}
-
-	return validateAndWriteTOML(cfgPath, strings.Join(outLines, "\n"))
+	return validateAndWriteTOML(cfgPath, replaceOrInsertRootKey(data, key, newLine))
 }
 
 // SetTOMLString atomically sets or inserts a root-table string key = "value"
@@ -196,38 +152,41 @@ func readOrSeedTOML(cfgPath string) ([]byte, error) {
 	return data, nil
 }
 
-func setRootTOMLRaw(cfgPath, key, rawVal string) error {
-	if !isValidTOMLKey(key) {
-		return fmt.Errorf("invalid config key %q", key)
-	}
-	data, err := readOrSeedTOML(cfgPath)
-	if err != nil {
-		return err
-	}
-	newLine := key + " = " + rawVal
+func replaceOrInsertRootKey(data []byte, key, newLine string) string {
 	lines := strings.Split(string(data), "\n")
+	// Scan ONLY the root TOML table (before the first [section] header) so we never
+	// accidentally match or append root keys inside [schedule] or [hooks].
 	firstSection := len(lines)
-	replaceIdx := -1
+	replaceStart, replaceEnd := -1, -1
 	for i, ln := range lines {
-		trim := strings.TrimSpace(ln)
+		trim := stripTOMLComment(strings.TrimSpace(ln))
 		if strings.HasPrefix(trim, "[") {
 			firstSection = i
 			break
 		}
-		if strings.HasPrefix(trim, "#") {
+		if trim == "" {
 			continue
 		}
-		if k, _, ok := strings.Cut(trim, "="); ok && strings.TrimSpace(k) == key {
-			replaceIdx = i
+		if k, rhs, ok := strings.Cut(trim, "="); ok && strings.TrimSpace(k) == key {
+			replaceStart = i
+			replaceEnd = i
+			if hasUnquotedChar(rhs, '[') && !hasUnquotedChar(rhs, ']') {
+				for j := i + 1; j < len(lines); j++ {
+					replaceEnd = j
+					if hasUnquotedChar(stripTOMLComment(lines[j]), ']') {
+						break
+					}
+				}
+			}
 			break
 		}
 	}
 
 	var outLines []string
-	if replaceIdx >= 0 {
-		outLines = append(outLines, lines[:replaceIdx]...)
+	if replaceStart >= 0 {
+		outLines = append(outLines, lines[:replaceStart]...)
 		outLines = append(outLines, newLine)
-		outLines = append(outLines, lines[replaceIdx+1:]...)
+		outLines = append(outLines, lines[replaceEnd+1:]...)
 	} else {
 		outLines = append(outLines, lines[:firstSection]...)
 		outLines = append(outLines, newLine)
@@ -236,7 +195,18 @@ func setRootTOMLRaw(cfgPath, key, rawVal string) error {
 			outLines = append(outLines, lines[firstSection:]...)
 		}
 	}
-	return validateAndWriteTOML(cfgPath, strings.Join(outLines, "\n"))
+	return strings.Join(outLines, "\n")
+}
+
+func setRootTOMLRaw(cfgPath, key, rawVal string) error {
+	if !isValidTOMLKey(key) {
+		return fmt.Errorf("invalid config key %q", key)
+	}
+	data, err := readOrSeedTOML(cfgPath)
+	if err != nil {
+		return err
+	}
+	return validateAndWriteTOML(cfgPath, replaceOrInsertRootKey(data, key, key+" = "+rawVal))
 }
 
 func setSectionTOMLRaw(cfgPath, section, key, rawVal string) error {
@@ -338,41 +308,7 @@ func tomlQuote(s string) string {
 	return b.String()
 }
 
-func stripTOMLComment(s string) string {
-	inDouble, inSingle, esc := false, false, false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if esc {
-			esc = false
-			continue
-		}
-		if inDouble {
-			if c == '\\' {
-				esc = true
-			} else if c == '"' {
-				inDouble = false
-			}
-			continue
-		}
-		if inSingle {
-			if c == '\'' {
-				inSingle = false
-			}
-			continue
-		}
-		switch c {
-		case '"':
-			inDouble = true
-		case '\'':
-			inSingle = true
-		case '#':
-			return strings.TrimSpace(s[:i])
-		}
-	}
-	return strings.TrimSpace(s)
-}
-
-func hasUnquotedChar(s string, target byte) bool {
+func indexUnquotedByte(s string, target byte) int {
 	inDouble, inSingle, esc := false, false, false
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -400,10 +336,21 @@ func hasUnquotedChar(s string, target byte) bool {
 		case '\'':
 			inSingle = true
 		case target:
-			return true
+			return i
 		}
 	}
-	return false
+	return -1
+}
+
+func stripTOMLComment(s string) string {
+	if idx := indexUnquotedByte(s, '#'); idx >= 0 {
+		return strings.TrimSpace(s[:idx])
+	}
+	return strings.TrimSpace(s)
+}
+
+func hasUnquotedChar(s string, target byte) bool {
+	return indexUnquotedByte(s, target) >= 0
 }
 
 func validateAndWriteTOML(cfgPath, out string) error {
@@ -420,37 +367,41 @@ func validateAndWriteTOML(cfgPath, out string) error {
 		return err
 	}
 	tmpName := tmpFile.Name()
+	closed, committed := false, false
+	defer func() {
+		if !closed {
+			_ = tmpFile.Close()
+		}
+		if !committed {
+			_ = os.Remove(tmpName)
+		}
+	}()
 	if _, err := tmpFile.WriteString(out); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpName)
 		return err
 	}
 	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpName)
 		return err
 	}
 	if err := tmpFile.Sync(); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpName)
 		return err
 	}
+	closed = true
 	if err := tmpFile.Close(); err != nil {
-		_ = os.Remove(tmpName)
 		return err
 	}
 	if err := os.Rename(tmpName, cfgPath); err != nil {
-		_ = os.Remove(tmpName)
 		return err
 	}
+	committed = true
 	return nil
 }
 
 // DefaultTOML returns a documented starter configuration file.
 func DefaultTOML() string {
 	return `# macup configuration (~/.config/macup/config.toml)
-# Auto-discovers apps, Homebrew formulae/casks, App Store apps,
-# Go binaries in $GOBIN, and Node/Python/Rust/editor/shell ecosystems automatically.
+# Auto-discovers apps, Homebrew/Workbrew/MacPorts/Nix, App Store apps,
+# Go binaries in $GOBIN, and 65 core + auto-detected JS/TS, Python, JVM,
+# Rust, Ruby, .NET, systems, cloud/K8s, editor, and shell ecosystems.
 # Edit below to customize policies or add bespoke custom steps.
 
 # ---- Policies ----
@@ -458,19 +409,24 @@ node_channel = "lts"               # "lts" | "current"
 nvm_prune_old = false              # true = prune superseded patch Node installs (keeps newest per major)
 greedy_casks = "auto-updates"      # "auto-updates" (skips :latest font loops) | "all" | "none"
 update_rust = true
-update_uv_tools = true
+update_uv_tools = true             # core uv tools ('uv tool upgrade --all'); uv self/managed Pythons is under auto_discover_ecosystems
 update_pipx = true
 update_bun = true
 update_go_tools = true
-update_omz = true
-update_editor_extensions = true    # auto-detects code, cursor, windsurf, antigravity, codium
+update_omz = true                  # shell-plugins step: oh-my-zsh, prezto, antidote, sheldon, fisher, oh-my-fish
+update_editor_extensions = true    # auto-detects VS Code/Insiders, Cursor, Windsurf, Antigravity, VSCodium, Kiro, Positron
 update_mas = true
 update_mas_xcode = false           # set true to also upgrade Xcode via App Store
+update_macports = false            # opt-in (default false): MacPorts (/opt/local/bin/port, root-owned check, interactive sudo only)
 report_macos = true                # report-only, never installs OS updates
 install_macos_clt = false          # opt-in: install rebootless Xcode Command Line Tools interactively
 audit_unmanaged_apps = true        # scan /Applications for apps outside Brew/MAS
 check_sparkle_updates = true       # query Sparkle/Electron feeds for unmanaged apps
-auto_discover_ecosystems = true    # auto-activates pnpm, yarn, composer, gh ext, mise, asdf, deno, flutter, gcloud, lazy.nvim
+auto_discover_ecosystems = true    # zero-fork auto-detection (dormant unless user-installed; skips SIP & Brew/wrapper binaries):
+#   JS/TS: fnm, volta (global packages only), npm/pnpm/yarn globals, deno
+#   Python: uv-python (uv self-update & managed Pythons), poetry, pdm, pixi, conda/mamba (base manager only), pyenv
+#   JVM/Systems/Polyglot: sdkman, coursier, jbang, rbenv, rubygems, dotnet, mix, composer, flutter, ghcup, juliaup, opam, elan, zvm, mise, asdf, proto
+#   Cloud/K8s/Pkg/Editors: nix profile, macports (opt-in: update_macports = true), gh ext, gcloud, az ext, krew, helm, cocoapods, agy, tldr, chezmoi, lazy.nvim, vim-plug, tmux
 skip_docker = false
 container_filter = ""              # optional Docker container name filter to ensure running (e.g. "myproj_")
 expected_containers = 0            # 0 = require every existing matching container to be running
@@ -493,7 +449,7 @@ brand_icon = "sparkle"             # "sparkle" | "bolt" | "rocket" | "fire" | "a
 prefer_touchid = true              # Touch ID first, password fallback (offers 1-key setup if not yet enabled)
 defer_running_apps = true          # pre-fetch & defer open GUI casks instead of killing active apps mid-run
 defer_major_casks = false          # true = defer major-version GUI casks (possible breaking/paid upgrades) for manual review
-auto_retry_transient = true        # auto-retry transient network/HTTP/lock errors once with backoff
+auto_retry_transient = true        # auto-retry transient network/HTTP/lock errors with jittered backoff & offline route-recovery wait
 auto_remove_orphans = false        # true = run 'brew autoremove' during housekeeping
 auto_exit = false                  # true = exit immediately after live run instead of opening interactive report
 notify = true                      # macOS Notification Center alerts
@@ -536,15 +492,16 @@ on_failure = ""                    # shell command executed when any step fails
 webhook_url = ""                   # optional HTTPS POST summary URL (https:// only)
 webhook_format = "auto"            # "auto" | "json" | "slack" | "discord" | "ntfy" | "pushover"
 
-# ---- Custom Steps (add any future bespoke CLI or git repo here) ----
+# ---- Custom Steps (interactive-only; never run in background Autopilot) ----
 # [[custom_steps]]
 # id = "my-cli"
 # name = "My Custom CLI"
 # lane = "toolchains"              # brew | toolchains | system | services
-# requires = ["my-cli"]            # optional zero-fork PATH prerequisites
-# interval = "7d"                  # optional minimum cadence (e.g. "24h", "7d")
-# check_cmd = "command -v my-cli"
-# version_cmd = "my-cli --version"
+# requires = ["my-cli"]            # optional zero-fork PATH binary prerequisites (all must exist)
+# interval = "7d"                  # optional minimum cadence between runs (e.g. "30m", "24h", "7d", "2w")
+# dir = "~"                        # optional working directory (supports ~/; omit to preserve caller CWD)
+# check_cmd = "command -v my-cli"  # optional shell probe (activates step only if exit 0)
+# version_cmd = "my-cli --version" # optional before/after version probe
 # update_cmd = "my-cli self-update"
 # fix_hint = "my-cli self-update"
 # timeout_sec = 120

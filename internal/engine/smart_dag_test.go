@@ -252,7 +252,7 @@ func TestSharedStateDeferredKindIsolation(t *testing.T) {
 	if !sh.IsDeferred("formula", "cursor") {
 		t.Fatalf("expected formula cursor deferred")
 	}
-	if sh.IsDeferred("cask", "cursor") || sh.IsDeferredCask("cursor") {
+	if sh.IsDeferred("cask", "cursor") {
 		t.Fatalf("formula deferral must not collide with cask token of same name")
 	}
 	if sh.DeferredCount() != 1 {

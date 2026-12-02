@@ -24,14 +24,16 @@ type PlanFingerprint struct {
 // PrefetchPlan persists fingerprinted Brew, UnmanagedApps, and macOS scan results in
 // ~/.local/share/macup/plan.json so interactive `macup` skips redundant network work safely.
 type PrefetchPlan struct {
-	SchemaVersion int             `json:"schema_version"`
-	GeneratedAt   time.Time       `json:"generated_at"`
-	Fingerprint   PlanFingerprint `json:"fingerprint"`
-	BrewOutdated  json.RawMessage `json:"brew_outdated,omitempty"`
-	Fetched       map[string]bool `json:"fetched,omitempty"` // "formula:<name>" or "cask:<token>"
-	UnmanagedApps []UnmanagedApp  `json:"unmanaged_apps,omitempty"`
-	MacOSChecked  bool            `json:"macos_checked,omitempty"`
-	MacOSUpdates  []MacOSUpdate   `json:"macos_updates,omitempty"`
+	SchemaVersion  int             `json:"schema_version"`
+	GeneratedAt    time.Time       `json:"generated_at"`
+	Fingerprint    PlanFingerprint `json:"fingerprint"`
+	BrewOutdated   json.RawMessage `json:"brew_outdated,omitempty"`
+	Fetched        map[string]bool `json:"fetched,omitempty"` // "formula:<name>" or "cask:<token>"
+	UnmanagedApps  []UnmanagedApp  `json:"unmanaged_apps,omitempty"`
+	MacOSChecked   bool            `json:"macos_checked,omitempty"`
+	MacOSUpdates   []MacOSUpdate   `json:"macos_updates,omitempty"`
+	NetworkAborted bool            `json:"-"` // in-memory only: true if prefetch aborted on mid-run outage/captive portal
+	CaptivePortal  bool            `json:"-"` // in-memory only: true if a captive portal tripped during prefetch
 }
 
 // IsBrewFresh reports whether the Homebrew portion of plan is within maxAge and matches current mtimes & config.

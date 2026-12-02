@@ -35,6 +35,9 @@ jobs:
             exit 1
           fi
 
+      - name: Check Go file LOC (< 1,000)
+        run: make loc-check
+
       - name: Static analysis (go vet)
         run: go vet ./...
 

@@ -2,9 +2,9 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -14,6 +14,8 @@ import (
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 )
+
+const defaultSafeModeStepTimeout = 15 * time.Minute
 
 // EventKind identifies real-time UI/telemetry events emitted by the DAG engine.
 type EventKind int
@@ -25,191 +27,31 @@ const (
 	EventStepLog
 	EventStepDone
 	EventRunDone
+	EventNetworkState
 )
 
 type Progress struct {
-	Current int
-	Total   int
-	Label   string
-	Active  []string // currently running sub-items (e.g. concurrent downloads)
+	Current  int
+	Total    int
+	Retrying int
+	Label    string
+	Active   []string // currently running sub-items (e.g. concurrent downloads)
 }
 
 type Event struct {
-	Kind     EventKind
-	StepID   string
-	Activity string
-	LogLine  string
-	Progress *Progress
-	Record   *state.StepRecord
-	Run      *state.RunRecord
-}
-
-// SharedState lets earlier DAG nodes publish structured facts (e.g. outdated Homebrew
-// casks, already-upgraded packages for deduplication, discovered unmanaged apps)
-// to downstream nodes safely.
-type SharedState struct {
-	mu               sync.RWMutex
-	OutdatedCasks    map[string]bool
-	OutdatedFormula  map[string]bool
-	UpgradedBrew     map[string]bool // formulae/casks upgraded in brew-upgrade (dedup supabase/claude)
-	DeferredCasks    map[string]bool // casks safely deferred (running GUI app / sudo / non-pure-app)
-	DeferredFormulae map[string]bool // formulae safely deferred (major bump / critical runtime / policy)
-	RolledBack       []string        // packages auto-rolled back after verification failure
-	DockerUp         bool
-	MacOSUpdates     []state.MacOSUpdate
-	UnmanagedApps    []state.UnmanagedApp
-	BrewPrefix       string
-	BrewBin          string
-	Extra            map[string]string
-}
-
-func NewSharedState() *SharedState {
-	return &SharedState{
-		OutdatedCasks:    make(map[string]bool),
-		OutdatedFormula:  make(map[string]bool),
-		UpgradedBrew:     make(map[string]bool),
-		DeferredCasks:    make(map[string]bool),
-		DeferredFormulae: make(map[string]bool),
-		Extra:            make(map[string]string),
-	}
-}
-
-// MarkDeferred records a deferred package cleanly partitioned by kind ("formula" vs "cask")
-// so a formula and cask sharing the same token name never collide.
-func (s *SharedState) MarkDeferred(kind, name string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	low := strings.ToLower(strings.TrimSpace(name))
-	if low == "" {
-		return
-	}
-	if strings.EqualFold(strings.TrimSpace(kind), "formula") {
-		if s.DeferredFormulae == nil {
-			s.DeferredFormulae = make(map[string]bool)
-		}
-		s.DeferredFormulae[low] = true
-		return
-	}
-	if s.DeferredCasks == nil {
-		s.DeferredCasks = make(map[string]bool)
-	}
-	s.DeferredCasks[low] = true
-}
-
-// IsDeferred reports whether a package of the given kind ("formula" or "cask") was deferred.
-func (s *SharedState) IsDeferred(kind, name string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	low := strings.ToLower(strings.TrimSpace(name))
-	if strings.EqualFold(strings.TrimSpace(kind), "formula") {
-		return s.DeferredFormulae[low]
-	}
-	return s.DeferredCasks[low]
-}
-
-func (s *SharedState) MarkDeferredCask(name string) {
-	s.MarkDeferred("cask", name)
-}
-
-func (s *SharedState) IsDeferredCask(name string) bool {
-	return s.IsDeferred("cask", name)
-}
-
-func (s *SharedState) DeferredCount() int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return len(s.DeferredCasks) + len(s.DeferredFormulae)
-}
-
-func (s *SharedState) RecordRolledBack(name string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.RolledBack = append(s.RolledBack, name)
-}
-
-func (s *SharedState) GetRolledBack() []string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return append([]string(nil), s.RolledBack...)
-}
-
-func (s *SharedState) SetOutdated(formulae, casks []string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.OutdatedFormula = make(map[string]bool, len(formulae))
-	for _, f := range formulae {
-		s.OutdatedFormula[f] = true
-	}
-	s.OutdatedCasks = make(map[string]bool, len(casks))
-	for _, c := range casks {
-		s.OutdatedCasks[c] = true
-	}
-}
-
-func (s *SharedState) HasOutdatedCask(name string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.OutdatedCasks[name]
-}
-
-func (s *SharedState) MarkBrewUpgraded(name string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.UpgradedBrew[strings.ToLower(name)] = true
-}
-
-func (s *SharedState) WasBrewUpgraded(name string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.UpgradedBrew[strings.ToLower(name)]
-}
-
-func (s *SharedState) SetDockerUp(v bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.DockerUp = v
-}
-
-func (s *SharedState) IsDockerUp() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.DockerUp
-}
-
-func (s *SharedState) SetExtra(k, v string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.Extra[k] = v
-}
-
-func (s *SharedState) GetExtra(k string) string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.Extra[k]
-}
-
-func (s *SharedState) SetUnmanagedApps(apps []state.UnmanagedApp) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.UnmanagedApps = append([]state.UnmanagedApp(nil), apps...)
-}
-
-func (s *SharedState) GetUnmanagedApps() []state.UnmanagedApp {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return append([]state.UnmanagedApp(nil), s.UnmanagedApps...)
-}
-
-func (s *SharedState) SetMacOSUpdates(u []state.MacOSUpdate) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.MacOSUpdates = append([]state.MacOSUpdate(nil), u...)
-}
-
-func (s *SharedState) GetMacOSUpdates() []state.MacOSUpdate {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return append([]state.MacOSUpdate(nil), s.MacOSUpdates...)
+	Kind         EventKind
+	StepID       string
+	Activity     string
+	LogLine      string
+	Progress     *Progress
+	Record       *state.StepRecord
+	Run          *state.RunRecord
+	Network      *NetworkState
+	NetWaiting   bool
+	RetryAttempt int
+	RetryMax     int
+	RetryWaitSec int
+	RetryCause   string
 }
 
 // Step defines one node in the macup update DAG.
@@ -225,7 +67,21 @@ type Step struct {
 	// WaitForCask, if non-empty, makes this step wait on brew-upgrade ONLY when
 	// that cask is actually outdated (otherwise it runs right after brew-update!).
 	WaitForCask string
-	NeedsSudo   bool
+	// WaitForFormulae, if non-empty, makes this step wait on brew-update and wait on
+	// brew-upgrade whenever any matching formula (or core shared Brew library) is outdated.
+	WaitForFormulae []string
+	// WaitForAnyOutdatedCask makes this step wait on brew-update and wait on brew-upgrade
+	// whenever any Homebrew cask is outdated.
+	WaitForAnyOutdatedCask bool
+	// PreserveCWD opts this step out of Options.NeutralDir so subprocesses inherit the caller's CWD.
+	PreserveCWD bool
+	// Timeout optionally bounds this step's wall-clock execution duration.
+	// When <= 0, Options.StepTimeout (or the SafeMode default ceiling) applies.
+	Timeout   time.Duration
+	NeedsSudo bool
+	// LocalOnly marks steps that operate strictly offline/locally (e.g. housekeeping,
+	// snapshots, final health check) so offline pre-flight checks do not block them.
+	LocalOnly bool
 	// Autonomy governs background daemon eligibility; zero-value fails closed (AutonomyInteractiveOnly).
 	Autonomy Autonomy
 	// AutoDiscovered marks optional ecosystems that only appear when detected on the machine.
@@ -234,347 +90,82 @@ type Step struct {
 	Run            func(ctx context.Context, sc *StepContext)
 }
 
-// StepContext is passed to a step implementation to record structured outputs and run commands.
-type StepContext struct {
-	Config           *config.Config
-	Runner           runner.Runner
-	Sudo             *runner.SudoManager
-	Shared           *SharedState
-	Store            *state.Store
-	Plan             *state.PrefetchPlan
-	Rules            *state.RuleSet
-	CheckPolicy      PolicyCheckFunc
-	BeforePkgUpgrade PkgBeforeHook
-	AfterPkgUpgrade  PkgAfterHook
-	DryRun           bool
-	Verbose          bool
-	SafeMode         bool
-	MinAutonomy      Autonomy
-	KeepRollbackKegs bool
-	IncludeSnoozed   bool
-
-	mu       sync.Mutex
-	rec      *state.StepRecord
-	emit     func(Event)
-	logWrite func(stepID, line string)
+func (st *Step) hasBrewWait() bool {
+	return st != nil && (st.WaitForCask != "" || len(st.WaitForFormulae) > 0 || st.WaitForAnyOutdatedCask)
 }
 
-// AssessUpdate evaluates risk & unattended safety via the injected CheckPolicy callback
-// when present, otherwise via state.AssessRisk enriched with sc.Rules and cfg.Schedule.
-func (sc *StepContext) AssessUpdate(in PolicyCheckInput) state.RiskAssessment {
-	if sc != nil && sc.CheckPolicy != nil {
-		return sc.CheckPolicy(in)
-	}
-	var override state.AutoPolicy
-	if sc != nil && sc.Rules != nil {
-		override = sc.Rules.PolicyFor(state.RuleKey(in.Kind, in.Name))
-	}
-	autoMajor := sc != nil && sc.Config != nil && sc.Config.Schedule.AutoApplyMajor
-	return state.AssessRisk(state.RiskInput{
-		Name:            in.Name,
-		Kind:            in.Kind,
-		OldVer:          in.OldVer,
-		NewVer:          in.NewVer,
-		NeedsSudo:       in.NeedsSudo,
-		RunningApp:      in.RunningApp,
-		Deprecated:      in.Deprecated,
-		Disabled:        in.Disabled,
-		SafeCask:        in.SafeCask,
-		AutoApplyMajor:  autoMajor,
-		DependentsCount: in.DependentsCount,
-		PolicyOverride:  override,
-	})
-}
-
-func (sc *StepContext) Log(line string) {
-	line = runner.RedactSecrets(line)
-	sc.mu.Lock()
-	sc.rec.LogLines = append(sc.rec.LogLines, line)
-	if len(sc.rec.LogLines) > 500 {
-		sc.rec.LogLines = sc.rec.LogLines[len(sc.rec.LogLines)-500:]
-	}
-	sc.mu.Unlock()
-	if sc.logWrite != nil {
-		sc.logWrite(sc.rec.ID, line)
-	}
-	if sc.emit != nil {
-		sc.emit(Event{Kind: EventStepLog, StepID: sc.rec.ID, LogLine: line})
-	}
-}
-
-func (sc *StepContext) Logf(format string, args ...any) {
-	sc.Log(fmt.Sprintf(format, args...))
-}
-
-func (sc *StepContext) SetActivity(text string) {
-	text = runner.RedactSecrets(text)
-	if sc.emit != nil {
-		sc.emit(Event{Kind: EventStepActivity, StepID: sc.rec.ID, Activity: text})
-	}
-}
-
-func (sc *StepContext) SetProgress(p Progress) {
-	if sc.emit != nil {
-		cp := p
-		sc.emit(Event{Kind: EventStepProgress, StepID: sc.rec.ID, Progress: &cp})
-	}
-}
-
-func (sc *StepContext) bump(st state.Status) {
-	if st.Rank() > sc.rec.Status.Rank() {
-		sc.rec.Status = st
-	}
-}
-
-func (sc *StepContext) OK(msg string) {
-	sc.mu.Lock()
-	sc.bump(state.StatusOK)
-	sc.mu.Unlock()
-	sc.Log("   ok: " + msg)
-}
-
-func (sc *StepContext) Note(msg string) {
-	msg = runner.RedactSecrets(msg)
-	sc.mu.Lock()
-	sc.rec.Notes = append(sc.rec.Notes, msg)
-	sc.mu.Unlock()
-	sc.Log("   note: " + msg)
-}
-
-func (sc *StepContext) Warn(msg string) {
-	msg = runner.RedactSecrets(msg)
-	sc.mu.Lock()
-	sc.bump(state.StatusWarn)
-	sc.rec.Problems = append(sc.rec.Problems, state.Problem{
-		Severity: state.StatusWarn,
-		StepID:   sc.rec.ID,
-		StepName: sc.rec.ShortName,
-		Message:  msg,
-	})
-	sc.mu.Unlock()
-	sc.Log("   WARN: " + msg)
-}
-
-func (sc *StepContext) Fail(msg string) {
-	msg = runner.RedactSecrets(msg)
-	sc.mu.Lock()
-	sc.bump(state.StatusFail)
-	sc.rec.Problems = append(sc.rec.Problems, state.Problem{
-		Severity: state.StatusFail,
-		StepID:   sc.rec.ID,
-		StepName: sc.rec.ShortName,
-		Message:  msg,
-	})
-	sc.mu.Unlock()
-	sc.Log("   FAIL: " + msg)
-}
-
-func (sc *StepContext) AddChange(ch state.Change) {
-	if !ch.MajorBump && state.IsMajorBump(ch.Old, ch.New) {
-		ch.MajorBump = true
-	}
-	if sc.SafeMode {
-		ch.AutoApplied = true
-	}
-	if ch.Display == "" {
-		switch {
-		case ch.Name != "" && ch.Old != "" && ch.New != "":
-			ch.Display = fmt.Sprintf("%s %s -> %s", ch.Name, ch.Old, ch.New)
-		case ch.Old != "" && ch.New != "":
-			ch.Display = fmt.Sprintf("%s -> %s", ch.Old, ch.New)
-		case ch.Name != "" && ch.New != "":
-			ch.Display = fmt.Sprintf("%s %s", ch.Name, ch.New)
-		default:
-			ch.Display = ch.Name
-		}
-	}
-	sc.mu.Lock()
-	sc.rec.Changes = append(sc.rec.Changes, ch)
-	sc.mu.Unlock()
-	sc.Log("   changed: " + ch.Group + ": " + ch.Display)
-}
-
-func (sc *StepContext) AddCurrent(name, version string) {
-	sc.mu.Lock()
-	sc.rec.Current = append(sc.rec.Current, state.CurrentItem{Name: name, Version: version})
-	sc.mu.Unlock()
-}
-
-func (sc *StepContext) AddDetail(text string) {
-	sc.mu.Lock()
-	sc.rec.Details = append(sc.rec.Details, text)
-	sc.mu.Unlock()
-}
-
-func (sc *StepContext) AddFix(hint string) {
-	if strings.TrimSpace(hint) == "" {
+func (st *Step) forEachStaticDep(includeBrewUpgrade bool, fn func(string)) {
+	if st == nil {
 		return
 	}
-	sc.mu.Lock()
-	for _, existing := range sc.rec.FixHints {
-		if existing == hint {
-			sc.mu.Unlock()
-			return
+	for _, dep := range st.DependsOn {
+		fn(dep)
+	}
+	for _, dep := range st.HardDependsOn {
+		fn(dep)
+	}
+	if st.hasBrewWait() {
+		fn("brew-update")
+		if includeBrewUpgrade {
+			fn("brew-upgrade")
 		}
 	}
-	sc.rec.FixHints = append(sc.rec.FixHints, hint)
-	sc.mu.Unlock()
 }
 
-func (sc *StepContext) AddHealth(key, val string) {
-	sc.mu.Lock()
-	sc.rec.Health = append(sc.rec.Health, state.HealthEntry{Key: key, Value: val})
-	sc.mu.Unlock()
-}
-
-func (sc *StepContext) AddMacOSUpdate(u state.MacOSUpdate) {
-	sc.mu.Lock()
-	sc.rec.MacOSUpdates = append(sc.rec.MacOSUpdates, u)
-	sc.mu.Unlock()
-}
-
-func (sc *StepContext) AddSparkleUpdate(u state.SparkleUpdate) {
-	sc.mu.Lock()
-	sc.rec.SparkleUpdates = append(sc.rec.SparkleUpdates, u)
-	sc.mu.Unlock()
-}
-
-func (sc *StepContext) AddDeferredCask(dc state.DeferredCask) {
-	sc.mu.Lock()
-	sc.rec.DeferredCasks = append(sc.rec.DeferredCasks, dc)
-	sc.mu.Unlock()
-}
-
-func (sc *StepContext) SetHeadline(text string) {
-	text = strings.TrimSpace(runner.RedactSecrets(text))
-	if text == "" {
-		return
+func (st *Step) needsBrewUpgradeWait(sh *SharedState) bool {
+	if !st.hasBrewWait() {
+		return false
 	}
-	sc.mu.Lock()
-	sc.rec.Summary = text
-	sc.mu.Unlock()
-}
-
-func isSilentInstallerCmd(spec runner.CmdSpec) bool {
-	base := filepath.Base(spec.Name)
-	switch base {
-	case "mas", "softwareupdate", "go", "sudo":
-		return true
-	case "brew":
-		for _, a := range spec.Args {
-			if a == "upgrade" || a == "install" || a == "reinstall" || a == "fetch" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// RunCmd executes a command while streaming its lines to the step log and live activity.
-func (sc *StepContext) RunCmd(ctx context.Context, spec runner.CmdSpec) runner.Result {
-	if spec.StallTimeout == 0 && !spec.DisableStall && !spec.AttachTTY && !isSilentInstallerCmd(spec) && sc.Config != nil && sc.Config.StallSec > 0 {
-		spec.StallTimeout = time.Duration(sc.Config.StallSec) * time.Second
-	}
-	origOnLine := spec.OnLine
-	spec.OnLine = func(line string) {
-		sc.Log(line)
-		if clean := runner.CleanActivityLine(line); clean != "" {
-			sc.SetActivity(clean)
-		}
-		if origOnLine != nil {
-			origOnLine(line)
-		}
-	}
-	return sc.Runner.Run(ctx, spec)
-}
-
-var transientPatterns = []string{
-	"timed out",
-	"timeout",
-	"i/o timeout",
-	"etimedout",
-	"econnreset",
-	"connection reset",
-	"connection refused",
-	"tls handshake",
-	"unexpected eof",
-	"could not resolve host",
-	"temporary failure",
-	"502 bad gateway",
-	"503 service unavailable",
-	"504 gateway timeout",
-	"429 too many requests",
-	"another brew process",
-	"lock has already been acquired",
-}
-
-// IsTransientError classifies command failures that are safe and likely to recover on retry.
-func IsTransientError(output string, timedOut bool) bool {
-	if timedOut {
+	if !sh.OutdatedPublished() {
 		return true
 	}
-	low := strings.ToLower(output)
-	for _, pat := range transientPatterns {
-		if strings.Contains(low, pat) {
-			return true
-		}
+	if st.WaitForCask != "" && sh.HasOutdatedCask(st.WaitForCask) {
+		return true
+	}
+	if st.WaitForAnyOutdatedCask && sh.HasAnyOutdatedCask() {
+		return true
+	}
+	if len(st.WaitForFormulae) > 0 && sh.HasOutdatedFormulaMatch(st.WaitForFormulae, true) {
+		return true
 	}
 	return false
-}
-
-var retryBackoff = 2 * time.Second
-
-// RunCmdSmart runs a command and automatically retries once after a short backoff
-// when a transient network, HTTP 5xx/429, or lock error occurs.
-func (sc *StepContext) RunCmdSmart(ctx context.Context, spec runner.CmdSpec) runner.Result {
-	res := sc.RunCmd(ctx, spec)
-	if res.ExitCode == 0 || ctx.Err() != nil {
-		return res
-	}
-	if sc.Config != nil && !sc.Config.AutoRetryTransient {
-		return res
-	}
-	if res.Stalled || !IsTransientError(res.Output, res.TimedOut) {
-		return res
-	}
-	sc.Log("   transient error detected; retrying once after backoff...")
-	sc.SetActivity("retrying after transient error…")
-	timer := time.NewTimer(retryBackoff)
-	select {
-	case <-ctx.Done():
-		timer.Stop()
-		return res
-	case <-timer.C:
-	}
-	return sc.RunCmd(ctx, spec)
 }
 
 // Options configures a DAG execution run.
 type Options struct {
-	Steps            []*Step
-	Selected         map[string]bool
-	Estimates        map[string]int
-	Parallel         bool
-	MaxWorkers       int
-	DryRun           bool
-	Verbose          bool
-	SafeMode         bool
-	MinAutonomy      Autonomy // enforced when SafeMode == true (defaults to AutonomySafe)
-	KeepRollbackKegs bool
-	IncludeSnoozed   bool
-	LogWriter        io.Writer
-	Events           chan<- Event
-	Shared           *SharedState
-	Store            *state.Store
-	Plan             *state.PrefetchPlan
-	Rules            *state.RuleSet
-	CheckPolicy      PolicyCheckFunc
-	BeforePkgUpgrade PkgBeforeHook
-	AfterPkgUpgrade  PkgAfterHook
-	Config           *config.Config
-	Runner           runner.Runner
-	Sudo             *runner.SudoManager
-	RunStart         time.Time
+	Steps       []*Step
+	Selected    map[string]bool
+	Estimates   map[string]int
+	Parallel    bool
+	MaxWorkers  int
+	DryRun      bool
+	Verbose     bool
+	SafeMode    bool
+	MinAutonomy Autonomy // enforced when SafeMode == true (defaults to AutonomySafe)
+	// StepTimeout optionally sets a default per-step wall-clock budget when Step.Timeout <= 0.
+	// In SafeMode, a 15m ceiling applies if both Step.Timeout and StepTimeout are <= 0.
+	StepTimeout        time.Duration
+	KeepRollbackKegs   bool
+	IncludeSnoozed     bool
+	NeutralDir         string
+	LogWriter          io.Writer
+	Events             chan<- Event
+	Shared             *SharedState
+	Store              *state.Store
+	Plan               *state.PrefetchPlan
+	Rules              *state.RuleSet
+	CheckPolicy        PolicyCheckFunc
+	BeforePkgUpgrade   PkgBeforeHook
+	AfterPkgUpgrade    PkgAfterHook
+	Config             *config.Config
+	Runner             runner.Runner
+	Sudo               *runner.SudoManager
+	RunStart           time.Time
+	NetworkGate        *NetworkGate
+	CheckRoute         RouteProbeFunc
+	CheckCaptive       CaptiveProbeFunc
+	OnNetworkRecovered func()
+	NetworkMaxWait     time.Duration
 }
 
 // Execute runs the selected steps according to their DAG dependencies,
@@ -659,8 +250,6 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 		recByID[st.ID] = r
 	}
 
-	bLevels := ComputeBLevels(opts.Steps, opts.Selected, opts.Estimates)
-
 	var logMu sync.Mutex
 	writeLog := func(stepID, line string) {
 		if opts.LogWriter == nil {
@@ -678,12 +267,45 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 		select {
 		case opts.Events <- ev:
 		default:
-			// Never block step execution if consumer is slow; critical lifecycle events wait.
-			if ev.Kind == EventStepStart || ev.Kind == EventStepDone || ev.Kind == EventRunDone {
+			// Never block step execution if consumer is slow; critical lifecycle & network
+			// state transitions (Online/Offline/Captive) wait instead of dropping.
+			if isCriticalEvent(ev) {
 				opts.Events <- ev
 			}
 		}
 	}
+
+	gate := opts.NetworkGate
+	ownsGate := false
+	if gate == nil && opts.Runner != nil && (opts.Config == nil || opts.Config.AutoRetryTransient) {
+		probe := opts.CheckRoute
+		if probe == nil {
+			r := opts.Runner
+			probe = func(pctx context.Context) (bool, string) { return runner.CheckNetworkRoute(pctx, r) }
+		}
+		maxWait := opts.NetworkMaxWait
+		if maxWait < 0 || opts.DryRun {
+			maxWait = 0
+		} else if maxWait == 0 {
+			maxWait = 45 * time.Second
+			if opts.SafeMode {
+				maxWait = 15 * time.Second
+			}
+		}
+		gate = NewNetworkGate(ctx, NetworkGateConfig{
+			Probe:        probe,
+			CheckCaptive: opts.CheckCaptive,
+			OnRecovered:  opts.OnNetworkRecovered,
+			MaxWait:      maxWait,
+			OnStateChange: func(ns NetworkState) {
+				cp := ns
+				emit(Event{Kind: EventNetworkState, Network: &cp})
+			},
+		})
+		ownsGate = true
+		defer gate.Close()
+	}
+	opts.NetworkGate = gate
 
 	var (
 		mu          sync.Mutex
@@ -694,35 +316,45 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 		cond        = sync.NewCond(&mu)
 	)
 
-	// Mark unselected steps as already done so downstream selected steps aren't deadlocked.
+	// Mark unselected and autonomy-skipped steps as already done so downstream selected
+	// steps aren't deadlocked, and compute b-levels strictly over active steps so skipped
+	// interactive-only children never inflate parent priorities in SafeMode.
+	activeSet := make(map[string]bool, len(opts.Steps))
 	for _, r := range records {
 		if r.Status == state.StatusSkip {
 			doneSet[r.ID] = true
+		} else {
+			activeSet[r.ID] = true
+		}
+	}
+	bLevels := ComputeBLevels(opts.Steps, activeSet, opts.Estimates)
+
+	// Fail cyclic steps up front so healthy steps still run.
+	if cycleSteps := detectCycleSteps(opts.Steps, activeSet); len(cycleSteps) > 0 {
+		for _, st := range opts.Steps {
+			if !cycleSteps[st.ID] {
+				continue
+			}
+			rec := recByID[st.ID]
+			failStepRecord(rec, st, "dependency cycle detected")
+			doneSet[st.ID] = true
+			writeLog(st.ID, fmt.Sprintf(" %s [%02d] %s (0s): %s", rec.Status, rec.Index, st.ShortName, rec.Summary))
+			cp := *rec
+			emit(Event{Kind: EventStepDone, StepID: st.ID, Record: &cp})
 		}
 	}
 
 	depsSatisfied := func(st *Step) bool {
-		for _, dep := range st.DependsOn {
-			if _, exists := stepByID[dep]; exists && !doneSet[dep] {
-				return false
+		satisfied := true
+		st.forEachStaticDep(false, func(dep string) {
+			if satisfied && stepByID[dep] != nil && !doneSet[dep] {
+				satisfied = false
 			}
+		})
+		if !satisfied {
+			return false
 		}
-		for _, dep := range st.HardDependsOn {
-			if _, exists := stepByID[dep]; exists && !doneSet[dep] {
-				return false
-			}
-		}
-		// Smart dynamic dependency: if step cares about a specific cask (e.g. orbstack, raycast),
-		// wait for brew-update first; only wait for brew-upgrade if that cask is actually outdated!
-		if st.WaitForCask != "" {
-			if _, hasUpd := stepByID["brew-update"]; hasUpd && !doneSet["brew-update"] {
-				return false
-			}
-			if _, hasUpg := stepByID["brew-upgrade"]; hasUpg && opts.Shared.HasOutdatedCask(st.WaitForCask) && !doneSet["brew-upgrade"] {
-				return false
-			}
-		}
-		return true
+		return !st.hasBrewWait() || stepByID["brew-upgrade"] == nil || doneSet["brew-upgrade"] || !st.needsBrewUpgradeWait(opts.Shared)
 	}
 
 	failedHardDep := func(st *Step) string {
@@ -752,6 +384,7 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 		// True b-level critical-path scheduling: prioritize steps unlocking the longest
 		// remaining dependency chain so bottleneck chains (e.g. brew-update -> brew-upgrade) start first.
 		launched := false
+		var pendingEvents []Event
 		if ctx.Err() == nil {
 			var ready []*Step
 			for _, st := range opts.Steps {
@@ -768,30 +401,24 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 					doneSet[st.ID] = true
 					launched = true
 					cp := *rec
-					emit(Event{Kind: EventStepDone, StepID: st.ID, Record: &cp})
+					pendingEvents = append(pendingEvents, Event{Kind: EventStepDone, StepID: st.ID, Record: &cp})
 					continue
 				}
 				ready = append(ready, st)
 			}
 			sort.SliceStable(ready, func(i, j int) bool {
-				bi := bLevels[ready[i].ID]
-				bj := bLevels[ready[j].ID]
-				if bi != bj {
-					return bi > bj
+				idI, idJ := ready[i].ID, ready[j].ID
+				if bLevels[idI] != bLevels[idJ] {
+					return bLevels[idI] > bLevels[idJ]
 				}
-				ei := opts.Estimates[ready[i].ID]
-				ej := opts.Estimates[ready[j].ID]
-				if ei != ej {
-					return ei > ej
+				if opts.Estimates[idI] != opts.Estimates[idJ] {
+					return opts.Estimates[idI] > opts.Estimates[idJ]
 				}
-				return recByID[ready[i].ID].Index < recByID[ready[j].ID].Index
+				return recByID[idI].Index < recByID[idJ].Index
 			})
 			for _, st := range ready {
 				if running >= maxW {
 					break
-				}
-				if startedSet[st.ID] {
-					continue
 				}
 				startedSet[st.ID] = true
 				running++
@@ -818,7 +445,18 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 		// Termination condition: all steps done, OR cancelled and all running goroutines finished,
 		// OR deadlock safety (nothing running and nothing launchable).
 		allDone := len(doneSet) == len(opts.Steps)
-		if allDone || (ctx.Err() != nil && running == 0) || (!launched && running == 0) {
+		done := allDone || (ctx.Err() != nil && running == 0) || (!launched && running == 0)
+		if len(pendingEvents) > 0 {
+			mu.Unlock()
+			for _, ev := range pendingEvents {
+				emit(ev)
+			}
+			if done {
+				break
+			}
+			continue
+		}
+		if done {
 			mu.Unlock()
 			break
 		}
@@ -828,6 +466,12 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 
 	close(cancelDone)
 	wg.Wait()
+	if ownsGate {
+		gate.Close()
+	}
+	if gate != nil && gate.HasOutageFailure() {
+		opts.Shared.SetNetworkAborted(gate.CaptivePortal())
+	}
 
 	// Build final RunRecord cleanly in step order.
 	end := time.Now()
@@ -903,10 +547,7 @@ func runStep(ctx context.Context, st *Step, rec *state.StepRecord, opts Options,
 	start := time.Now()
 	rec.Status = state.StatusRunning
 	rec.StartedAt = start
-	rec.StartOffsetSec = int(start.Sub(opts.RunStart).Seconds())
-	if rec.StartOffsetSec < 0 {
-		rec.StartOffsetSec = 0
-	}
+	rec.StartOffsetSec = max(int(start.Sub(opts.RunStart).Seconds()), 0)
 	writeLog(st.ID, fmt.Sprintf("==> [%02d] %s", rec.Index, st.Name))
 	emit(Event{Kind: EventStepStart, StepID: st.ID})
 
@@ -927,9 +568,26 @@ func runStep(ctx context.Context, st *Step, rec *state.StepRecord, opts Options,
 		MinAutonomy:      reqAutonomy,
 		KeepRollbackKegs: opts.KeepRollbackKegs,
 		IncludeSnoozed:   opts.IncludeSnoozed,
+		NeutralDir:       opts.NeutralDir,
+		PreserveCWD:      st.PreserveCWD,
+		NetworkGate:      opts.NetworkGate,
 		rec:              rec,
 		emit:             emit,
 		logWrite:         writeLog,
+	}
+
+	stepBudget := st.Timeout
+	if stepBudget <= 0 {
+		stepBudget = opts.StepTimeout
+	}
+	if stepBudget <= 0 && opts.SafeMode {
+		stepBudget = defaultSafeModeStepTimeout
+	}
+	stepCtx := ctx
+	if stepBudget > 0 {
+		var stepCancel context.CancelFunc
+		stepCtx, stepCancel = context.WithTimeout(ctx, stepBudget)
+		defer stepCancel()
 	}
 
 	// Execute step with panic recovery so one bad provider can never crash the engine.
@@ -940,24 +598,19 @@ func runStep(ctx context.Context, st *Step, rec *state.StepRecord, opts Options,
 				sc.SetHeadline("internal error")
 			}
 		}()
-		st.Run(ctx, sc)
+		st.Run(stepCtx, sc)
 	}()
 
+	stepErr := stepCtx.Err()
 	end := time.Now()
 	rec.FinishedAt = end
 	rec.DurationSec = int(end.Sub(start).Seconds())
 
 	if ctx.Err() != nil {
-		rec.Status = state.StatusFail
-		rec.Summary = "interrupted"
-		rec.Problems = append(rec.Problems, state.Problem{
-			Severity: state.StatusFail,
-			StepID:   st.ID,
-			StepName: st.ShortName,
-			Message:  "interrupted",
-		})
+		failStepRecord(rec, st, "interrupted")
+	} else if stepBudget > 0 && errors.Is(stepErr, context.DeadlineExceeded) {
+		failStepRecord(rec, st, fmt.Sprintf("timed out after %s", formatStepTimeout(stepBudget)))
 	} else if rec.Status == state.StatusRunning {
-		// Step recorded neither ok/warn/fail -> treat as skip if only notes, else ok.
 		if len(rec.Notes) > 0 && len(rec.Changes) == 0 {
 			rec.Status = state.StatusSkip
 		} else {
@@ -965,7 +618,6 @@ func runStep(ctx context.Context, st *Step, rec *state.StepRecord, opts Options,
 		}
 	}
 
-	// Fallback summary if step didn't explicitly set a non-empty headline.
 	if rec.Summary == "" {
 		switch {
 		case len(rec.Problems) > 0:
@@ -982,4 +634,107 @@ func runStep(ctx context.Context, st *Step, rec *state.StepRecord, opts Options,
 	writeLog(st.ID, fmt.Sprintf(" %s [%02d] %s (%ds): %s", rec.Status, rec.Index, st.ShortName, rec.DurationSec, rec.Summary))
 	cp := *rec
 	emit(Event{Kind: EventStepDone, StepID: st.ID, Record: &cp})
+}
+
+func failStepRecord(rec *state.StepRecord, st *Step, msg string) {
+	rec.Status = state.StatusFail
+	rec.Summary = msg
+	rec.Problems = append(rec.Problems, state.Problem{
+		Severity: state.StatusFail,
+		StepID:   st.ID,
+		StepName: st.ShortName,
+		Message:  msg,
+	})
+}
+
+func isCriticalEvent(ev Event) bool {
+	switch ev.Kind {
+	case EventStepStart, EventStepDone, EventRunDone:
+		return true
+	case EventNetworkState:
+		return ev.Network != nil && ev.Network.Status != NetworkReconnecting
+	default:
+		return false
+	}
+}
+
+func formatStepTimeout(d time.Duration) string {
+	if d < time.Second {
+		return d.String()
+	}
+	return d.Round(time.Second).String()
+}
+
+// detectCycleSteps returns every active step participating in a dependency cycle
+// (including self-loops and implicit WaitFor* brew-update/brew-upgrade edges) via Tarjan SCC.
+func detectCycleSteps(steps []*Step, active map[string]bool) map[string]bool {
+	adj := make(map[string][]string, len(active))
+	for _, st := range steps {
+		if st == nil || !active[st.ID] {
+			continue
+		}
+		st.forEachStaticDep(true, func(dep string) {
+			if active[dep] {
+				adj[st.ID] = append(adj[st.ID], dep)
+			}
+		})
+	}
+
+	const (
+		colorWhite uint8 = iota
+		colorGray
+		colorBlack
+	)
+	color := make(map[string]uint8, len(active))
+	disc := make(map[string]int, len(active))
+	low := make(map[string]int, len(active))
+	var stack []string
+	inCycle := make(map[string]bool)
+	timer := 0
+
+	var dfs func(u string)
+	dfs = func(u string) {
+		timer++
+		disc[u], low[u], color[u] = timer, timer, colorGray
+		stack = append(stack, u)
+
+		for _, v := range adj[u] {
+			if v == u {
+				inCycle[u] = true
+				continue
+			}
+			switch color[v] {
+			case colorWhite:
+				dfs(v)
+				low[u] = min(low[u], low[v])
+			case colorGray:
+				low[u] = min(low[u], disc[v])
+			}
+		}
+
+		if low[u] == disc[u] {
+			var comp []string
+			for {
+				w := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				color[w] = colorBlack
+				comp = append(comp, w)
+				if w == u {
+					break
+				}
+			}
+			if len(comp) > 1 {
+				for _, w := range comp {
+					inCycle[w] = true
+				}
+			}
+		}
+	}
+
+	for _, st := range steps {
+		if st != nil && active[st.ID] && color[st.ID] == colorWhite {
+			dfs(st.ID)
+		}
+	}
+	return inCycle
 }

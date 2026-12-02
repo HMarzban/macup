@@ -62,6 +62,9 @@ func ComputeBLevels(steps []*Step, selected map[string]bool, est map[string]int)
 	inGraph := make(map[string]bool, len(steps))
 	children := make(map[string][]string, len(steps))
 	for _, st := range steps {
+		if st == nil {
+			continue
+		}
 		if selected != nil && !selected[st.ID] {
 			continue
 		}
@@ -79,18 +82,12 @@ func ComputeBLevels(steps []*Step, selected map[string]bool, est map[string]int)
 		children[parent] = append(children[parent], child)
 	}
 	for _, st := range steps {
-		if !inGraph[st.ID] {
+		if st == nil || !inGraph[st.ID] {
 			continue
 		}
-		for _, dep := range st.DependsOn {
+		st.forEachStaticDep(false, func(dep string) {
 			addEdge(dep, st.ID)
-		}
-		for _, dep := range st.HardDependsOn {
-			addEdge(dep, st.ID)
-		}
-		if st.WaitForCask != "" {
-			addEdge("brew-update", st.ID)
-		}
+		})
 	}
 
 	memo := make(map[string]int, len(inGraph))
@@ -132,6 +129,9 @@ func EstimateCriticalPathSec(steps []*Step, selected map[string]bool, est map[st
 	if !parallel {
 		sum := 0
 		for _, st := range steps {
+			if st == nil {
+				continue
+			}
 			if selected == nil || selected[st.ID] {
 				if v := est[st.ID]; v > 0 {
 					sum += v

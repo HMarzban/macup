@@ -7,9 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -53,7 +51,7 @@ func RunShellHook(ctx context.Context, r Runner, cmdStr string, payload HookPayl
 		Timeout: 30 * time.Second,
 	})
 	if res.ExitCode != 0 {
-		return fmt.Errorf("hook exited %d: %s", res.ExitCode, RedactSecrets(CleanActivityLine(res.Output)))
+		return fmt.Errorf("hook exited %d: %s", res.ExitCode, CleanActivityLine(res.Output))
 	}
 	return nil
 }
@@ -108,16 +106,15 @@ func SendWebhookWithFormat(ctx context.Context, rawURL, format string, payload H
 	if rawURL == "" {
 		return nil
 	}
-	parsed, err := url.Parse(rawURL)
-	if err != nil || parsed.Host == "" {
-		return fmt.Errorf("invalid webhook URL")
+	isLoopback := false
+	if pre, preErr := url.Parse(rawURL); preErr == nil {
+		isLoopback = isLoopbackHostName(pre.Hostname())
 	}
-	scheme := strings.ToLower(parsed.Scheme)
-	host := strings.ToLower(parsed.Hostname())
-	isLoopback := host == "localhost" || host == "127.0.0.1" || host == "::1"
-	if scheme != "https" && !(scheme == "http" && isLoopback) {
-		return fmt.Errorf("webhook URL must use https:// (got %q)", parsed.Scheme)
+	parsed, err := ValidateExternalURL(rawURL, isLoopback)
+	if err != nil {
+		return fmt.Errorf("invalid webhook URL: %s", RedactSecrets(err.Error()))
 	}
+	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
 
 	safe := payload
 	if len(payload.Warnings) > 0 {
@@ -179,7 +176,7 @@ func SendWebhookWithFormat(ctx context.Context, rawURL, format string, payload H
 		return err
 	}
 
-	cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(cctx, http.MethodPost, parsed.String(), bytes.NewReader(body))
 	if err != nil {
@@ -190,18 +187,11 @@ func SendWebhookWithFormat(ctx context.Context, rawURL, format string, payload H
 	for k, v := range extraHeaders {
 		req.Header.Set(k, v)
 	}
-	client := &http.Client{
-		Timeout: 6 * time.Second,
-		Transport: &http.Transport{
-			Proxy:               http.ProxyFromEnvironment,
-			DialContext:         safeWebhookDialContext(isLoopback),
-			TLSHandshakeTimeout: 4 * time.Second,
-			DisableKeepAlives:   true,
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := NewProxyAwareHTTPClient(ProxySafeClientOptions{
+		Timeout:             8 * time.Second,
+		AllowLoopbackTarget: isLoopback,
+		FollowRedirects:     false,
+	})
 	resp, err := client.Do(req)
 	if err != nil {
 		// Unwrap *url.Error so raw webhook secret URLs (Slack/Discord tokens) never leak into logs/stderr.
@@ -230,54 +220,4 @@ func sanitizeASCIIHeader(s string) string {
 		}
 	}
 	return strings.TrimSpace(b.String())
-}
-
-func isPublicWebhookIP(ip net.IP) bool {
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return false
-	}
-	addr = addr.Unmap()
-	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
-		return false
-	}
-	if addr.Is4() {
-		b := addr.As4()
-		// Block 100.64.0.0/10 (CGNAT) and 169.254.0.0/16 (cloud metadata)
-		if b[0] == 100 && b[1] >= 64 && b[1] <= 127 {
-			return false
-		}
-		if b[0] == 169 && b[1] == 254 {
-			return false
-		}
-	}
-	return true
-}
-
-func safeWebhookDialContext(allowLoopback bool) func(ctx context.Context, network, address string) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: 4 * time.Second}
-	return func(ctx context.Context, network, address string) (net.Conn, error) {
-		host, port, err := net.SplitHostPort(address)
-		if err != nil {
-			return nil, err
-		}
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-		if err != nil || len(ips) == 0 {
-			return nil, fmt.Errorf("DNS lookup failed for %s", host)
-		}
-		for _, ip := range ips {
-			addr, ok := netip.AddrFromSlice(ip.IP)
-			if !ok {
-				continue
-			}
-			addr = addr.Unmap()
-			if allowLoopback && addr.IsLoopback() {
-				return dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
-			}
-			if isPublicWebhookIP(ip.IP) {
-				return dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
-			}
-		}
-		return nil, fmt.Errorf("blocked non-public webhook destination IP for %s", host)
-	}
 }

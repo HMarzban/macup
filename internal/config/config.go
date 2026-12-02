@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	Version   = "6.1.1"
+	Version   = "6.2.0"
 	Commit    = "dev"
 	BuildDate = ""
 )
@@ -66,6 +66,7 @@ type CustomStep struct {
 	DependsOn  []string `toml:"depends_on"`
 	Requires   []string `toml:"requires"`    // zero-fork LookPath binary prerequisites (optional)
 	Interval   string   `toml:"interval"`    // minimum cadence between runs, e.g. "24h", "7d" (optional)
+	Dir        string   `toml:"dir"`         // optional working directory (default: neutral home dir)
 	CheckCmd   string   `toml:"check_cmd"`   // step activates only if exit 0 (optional)
 	VersionCmd string   `toml:"version_cmd"` // captures before/after version (optional)
 	UpdateCmd  string   `toml:"update_cmd"`  // required command to run update
@@ -88,6 +89,7 @@ type Config struct {
 	UpdateEditorExtensions bool   `toml:"update_editor_extensions"`
 	UpdateMAS              bool   `toml:"update_mas"`
 	UpdateMASXcode         bool   `toml:"update_mas_xcode"`
+	UpdateMacPorts         bool   `toml:"update_macports"` // opt-in: MacPorts (/opt/local/bin/port, interactive sudo only)
 	ReportMacOS            bool   `toml:"report_macos"`
 	InstallMacOSCLT        bool   `toml:"install_macos_clt"` // opt-in rebootless Xcode CLT install (interactive only)
 	AuditUnmanagedApps     bool   `toml:"audit_unmanaged_apps"`
@@ -116,7 +118,7 @@ type Config struct {
 	PreferTouchID      bool           `toml:"prefer_touchid"`       // default true: Touch ID first, password fallback
 	DeferRunningApps   bool           `toml:"defer_running_apps"`   // pre-fetch & defer open GUI casks instead of killing active apps
 	DeferMajorCasks    bool           `toml:"defer_major_casks"`    // opt-in: defer major-version GUI casks for manual review
-	AutoRetryTransient bool           `toml:"auto_retry_transient"` // auto-retry transient network/HTTP/lock errors once with backoff
+	AutoRetryTransient bool           `toml:"auto_retry_transient"` // auto-retry transient network/HTTP/lock errors with jittered backoff & offline route-recovery wait
 	AutoRemoveOrphans  bool           `toml:"auto_remove_orphans"`  // opt-in brew autoremove in housekeeping
 	AutoExit           bool           `toml:"auto_exit"`            // default false: transition into Interactive Report on finish
 	Notify             bool           `toml:"notify"`
@@ -164,6 +166,7 @@ func Default() *Config {
 		UpdateEditorExtensions: true,
 		UpdateMAS:              true,
 		UpdateMASXcode:         false,
+		UpdateMacPorts:         false,
 		ReportMacOS:            true,
 		AuditUnmanagedApps:     true,
 		CheckSparkleUpdates:    true,
@@ -286,6 +289,8 @@ func (c *Config) applyEnv() {
 	envBool("UPDATE_EDITOR_EXTENSIONS", &c.UpdateEditorExtensions)
 	envBool("UPDATE_MAS", &c.UpdateMAS)
 	envBool("MACUP_MAS_XCODE", &c.UpdateMASXcode)
+	envBool("UPDATE_MACPORTS", &c.UpdateMacPorts)
+	envBool("MACUP_UPDATE_MACPORTS", &c.UpdateMacPorts)
 	envBool("REPORT_MACOS", &c.ReportMacOS)
 	envBool("MACUP_INSTALL_CLT", &c.InstallMacOSCLT)
 	envBool("MACUP_DEFER_MAJOR_CASKS", &c.DeferMajorCasks)
@@ -297,7 +302,7 @@ func (c *Config) applyEnv() {
 	envInt("MACUP_FETCH_JOBS", &c.FetchJobs, 1)
 	envInt("MACUP_FETCH_TIMEOUT", &c.FetchTimeoutSec, 10)
 	envInt("MACUP_JOBS", &c.MaxParallelSteps, 1)
-	envInt("MACUP_STALL_SECS", &c.StallSec, 10)
+	envInt("MACUP_STALL_SECS", &c.StallSec, 0)
 	envInt("MACUP_UV_PRUNE_SECS", &c.UVPruneTimeoutSec, 5)
 	envInt("MACUP_MAS_SECS", &c.MASTimeoutSec, 30)
 

@@ -51,6 +51,7 @@ type DaemonState struct {
 	LastNotifyAt      time.Time                  `json:"last_notify_at,omitempty"`
 	LastGreetingHash  string                     `json:"last_greeting_hash,omitempty"`
 	LastGreetingAt    time.Time                  `json:"last_greeting_at,omitempty"`
+	PreferredTerminal string                     `json:"preferred_terminal,omitempty"`
 	CustomStepLastRun map[string]time.Time       `json:"custom_step_last_run,omitempty"`
 }
 
@@ -148,6 +149,25 @@ func (d *DaemonState) IsQuarantined(key, targetVersion string) bool {
 		return true
 	}
 	return strings.EqualFold(strings.TrimSpace(entry.BadVersion), strings.TrimSpace(targetVersion))
+}
+
+// ActiveQuarantined returns all currently quarantined entries sorted by Key.
+func (d *DaemonState) ActiveQuarantined(_ time.Time) []QuarantineEntry {
+	if d == nil || len(d.Quarantine) == 0 {
+		return nil
+	}
+	var out []QuarantineEntry
+	for k, q := range d.Quarantine {
+		if !q.Quarantined {
+			continue
+		}
+		if q.Key == "" {
+			q.Key = k
+		}
+		out = append(out, q)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out
 }
 
 // ClearQuarantine removes a quarantine entry (e.g. user action in Rollback Inspector).

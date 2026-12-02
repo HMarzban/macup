@@ -316,3 +316,30 @@ post_run = "echo ok"
 		t.Fatal("IsValidClockHHMM validation mismatch")
 	}
 }
+
+func TestEnvStallSecsAllowsZeroToDisableAndClampsSmallPositives(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "missing.toml")
+	t.Setenv("MACUP_CONFIG", cfgPath)
+
+	cases := []struct {
+		env  string
+		want int
+	}{
+		{"0", 0},    // explicit 0 disables stall timeout
+		{"5", 10},   // positive < 10 clamps to 10
+		{"45", 45},  // valid positive preserved
+		{"-5", 120}, // negative ignored, keeps default
+	}
+	for _, tc := range cases {
+		t.Run("MACUP_STALL_SECS="+tc.env, func(t *testing.T) {
+			t.Setenv("MACUP_STALL_SECS", tc.env)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() failed: %v", err)
+			}
+			if cfg.StallSec != tc.want {
+				t.Errorf("MACUP_STALL_SECS=%q -> StallSec=%d, want %d", tc.env, cfg.StallSec, tc.want)
+			}
+		})
+	}
+}

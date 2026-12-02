@@ -197,6 +197,19 @@ func TestDaemonStateBackoffQuarantineAndRollbacks(t *testing.T) {
 		t.Fatalf("DaemonState reload failed: %+v err=%v", ds2, err)
 	}
 
+	// ActiveQuarantined handles nil safely, skips non-quarantined entries, and sorts by Key.
+	var nilDS *DaemonState
+	if got := nilDS.ActiveQuarantined(now); len(got) != 0 {
+		t.Fatalf("nil DaemonState.ActiveQuarantined = %+v, want empty", got)
+	}
+	ds2.RecordStrike("cask:zeta", "1.0.0", "err", true, now)
+	ds2.RecordStrike("cask:alpha", "1.0.0", "err", true, now)
+	ds2.RecordStrike("formula:pending", "1.0.0", "only1strike", false, now)
+	activeQ := ds2.ActiveQuarantined(now)
+	if len(activeQ) != 3 || activeQ[0].Key != "cask:alpha" || activeQ[1].Key != "cask:zeta" || activeQ[2].Key != "formula:foo" {
+		t.Fatalf("ActiveQuarantined = %+v, want sorted [cask:alpha, cask:zeta, formula:foo]", activeQ)
+	}
+
 	// Rollback manifests, protected formula kegs, and expiration pruning.
 	cowDir := filepath.Join(st.RollbacksDir(), "casks", "cursor", "2.0.0")
 	if err := os.MkdirAll(cowDir, 0o755); err != nil {
