@@ -80,7 +80,7 @@ Covers **65 providers** (**22 core + 43 auto-detected**). Optional ecosystems st
 | **JVM, Systems & Polyglot** | `sdkman` (Java, Maven, Gradle, Kotlin, Scala, sbt), `coursier`, `jbang`, `rustup` + `cargo-update`, Go (`$GOBIN`), `rbenv`, user `RubyGems` (skips Apple system Ruby), `.NET` tools, Elixir (`mix`), PHP (`composer`), `flutter`, `ghcup`, `juliaup`, `opam`, `elan`, `zvm`, plus `mise`, `asdf`, `proto` |
 | **Cloud, K8s & CLIs** | `gh` extensions, standalone `gcloud`, `az` extensions, `kubectl krew`, `helm` repos & plugins, `cocoapods` specs, Supabase CLI, `agy`, `tldr` cache, standalone `chezmoi` |
 | **Editors & Shell** | VS Code, VS Code Insiders, Cursor, Windsurf, Antigravity, VSCodium, Kiro, Positron extensions; Neovim (`lazy.nvim`), `vim-plug`; `tmux` (TPM); `oh-my-zsh`, `prezto`, `antidote`, `sheldon`, `fisher`, `oh-my-fish` |
-| **Containers & Cleanup** | OrbStack, Docker Desktop, Colima, Rancher Desktop, Podman, Raycast, parallel cache housekeeping (`npm`, `npx`, `pnpm`, `uv`, `conda`, `go`, `nvm`, `docker`/`podman`), `Brewfile` snapshots, custom `[[custom_steps]]` |
+| **Containers & Cleanup** | OrbStack, Docker Desktop, Colima, Rancher Desktop, Podman, Raycast, parallel cache housekeeping (`npm`, `npx`, `pnpm`, `yarn`, `bun`, `uv`, `conda`, `go`, `nvm`, `docker`/`podman`), `Brewfile` snapshots, custom `[[custom_steps]]` |
 
 ## Everyday Workflows
 
