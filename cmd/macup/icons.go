@@ -28,12 +28,14 @@ const symbolsNerdFontZipURL = "https://github.com/ryanoasis/nerd-fonts/releases/
 
 func cmdIcons(ctx context.Context, cfg *config.Config, fl cliFlags) int {
 	sub := "status"
+	explicitSub := false
 	modeArg := ""
 	for i := 0; i < len(fl.subArgs); i++ {
 		a := fl.subArgs[i]
 		switch {
 		case a == "status" || a == "preview" || a == "setup":
 			sub = a
+			explicitSub = true
 		case a == "--mode" && i+1 < len(fl.subArgs):
 			i++
 			modeArg = fl.subArgs[i]
@@ -45,6 +47,9 @@ func cmdIcons(ctx context.Context, cfg *config.Config, fl cliFlags) int {
 				return 2
 			}
 		}
+	}
+	if !explicitSub && modeArg != "" {
+		sub = "setup"
 	}
 
 	mode, res, theme := resolveUI(cfg, fl)

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -18,6 +19,7 @@ import (
 	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
+	"github.com/HMarzban/macup/internal/plist"
 	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
@@ -256,18 +258,22 @@ func resolveCaskGreedyFlag(cfg *config.Config) string {
 }
 
 func upgradeManagedFormula(p brewUpgradeParams, name string) error {
+	short := brewShortToken(name)
 	var intent *state.RollbackRecord
-	if p.cfg != nil && p.cfg.Schedule.RollbackRetentionDays > 0 && p.store != nil {
-		intent, _ = automate.CaptureFormulaIntent(p.store, p.brew.Prefix, name, "", p.cfg.Schedule.RollbackRetentionDays, time.Now())
+	if p.cfg != nil && p.cfg.Schedule.RollbackRetentionDays > 0 && p.store != nil && short != "" {
+		intent, _ = automate.CaptureFormulaIntent(p.store, p.brew.Prefix, short, "", p.cfg.Schedule.RollbackRetentionDays, time.Now())
 	}
 	_, _ = fmt.Fprintf(p.out, "==> Upgrading formula %s\n", name)
 	outStr, err := runBrewCaptured(p.brew.Bin, p.neutralDir, p.env, p.stdin, p.out, "upgrade", "--formula", "--", name)
 	if err != nil {
+		if intent != nil && p.store != nil {
+			_ = os.Remove(p.store.RollbackPath(intent.ID))
+		}
 		_, reason := brewCapturedErr(name, "formula", outStr, err)
 		return errors.New(reason)
 	}
 	if intent != nil {
-		intent.NewVer = automate.DetectCurrentFormulaVersion(p.brew.Prefix, name)
+		intent.NewVer = automate.DetectCurrentFormulaVersion(p.brew.Prefix, short)
 		_ = automate.MarkRollbackActive(p.store, intent)
 	}
 	return nil
@@ -275,9 +281,10 @@ func upgradeManagedFormula(p brewUpgradeParams, name string) error {
 
 func upgradeManagedCask(p brewUpgradeParams, cask, appName string) error {
 	short := brewShortToken(cask)
+	cat := providers.LoadBrew7Catalog()
 	resolvedAppName := strings.TrimSpace(appName)
 	if resolvedAppName == "" && p.brew != nil {
-		resolvedAppName = strings.TrimSuffix(providers.FirstCaskAppName(providers.LoadBrew7Catalog(), p.brew, short), ".app")
+		resolvedAppName = strings.TrimSuffix(providers.FirstCaskAppName(cat, p.brew, short), ".app")
 	}
 	var appPath string
 	if resolvedAppName != "" && p.brew != nil {
@@ -285,6 +292,33 @@ func upgradeManagedCask(p brewUpgradeParams, cask, appName string) error {
 	}
 	if appPath == "" && resolvedAppName != "" {
 		appPath = resolveAppBundlePath(resolvedAppName, "")
+	}
+
+	var oldVer, newVer string
+	if appPath != "" {
+		if dict, ok := plist.ParseFile(filepath.Join(appPath, "Contents", "Info.plist"), "CFBundleShortVersionString", "CFBundleVersion"); ok {
+			oldVer = strings.TrimSpace(plist.String(dict, "CFBundleShortVersionString"))
+			if oldVer == "" {
+				oldVer = strings.TrimSpace(plist.String(dict, "CFBundleVersion"))
+			}
+		}
+	}
+	if cat != nil {
+		if meta, ok := cat.Casks[short]; ok && meta.Version != "" {
+			newVer = strings.TrimSpace(meta.Version)
+		}
+	}
+	if p.store != nil && (oldVer == "" || newVer == "") {
+		if ds, derr := p.store.LoadDaemonState(); derr == nil && ds != nil {
+			if sc, ok := ds.StagedCasks[short]; ok {
+				if oldVer == "" {
+					oldVer = sc.OldVer
+				}
+				if newVer == "" {
+					newVer = sc.NewVer
+				}
+			}
+		}
 	}
 
 	didQuit, exited := false, true
@@ -304,7 +338,7 @@ func upgradeManagedCask(p brewUpgradeParams, cask, appName string) error {
 	var hooks rollbackHookSet
 	if p.store != nil && p.execRunner != nil {
 		hooks = buildRollbackHooks(p.cfg, p.store, p.execRunner, p.brew, nil)
-		if err := hooks.Before(ctx, "cask", cask, "", ""); err != nil {
+		if err := hooks.Before(ctx, "cask", cask, oldVer, newVer); err != nil {
 			_, _ = fmt.Fprintf(p.out, "   pre-upgrade cask backup warning for %s: %v\n", cask, err)
 		}
 	}
@@ -327,7 +361,13 @@ func upgradeManagedCask(p brewUpgradeParams, cask, appName string) error {
 		if err != nil && triage.Tag == "net" {
 			afterCtx = engine.WithTransientFailure(ctx)
 		}
-		if rolledBack, note := hooks.After(afterCtx, "cask", cask, "", "", err == nil); rolledBack {
+		if rolledBack, note := hooks.After(afterCtx, "cask", cask, oldVer, newVer, err == nil); rolledBack {
+			if p.store != nil {
+				_ = p.store.UpdateDaemonState(func(ds *state.DaemonState) {
+					delete(ds.StagedCasks, cask)
+					delete(ds.StagedCasks, short)
+				})
+			}
 			if note == "" {
 				note = "post-upgrade verification failed; rolled back via APFS CoW"
 			}

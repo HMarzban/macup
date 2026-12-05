@@ -480,6 +480,11 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 		if p.versionMismatch != nil {
 			*p.versionMismatch = true
 		}
+		// Re-check live running state so an app launched during --adopt isn't overwritten live by --force.
+		if !open {
+			liveOpen := detectOpenAppSet()
+			open = isCaskAppRunning(t.Cask, t.AppName, resolvedPath, liveOpen)
+		}
 		if open {
 			if o, ok := ensureQuit("older version installed while open — quit & update to adopt"); !ok {
 				return o

@@ -293,6 +293,12 @@ type proxyAwareRoundTripper struct {
 	allowLoopback bool
 }
 
+func (rt *proxyAwareRoundTripper) CloseIdleConnections() {
+	if rt != nil && rt.base != nil {
+		rt.base.CloseIdleConnections()
+	}
+}
+
 func (rt *proxyAwareRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req == nil || req.URL == nil {
 		return nil, fmt.Errorf("nil request or URL")

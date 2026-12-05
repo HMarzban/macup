@@ -565,8 +565,12 @@ func runDaemonSmartApply(
 		}
 	}
 	if ds != nil && store != nil && len(ds.StagedCasks) > 0 {
+		brewPrefix := ""
+		if brew != nil {
+			brewPrefix = brew.Prefix
+		}
 		for tok, sc := range ds.StagedCasks {
-			_, appPath := automate.ResolveCaskAppPath(sc.AppName, "")
+			_, appPath := automate.ResolveInstalledCaskPath(brewPrefix, tok, sc.AppName, "")
 			if ok, reason := automate.IsCaskSafeForCoWBackup(appPath, store.RollbacksDir()); !ok {
 				delete(ds.StagedCasks, tok)
 				fmt.Printf("[%s] macup daemon: unstaging cask %s (%s)\n", time.Now().Format(time.RFC3339), tok, reason)

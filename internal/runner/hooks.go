@@ -192,6 +192,7 @@ func SendWebhookWithFormat(ctx context.Context, rawURL, format string, payload H
 		AllowLoopbackTarget: isLoopback,
 		FollowRedirects:     false,
 	})
+	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
 		// Unwrap *url.Error so raw webhook secret URLs (Slack/Discord tokens) never leak into logs/stderr.

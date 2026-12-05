@@ -254,8 +254,8 @@ func SmokeTestCLI(ctx context.Context, r runner.Runner, binPath string) (hardFai
 		Env:     []string{"SUDO_ASKPASS=/usr/bin/false", "NO_COLOR=1"},
 		Timeout: 3 * time.Second,
 	})
-	if res.TimedOut {
-		return false, "smoke timed out (ignored)"
+	if res.TimedOut || ctx.Err() != nil {
+		return false, "smoke timed out or cancelled (ignored)"
 	}
 
 	// Check for fatal POSIX signals (SIGABRT=6, SIGILL=4, SIGBUS=10, SIGSEGV=11, SIGKILL=9).
@@ -372,7 +372,7 @@ func VerifyFormula(ctx context.Context, r runner.Runner, brewPrefix, brewBin, na
 	}
 
 	// Targeted linkage check only when the keg provides shared libraries.
-	if hasSharedLibs(filepath.Join(kegDir, "lib")) && r != nil && brewBin != "" {
+	if hasSharedLibs(filepath.Join(kegDir, "lib")) && r != nil && brewBin != "" && ctx.Err() == nil {
 		lr := r.Run(ctx, runner.CmdSpec{
 			Name:    brewBin,
 			Args:    []string{"linkage", "--test", "--", name},
@@ -380,6 +380,10 @@ func VerifyFormula(ctx context.Context, r runner.Runner, brewPrefix, brewBin, na
 			Timeout: 15 * time.Second,
 		})
 		res.Checks = append(res.Checks, "brew-linkage")
+		if ctx.Err() != nil || lr.TimedOut {
+			res.Warnings = append(res.Warnings, "brew linkage check interrupted")
+			return res
+		}
 		low := strings.ToLower(lr.Output)
 		if lr.ExitCode != 0 && (strings.Contains(low, "broken dependencies") || strings.Contains(low, "missing libraries")) {
 			res.Passed = false
@@ -564,13 +568,17 @@ func VerifyCaskWithIdentity(ctx context.Context, r runner.Runner, appPath string
 		return res
 	}
 
-	if r != nil {
+	if r != nil && ctx.Err() == nil {
 		cs := r.Run(ctx, runner.CmdSpec{
 			Name:    "/usr/bin/codesign",
 			Args:    []string{"--verify", "--", appPath},
 			Timeout: 25 * time.Second,
 		})
 		res.Checks = append(res.Checks, "codesign")
+		if ctx.Err() != nil {
+			res.Warnings = append(res.Warnings, "codesign verification interrupted")
+			return res
+		}
 		res.AfterSig.Valid = cs.ExitCode == 0
 		if cs.TimedOut {
 			// Do not falsely roll back healthy >500 MB bundles while syspolicyd/XProtect are scanning.
@@ -588,6 +596,10 @@ func VerifyCaskWithIdentity(ctx context.Context, r runner.Runner, appPath string
 			// is rejected by macOS Gatekeeper (prevents "Move to Trash" prompts).
 			gkOK, gkTimeout, gkDetail := assessGatekeeper(ctx, r, appPath)
 			res.Checks = append(res.Checks, "spctl")
+			if ctx.Err() != nil {
+				res.Warnings = append(res.Warnings, "Gatekeeper assessment interrupted")
+				return res
+			}
 			switch {
 			case gkTimeout:
 				res.Warnings = append(res.Warnings, "Gatekeeper assessment timed out")
@@ -606,14 +618,14 @@ func VerifyCaskWithIdentity(ctx context.Context, r runner.Runner, appPath string
 			}
 		}
 
-		if before.TeamID != "" {
+		if before.TeamID != "" && ctx.Err() == nil {
 			det := r.Run(ctx, runner.CmdSpec{
 				Name:    "/usr/bin/codesign",
 				Args:    []string{"-dv", "--verbose=2", "--", appPath},
 				Timeout: 8 * time.Second,
 			})
-			if det.TimedOut {
-				res.Warnings = append(res.Warnings, "codesign identity check timed out")
+			if det.TimedOut || ctx.Err() != nil {
+				res.Warnings = append(res.Warnings, "codesign identity check timed out or interrupted")
 				return res
 			}
 			afterTeam, afterAuth := ParseCodesignDetail(det.Output)

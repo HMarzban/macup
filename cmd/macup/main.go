@@ -254,7 +254,11 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		_ = config.SetTOMLBool(cfg.ConfigPath, "prefer_touchid", false)
 	})
 	if sudoNeeded {
-		sudoMgr.Prime(ctx, os.Stdout)
+		sudoOut := os.Stdout
+		if fl.jsonOut || fl.md {
+			sudoOut = os.Stderr
+		}
+		sudoMgr.Prime(ctx, sudoOut)
 	}
 
 	runStart := time.Now()
@@ -380,8 +384,9 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 			if rec.Result != "interrupted" {
 				runPostHooks(context.Background(), cfg, execRunner, rec)
 			}
-		} else if !offlineDryRun && !netAborted && rec.SelectedSteps == rec.TotalSteps {
+		} else if !fl.exitCode && !offlineDryRun && !netAborted && rec.SelectedSteps == rec.TotalSteps {
 			// Persist read-only check findings so `macup status` works right after `macup check`!
+			// Never overwrite pending.json during scripted `macup check --exit-code`.
 			_ = store.SavePending(buildPendingFromRun(rec, "check"))
 		}
 		_, _ = fmt.Fprintf(logFile, "\n%s", summaryASCII)
@@ -450,7 +455,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 			}
 		}
 	} else {
-		streamPlainEvents(events, steps, theme, fl.verbose, fl.jsonOut)
+		streamPlainEvents(events, steps, theme, fl.verbose, fl.jsonOut || fl.md)
 		<-engDone
 	}
 

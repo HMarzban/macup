@@ -2,6 +2,7 @@ package automate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -193,6 +194,7 @@ func UpdateStagedCasks(now time.Time, ds *state.DaemonState, runningApps map[str
 	for _, tok := range tokens {
 		sc := ds.StagedCasks[tok]
 		if !sc.SafeAuto || !isSafePathComponent(tok) || !isSafePathComponent(sc.AppName) {
+			delete(ds.StagedCasks, tok)
 			continue
 		}
 		if ds.IsQuarantined(state.RuleKey("cask", tok), sc.NewVer) {
@@ -236,6 +238,9 @@ func ApplyStagedCask(
 		now = time.Now()
 	}
 	if !isSafePathComponent(sc.Token) || !isSafePathComponent(sc.AppName) || !strings.HasSuffix(strings.ToLower(sc.AppName), ".app") {
+		if ds != nil {
+			delete(ds.StagedCasks, sc.Token)
+		}
 		return false, false, fmt.Errorf("invalid staged cask %q / %q", sc.Token, sc.AppName)
 	}
 	if ds != nil && ds.IsQuarantined(state.RuleKey("cask", sc.Token), sc.NewVer) {
@@ -248,20 +253,23 @@ func ApplyStagedCask(
 	} else {
 		appPath = filepath.Join(appDir, sc.AppName)
 	}
-	if !isPathInsideDir(appPath, appDir) {
-		return false, false, fmt.Errorf("staged app path %q escapes %q", sc.AppName, appDir)
-	}
 	if store == nil {
 		return false, false, fmt.Errorf("state store is required")
 	}
-	// Check APFS CoW eligibility BEFORE spawning codesign/ps subprocesses; structurally
-	// ineligible apps (cross-volume, non-APFS, root-owned) are evicted cleanly without
-	// recording broken-package quarantine strikes.
+	// Check APFS CoW eligibility BEFORE containment/codesign/ps subprocesses; structurally
+	// ineligible, missing, or symlinked apps are evicted cleanly without quarantine strikes
+	// or 15-minute wake loops.
 	if ok, reason := IsCaskSafeForCoWBackup(appPath, store.RollbacksDir()); !ok {
 		if ds != nil {
 			delete(ds.StagedCasks, sc.Token)
 		}
 		return false, false, fmt.Errorf("cask %s %w: %s", sc.Token, ErrCoWUnavailable, reason)
+	}
+	if !isPathInsideDir(appPath, appDir) {
+		if ds != nil {
+			delete(ds.StagedCasks, sc.Token)
+		}
+		return false, false, fmt.Errorf("staged app path %q escapes %q", sc.AppName, appDir)
 	}
 	// Prevent silent downgrade if the app's own updater already updated the bundle on disk.
 	if dict, ok := plist.ParseFile(filepath.Join(appPath, "Contents", "Info.plist"), "CFBundleShortVersionString", "CFBundleVersion"); ok {
@@ -290,9 +298,11 @@ func ApplyStagedCask(
 	rbRec, berr := BackupCaskCoW(ctx, r, store, brewPrefix, sc.Token, appPath, sc.OldVer, sc.NewVer, retentionDays, now)
 	if berr != nil {
 		if ds != nil {
-			qEntry := ds.RecordStrike(state.RuleKey("cask", sc.Token), sc.NewVer, berr.Error(), false, now)
-			if qEntry.Quarantined {
-				delete(ds.StagedCasks, sc.Token)
+			// Evict immediately so a failed post-preflight snapshot never loops on 15m fast ticks;
+			// skip strikes on structural clonefile refusal, keep bounded strikes for other I/O errors.
+			delete(ds.StagedCasks, sc.Token)
+			if !errors.Is(berr, ErrCoWUnavailable) {
+				ds.RecordStrike(state.RuleKey("cask", sc.Token), sc.NewVer, berr.Error(), false, now)
 			}
 		}
 		return false, false, berr
@@ -313,7 +323,9 @@ func ApplyStagedCask(
 		// If brew partially broke the app bundle, restore immediately from CoW backup.
 		v := VerifyCaskWithIdentity(ctx, r, appPath, beforeSig)
 		if v.HardFailure {
-			rbErr := RollbackCask(ctx, r, store, brewPrefix, appDir, rbRec, true)
+			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+			rbErr := RollbackCask(rbCtx, r, store, brewPrefix, appDir, rbRec, true)
+			rbCancel()
 			if rbRec != nil {
 				rbRec.TeamIDAfter = v.AfterSig.TeamID
 				rbRec.BundleIDAfter = v.AfterSig.BundleID
@@ -353,7 +365,9 @@ func ApplyStagedCask(
 
 	v := VerifyCaskWithIdentity(ctx, r, appPath, beforeSig)
 	if v.HardFailure {
-		rbErr := RollbackCask(ctx, r, store, brewPrefix, appDir, rbRec, true)
+		rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+		rbErr := RollbackCask(rbCtx, r, store, brewPrefix, appDir, rbRec, true)
+		rbCancel()
 		if rbRec != nil {
 			rbRec.TeamIDAfter = v.AfterSig.TeamID
 			rbRec.BundleIDAfter = v.AfterSig.BundleID

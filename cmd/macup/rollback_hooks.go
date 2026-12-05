@@ -226,9 +226,11 @@ func buildRollbackHooksEx(
 			if v.HardFailure {
 				var rbErr error
 				if rec != nil {
+					rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 					rbMu.Lock()
-					rbErr = automate.RollbackFormula(ctx, execRunner, store, brew.Prefix, brew.Bin, rec, true)
+					rbErr = automate.RollbackFormula(rbCtx, execRunner, store, brew.Prefix, brew.Bin, rec, true)
 					rbMu.Unlock()
+					rbCancel()
 					if rbErr != nil {
 						rec.Status = "failed"
 						rec.Error = v.FailureReason + "; rollback failed: " + rbErr.Error()
@@ -279,9 +281,11 @@ func buildRollbackHooksEx(
 			}
 			v := automate.VerifyCaskWithIdentity(ctx, execRunner, st.appPath, beforeSig)
 			if v.HardFailure {
+				rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 				rbMu.Lock()
-				rbErr := automate.RollbackCask(ctx, execRunner, store, brew.Prefix, st.appDir, st.rec, true)
+				rbErr := automate.RollbackCask(rbCtx, execRunner, store, brew.Prefix, st.appDir, st.rec, true)
 				rbMu.Unlock()
+				rbCancel()
 				st.rec.TeamIDAfter = v.AfterSig.TeamID
 				st.rec.BundleIDAfter = v.AfterSig.BundleID
 				if rbErr != nil {

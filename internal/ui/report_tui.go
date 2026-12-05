@@ -181,6 +181,9 @@ func NewReportModel(rec *state.RunRecord, theme Theme, width, height int, action
 		apSnap = &cp
 	}
 
+	if rec == nil {
+		rec = &state.RunRecord{}
+	}
 	d := DigestRunWithRules(rec, rules, time.Now())
 	collapsed := make(map[string]bool)
 	if d.TotalChanges > 25 {

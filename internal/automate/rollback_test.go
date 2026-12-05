@@ -658,3 +658,188 @@ func TestCheckCoWPathReadinessReadOnlyAndUnmountedAppDir(t *testing.T) {
 		t.Fatalf("expected unmounted --appdir to report missing/unmounted, got (%v, %q)", ok, reason)
 	}
 }
+
+func TestApplyStagedCaskInjectedCloneFailureAfterValidAPFSPreflight(t *testing.T) {
+	origStatfs := statfsFn
+	t.Cleanup(func() { statfsFn = origStatfs })
+	// Preflight reports valid same-volume local writable APFS for all paths.
+	statfsFn = func(_ string, buf *syscall.Statfs_t) error {
+		*buf = makeFakeStatfs(42, 7, "apfs", mntLocal)
+		return nil
+	}
+
+	cases := []struct {
+		name           string
+		cpOut          string
+		wantCoWUnavail bool
+		wantStrikes    int
+	}{
+		{
+			name:           "clonefile ENOTSUP after valid APFS preflight",
+			cpOut:          "cp: clonefile: Operation not supported",
+			wantCoWUnavail: true,
+			wantStrikes:    0,
+		},
+		{
+			name:           "disk full after valid APFS preflight",
+			cpOut:          "cp: no space left on device",
+			wantCoWUnavail: false,
+			wantStrikes:    1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			store := state.NewStore(tmp, tmp, 5, 5)
+			appDir := filepath.Join(tmp, "Applications")
+			appPath := makeTestAppBundle(t, appDir, "Demo.app", "1.0.0")
+			sentinel := filepath.Join(appPath, "Contents", "original.txt")
+			if err := os.WriteFile(sentinel, []byte("original-intact"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			brewCalled := false
+			mr := &mockRunner{handler: func(spec runner.CmdSpec) runner.Result {
+				switch spec.Name {
+				case "/bin/ps":
+					return runner.Result{ExitCode: 0, Output: ""}
+				case "/bin/cp":
+					// Simulate partial snapshot write before failing!
+					dst := spec.Args[len(spec.Args)-1]
+					_ = os.MkdirAll(dst, 0o755)
+					_ = os.WriteFile(filepath.Join(dst, "partial"), []byte("half-cloned"), 0o644)
+					return runner.Result{ExitCode: 1, Output: tc.cpOut}
+				case "/opt/homebrew/bin/brew":
+					brewCalled = true
+					return runner.Result{ExitCode: 0}
+				default:
+					return runner.Result{ExitCode: 0}
+				}
+			}}
+
+			ds := state.NewDaemonState()
+			sc := state.StagedCask{
+				Token:    "demo",
+				AppName:  "Demo.app",
+				OldVer:   "1.0.0",
+				NewVer:   "2.0.0",
+				SafeAuto: true,
+			}
+			ds.StagedCasks["demo"] = sc
+
+			applied, rb, err := ApplyStagedCask(context.Background(), mr, store, filepath.Join(tmp, "brew"), "/opt/homebrew/bin/brew", appDir, sc, 7, ds, time.Now())
+			if applied || rb || err == nil {
+				t.Fatalf("expected clean snapshot failure, got applied=%v rb=%v err=%v", applied, rb, err)
+			}
+			if errors.Is(err, ErrCoWUnavailable) != tc.wantCoWUnavail {
+				t.Fatalf("errors.Is(err, ErrCoWUnavailable) = %v, want %v (err=%v)", errors.Is(err, ErrCoWUnavailable), tc.wantCoWUnavail, err)
+			}
+			if brewCalled {
+				t.Fatalf("brew upgrade must NEVER be invoked after failed CoW snapshot")
+			}
+			got, rerr := os.ReadFile(sentinel)
+			if rerr != nil || string(got) != "original-intact" {
+				t.Fatalf("original .app bundle was modified: content=%q err=%v", string(got), rerr)
+			}
+			if recs := store.ListRollbacks(); len(recs) != 0 {
+				t.Fatalf("no partial rollback manifest may be promoted on snapshot failure, got %+v", recs)
+			}
+			if entries, _ := os.ReadDir(store.RollbacksDir()); len(entries) != 0 {
+				t.Fatalf("zero orphan cow-* directories may remain in rollbacks/, got %d entries", len(entries))
+			}
+			if _, stillStaged := ds.StagedCasks["demo"]; stillStaged {
+				t.Fatalf("failed staged cask must be evicted immediately (no 15m retry loop)")
+			}
+			if gotStrikes := ds.Quarantine[state.RuleKey("cask", "demo")].FailCount; gotStrikes != tc.wantStrikes {
+				t.Fatalf("quarantine FailCount = %d, want %d", gotStrikes, tc.wantStrikes)
+			}
+		})
+	}
+}
+
+func TestRollbackCaskSwapRenameFailureAndCopyRestoreFallback(t *testing.T) {
+	origStatfs, origRename := statfsFn, renameFn
+	t.Cleanup(func() {
+		statfsFn = origStatfs
+		renameFn = origRename
+	})
+	statfsFn = func(_ string, buf *syscall.Statfs_t) error {
+		*buf = makeFakeStatfs(42, 7, "apfs", mntLocal)
+		return nil
+	}
+
+	tmp := t.TempDir()
+	store := state.NewStore(tmp, tmp, 5, 5)
+	appDir := filepath.Join(tmp, "Applications")
+	appPath := makeTestAppBundle(t, appDir, "SwapApp.app", "1.0.0")
+	brewPrefix := filepath.Join(tmp, "brew")
+	realRunner := runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"})
+
+	rbRec, err := BackupCaskCoW(context.Background(), realRunner, store, brewPrefix, "swapapp", appPath, "1.0.0", "2.0.0", 7, time.Now())
+	if err != nil {
+		t.Fatalf("BackupCaskCoW: %v", err)
+	}
+	v2Marker := filepath.Join(appPath, "Contents", "v2-live")
+	if err := os.WriteFile(v2Marker, []byte("live-v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Inject failure specifically on the second rename (stageRestore -> targetApp).
+	renameFn = func(oldpath, newpath string) error {
+		if strings.Contains(filepath.Base(oldpath), ".macup-restore-") && newpath == appPath {
+			return syscall.EPERM
+		}
+		return os.Rename(oldpath, newpath)
+	}
+	if err := RollbackCask(context.Background(), realRunner, store, brewPrefix, appDir, rbRec, true); err == nil {
+		t.Fatalf("expected RollbackCask to fail when final swap rename returns EPERM")
+	}
+	// Original live bundle MUST be put back intact with zero staging debris!
+	if got, rerr := os.ReadFile(v2Marker); rerr != nil || string(got) != "live-v2" {
+		t.Fatalf("expected live bundle restored after failed final swap, content=%q err=%v", string(got), rerr)
+	}
+	for _, e := range mustReadDir(t, appDir) {
+		if strings.Contains(e.Name(), ".macup-restore-") || strings.Contains(e.Name(), ".macup-broken-") {
+			t.Fatalf("orphan staging dir left in appDir after swap failure: %s", e.Name())
+		}
+	}
+	if _, statErr := os.Stat(filepath.Join(rbRec.BackupPath, "SwapApp.app")); statErr != nil {
+		t.Fatalf("CoW backup must stay intact for manual retry: %v", statErr)
+	}
+
+	// 2. Generic -cRp failure (e.g. EINVAL or timeout with empty output) cleans dst and falls back to -Rp.
+	renameFn = os.Rename
+	var seenFlags []string
+	fallbackRunner := &mockRunner{handler: func(spec runner.CmdSpec) runner.Result {
+		if spec.Name == "/bin/cp" && len(spec.Args) >= 4 {
+			seenFlags = append(seenFlags, spec.Args[0])
+			if spec.Args[0] == "-cRp" {
+				dst := spec.Args[len(spec.Args)-1]
+				_ = os.MkdirAll(dst, 0o755)
+				_ = os.WriteFile(filepath.Join(dst, "partial"), []byte("bad"), 0o644)
+				return runner.Result{ExitCode: -1, TimedOut: true, Output: ""}
+			}
+			return realRunner.Run(context.Background(), spec)
+		}
+		return runner.Result{ExitCode: 0}
+	}}
+	if err := RollbackCask(context.Background(), fallbackRunner, store, brewPrefix, appDir, rbRec, true); err != nil {
+		t.Fatalf("expected RollbackCask fallback to -Rp to succeed after -cRp timeout: %v", err)
+	}
+	if len(seenFlags) < 2 || seenFlags[0] != "-cRp" || seenFlags[1] != "-Rp" {
+		t.Fatalf("expected [-cRp, -Rp] sequence, got %v", seenFlags)
+	}
+	if _, err := os.Stat(v2Marker); !os.IsNotExist(err) {
+		t.Fatalf("expected v1 bundle restored over v2 after -Rp fallback")
+	}
+}
+
+func mustReadDir(t *testing.T, dir string) []os.DirEntry {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return entries
+}

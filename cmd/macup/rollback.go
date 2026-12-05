@@ -152,7 +152,7 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 	// 4. Find target reversible snapshot (--last or <pkg>).
 	var target *state.RollbackRecord
 	for _, rec := range records {
-		if rec.Status != "active" && rec.Status != "intent" {
+		if rec.Status != "active" && rec.Status != "intent" && rec.Status != "failed" {
 			continue
 		}
 		if lastMode {

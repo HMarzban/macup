@@ -608,7 +608,18 @@ func BackupCaskCoW(ctx context.Context, r runner.Runner, store *state.Store, bre
 	})
 	if res.ExitCode != 0 {
 		_ = os.RemoveAll(backupDir)
-		return nil, fmt.Errorf("APFS CoW clone of %s failed: %s", appBase, firstLineShort(res.Output))
+		msg := firstLineShort(res.Output)
+		if msg == "" {
+			if res.TimedOut {
+				msg = "timed out"
+			} else {
+				msg = fmt.Sprintf("exit %d", res.ExitCode)
+			}
+		}
+		if isCloneUnsupportedOutput(res.Output) {
+			return nil, fmt.Errorf("APFS CoW clone of %s %w: %s", appBase, ErrCoWUnavailable, msg)
+		}
+		return nil, fmt.Errorf("APFS CoW clone of %s failed: %s", appBase, msg)
 	}
 
 	// Clone or copy Caskroom/<token> alongside the .app so Homebrew metadata stays consistent on restore.
@@ -714,9 +725,9 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 
 	hadExisting := false
 	if _, err := os.Lstat(targetApp); err == nil {
-		if err := os.Rename(targetApp, stageBroken); err != nil {
+		if err := renameFn(targetApp, stageBroken); err != nil {
 			if r == nil {
-				_ = os.Rename(stageRestore, backupApp)
+				_ = renameFn(stageRestore, backupApp)
 			} else {
 				_ = os.RemoveAll(stageRestore)
 			}
@@ -724,12 +735,12 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 		}
 		hadExisting = true
 	}
-	if err := os.Rename(stageRestore, targetApp); err != nil {
+	if err := renameFn(stageRestore, targetApp); err != nil {
 		if hadExisting {
-			_ = os.Rename(stageBroken, targetApp)
+			_ = renameFn(stageBroken, targetApp)
 		}
 		if r == nil {
-			_ = os.Rename(stageRestore, backupApp)
+			_ = renameFn(stageRestore, backupApp)
 		} else {
 			_ = os.RemoveAll(stageRestore)
 		}
@@ -796,6 +807,24 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 	return store.SaveRollback(rec)
 }
 
+func isCloneUnsupportedOutput(out string) bool {
+	low := strings.ToLower(out)
+	return strings.Contains(low, "clone") || strings.Contains(low, "not supported") || strings.Contains(low, "cross-device")
+}
+
+func formatCPFailure(res runner.Result) error {
+	if msg := firstLineShort(res.Output); msg != "" {
+		return errors.New(msg)
+	}
+	if res.TimedOut {
+		return errors.New("cp timed out")
+	}
+	if res.Err != nil {
+		return res.Err
+	}
+	return fmt.Errorf("cp exited %d", res.ExitCode)
+}
+
 func copyDirForRestore(ctx context.Context, r runner.Runner, src, dst, dstParent string) error {
 	if ok, _ := CheckCoWVolumes(src, dstParent); ok {
 		res := r.Run(ctx, runner.CmdSpec{
@@ -806,11 +835,10 @@ func copyDirForRestore(ctx context.Context, r runner.Runner, src, dst, dstParent
 		if res.ExitCode == 0 {
 			return nil
 		}
-		low := strings.ToLower(res.Output)
-		if !strings.Contains(low, "clone") && !strings.Contains(low, "not supported") && !strings.Contains(low, "cross-device") {
-			return errors.New(firstLineShort(res.Output))
-		}
 		_ = os.RemoveAll(dst)
+		if ctx.Err() != nil || strings.Contains(strings.ToLower(res.Output), "no space left on device") {
+			return formatCPFailure(res)
+		}
 	}
 	res := r.Run(ctx, runner.CmdSpec{
 		Name:    "/bin/cp",
@@ -818,7 +846,8 @@ func copyDirForRestore(ctx context.Context, r runner.Runner, src, dst, dstParent
 		Timeout: 120 * time.Second,
 	})
 	if res.ExitCode != 0 {
-		return errors.New(firstLineShort(res.Output))
+		_ = os.RemoveAll(dst)
+		return formatCPFailure(res)
 	}
 	return nil
 }

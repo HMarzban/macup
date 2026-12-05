@@ -154,7 +154,6 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 	flutterFallbacks := []string{"development/flutter/bin/flutter", "flutter/bin/flutter", "fvm/default/bin/flutter"}
 	gcloudFallbacks := []string{
 		"google-cloud-sdk/bin/gcloud",
-		"Downloads/google-cloud-sdk/bin/gcloud",
 		"/usr/local/google-cloud-sdk/bin/gcloud",
 		"/opt/homebrew/share/google-cloud-sdk/bin/gcloud",
 	}

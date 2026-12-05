@@ -215,3 +215,50 @@ func TestApplyStagedCaskOnDiskDowngradeSkipReopenDeferAndLatestExclusion(t *test
 		t.Fatalf("expected ClosedSince reset to zero when reopened mid-tick")
 	}
 }
+
+func TestApplyStagedCaskEvictsVanishedAppWithoutLoop(t *testing.T) {
+	tmp := t.TempDir()
+	store := state.NewStore(tmp, tmp, 5, 5)
+	appsDir := filepath.Join(tmp, "Applications")
+	if err := os.MkdirAll(appsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ds := state.NewDaemonState()
+	sc := state.StagedCask{Token: "trashed", AppName: "Trashed.app", OldVer: "1.0", NewVer: "2.0", SafeAuto: true}
+	ds.StagedCasks["trashed"] = sc
+
+	r := &scriptedRunner{}
+	applied, rb, err := ApplyStagedCask(context.Background(), r, store, filepath.Join(tmp, "brew"), "/usr/bin/brew", appsDir, sc, 7, ds, time.Now())
+	if applied || rb || err == nil {
+		t.Fatalf("expected failure for missing app, got applied=%v rb=%v err=%v", applied, rb, err)
+	}
+	if _, exists := ds.StagedCasks["trashed"]; exists {
+		t.Fatalf("expected vanished app evicted immediately from StagedCasks (no 15m wake loop)")
+	}
+	if len(r.calls) != 0 {
+		t.Fatalf("expected zero subprocesses for vanished app, got %+v", r.calls)
+	}
+	if len(ds.Quarantine) != 0 {
+		t.Fatalf("expected zero quarantine strikes for vanished app, got %+v", ds.Quarantine)
+	}
+}
+
+func TestVerifyCaskCancelledContextDoesNotHardFailOrQuarantine(t *testing.T) {
+	tmp := t.TempDir()
+	appPath := filepath.Join(tmp, "Sample.app")
+	makeReliabilityTestApp(t, appPath, "Sample", "com.example.sample", "1.2.0")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &scriptedRunner{fn: func(spec runner.CmdSpec) runner.Result {
+		if spec.Name == "/usr/bin/codesign" {
+			cancel()
+			return runner.Result{ExitCode: -1, Output: "signal: killed"}
+		}
+		return runner.Result{ExitCode: 0}
+	}}
+	v := VerifyCaskWithIdentity(ctx, r, appPath, AppSigInfo{Valid: true, GatekeeperOK: true, TeamID: "TEAM123", BundleID: "com.example.sample"})
+	if v.HardFailure {
+		t.Fatalf("cancelled ctx (Ctrl+C) during codesign must NOT trigger HardFailure/quarantine, got %+v", v)
+	}
+}

@@ -273,7 +273,11 @@ _macup() {
   esac
 }
 
-compdef _macup macup
+if [ "$funcstack[1]" = "_macup" ]; then
+  _macup "$@"
+else
+  compdef _macup macup
+fi
 `
 
 const bashCompletionScript = `# Native Bash completion for macup v6.0+

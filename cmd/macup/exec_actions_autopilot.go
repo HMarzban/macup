@@ -316,17 +316,34 @@ func (m *migrateExecCmd) Run() error {
 				if m.cfg != nil && m.cfg.Schedule.RollbackRetentionDays > 0 {
 					retention = m.cfg.Schedule.RollbackRetentionDays
 				}
-				rbRec, _ = automate.BackupCaskCoW(ctx, m.execRunner, m.store, m.brew.Prefix, brewShortToken(m.oldPkg), oldAppPath, "", "", retention, time.Now())
+				var berr error
+				rbRec, berr = automate.BackupCaskCoW(ctx, m.execRunner, m.store, m.brew.Prefix, brewShortToken(m.oldPkg), oldAppPath, "", "", retention, time.Now())
+				if berr != nil {
+					m.res.Err = fmt.Errorf("pre-migration APFS backup for %s failed (deprecated %s untouched): %v", oldApp, m.oldPkg, berr)
+					releaseLock()
+					m.waitEnter(out, fmt.Sprintf("\n✘ %v\nPress Enter to return to macup report…", m.res.Err))
+					return nil
+				}
 			}
 		}
 		_, _ = fmt.Fprintf(out, "\n==> Step 1/2: Removing deprecated cask (shared %s): brew %s\n\n", oldApp, strings.Join(uninstallArgs, " "))
 		if outStr, err := runBrewCaptured(m.brew.Bin, neutralDir, env, m.stdin, out, uninstallArgs...); err != nil {
-			if rbRec != nil {
-				safeRemoveRollbackBackup(rbRec.BackupPath, m.store.RollbacksDir())
-				_ = os.Remove(m.store.RollbackPath(rbRec.ID))
-			}
 			_, reason := brewCapturedErr(m.oldPkg, m.pkgKind, outStr, err)
-			m.res.Err = fmt.Errorf("uninstall %s failed: %s", m.oldPkg, reason)
+			if rbRec != nil {
+				if _, statErr := os.Lstat(oldAppPath); os.IsNotExist(statErr) {
+					if rbErr := automate.RollbackCask(ctx, m.execRunner, m.store, m.brew.Prefix, oldAppDir, rbRec, true); rbErr == nil {
+						m.res.Err = fmt.Errorf("uninstall %s failed (%s); restored %s from APFS CoW backup", m.oldPkg, reason, oldApp)
+					} else {
+						m.res.Err = fmt.Errorf("uninstall %s failed (%s); APFS CoW restore failed (%v)", m.oldPkg, reason, rbErr)
+					}
+				} else {
+					safeRemoveRollbackBackup(rbRec.BackupPath, m.store.RollbacksDir())
+					_ = os.Remove(m.store.RollbackPath(rbRec.ID))
+					m.res.Err = fmt.Errorf("uninstall %s failed: %s", m.oldPkg, reason)
+				}
+			} else {
+				m.res.Err = fmt.Errorf("uninstall %s failed: %s", m.oldPkg, reason)
+			}
 			releaseLock()
 			m.waitEnter(out, fmt.Sprintf("\n✘ %v\nPress Enter to return to macup report…", m.res.Err))
 			return nil
@@ -398,6 +415,9 @@ type rollbackExecCmd struct {
 }
 
 func (rb *rollbackExecCmd) Run() error {
+	if rb.res == nil {
+		rb.res = &ui.RollbackExecResult{Record: rb.rec}
+	}
 	out := rb.outWriter()
 	if rb.rec == nil || rb.store == nil {
 		rb.res.Err = errors.New("invalid rollback record")
@@ -414,7 +434,7 @@ func (rb *rollbackExecCmd) Run() error {
 	}
 	defer releaseLock()
 	_, _ = fmt.Fprintf(out, "\n==> Restoring %s %s (%s -> %s) offline…\n\n", rb.rec.Kind, rb.rec.Name, rb.rec.NewVer, rb.rec.OldVer)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
 	var err error

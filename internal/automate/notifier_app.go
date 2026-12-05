@@ -37,7 +37,6 @@ const (
 	notifierDeliverTimeout  = 6 * time.Second
 	notifierFallbackTimeout = 5 * time.Second
 	notifyStalePayloadAge   = 5 * time.Minute
-	lsregisterPath          = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 )
 
 // Notification describes a structured macOS Notification Center alert with
@@ -519,13 +518,7 @@ func EnsureNotifierApp(ctx context.Context, r runner.Runner, cfg NotifierConfig)
 	_ = state.WriteAtomic(stampPath, []byte(wantStamp+"\n"), 0o600)
 
 	// Register bundle icon and macup:// URL scheme in LaunchServices (best-effort).
-	if _, err := os.Stat(lsregisterPath); err == nil {
-		_ = r.Run(ctx, runner.CmdSpec{
-			Name:    lsregisterPath,
-			Args:    []string{"-f", "--", appPath},
-			Timeout: 5 * time.Second,
-		})
-	}
+	RefreshLaunchServices(ctx, r, appPath)
 	return appPath, true, nil
 }
 

@@ -145,7 +145,7 @@ func (d *DaemonState) IsQuarantined(key, targetVersion string) bool {
 	if !ok || !entry.Quarantined {
 		return false
 	}
-	if targetVersion == "" {
+	if targetVersion == "" || strings.TrimSpace(entry.BadVersion) == "" {
 		return true
 	}
 	return strings.EqualFold(strings.TrimSpace(entry.BadVersion), strings.TrimSpace(targetVersion))
@@ -347,7 +347,7 @@ func (s *Store) ProtectedRollbackFormulae(now time.Time) map[string]bool {
 		if rec.Kind != "formula" {
 			continue
 		}
-		if rec.Status != "active" && rec.Status != "intent" {
+		if rec.Status != "active" && rec.Status != "intent" && rec.Status != "failed" {
 			continue
 		}
 		if !rec.ExpiresAt.IsZero() && now.After(rec.ExpiresAt) {

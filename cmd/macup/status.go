@@ -122,6 +122,8 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 			updWord = "update"
 		}
 		switch {
+		case p.CheckedAt.IsZero() && !p.HasAutonomousActivity():
+			headline = "Not checked yet"
 		case p.LastRollbackNote != "":
 			headline = "Auto-rollback: " + p.LastRollbackNote
 		case len(unsnoozed) > 0 && p.PrefetchedCount > 0:

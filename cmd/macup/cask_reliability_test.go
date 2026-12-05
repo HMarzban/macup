@@ -359,3 +359,193 @@ func TestBuildRollbackHooksTrustTeamIDOverride(t *testing.T) {
 		t.Fatalf("expected trustTeamID hook to allow vendor transfer, but rolled back: %s", note)
 	}
 }
+
+func TestUpgradeManagedCaskPopulatesVersionsQuarantineAndEvictsStaged(t *testing.T) {
+	tmp := evalTempDir(t)
+	appsDir := filepath.Join(tmp, "Applications")
+	appPath := filepath.Join(appsDir, "DemoApp.app")
+	writeMinimalTestBundle(t, appPath, "DemoApp", "com.example.demo", "1.0.0")
+
+	brewPrefix := filepath.Join(tmp, "brew")
+	crDir := filepath.Join(brewPrefix, "Caskroom", "demoapp", "1.0.0")
+	if err := os.MkdirAll(crDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(appPath, filepath.Join(crDir, "DemoApp.app")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOMEBREW_CASK_OPTS", "--appdir="+appsDir)
+
+	store := state.NewStore(tmp, tmp, 5, 5)
+	ds := state.NewDaemonState()
+	ds.StagedCasks["demoapp"] = state.StagedCask{Token: "demoapp", AppName: "DemoApp.app", OldVer: "1.0.0", NewVer: "2.0.0", SafeAuto: true}
+	if err := store.SaveDaemonState(ds); err != nil {
+		t.Fatal(err)
+	}
+
+	brewBin, _ := writeFakeBrew(t, `rm -f "`+filepath.Join(appPath, "Contents", "Info.plist")+`"; exit 0`)
+	cfg := config.Default()
+	cfg.StateDir = tmp
+	cfg.Schedule.RollbackRetentionDays = 7
+	withStubAppOps(t, func(ops *appProcessOps) {
+		ops.psComm = func(context.Context) (string, error) { return "", nil }
+		ops.psTable = func(context.Context) (string, error) { return "", nil }
+	})
+
+	var out bytes.Buffer
+	err := upgradeManagedCask(brewUpgradeParams{
+		cfg:        cfg,
+		store:      store,
+		execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
+		brew:       &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix},
+		neutralDir: tmp,
+		env:        []string{"PATH=/usr/bin:/bin"},
+		out:        &out,
+	}, "demoapp", "DemoApp")
+	if err == nil {
+		t.Fatalf("expected rollback error on corrupt upgrade")
+	}
+
+	afterDS, _ := store.LoadDaemonState()
+	if !afterDS.IsQuarantined(state.RuleKey("cask", "demoapp"), "2.0.0") {
+		t.Fatalf("expected broken version 2.0.0 to be quarantined (not empty BadVersion ghost quarantine), got %+v", afterDS.Quarantine)
+	}
+	if _, stillStaged := afterDS.StagedCasks["demoapp"]; stillStaged {
+		t.Fatalf("expected rolled-back cask evicted from StagedCasks")
+	}
+}
+
+func TestCmdRollbackRetriesFailedSnapshotAndProtectsFailedFormulaKeg(t *testing.T) {
+	tmp := evalTempDir(t)
+	store := state.NewStore(tmp, tmp, 5, 5)
+	cfg := config.Default()
+	cfg.StateDir = tmp
+	cfg.LogDir = tmp
+
+	// 1. Formula with Status="failed" must remain protected from brew-cleanup.
+	if err := store.SaveRollback(&state.RollbackRecord{
+		ID:        "rb-jq-failed",
+		Timestamp: time.Now(),
+		Kind:      "formula",
+		Name:      "jq",
+		OldVer:    "1.7",
+		NewVer:    "1.8",
+		Status:    "failed",
+		ExpiresAt: time.Now().Add(24 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if prot := store.ProtectedRollbackFormulae(time.Now()); !prot["jq"] {
+		t.Fatalf("expected failed formula rollback record to remain protected from brew-cleanup, got %+v", prot)
+	}
+
+	// 2. Cask with Status="failed" and intact CoW backup must be retryable via cmdRollback.
+	appsDir := filepath.Join(tmp, "Applications")
+	appPath := filepath.Join(appsDir, "RetryApp.app")
+	writeMinimalTestBundle(t, appPath, "RetryApp", "com.example.retry", "2.0.0")
+	backupDir := filepath.Join(store.RollbacksDir(), "cow-retryapp-1", "RetryApp.app")
+	writeMinimalTestBundle(t, backupDir, "RetryApp", "com.example.retry", "1.0.0")
+
+	if err := store.SaveRollback(&state.RollbackRecord{
+		ID:         "rb-retryapp-failed",
+		Timestamp:  time.Now(),
+		Kind:       "cask",
+		Name:       "retryapp",
+		AppName:    "RetryApp.app",
+		OldVer:     "1.0.0",
+		NewVer:     "2.0.0",
+		AppDir:     appsDir,
+		BackupPath: filepath.Dir(backupDir),
+		Status:     "failed",
+		ExpiresAt:  time.Now().Add(24 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	execR := runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"})
+	brew := &providers.BrewEnv{Bin: "/usr/bin/true", Prefix: filepath.Join(tmp, "brew")}
+	if rc := cmdRollback(context.Background(), cfg, store, execR, brew, cliFlags{subcmd: "rollback", plain: true, force: true, subArgs: []string{"retryapp"}}); rc != 0 {
+		t.Fatalf("expected cmdRollback to retry previously 'failed' snapshot cleanly, got rc=%d", rc)
+	}
+	rs, _ := store.LoadRules()
+	if !rs.IsSnoozed(state.RuleKey("cask", "retryapp"), "2.0.0", time.Now()) {
+		t.Fatalf("expected retried cask rollback to snooze broken version 2.0.0")
+	}
+}
+
+func TestMigrateSameAppRestoresOnPartialUninstallFailure(t *testing.T) {
+	tmp := evalTempDir(t)
+	store := state.NewStore(tmp, tmp, 5, 5)
+	cfg := config.Default()
+	cfg.StateDir = tmp
+	cfg.Schedule.RollbackRetentionDays = 7
+
+	appsDir := filepath.Join(tmp, "Applications")
+	appPath := filepath.Join(appsDir, "PartialApp.app")
+	writeMinimalTestBundle(t, appPath, "PartialApp", "com.example.partial", "1.0.0")
+
+	brewPrefix := filepath.Join(tmp, "brew")
+	for _, tok := range []string{"old-partial", "new-partial"} {
+		d := filepath.Join(brewPrefix, "Caskroom", tok, "1.0.0")
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(appPath, filepath.Join(d, "PartialApp.app")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Uninstall deletes appPath, then fails on a later uninstall stanza!
+	brewBin, _ := writeFakeBrew(t, `rm -rf "`+appPath+`"; echo "Error: uninstall script failed" >&2; exit 1`)
+	withStubAppOps(t, func(ops *appProcessOps) {
+		ops.psComm = func(context.Context) (string, error) { return "", nil }
+	})
+
+	res := &ui.MigrateExecResult{OldPkg: "old-partial", Replacement: "new-partial", Kind: "cask"}
+	cmd := &migrateExecCmd{
+		cfg:         cfg,
+		store:       store,
+		execRunner:  runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
+		brew:        &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix},
+		oldPkg:      "old-partial",
+		replacement: "new-partial",
+		pkgKind:     "cask",
+		res:         res,
+	}
+	cmd.SetStdin(strings.NewReader("\n"))
+	cmd.SetStdout(&bytes.Buffer{})
+	_ = cmd.Run()
+
+	if res.Err == nil || !strings.Contains(res.Err.Error(), "restored") {
+		t.Fatalf("expected partial uninstall failure to restore PartialApp.app, got %v", res.Err)
+	}
+	if _, err := os.Stat(filepath.Join(appPath, "Contents", "Info.plist")); err != nil {
+		t.Fatalf("expected PartialApp.app restored after partial uninstall failure: %v", err)
+	}
+}
+
+func TestPreReleaseCLIGuardsAndCompletionAutoload(t *testing.T) {
+	// 1. Zsh completion must guard autoload ($funcstack[1]) so first <Tab> completes immediately.
+	if !strings.Contains(zshCompletionScript, `if [ "$funcstack[1]" = "_macup" ]; then`) {
+		t.Fatalf("zsh completion missing autoload $funcstack[1] guard")
+	}
+
+	// 2. Empty-BadVersion quarantine must fail closed in DaemonState.IsQuarantined.
+	ds := state.NewDaemonState()
+	ds.RecordStrike(state.RuleKey("cask", "broken"), "", "verify fail", true, time.Now())
+	if !ds.IsQuarantined(state.RuleKey("cask", "broken"), "2.0.0") {
+		t.Fatalf("expected empty-BadVersion quarantine entry to fail closed")
+	}
+
+	// 3. `macup icons --mode ascii` without `setup` writes icons = "ascii" to config.toml.
+	tmp := t.TempDir()
+	cfg := config.Default()
+	cfg.ConfigPath = filepath.Join(tmp, "config.toml")
+	if rc := cmdIcons(context.Background(), cfg, cliFlags{subcmd: "icons", plain: true, subArgs: []string{"--mode", "ascii"}}); rc != 0 {
+		t.Fatalf("expected cmdIcons --mode ascii to succeed, got rc=%d", rc)
+	}
+	data, err := os.ReadFile(cfg.ConfigPath)
+	if err != nil || !strings.Contains(string(data), `icons = "ascii"`) {
+		t.Fatalf("expected icons = \"ascii\" written to %s, got %q (err=%v)", cfg.ConfigPath, string(data), err)
+	}
+}

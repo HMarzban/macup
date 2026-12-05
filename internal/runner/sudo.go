@@ -341,7 +341,11 @@ func (s *SudoManager) Prime(ctx context.Context, out io.Writer) {
 			prefix = "[sudo] "
 		}
 		if s.TouchIDOn() {
-			_, _ = fmt.Fprintf(out, "%smacup needs admin auth once — Touch ID (or enter password as fallback):\n", prefix)
+			dash := "—"
+			if s.ascii {
+				dash = "-"
+			}
+			_, _ = fmt.Fprintf(out, "%smacup needs admin auth once %s Touch ID (or enter password as fallback):\n", prefix, dash)
 		} else {
 			_, _ = fmt.Fprintf(out, "%smacup needs your admin password once (for cask/App Store updates):\n", prefix)
 		}

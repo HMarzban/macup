@@ -535,7 +535,14 @@ func installedCaskAppsByToken(brew *BrewEnv, token string) []string {
 	if brew == nil || !IsValidBrewToken(token) {
 		return nil
 	}
-	caskDir := filepath.Join(brew.Prefix, "Caskroom", token)
+	short := token
+	if idx := strings.LastIndex(short, "/"); idx >= 0 {
+		short = short[idx+1:]
+	}
+	if short == "" {
+		return nil
+	}
+	caskDir := filepath.Join(brew.Prefix, "Caskroom", short)
 	seen := make(map[string]bool)
 	var apps []string
 	add := func(a string) {

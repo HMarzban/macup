@@ -257,7 +257,16 @@ func IsAppBundleRosettaOnly(appPath string) bool {
 }
 
 // InspectMachOArch returns "universal", "arm64", "x86_64", or "" for a Mach-O binary.
-func InspectMachOArch(binPath string) string {
+func InspectMachOArch(binPath string) (arch string) {
+	defer func() {
+		if recover() != nil {
+			arch = ""
+		}
+	}()
+	st, err := os.Stat(binPath)
+	if err != nil || !st.Mode().IsRegular() {
+		return ""
+	}
 	if fat, err := macho.OpenFat(binPath); err == nil {
 		defer fat.Close()
 		hasArm, hasX86 := false, false
@@ -305,6 +314,9 @@ func FindOrphanedBrewLeaves(ctx context.Context, r runner.Runner, brew *BrewEnv)
 	if g := LoadCellarGraph(brew.Prefix); g != nil {
 		caskDeps := InstalledCaskFormulaDeps(brew.Prefix, LoadBrew7Catalog())
 		return g.OrphanedLeaves(caskDeps)
+	}
+	if r == nil {
+		return nil
 	}
 	res := r.Run(ctx, runner.CmdSpec{
 		Name:    brew.Bin,
@@ -504,7 +516,7 @@ func FindBrokenDockApps(homeDir string) []BrokenCaskLink {
 		if !filepath.IsAbs(target) || !strings.HasSuffix(strings.ToLower(target), ".app") {
 			continue
 		}
-		if strings.HasPrefix(target, "/System/") || strings.HasPrefix(target, "/Volumes/") {
+		if strings.HasPrefix(target, "/System/") || strings.HasPrefix(target, "/Volumes/") || isTCCProtectedUserPath(target, homeDir) {
 			continue
 		}
 		if _, serr := os.Stat(target); os.IsNotExist(serr) {
@@ -522,4 +534,23 @@ func FindBrokenDockApps(homeDir string) []BrokenCaskLink {
 	}
 	sort.Slice(broken, func(i, j int) bool { return strings.ToLower(broken[i].Name) < strings.ToLower(broken[j].Name) })
 	return broken
+}
+
+func isTCCProtectedUserPath(target, homeDir string) bool {
+	if homeDir == "" {
+		return false
+	}
+	for _, rel := range []string{
+		"Desktop",
+		"Documents",
+		"Downloads",
+		filepath.Join("Library", "CloudStorage"),
+		filepath.Join("Library", "Mobile Documents"),
+	} {
+		p := filepath.Join(homeDir, rel)
+		if target == p || strings.HasPrefix(target, p+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }

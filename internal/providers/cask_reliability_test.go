@@ -154,6 +154,7 @@ func TestFindBrokenCaskLinksAndDockApps(t *testing.T) {
 		t.Fatal(err)
 	}
 	missingSquirrel := filepath.Join(tmp, "Application Support", "discord", "app-0.0.424", "Discord.app")
+	tccDownloadApp := filepath.Join(tmp, "Downloads", "Installer.app")
 	prefsDir := filepath.Join(tmp, "Library", "Preferences")
 	if err := os.MkdirAll(prefsDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -170,6 +171,10 @@ func TestFindBrokenCaskLinksAndDockApps(t *testing.T) {
       <key>file-label</key><string>Discord</string>
       <key>file-data</key><dict><key>_CFURLString</key><string>file://` + strings.ReplaceAll(missingSquirrel, " ", "%20") + `/</string></dict>
     </dict></dict>
+    <dict><key>tile-data</key><dict>
+      <key>file-label</key><string>TCCSkip</string>
+      <key>file-data</key><dict><key>_CFURLString</key><string>file://` + tccDownloadApp + `/</string></dict>
+    </dict></dict>
   </array>
 </dict></plist>`
 	if err := os.WriteFile(filepath.Join(prefsDir, "com.apple.dock.plist"), []byte(dockXML), 0o644); err != nil {
@@ -178,7 +183,7 @@ func TestFindBrokenCaskLinksAndDockApps(t *testing.T) {
 
 	dockBroken := FindBrokenDockApps(tmp)
 	if len(dockBroken) != 1 || dockBroken[0].Name != "Discord" || dockBroken[0].Target != missingSquirrel {
-		t.Fatalf("expected 1 broken Dock app (Discord -> %s), got %+v", missingSquirrel, dockBroken)
+		t.Fatalf("expected 1 broken Dock app (Discord -> %s, skipping ~/Downloads TCC path), got %+v", missingSquirrel, dockBroken)
 	}
 }
 
