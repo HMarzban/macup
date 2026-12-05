@@ -188,11 +188,11 @@
         <div>
           <div class="cl-jump-menu__group">Filter by category</div>
           <div class="cl-filters" role="group" aria-label="Mobile category filter">
-            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">133</span></button>
+            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">135</span></button>
             <button type="button" class="cl-filter" data-category="added" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>Added</span><span class="cl-filter__count" data-count-for="added">88</span></button>
             <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">17</span></button>
             <button type="button" class="cl-filter" data-category="security" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>Security</span><span class="cl-filter__count" data-count-for="security">12</span></button>
-            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">16</span></button>
+            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">18</span></button>
           </div>
         </div>
         <div>
@@ -238,11 +238,11 @@
         <div class="cl-sidebar__group">
           <span class="cl-sidebar__label">Filter</span>
           <div class="cl-filters" role="group" aria-label="Filter by change category">
-            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">133</span></button>
+            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">135</span></button>
             <button type="button" class="cl-filter" data-category="added" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>Added</span><span class="cl-filter__count" data-count-for="added">88</span></button>
             <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">17</span></button>
             <button type="button" class="cl-filter" data-category="security" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>Security</span><span class="cl-filter__count" data-count-for="security">12</span></button>
-            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">16</span></button>
+            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">18</span></button>
           </div>
         </div>
 
@@ -330,7 +330,7 @@
               <button type="button" class="release__stat" data-filter-cat="added"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>9 Added</span></button>
               <button type="button" class="release__stat" data-filter-cat="changed"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>5 Changed</span></button>
               <button type="button" class="release__stat" data-filter-cat="security"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>3 Security</span></button>
-              <button type="button" class="release__stat" data-filter-cat="fixed"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>6 Fixed</span></button>
+              <button type="button" class="release__stat" data-filter-cat="fixed"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>8 Fixed</span></button>
             </div>
           </header>
 
@@ -386,7 +386,7 @@
             <section class="cl-section" data-section="fixed">
               <div class="cl-section__head">
                 <span class="cl-badge cl-badge--fixed">Fixed</span>
-                <span class="cl-section__count">6 items</span>
+                <span class="cl-section__count">8 items</span>
               </div>
               <ul class="cl-list">
                 <li class="cl-item"><strong>Corporate LaunchAgent Variables:</strong> Fixed <code>macup settings</code> and <code>macup init</code> clearing corporate environment variables (<code>SSL_CERT_FILE</code>, <code>HOMEBREW_API_DOMAIN</code>, <code>CARGO_HOME</code>) from existing <code>launchd</code> plists.</li>
@@ -395,6 +395,8 @@
                 <li class="cl-item"><strong>Offline, Retry &amp; Shutdown Fixes:</strong> Fixed captive portals reporting online on TLS/HTTP <code>511</code> responses, offline <code>macup check --exit-code</code> returning <code>0</code> or overwriting cached pending status, daemon outages overwriting state, retries ignoring <code>Ctrl+C</code> or mutating dry-runs, sudo keepalive timers lingering on early exit, post-<code>Ctrl+C</code> webhook hangs, and temporary network drops triggering 3-failure quarantine.</li>
                 <li class="cl-item"><strong>Disabled Casks &amp; App-Extension Detection:</strong> Fixed disabled Homebrew casks (such as <code>muse</code>) still being offered as adoptable across Tab 6 Apps, Tab 3 Attention, Overview, <code>macup adopt</code>, and <code>macup doctor</code> (with runtime disabled-cask detection as a fallback), and fixed macOS app extensions (<code>Contents/PlugIns/*.appex</code>) and <code>Contents/XPCServices/</code> helpers falsely marking closed apps as <code>[open]</code>.</li>
                 <li class="cl-item"><strong>APFS Rollback Safety &amp; Daemon Retries:</strong> Enforced local writable APFS checks so cask backups never silently fall back to full copies on non-APFS volumes, switched cask restores to stage-first atomic swaps so partial failures never damage the working app, fixed cross-volume formula quarantine moves, and stopped CoW-ineligible staged casks from retrying silently in the background.</li>
+                <li class="cl-item"><strong>App Adoption, Self-Updating Apps &amp; Gatekeeper Protection:</strong> Preserved <code>--appdir</code> when adopting apps outside <code>/Applications</code> (such as <code>~/Applications</code>) so Homebrew updates them in place instead of creating duplicates; excluded <code>.pkg</code>-only casks from adoption; added on-disk <code>Info.plist</code> version checks so self-updating apps (Discord, Chrome, Slack, VS Code, Plex) are never silently downgraded; added fail-closed checks for apps running from alternate self-updater paths or reopened mid-run; and added LaunchServices re-registration plus regression-only macOS Gatekeeper checks and timeout-safe code-signature verification.</li>
+                <li class="cl-item"><strong>Cached Upgrades, Manual Rollbacks, Migrations &amp; Hygiene:</strong> Wired APFS backup, verification, rollback, and configured <code>greedy_casks</code> flags into cached/deferred upgrades and Autopilot Flush; added single-instance locking and automatic broken-version snoozing to manual cask rollbacks; fixed same-app cask migrations and vendor signing-transfer retries; protected staged cask caches during Homebrew cleanup; and added read-only broken Caskroom/CLI link and stale Dock icon checks to <code>macup audit --deep</code> and <code>macup doctor</code>.</li>
               </ul>
             </section>
           </div>

@@ -615,8 +615,9 @@ macup rollback --unquarantine &lt;pkg&gt;   # Allow macup to retry a previously 
           <ul class="doc-bullets">
             <li><strong>Zero-cost instant backups:</strong> Prior Homebrew kegs stay preserved on disk and eligible desktop apps are cloned via instant APFS Copy-on-Write (taking virtually zero extra disk space).</li>
             <li><strong>Explicit rollback scope:</strong> Offline rollback covers <strong>Homebrew formulae and eligible pure-<code>.app</code> casks only</strong>. Language/toolchain ecosystems (<code>rustup</code>, <code>nvm</code>, <code>uv</code>, <code>sdkman</code>, etc.), <code>.pkg</code>/sudo installers, Mac App Store apps, and macOS updates self-manage and do not create <code>macup</code> rollback snapshots.</li>
-            <li><strong>Automatic post-update verification:</strong> After upgrading, <code>macup</code> checks shared libraries, runs a quick crash test, and verifies Apple code-signing identity — rolling back automatically if anything fails.</li>
+            <li><strong>Automatic post-update verification:</strong> After upgrading, <code>macup</code> checks shared libraries, runs a quick crash test, verifies Apple code signing and macOS Gatekeeper trust (on previously trusted apps), and refreshes LaunchServices — rolling back automatically if a verified app regresses. Manual cask rollbacks also snooze the broken version automatically.</li>
             <li><strong>3-strike quarantine:</strong> Repeatedly broken versions are quarantined automatically so Autopilot won’t keep reinstalling them until upstream releases a newer version.</li>
+            <li><strong>macOS App Management tip:</strong> Enabling <strong>System Settings → Privacy &amp; Security → App Management</strong> for your terminal allows Homebrew to update desktop apps in place, preserving Dock icons and existing app permissions.</li>
           </ul>
 
           <div class="doc-disclosures">
@@ -632,7 +633,7 @@ macup rollback --unquarantine &lt;pkg&gt;   # Allow macup to retry a previously 
                 <ul class="doc-bullets">
                   <li><strong>Homebrew Cellar preservation:</strong> Upgrades run with <code>HOMEBREW_NO_INSTALL_CLEANUP=1</code> (for both core and tapped formulae) and restore offline by unlinking the broken version and relinking the preserved keg or keg-only <code>opt/</code> symlink.</li>
                   <li><strong>APFS Copy-on-Write app backups:</strong> Pure-<code>.app</code>, non-sudo, user-writable casks across <code>/Applications</code>, <code>~/Applications</code>, and quoted <code>HOMEBREW_CASK_OPTS --appdir</code> verify a local, writable APFS volume before snapshotting via <code>/bin/cp -cRp --</code> (refusing silent full-copy fallbacks), and restore via stage-first atomic swaps with symlink containment checks.</li>
-                  <li><strong>4 health gates:</strong> (1) Mach-O dylib check with pure-Go <code>LC_RPATH</code> resolution (<code>@rpath</code>, <code>@loader_path</code>, <code>@executable_path</code>), (2) isolated 3-second CLI crash/dyld smoke test, (3) fail-closed <code>codesign --verify</code>, and (4) TCC-free <code>codesign -dv</code> <strong><code>TeamIdentifier</code> + <code>CFBundleIdentifier</code> continuity guard</strong> catching unexpected signing-identity swaps (<code>team-id!</code>).</li>
+                  <li><strong>4 health gates:</strong> (1) Mach-O dylib check with pure-Go <code>LC_RPATH</code> resolution (<code>@rpath</code>, <code>@loader_path</code>, <code>@executable_path</code>), (2) isolated 3-second CLI crash/dyld smoke test, (3) timeout-safe <code>codesign --verify</code> plus regression-only macOS Gatekeeper verification (<code>spctl --assess</code>) and LaunchServices refresh (<code>lsregister -f</code>), and (4) TCC-free <code>codesign -dv</code> <strong><code>TeamIdentifier</code> + <code>CFBundleIdentifier</code> continuity guard</strong> catching unexpected signing-identity swaps (<code>team-id!</code>). Self-updating apps are also checked against on-disk <code>Info.plist</code> versions so Homebrew never silently downgrades a newer in-app update.</li>
                   <li><strong>Interactive snooze parity:</strong> Both manual runs and Autopilot respect snoozed items in <code>rules.json</code> (pass <code>--include-snoozed</code> to override for a single run).</li>
                 </ul>
               </div>
@@ -1050,11 +1051,11 @@ update_cmd = "goose update"</code></pre>
                 </div>
                 <div>
                   <h3 class="doc-strip__title doc-strip__title--icon"><svg class="doc-strip__icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg><span>Actionable Error Triage</span></h3>
-                  <p class="doc-strip__desc">Recognizes SHA-256 mismatches, Cloudflare/GitHub HTTP 403 rate limits, <code>ghcr.io</code> errors, and App Store sign-in issues — surfacing exact recovery commands.</p>
+                  <p class="doc-strip__desc">Recognizes SHA-256 mismatches, Cloudflare/GitHub HTTP 403 rate limits, <code>ghcr.io</code> errors, macOS App Management permission blocks, and App Store sign-in issues — surfacing exact recovery commands.</p>
                 </div>
                 <div>
                   <h3 class="doc-strip__title doc-strip__title--icon"><svg class="doc-strip__icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><span>Deep Hygiene &amp; Rosetta Audit</span></h3>
-                  <p class="doc-strip__desc"><code>macup audit --deep</code> flags deprecated Brew packages, Rosetta <code>x86_64</code> apps and Go tools (with ARM64 cask hints), orphaned leaves, and stale Node versions.</p>
+                  <p class="doc-strip__desc"><code>macup audit --deep</code> flags deprecated Brew packages, broken Caskroom/CLI links, stale Dock icons, Rosetta <code>x86_64</code> apps and Go tools (with ARM64 cask hints), orphaned leaves, and stale Node versions.</p>
                 </div>
               </div>
 
@@ -1082,7 +1083,7 @@ update_cmd = "goose update"</code></pre>
                       <li class="doc-check"><div><strong>State &amp; snapshot</strong>Probes <code>flock</code> locks safely, snapshot archive, and read-only APFS CoW volume readiness.</div></li>
                       <li class="doc-check"><div><strong>Unmanaged apps</strong>Depth-2 unmanaged <code>/Applications</code> &amp; <code>~/Applications</code> + MDM count.</div></li>
                       <li class="doc-check"><div><strong>Background schedule</strong>LaunchAgent installation, stale Cellar paths, paused state, mode/cadence, last exit status, and <code>macup.app</code> notifier status.</div></li>
-                      <li class="doc-check"><div><strong>Brew hygiene</strong>Deprecated or disabled installed Homebrew packages.</div></li>
+                      <li class="doc-check"><div><strong>Brew hygiene</strong>Deprecated or disabled Homebrew packages and broken Caskroom/CLI links.</div></li>
                       <li class="doc-check"><div><strong>Terminal &amp; icons</strong>Terminal emulator detection, active icon tier, and Nerd Fonts.</div></li>
                       <li class="doc-check"><div><strong>PATH shadowing</strong>Flags duplicate shadowed binaries across <code>$PATH</code>.</div></li>
                       <li class="doc-check"><div><strong>Corporate TLS / Proxy</strong>Read-only corporate proxy/TLS probe honoring <code>SSL_CERT_FILE</code>, macOS PAC auto-proxy URLs, HTTP <code>407</code> proxy-auth checks, and <code>System.keychain</code> PEM guidance.</div></li>
