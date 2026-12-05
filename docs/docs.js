@@ -382,7 +382,7 @@ function applyCliGroupFilter(terms = []) {
   });
   if (cliFilterNote) {
     if (searching) {
-      cliFilterNote.textContent = `Searching all 22 commands (${visible} shown)`;
+      cliFilterNote.textContent = `Searching all ${cliRows.length} commands (${visible} shown)`;
       cliFilterNote.hidden = false;
     } else {
       cliFilterNote.hidden = true;
