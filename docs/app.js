@@ -105,7 +105,7 @@ const RELEASE_PILLARS = {
     bullets: [
       { lead: 'Group aliases & filter:', parts: [' Target ', { code: 'python' }, ', ', { code: 'go' }, ', ', { code: 'node' }, ', ', { code: 'k8s' }, ', ', { code: 'jvm' }, ', ', { code: 'ruby' }, ', or ', { code: 'editors' }, ' with ', { code: '--only' }, ', plus live ', { code: '/' }, ' filtering in ', { code: 'macup -i' }, '.'] },
       { lead: 'Native macOS alerts:', parts: [' Shows the ', { code: 'macup' }, ' icon, 3-line package summary, and clicks straight to ', { code: 'macup://attention' }, ' or ', { code: 'macup://rollback' }, ' (', { code: 'macup notify --test' }, ').'] },
-      { lead: 'App adoption & dry-run retries:', parts: [' Excludes disabled casks, shows per-app outcomes with zero-popup quit & reopen (', { code: 'u' }, '/', { code: 'y' }, '), and keeps dry-run ', { code: 'r' }, '/', { code: 'R' }, ' retries read-only.'] },
+      { lead: 'App adoption & dry-run retries:', parts: [' Verifies Bundle ID and target name upfront, excludes disabled and ', { code: '.pkg' }, '-only casks, shows per-app outcomes with zero-popup quit & reopen (', { code: 'u' }, '/', { code: 'y' }, '), and keeps dry-run ', { code: 'r' }, '/', { code: 'R' }, ' retries read-only.'] },
     ],
     tryCmd: 'macup notify --test',
     docsHref: './docs/#tui',
