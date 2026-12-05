@@ -71,6 +71,21 @@ func partitionBrewOutdatedCasks(sc *engine.StepContext, brew *BrewEnv, outCasks 
 			}, fmt.Sprintf("Skipping snoozed cask %s (%s -> %s)", c.Name, oldV, newV), "")
 			continue
 		}
+		if appName := FirstCaskAppName(cat, brew, c.Name); appName != "" {
+			bundlePath := resolveInstalledCaskBundlePath(brew, c.Name, appName)
+			if idErr := ValidateCaskBundleIdentity(cat, c.Name, bundlePath); idErr != nil {
+				deferBrewPkg(sc, nil, state.DeferredCask{
+					Cask:     c.Name,
+					Kind:     "cask",
+					AppName:  strings.TrimSuffix(appName, ".app"),
+					Old:      oldV,
+					New:      newV,
+					Reason:   idErr.Error(),
+					RiskTier: state.RiskHigh,
+				}, fmt.Sprintf("Skipped cask %s: %v", c.Name, idErr), "")
+				continue
+			}
+		}
 		var greedy bool
 		if greedyMode == "all" {
 			greedy = true

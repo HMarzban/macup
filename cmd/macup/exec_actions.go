@@ -279,12 +279,20 @@ func upgradeManagedFormula(p brewUpgradeParams, name string) error {
 	return nil
 }
 
+func trimAppSuffix(name string) string {
+	s := strings.TrimSpace(name)
+	if strings.HasSuffix(strings.ToLower(s), ".app") {
+		return s[:len(s)-4]
+	}
+	return s
+}
+
 func upgradeManagedCask(p brewUpgradeParams, cask, appName string) error {
 	short := brewShortToken(cask)
 	cat := providers.LoadBrew7Catalog()
-	resolvedAppName := strings.TrimSpace(appName)
+	resolvedAppName := trimAppSuffix(appName)
 	if resolvedAppName == "" && p.brew != nil {
-		resolvedAppName = strings.TrimSuffix(providers.FirstCaskAppName(cat, p.brew, short), ".app")
+		resolvedAppName = trimAppSuffix(providers.FirstCaskAppName(cat, p.brew, short))
 	}
 	var appPath string
 	if resolvedAppName != "" && p.brew != nil {
@@ -292,6 +300,15 @@ func upgradeManagedCask(p brewUpgradeParams, cask, appName string) error {
 	}
 	if appPath == "" && resolvedAppName != "" {
 		appPath = resolveAppBundlePath(resolvedAppName, "")
+	}
+	if idErr := providers.ValidateCaskBundleIdentity(cat, cask, appPath); idErr != nil {
+		if p.store != nil {
+			_ = p.store.UpdateDaemonState(func(ds *state.DaemonState) {
+				delete(ds.StagedCasks, cask)
+				delete(ds.StagedCasks, short)
+			})
+		}
+		return idErr
 	}
 
 	var oldVer, newVer string

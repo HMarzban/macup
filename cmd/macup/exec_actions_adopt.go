@@ -363,6 +363,7 @@ type adoptCaskParams struct {
 	brew            *providers.BrewEnv
 	store           *state.Store
 	execRunner      runner.Runner
+	catalog         *providers.Brew7Catalog // optional test override; defaults to providers.LoadBrew7Catalog()
 	target          ui.AdoptTarget
 	forceAll        bool
 	quitOpen        bool
@@ -388,6 +389,21 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 	if !providers.IsValidBrewToken(t.Cask) {
 		reason := sanitizeAdoptReason(fmt.Sprintf("invalid cask token %q", t.Cask))
 		_, _ = fmt.Fprintf(out, "✘ %s failed: %s\n\n", displayName, reason)
+		return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusFailed, Reason: reason}
+	}
+
+	resolvedPath, appDirFlag := resolveAdoptAppDir(t.AppName, t.Path)
+
+	// 1b. Refuse adopting/replacing when on-disk bundle filename or CFBundleIdentifier contradicts
+	// the Homebrew cask metadata (prevents wrong-app overwrites like Telegram Desktop -> telegram
+	// and duplicate .app installs on target:-renamed casks).
+	cat := p.catalog
+	if cat == nil {
+		cat = providers.LoadBrew7Catalog()
+	}
+	if idErr := providers.ValidateAdoptCaskIdentity(cat, t.Cask, resolvedPath); idErr != nil {
+		reason := sanitizeAdoptReason(idErr.Error())
+		_, _ = fmt.Fprintf(out, "✘ %s refused: %s\n\n", displayName, reason)
 		return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusFailed, Reason: reason}
 	}
 
@@ -425,8 +441,6 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 			return o
 		}
 	}
-
-	resolvedPath, appDirFlag := resolveAdoptAppDir(t.AppName, t.Path)
 
 	reopenIfIntact := func() {
 		postPath := resolveAppBundlePath(t.AppName, resolvedPath)

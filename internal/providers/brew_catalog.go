@@ -20,6 +20,7 @@ type Brew7CaskMeta struct {
 	Homepage          string
 	AppNames          []string
 	QuitBundleIDs     []string
+	KnownBundleIDs    []string // Bundle IDs from :uninstall :quit + :zap Preferences/SavedState (for identity matching)
 	DependsOnFormulae []string
 	MinMacOS          string // normalized version requirement, e.g. "15", "26", "27"
 	MinMacOSName      string // human codename when known, e.g. "Sequoia", "Tahoe"
@@ -179,6 +180,7 @@ func ParseLegacyBrewJWS(casksPayload, formulaePayload []byte) *Brew7Catalog {
 					reason = c.DeprecationReason
 				}
 				apps := extractAppNamesFromArtifacts(c.Artifacts)
+				quitIDs := extractQuitBundleIDsFromArtifacts(c.Artifacts)
 				needsSudo := caskArtifactsNeedSudo(c.Artifacts)
 				minVer, minName := extractMinMacOS(c.DependsOn)
 				cat.Casks[c.Token] = Brew7CaskMeta{
@@ -186,7 +188,8 @@ func ParseLegacyBrewJWS(casksPayload, formulaePayload []byte) *Brew7Catalog {
 					Version:           strings.TrimSpace(c.Version),
 					Homepage:          strings.TrimSpace(c.Homepage),
 					AppNames:          apps,
-					QuitBundleIDs:     extractQuitBundleIDsFromArtifacts(c.Artifacts),
+					QuitBundleIDs:     quitIDs,
+					KnownBundleIDs:    extractKnownBundleIDsFromArtifacts(c.Artifacts, quitIDs),
 					DependsOnFormulae: extractDependsOnFormulae(c.DependsOn),
 					MinMacOS:          minVer,
 					MinMacOSName:      minName,
@@ -314,6 +317,7 @@ func ParseBrew7CatalogSections(casksBytes, formulaeBytes []byte, today string) *
 			for token, c := range rawCasks {
 				dep, dis, depD, disD, reason, repl := parseDeprecateDisable(c.DeprecateArgs, c.DisableArgs, today)
 				apps := extractAppNamesFromRawArtifacts(c.RawArtifacts)
+				quitIDs := extractQuitBundleIDsFromRawArtifacts(c.RawArtifacts)
 				needsSudo := rawArtifactsNeedSudo(c.RawArtifacts)
 				minVer, minName := extractMinMacOS(c.DependsOnArgs)
 				cat.Casks[token] = Brew7CaskMeta{
@@ -321,7 +325,8 @@ func ParseBrew7CatalogSections(casksBytes, formulaeBytes []byte, today string) *
 					Version:           strings.TrimSpace(c.Version),
 					Homepage:          strings.TrimSpace(c.Homepage),
 					AppNames:          apps,
-					QuitBundleIDs:     extractQuitBundleIDsFromRawArtifacts(c.RawArtifacts),
+					QuitBundleIDs:     quitIDs,
+					KnownBundleIDs:    extractKnownBundleIDsFromRawArtifacts(c.RawArtifacts, quitIDs),
 					DependsOnFormulae: extractDependsOnFormulae(c.DependsOnArgs),
 					MinMacOS:          minVer,
 					MinMacOSName:      minName,

@@ -82,7 +82,7 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 
 	brewApps := installedBrewCaskApps(brew)
 	cat := LoadBrew7Catalog()
-	caskByApp, caskByBundle := loadHomebrewCaskMapsFrom(cat)
+	caskIdx := buildHomebrewCaskIndex(cat)
 
 	var candidates []string
 	scanAppBundlesDepth2(dirs, func(full, base string) {
@@ -148,10 +148,7 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 				}
 			}
 
-			caskToken := caskByApp[strings.ToLower(base)]
-			if caskToken == "" && meta.BundleID != "" {
-				caskToken = caskByBundle[strings.ToLower(meta.BundleID)]
-			}
+			caskToken := caskIdx.match(base, meta.BundleID)
 
 			isMDM := IsMDMOrRootOwnedApp(p)
 			rosettaOnly := runtime.GOARCH == "arm64" && IsAppBundleRosettaOnly(p)
@@ -500,11 +497,11 @@ func loadHomebrewCaskMapsFrom(cat *Brew7Catalog) (byApp, byBundle map[string]str
 		for _, app := range meta.AppNames {
 			putBest(byApp, strings.ToLower(app), token, isVariant)
 		}
-		// Only index QuitBundleIDs for casks that declare at least one `.app` artifact;
+		// Only index Bundle IDs for casks that declare at least one `.app` artifact;
 		// `.pkg`-only casks cannot be adopted via `brew install --cask --adopt` and would
 		// run a root `.pkg` installer live over an open app.
 		if len(meta.AppNames) > 0 {
-			for _, bid := range meta.QuitBundleIDs {
+			for _, bid := range meta.EffectiveBundleIDs() {
 				putBest(byBundle, strings.ToLower(bid), token, isVariant)
 			}
 		}

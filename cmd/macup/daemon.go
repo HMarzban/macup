@@ -302,7 +302,8 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 				delete(ds.StagedCasks, sc.Token)
 				continue
 			}
-			// Re-verify fresh Brew 7 metadata so a newly added pkg/sudo/major-bump never slips through.
+			// Re-verify fresh Brew 7 metadata & on-disk Bundle ID so a newly added pkg/sudo/major-bump
+			// or drifted cask identity never slips through.
 			if cat != nil {
 				if meta, ok := cat.Casks[strings.ToLower(sc.Token)]; ok {
 					dec := automate.EvaluatePolicy(automate.PolicyInput{
@@ -315,6 +316,12 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 						delete(ds.StagedCasks, sc.Token)
 						continue
 					}
+				}
+				_, stagedPath := automate.ResolveInstalledCaskPath(brew.Prefix, sc.Token, sc.AppName, "")
+				if idErr := providers.ValidateCaskBundleIdentity(cat, sc.Token, stagedPath); idErr != nil {
+					delete(ds.StagedCasks, sc.Token)
+					fmt.Printf("[%s] macup daemon: staged cask %s evicted (%v)\n", time.Now().Format(time.RFC3339), sc.Token, idErr)
+					continue
 				}
 			}
 			applied, rb, aerr := automate.ApplyStagedCask(ctx, execRunner, store, brew.Prefix, brew.Bin, "", sc, cfg.Schedule.RollbackRetentionDays, ds, now)

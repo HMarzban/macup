@@ -421,6 +421,7 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 	okGlyph, okSty := theme.StatusGlyph(state.StatusOK)
 	failGlyph, failSty := theme.StatusGlyph(state.StatusFail)
 	warnGlyph, warnSty := theme.StatusGlyph(state.StatusWarn)
+	cat := providers.LoadBrew7Catalog()
 
 	for _, a := range adoptable {
 		if ctx.Err() != nil {
@@ -447,6 +448,11 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 			modeFlag = "--force"
 		}
 		resolvedPath, appDirFlag := resolveAdoptAppDir(a.Name, a.Path)
+		if idErr := providers.ValidateAdoptCaskIdentity(cat, a.HomebrewCask, resolvedPath); idErr != nil {
+			failed++
+			fmt.Printf(" Refusing %s (%s): %s\n", theme.Bold.Render(safeName), a.HomebrewCask, failSty.Render(ui.SanitizeText(idErr.Error(), ascii)))
+			continue
+		}
 		brewArgs := []string{"install", "--cask"}
 		if appDirFlag != "" {
 			brewArgs = append(brewArgs, appDirFlag)

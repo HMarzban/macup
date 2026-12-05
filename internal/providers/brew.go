@@ -257,7 +257,7 @@ func queryBrewOutdated(ctx context.Context, r runner.Runner, brewBin, greedyMode
 var (
 	reBrewUpdated = regexp.MustCompile(`Updated Homebrew from (\S+).* to (\S+)`)
 	reBrewTaps    = regexp.MustCompile(`(?m)^Updated (\d+) taps?`)
-	reBrewFreed   = regexp.MustCompile(`freed approximately ([0-9.]+ ?[KMGT]?B)`)
+	reBrewFreed   = regexp.MustCompile(`(?:freed|would free) approximately ([0-9.]+ ?[KMGT]?B)`)
 	reVersionNum  = regexp.MustCompile(`^v?\d+\.\d+`)
 )
 
@@ -395,8 +395,9 @@ func brewCleanupStep(brew *BrewEnv) *engine.Step {
 			if sc.DryRun {
 				res := sc.RunCmd(ctx, runner.CmdSpec{Name: brew.Bin, Args: []string{"cleanup", "-n"}, Timeout: 60 * time.Second})
 				if m := reBrewFreed.FindStringSubmatch(res.Output); len(m) == 2 {
-					sc.OK("Would free " + m[1])
-					sc.SetHeadline("would free " + m[1])
+					freed := normalizeSizeSpace(m[1])
+					sc.OK("Would free " + freed)
+					sc.SetHeadline("would free " + freed)
 				} else {
 					sc.OK("Nothing old to remove")
 					sc.SetHeadline("nothing old to remove")
@@ -470,7 +471,8 @@ func brewCleanupStep(brew *BrewEnv) *engine.Step {
 }
 
 func listUnprotectedCleanupTargets(brewPrefix string, protected map[string]bool, sc *engine.StepContext) []string {
-	formulae := listUnprotectedCellarFormulae(brewPrefix, protected)
+	cat := LoadBrew7Catalog()
+	formulae := listUnprotectedCellarFormulae(brewPrefix, protected, cat)
 	seen := make(map[string]bool, len(formulae))
 	targets := make([]string, 0, len(formulae))
 	for _, f := range formulae {
@@ -497,7 +499,6 @@ func listUnprotectedCleanupTargets(brewPrefix string, protected map[string]bool,
 			}
 		}
 	}
-	cat := LoadBrew7Catalog()
 	hasCatCasks := cat != nil && len(cat.Casks) > 0
 	for _, e := range entries {
 		tok := e.Name()
@@ -522,11 +523,12 @@ func listUnprotectedCleanupTargets(brewPrefix string, protected map[string]bool,
 	return targets
 }
 
-func listUnprotectedCellarFormulae(brewPrefix string, protected map[string]bool) []string {
+func listUnprotectedCellarFormulae(brewPrefix string, protected map[string]bool, cat *Brew7Catalog) []string {
 	entries, err := os.ReadDir(filepath.Join(brewPrefix, "Cellar"))
 	if err != nil {
 		return nil
 	}
+	hasCatFormulae := cat != nil && len(cat.Formulae) > 0
 	var names []string
 	for _, e := range entries {
 		if !e.IsDir() || !IsValidBrewToken(e.Name()) {
@@ -534,6 +536,13 @@ func listUnprotectedCellarFormulae(brewPrefix string, protected map[string]bool)
 		}
 		if protected[strings.ToLower(e.Name())] {
 			continue
+		}
+		// Skip third-party tap formulae not in the core Homebrew API catalog so explicit
+		// positional args to `brew cleanup -- <targets>` never abort on Homebrew 7 untrusted taps.
+		if hasCatFormulae {
+			if _, ok := cat.Formulae[e.Name()]; !ok {
+				continue
+			}
 		}
 		names = append(names, e.Name())
 	}

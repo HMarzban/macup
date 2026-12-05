@@ -549,3 +549,86 @@ func TestPreReleaseCLIGuardsAndCompletionAutoload(t *testing.T) {
 		t.Fatalf("expected icons = \"ascii\" written to %s, got %q (err=%v)", cfg.ConfigPath, string(data), err)
 	}
 }
+
+func TestAdoptSingleCaskRefusesMismatchedIdentityBeforeQuitting(t *testing.T) {
+	tmp := evalTempDir(t)
+	appsDir := filepath.Join(tmp, "Applications")
+	tgPath := filepath.Join(appsDir, "Telegram.app")
+	writeMinimalTestBundle(t, tgPath, "Telegram", "com.tdesktop.Telegram", "7.5.1")
+	t.Setenv("HOMEBREW_CASK_OPTS", "--appdir="+appsDir)
+
+	cat := &providers.Brew7Catalog{
+		Casks: map[string]providers.Brew7CaskMeta{
+			"telegram": {
+				Token:          "telegram",
+				AppNames:       []string{"Telegram.app"},
+				KnownBundleIDs: []string{"ru.keepcoder.Telegram"},
+			},
+			"telegram-desktop": {
+				Token:          "telegram-desktop",
+				AppNames:       []string{"Telegram Desktop.app"},
+				KnownBundleIDs: []string{"com.tdesktop.Telegram"},
+			},
+		},
+	}
+
+	termCalled := false
+	withStubAppOps(t, func(ops *appProcessOps) {
+		ops.signalTerm = func(int) error {
+			termCalled = true
+			return nil
+		}
+	})
+
+	// 1. Mismatched Bundle ID (Telegram Desktop -> cask "telegram") must refuse BEFORE quitting or running brew.
+	var out bytes.Buffer
+	outcome := adoptSingleCask(adoptCaskParams{
+		brew:        &providers.BrewEnv{Bin: "/nonexistent/brew", Prefix: tmp},
+		catalog:     cat,
+		target:      ui.AdoptTarget{AppName: "Telegram", Cask: "telegram", Path: tgPath, Outdated: true},
+		forceAll:    true,
+		quitOpen:    true,
+		runningApps: map[string]bool{"telegram": true},
+		out:         &out,
+	})
+	if outcome.Status != ui.AdoptStatusFailed || !strings.Contains(outcome.Reason, "com.tdesktop.Telegram") {
+		t.Fatalf("expected upfront BundleID refusal, got %+v (out=%q)", outcome, out.String())
+	}
+	if termCalled {
+		t.Fatalf("adoptSingleCask must NOT quit a running app when identity validation refuses the cask")
+	}
+
+	// 2. Target-name mismatch (Telegram.app -> cask "telegram-desktop" installing Telegram Desktop.app) must refuse upfront.
+	out.Reset()
+	outcome2 := adoptSingleCask(adoptCaskParams{
+		brew:    &providers.BrewEnv{Bin: "/nonexistent/brew", Prefix: tmp},
+		catalog: cat,
+		target:  ui.AdoptTarget{AppName: "Telegram", Cask: "telegram-desktop", Path: tgPath},
+		out:     &out,
+	})
+	if outcome2.Status != ui.AdoptStatusFailed || !strings.Contains(outcome2.Reason, "duplicate app") {
+		t.Fatalf("expected upfront target-name refusal, got %+v (out=%q)", outcome2, out.String())
+	}
+}
+
+func TestCollectCachedTargetsTrimsAppSuffixAndPreventsDoubleApp(t *testing.T) {
+	tmp := evalTempDir(t)
+	store := state.NewStore(tmp, tmp, 5, 5)
+	ds := state.NewDaemonState()
+	ds.StagedCasks["notion"] = state.StagedCask{
+		Token:   "notion",
+		AppName: "Notion.app",
+		OldVer:  "7.44.1",
+		NewVer:  "7.46.0",
+	}
+	if err := store.SaveDaemonState(ds); err != nil {
+		t.Fatal(err)
+	}
+	targets := collectCachedTargetsFromStore(store, &providers.BrewEnv{Prefix: tmp})
+	if len(targets) != 1 || targets[0].AppName != "Notion" {
+		t.Fatalf("expected staged AppName trimmed to %q (no .app suffix), got %+v", "Notion", targets)
+	}
+	if trimAppSuffix("Notion.app") != "Notion" || trimAppSuffix("Notion.APP") != "Notion" || trimAppSuffix("Notion") != "Notion" {
+		t.Fatalf("trimAppSuffix failed on standard inputs")
+	}
+}

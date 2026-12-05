@@ -200,7 +200,7 @@ func ScanRosettaAppsWithBrew(cfg *config.Config, brew *BrewEnv) []RosettaApp {
 		dirs = append(dirs, filepath.Join(home, "Applications"))
 	}
 	cat := LoadBrew7Catalog()
-	caskByApp, _ := loadHomebrewCaskMapsFrom(cat)
+	caskIdx := buildHomebrewCaskIndex(cat)
 	brewApps := installedBrewCaskApps(brew)
 
 	var found []RosettaApp
@@ -216,7 +216,8 @@ func ScanRosettaAppsWithBrew(cfg *config.Config, brew *BrewEnv) []RosettaApp {
 			Path: full,
 			Arch: "x86_64",
 		}
-		if tok := caskByApp[strings.ToLower(base)]; tok != "" && cat != nil {
+		bid := readAppBundleIDFast(full)
+		if tok := caskIdx.match(base, bid); tok != "" && cat != nil {
 			if meta, ok := cat.Casks[tok]; ok && !meta.CaveatsRosetta {
 				ra.NativeCask = tok
 				if brewApps[strings.ToLower(base)] {

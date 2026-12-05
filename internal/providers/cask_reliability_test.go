@@ -329,3 +329,291 @@ func TestBrewCleanupProtectsStagedCaskCaches(t *testing.T) {
 		t.Fatalf("brew cleanup must NOT target staged cask slack: %q", joined)
 	}
 }
+
+func TestBrewCatalogExtractsZapKnownBundleIDs(t *testing.T) {
+	casksJSON := []byte(`{
+		"telegram": {
+			"version": "13.4.0,283679",
+			"raw_artifacts": [
+				[":uninstall", {":quit": "ru.keepcoder.Telegram"}],
+				[":app", ["Telegram.app"]],
+				[":zap", {":trash": [
+					"~/Library/Application Scripts/*.ru.keepcoder.Telegram",
+					"~/Library/Caches/com.plausiblelabs.crashreporter.data/ru.keepcoder.Telegram",
+					"~/Library/Preferences/ru.keepcoder.Telegram.plist",
+					"~/Library/Preferences/com.apple.systempreferences.plist",
+					"~/Library/Saved Application State/ru.keepcoder.Telegram.savedState"
+				]}]
+			]
+		},
+		"telegram-desktop": {
+			"version": "7.5.1",
+			"raw_artifacts": [
+				[":app", ["Telegram.app"], {":target": "Telegram Desktop.app"}],
+				[":zap", {":trash": [
+					"~/Library/Application Support/Telegram Desktop",
+					"~/Library/Preferences/com.tdesktop.Telegram.plist",
+					"~/Library/Saved Application State/com.tdesktop.Telegram.savedState"
+				]}]
+			]
+		}
+	}`)
+	cat := ParseBrew7CatalogSections(casksJSON, nil, "2026-12-06")
+	tg := cat.Casks["telegram"]
+	if len(tg.QuitBundleIDs) != 1 || tg.QuitBundleIDs[0] != "ru.keepcoder.Telegram" {
+		t.Fatalf("expected telegram QuitBundleIDs=[ru.keepcoder.Telegram], got %+v", tg.QuitBundleIDs)
+	}
+	if len(tg.KnownBundleIDs) != 1 || tg.KnownBundleIDs[0] != "ru.keepcoder.Telegram" {
+		t.Fatalf("expected telegram KnownBundleIDs filtered cleanly to [ru.keepcoder.Telegram], got %+v", tg.KnownBundleIDs)
+	}
+	tgd := cat.Casks["telegram-desktop"]
+	if len(tgd.QuitBundleIDs) != 0 {
+		t.Fatalf("expected telegram-desktop QuitBundleIDs empty, got %+v", tgd.QuitBundleIDs)
+	}
+	if len(tgd.AppNames) != 1 || tgd.AppNames[0] != "Telegram Desktop.app" {
+		t.Fatalf("expected telegram-desktop target AppNames=[Telegram Desktop.app], got %+v", tgd.AppNames)
+	}
+	if len(tgd.KnownBundleIDs) != 1 || tgd.KnownBundleIDs[0] != "com.tdesktop.Telegram" {
+		t.Fatalf("expected telegram-desktop KnownBundleIDs=[com.tdesktop.Telegram], got %+v", tgd.KnownBundleIDs)
+	}
+
+	// Legacy JWS format must extract zap KnownBundleIDs identically.
+	legacyJSON := []byte(`[{
+		"token": "telegram-desktop",
+		"version": "7.5.1",
+		"artifacts": [
+			{"app": ["Telegram.app", {"target": "Telegram Desktop.app"}]},
+			{"zap": [{"trash": ["~/Library/Preferences/com.tdesktop.Telegram.plist"]}]}
+		]
+	}]`)
+	legacyCat := ParseLegacyBrewJWS(legacyJSON, nil)
+	ltgd := legacyCat.Casks["telegram-desktop"]
+	if !ltgd.MatchesBundleID("com.tdesktop.Telegram") {
+		t.Fatalf("expected legacy JWS telegram-desktop to extract com.tdesktop.Telegram, got %+v", ltgd.KnownBundleIDs)
+	}
+}
+
+func TestMatchHomebrewCaskForAppIdentityAndCollisions(t *testing.T) {
+	cat := &Brew7Catalog{
+		Casks: map[string]Brew7CaskMeta{
+			"telegram": {
+				Token:          "telegram",
+				AppNames:       []string{"Telegram.app"},
+				KnownBundleIDs: []string{"ru.keepcoder.Telegram"},
+			},
+			"telegram-desktop": {
+				Token:          "telegram-desktop",
+				AppNames:       []string{"Telegram Desktop.app"},
+				KnownBundleIDs: []string{"com.tdesktop.Telegram"},
+			},
+			"cleanmymac": {
+				Token:          "cleanmymac",
+				AppNames:       []string{"CleanMyMac.app"},
+				KnownBundleIDs: []string{"com.macpaw.CleanMyMac5"},
+			},
+			"zen": {
+				Token:          "zen",
+				AppNames:       []string{"Zen.app"},
+				KnownBundleIDs: []string{"app.zen-browser.zen"},
+			},
+			"irbis-zen": {
+				Token:          "irbis-zen",
+				AppNames:       []string{"Zen.app"},
+				KnownBundleIDs: []string{"net.zenprivacy.zen"},
+			},
+			"chatgpt": {
+				Token:          "chatgpt",
+				AppNames:       []string{"ChatGPT.app"},
+				KnownBundleIDs: []string{"com.openai.codex"},
+			},
+			"codex-app": {
+				Token:          "codex-app",
+				AppNames:       []string{"Codex.app"},
+				KnownBundleIDs: []string{"com.openai.codex"},
+			},
+			"vincelwt-chatgpt": {
+				Token:          "vincelwt-chatgpt",
+				AppNames:       []string{"Chatgpt.app"},
+				KnownBundleIDs: []string{"com.vincelwt.chatgptmac"},
+			},
+			"blender": {
+				Token:          "blender",
+				AppNames:       []string{"Blender.app"},
+				KnownBundleIDs: []string{"org.blenderfoundation.blender"},
+			},
+			"blender@lts": {
+				Token:          "blender@lts",
+				AppNames:       []string{"Blender.app"},
+				KnownBundleIDs: []string{"org.blenderfoundation.blender"},
+			},
+			"couchbase-server-community": {
+				Token:          "couchbase-server-community",
+				AppNames:       []string{"Couchbase Server.app"},
+				KnownBundleIDs: []string{"com.couchbase.couchbase-server"},
+			},
+			"couchbase-server-enterprise": {
+				Token:          "couchbase-server-enterprise",
+				AppNames:       []string{"Couchbase Server.app"},
+				KnownBundleIDs: []string{"com.couchbase.couchbase-server"},
+			},
+			"camtasia": {
+				Token:    "camtasia",
+				AppNames: []string{"Camtasia.app"},
+			},
+			"helper-only": {
+				Token:          "helper-only",
+				AppNames:       []string{"HelperApp.app"},
+				KnownBundleIDs: []string{"com.vendor.HelperApp.Daemon"},
+			},
+		},
+	}
+
+	cases := []struct {
+		name     string
+		appBase  string
+		bundleID string
+		want     string
+	}{
+		{"telegram desktop installed as Telegram.app must NOT match telegram", "Telegram.app", "com.tdesktop.Telegram", ""},
+		{"telegram swift installed as Telegram.app matches telegram", "Telegram.app", "ru.keepcoder.Telegram", "telegram"},
+		{"telegram desktop installed as Telegram Desktop.app matches telegram-desktop", "Telegram Desktop.app", "com.tdesktop.Telegram", "telegram-desktop"},
+		{"target-renamed CleanMyMac_5.app must NOT match cleanmymac in-place", "CleanMyMac_5.app", "com.macpaw.CleanMyMac5", ""},
+		{"colliding Zen.app resolves zen by BundleID", "Zen.app", "app.zen-browser.zen", "zen"},
+		{"colliding Zen.app resolves irbis-zen by BundleID", "Zen.app", "net.zenprivacy.zen", "irbis-zen"},
+		{"colliding Zen.app with unknown BundleID refuses to guess", "Zen.app", "com.other.zen", ""},
+		{"colliding ChatGPT.app resolves chatgpt", "ChatGPT.app", "com.openai.codex", "chatgpt"},
+		{"shared BundleID Codex.app resolves codex-app by filename+BundleID", "Codex.app", "com.openai.codex", "codex-app"},
+		{"colliding ChatGPT.app resolves vincelwt-chatgpt", "ChatGPT.app", "com.vincelwt.chatgptmac", "vincelwt-chatgpt"},
+		{"canonical blender preferred over blender@lts", "Blender.app", "org.blenderfoundation.blender", "blender"},
+		{"ambiguous Community vs Enterprise editions refuse to guess", "Couchbase Server.app", "com.couchbase.couchbase-server", ""},
+		{"unambiguous cask with no catalog BundleID falls back to filename", "Camtasia.app", "com.techsmith.camtasia", "camtasia"},
+		{"helper sub-bundle ID still matches parent app BundleID", "HelperApp.app", "com.vendor.HelperApp", "helper-only"},
+	}
+
+	// Repeat 20x to guarantee deterministic output independent of Go map iteration order.
+	for range 20 {
+		idx := buildHomebrewCaskIndex(cat)
+		for _, tc := range cases {
+			if got := idx.match(tc.appBase, tc.bundleID); got != tc.want {
+				t.Fatalf("%s: match(%q, %q) = %q, want %q", tc.name, tc.appBase, tc.bundleID, got, tc.want)
+			}
+		}
+	}
+}
+
+func TestValidateAdoptAndUpgradeCaskIdentityAndPartitionSkip(t *testing.T) {
+	tmp := t.TempDir()
+	appsDir := filepath.Join(tmp, "Applications")
+	tgPath := filepath.Join(appsDir, "Telegram.app")
+	if err := os.MkdirAll(filepath.Join(tgPath, "Contents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plistBody := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.tdesktop.Telegram</string>
+  <key>CFBundleShortVersionString</key><string>7.5.1</string>
+</dict></plist>`
+	if err := os.WriteFile(filepath.Join(tgPath, "Contents", "Info.plist"), []byte(plistBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cat := &Brew7Catalog{
+		Casks: map[string]Brew7CaskMeta{
+			"telegram": {
+				Token:          "telegram",
+				Version:        "13.4.0,283679",
+				AppNames:       []string{"Telegram.app"},
+				KnownBundleIDs: []string{"ru.keepcoder.Telegram"},
+			},
+			"telegram-desktop": {
+				Token:          "telegram-desktop",
+				Version:        "7.5.1",
+				AppNames:       []string{"Telegram Desktop.app"},
+				KnownBundleIDs: []string{"com.tdesktop.Telegram"},
+			},
+		},
+	}
+
+	if err := ValidateAdoptCaskIdentity(cat, "telegram", tgPath); err == nil || !strings.Contains(err.Error(), "com.tdesktop.Telegram") {
+		t.Fatalf("expected adopt BundleID contradiction error for telegram, got %v", err)
+	}
+	if err := ValidateAdoptCaskIdentity(cat, "telegram-desktop", tgPath); err == nil || !strings.Contains(err.Error(), "duplicate app") {
+		t.Fatalf("expected adopt target-name mismatch error for telegram-desktop on Telegram.app, got %v", err)
+	}
+	if err := ValidateCaskBundleIdentity(cat, "telegram", tgPath); err == nil || !strings.Contains(err.Error(), "brew uninstall --cask telegram") {
+		t.Fatalf("expected upgrade identity mismatch error with unlink hint, got %v", err)
+	}
+
+	// Partitioning outdated casks must skip mismatched telegram BEFORE brew fetch!
+	brewPrefix := filepath.Join(tmp, "brew")
+	crDir := filepath.Join(brewPrefix, "Caskroom", "telegram", "13.3.0")
+	if err := os.MkdirAll(crDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(tgPath, filepath.Join(crDir, "Telegram.app")); err != nil {
+		t.Fatal(err)
+	}
+	outCasks := []BrewOutdatedCask{{Name: "telegram", InstalledVersions: []string{"13.3.0"}, CurrentVersion: "13.4.0,283679"}}
+	var got []brewPkg
+	shared := engine.NewSharedState()
+	rec := engine.Execute(context.Background(), engine.Options{
+		Steps: []*engine.Step{{
+			ID: "partition-test",
+			Run: func(_ context.Context, sc *engine.StepContext) {
+				got = partitionBrewOutdatedCasks(sc, &BrewEnv{Prefix: brewPrefix}, outCasks, cat, "auto", nil, "27.2", time.Now(), false)
+			},
+		}},
+		Config: config.Default(),
+		Shared: shared,
+		Runner: &mockStepRunner{},
+	})
+	if len(got) != 0 {
+		t.Fatalf("expected mismatched telegram excluded before fetch/upgrade, got %+v", got)
+	}
+	if !shared.IsDeferred("cask", "telegram") {
+		t.Fatalf("expected mismatched telegram marked deferred")
+	}
+	if len(rec.Steps[0].DeferredCasks) != 1 || rec.Steps[0].DeferredCasks[0].SafeAutoApply || !strings.Contains(rec.Steps[0].DeferredCasks[0].Reason, "com.tdesktop.Telegram") {
+		t.Fatalf("expected DeferredCask recording BundleID mismatch with SafeAutoApply=false, got %+v", rec.Steps[0].DeferredCasks)
+	}
+}
+
+func TestBrewCleanupDryRunRegexAndUntrustedTapFiltering(t *testing.T) {
+	// 1. Dry-run "would free approximately 8.9GB" must parse and normalize spacing.
+	mr := &mockStepRunner{
+		fn: func(spec runner.CmdSpec) runner.Result {
+			return runner.Result{
+				ExitCode: 0,
+				Output:   "Would remove: /cache/foo.zip (8.9GB)\n==> This operation would free approximately 8.9GB of disk space.\n",
+			}
+		},
+	}
+	rec := engine.Execute(context.Background(), engine.Options{
+		Steps:  []*engine.Step{brewCleanupStep(&BrewEnv{Bin: "/usr/bin/brew", Prefix: t.TempDir()})},
+		DryRun: true,
+		Config: config.Default(),
+		Runner: mr,
+		Shared: engine.NewSharedState(),
+	})
+	if rec.Steps[0].Summary != "would free 8.9 GB" {
+		t.Fatalf("expected summary %q on dry-run, got %q", "would free 8.9 GB", rec.Steps[0].Summary)
+	}
+
+	// 2. listUnprotectedCellarFormulae must skip third-party tap formulae absent from core catalog.
+	brewPrefix := t.TempDir()
+	for _, f := range []string{"gh", "jq", "idb-companion"} {
+		if err := os.MkdirAll(filepath.Join(brewPrefix, "Cellar", f, "1.0.0"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cat := &Brew7Catalog{
+		Formulae: map[string]Brew7FormulaMeta{
+			"gh": {Name: "gh"},
+			"jq": {Name: "jq"},
+		},
+	}
+	got := listUnprotectedCellarFormulae(brewPrefix, map[string]bool{"gh": true}, cat)
+	if len(got) != 1 || got[0] != "jq" {
+		t.Fatalf("expected strictly [jq] (protected gh & untrusted tap idb-companion excluded), got %+v", got)
+	}
+}
