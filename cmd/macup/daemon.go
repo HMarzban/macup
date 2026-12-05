@@ -327,6 +327,8 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 			} else if rb {
 				rolledBackAll = append(rolledBackAll, sc.Token)
 				fmt.Printf("[%s] macup daemon: staged cask %s rolled back (%v)\n", time.Now().Format(time.RFC3339), sc.Token, aerr)
+			} else if aerr != nil {
+				fmt.Printf("[%s] macup daemon: staged cask %s skipped (%v)\n", time.Now().Format(time.RFC3339), sc.Token, aerr)
 			}
 		}
 	}
@@ -560,6 +562,15 @@ func runDaemonSmartApply(
 		for _, ch := range st.Changes {
 			ch.AutoApplied = true
 			autoApplied = append(autoApplied, ch)
+		}
+	}
+	if ds != nil && store != nil && len(ds.StagedCasks) > 0 {
+		for tok, sc := range ds.StagedCasks {
+			_, appPath := automate.ResolveCaskAppPath(sc.AppName, "")
+			if ok, reason := automate.IsCaskSafeForCoWBackup(appPath, store.RollbacksDir()); !ok {
+				delete(ds.StagedCasks, tok)
+				fmt.Printf("[%s] macup daemon: unstaging cask %s (%s)\n", time.Now().Format(time.RFC3339), tok, reason)
+			}
 		}
 	}
 	stagedCnt := 0

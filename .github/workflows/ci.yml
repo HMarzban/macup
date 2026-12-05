@@ -11,6 +11,8 @@ jobs:
   test-and-build:
     name: Vet, Race Test, Vuln Check & Cross-Build (macOS)
     runs-on: macos-latest
+    env:
+      GOTOOLCHAIN: local
     permissions:
       contents: read
     steps:
@@ -25,6 +27,17 @@ jobs:
           go-version: "1.26.x"
           check-latest: true
           cache: true
+
+      - name: Record resolved Go toolchain
+        run: |
+          go version
+          go env GOVERSION GOTOOLCHAIN
+          {
+            echo "### Go Toolchain"
+            echo ""
+            echo "- \`$(go version)\`"
+            echo "- \`GOTOOLCHAIN=$(go env GOTOOLCHAIN)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Formatting check (gofmt)
         run: |
@@ -59,6 +72,7 @@ jobs:
         run: |
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w -buildid=" -o "${RUNNER_TEMP}/macup-arm64" ./cmd/macup
           CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w -buildid=" -o "${RUNNER_TEMP}/macup-amd64" ./cmd/macup
+          go version -m "${RUNNER_TEMP}/macup-arm64"
           "${RUNNER_TEMP}/macup-arm64" --version
           "${RUNNER_TEMP}/macup-arm64" --help --plain > /dev/null
 

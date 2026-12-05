@@ -39,7 +39,7 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 			return ui.DoctorCheck{
 				Name:   "Binary & version",
 				Status: state.StatusOK,
-				Detail: fmt.Sprintf("v%s · %s", config.BuildVersionString(), state.ShortPath(exe)),
+				Detail: fmt.Sprintf("v%s · %s · %s", config.BuildVersionString(), runtime.Version(), state.ShortPath(exe)),
 			}
 		},
 		// 1. Config TOML
@@ -223,12 +223,23 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 				Detail: det,
 			}
 		},
-		// 6. State, Snapshot & Lock health
+		// 6. State, Snapshot, Lock & APFS CoW readiness (strictly read-only)
 		func() ui.DoctorCheck {
 			runs := store.ListRunFiles()
 			snapAge := "not generated yet"
 			if info, err := os.Stat(store.SnapshotPath()); err == nil {
 				snapAge = fmt.Sprintf("updated %s ago", ui.HumanAge(time.Since(info.ModTime())))
+			}
+			appDir := automate.ParseHomebrewCaskAppDir(os.Getenv("HOMEBREW_CASK_OPTS"))
+			if appDir == "" {
+				appDir = "/Applications"
+			}
+			cowOK, cowReason := automate.CheckCoWPathReadiness(appDir, store.RollbacksDir())
+			cowNote := "APFS CoW ready"
+			cowFix := ""
+			if !cowOK {
+				cowNote = fmt.Sprintf("cask CoW off (%s)", cowReason)
+				cowFix = "Use the same APFS volume for Applications & MACUP_STATE_DIR"
 			}
 			// Probe kernel flock directly (never recommend `rm macup.lock`, which would break inode-level flock exclusion).
 			if lf, err := os.OpenFile(store.LockPath(), os.O_RDONLY|syscall.O_NOFOLLOW, 0); err == nil {
@@ -249,14 +260,20 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 					return ui.DoctorCheck{
 						Name:   "State & snapshot",
 						Status: state.StatusWarn,
-						Detail: fmt.Sprintf("macup.lock active (%s) · %d saved runs · snapshot %s", pidDetail, len(runs), snapAge),
+						Detail: fmt.Sprintf("macup.lock active (%s) · %d saved runs · snapshot %s · %s", pidDetail, len(runs), snapAge, cowNote),
+						Fix:    cowFix,
 					}
 				}
 			}
+			status := state.StatusOK
+			if !cowOK {
+				status = state.StatusWarn
+			}
 			return ui.DoctorCheck{
 				Name:   "State & snapshot",
-				Status: state.StatusOK,
-				Detail: fmt.Sprintf("%d saved runs · snapshot.json %s · no active lock", len(runs), snapAge),
+				Status: status,
+				Detail: fmt.Sprintf("%d saved runs · snapshot.json %s · no active lock · %s", len(runs), snapAge, cowNote),
+				Fix:    cowFix,
 			}
 		},
 		// 7. Unmanaged /Applications drift (fast local check — no network stall!)

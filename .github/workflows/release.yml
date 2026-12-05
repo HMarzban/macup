@@ -11,6 +11,8 @@ jobs:
   release:
     name: GoReleaser (macOS arm64, amd64 & universal)
     runs-on: macos-latest
+    env:
+      GOTOOLCHAIN: local
     permissions:
       contents: write
       id-token: write
@@ -29,9 +31,21 @@ jobs:
           check-latest: true
           cache: true
 
-      - name: Vet, test, and generate completions (no release tokens in env)
+      - name: Record resolved Go toolchain
+        run: |
+          go version
+          go env GOVERSION GOTOOLCHAIN
+          {
+            echo "### Release Go Toolchain"
+            echo ""
+            echo "- \`$(go version)\`"
+            echo "- \`GOTOOLCHAIN=$(go env GOTOOLCHAIN)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Vet, vuln check, test, and generate completions (no release tokens in env)
         run: |
           go vet ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
           go test -race -count=1 ./...
           mkdir -p completions
           CGO_ENABLED=0 go build -trimpath -o "${RUNNER_TEMP}/macup-gen" ./cmd/macup
@@ -48,6 +62,16 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+      - name: Audit shipped release binary toolchain
+        run: |
+          uni="$(find dist -maxdepth 3 -path '*_darwin_all/macup' -type f | head -n 1)"
+          if [ -z "$uni" ]; then
+            echo "Expected universal macup binary under dist/*_darwin_all/macup"
+            exit 1
+          fi
+          lipo -thin arm64 "$uni" -output "${RUNNER_TEMP}/release-arm64"
+          go version -m "${RUNNER_TEMP}/release-arm64"
 
       - name: Attest release artifacts (SLSA Build Provenance)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

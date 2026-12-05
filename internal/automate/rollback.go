@@ -15,7 +15,104 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 )
 
-const lsRegisterBin = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+const (
+	lsRegisterBin = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+	mntReadOnly   = 0x00000001 // MNT_RDONLY (<sys/mount.h>)
+	mntLocal      = 0x00001000 // MNT_LOCAL  (<sys/mount.h>)
+)
+
+var (
+	statfsFn = syscall.Statfs
+	renameFn = os.Rename
+)
+
+// ErrCoWUnavailable indicates that APFS Copy-on-Write snapshotting cannot run on the
+// target app or rollback volume (cross-volume, non-APFS, read-only, remote, symlink, or permissions).
+var ErrCoWUnavailable = errors.New("APFS CoW unavailable")
+
+func fsTypeName(raw [16]int8) string {
+	b := make([]byte, 0, len(raw))
+	for _, c := range raw {
+		if c == 0 {
+			break
+		}
+		b = append(b, byte(c))
+	}
+	return strings.ToLower(strings.TrimSpace(string(b)))
+}
+
+func evalCoWVolumeStats(appFS, rbFS syscall.Statfs_t) (bool, string) {
+	if appFS.Fsid != rbFS.Fsid {
+		return false, "apps and rollbacks live on different volumes"
+	}
+	if fsType := fsTypeName(appFS.Fstypename); fsType != "apfs" {
+		if fsType == "" {
+			fsType = "unknown"
+		}
+		return false, fmt.Sprintf("%s volume is not APFS", fsType)
+	}
+	if appFS.Flags&mntLocal == 0 || rbFS.Flags&mntLocal == 0 {
+		return false, "remote filesystem does not support local APFS cloning"
+	}
+	if appFS.Flags&mntReadOnly != 0 || rbFS.Flags&mntReadOnly != 0 {
+		return false, "volume is mounted read-only"
+	}
+	return true, "ok"
+}
+
+func existingAncestorPath(p string) string {
+	cur := filepath.Clean(strings.TrimSpace(p))
+	for {
+		if cur == "" {
+			return ""
+		}
+		if _, err := os.Stat(cur); err == nil {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return ""
+		}
+		cur = parent
+	}
+}
+
+// CheckCoWVolumes verifies (read-only) that appPath and rollbackPath reside on the
+// same writable local APFS volume so `/bin/cp -c` uses clonefile(2) instead of
+// silently falling back to a full copyfile(2).
+func CheckCoWVolumes(appPath, rollbackPath string) (bool, string) {
+	var appFS, rbFS syscall.Statfs_t
+	if err := statfsFn(filepath.Clean(appPath), &appFS); err != nil {
+		return false, "cannot inspect app volume"
+	}
+	rbProbe := existingAncestorPath(rollbackPath)
+	if rbProbe == "" {
+		return false, "cannot inspect rollbacks volume"
+	}
+	if err := statfsFn(rbProbe, &rbFS); err != nil {
+		return false, "cannot inspect rollbacks volume"
+	}
+	return evalCoWVolumeStats(appFS, rbFS)
+}
+
+// CheckCoWPathReadiness inspects appDir and rollbacksDir read-only for `macup doctor`.
+// Unlike rollbacksDir (which may not exist on a fresh install), a missing appDir is
+// NOT walked upward so an unmounted external `/Volumes/...` `--appdir` never reports
+// a false-positive APFS OK.
+func CheckCoWPathReadiness(appDir, rollbacksDir string) (bool, string) {
+	appDir = filepath.Clean(strings.TrimSpace(appDir))
+	if appDir == "" || appDir == "." {
+		appDir = "/Applications"
+	}
+	info, err := os.Stat(appDir)
+	if err != nil {
+		return false, fmt.Sprintf("%s is missing or unmounted", appDir)
+	}
+	if !info.IsDir() {
+		return false, fmt.Sprintf("%s is not a directory", appDir)
+	}
+	return CheckCoWVolumes(appDir, rollbacksDir)
+}
 
 // isSafePathComponent rejects path traversal, separator, leading-dash option, or control characters
 // before joining into Cellar/ or appDir or passing to brew/cp/codesign.
@@ -357,9 +454,11 @@ func ResolveCaskAppPath(appName, explicitAppDir string) (appDir, appPath string)
 	return "/Applications", filepath.Join("/Applications", appName)
 }
 
-// IsCaskSafeForCoWBackup verifies that appPath is a real (non-symlink), user-writable .app bundle
-// living on the same filesystem (APFS volume) as rollbacksDir so `/bin/cp -cRp` clones with zero disk blocks.
+// IsCaskSafeForCoWBackup verifies (read-only) that appPath is a real (non-symlink),
+// user-writable .app bundle living on the same writable local APFS volume as rollbacksDir
+// so `/bin/cp -cRp` clones via clonefile(2) with zero disk blocks.
 func IsCaskSafeForCoWBackup(appPath, rollbacksDir string) (bool, string) {
+	appPath = filepath.Clean(strings.TrimSpace(appPath))
 	if !strings.HasSuffix(strings.ToLower(appPath), ".app") {
 		return false, "not an .app bundle"
 	}
@@ -380,20 +479,7 @@ func IsCaskSafeForCoWBackup(appPath, rollbacksDir string) (bool, string) {
 	if int(st.Uid) != os.Getuid() {
 		return false, fmt.Sprintf("app owned by uid %d (requires admin)", st.Uid)
 	}
-	if err := os.MkdirAll(rollbacksDir, 0o700); err != nil {
-		return false, "cannot access rollbacks directory"
-	}
-	var appFS, rbFS syscall.Statfs_t
-	if err := syscall.Statfs(appPath, &appFS); err != nil {
-		return false, "statfs failed on app"
-	}
-	if err := syscall.Statfs(rollbacksDir, &rbFS); err != nil {
-		return false, "statfs failed on rollbacks dir"
-	}
-	if appFS.Fsid != rbFS.Fsid {
-		return false, "app and rollbacks live on different volumes (CoW unavailable)"
-	}
-	return true, "ok"
+	return CheckCoWVolumes(appPath, rollbacksDir)
 }
 
 // BackupCaskCoW creates an instant APFS Copy-on-Write (`/bin/cp -cRp`) snapshot of a pure-.app
@@ -412,7 +498,10 @@ func BackupCaskCoW(ctx context.Context, r runner.Runner, store *state.Store, bre
 		return nil, fmt.Errorf("invalid cask token %q", token)
 	}
 	if ok, reason := IsCaskSafeForCoWBackup(appPath, store.RollbacksDir()); !ok {
-		return nil, fmt.Errorf("cask %s not eligible for CoW backup: %s", token, reason)
+		return nil, fmt.Errorf("cask %s %w: %s", token, ErrCoWUnavailable, reason)
+	}
+	if err := os.MkdirAll(store.RollbacksDir(), 0o700); err != nil {
+		return nil, fmt.Errorf("prepare rollbacks dir: %w", err)
 	}
 
 	id := fmt.Sprintf("%s-%s", now.UTC().Format("20060102-150405.000"), strings.ReplaceAll(strings.ToLower(token), "/", "_"))
@@ -433,14 +522,18 @@ func BackupCaskCoW(ctx context.Context, r runner.Runner, store *state.Store, bre
 		return nil, fmt.Errorf("APFS CoW clone of %s failed: %s", appBase, firstLineShort(res.Output))
 	}
 
-	// Clone Caskroom/<token> alongside the .app so Homebrew metadata stays consistent on restore.
+	// Clone or copy Caskroom/<token> alongside the .app so Homebrew metadata stays consistent on restore.
 	caskroomSrc := filepath.Join(brewPrefix, "Caskroom", token)
 	if info, err := os.Lstat(caskroomSrc); err == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
 		crParent := filepath.Join(backupDir, "Caskroom")
 		if err := os.MkdirAll(crParent, 0o700); err == nil {
+			cpFlag := "-cRp"
+			if ok, _ := CheckCoWVolumes(caskroomSrc, crParent); !ok {
+				cpFlag = "-Rp"
+			}
 			crRes := r.Run(ctx, runner.CmdSpec{
 				Name:    "/bin/cp",
-				Args:    []string{"-cRp", "--", caskroomSrc, filepath.Join(crParent, token)},
+				Args:    []string{cpFlag, "--", caskroomSrc, filepath.Join(crParent, token)},
 				Timeout: 15 * time.Second,
 			})
 			if crRes.ExitCode != 0 {
@@ -510,72 +603,98 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 		return err
 	}
 	targetApp := filepath.Join(absAppDir, rec.AppName)
-	stageBroken := filepath.Join(absAppDir, fmt.Sprintf(".%s.macup-broken-%d", rec.AppName, time.Now().UnixNano()))
+	stamp := time.Now().UnixNano()
+	stageRestore := filepath.Join(absAppDir, fmt.Sprintf(".%s.macup-restore-%d", rec.AppName, stamp))
+	stageBroken := filepath.Join(absAppDir, fmt.Sprintf(".%s.macup-broken-%d", rec.AppName, stamp))
+
+	// Materialize the restored bundle into a hidden sibling FIRST so any copy failure
+	// leaves targetApp untouched (prevents ENOTEMPTY partial-directory recovery bugs).
+	var restoreErr error
+	if r != nil {
+		restoreErr = copyDirForRestore(ctx, r, backupApp, stageRestore, absAppDir)
+	} else {
+		restoreErr = os.Rename(backupApp, stageRestore)
+	}
+	if restoreErr != nil {
+		_ = os.RemoveAll(stageRestore)
+		rec.Status = "failed"
+		rec.Error = restoreErr.Error()
+		_ = store.SaveRollback(rec)
+		return fmt.Errorf("restore %s: %w", rec.AppName, restoreErr)
+	}
 
 	hadExisting := false
 	if _, err := os.Lstat(targetApp); err == nil {
 		if err := os.Rename(targetApp, stageBroken); err != nil {
+			if r == nil {
+				_ = os.Rename(stageRestore, backupApp)
+			} else {
+				_ = os.RemoveAll(stageRestore)
+			}
 			return fmt.Errorf("stage existing %s: %w", targetApp, err)
 		}
 		hadExisting = true
 	}
-
-	// Copy backup back via CoW (preserving backup until swap succeeds), or rename if same dir.
-	var restoreErr error
-	if r != nil {
-		cpRes := r.Run(ctx, runner.CmdSpec{
-			Name:    "/bin/cp",
-			Args:    []string{"-cRp", "--", backupApp, targetApp},
-			Timeout: 30 * time.Second,
-		})
-		if cpRes.ExitCode != 0 {
-			restoreErr = fmt.Errorf("restore %s: %s", rec.AppName, firstLineShort(cpRes.Output))
-		}
-	} else {
-		restoreErr = os.Rename(backupApp, targetApp)
-	}
-
-	if restoreErr != nil {
+	if err := os.Rename(stageRestore, targetApp); err != nil {
 		if hadExisting {
 			_ = os.Rename(stageBroken, targetApp)
 		}
+		if r == nil {
+			_ = os.Rename(stageRestore, backupApp)
+		} else {
+			_ = os.RemoveAll(stageRestore)
+		}
 		rec.Status = "failed"
-		rec.Error = restoreErr.Error()
+		rec.Error = err.Error()
 		_ = store.SaveRollback(rec)
-		return restoreErr
+		return fmt.Errorf("swap restored %s: %w", rec.AppName, err)
 	}
 	if hadExisting {
 		_ = os.RemoveAll(stageBroken)
 	}
 
-	// Restore Caskroom/<token> metadata if captured.
+	// Restore Caskroom/<token> metadata if captured (stage-first to avoid partial overwrites).
 	backupCR := filepath.Join(rec.BackupPath, "Caskroom", rec.Name)
 	if info, err := os.Lstat(backupCR); err == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() && brewPrefix != "" {
-		dstCR := filepath.Join(brewPrefix, "Caskroom", rec.Name)
-		stageCR := dstCR + fmt.Sprintf(".macup-broken-%d", time.Now().UnixNano())
-		hadCR := false
-		canRestoreCR := true
-		if _, err := os.Lstat(dstCR); err == nil {
-			if os.Rename(dstCR, stageCR) == nil {
-				hadCR = true
-			} else {
-				canRestoreCR = false
-			}
+		crBase := filepath.Join(brewPrefix, "Caskroom")
+		dstCR := filepath.Join(crBase, rec.Name)
+		stageCRRestore := filepath.Join(crBase, fmt.Sprintf(".%s.macup-restore-%d", rec.Name, stamp))
+		stageCRBroken := filepath.Join(crBase, fmt.Sprintf(".%s.macup-broken-%d", rec.Name, stamp))
+		var crErr error
+		if r != nil {
+			crErr = copyDirForRestore(ctx, r, backupCR, stageCRRestore, crBase)
+		} else {
+			crErr = os.Rename(backupCR, stageCRRestore)
 		}
-		if canRestoreCR {
-			var crErr error
-			if r != nil {
-				res := r.Run(ctx, runner.CmdSpec{Name: "/bin/cp", Args: []string{"-cRp", "--", backupCR, dstCR}, Timeout: 15 * time.Second})
-				if res.ExitCode != 0 {
-					crErr = errors.New(firstLineShort(res.Output))
+		if crErr != nil {
+			_ = os.RemoveAll(stageCRRestore)
+		} else {
+			hadCR := false
+			canSwap := true
+			if _, err := os.Lstat(dstCR); err == nil {
+				if os.Rename(dstCR, stageCRBroken) == nil {
+					hadCR = true
+				} else {
+					canSwap = false
 				}
-			} else {
-				crErr = os.Rename(backupCR, dstCR)
 			}
-			if crErr != nil && hadCR {
-				_ = os.Rename(stageCR, dstCR)
+			if !canSwap {
+				if r == nil {
+					_ = os.Rename(stageCRRestore, backupCR)
+				} else {
+					_ = os.RemoveAll(stageCRRestore)
+				}
+			} else if err := os.Rename(stageCRRestore, dstCR); err != nil {
+				if hadCR {
+					_ = os.Rename(stageCRBroken, dstCR)
+				}
+				if r == nil {
+					_ = os.Rename(stageCRRestore, backupCR)
+				} else {
+					_ = os.RemoveAll(stageCRRestore)
+				}
 			} else if hadCR {
-				_ = os.RemoveAll(stageCR)
+				_ = os.RemoveAll(stageCRBroken)
 			}
 		}
 	}
@@ -596,18 +715,59 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 	return store.SaveRollback(rec)
 }
 
+func copyDirForRestore(ctx context.Context, r runner.Runner, src, dst, dstParent string) error {
+	if ok, _ := CheckCoWVolumes(src, dstParent); ok {
+		res := r.Run(ctx, runner.CmdSpec{
+			Name:    "/bin/cp",
+			Args:    []string{"-cRp", "--", src, dst},
+			Timeout: 30 * time.Second,
+		})
+		if res.ExitCode == 0 {
+			return nil
+		}
+		low := strings.ToLower(res.Output)
+		if !strings.Contains(low, "clone") && !strings.Contains(low, "not supported") && !strings.Contains(low, "cross-device") {
+			return errors.New(firstLineShort(res.Output))
+		}
+		_ = os.RemoveAll(dst)
+	}
+	res := r.Run(ctx, runner.CmdSpec{
+		Name:    "/bin/cp",
+		Args:    []string{"-Rp", "--", src, dst},
+		Timeout: 120 * time.Second,
+	})
+	if res.ExitCode != 0 {
+		return errors.New(firstLineShort(res.Output))
+	}
+	return nil
+}
+
 func moveDirCrossFS(ctx context.Context, r runner.Runner, src, dst string) error {
-	if err := os.Rename(src, dst); err == nil {
+	renameErr := renameFn(src, dst)
+	if renameErr == nil {
 		return nil
 	}
-	if r != nil {
-		res := r.Run(ctx, runner.CmdSpec{Name: "/bin/cp", Args: []string{"-cRp", "--", src, dst}, Timeout: 30 * time.Second})
-		if res.ExitCode != 0 {
-			return fmt.Errorf("cp fallback failed: %s", firstLineShort(res.Output))
-		}
-		return os.RemoveAll(src)
+	if !errors.Is(renameErr, syscall.EXDEV) {
+		return renameErr
 	}
-	return fmt.Errorf("cross-volume move failed for %s", src)
+	if r == nil {
+		return fmt.Errorf("cross-volume move failed for %s: %w", src, renameErr)
+	}
+	tmpDst := filepath.Join(filepath.Dir(dst), fmt.Sprintf(".%s.macup-move-%d", filepath.Base(dst), time.Now().UnixNano()))
+	res := r.Run(ctx, runner.CmdSpec{
+		Name:    "/bin/cp",
+		Args:    []string{"-Rp", "--", src, tmpDst},
+		Timeout: 120 * time.Second,
+	})
+	if res.ExitCode != 0 {
+		_ = os.RemoveAll(tmpDst)
+		return fmt.Errorf("cp fallback failed: %s", firstLineShort(res.Output))
+	}
+	if err := renameFn(tmpDst, dst); err != nil {
+		_ = os.RemoveAll(tmpDst)
+		return fmt.Errorf("finalize cross-volume move: %w", err)
+	}
+	return os.RemoveAll(src)
 }
 
 // HealStaleBrewLocks safely removes orphan Homebrew lock files ONLY after probing kernel

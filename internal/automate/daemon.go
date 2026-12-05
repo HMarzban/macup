@@ -247,10 +247,28 @@ func ApplyStagedCask(
 	if !isPathInsideDir(appPath, appDir) {
 		return false, false, fmt.Errorf("staged app path %q escapes %q", sc.AppName, appDir)
 	}
+	if store == nil {
+		return false, false, fmt.Errorf("state store is required")
+	}
+	// Check APFS CoW eligibility BEFORE spawning codesign subprocesses; structurally
+	// ineligible apps (cross-volume, non-APFS, root-owned) are evicted cleanly without
+	// recording broken-package quarantine strikes.
+	if ok, reason := IsCaskSafeForCoWBackup(appPath, store.RollbacksDir()); !ok {
+		if ds != nil {
+			delete(ds.StagedCasks, sc.Token)
+		}
+		return false, false, fmt.Errorf("cask %s %w: %s", sc.Token, ErrCoWUnavailable, reason)
+	}
 	beforeSig := InspectAppSignature(ctx, r, appPath)
 
 	rbRec, berr := BackupCaskCoW(ctx, r, store, brewPrefix, sc.Token, appPath, sc.OldVer, sc.NewVer, retentionDays, now)
 	if berr != nil {
+		if ds != nil {
+			qEntry := ds.RecordStrike(state.RuleKey("cask", sc.Token), sc.NewVer, berr.Error(), false, now)
+			if qEntry.Quarantined {
+				delete(ds.StagedCasks, sc.Token)
+			}
+		}
 		return false, false, berr
 	}
 	if rbRec != nil {

@@ -2,6 +2,7 @@ package automate
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -331,5 +332,329 @@ func TestRollbackPathTraversalAndBoundaryValidation(t *testing.T) {
 		if err := RollbackCask(context.Background(), nil, store, brewPrefix, filepath.Join(tmp, "Apps"), &rec, true); err == nil {
 			t.Errorf("expected RollbackCask rejection for %+v", bad)
 		}
+	}
+}
+
+func makeFakeStatfs(fsid0, fsid1 int32, fsType string, flags uint32) syscall.Statfs_t {
+	var st syscall.Statfs_t
+	st.Fsid = syscall.Fsid{Val: [2]int32{fsid0, fsid1}}
+	st.Flags = flags
+	for i := 0; i < len(fsType) && i < len(st.Fstypename)-1; i++ {
+		st.Fstypename[i] = int8(fsType[i])
+	}
+	return st
+}
+
+func TestCaskCoWPreflightRefusesNonAPFSAndCrossVolume(t *testing.T) {
+	origStatfs := statfsFn
+	t.Cleanup(func() { statfsFn = origStatfs })
+
+	tmp := t.TempDir()
+	appDir := filepath.Join(tmp, "Apps")
+	brewPrefix := filepath.Join(tmp, "homebrew")
+	appPath := makeTestAppBundle(t, appDir, "TestApp.app", "1.0.0")
+	now := time.Now()
+
+	cases := []struct {
+		name     string
+		appFS    syscall.Statfs_t
+		rbFS     syscall.Statfs_t
+		statErr  error
+		wantSubs string
+	}{
+		{
+			name:     "same_volume_ntfs",
+			appFS:    makeFakeStatfs(42, 1, "ntfs", mntLocal),
+			rbFS:     makeFakeStatfs(42, 1, "ntfs", mntLocal),
+			wantSubs: "not APFS",
+		},
+		{
+			name:     "same_volume_exfat",
+			appFS:    makeFakeStatfs(42, 1, "exfat", mntLocal),
+			rbFS:     makeFakeStatfs(42, 1, "exfat", mntLocal),
+			wantSubs: "not APFS",
+		},
+		{
+			name:     "same_volume_hfs",
+			appFS:    makeFakeStatfs(42, 1, "hfs", mntLocal),
+			rbFS:     makeFakeStatfs(42, 1, "hfs", mntLocal),
+			wantSubs: "not APFS",
+		},
+		{
+			name:     "same_volume_smbfs",
+			appFS:    makeFakeStatfs(42, 1, "smbfs", 0),
+			rbFS:     makeFakeStatfs(42, 1, "smbfs", 0),
+			wantSubs: "not APFS",
+		},
+		{
+			name:     "cross_volume_apfs",
+			appFS:    makeFakeStatfs(42, 1, "apfs", mntLocal),
+			rbFS:     makeFakeStatfs(99, 2, "apfs", mntLocal),
+			wantSubs: "different volumes",
+		},
+		{
+			name:     "readonly_apfs",
+			appFS:    makeFakeStatfs(42, 1, "apfs", mntLocal|mntReadOnly),
+			rbFS:     makeFakeStatfs(42, 1, "apfs", mntLocal|mntReadOnly),
+			wantSubs: "read-only",
+		},
+		{
+			name:     "remote_nonlocal_apfs",
+			appFS:    makeFakeStatfs(42, 1, "apfs", 0),
+			rbFS:     makeFakeStatfs(42, 1, "apfs", 0),
+			wantSubs: "remote",
+		},
+		{
+			name:     "statfs_error",
+			statErr:  syscall.EIO,
+			wantSubs: "cannot inspect",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := state.NewStore(filepath.Join(tmp, "state-"+tc.name), filepath.Join(tmp, "logs-"+tc.name), 10, 10)
+			statfsFn = func(p string, buf *syscall.Statfs_t) error {
+				if tc.statErr != nil {
+					return tc.statErr
+				}
+				if filepath.Clean(p) == filepath.Clean(appPath) {
+					*buf = tc.appFS
+				} else {
+					*buf = tc.rbFS
+				}
+				return nil
+			}
+
+			ok, reason := IsCaskSafeForCoWBackup(appPath, store.RollbacksDir())
+			if ok || !strings.Contains(reason, tc.wantSubs) {
+				t.Fatalf("IsCaskSafeForCoWBackup = (%v, %q), want (false, contains %q)", ok, reason, tc.wantSubs)
+			}
+			// IsCaskSafeForCoWBackup must stay strictly read-only and never create rollbacksDir.
+			if _, err := os.Stat(store.RollbacksDir()); !os.IsNotExist(err) {
+				t.Fatalf("IsCaskSafeForCoWBackup created rollbacksDir on read-only check: %v", err)
+			}
+
+			mr := &mockRunner{}
+			if _, err := BackupCaskCoW(context.Background(), mr, store, brewPrefix, "test-app", appPath, "1.0.0", "1.1.0", 7, now); !errors.Is(err, ErrCoWUnavailable) {
+				t.Fatalf("BackupCaskCoW err = %v, want ErrCoWUnavailable", err)
+			}
+			if len(mr.recordedCalls()) != 0 {
+				t.Fatalf("BackupCaskCoW must not invoke subprocesses on ineligible FS, got %v", mr.recordedCalls())
+			}
+
+			ds := state.NewDaemonState()
+			sc := state.StagedCask{Token: "test-app", AppName: "TestApp.app", OldVer: "1.0.0", NewVer: "1.1.0", SafeAuto: true}
+			ds.StagedCasks["test-app"] = sc
+			applied, rb, err := ApplyStagedCask(context.Background(), mr, store, brewPrefix, "/opt/homebrew/bin/brew", appDir, sc, 7, ds, now)
+			if applied || rb || !errors.Is(err, ErrCoWUnavailable) {
+				t.Fatalf("ApplyStagedCask = (%v, %v, %v), want (false, false, ErrCoWUnavailable)", applied, rb, err)
+			}
+			if len(mr.recordedCalls()) != 0 {
+				t.Fatalf("ApplyStagedCask must fail closed before codesign/cp/brew, got %v", mr.recordedCalls())
+			}
+			if _, stillStaged := ds.StagedCasks["test-app"]; stillStaged {
+				t.Fatalf("structurally ineligible cask must be evicted from StagedCasks")
+			}
+			if ds.IsQuarantined(state.RuleKey("cask", "test-app"), "1.1.0") {
+				t.Fatalf("structurally ineligible cask must NOT be falsely quarantined as broken")
+			}
+			if len(store.ListRollbacks()) != 0 {
+				t.Fatalf("expected 0 rollback manifests created, got %d", len(store.ListRollbacks()))
+			}
+		})
+	}
+}
+
+func TestApplyStagedCaskBoundsTransientBackupFailures(t *testing.T) {
+	tmp := t.TempDir()
+	appDir := filepath.Join(tmp, "Apps")
+	brewPrefix := filepath.Join(tmp, "homebrew")
+	store := state.NewStore(filepath.Join(tmp, "state"), filepath.Join(tmp, "logs"), 10, 10)
+	makeTestAppBundle(t, appDir, "TestApp.app", "1.0.0")
+	now := time.Now()
+
+	ds := state.NewDaemonState()
+	sc := state.StagedCask{Token: "test-app", AppName: "TestApp.app", OldVer: "1.0.0", NewVer: "1.1.0", SafeAuto: true}
+	ds.StagedCasks["test-app"] = sc
+
+	failCP := &mockRunner{handler: func(spec runner.CmdSpec) runner.Result {
+		if spec.Name == "/bin/cp" {
+			return runner.Result{ExitCode: 1, Output: "cp: no space left on device"}
+		}
+		return runner.Result{ExitCode: 0}
+	}}
+
+	for attempt := 1; attempt <= 3; attempt++ {
+		applied, rb, err := ApplyStagedCask(context.Background(), failCP, store, brewPrefix, "/opt/homebrew/bin/brew", appDir, sc, 7, ds, now)
+		if applied || rb || err == nil {
+			t.Fatalf("attempt %d: expected backup error, got applied=%v rb=%v err=%v", attempt, applied, rb, err)
+		}
+	}
+	if !ds.IsQuarantined(state.RuleKey("cask", "test-app"), "1.1.0") {
+		t.Fatalf("expected transient backup failure to quarantine after 3 strikes")
+	}
+	if _, stillStaged := ds.StagedCasks["test-app"]; stillStaged {
+		t.Fatalf("expected quarantined cask evicted from StagedCasks")
+	}
+}
+
+func TestRollbackCaskStageFirstPreservesTargetOnPartialCopyAndFallsBackNonAPFS(t *testing.T) {
+	origStatfs := statfsFn
+	t.Cleanup(func() { statfsFn = origStatfs })
+
+	tmp := t.TempDir()
+	appDir := filepath.Join(tmp, "Apps")
+	brewPrefix := filepath.Join(tmp, "homebrew")
+	store := state.NewStore(filepath.Join(tmp, "state"), filepath.Join(tmp, "logs"), 10, 10)
+	now := time.Now()
+
+	appPath := makeTestAppBundle(t, appDir, "TestApp.app", "1.0.0")
+	realRunner := runner.NewExecRunner(nil)
+	rbRec, err := BackupCaskCoW(context.Background(), realRunner, store, brewPrefix, "test-app", appPath, "1.0.0", "2.0.0", 7, now)
+	if err != nil {
+		t.Fatalf("BackupCaskCoW: %v", err)
+	}
+
+	// Simulate an upgraded 2.0.0 app in place.
+	_ = os.WriteFile(filepath.Join(appPath, "Contents", "v2-marker"), []byte("v2-intact"), 0o644)
+
+	// 1. Partial copy failure must leave existing targetApp untouched and zero staging orphans behind.
+	partialFail := &mockRunner{handler: func(spec runner.CmdSpec) runner.Result {
+		if spec.Name == "/bin/cp" && len(spec.Args) >= 4 {
+			dst := spec.Args[len(spec.Args)-1]
+			_ = os.MkdirAll(dst, 0o755)
+			_ = os.WriteFile(filepath.Join(dst, "partial"), []byte("half"), 0o644)
+			return runner.Result{ExitCode: 1, Output: "cp: no space left on device"}
+		}
+		return runner.Result{ExitCode: 0}
+	}}
+	if err := RollbackCask(context.Background(), partialFail, store, brewPrefix, appDir, rbRec, true); err == nil {
+		t.Fatalf("expected RollbackCask to fail on partial cp error")
+	}
+	gotV2, rerr := os.ReadFile(filepath.Join(appPath, "Contents", "v2-marker"))
+	if rerr != nil || string(gotV2) != "v2-intact" {
+		t.Fatalf("existing targetApp was damaged on failed restore: content=%q err=%v", string(gotV2), rerr)
+	}
+	entries, _ := os.ReadDir(appDir)
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".macup-restore-") || strings.Contains(e.Name(), ".macup-broken-") {
+			t.Errorf("orphan staging dir left in appDir: %s", e.Name())
+		}
+	}
+
+	// 2. Non-APFS destination fallback uses `/bin/cp -Rp` (no `-c`) and restores cleanly.
+	statfsFn = func(_ string, buf *syscall.Statfs_t) error {
+		*buf = makeFakeStatfs(7, 1, "hfs", mntLocal)
+		return nil
+	}
+	var cpArgs []string
+	fallbackRunner := &mockRunner{handler: func(spec runner.CmdSpec) runner.Result {
+		if spec.Name == "/bin/cp" {
+			cpArgs = append([]string(nil), spec.Args...)
+			return realRunner.Run(context.Background(), spec)
+		}
+		return runner.Result{ExitCode: 0}
+	}}
+	if err := RollbackCask(context.Background(), fallbackRunner, store, brewPrefix, appDir, rbRec, true); err != nil {
+		t.Fatalf("RollbackCask non-APFS fallback failed: %v", err)
+	}
+	if len(cpArgs) == 0 || cpArgs[0] != "-Rp" {
+		t.Fatalf("expected recovery fallback to invoke /bin/cp -Rp (without -c), got %v", cpArgs)
+	}
+	if _, err := os.Stat(filepath.Join(appPath, "Contents", "v2-marker")); !os.IsNotExist(err) {
+		t.Fatalf("expected v1 bundle restored in place of v2")
+	}
+}
+
+func TestMoveDirCrossFSUsesPlainRpAndCleansPartialTarget(t *testing.T) {
+	origRename := renameFn
+	t.Cleanup(func() { renameFn = origRename })
+
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src-keg")
+	dst := filepath.Join(tmp, "dst-keg")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "bin"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Non-EXDEV rename error must NOT fall back to cp or remove src.
+	renameFn = func(_, _ string) error { return syscall.EACCES }
+	mrNoCall := &mockRunner{}
+	if err := moveDirCrossFS(context.Background(), mrNoCall, src, dst); !errors.Is(err, syscall.EACCES) {
+		t.Fatalf("expected EACCES passthrough, got %v", err)
+	}
+	if len(mrNoCall.recordedCalls()) != 0 {
+		t.Fatalf("expected 0 cp calls on EACCES, got %v", mrNoCall.recordedCalls())
+	}
+
+	// 2. EXDEV with failing cp must use `-Rp` (never `-c`), clean partial staging dir, and preserve src.
+	renameFn = func(oldpath, newpath string) error {
+		if oldpath == src {
+			return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: syscall.EXDEV}
+		}
+		return os.Rename(oldpath, newpath)
+	}
+	var seenFlag string
+	failCP := &mockRunner{handler: func(spec runner.CmdSpec) runner.Result {
+		seenFlag = spec.Args[0]
+		tmpTarget := spec.Args[len(spec.Args)-1]
+		_ = os.MkdirAll(tmpTarget, 0o755)
+		return runner.Result{ExitCode: 1, Output: "disk full"}
+	}}
+	if err := moveDirCrossFS(context.Background(), failCP, src, dst); err == nil {
+		t.Fatalf("expected moveDirCrossFS to fail when cp fails")
+	}
+	if seenFlag != "-Rp" {
+		t.Fatalf("expected cross-FS copy to use -Rp (not -cRp), got %q", seenFlag)
+	}
+	if _, err := os.Stat(src); err != nil {
+		t.Fatalf("src must remain intact when cross-FS copy fails: %v", err)
+	}
+	entries, _ := os.ReadDir(tmp)
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".macup-move-") {
+			t.Errorf("orphan cross-FS move staging dir left behind: %s", e.Name())
+		}
+	}
+
+	// 3. EXDEV with real cp succeeds atomically and removes src.
+	realRunner := runner.NewExecRunner(nil)
+	if err := moveDirCrossFS(context.Background(), realRunner, src, dst); err != nil {
+		t.Fatalf("moveDirCrossFS success path failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "bin")); err != nil {
+		t.Fatalf("dst content missing after cross-FS move: %v", err)
+	}
+	if _, err := os.Stat(src); !os.IsNotExist(err) {
+		t.Fatalf("src should be removed after successful cross-FS move")
+	}
+}
+
+func TestCheckCoWPathReadinessReadOnlyAndUnmountedAppDir(t *testing.T) {
+	tmp := t.TempDir()
+	rbDir := filepath.Join(tmp, "fresh-state", "rollbacks")
+	appDir := filepath.Join(tmp, "Apps")
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Fresh install: rollbacksDir does not exist yet -> stays read-only and never creates it.
+	ok, reason := CheckCoWPathReadiness(appDir, rbDir)
+	if !ok {
+		t.Fatalf("expected APFS temp dir CheckCoWPathReadiness OK, got (%v, %q)", ok, reason)
+	}
+	if _, err := os.Stat(filepath.Dir(rbDir)); !os.IsNotExist(err) {
+		t.Fatalf("CheckCoWPathReadiness must stay read-only and never create state/rollbacks dirs")
+	}
+
+	// 2. Unmounted external /Volumes/... --appdir must warn, never walk up to /Volumes!
+	unmounted := "/Volumes/MacupNonExistentExternalDrive-12345/Apps"
+	ok, reason = CheckCoWPathReadiness(unmounted, rbDir)
+	if ok || !strings.Contains(reason, "missing or unmounted") {
+		t.Fatalf("expected unmounted --appdir to report missing/unmounted, got (%v, %q)", ok, reason)
 	}
 }
