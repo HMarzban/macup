@@ -76,7 +76,7 @@
         "headline": "macup Documentation & Reference",
         "description": "Complete guide and reference for macup v6.2.0 covering quickstart installation, everyday usage, silent background Autopilot, offline rollback, integrations, CLI commands, config.toml, corporate Mac readiness, and security.",
         "isPartOf": { "@id": "https://hmarzban.github.io/macup/#website" },
-        "dateModified": "2026-12-07",
+        "dateModified": "2026-12-06",
         "inLanguage": "en-US",
         "author": { "@id": "https://github.com/HMarzban#person" }
       },
@@ -631,7 +631,7 @@ macup rollback --unquarantine &lt;pkg&gt;   # Allow macup to retry a previously 
               <div class="doc-disclosure__body">
                 <ul class="doc-bullets">
                   <li><strong>Homebrew Cellar preservation:</strong> Upgrades run with <code>HOMEBREW_NO_INSTALL_CLEANUP=1</code> (for both core and tapped formulae) and restore offline by unlinking the broken version and relinking the preserved keg or keg-only <code>opt/</code> symlink.</li>
-                  <li><strong>APFS Copy-on-Write app backups:</strong> Pure-<code>.app</code>, non-sudo, user-writable casks across <code>/Applications</code>, <code>~/Applications</code>, and quoted <code>HOMEBREW_CASK_OPTS --appdir</code> are snapshotted via <code>/bin/cp -cRp --</code> with symlink containment checks.</li>
+                  <li><strong>APFS Copy-on-Write app backups:</strong> Pure-<code>.app</code>, non-sudo, user-writable casks across <code>/Applications</code>, <code>~/Applications</code>, and quoted <code>HOMEBREW_CASK_OPTS --appdir</code> verify a local, writable APFS volume before snapshotting via <code>/bin/cp -cRp --</code> (refusing silent full-copy fallbacks), and restore via stage-first atomic swaps with symlink containment checks.</li>
                   <li><strong>4 health gates:</strong> (1) Mach-O dylib check with pure-Go <code>LC_RPATH</code> resolution (<code>@rpath</code>, <code>@loader_path</code>, <code>@executable_path</code>), (2) isolated 3-second CLI crash/dyld smoke test, (3) fail-closed <code>codesign --verify</code>, and (4) TCC-free <code>codesign -dv</code> <strong><code>TeamIdentifier</code> + <code>CFBundleIdentifier</code> continuity guard</strong> catching unexpected signing-identity swaps (<code>team-id!</code>).</li>
                   <li><strong>Interactive snooze parity:</strong> Both manual runs and Autopilot respect snoozed items in <code>rules.json</code> (pass <code>--include-snoozed</code> to override for a single run).</li>
                 </ul>
@@ -1073,13 +1073,13 @@ update_cmd = "goose update"</code></pre>
                   </summary>
                   <div class="doc-disclosure__body">
                     <ol class="doc-checks">
-                      <li class="doc-check"><div><strong>Binary &amp; version</strong>Executable path, version, commit hash, and build provenance.</div></li>
+                      <li class="doc-check"><div><strong>Binary &amp; version</strong>Executable path, version, commit hash, compiled Go version, and build provenance.</div></li>
                       <li class="doc-check"><div><strong>Config (config.toml)</strong>TOML syntax validation and active policy summary.</div></li>
                       <li class="doc-check"><div><strong>Touch ID for sudo</strong>Verifies <code>pam_tid.so</code> in <code>/etc/pam.d/sudo_local</code> on macOS 14+.</div></li>
                       <li class="doc-check"><div><strong>PATH &amp; completions</strong>Checks <code>$PATH</code> reachability and Zsh/Bash/Fish completion files.</div></li>
                       <li class="doc-check"><div><strong>Homebrew &amp; Caskroom</strong>Workbrew wrapper, dual Apple Silicon + Intel Brew, and Caskroom health.</div></li>
                       <li class="doc-check"><div><strong>Container engine</strong>OrbStack, Docker Desktop, Colima, Rancher Desktop, Podman, or CLI.</div></li>
-                      <li class="doc-check"><div><strong>State &amp; snapshot</strong>Probes <code>flock</code> locks safely, file permissions, and snapshot archive.</div></li>
+                      <li class="doc-check"><div><strong>State &amp; snapshot</strong>Probes <code>flock</code> locks safely, snapshot archive, and read-only APFS CoW volume readiness.</div></li>
                       <li class="doc-check"><div><strong>Unmanaged apps</strong>Depth-2 unmanaged <code>/Applications</code> &amp; <code>~/Applications</code> + MDM count.</div></li>
                       <li class="doc-check"><div><strong>Background schedule</strong>LaunchAgent installation, stale Cellar paths, paused state, mode/cadence, last exit status, and <code>macup.app</code> notifier status.</div></li>
                       <li class="doc-check"><div><strong>Brew hygiene</strong>Deprecated or disabled installed Homebrew packages.</div></li>
@@ -1125,7 +1125,7 @@ update_cmd = "goose update"</code></pre>
                     <ul class="doc-bullets">
                       <li><strong>Pinned binaries, neutral working directory &amp; safe app quits:</strong> Runs system binaries by absolute path (<code>/usr/bin/sudo</code>, <code>/usr/bin/osascript</code>, <code>/bin/launchctl</code>, <code>/usr/bin/codesign</code>, <code>/usr/bin/open</code>), ignores relative <code>PATH</code> entries, and passes <code>--</code> before package or path arguments. Built-in providers, snapshots, app adoptions, and <code>r</code>/<code>R</code> retries run in a per-user <code>0700</code> working directory so untrusted local files cannot hijack commands (<code>[[custom_steps]]</code> keep your current folder or use <code>dir</code>; live retries and adoptions hold <code>macup.lock</code>, while dry-run retries stay read-only). Interactive open-app quit &amp; reopen sends user-owned termination signals without macOS privacy popups, verifies exit before upgrading, and refuses to close your active terminal or IDE. Opt-in MacPorts (<code>update_macports = false</code>) verifies root ownership of <code>/opt/local/bin/port</code>, and SDKMAN! validates its directory tree before sourcing.</li>
                       <li><strong>Private local files &amp; zero-secret LaunchAgent:</strong> Creates <code>0700</code> directories and <code>0600</code> files — including <code>dev.macup.agent.plist</code>, <code>snapshots/</code>, and version caches (plus <code>0444 root:wheel</code> atomic writes for Touch ID <code>sudo_local</code>) — with symlink protection and single-instance file locking. No tokens or proxy secrets are saved in the LaunchAgent plist; background runs read active macOS System Settings proxies live.</li>
-                      <li><strong>Corporate CA, proxy-safe networking &amp; release verification:</strong> Loads <code>SSL_CERT_FILE</code> alongside the macOS system certificate store and routes external feeds and webhooks through a proxy-aware HTTPS client that blocks local, private, and cloud-metadata addresses. Scrubs secrets before truncating logs, TUI status lines, and webhooks; strips untrusted terminal escape codes; escapes Markdown output; runs <code>govulncheck</code>, CodeQL, OpenSSF Scorecard, and Dependabot; and publishes Go <code>1.26.x</code> releases with SHA-256 checksums and SLSA provenance (<code>gh attestation verify</code>).</li>
+                      <li><strong>Corporate CA, proxy-safe networking &amp; release verification:</strong> Loads <code>SSL_CERT_FILE</code> alongside the macOS system certificate store and routes external feeds and webhooks through a proxy-aware HTTPS client that blocks local, private, and cloud-metadata addresses. Scrubs secrets before truncating logs, TUI status lines, and webhooks; strips untrusted terminal escape codes; escapes Markdown output; pins <code>GOTOOLCHAIN=local</code> with explicit Go toolchain and binary build-info logging across CI and Release; runs <code>govulncheck</code> (on PRs and release tags), CodeQL, OpenSSF Scorecard, and Dependabot; and publishes Go <code>1.26.x</code> releases with SHA-256 checksums and SLSA provenance (<code>gh attestation verify</code>).</li>
                     </ul>
                   </div>
                 </details>

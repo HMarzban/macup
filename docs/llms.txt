@@ -6,8 +6,8 @@
 
 ## Quick Facts
 
-- **Current Version:** `6.2.0` (released `2026-12-07`)
-- **Language & Binary:** Go 1.26 (`CGO_ENABLED=0`, built on latest patched Go `1.26.x`), universal macOS binary (`darwin/arm64` + `darwin/amd64`), SLSA Build Provenance attested
+- **Current Version:** `6.2.0` (released `2026-12-06`)
+- **Language & Binary:** Go 1.26 (`CGO_ENABLED=0`, built on latest patched Go `1.26.x` with `GOTOOLCHAIN=local`, logged `go version` / `go version -m`, and release-tag `govulncheck`), universal macOS binary (`darwin/arm64` + `darwin/amd64`), SLSA Build Provenance attested
 - **License:** MIT (`© 2026 HMarzban`)
 - **Platform:** macOS (`arm64` & `x86_64`); macOS 14 Sonoma+ recommended for opt-in Touch ID `sudo_local`
 - **Homepage:** https://hmarzban.github.io/macup/
@@ -32,7 +32,7 @@ First-run commands:
 - `macup init` — Interactive first-run setup (starter `~/.config/macup/config.toml`, 3-tier terminal icons, shell completions, opt-in Touch ID `sudo_local`, opt-in background schedule).
 - `macup autopilot` — Autopilot Control Plane (`off` | `prefetch` | `smart-apply`, live 2×3 environment guard status, staged app-quit queue, `--explain`).
 - `macup settings` — Preferences & Theme Studio (6 background-adaptive themes, 6 brand icons, icon tiers, density, width cap, Autopilot settings).
-- `macup doctor` — 13-check environment audit (`PATH` shadowing, corporate TLS/Proxy/PAC, Workbrew/MDM, dual Apple Silicon + Intel Brew, icons, shell, Homebrew hygiene, containers, LaunchAgent; also available via `D` in `macup report`).
+- `macup doctor` — 13-check environment audit (compiled Go version, read-only APFS CoW rollback readiness, `PATH` shadowing, corporate TLS/Proxy/PAC, Workbrew/MDM, dual Apple Silicon + Intel Brew, icons, shell, Homebrew hygiene, containers, LaunchAgent; also available via `D` in `macup report`).
 
 ## Architecture & Capabilities
 
@@ -57,7 +57,7 @@ First-run commands:
 
 ## Offline Rollback, Signing Guard & Corporate Support
 
-- **Explicit Rollback Scope:** Offline rollback covers **Homebrew formulae and eligible pure-`.app` casks only** (language ecosystems, `.pkg`/sudo installers, Mac App Store apps, and macOS updates do not create `macup` snapshots). Both interactive runs and Autopilot preserve prior Homebrew Cellar kegs (7-day retention) and snapshot pure-`.app` casks with instant APFS Copy-on-Write (`cp -cRp`) across `/Applications`, `~/Applications`, and `HOMEBREW_CASK_OPTS --appdir`.
+- **Explicit Rollback Scope:** Offline rollback covers **Homebrew formulae and eligible pure-`.app` casks only** (language ecosystems, `.pkg`/sudo installers, Mac App Store apps, and macOS updates do not create `macup` snapshots). Both interactive runs and Autopilot preserve prior Homebrew Cellar kegs (7-day retention), verify local writable APFS volumes before snapshotting pure-`.app` casks via instant APFS Copy-on-Write (`cp -cRp`, refusing silent full-copy fallbacks) across `/Applications`, `~/Applications`, and `HOMEBREW_CASK_OPTS --appdir`, and restore bundles via stage-first atomic swaps.
 - **Health Gates, Signing Guard & Quarantine:** Verifies non-system Mach-O libraries, runs a 3-second CLI crash check, and verifies cask code signatures plus `TeamIdentifier` and `CFBundleIdentifier` continuity. Broken or identity-changed updates roll back automatically and are quarantined until upstream releases a newer version (`macup rollback --unquarantine <pkg>`).
 - **Risk Classification & Corporate Readiness:** Classifies each update (`low` | `medium` | `high`) with readable tags (`safe-patch`, `safe-minor`, CalVer-safe, `major-breaking`, `critical-runtime`, `has-dependents`, `deprecated`, `needs-sudo`, `min-macos`, `mdm-managed`, `team-id-changed`). Checks local `depends_on :macos` requirements upfront, supports Workbrew wrappers, protects MDM/root-owned `.app` bundles, trusts `SSL_CERT_FILE` alongside macOS system certificates, detects live macOS proxies and PAC URLs, and classifies SHA-256, HTTP 403, `ghcr.io`, and `mas` errors with recovery hints.
 
@@ -78,7 +78,7 @@ First-run commands:
 - `macup snapshot [diff|list]` — Export `snapshot.json` + `Brewfile` and diff archived snapshots for machine drift.
 - `macup pin / unpin [--list|--app|--go|--mas] <pkg...>` — Unified pin/ignore management across Homebrew, unmanaged apps, Go tools, and Mac App Store apps.
 - `macup touchid [--enable|--disable]` — Check, enable, or safely disable Touch ID first (password fallback) in `/etc/pam.d/sudo_local` (macOS 14+, preserving unrelated PAM rules).
-- `macup doctor` — Run 13 environment, `PATH` shadowing, corporate TLS/Proxy/PAC, Workbrew/MDM, icon, shell, Homebrew, container, and LaunchAgent checks.
+- `macup doctor` — Run 13 environment checks covering compiled Go version, read-only APFS CoW rollback readiness, `PATH` shadowing, corporate TLS/Proxy/PAC, Workbrew/MDM, icon, shell, Homebrew, container, and LaunchAgent health.
 
 ## Security & Privacy Guarantees
 

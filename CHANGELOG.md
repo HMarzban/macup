@@ -4,7 +4,7 @@ All notable changes to `macup` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [6.2.0] - 2026-12-07
+## [6.2.0] - 2026-12-06
 
 ### Added
 
@@ -16,7 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Per-Step Timeouts & Dynamic Scheduling:** Added a 15-minute per-step timeout ceiling in Autopilot, automatic dependency-cycle checks so misconfigured steps cannot hang, and dynamic waiting so dependent steps only wait when Homebrew actually has outdated formulae or casks.
 - **Corporate CA Certificates, Live Proxies & PAC Diagnostics:** Trusts `SSL_CERT_FILE` (corporate CA bundle) alongside macOS system certificates, blocks redirects to local or private network addresses, reads live macOS System Settings proxies during Autopilot runs, and reports Proxy Auto-Config (PAC) URLs in `macup doctor`.
 - **Dry-Run Exit Parity & 8-Editor Snapshots:** Tracks pending update counts explicitly for `macup check --exit-code` and `macup status`; `macup snapshot` reads `extensions.json` across all 8 editors without launching editor CLIs, detects Workbrew prefixes, and prioritizes `$GOBIN`.
-- **CI Guardrails & Expanded Tests:** Added a CI file-size check (`< 1,000` lines per Go file) and race-detector test suites covering all 65 providers, Brew fetch retries, offline waits, corporate TLS/PAC, TUI recovery/picker, and pre-flight checks.
+- **CI Guardrails, Toolchain Auditability & Doctor CoW Checks:** Added a CI file-size check (`< 1,000` lines per Go file), pinned `GOTOOLCHAIN=local` with explicit Go version and binary build-info logging across CI and Release workflows (plus release-tag vulnerability checks), surfaced the compiled Go version and read-only APFS CoW volume readiness in `macup doctor`, and added race-detector test suites covering all 65 providers, Brew fetch retries, offline waits, corporate TLS/PAC, non-APFS/cross-volume refusal, TUI recovery/picker, and pre-flight checks.
 
 ### Changed
 
@@ -39,6 +39,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Fixed Setapp and JetBrains Toolbox app-audit guards, single-call Homebrew Caskroom cleanup, `gcloud-cli` `:latest` cask updates, `uv 0.13+` Python upgrade detection, `nvm.sh` Homebrew symlinks, `mise` wrapper detection, `/usr/local/go/bin/go` hygiene lookup, History/Steps/Logs scroll sync, and silent error masking in `docs/integrations/macup.15m.sh`.
 - Fixed captive-portal TLS mismatches and HTTP `511` being treated as online, `macup check --exit-code` returning `0` or overwriting cached state while offline, daemon runs overwriting saved state during outages, `r`/`R` retries ignoring `Ctrl+C` or mutating packages inside dry-run reports, sudo keepalive goroutines outliving early exits, webhooks hanging after `Ctrl+C`, and temporary Wi-Fi drops triggering false package quarantines.
 - Fixed disabled Homebrew casks (such as `muse`) still being offered as adoptable across Tab 6 Apps, Tab 3 Attention, Overview, `macup adopt`, and `macup doctor` (with runtime disabled-cask detection as a fallback), and fixed macOS app extensions (`Contents/PlugIns/*.appex`) and `Contents/XPCServices/` helpers falsely marking closed apps as `[open]`.
+- Fixed APFS Copy-on-Write cask backups silently falling back to full copies on same-volume non-APFS filesystems, switched cask restores to copy into a hidden sibling before swapping so partial failures never damage the working app, fixed cross-volume formula quarantine moves using APFS clone flags, and evicted CoW-ineligible staged casks cleanly instead of retrying silently in the background daemon.
 
 ---
 

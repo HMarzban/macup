@@ -18,7 +18,7 @@ make build
 
 ## Guidelines
 
-See [AGENTS.md](AGENTS.md) for the complete architecture map and non-negotiable engineering invariants, and [SECURITY.md](SECURITY.md) for our OWASP hardening, TCC-free guard, rollback, and redaction policy.
+See [AGENTS.md](AGENTS.md) for the complete architecture map, non-negotiable engineering invariants, and Section 6 recurring review lenses, and [SECURITY.md](SECURITY.md) for our OWASP hardening, TCC-free guard, rollback, and redaction policy.
 
 - **Keep it universal:** Never hardcode personal paths, project names, or machine-specific defaults. Optional ecosystems must use zero-fork auto-detection via `Detect` so Macs without them stay clutter-free.
 - **Preserve output & UX contracts:** `--plain` output must remain pure 7-bit ASCII (zero ANSI escapes, zero non-ASCII bytes), `--json` / `--md` outputs must remain valid and escaped, Nerd Font glyphs must be universal v2+v3 1-cell (`lipgloss.Width == 1`), and TUI footers must remain smart & context-aware (showing only keys valid for the active view & focused row).
@@ -29,7 +29,7 @@ See [AGENTS.md](AGENTS.md) for the complete architecture map and non-negotiable 
 ## Key Package Layout
 
 - `cmd/macup/`: `main.go`, `cli.go`, `exec_actions.go`, `daemon.go`, `doctor.go`, `help.go`, `rollback_hooks.go` (+ `preflight_test.go`, `cli_providers_test.go`, `ecosystems_catalog_test.go`, `v61_test.go`)
-- `internal/automate/`: `context.go`, `proxy.go` (`scutil --proxy` & PAC parsing), `launchd.go`, `policy.go`, `rollback.go`, `verify.go`, `notify.go` (+ `launchd_test.go`, `proxy_test.go`)
+- `internal/automate/`: `context.go`, `proxy.go` (`scutil --proxy` & PAC parsing), `launchd.go`, `policy.go`, `rollback.go`, `verify.go`, `notify.go` (+ `launchd_test.go`, `proxy_test.go`, `rollback_test.go`)
 - `internal/engine/`: `dag.go`, `shared_state.go`, `step_context.go`, `schedule.go`, `retry.go`, `network_gate.go` (+ `wait_formulae_test.go`, `step_context_test.go`, `retry_test.go`, `network_gate_test.go`)
 - `internal/runner/`: `runner.go` (`ExecRunner`, `PrepareNeutralWorkDir`), `netroute.go` (`ParseScutilNWI`, `CheckNetworkRoute`), `tls.go` (`TLSConfigWithCorpCA`, `NewProxyAwareHTTPClient`), `redact.go`, `hooks.go`, `sudo.go` (+ `security_test.go`, `tls_test.go`, `netroute_test.go`)
 - `internal/state/`: `store.go`, `types.go`, `snapshot.go` (canonical `KnownEditors` / `ReadEditorExtensionsJSON`), `rules.go`, `daemon_state.go`, `semver.go`
