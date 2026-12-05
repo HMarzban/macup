@@ -357,12 +357,13 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 				}
 			}
 		},
-		// 9. Deprecated / disabled Homebrew packages & dangling Caskroom links (fast local checks, ~25ms)
+		// 9. Deprecated / disabled Homebrew packages, dangling Caskroom links & stale Dock icons (fast local checks, ~25ms)
 		func() ui.DoctorCheck {
 			depF, depC := providers.CheckDeprecatedBrew(brew)
 			brokenLinks := providers.FindBrokenCaskLinks(brew)
+			brokenDock := providers.FindBrokenDockApps("")
 			total := len(depF) + len(depC)
-			if total > 0 || len(brokenLinks) > 0 {
+			if total > 0 || len(brokenLinks) > 0 || len(brokenDock) > 0 {
 				var parts []string
 				if total > 0 {
 					var names []string
@@ -387,6 +388,16 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 					}
 					parts = append(parts, fmt.Sprintf("%d broken Caskroom/CLI link(s) (%s)", len(brokenLinks), strings.Join(bnames, ", ")))
 				}
+				if len(brokenDock) > 0 {
+					var dnames []string
+					for _, b := range brokenDock {
+						dnames = append(dnames, b.Name)
+					}
+					if len(dnames) > 3 {
+						dnames = append(dnames[:3], fmt.Sprintf("+%d more", len(brokenDock)-3))
+					}
+					parts = append(parts, fmt.Sprintf("%d stale Dock icon(s) (%s)", len(brokenDock), strings.Join(dnames, ", ")))
+				}
 				return ui.DoctorCheck{
 					Name:   "Brew hygiene",
 					Status: state.StatusWarn,
@@ -397,7 +408,7 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 			return ui.DoctorCheck{
 				Name:   "Brew hygiene",
 				Status: state.StatusOK,
-				Detail: "0 deprecated/disabled packages and 0 broken Caskroom links",
+				Detail: "0 deprecated/disabled packages, 0 broken links, 0 stale Dock icons",
 			}
 		},
 		// 10. Terminal & icon font readiness (zero subprocesses, <1ms)

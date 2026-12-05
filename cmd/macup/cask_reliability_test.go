@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -106,12 +107,15 @@ func TestCollectCachedTargetsResolvesAppNameFromCaskroom(t *testing.T) {
 }
 
 type fakeScriptRunner struct {
+	mu    sync.Mutex
 	calls []runner.CmdSpec
 	fn    func(spec runner.CmdSpec) runner.Result
 }
 
 func (f *fakeScriptRunner) Run(_ context.Context, spec runner.CmdSpec) runner.Result {
+	f.mu.Lock()
 	f.calls = append(f.calls, spec)
+	f.mu.Unlock()
 	if f.fn != nil {
 		return f.fn(spec)
 	}
@@ -630,5 +634,49 @@ func TestCollectCachedTargetsTrimsAppSuffixAndPreventsDoubleApp(t *testing.T) {
 	}
 	if trimAppSuffix("Notion.app") != "Notion" || trimAppSuffix("Notion.APP") != "Notion" || trimAppSuffix("Notion") != "Notion" {
 		t.Fatalf("trimAppSuffix failed on standard inputs")
+	}
+}
+
+func TestDoctorHygieneReportsStaleDockIcons(t *testing.T) {
+	tmp := evalTempDir(t)
+	t.Setenv("HOME", tmp)
+	prefsDir := filepath.Join(tmp, "Library", "Preferences")
+	if err := os.MkdirAll(prefsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missingApp := filepath.Join(tmp, "Applications", "GhostApp.app")
+	dockXML := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>persistent-apps</key>
+  <array><dict>
+    <key>tile-data</key>
+    <dict>
+      <key>file-label</key><string>GhostApp</string>
+      <key>file-data</key>
+      <dict><key>_CFURLString</key><string>file://` + missingApp + `/</string></dict>
+    </dict>
+  </dict></array>
+</dict></plist>`
+	if err := os.WriteFile(filepath.Join(prefsDir, "com.apple.dock.plist"), []byte(dockXML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.StateDir = filepath.Join(tmp, "state")
+	cfg.LogDir = filepath.Join(tmp, "logs")
+	cfg.ConfigPath = filepath.Join(tmp, "config.toml")
+	store := state.NewStore(cfg.StateDir, cfg.LogDir, 5, 5)
+	rep := runDoctorReport(context.Background(), cfg, store, &fakeScriptRunner{}, &providers.BrewEnv{Prefix: filepath.Join(tmp, "brew")})
+
+	found := false
+	for _, chk := range rep.Checks {
+		if chk.Name == "Brew hygiene" {
+			found = true
+			if chk.Status != state.StatusWarn || !strings.Contains(chk.Detail, "stale Dock icon") || !strings.Contains(chk.Detail, "GhostApp") {
+				t.Fatalf("expected Brew hygiene warning mentioning stale Dock icon GhostApp, got %+v", chk)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected Brew hygiene check in doctor report")
 	}
 }

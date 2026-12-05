@@ -381,6 +381,12 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			switch {
 			case it.TeamIDMismatch && it.AutoRolledBack && m.actions.LoadRollbacks != nil:
 				key = "b"
+			case it.Kind == AttnDeferred && it.BundleIDMismatch:
+				if len(it.FixCommands) > 0 {
+					key = "y"
+				} else {
+					key = "l"
+				}
 			case it.Kind == AttnDeferred && it.Replacement != "" && !it.MDMManaged:
 				key = "m"
 			case it.canDirectUpgrade():

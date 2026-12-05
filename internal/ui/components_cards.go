@@ -227,6 +227,8 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			switch {
 			case it.TeamIDMismatch:
 				tag = theme.RenderPill("team-id!", theme.PillSoftDanger)
+			case it.BundleIDMismatch:
+				tag = theme.RenderPill("bundle-id!", theme.PillSoftDanger)
 			case it.ErrorTag == "sha256!":
 				tag = theme.RenderPill("sha256!", theme.PillSoftDanger)
 			case it.Kind == AttnMacOS && it.IsBSI:

@@ -19,20 +19,21 @@ const (
 type RiskTag string
 
 const (
-	TagSafePatch       RiskTag = "safe-patch"
-	TagSafeMinor       RiskTag = "safe-minor"
-	TagCalVer          RiskTag = "calver"
-	TagPre10Minor      RiskTag = "pre-1.0-minor"
-	TagMajorBreaking   RiskTag = "major-breaking"
-	TagCriticalRuntime RiskTag = "critical-runtime"
-	TagHasDependents   RiskTag = "has-dependents"
-	TagNeedsSudo       RiskTag = "needs-sudo"
-	TagRunningApp      RiskTag = "running-app"
-	TagDeprecated      RiskTag = "deprecated"
-	TagDisabled        RiskTag = "disabled"
-	TagQuarantined     RiskTag = "quarantined"
-	TagMinMacOS        RiskTag = "min-macos"
-	TagMDMManaged      RiskTag = "mdm-managed"
+	TagSafePatch        RiskTag = "safe-patch"
+	TagSafeMinor        RiskTag = "safe-minor"
+	TagCalVer           RiskTag = "calver"
+	TagPre10Minor       RiskTag = "pre-1.0-minor"
+	TagMajorBreaking    RiskTag = "major-breaking"
+	TagCriticalRuntime  RiskTag = "critical-runtime"
+	TagHasDependents    RiskTag = "has-dependents"
+	TagNeedsSudo        RiskTag = "needs-sudo"
+	TagRunningApp       RiskTag = "running-app"
+	TagDeprecated       RiskTag = "deprecated"
+	TagDisabled         RiskTag = "disabled"
+	TagQuarantined      RiskTag = "quarantined"
+	TagMinMacOS         RiskTag = "min-macos"
+	TagMDMManaged       RiskTag = "mdm-managed"
+	TagBundleIDMismatch RiskTag = "bundle-id-mismatch"
 )
 
 // VersionBumpKind classifies the semantic or calendar nature of a version transition.

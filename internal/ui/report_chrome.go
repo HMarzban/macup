@@ -526,6 +526,7 @@ func (m ReportModel) renderBottomBar(w int) string {
 			if m.attnCursor >= 0 && m.attnCursor < len(items) {
 				it := items[m.attnCursor]
 				addedRollback := false
+				addedCopy := false
 				if !it.Resolved {
 					switch {
 					case it.TeamIDMismatch && it.AutoRolledBack && m.actions.LoadRollbacks != nil:
@@ -533,6 +534,11 @@ func (m ReportModel) renderBottomBar(w int) string {
 						addedRollback = true
 						if it.StepID != "" && m.actions.BuildRetryExec != nil {
 							hints = append(hints, kh("r", m.retryVerb()))
+						}
+					case it.Kind == AttnDeferred && it.BundleIDMismatch:
+						if len(it.FixCommands) > 0 {
+							hints = append(hints, kha("y", "copy unlink"))
+							addedCopy = true
 						}
 					case it.Kind == AttnDeferred && it.Replacement != "" && !it.MDMManaged:
 						hints = append(hints, kha("m", "migrate"))
@@ -576,7 +582,7 @@ func (m ReportModel) renderBottomBar(w int) string {
 				if it.StepID != "" {
 					hints = append(hints, kh("l", "logs"))
 				}
-				if len(it.FixCommands) > 0 {
+				if len(it.FixCommands) > 0 && !addedCopy {
 					hints = append(hints, kh("y", "copy"))
 				}
 			}

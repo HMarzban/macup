@@ -82,6 +82,7 @@ func partitionBrewOutdatedCasks(sc *engine.StepContext, brew *BrewEnv, outCasks 
 					New:      newV,
 					Reason:   idErr.Error(),
 					RiskTier: state.RiskHigh,
+					RiskTags: []state.RiskTag{state.TagBundleIDMismatch},
 				}, fmt.Sprintf("Skipped cask %s: %v", c.Name, idErr), "")
 				continue
 			}

@@ -27,46 +27,47 @@ const (
 
 // AttentionItem is a normalized, actionable entry for Needs Attention and Tab 3.
 type AttentionItem struct {
-	ID              string
-	Kind            AttentionKind
-	Severity        state.Status // fail | warn
-	StepID          string
-	StepName        string
-	Title           string
-	Detail          string
-	FixCommands     []string
-	PackageKind     string // "cask" | "formula" | "app"
-	PackageName     string // canonical token/name for rules & upgrades
-	RuleKey         string // canonical state.RuleKey(kind, name)
-	OldVer          string
-	NewVer          string
-	Cached          bool
-	NeedsSudo       bool
-	RiskTier        state.RiskTier
-	RiskTags        []state.RiskTag
-	DependentsCount int
-	Replacement     string // non-empty for deprecated packages with a migration target
-	HomebrewCask    string // set for adoptable Sparkle apps & deferred Brew packages
-	AppName         string // set for Sparkle / GUI apps
-	DownloadURL     string // optional Sparkle/Electron download URL
-	SizeText        string // macOS update size
-	Restart         bool
-	IsBSI           bool   // Background Security Improvement / RSR
-	IsCLT           bool   // Command Line Tools for Xcode
-	MinMacOS        string // normalized e.g. "macOS 26+" from depends_on :macos
-	MDMManaged      bool   // Enterprise MDM / root-owned app/cask
-	AutoRolledBack  bool   // automatically rolled back after failed verify
-	TeamIDMismatch  bool   // codesign TeamID or CFBundleIdentifier changed
-	ErrorTag        string // e.g. "sha256!", "http 403"
-	Snoozed         bool
-	SnoozeNote      string
-	Policy          state.AutoPolicy
-	Resolved        bool
-	ResolvedNote    string
+	ID               string
+	Kind             AttentionKind
+	Severity         state.Status // fail | warn
+	StepID           string
+	StepName         string
+	Title            string
+	Detail           string
+	FixCommands      []string
+	PackageKind      string // "cask" | "formula" | "app"
+	PackageName      string // canonical token/name for rules & upgrades
+	RuleKey          string // canonical state.RuleKey(kind, name)
+	OldVer           string
+	NewVer           string
+	Cached           bool
+	NeedsSudo        bool
+	RiskTier         state.RiskTier
+	RiskTags         []state.RiskTag
+	DependentsCount  int
+	Replacement      string // non-empty for deprecated packages with a migration target
+	HomebrewCask     string // set for adoptable Sparkle apps & deferred Brew packages
+	AppName          string // set for Sparkle / GUI apps
+	DownloadURL      string // optional Sparkle/Electron download URL
+	SizeText         string // macOS update size
+	Restart          bool
+	IsBSI            bool   // Background Security Improvement / RSR
+	IsCLT            bool   // Command Line Tools for Xcode
+	MinMacOS         string // normalized e.g. "macOS 26+" from depends_on :macos
+	MDMManaged       bool   // Enterprise MDM / root-owned app/cask
+	AutoRolledBack   bool   // automatically rolled back after failed verify
+	TeamIDMismatch   bool   // codesign TeamID or CFBundleIdentifier changed post-upgrade
+	BundleIDMismatch bool   // pre-upgrade on-disk app BundleID contradicts Homebrew cask metadata
+	ErrorTag         string // e.g. "sha256!", "http 403"
+	Snoozed          bool
+	SnoozeNote       string
+	Policy           state.AutoPolicy
+	Resolved         bool
+	ResolvedNote     string
 }
 
 func (it AttentionItem) canDirectUpgrade() bool {
-	return it.Kind == AttnDeferred && !it.Resolved && it.MinMacOS == "" && !it.MDMManaged && fallbackStr(it.PackageName, it.HomebrewCask) != ""
+	return it.Kind == AttnDeferred && !it.Resolved && it.MinMacOS == "" && !it.MDMManaged && !it.BundleIDMismatch && fallbackStr(it.PackageName, it.HomebrewCask) != ""
 }
 
 type HealthRow struct {
@@ -529,14 +530,19 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 				label = dc.AppName + " (" + dc.Cask + ")"
 			}
 			isMDM := strings.Contains(strings.ToLower(dc.Reason), "mdm")
+			isBundleMismatch := strings.Contains(strings.ToLower(dc.Reason), "does not match homebrew cask")
 			for _, tag := range dc.RiskTags {
 				if tag == state.TagMDMManaged {
 					isMDM = true
-					break
+				}
+				if tag == state.TagBundleIDMismatch {
+					isBundleMismatch = true
 				}
 			}
 			var title string
 			switch {
+			case isBundleMismatch:
+				title = "Blocked: " + label + " (app mismatch)"
 			case dc.Replacement != "" && (dc.Old == dc.New || dc.New == ""):
 				title = "Deprecated: " + label + " -> " + dc.Replacement
 			case dc.Old != "" && dc.New != "" && dc.Old != dc.New:
@@ -547,11 +553,13 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 				title = "Deferred: " + label
 			}
 			det := dc.Reason
-			if dc.Cached && dc.MinMacOS == "" && !isMDM {
+			if dc.Cached && dc.MinMacOS == "" && !isMDM && !isBundleMismatch {
 				det += " — update is already downloaded in Homebrew cache"
 			}
 			var fixList []string
-			if dc.MinMacOS == "" && !isMDM {
+			if isBundleMismatch {
+				fixList = []string{"brew uninstall --cask " + dc.Cask}
+			} else if dc.MinMacOS == "" && !isMDM {
 				cmdFix := "brew upgrade --cask " + dc.Cask
 				if pkgKind == "formula" {
 					cmdFix = "brew upgrade " + dc.Cask
@@ -566,29 +574,30 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 				}
 			}
 			deferreds = append(deferreds, AttentionItem{
-				ID:              nextID("deferred"),
-				Kind:            AttnDeferred,
-				Severity:        state.StatusWarn,
-				StepID:          st.ID,
-				StepName:        st.ShortName,
-				PackageKind:     pkgKind,
-				PackageName:     dc.Cask,
-				RuleKey:         state.RuleKey(pkgKind, dc.Cask),
-				OldVer:          dc.Old,
-				NewVer:          dc.New,
-				Cached:          dc.Cached,
-				NeedsSudo:       dc.NeedsSudo,
-				RiskTier:        dc.RiskTier,
-				RiskTags:        dc.RiskTags,
-				DependentsCount: dc.DependentsCount,
-				Replacement:     dc.Replacement,
-				MinMacOS:        formatMinMacOSTag(dc.MinMacOS),
-				MDMManaged:      isMDM,
-				AppName:         dc.AppName,
-				HomebrewCask:    dc.Cask,
-				Title:           title,
-				Detail:          det,
-				FixCommands:     fixList,
+				ID:               nextID("deferred"),
+				Kind:             AttnDeferred,
+				Severity:         state.StatusWarn,
+				StepID:           st.ID,
+				StepName:         st.ShortName,
+				PackageKind:      pkgKind,
+				PackageName:      dc.Cask,
+				RuleKey:          state.RuleKey(pkgKind, dc.Cask),
+				OldVer:           dc.Old,
+				NewVer:           dc.New,
+				Cached:           dc.Cached && !isBundleMismatch,
+				NeedsSudo:        dc.NeedsSudo,
+				RiskTier:         dc.RiskTier,
+				RiskTags:         dc.RiskTags,
+				DependentsCount:  dc.DependentsCount,
+				Replacement:      dc.Replacement,
+				MinMacOS:         formatMinMacOSTag(dc.MinMacOS),
+				MDMManaged:       isMDM,
+				BundleIDMismatch: isBundleMismatch,
+				AppName:          dc.AppName,
+				HomebrewCask:     dc.Cask,
+				Title:            title,
+				Detail:           det,
+				FixCommands:      fixList,
 			})
 		}
 

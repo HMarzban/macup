@@ -818,3 +818,74 @@ func TestRelaunchPaletteCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestAttentionBundleIDMismatchUXBlocksUpgradeAndShowsUnlink(t *testing.T) {
+	theme := NewTheme(ModeASCII)
+	rec := &state.RunRecord{
+		Version:     "6.2.0",
+		Result:      "warnings",
+		DurationSec: 4,
+		Steps: []state.StepRecord{
+			{
+				Index:     1,
+				ID:        "brew-upgrade",
+				ShortName: "Homebrew upgrade",
+				Status:    state.StatusOK,
+				DeferredCasks: []state.DeferredCask{
+					{
+						Cask:     "telegram",
+						Kind:     "cask",
+						AppName:  "Telegram",
+						Old:      "13.3.0",
+						New:      "13.4.0",
+						Reason:   `Telegram.app (com.tdesktop.Telegram) does not match Homebrew cask "telegram" (ru.keepcoder.Telegram); unlink first with 'brew uninstall --cask telegram'`,
+						Cached:   true, // even if previously cached, must NOT count as CachedReady or offer [u]
+						RiskTier: state.RiskHigh,
+						RiskTags: []state.RiskTag{state.TagBundleIDMismatch},
+					},
+				},
+			},
+		},
+	}
+
+	rm := NewReportModel(rec, theme, 120, 32, ReportActions{
+		BuildDeferredItemUpgradeExec: func(appName, pkg, kind string) (tea.ExecCommand, *DeferredUpgradeExecResult) {
+			return nil, &DeferredUpgradeExecResult{Cask: pkg, Kind: kind}
+		},
+	})
+	items := rm.visibleAttentionItems()
+	if len(items) != 1 {
+		t.Fatalf("expected 1 attention item, got %d", len(items))
+	}
+	it := items[0]
+	if !it.BundleIDMismatch || it.canDirectUpgrade() || rm.digest.CachedReadyCount != 0 {
+		t.Fatalf("expected BundleIDMismatch=true, canDirectUpgrade=false, CachedReadyCount=0; got %+v (cachedReady=%d)", it, rm.digest.CachedReadyCount)
+	}
+	if len(it.FixCommands) != 1 || it.FixCommands[0] != "brew uninstall --cask telegram" {
+		t.Fatalf("expected safe unlink fix command, got %+v", it.FixCommands)
+	}
+
+	// Overview must show bundle-id! pill and NEVER u upgrade.
+	ov := stripANSI(rm.View())
+	if !strings.Contains(ov, "bundle-id!") || strings.Contains(ov, "u upgrade") {
+		t.Fatalf("expected Overview to render bundle-id! without u upgrade:\n%s", ov)
+	}
+
+	// Tab 3 Attention must render UPGRADE BLOCKED, bundle-id!, unlink command, and no [u] upgrade.
+	rm.activeTab = tabAttention
+	att := stripANSI(rm.View())
+	for _, want := range []string{"bundle-id!", "UPGRADE BLOCKED", "brew uninstall --cask telegram", "copy unlink"} {
+		if !strings.Contains(att, want) {
+			t.Errorf("expected Tab 3 Attention to contain %q:\n%s", want, att)
+		}
+	}
+	if strings.Contains(att, "upgrade cached") || strings.Contains(att, "u upgrade") {
+		t.Errorf("Tab 3 Attention must NOT offer [u] upgrade on bundle-id mismatch:\n%s", att)
+	}
+
+	// Pressing 'u' on Tab 3 Attention must NOT trigger an upgrade confirmation modal.
+	mod, _ := rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
+	if mod.(ReportModel).confirm.kind != confirmNone {
+		t.Fatalf("pressing 'u' on bundle-id mismatch must not open upgrade confirm, got %+v", mod.(ReportModel).confirm)
+	}
+}

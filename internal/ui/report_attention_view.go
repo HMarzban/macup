@@ -16,7 +16,7 @@ func attentionItemGlyphFor(theme Theme, it AttentionItem) (string, lipgloss.Styl
 	if it.Snoozed {
 		return firstIcon(ic.Snooze, ic.StatusDeferred), theme.Subtle
 	}
-	if it.TeamIDMismatch {
+	if it.TeamIDMismatch || it.BundleIDMismatch {
 		return firstIcon(ic.Blocked, ic.StatusFail), theme.RedBold
 	}
 	if it.MDMManaged {
@@ -49,6 +49,8 @@ func (m ReportModel) attentionRowTag(it AttentionItem) string {
 		return m.theme.RenderPill("snoozed", m.theme.PillTag)
 	case it.TeamIDMismatch:
 		return m.theme.RenderPill("team-id!", m.theme.PillSoftDanger)
+	case it.BundleIDMismatch:
+		return m.theme.RenderPill("bundle-id!", m.theme.PillSoftDanger)
 	case it.ErrorTag == "sha256!":
 		return m.theme.RenderPill("sha256!", m.theme.PillSoftDanger)
 	case it.IsBSI:
@@ -112,6 +114,9 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 			if it.TeamIDMismatch && !it.Resolved {
 				lines = append(lines, "    "+m.theme.RedBold.Render(ClipRunes(IconPrefix(ic.StatusFail, "SECURITY ROLLBACK — Signing identity changed"), iw-6, ascii)))
 				lineToItem = append(lineToItem, i)
+			} else if it.BundleIDMismatch && !it.Resolved {
+				lines = append(lines, "    "+m.theme.RedBold.Render(ClipRunes(IconPrefix(ic.Blocked, "UPGRADE BLOCKED — On-disk app does not match this cask"), iw-6, ascii)))
+				lineToItem = append(lineToItem, i)
 			}
 			detLines := wrapText(it.Detail, iw-6, ascii)
 			if len(detLines) > 3 {
@@ -150,7 +155,17 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 					hintBits = append(hintBits, "[l] logs")
 				}
 			case it.Kind == AttnDeferred && !it.Resolved:
-				if it.MinMacOS != "" || it.MDMManaged {
+				if it.BundleIDMismatch {
+					if len(it.FixCommands) > 0 {
+						hintBits = append(hintBits, "[y] copy unlink")
+					}
+					if it.RuleKey != "" {
+						hintBits = append(hintBits, zVerb)
+					}
+					if it.StepID != "" {
+						hintBits = append(hintBits, "[l] logs")
+					}
+				} else if it.MinMacOS != "" || it.MDMManaged {
 					if it.RuleKey != "" {
 						hintBits = append(hintBits, zVerb)
 					}
@@ -325,6 +340,10 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 			rightLines = append(rightLines, m.theme.RedBold.Render(IconPrefix(ic.StatusFail, "SECURITY ROLLBACK — Signing identity changed")))
 			rightLines = append(rightLines, m.theme.Dim.Render(ClipRunes("Previous signed bundle restored automatically; TCC grants preserved.", rInner, ascii)))
 			rightLines = append(rightLines, "")
+		} else if selItem.BundleIDMismatch {
+			rightLines = append(rightLines, m.theme.RedBold.Render(IconPrefix(ic.Blocked, "UPGRADE BLOCKED — App Bundle ID mismatch")))
+			rightLines = append(rightLines, m.theme.Dim.Render(ClipRunes("Skipped before download so a different app is not overwritten.", rInner, ascii)))
+			rightLines = append(rightLines, "")
 		} else if selItem.Snoozed {
 			rightLines = append(rightLines, m.theme.Dim.Render(IconPrefix(ic.Snooze, fallbackStr(selItem.SnoozeNote, "SNOOZED"))))
 			rightLines = append(rightLines, "")
@@ -349,6 +368,9 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 		}
 		if selItem.TeamIDMismatch {
 			addMetaTag("team-id!", m.theme.PillSoftDanger)
+		}
+		if selItem.BundleIDMismatch {
+			addMetaTag("bundle-id!", m.theme.PillSoftDanger)
 		}
 		if selItem.AutoRolledBack {
 			addMetaTag("rolled-back", m.theme.PillSoftWarn)
@@ -436,7 +458,7 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 			}
 			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("b", "Inspect rollback snapshot", isPri))
 		}
-		if selItem.Kind == AttnDeferred && selItem.Replacement != "" && !selItem.MDMManaged && !selItem.Resolved {
+		if selItem.Kind == AttnDeferred && selItem.Replacement != "" && !selItem.MDMManaged && !selItem.BundleIDMismatch && !selItem.Resolved {
 			hasPrimary = true
 			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("m", "Migrate to '"+selItem.Replacement+"' safely", true))
 		}
@@ -496,9 +518,15 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 			}
 		}
 		if len(selItem.FixCommands) > 0 && selItem.StepID != "" {
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("y", "Copy fix command", false)+"  "+m.theme.RenderKeyHint("l", "Logs", false))
+			copyPri := !hasPrimary && selItem.BundleIDMismatch && !selItem.Resolved
+			copyLbl := "Copy fix command"
+			if copyPri {
+				copyLbl = "Copy unlink command"
+			}
+			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("y", copyLbl, copyPri)+"  "+m.theme.RenderKeyHint("l", "Logs", false))
 		} else if len(selItem.FixCommands) > 0 {
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("y", "Copy fix command", false))
+			copyPri := !hasPrimary && selItem.BundleIDMismatch && !selItem.Resolved
+			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("y", "Copy fix command", copyPri))
 		} else if selItem.StepID != "" {
 			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("l", "Inspect step logs", false))
 		}
