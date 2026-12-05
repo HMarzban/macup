@@ -74,6 +74,17 @@ func buildRollbackHooks(
 	brew *providers.BrewEnv,
 	ds *state.DaemonState,
 ) rollbackHookSet {
+	return buildRollbackHooksEx(cfg, store, execRunner, brew, ds, false)
+}
+
+func buildRollbackHooksEx(
+	cfg *config.Config,
+	store *state.Store,
+	execRunner runner.Runner,
+	brew *providers.BrewEnv,
+	ds *state.DaemonState,
+	trustTeamID bool,
+) rollbackHookSet {
 	var (
 		mu             sync.Mutex
 		rbMu           sync.Mutex // serializes brew unlink/link/pin rollback mutations across concurrent verify workers
@@ -107,6 +118,22 @@ func buildRollbackHooks(
 		}
 	}
 
+	clearQuarantine := func(key string) {
+		if ds != nil {
+			mu.Lock()
+			if ds.ClearQuarantine(key) {
+				mutatedDS = true
+			}
+			mu.Unlock()
+			return
+		}
+		if store != nil {
+			_ = store.UpdateDaemonState(func(cur *state.DaemonState) {
+				cur.ClearQuarantine(key)
+			})
+		}
+	}
+
 	beforeHook := func(ctx context.Context, kind, name, oldVer, newVer string) error {
 		if store == nil || brew == nil {
 			return nil
@@ -136,7 +163,7 @@ func buildRollbackHooks(
 			if appName == "" {
 				return nil
 			}
-			appDir, appPath := automate.ResolveCaskAppPath(appName, "")
+			appDir, appPath := automate.ResolveInstalledCaskPath(brew.Prefix, short, appName, "")
 			if appPath == "" {
 				return nil
 			}
@@ -233,13 +260,24 @@ func buildRollbackHooks(
 			delete(caskIntents, name)
 			mu.Unlock()
 			if st == nil || st.rec == nil {
+				if upgradeOK && execRunner != nil {
+					if appName := providers.FirstCaskAppName(providers.LoadBrew7Catalog(), brew, short); appName != "" {
+						if _, appPath := automate.ResolveInstalledCaskPath(brew.Prefix, short, appName, ""); appPath != "" {
+							automate.RefreshLaunchServices(ctx, execRunner, appPath)
+						}
+					}
+				}
 				if !upgradeOK && !engine.IsTransientFailure(ctx) {
 					recordStrike(state.RuleKey("cask", name), newVer, "upgrade failed", false)
 				}
 				return false, ""
 			}
 
-			v := automate.VerifyCaskWithIdentity(ctx, execRunner, st.appPath, st.beforeSig)
+			beforeSig := st.beforeSig
+			if trustTeamID {
+				beforeSig.TeamID = ""
+			}
+			v := automate.VerifyCaskWithIdentity(ctx, execRunner, st.appPath, beforeSig)
 			if v.HardFailure {
 				rbMu.Lock()
 				rbErr := automate.RollbackCask(ctx, execRunner, store, brew.Prefix, st.appDir, st.rec, true)
@@ -275,6 +313,10 @@ func buildRollbackHooks(
 				return false, ""
 			}
 			_ = automate.MarkRollbackActive(store, st.rec)
+			automate.RefreshLaunchServices(ctx, execRunner, st.appPath)
+			if trustTeamID {
+				clearQuarantine(state.RuleKey("cask", name))
+			}
 			return false, ""
 		}
 		return false, ""

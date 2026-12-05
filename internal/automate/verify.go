@@ -17,12 +17,13 @@ import (
 	"github.com/HMarzban/macup/internal/runner"
 )
 
-// AppSigInfo captures TCC-free macOS bundle code-signing and Bundle ID identity.
+// AppSigInfo captures TCC-free macOS bundle code-signing, Gatekeeper, and Bundle ID identity.
 type AppSigInfo struct {
-	Valid     bool   `json:"valid"`
-	TeamID    string `json:"team_id,omitempty"`
-	Authority string `json:"authority,omitempty"`
-	BundleID  string `json:"bundle_id,omitempty"`
+	Valid        bool   `json:"valid"`
+	GatekeeperOK bool   `json:"gatekeeper_ok,omitempty"`
+	TeamID       string `json:"team_id,omitempty"`
+	Authority    string `json:"authority,omitempty"`
+	BundleID     string `json:"bundle_id,omitempty"`
 }
 
 // VerifyResult reports the outcome of post-apply health gates for a formula or cask.
@@ -422,8 +423,23 @@ func ParseCodesignDetail(output string) (teamID, authority string) {
 	return teamID, authority
 }
 
-// InspectAppSignature inspects an .app bundle's code signature, TeamIdentifier, Authority, and
-// CFBundleIdentifier using SIP-pinned /usr/bin/codesign + pure-Go plist (100% TCC-free).
+func assessGatekeeper(ctx context.Context, r runner.Runner, appPath string) (ok bool, timedOut bool, detail string) {
+	if r == nil || !filepath.IsAbs(appPath) {
+		return false, false, ""
+	}
+	res := r.Run(ctx, runner.CmdSpec{
+		Name:    "/usr/sbin/spctl",
+		Args:    []string{"--assess", "--type", "execute", "--", appPath},
+		Timeout: 8 * time.Second,
+	})
+	if res.TimedOut {
+		return false, true, "timed out"
+	}
+	return res.ExitCode == 0, false, firstLineShort(res.Output)
+}
+
+// InspectAppSignature inspects an .app bundle's code signature, Gatekeeper assessment,
+// TeamIdentifier, Authority, and CFBundleIdentifier using SIP-pinned Apple tools + pure-Go plist (100% TCC-free).
 func InspectAppSignature(ctx context.Context, r runner.Runner, appPath string) AppSigInfo {
 	var info AppSigInfo
 	if strings.TrimSpace(appPath) == "" {
@@ -438,9 +454,14 @@ func InspectAppSignature(ctx context.Context, r runner.Runner, appPath string) A
 	ver := r.Run(ctx, runner.CmdSpec{
 		Name:    "/usr/bin/codesign",
 		Args:    []string{"--verify", "--", appPath},
-		Timeout: 8 * time.Second,
+		Timeout: 12 * time.Second,
 	})
 	info.Valid = ver.ExitCode == 0 || ver.TimedOut
+	if ver.ExitCode == 0 {
+		if gkOK, gkTimeout, _ := assessGatekeeper(ctx, r, appPath); gkOK && !gkTimeout {
+			info.GatekeeperOK = true
+		}
+	}
 
 	det := r.Run(ctx, runner.CmdSpec{
 		Name:    "/usr/bin/codesign",
@@ -547,18 +568,42 @@ func VerifyCaskWithIdentity(ctx context.Context, r runner.Runner, appPath string
 		cs := r.Run(ctx, runner.CmdSpec{
 			Name:    "/usr/bin/codesign",
 			Args:    []string{"--verify", "--", appPath},
-			Timeout: 10 * time.Second,
+			Timeout: 25 * time.Second,
 		})
 		res.Checks = append(res.Checks, "codesign")
 		res.AfterSig.Valid = cs.ExitCode == 0
-		if cs.ExitCode != 0 {
-			if before.Valid || cs.TimedOut {
+		if cs.TimedOut {
+			// Do not falsely roll back healthy >500 MB bundles while syspolicyd/XProtect are scanning.
+			res.Warnings = append(res.Warnings, "codesign verification timed out")
+		} else if cs.ExitCode != 0 {
+			if before.Valid {
 				res.Passed = false
 				res.HardFailure = true
 				res.FailureReason = fmt.Sprintf("codesign verification failed on %s: %s", filepath.Base(appPath), firstLineShort(cs.Output))
 				return res
 			}
 			res.Warnings = append(res.Warnings, "codesign unverified (pre-existing)")
+		} else {
+			// Regression-only Gatekeeper check: fail closed when a previously trusted bundle
+			// is rejected by macOS Gatekeeper (prevents "Move to Trash" prompts).
+			gkOK, gkTimeout, gkDetail := assessGatekeeper(ctx, r, appPath)
+			res.Checks = append(res.Checks, "spctl")
+			switch {
+			case gkTimeout:
+				res.Warnings = append(res.Warnings, "Gatekeeper assessment timed out")
+			case gkOK:
+				res.AfterSig.GatekeeperOK = true
+			case before.GatekeeperOK:
+				res.Passed = false
+				res.HardFailure = true
+				if gkDetail == "" {
+					gkDetail = "rejected"
+				}
+				res.FailureReason = fmt.Sprintf("Gatekeeper rejected %s (previously trusted): %s", filepath.Base(appPath), gkDetail)
+				return res
+			default:
+				res.Warnings = append(res.Warnings, "Gatekeeper rejected (pre-existing or unnotarized)")
+			}
 		}
 
 		if before.TeamID != "" {

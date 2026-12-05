@@ -192,7 +192,7 @@ func ParseLegacyBrewJWS(casksPayload, formulaePayload []byte) *Brew7Catalog {
 					MinMacOSName:      minName,
 					CaveatsRosetta:    strings.Contains(strings.ToLower(c.Caveats), "rosetta"),
 					NeedsSudo:         needsSudo,
-					PureAppSafe:       len(apps) > 0 && !needsSudo && legacyArtifactsPureAppSafe(c.Artifacts),
+					PureAppSafe:       len(apps) == 1 && !needsSudo && legacyArtifactsPureAppSafe(c.Artifacts),
 					AutoUpdates:       c.AutoUpdates,
 					Deprecated:        c.Deprecated,
 					Disabled:          c.Disabled,
@@ -327,7 +327,7 @@ func ParseBrew7CatalogSections(casksBytes, formulaeBytes []byte, today string) *
 					MinMacOSName:      minName,
 					CaveatsRosetta:    c.CaveatsRosetta,
 					NeedsSudo:         needsSudo,
-					PureAppSafe:       len(apps) > 0 && !needsSudo && rawArtifactsPureAppSafe(c.RawArtifacts),
+					PureAppSafe:       len(apps) == 1 && !needsSudo && rawArtifactsPureAppSafe(c.RawArtifacts),
 					AutoUpdates:       c.AutoUpdates,
 					Deprecated:        dep,
 					Disabled:          dis,
@@ -520,7 +520,7 @@ func rawArtifactsNeedSudo(raw [][]interface{}) bool {
 		if sudoArtifactKeys[k] {
 			return true
 		}
-		if (k == "uninstall" || k == "zap") && len(entry) >= 2 {
+		if k == "uninstall" && len(entry) >= 2 {
 			switch v := entry[1].(type) {
 			case map[string]interface{}:
 				for uk := range v {
@@ -546,10 +546,10 @@ func rawArtifactsNeedSudo(raw [][]interface{}) bool {
 
 var (
 	pureAppAllowedArtifacts = map[string]bool{
-		"app": true, "binary": true, "zap": true, "caveats": true, "uninstall": true,
+		"app": true, "zap": true, "caveats": true, "uninstall": true,
 	}
 	pureAppAllowedUninstallKeys = map[string]bool{
-		"quit": true, "signal": true, "trash": true,
+		"quit": true, "signal": true,
 	}
 )
 

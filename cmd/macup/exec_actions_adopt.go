@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
@@ -160,7 +161,11 @@ func resolveAppBundlePath(appName, appPath string) string {
 	if strings.ToLower(bundle) == ".app" {
 		return ""
 	}
-	candidates := []string{filepath.Join("/Applications", bundle)}
+	var candidates []string
+	if customDir := automate.ParseHomebrewCaskAppDir(os.Getenv("HOMEBREW_CASK_OPTS")); customDir != "" {
+		candidates = append(candidates, filepath.Join(customDir, bundle))
+	}
+	candidates = append(candidates, filepath.Join("/Applications", bundle))
 	if execAppOps.homeDir != nil {
 		if home, err := execAppOps.homeDir(); err == nil && strings.TrimSpace(home) != "" {
 			candidates = append(candidates, filepath.Join(home, "Applications", bundle))
@@ -172,6 +177,30 @@ func resolveAppBundlePath(appName, appPath string) string {
 		}
 	}
 	return ""
+}
+
+// resolveAdoptAppDir resolves an unmanaged app's canonical bundle path and returns an explicit
+// `--appdir=<dir>` flag whenever the bundle lives outside Homebrew's effective default appdir
+// (e.g. `~/Applications/Plex Media Server.app` or a depth-2 folder), preventing duplicate installs.
+func resolveAdoptAppDir(appName, appPath string) (resolvedBundle, appDirFlag string) {
+	resolvedBundle = resolveAppBundlePath(appName, appPath)
+	if resolvedBundle == "" {
+		return "", ""
+	}
+	dir := filepath.Dir(resolvedBundle)
+	defDir := automate.ParseHomebrewCaskAppDir(os.Getenv("HOMEBREW_CASK_OPTS"))
+	if defDir == "" {
+		defDir = "/Applications"
+	}
+	if realDef, err := filepath.EvalSymlinks(defDir); err == nil && realDef != "" {
+		defDir = filepath.Clean(realDef)
+	} else {
+		defDir = filepath.Clean(defDir)
+	}
+	if dir != defDir && filepath.IsAbs(dir) && !strings.ContainsRune(dir, '\x00') {
+		return resolvedBundle, "--appdir=" + dir
+	}
+	return resolvedBundle, ""
 }
 
 func isAncestorApp(mainPIDs, allPIDs []int, ancestors map[int]bool) bool {
@@ -219,6 +248,11 @@ func quitAppAndVerify(appName, appPath string, out io.Writer) (didQuit bool, exi
 	allPIDs := providers.FilterAppPIDs(procs, uid, resolvedPath, appName, false)
 	if len(mainPIDs) == 0 {
 		if len(allPIDs) == 0 {
+			// Guard Squirrel/self-updater alternate paths (e.g. ~/Library/Application Support/discord/app-X/Discord.app)
+			// so a running instance outside /Applications is never falsely treated as closed.
+			if resolvedPath != "" && strings.TrimSpace(appName) != "" && len(providers.FilterAppPIDs(procs, uid, "", appName, false)) > 0 {
+				return false, false, "running from another path (e.g. self-updater) — close it manually and retry"
+			}
 			return false, true, ""
 		}
 		return false, false, "helper process still running — close app manually and retry"
@@ -328,6 +362,7 @@ func sanitizeAdoptReason(s string) string {
 type adoptCaskParams struct {
 	brew            *providers.BrewEnv
 	store           *state.Store
+	execRunner      runner.Runner
 	target          ui.AdoptTarget
 	forceAll        bool
 	quitOpen        bool
@@ -391,10 +426,16 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 		}
 	}
 
+	resolvedPath, appDirFlag := resolveAdoptAppDir(t.AppName, t.Path)
+
 	reopenIfIntact := func() {
-		if didQuit && exited && resolveAppBundlePath(t.AppName, t.Path) != "" {
+		postPath := resolveAppBundlePath(t.AppName, resolvedPath)
+		if postPath == "" {
+			postPath = resolveAppBundlePath(t.AppName, t.Path)
+		}
+		if didQuit && exited && postPath != "" {
 			_, _ = fmt.Fprintf(out, "==> Reopening %s in background…\n", displayName)
-			reopenAppDetached(t.AppName, t.Path)
+			reopenAppDetached(t.AppName, postPath)
 		}
 	}
 
@@ -403,13 +444,32 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 		if p.getBrewEnv != nil {
 			env = p.getBrewEnv()
 		}
-		return runBrewCaptured(p.brew.Bin, p.neutralDir, env, p.stdin, out, "install", "--cask", flag, "--", t.Cask)
+		args := []string{"install", "--cask"}
+		if appDirFlag != "" {
+			args = append(args, appDirFlag)
+		}
+		args = append(args, flag, "--", t.Cask)
+		return runBrewCaptured(p.brew.Bin, p.neutralDir, env, p.stdin, out, args...)
+	}
+
+	// Capture pre-replace signing/Gatekeeper identity before any --force replace.
+	var beforeSig automate.AppSigInfo
+	sigCaptured := false
+	captureBeforeSig := func() {
+		if sigCaptured || p.execRunner == nil || resolvedPath == "" {
+			return
+		}
+		beforeSig = automate.InspectAppSignature(context.Background(), p.execRunner, resolvedPath)
+		sigCaptured = true
 	}
 
 	// 5. Invoke Homebrew Cask adopt/force install.
 	flag, action := "--adopt", "linking into Homebrew"
+	usedForce := false
 	if wantForce {
 		flag, action = "--force", "updating & managing via Homebrew"
+		usedForce = true
+		captureBeforeSig()
 	}
 	_, _ = fmt.Fprintf(out, "==> %s (%s) — %s\n", displayName, t.Cask, action)
 	outStr, err := runBrewCask(flag)
@@ -425,6 +485,8 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 				return o
 			}
 		}
+		usedForce = true
+		captureBeforeSig()
 		_, _ = fmt.Fprintf(out, "↻ Version mismatch detected on %s — upgrading to latest via --force…\n", displayName)
 		outStr, err = runBrewCask("--force")
 	}
@@ -443,15 +505,38 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 		return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusFailed, Reason: reason}
 	}
 
-	// 8. Success path: invalidate cached plan and reopen if we quit it.
+	// 8. Success path: refresh LaunchServices, verify signature/Gatekeeper on --force replace,
+	// invalidate cached plan, and reopen if we quit it.
+	postPath := resolveAppBundlePath(t.AppName, resolvedPath)
+	if postPath == "" {
+		postPath = resolveAppBundlePath(t.AppName, t.Path)
+	}
+	if usedForce && postPath != "" && p.execRunner != nil {
+		vctx, vcancel := context.WithTimeout(context.Background(), 35*time.Second)
+		automate.RefreshLaunchServices(vctx, p.execRunner, postPath)
+		v := automate.VerifyCaskWithIdentity(vctx, p.execRunner, postPath, beforeSig)
+		vcancel()
+		if v.HardFailure {
+			reason := sanitizeAdoptReason(v.FailureReason)
+			_, _ = fmt.Fprintf(out, "✘ %s failed post-adopt verification: %s\n\n", displayName, reason)
+			return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusFailed, Reason: reason}
+		}
+		for _, w := range v.Warnings {
+			_, _ = fmt.Fprintf(out, "  ! %s\n", w)
+		}
+	}
 	if p.store != nil {
 		_ = p.store.InvalidatePlan()
 	}
-	if didQuit && exited {
+	if didQuit && exited && postPath != "" {
 		_, _ = fmt.Fprintf(out, "==> Reopening %s in background…\n", displayName)
-		reopenAppDetached(t.AppName, t.Path)
+		reopenAppDetached(t.AppName, postPath)
 	}
-	_, _ = fmt.Fprintf(out, "✔ %s approved into Homebrew Cask (future macup runs will auto-update it)\n\n", displayName)
+	_, _ = fmt.Fprintf(out, "✔ %s approved into Homebrew Cask (future macup runs will auto-update it)\n", displayName)
+	if usedForce {
+		_, _ = fmt.Fprintln(out, "  Note: first launch may ask macOS Gatekeeper to confirm; future Homebrew upgrades inherit approval.")
+	}
+	_, _ = fmt.Fprintln(out)
 	return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusAdopted}
 }
 
@@ -531,6 +616,7 @@ func (b *batchAdoptExecCmd) Run() error {
 		outcome := adoptSingleCask(adoptCaskParams{
 			brew:        b.brew,
 			store:       b.store,
+			execRunner:  b.execRunner,
 			target:      t,
 			forceAll:    b.forceAll,
 			quitOpen:    b.quitOpen,
@@ -594,6 +680,7 @@ func (a *adoptExecCmd) Run() error {
 	outcome := adoptSingleCask(adoptCaskParams{
 		brew:            a.brew,
 		store:           a.store,
+		execRunner:      a.execRunner,
 		target:          ui.AdoptTarget{AppName: a.appName, Cask: a.cask, Path: a.appPath},
 		forceAll:        a.force,
 		quitOpen:        a.quitOpen,

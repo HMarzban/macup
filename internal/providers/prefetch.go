@@ -35,16 +35,40 @@ func CurrentPlanFingerprint(cfg *config.Config, brew *BrewEnv) state.PlanFingerp
 	if brew != nil && brew.Prefix != "" {
 		fp.BrewPrefix = brew.Prefix
 		fp.CellarMtimeUnix = statMtimeUnixNano(filepath.Join(brew.Prefix, "Cellar"))
-		fp.CaskroomMtimeUnix = statMtimeUnixNano(filepath.Join(brew.Prefix, "Caskroom"))
+		fp.CaskroomMtimeUnix = maxDirMtimeUnixNano(filepath.Join(brew.Prefix, "Caskroom"))
 		fp.PinnedMtimeUnix = statMtimeUnixNano(filepath.Join(brew.Prefix, "var", "homebrew", "pinned"))
 	}
 	_, fp.APICatalogMtime = brewAPICatalogPath()
 	home, _ := os.UserHomeDir()
 	fp.AppsMtimeUnix = statMtimeUnixNano("/Applications")
+	if customDir := parseBrewCaskAppDirEnv(os.Getenv("HOMEBREW_CASK_OPTS")); customDir != "" {
+		if m := statMtimeUnixNano(customDir); m > fp.AppsMtimeUnix {
+			fp.AppsMtimeUnix = m
+		}
+	}
 	if home != "" {
 		fp.UserAppsMtimeUnix = statMtimeUnixNano(filepath.Join(home, "Applications"))
 	}
 	return fp
+}
+
+func maxDirMtimeUnixNano(dir string) int64 {
+	best := statMtimeUnixNano(dir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return best
+	}
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if info, err := e.Info(); err == nil {
+			if m := info.ModTime().UnixNano(); m > best {
+				best = m
+			}
+		}
+	}
+	return best
 }
 
 func statMtimeUnixNano(path string) int64 {

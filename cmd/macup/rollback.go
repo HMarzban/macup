@@ -183,6 +183,13 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 		return 1
 	}
 
+	releaseLock, lockErr := acquireExecLock(store)
+	if lockErr != nil {
+		fmt.Fprintf(os.Stderr, "macup rollback %s: %v\n", target.Name, lockErr)
+		return 1
+	}
+	defer releaseLock()
+
 	var rbErr error
 	if target.Kind == "cask" {
 		rbErr = automate.RollbackCask(ctx, r, store, brew.Prefix, target.AppDir, target, force)
@@ -195,6 +202,7 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 	}
 
 	_ = store.InvalidatePlan()
+	snoozed := snoozeRolledBackCask(store, target)
 	if p, err := store.LoadPending(); err == nil && p != nil {
 		p.LastRollbackNote = fmt.Sprintf("%s restored to %s", target.Name, target.OldVer)
 		_ = store.SavePending(p)
@@ -203,5 +211,26 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 		return printJSON(target)
 	}
 	fmt.Printf("%s Rolled back %s %s (%s -> %s) offline.\n", okMark, target.Kind, target.Name, target.NewVer, target.OldVer)
+	if snoozed {
+		fmt.Printf("  Snoozed %s %s so future runs skip this version (clear in macup report or rules.json).\n", target.Name, target.NewVer)
+	}
 	return 0
+}
+
+// snoozeRolledBackCask records an IgnoreVersion snooze for rec.NewVer on manual cask
+// rollback (mirroring `brew pin` for formulae) so the next run won't immediately re-upgrade.
+func snoozeRolledBackCask(store *state.Store, rec *state.RollbackRecord) bool {
+	if store == nil || rec == nil || rec.Kind != "cask" || strings.TrimSpace(rec.NewVer) == "" {
+		return false
+	}
+	rs, err := store.LoadRules()
+	if err != nil || rs == nil {
+		rs = state.NewRuleSet()
+	}
+	rs.SetSnooze(state.SnoozeRule{
+		Key:           state.RuleKey("cask", rec.Name),
+		IgnoreVersion: strings.TrimSpace(rec.NewVer),
+		CreatedAt:     time.Now(),
+	})
+	return store.SaveRules(rs) == nil
 }

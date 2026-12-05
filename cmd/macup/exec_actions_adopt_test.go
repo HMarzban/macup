@@ -413,7 +413,14 @@ func TestAdoptSingleAndBatchScenarios(t *testing.T) {
 	t.Run("open outdated app with quitOpen=true quits runs --force adopts and reopens", func(t *testing.T) {
 		tmp := evalTempDir(t)
 		appPath := filepath.Join(tmp, "Stats.app")
-		_ = os.MkdirAll(appPath, 0o755)
+		_ = os.MkdirAll(filepath.Join(appPath, "Contents", "MacOS"), 0o755)
+		_ = os.WriteFile(filepath.Join(appPath, "Contents", "Info.plist"), []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>Stats</string>
+  <key>CFBundleIdentifier</key><string>eu.exelban.Stats</string>
+  <key>CFBundleShortVersionString</key><string>2.11.0</string>
+</dict></plist>`), 0o644)
+		_ = os.WriteFile(filepath.Join(appPath, "Contents", "MacOS", "Stats"), []byte("#!/bin/sh\necho ok\n"), 0o755)
 		brewBin, callsLog := writeFakeBrew(t, "echo 'Stats installed'; exit 0")
 
 		var signaled []int
@@ -481,8 +488,9 @@ func TestAdoptSingleAndBatchScenarios(t *testing.T) {
 			t.Fatalf("expected SIGTERM to 8101, got %v", signaled)
 		}
 		calls := readFileText(callsLog)
-		if !strings.Contains(calls, "ARGS=install --cask --force -- stats") {
-			t.Fatalf("expected brew install --cask --force -- stats, got %q", calls)
+		wantArgs := "ARGS=install --cask --appdir=" + tmp + " --force -- stats"
+		if !strings.Contains(calls, wantArgs) {
+			t.Fatalf("expected %q, got %q", wantArgs, calls)
 		}
 		if !strings.Contains(calls, "CLEANUP=1") {
 			t.Fatalf("expected HOMEBREW_NO_INSTALL_CLEANUP=1, got %q", calls)

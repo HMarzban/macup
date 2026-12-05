@@ -410,29 +410,40 @@ func brewCleanupStep(brew *BrewEnv) *engine.Step {
 			}
 
 			var protected map[string]bool
+			hasStagedCasks := false
 			if sc.Store != nil {
 				protected = sc.Store.ProtectedRollbackFormulae(time.Now())
+				if ds, derr := sc.Store.LoadDaemonState(); derr == nil && ds != nil && len(ds.StagedCasks) > 0 {
+					hasStagedCasks = true
+				}
 			}
 
-			// Never run `--prune=all` if deferred/pre-fetched packages exist or rollback retention is active!
+			// Never run `--prune=all` if deferred/staged packages exist or rollback retention is active!
 			// Also note: `brew cleanup` without package args ALWAYS deletes old Cellar kegs regardless of `--prune=N`,
-			// so when active rollback formulae exist, pass only non-protected installed formulae & safe casks explicitly.
+			// so when active rollback formulae or staged casks exist, pass only unprotected targets explicitly.
 			pruneArg := fmt.Sprintf("--prune=%d", retentionDays)
-			if len(protected) == 0 && sc.Shared.DeferredCount() == 0 && (sc.Config == nil || sc.Config.Schedule.RollbackRetentionDays <= 0) {
+			if len(protected) == 0 && !hasStagedCasks && sc.Shared.DeferredCount() == 0 && (sc.Config == nil || sc.Config.Schedule.RollbackRetentionDays <= 0) {
 				pruneArg = "--prune=all"
 			}
 
 			args := []string{"cleanup", pruneArg}
-			if len(protected) > 0 {
+			if len(protected) > 0 || hasStagedCasks {
 				unprotected := listUnprotectedCleanupTargets(brew.Prefix, protected, sc)
 				if len(unprotected) == 0 {
-					sc.OK(fmt.Sprintf("Kept rollback kegs for %d protected formulae", len(protected)))
-					sc.SetHeadline(fmt.Sprintf("kept %d rollback kegs", len(protected)))
+					if len(protected) > 0 {
+						sc.OK(fmt.Sprintf("Kept rollback kegs for %d protected formulae", len(protected)))
+						sc.SetHeadline(fmt.Sprintf("kept %d rollback kegs", len(protected)))
+					} else {
+						sc.OK("Kept pre-fetched caches for staged casks")
+						sc.SetHeadline("kept staged cask caches")
+					}
 					return
 				}
 				args = append(args, "--")
 				args = append(args, unprotected...)
-				sc.Note(fmt.Sprintf("Preserved rollback kegs for %d active formulae", len(protected)))
+				if len(protected) > 0 {
+					sc.Note(fmt.Sprintf("Preserved rollback kegs for %d active formulae", len(protected)))
+				}
 			}
 
 			res := sc.RunCmd(ctx, runner.CmdSpec{

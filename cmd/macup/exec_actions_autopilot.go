@@ -198,6 +198,7 @@ func (b *batchCachedExecCmd) Run() error {
 	p := brewUpgradeParams{
 		cfg:        b.cfg,
 		store:      b.store,
+		execRunner: b.execRunner,
 		brew:       b.brew,
 		neutralDir: neutralDir,
 		env:        buildBrewActionEnv(b.cfg, b.execRunner, b.sudoMgr, out),
@@ -274,28 +275,109 @@ func (m *migrateExecCmd) Run() error {
 	env := buildBrewActionEnv(m.cfg, m.execRunner, m.sudoMgr, out)
 	installArgs := []string{"install", "--", m.replacement}
 	uninstallArgs := []string{"uninstall", "--", m.oldPkg}
+	var oldApp, newApp, oldAppDir, oldAppPath string
+	sameApp := false
 	if m.pkgKind == "cask" {
-		installArgs = []string{"install", "--cask", "--", m.replacement}
+		cat := providers.LoadBrew7Catalog()
+		oldShort := brewShortToken(m.oldPkg)
+		newShort := brewShortToken(m.replacement)
+		oldApp = providers.FirstCaskAppName(cat, m.brew, oldShort)
+		newApp = providers.FirstCaskAppName(cat, m.brew, newShort)
+		if oldApp != "" {
+			if open := detectOpenAppSet(); open[strings.TrimSuffix(strings.ToLower(oldApp), ".app")] {
+				m.res.Err = fmt.Errorf("%s is currently running — close it first, then retry migration", strings.TrimSuffix(oldApp, ".app"))
+				releaseLock()
+				m.waitEnter(out, fmt.Sprintf("\n✘ %v\nPress Enter to return to macup report…", m.res.Err))
+				return nil
+			}
+			oldAppDir, oldAppPath = automate.ResolveInstalledCaskPath(m.brew.Prefix, oldShort, oldApp, "")
+		}
+		sameApp = oldApp != "" && newApp != "" && strings.EqualFold(oldApp, newApp)
+		installArgs = []string{"install", "--cask"}
+		if oldAppPath != "" {
+			if _, stErr := os.Lstat(oldAppPath); stErr == nil {
+				if _, appDirFlag := resolveAdoptAppDir(strings.TrimSuffix(oldApp, ".app"), oldAppPath); appDirFlag != "" {
+					installArgs = append(installArgs, appDirFlag)
+				}
+			}
+		}
+		installArgs = append(installArgs, "--", m.replacement)
 		uninstallArgs = []string{"uninstall", "--cask", "--", m.oldPkg}
 	}
 
-	// Safety invariant: ALWAYS install the replacement first before uninstalling the deprecated package!
-	_, _ = fmt.Fprintf(out, "\n==> Step 1/2: Installing replacement: brew %s\n\n", strings.Join(installArgs, " "))
-	if outStr, err := runBrewCaptured(m.brew.Bin, neutralDir, env, m.stdin, out, installArgs...); err != nil {
-		_, reason := brewCapturedErr(m.replacement, m.pkgKind, outStr, err)
-		m.res.Err = fmt.Errorf("install replacement %s failed (deprecated %s untouched): %s", m.replacement, m.oldPkg, reason)
-		releaseLock()
-		m.waitEnter(out, fmt.Sprintf("\n✘ %v\nPress Enter to return to macup report…", m.res.Err))
-		return nil
-	}
+	if sameApp {
+		// Same-.app cask migration (e.g. docker -> docker-desktop): back up via APFS CoW if eligible,
+		// uninstall old cask first so the .app path does not collide, then install replacement.
+		ctx := context.Background()
+		var rbRec *state.RollbackRecord
+		if m.store != nil && m.execRunner != nil && oldAppPath != "" {
+			if ok, _ := automate.IsCaskSafeForCoWBackup(oldAppPath, m.store.RollbacksDir()); ok {
+				retention := 7
+				if m.cfg != nil && m.cfg.Schedule.RollbackRetentionDays > 0 {
+					retention = m.cfg.Schedule.RollbackRetentionDays
+				}
+				rbRec, _ = automate.BackupCaskCoW(ctx, m.execRunner, m.store, m.brew.Prefix, brewShortToken(m.oldPkg), oldAppPath, "", "", retention, time.Now())
+			}
+		}
+		_, _ = fmt.Fprintf(out, "\n==> Step 1/2: Removing deprecated cask (shared %s): brew %s\n\n", oldApp, strings.Join(uninstallArgs, " "))
+		if outStr, err := runBrewCaptured(m.brew.Bin, neutralDir, env, m.stdin, out, uninstallArgs...); err != nil {
+			if rbRec != nil {
+				safeRemoveRollbackBackup(rbRec.BackupPath, m.store.RollbacksDir())
+				_ = os.Remove(m.store.RollbackPath(rbRec.ID))
+			}
+			_, reason := brewCapturedErr(m.oldPkg, m.pkgKind, outStr, err)
+			m.res.Err = fmt.Errorf("uninstall %s failed: %s", m.oldPkg, reason)
+			releaseLock()
+			m.waitEnter(out, fmt.Sprintf("\n✘ %v\nPress Enter to return to macup report…", m.res.Err))
+			return nil
+		}
+		_, _ = fmt.Fprintf(out, "\n==> Step 2/2: Installing replacement cask: brew %s\n\n", strings.Join(installArgs, " "))
+		if outStr, err := runBrewCaptured(m.brew.Bin, neutralDir, env, m.stdin, out, installArgs...); err != nil {
+			_, reason := brewCapturedErr(m.replacement, m.pkgKind, outStr, err)
+			if rbRec != nil {
+				if rbErr := automate.RollbackCask(ctx, m.execRunner, m.store, m.brew.Prefix, oldAppDir, rbRec, true); rbErr == nil {
+					m.res.Err = fmt.Errorf("install replacement %s failed (%s); restored %s from APFS CoW backup", m.replacement, reason, oldApp)
+				} else {
+					m.res.Err = fmt.Errorf("install replacement %s failed (%s); APFS CoW restore failed (%v)", m.replacement, reason, rbErr)
+				}
+			} else {
+				m.res.Err = fmt.Errorf("install replacement %s failed after removing %s: %s", m.replacement, m.oldPkg, reason)
+			}
+			releaseLock()
+			m.waitEnter(out, fmt.Sprintf("\n✘ %v\nPress Enter to return to macup report…", m.res.Err))
+			return nil
+		}
+		if rbRec != nil {
+			safeRemoveRollbackBackup(rbRec.BackupPath, m.store.RollbacksDir())
+			_ = os.Remove(m.store.RollbackPath(rbRec.ID))
+		}
+		if m.execRunner != nil {
+			_, postPath := automate.ResolveInstalledCaskPath(m.brew.Prefix, brewShortToken(m.replacement), newApp, oldAppDir)
+			automate.RefreshLaunchServices(ctx, m.execRunner, postPath)
+		}
+	} else {
+		// Safety invariant: ALWAYS install the replacement first before uninstalling the deprecated package!
+		_, _ = fmt.Fprintf(out, "\n==> Step 1/2: Installing replacement: brew %s\n\n", strings.Join(installArgs, " "))
+		if outStr, err := runBrewCaptured(m.brew.Bin, neutralDir, env, m.stdin, out, installArgs...); err != nil {
+			_, reason := brewCapturedErr(m.replacement, m.pkgKind, outStr, err)
+			m.res.Err = fmt.Errorf("install replacement %s failed (deprecated %s untouched): %s", m.replacement, m.oldPkg, reason)
+			releaseLock()
+			m.waitEnter(out, fmt.Sprintf("\n✘ %v\nPress Enter to return to macup report…", m.res.Err))
+			return nil
+		}
 
-	_, _ = fmt.Fprintf(out, "\n==> Step 2/2: Removing deprecated package: brew %s\n\n", strings.Join(uninstallArgs, " "))
-	if outStr, err := runBrewCaptured(m.brew.Bin, neutralDir, env, m.stdin, out, uninstallArgs...); err != nil {
-		_, reason := brewCapturedErr(m.oldPkg, m.pkgKind, outStr, err)
-		m.res.Err = fmt.Errorf("replacement %s installed, but uninstall %s failed: %s", m.replacement, m.oldPkg, reason)
-		releaseLock()
-		m.waitEnter(out, fmt.Sprintf("\n! %v\nPress Enter to return to macup report…", m.res.Err))
-		return nil
+		_, _ = fmt.Fprintf(out, "\n==> Step 2/2: Removing deprecated package: brew %s\n\n", strings.Join(uninstallArgs, " "))
+		if outStr, err := runBrewCaptured(m.brew.Bin, neutralDir, env, m.stdin, out, uninstallArgs...); err != nil {
+			_, reason := brewCapturedErr(m.oldPkg, m.pkgKind, outStr, err)
+			m.res.Err = fmt.Errorf("replacement %s installed, but uninstall %s failed: %s", m.replacement, m.oldPkg, reason)
+			releaseLock()
+			m.waitEnter(out, fmt.Sprintf("\n! %v\nPress Enter to return to macup report…", m.res.Err))
+			return nil
+		}
+		if m.pkgKind == "cask" && m.execRunner != nil && newApp != "" {
+			_, postPath := automate.ResolveInstalledCaskPath(m.brew.Prefix, brewShortToken(m.replacement), newApp, oldAppDir)
+			automate.RefreshLaunchServices(context.Background(), m.execRunner, postPath)
+		}
 	}
 
 	if m.store != nil {
@@ -325,6 +407,12 @@ func (rb *rollbackExecCmd) Run() error {
 		rb.res.Err = errors.New("Homebrew not found")
 		return rb.res.Err
 	}
+	releaseLock, lockErr := acquireExecLock(rb.store)
+	if lockErr != nil {
+		rb.res.Err = lockErr
+		return nil
+	}
+	defer releaseLock()
 	_, _ = fmt.Fprintf(out, "\n==> Restoring %s %s (%s -> %s) offline…\n\n", rb.rec.Kind, rb.rec.Name, rb.rec.NewVer, rb.rec.OldVer)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -337,12 +425,17 @@ func (rb *rollbackExecCmd) Run() error {
 	}
 	if err != nil {
 		rb.res.Err = err
+		releaseLock()
 		rb.waitEnter(out, fmt.Sprintf("\n✘ Rollback failed: %v\nPress Enter to return to macup report…", err))
 		return nil
 	}
+	_ = rb.store.InvalidatePlan()
+	snoozed := snoozeRolledBackCask(rb.store, rb.rec)
 	_, _ = fmt.Fprintf(out, "✔ Restored %s to %s\n", rb.rec.Name, rb.rec.OldVer)
 	if rb.rec.Kind == "formula" {
 		_, _ = fmt.Fprintf(out, "  Pinned %s in Homebrew so future upgrades skip the broken version.\n", rb.rec.Name)
+	} else if snoozed {
+		_, _ = fmt.Fprintf(out, "  Snoozed %s %s so future runs skip the broken version.\n", rb.rec.Name, rb.rec.NewVer)
 	}
 	// Pause briefly so the user sees the confirmation, or return cleanly if non-interactive.
 	if _, statErr := os.Stdout.Stat(); statErr == nil {

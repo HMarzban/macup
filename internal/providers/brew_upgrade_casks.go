@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/HMarzban/macup/internal/engine"
+	"github.com/HMarzban/macup/internal/plist"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 )
@@ -70,7 +72,9 @@ func partitionBrewOutdatedCasks(sc *engine.StepContext, brew *BrewEnv, outCasks 
 			continue
 		}
 		var greedy bool
-		if greedyMode != "none" {
+		if greedyMode == "all" {
+			greedy = true
+		} else if greedyMode != "none" {
 			if hasMeta {
 				greedy = meta.AutoUpdates
 			} else if cat == nil {
@@ -92,7 +96,14 @@ func deferSafeModeCasks(ctx context.Context, sc *engine.StepContext, brew *BrewE
 		if runningApp != "" {
 			appName = runningApp
 		}
-		isMDM := !meta.NeedsSudo && appName != "" && IsMDMOrRootOwnedApp(resolveInstalledAppBundlePath(appName))
+		bundlePath := resolveInstalledCaskBundlePath(brew, c.Name, appName)
+		if meta.AutoUpdates && appName != "" && newV != "" {
+			if onDisk, skip := isOnDiskCaskAtOrNewer(bundlePath, newV); skip {
+				sc.Note(fmt.Sprintf("Skipped cask %s: on-disk %s already >= Homebrew %s (self-updated in-app)", c.Name, onDisk, newV))
+				continue
+			}
+		}
+		isMDM := !meta.NeedsSudo && appName != "" && IsMDMOrRootOwnedApp(bundlePath)
 		in := engine.PolicyCheckInput{
 			Kind:        "cask",
 			Name:        c.Name,
@@ -209,8 +220,30 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 			return
 		}
 		oldV, newV, _ := FormatBrewVersionBump(c.Installed, c.Current)
+		meta, _ := caskMeta(cat, c.Name)
 		appName := FirstCaskAppName(cat, brew, c.Name)
-		if !sudoCasks[c.Name] && appName != "" && IsMDMOrRootOwnedApp(resolveInstalledAppBundlePath(appName)) {
+		// Re-check live running state right before upgrading this cask to close mid-run TOCTOU.
+		if sc.Config.DeferRunningApps {
+			liveRunning := DetectRunningApps(ctx, sc.Runner)
+			if runningApp := findRunningAppForCask(cat, brew, c.Name, liveRunning); runningApp != "" {
+				deferBrewPkg(sc, tr, state.DeferredCask{
+					Cask:          c.Name,
+					Kind:          "cask",
+					AppName:       strings.TrimSuffix(runningApp, ".app"),
+					BundleIDs:     append([]string(nil), meta.QuitBundleIDs...),
+					Old:           oldV,
+					New:           newV,
+					Reason:        runningApp + " is running (opened mid-run)",
+					Cached:        !fetchFailSet[c.Name],
+					NeedsSudo:     meta.NeedsSudo,
+					SafeAutoApply: meta.PureAppSafe && !meta.NeedsSudo,
+					Replacement:   meta.Replacement,
+				}, fmt.Sprintf("Deferred %s (%s opened mid-run; cached & ready)", c.Name, runningApp), "brew upgrade --cask "+c.Name)
+				continue
+			}
+		}
+		bundlePath := resolveInstalledCaskBundlePath(brew, c.Name, appName)
+		if !sudoCasks[c.Name] && appName != "" && IsMDMOrRootOwnedApp(bundlePath) {
 			deferBrewPkg(sc, tr, state.DeferredCask{
 				Cask:     c.Name,
 				Kind:     "cask",
@@ -222,6 +255,14 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 				RiskTags: []state.RiskTag{state.TagMDMManaged},
 			}, fmt.Sprintf("Skipped MDM/root-owned cask %s (%s)", c.Name, appName), "")
 			continue
+		}
+		// Prevent silently downgrading self-updating apps (Discord, Chrome, Slack, VS Code, Plex)
+		// when their on-disk Info.plist is already at or newer than Homebrew's catalog version.
+		if meta.AutoUpdates && appName != "" && newV != "" {
+			if onDisk, skip := isOnDiskCaskAtOrNewer(bundlePath, newV); skip {
+				sc.Note(fmt.Sprintf("Skipped cask %s: on-disk %s already >= Homebrew %s (self-updated in-app)", c.Name, onDisk, newV))
+				continue
+			}
 		}
 
 		tr.doneInstall++
@@ -290,6 +331,69 @@ func FirstCaskAppName(cat *Brew7Catalog, brew *BrewEnv, token string) string {
 		return apps[0]
 	}
 	return ""
+}
+
+func isOnDiskCaskAtOrNewer(bundlePath, targetVer string) (string, bool) {
+	if bundlePath == "" || targetVer == "" {
+		return "", false
+	}
+	dict, ok := plist.ParseFile(filepath.Join(bundlePath, "Contents", "Info.plist"), "CFBundleShortVersionString", "CFBundleVersion")
+	if !ok {
+		return "", false
+	}
+	short := strings.TrimSpace(plist.String(dict, "CFBundleShortVersionString"))
+	build := strings.TrimSpace(plist.String(dict, "CFBundleVersion"))
+	if !state.IsOnDiskAtOrNewer(short, build, targetVer) {
+		return "", false
+	}
+	return fallbackStr(short, build), true
+}
+
+func resolveInstalledCaskBundlePath(brew *BrewEnv, token, appName string) string {
+	if appName == "" {
+		return ""
+	}
+	if !strings.HasSuffix(strings.ToLower(appName), ".app") {
+		appName += ".app"
+	}
+	if brew != nil && brew.Prefix != "" && IsValidBrewToken(token) {
+		short := token
+		if idx := strings.LastIndex(short, "/"); idx >= 0 {
+			short = short[idx+1:]
+		}
+		caskRoot := filepath.Join(brew.Prefix, "Caskroom", short)
+		if matches, _ := filepath.Glob(filepath.Join(caskRoot, "*", appName)); len(matches) > 0 {
+			for _, m := range matches {
+				if target, err := os.Readlink(m); err == nil && target != "" {
+					if !filepath.IsAbs(target) {
+						target = filepath.Clean(filepath.Join(filepath.Dir(m), target))
+					} else {
+						target = filepath.Clean(target)
+					}
+					if info, serr := os.Lstat(target); serr == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
+						return target
+					}
+				}
+			}
+		}
+		if cfgBytes, err := os.ReadFile(filepath.Join(caskRoot, ".metadata", "config.json")); err == nil {
+			var parsed struct {
+				Explicit map[string]string `json:"explicit"`
+				Default  map[string]string `json:"default"`
+			}
+			if json.Unmarshal(cfgBytes, &parsed) == nil {
+				for _, raw := range []string{parsed.Explicit["appdir"], parsed.Default["appdir"]} {
+					if dir := expandHomePath(strings.TrimSpace(raw)); dir != "" {
+						cand := filepath.Join(dir, appName)
+						if info, serr := os.Lstat(cand); serr == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
+							return cand
+						}
+					}
+				}
+			}
+		}
+	}
+	return resolveInstalledAppBundlePath(appName)
 }
 
 func resolveInstalledAppBundlePath(appName string) string {

@@ -447,6 +447,12 @@ func extractAppsFromCaskRB(src string) []string {
 			continue
 		}
 		rest := strings.TrimSpace(strings.TrimPrefix(line, "app "))
+		if idx := strings.Index(rest, "target:"); idx >= 0 {
+			if tgt := extractQuoted(rest[idx+len("target:"):]); strings.HasSuffix(tgt, ".app") {
+				apps = append(apps, filepath.Base(tgt))
+				continue
+			}
+		}
 		if q := extractQuoted(rest); strings.HasSuffix(q, ".app") {
 			apps = append(apps, filepath.Base(q))
 		}
@@ -494,8 +500,13 @@ func loadHomebrewCaskMapsFrom(cat *Brew7Catalog) (byApp, byBundle map[string]str
 		for _, app := range meta.AppNames {
 			putBest(byApp, strings.ToLower(app), token, isVariant)
 		}
-		for _, bid := range meta.QuitBundleIDs {
-			putBest(byBundle, strings.ToLower(bid), token, isVariant)
+		// Only index QuitBundleIDs for casks that declare at least one `.app` artifact;
+		// `.pkg`-only casks cannot be adopted via `brew install --cask --adopt` and would
+		// run a root `.pkg` installer live over an open app.
+		if len(meta.AppNames) > 0 {
+			for _, bid := range meta.QuitBundleIDs {
+				putBest(byBundle, strings.ToLower(bid), token, isVariant)
+			}
 		}
 	}
 	return byApp, byBundle

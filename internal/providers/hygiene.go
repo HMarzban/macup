@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"debug/macho"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/plist"
 	"github.com/HMarzban/macup/internal/runner"
 )
 
@@ -34,10 +36,20 @@ type RosettaApp struct {
 	AdoptHint  string `json:"adopt_hint,omitempty"`
 }
 
+// BrokenCaskLink identifies a dangling Caskroom .app symlink, Homebrew bin symlink, or stale Dock app tile.
+type BrokenCaskLink struct {
+	Kind   string `json:"kind"` // "caskroom" | "bin" | "dock"
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Target string `json:"target"`
+}
+
 // HygieneReport aggregates deep machine hygiene checks (zero-cost local metadata + Mach-O + CellarGraph).
 type HygieneReport struct {
 	DeprecatedFormulae []DeprecatedBrewItem `json:"deprecated_formulae,omitempty"`
 	DeprecatedCasks    []DeprecatedBrewItem `json:"deprecated_casks,omitempty"`
+	BrokenCaskLinks    []BrokenCaskLink     `json:"broken_cask_links,omitempty"`
+	BrokenDockApps     []BrokenCaskLink     `json:"broken_dock_apps,omitempty"`
 	RosettaApps        []RosettaApp         `json:"rosetta_apps,omitempty"`
 	RosettaGoTools     []string             `json:"rosetta_go_tools,omitempty"`
 	IntelBrewDetected  bool                 `json:"intel_brew_detected,omitempty"`
@@ -48,7 +60,7 @@ type HygieneReport struct {
 
 // TotalFindings counts actionable hygiene items across all sections.
 func (h HygieneReport) TotalFindings() int {
-	n := len(h.DeprecatedFormulae) + len(h.DeprecatedCasks) + len(h.RosettaApps) + len(h.RosettaGoTools) + len(h.OrphanedLeaves) + len(h.StaleNvmVersions)
+	n := len(h.DeprecatedFormulae) + len(h.DeprecatedCasks) + len(h.BrokenCaskLinks) + len(h.BrokenDockApps) + len(h.RosettaApps) + len(h.RosettaGoTools) + len(h.OrphanedLeaves) + len(h.StaleNvmVersions)
 	if h.IntelBrewDetected {
 		n++
 	}
@@ -83,10 +95,15 @@ func RunDeepHygieneAudit(ctx context.Context, r runner.Runner, cfg *config.Confi
 	var rep HygieneReport
 	var wg sync.WaitGroup
 
-	wg.Add(4)
+	wg.Add(5)
 	go func() {
 		defer wg.Done()
 		rep.DeprecatedFormulae, rep.DeprecatedCasks = CheckDeprecatedBrew(brew)
+	}()
+	go func() {
+		defer wg.Done()
+		rep.BrokenCaskLinks = FindBrokenCaskLinks(brew)
+		rep.BrokenDockApps = FindBrokenDockApps("")
 	}()
 	go func() {
 		defer wg.Done()
@@ -352,4 +369,157 @@ func ParseAutoremoveDryRun(out string) []string {
 	}
 	sort.Strings(leaves)
 	return leaves
+}
+
+// FindBrokenCaskLinks inspects `<brewPrefix>/Caskroom/*/*/*.app` and `<brewPrefix>/bin/*`
+// for dangling symlinks whose target .app bundle is missing (pure Go, <2ms, zero subprocesses).
+func FindBrokenCaskLinks(brew *BrewEnv) []BrokenCaskLink {
+	if brew == nil || brew.Prefix == "" {
+		return nil
+	}
+	var broken []BrokenCaskLink
+	caskroom := filepath.Join(brew.Prefix, "Caskroom")
+	if tokens, err := os.ReadDir(caskroom); err == nil {
+		for _, tok := range tokens {
+			if !tok.IsDir() || strings.HasPrefix(tok.Name(), ".") {
+				continue
+			}
+			vers, err := os.ReadDir(filepath.Join(caskroom, tok.Name()))
+			if err != nil {
+				continue
+			}
+			for _, ver := range vers {
+				if !ver.IsDir() || strings.HasPrefix(ver.Name(), ".") {
+					continue
+				}
+				items, err := os.ReadDir(filepath.Join(caskroom, tok.Name(), ver.Name()))
+				if err != nil {
+					continue
+				}
+				for _, it := range items {
+					if !strings.HasSuffix(strings.ToLower(it.Name()), ".app") || it.Type()&os.ModeSymlink == 0 {
+						continue
+					}
+					full := filepath.Join(caskroom, tok.Name(), ver.Name(), it.Name())
+					target, err := os.Readlink(full)
+					if err != nil || target == "" {
+						continue
+					}
+					resolved := target
+					if !filepath.IsAbs(resolved) {
+						resolved = filepath.Clean(filepath.Join(filepath.Dir(full), resolved))
+					}
+					if _, serr := os.Stat(resolved); os.IsNotExist(serr) {
+						broken = append(broken, BrokenCaskLink{
+							Kind:   "caskroom",
+							Name:   tok.Name(),
+							Path:   full,
+							Target: resolved,
+						})
+					}
+				}
+			}
+		}
+	}
+	binDir := filepath.Join(brew.Prefix, "bin")
+	if bins, err := os.ReadDir(binDir); err == nil {
+		for _, b := range bins {
+			if b.Type()&os.ModeSymlink == 0 {
+				continue
+			}
+			full := filepath.Join(binDir, b.Name())
+			target, err := os.Readlink(full)
+			if err != nil || target == "" {
+				continue
+			}
+			low := strings.ToLower(target)
+			if !strings.Contains(low, "caskroom") && !strings.Contains(low, ".app/") {
+				continue
+			}
+			resolved := target
+			if !filepath.IsAbs(resolved) {
+				resolved = filepath.Clean(filepath.Join(binDir, resolved))
+			}
+			if _, serr := os.Stat(resolved); os.IsNotExist(serr) {
+				broken = append(broken, BrokenCaskLink{
+					Kind:   "bin",
+					Name:   b.Name(),
+					Path:   full,
+					Target: resolved,
+				})
+			}
+		}
+	}
+	sort.Slice(broken, func(i, j int) bool {
+		if broken[i].Kind != broken[j].Kind {
+			return broken[i].Kind < broken[j].Kind
+		}
+		return broken[i].Name < broken[j].Name
+	})
+	return broken
+}
+
+// FindBrokenDockApps performs a read-only pure-Go parse of ~/Library/Preferences/com.apple.dock.plist
+// to detect persistent Dock app tiles whose target .app bundle no longer exists (e.g. '?' icons).
+// Never mutates the Dock plist or triggers TCC prompts.
+func FindBrokenDockApps(homeDir string) []BrokenCaskLink {
+	if strings.TrimSpace(homeDir) == "" {
+		homeDir = userHomeDir()
+	}
+	if homeDir == "" {
+		return nil
+	}
+	dockPlist := filepath.Join(homeDir, "Library", "Preferences", "com.apple.dock.plist")
+	dict, ok := plist.ParseFile(dockPlist, "persistent-apps")
+	if !ok {
+		return nil
+	}
+	items, ok := dict["persistent-apps"].([]any)
+	if !ok || len(items) == 0 {
+		return nil
+	}
+	var broken []BrokenCaskLink
+	for _, raw := range items {
+		entry, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		tile, ok := entry["tile-data"].(map[string]any)
+		if !ok {
+			continue
+		}
+		fileData, ok := tile["file-data"].(map[string]any)
+		if !ok {
+			continue
+		}
+		rawURL := strings.TrimSpace(plist.String(fileData, "_CFURLString"))
+		if rawURL == "" {
+			continue
+		}
+		u, err := url.Parse(rawURL)
+		if err != nil || u.Scheme != "file" {
+			continue
+		}
+		target := filepath.Clean(u.Path)
+		if !filepath.IsAbs(target) || !strings.HasSuffix(strings.ToLower(target), ".app") {
+			continue
+		}
+		if strings.HasPrefix(target, "/System/") || strings.HasPrefix(target, "/Volumes/") {
+			continue
+		}
+		if _, serr := os.Stat(target); os.IsNotExist(serr) {
+			label := strings.TrimSpace(plist.String(tile, "file-label"))
+			if label == "" {
+				label = strings.TrimSuffix(filepath.Base(target), ".app")
+			}
+			broken = append(broken, BrokenCaskLink{
+				Kind:   "dock",
+				Name:   label,
+				Path:   dockPlist,
+				Target: target,
+			})
+		}
+	}
+	sort.Slice(broken, func(i, j int) bool { return strings.ToLower(broken[i].Name) < strings.ToLower(broken[j].Name) })
+	return broken
 }

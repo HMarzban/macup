@@ -182,7 +182,7 @@ func TestAutopilotReportActionsPersistence(t *testing.T) {
 			"cask:slack": true,
 		},
 	})
-	targets := collectCachedTargetsFromStore(store)
+	targets := collectCachedTargetsFromStore(store, nil)
 	if len(targets) != 2 {
 		t.Fatalf("expected 2 deduplicated cached targets (jq + slack), got %+v", targets)
 	}

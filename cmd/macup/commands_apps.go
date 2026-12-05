@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
@@ -117,6 +118,18 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 			}
 			if len(hygiene.OrphanedLeaves) > 0 {
 				fmt.Printf("\n### Orphaned Homebrew Leaves (%d)\n%s\n", len(hygiene.OrphanedLeaves), strings.Join(hygiene.OrphanedLeaves, ", "))
+			}
+			if len(hygiene.BrokenCaskLinks) > 0 {
+				fmt.Println("\n### Broken Caskroom / CLI Links")
+				for _, b := range hygiene.BrokenCaskLinks {
+					fmt.Printf("- `%s` (%s) -> missing `%s`\n", b.Name, b.Kind, b.Target)
+				}
+			}
+			if len(hygiene.BrokenDockApps) > 0 {
+				fmt.Println("\n### Stale Dock App Icons")
+				for _, b := range hygiene.BrokenDockApps {
+					fmt.Printf("- %s -> missing `%s` (remove the '?' Dock icon and re-add from /Applications)\n", b.Name, b.Target)
+				}
 			}
 		}
 		return 0
@@ -257,6 +270,26 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 				theme.Dim.Render(ui.SanitizeText(" (or set auto_remove_orphans = true in config.toml)", ascii)))
 		}
 
+		if len(hygiene.BrokenCaskLinks) > 0 {
+			hLines = append(hLines, "", theme.YellowB.Render(fmt.Sprintf("Broken Caskroom / CLI Links (%d)", len(hygiene.BrokenCaskLinks))))
+			for _, b := range hygiene.BrokenCaskLinks {
+				hLines = append(hLines, fmt.Sprintf("  %s  %s",
+					theme.Bold.Render(ui.PadRightRunes(b.Name, 24, ascii)),
+					theme.Dim.Render("missing "+state.ShortPath(b.Target))))
+			}
+			hLines = append(hLines, "  "+theme.Dim.Render("Repair: ")+theme.Cyan.Render("brew reinstall --cask <token>"))
+		}
+
+		if len(hygiene.BrokenDockApps) > 0 {
+			hLines = append(hLines, "", theme.YellowB.Render(fmt.Sprintf("Stale Dock App Icons (%d)", len(hygiene.BrokenDockApps))))
+			for _, b := range hygiene.BrokenDockApps {
+				hLines = append(hLines, fmt.Sprintf("  %s  %s",
+					theme.Bold.Render(ui.PadRightRunes(b.Name, 24, ascii)),
+					theme.Dim.Render("points to missing "+state.ShortPath(b.Target))))
+			}
+			hLines = append(hLines, "  "+theme.Dim.Render("Fix: remove the '?' icon from the Dock and re-add the app from /Applications."))
+		}
+
 		hMeta := fmt.Sprintf("%d findings · %.1fs", hygiene.TotalFindings(), float64(hygiene.DurationMs)/1000.0)
 		hb, hc := theme.Border, theme.BorderFg
 		if hygiene.TotalFindings() > 0 {
@@ -330,10 +363,16 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, store *state.Store, r run
 		}
 		var lines []string
 		for _, a := range adoptable {
+			_, appDirFlag := resolveAdoptAppDir(a.Name, a.Path)
+			cmdStr := "brew install --cask "
+			if appDirFlag != "" {
+				cmdStr += runner.ShellQuote(appDirFlag) + " "
+			}
+			cmdStr += "--adopt " + a.HomebrewCask
 			lines = append(lines, fmt.Sprintf("%s  %s  %s",
 				theme.Bold.Render(ui.PadRightRunes(a.Name, 26, ascii)),
 				theme.Subtle.Render(theme.Icons.Arrow),
-				theme.Cyan.Render("brew install --cask --adopt "+a.HomebrewCask)))
+				theme.Cyan.Render(cmdStr)))
 		}
 		if !fl.dryRun {
 			lines = append(lines, "", theme.Dim.Render("Run 'macup adopt <cask>...' to adopt specific apps, '--all' for all, or '--force' to upgrade version-mismatched apps."))
@@ -407,10 +446,16 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 		if wantForce {
 			modeFlag = "--force"
 		}
+		resolvedPath, appDirFlag := resolveAdoptAppDir(a.Name, a.Path)
+		brewArgs := []string{"install", "--cask"}
+		if appDirFlag != "" {
+			brewArgs = append(brewArgs, appDirFlag)
+		}
+		brewArgs = append(brewArgs, modeFlag, "--", a.HomebrewCask)
 		fmt.Printf(" Adopting %s (%s)... ", theme.Bold.Render(safeName), a.HomebrewCask)
 		spec := runner.CmdSpec{
 			Name:    brew.Bin,
-			Args:    []string{"install", "--cask", modeFlag, "--", a.HomebrewCask},
+			Args:    brewArgs,
 			Dir:     neutralDir,
 			Timeout: timeoutD,
 		}
@@ -436,6 +481,9 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 		}
 		if res.ExitCode == 0 {
 			adopted++
+			if wantForce {
+				automate.RefreshLaunchServices(ctx, r, resolveAppBundlePath(a.Name, resolvedPath))
+			}
 			fmt.Println(okSty.Render(okGlyph + " adopted"))
 			continue
 		}
@@ -456,6 +504,9 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 		default:
 			fmt.Printf("%s (%s)\n", failSty.Render(failGlyph+" failed"), theme.Dim.Render(ui.SanitizeText(firstErrSummary(scrubbed, res.ExitCode), ascii)))
 		}
+	}
+	if adopted > 0 && wantForce {
+		fmt.Printf(" %s\n", theme.Dim.Render("Note: first launch after --force adopt may prompt macOS Gatekeeper once."))
 	}
 	if adopted > 0 && store != nil {
 		_ = store.InvalidatePlan()

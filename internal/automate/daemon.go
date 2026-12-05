@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/plist"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 )
@@ -134,6 +135,9 @@ func SyncStagedFromDeferred(ds *state.DaemonState, deferred []state.DeferredCask
 		if dc.EffectiveKind() != "cask" || !dc.SafeAutoApply || dc.NeedsSudo || !dc.Cached {
 			continue
 		}
+		if strings.EqualFold(strings.TrimSpace(dc.New), "latest") {
+			continue
+		}
 		tok := strings.TrimSpace(dc.Cask)
 		if !isSafePathComponent(tok) {
 			continue
@@ -240,7 +244,7 @@ func ApplyStagedCask(
 	}
 	var appPath string
 	if appDir == "" {
-		appDir, appPath = ResolveCaskAppPath(sc.AppName, "")
+		appDir, appPath = ResolveInstalledCaskPath(brewPrefix, sc.Token, sc.AppName, "")
 	} else {
 		appPath = filepath.Join(appDir, sc.AppName)
 	}
@@ -250,7 +254,7 @@ func ApplyStagedCask(
 	if store == nil {
 		return false, false, fmt.Errorf("state store is required")
 	}
-	// Check APFS CoW eligibility BEFORE spawning codesign subprocesses; structurally
+	// Check APFS CoW eligibility BEFORE spawning codesign/ps subprocesses; structurally
 	// ineligible apps (cross-volume, non-APFS, root-owned) are evicted cleanly without
 	// recording broken-package quarantine strikes.
 	if ok, reason := IsCaskSafeForCoWBackup(appPath, store.RollbacksDir()); !ok {
@@ -258,6 +262,28 @@ func ApplyStagedCask(
 			delete(ds.StagedCasks, sc.Token)
 		}
 		return false, false, fmt.Errorf("cask %s %w: %s", sc.Token, ErrCoWUnavailable, reason)
+	}
+	// Prevent silent downgrade if the app's own updater already updated the bundle on disk.
+	if dict, ok := plist.ParseFile(filepath.Join(appPath, "Contents", "Info.plist"), "CFBundleShortVersionString", "CFBundleVersion"); ok {
+		if state.IsOnDiskAtOrNewer(plist.String(dict, "CFBundleShortVersionString"), plist.String(dict, "CFBundleVersion"), sc.NewVer) {
+			if ds != nil {
+				delete(ds.StagedCasks, sc.Token)
+			}
+			return false, false, fmt.Errorf("cask %s already at %s on disk (>= %s); skipping to avoid downgrade", sc.Token, plist.String(dict, "CFBundleShortVersionString"), sc.NewVer)
+		}
+	}
+	// Re-verify the app was not reopened mid-tick before replacing its bundle (closes TOCTOU window).
+	if r != nil {
+		ps := r.Run(ctx, runner.CmdSpec{Name: "/bin/ps", Args: []string{"-axo", "comm="}, Timeout: 3 * time.Second})
+		if ps.ExitCode == 0 && ParseRunningAppNames(ps.Output)[strings.ToLower(sc.AppName)] {
+			if ds != nil {
+				if cur, ok := ds.StagedCasks[sc.Token]; ok {
+					cur.ClosedSince = time.Time{}
+					ds.StagedCasks[sc.Token] = cur
+				}
+			}
+			return false, false, fmt.Errorf("cask %s reopened before apply — deferred", sc.Token)
+		}
 	}
 	beforeSig := InspectAppSignature(ctx, r, appPath)
 
@@ -350,6 +376,7 @@ func ApplyStagedCask(
 	}
 
 	_ = MarkRollbackActive(store, rbRec)
+	RefreshLaunchServices(ctx, r, appPath)
 	if ds != nil {
 		delete(ds.StagedCasks, sc.Token)
 	}

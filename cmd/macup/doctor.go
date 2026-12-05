@@ -357,32 +357,47 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 				}
 			}
 		},
-		// 9. Deprecated / disabled Homebrew packages (fast local catalog check, ~25ms)
+		// 9. Deprecated / disabled Homebrew packages & dangling Caskroom links (fast local checks, ~25ms)
 		func() ui.DoctorCheck {
 			depF, depC := providers.CheckDeprecatedBrew(brew)
+			brokenLinks := providers.FindBrokenCaskLinks(brew)
 			total := len(depF) + len(depC)
-			if total > 0 {
-				var names []string
-				for _, f := range depF {
-					names = append(names, f.Name)
+			if total > 0 || len(brokenLinks) > 0 {
+				var parts []string
+				if total > 0 {
+					var names []string
+					for _, f := range depF {
+						names = append(names, f.Name)
+					}
+					for _, c := range depC {
+						names = append(names, c.Name)
+					}
+					if len(names) > 4 {
+						names = append(names[:4], fmt.Sprintf("+%d more", total-4))
+					}
+					parts = append(parts, fmt.Sprintf("%d deprecated/disabled (%s)", total, strings.Join(names, ", ")))
 				}
-				for _, c := range depC {
-					names = append(names, c.Name)
-				}
-				if len(names) > 4 {
-					names = append(names[:4], fmt.Sprintf("+%d more", total-4))
+				if len(brokenLinks) > 0 {
+					var bnames []string
+					for _, b := range brokenLinks {
+						bnames = append(bnames, b.Name)
+					}
+					if len(bnames) > 3 {
+						bnames = append(bnames[:3], fmt.Sprintf("+%d more", len(brokenLinks)-3))
+					}
+					parts = append(parts, fmt.Sprintf("%d broken Caskroom/CLI link(s) (%s)", len(brokenLinks), strings.Join(bnames, ", ")))
 				}
 				return ui.DoctorCheck{
 					Name:   "Brew hygiene",
 					Status: state.StatusWarn,
-					Detail: fmt.Sprintf("%d deprecated/disabled installed (%s)", total, strings.Join(names, ", ")),
+					Detail: strings.Join(parts, " · "),
 					Fix:    "macup audit --deep",
 				}
 			}
 			return ui.DoctorCheck{
 				Name:   "Brew hygiene",
 				Status: state.StatusOK,
-				Detail: "0 deprecated or disabled Homebrew packages installed",
+				Detail: "0 deprecated/disabled packages and 0 broken Caskroom links",
 			}
 		},
 		// 10. Terminal & icon font readiness (zero subprocesses, <1ms)

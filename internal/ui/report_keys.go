@@ -478,9 +478,10 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if it.StepID != "" && m.actions.BuildRetryExec != nil {
 			prompt := m.formatSingleRetryPrompt(it.StepID, it.TeamIDMismatch)
 			m.confirm = confirmState{
-				kind:    confirmRetry,
-				stepIDs: []string{it.StepID},
-				prompt:  prompt,
+				kind:        confirmRetry,
+				stepIDs:     []string{it.StepID},
+				trustTeamID: it.TeamIDMismatch,
+				prompt:      prompt,
 			}
 		}
 	case "l":

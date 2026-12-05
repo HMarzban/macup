@@ -174,13 +174,13 @@ func buildAutopilotActions(ctx context.Context, cfg *config.Config, store *state
 			return "Triggered background Autopilot pass", nil
 		},
 		FlushCached: func() (tea.ExecCommand, *ui.BatchCachedExecResult) {
-			targets := collectCachedTargetsFromStore(store)
+			targets := collectCachedTargetsFromStore(store, brew)
 			if len(targets) == 0 {
 				return nil, nil
 			}
 			res := &ui.BatchCachedExecResult{}
 			cmd := &batchCachedExecCmd{
-				cfg: cfg, store: store, brew: brew, sudoMgr: sudoMgr,
+				cfg: cfg, store: store, execRunner: r, brew: brew, sudoMgr: sudoMgr,
 				targets: targets, res: res,
 			}
 			return cmd, res
@@ -188,10 +188,11 @@ func buildAutopilotActions(ctx context.Context, cfg *config.Config, store *state
 	}
 }
 
-func collectCachedTargetsFromStore(store *state.Store) []ui.CachedUpgradeTarget {
+func collectCachedTargetsFromStore(store *state.Store, brew *providers.BrewEnv) []ui.CachedUpgradeTarget {
 	if store == nil {
 		return nil
 	}
+	var cat *providers.Brew7Catalog
 	byKey := make(map[string]ui.CachedUpgradeTarget)
 	add := func(kind, name, app string) {
 		k := strings.ToLower(strings.TrimSpace(kind))
@@ -201,6 +202,12 @@ func collectCachedTargetsFromStore(store *state.Store) []ui.CachedUpgradeTarget 
 		n := strings.TrimSpace(name)
 		if n == "" {
 			return
+		}
+		if k == "cask" && app == "" && brew != nil {
+			if cat == nil {
+				cat = providers.LoadBrew7Catalog()
+			}
+			app = strings.TrimSuffix(providers.FirstCaskAppName(cat, brew, n), ".app")
 		}
 		key := k + ":" + strings.ToLower(n)
 		cur, exists := byKey[key]

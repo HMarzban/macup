@@ -163,6 +163,70 @@ func leadingDigits(s string) string {
 	return s[:end]
 }
 
+// CompareNumericVersion compares two dotted numeric versions (ignoring leading "v" and
+// ",build" / "-pre" suffixes). Returns (-1|0|1, true) when both parse as >=2 numeric parts.
+func CompareNumericVersion(a, b string) (int, bool) {
+	pa, ok1 := parseVersionParts(a)
+	pb, ok2 := parseVersionParts(b)
+	if !ok1 || !ok2 {
+		return 0, false
+	}
+	n := len(pa)
+	if len(pb) > n {
+		n = len(pb)
+	}
+	for i := 0; i < n; i++ {
+		va, vb := 0, 0
+		if i < len(pa) {
+			va = pa[i]
+		}
+		if i < len(pb) {
+			vb = pb[i]
+		}
+		if va < vb {
+			return -1, true
+		}
+		if va > vb {
+			return 1, true
+		}
+	}
+	return 0, true
+}
+
+// IsOnDiskAtOrNewer reports whether an on-disk app bundle's Info.plist version is already
+// strictly newer than targetVer (preventing silent downgrades on self-updating casks), or
+// equal when targetVer carries no extra build suffix or sub-patch component.
+func IsOnDiskAtOrNewer(onDiskShort, onDiskBuild, targetVer string) bool {
+	targetVer = strings.TrimSpace(targetVer)
+	if targetVer == "" || strings.EqualFold(targetVer, "latest") {
+		return false
+	}
+	primary := strings.TrimSpace(onDiskShort)
+	if primary == "" {
+		primary = strings.TrimSpace(onDiskBuild)
+	}
+	if cmp, ok := CompareNumericVersion(primary, targetVer); ok {
+		if cmp > 0 {
+			return true
+		}
+		if cmp == 0 {
+			hasBuildSuffix := strings.ContainsAny(targetVer, ",+")
+			pa, _ := parseVersionParts(primary)
+			pb, _ := parseVersionParts(targetVer)
+			if !hasBuildSuffix && len(pa) >= len(pb) {
+				return true
+			}
+			// If target has ",<build>", match against CFBundleVersion when present.
+			if _, tgtBuild, hasComma := strings.Cut(targetVer, ","); hasComma && onDiskBuild != "" {
+				if strings.EqualFold(strings.TrimSpace(onDiskBuild), strings.TrimSpace(tgtBuild)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 var criticalRuntimeBases = map[string]bool{
 	"python": true, "node": true, "go": true, "rust": true,
 	"openjdk": true, "postgresql": true, "mysql": true, "sqlite": true,

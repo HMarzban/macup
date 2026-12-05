@@ -1,0 +1,361 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/providers"
+	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/ui"
+)
+
+func writeMinimalTestBundle(t *testing.T, appPath, execName, bundleID, ver string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(appPath, "Contents", "MacOS"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plistBody := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>` + execName + `</string>
+  <key>CFBundleIdentifier</key><string>` + bundleID + `</string>
+  <key>CFBundleShortVersionString</key><string>` + ver + `</string>
+</dict></plist>`
+	if err := os.WriteFile(filepath.Join(appPath, "Contents", "Info.plist"), []byte(plistBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appPath, "Contents", "MacOS", execName), []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResolveAdoptAppDirPreservesCustomAndUserApplications(t *testing.T) {
+	t.Setenv("HOMEBREW_CASK_OPTS", "")
+	tmp := evalTempDir(t)
+	userApps := filepath.Join(tmp, "Applications")
+	plexPath := filepath.Join(userApps, "Plex Media Server.app")
+	writeMinimalTestBundle(t, plexPath, "Plex", "com.plexapp.plexmediaserver", "1.43.6")
+
+	// Bundle in ~/Applications (outside default /Applications) MUST pass --appdir=<userApps>.
+	resolved, flag := resolveAdoptAppDir("Plex Media Server", plexPath)
+	if resolved != plexPath {
+		t.Fatalf("expected resolved %q, got %q", plexPath, resolved)
+	}
+	if flag != "--appdir="+userApps {
+		t.Fatalf("expected --appdir=%s, got %q", userApps, flag)
+	}
+
+	// When HOMEBREW_CASK_OPTS already points at userApps, --appdir flag is omitted.
+	t.Setenv("HOMEBREW_CASK_OPTS", "--appdir="+userApps)
+	_, flagDefault := resolveAdoptAppDir("Plex Media Server", plexPath)
+	if flagDefault != "" {
+		t.Fatalf("expected empty --appdir flag when already in HOMEBREW_CASK_OPTS appdir, got %q", flagDefault)
+	}
+
+	// Subfolder under userApps still passes its exact parent directory.
+	subDir := filepath.Join(userApps, "Utilities")
+	subApp := filepath.Join(subDir, "Helper.app")
+	writeMinimalTestBundle(t, subApp, "Helper", "com.example.helper", "1.0")
+	_, subFlag := resolveAdoptAppDir("Helper", subApp)
+	if subFlag != "--appdir="+subDir {
+		t.Fatalf("expected --appdir=%s for subfolder bundle, got %q", subDir, subFlag)
+	}
+}
+
+func TestQuitAppAndVerifyFailsClosedOnSquirrelAlternatePath(t *testing.T) {
+	withStubAppOps(t, func(ops *appProcessOps) {
+		ops.psComm = func(context.Context) (string, error) {
+			return "/Users/test/Library/Application Support/discord/app-0.0.424/Discord.app/Contents/MacOS/Discord\n", nil
+		}
+		ops.psTable = func(context.Context) (string, error) {
+			return "9123 1 501 /Users/test/Library/Application Support/discord/app-0.0.424/Discord.app/Contents/MacOS/Discord\n", nil
+		}
+	})
+	var buf bytes.Buffer
+	didQuit, exited, reason := quitAppAndVerify("Discord", "/Applications/Discord.app", &buf)
+	if didQuit || exited {
+		t.Fatalf("expected fail-closed (didQuit=false, exited=false) for alternate-path Squirrel process, got didQuit=%v exited=%v reason=%q", didQuit, exited, reason)
+	}
+	if !strings.Contains(strings.ToLower(reason), "another path") {
+		t.Fatalf("expected alternate-path reason, got %q", reason)
+	}
+}
+
+func TestCollectCachedTargetsResolvesAppNameFromCaskroom(t *testing.T) {
+	tmp := t.TempDir()
+	store := state.NewStore(tmp, tmp, 5, 5)
+	brewPrefix := filepath.Join(tmp, "brew")
+	if err := os.MkdirAll(filepath.Join(brewPrefix, "Caskroom", "mycask", "1.0", "MyApp.app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SavePlan(&state.PrefetchPlan{
+		Fetched: map[string]bool{"cask:mycask": true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	targets := collectCachedTargetsFromStore(store, &providers.BrewEnv{Prefix: brewPrefix})
+	if len(targets) != 1 || targets[0].Name != "mycask" || targets[0].AppName != "MyApp" {
+		t.Fatalf("expected AppName=MyApp resolved from Caskroom, got %+v", targets)
+	}
+}
+
+type fakeScriptRunner struct {
+	calls []runner.CmdSpec
+	fn    func(spec runner.CmdSpec) runner.Result
+}
+
+func (f *fakeScriptRunner) Run(_ context.Context, spec runner.CmdSpec) runner.Result {
+	f.calls = append(f.calls, spec)
+	if f.fn != nil {
+		return f.fn(spec)
+	}
+	return runner.Result{ExitCode: 0}
+}
+
+func (f *fakeScriptRunner) LookPath(name string) (string, error) { return name, nil }
+func (f *fakeScriptRunner) BaseEnv() []string                    { return nil }
+
+func TestUpgradeManagedCaskUsesGreedyConfigCoWAndRollsBackCorruptUpgrade(t *testing.T) {
+	tmp := evalTempDir(t)
+	appsDir := filepath.Join(tmp, "Applications")
+	appPath := filepath.Join(appsDir, "DemoApp.app")
+	writeMinimalTestBundle(t, appPath, "DemoApp", "com.example.demo", "1.0.0")
+
+	brewPrefix := filepath.Join(tmp, "brew")
+	crDir := filepath.Join(brewPrefix, "Caskroom", "demoapp", "1.0.0")
+	if err := os.MkdirAll(crDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(appPath, filepath.Join(crDir, "DemoApp.app")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOMEBREW_CASK_OPTS", "--appdir="+appsDir)
+
+	// Fake brew script that deletes Info.plist to simulate a broken upgrade!
+	brewBin, callsLog := writeFakeBrew(t, `rm -f "`+filepath.Join(appPath, "Contents", "Info.plist")+`"; exit 0`)
+
+	store := state.NewStore(tmp, tmp, 5, 5)
+	cfg := config.Default()
+	cfg.StateDir = tmp
+	cfg.GreedyCasks = "auto-updates"
+	cfg.Schedule.RollbackRetentionDays = 7
+
+	withStubAppOps(t, func(ops *appProcessOps) {
+		ops.psComm = func(context.Context) (string, error) { return "", nil }
+		ops.psTable = func(context.Context) (string, error) { return "", nil }
+	})
+
+	var out bytes.Buffer
+	err := upgradeManagedCask(brewUpgradeParams{
+		cfg:        cfg,
+		store:      store,
+		execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
+		brew:       &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix},
+		neutralDir: tmp,
+		env:        []string{"PATH=/usr/bin:/bin"},
+		out:        &out,
+	}, "demoapp", "DemoApp")
+	if err == nil {
+		t.Fatalf("expected upgradeManagedCask to return rollback error when Info.plist is corrupted; out=%s", out.String())
+	}
+	calls := readFileText(callsLog)
+	if !strings.Contains(calls, "ARGS=upgrade --cask --greedy-auto-updates -- demoapp") {
+		t.Fatalf("expected --greedy-auto-updates (not hardcoded --greedy), got %q", calls)
+	}
+	// Original Info.plist must be restored via APFS CoW rollback!
+	if _, statErr := os.Stat(filepath.Join(appPath, "Contents", "Info.plist")); statErr != nil {
+		t.Fatalf("expected CoW rollback to restore original Info.plist, stat err=%v", statErr)
+	}
+}
+
+func TestManualRollbackLocksAndAutoSnoozesCask(t *testing.T) {
+	tmp := evalTempDir(t)
+	store := state.NewStore(tmp, tmp, 5, 5)
+	cfg := config.Default()
+	cfg.StateDir = tmp
+	cfg.LogDir = tmp
+
+	appsDir := filepath.Join(tmp, "Applications")
+	appPath := filepath.Join(appsDir, "DemoApp.app")
+	writeMinimalTestBundle(t, appPath, "DemoApp", "com.example.demo", "2.0.0")
+
+	backupDir := filepath.Join(store.RollbacksDir(), "cow-demoapp-1", "DemoApp.app")
+	writeMinimalTestBundle(t, backupDir, "DemoApp", "com.example.demo", "1.0.0")
+
+	rec := &state.RollbackRecord{
+		ID:         "rb-demoapp-1",
+		Timestamp:  time.Now(),
+		Kind:       "cask",
+		Name:       "demoapp",
+		AppName:    "DemoApp.app",
+		OldVer:     "1.0.0",
+		NewVer:     "2.0.0",
+		AppDir:     appsDir,
+		BackupPath: filepath.Dir(backupDir),
+		Status:     "active",
+	}
+	if err := store.SaveRollback(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SavePlan(&state.PrefetchPlan{GeneratedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+
+	brew := &providers.BrewEnv{Bin: "/usr/bin/true", Prefix: filepath.Join(tmp, "brew")}
+	execR := runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"})
+
+	// 1. Holding macup.lock MUST block both cmdRollback and rollbackExecCmd.
+	lock, err := store.AcquireLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc := cmdRollback(context.Background(), cfg, store, execR, brew, cliFlags{subcmd: "rollback", plain: true, subArgs: []string{"demoapp"}}); rc == 0 {
+		t.Fatalf("expected cmdRollback to fail while macup.lock is held")
+	}
+	rbRes := &ui.RollbackExecResult{Record: rec}
+	rbCmd := &rollbackExecCmd{cfg: cfg, store: store, execRunner: execR, brew: brew, rec: rec, res: rbRes}
+	rbCmd.SetStdout(&bytes.Buffer{})
+	_ = rbCmd.Run()
+	if rbRes.Err == nil {
+		t.Fatalf("expected rollbackExecCmd to fail while macup.lock is held")
+	}
+	lock.Release()
+
+	// 2. Once unlocked, cmdRollback restores 1.0.0 AND snoozes 2.0.0 in rules.json.
+	if rc := cmdRollback(context.Background(), cfg, store, execR, brew, cliFlags{subcmd: "rollback", plain: true, force: true, subArgs: []string{"demoapp"}}); rc != 0 {
+		t.Fatalf("expected cmdRollback to succeed once unlocked, got rc=%d", rc)
+	}
+	rs, err := store.LoadRules()
+	if err != nil || !rs.IsSnoozed(state.RuleKey("cask", "demoapp"), "2.0.0", time.Now()) {
+		t.Fatalf("expected manual cask rollback to snooze broken version 2.0.0 in rules.json, got %+v (err=%v)", rs, err)
+	}
+}
+
+func TestMigrateSameAppCaskUninstallsFirstAndRestoresOnInstallFailure(t *testing.T) {
+	tmp := evalTempDir(t)
+	store := state.NewStore(tmp, tmp, 5, 5)
+	cfg := config.Default()
+	cfg.StateDir = tmp
+	cfg.Schedule.RollbackRetentionDays = 7
+
+	appsDir := filepath.Join(tmp, "Applications")
+	appPath := filepath.Join(appsDir, "SharedApp.app")
+	writeMinimalTestBundle(t, appPath, "SharedApp", "com.example.shared", "1.0.0")
+
+	brewPrefix := filepath.Join(tmp, "brew")
+	for _, tok := range []string{"old-shared", "new-shared"} {
+		d := filepath.Join(brewPrefix, "Caskroom", tok, "1.0.0")
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(appPath, filepath.Join(d, "SharedApp.app")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Fake brew: uninstall deletes appPath and succeeds; install fails!
+	brewBin, callsLog := writeFakeBrew(t, `
+if [ "$1" = "uninstall" ]; then
+  rm -rf "`+appPath+`"
+  exit 0
+fi
+echo "Error: simulated download failure" >&2
+exit 1
+`)
+
+	withStubAppOps(t, func(ops *appProcessOps) {
+		ops.psComm = func(context.Context) (string, error) { return "", nil }
+	})
+
+	res := &ui.MigrateExecResult{OldPkg: "old-shared", Replacement: "new-shared", Kind: "cask"}
+	cmd := &migrateExecCmd{
+		cfg:         cfg,
+		store:       store,
+		execRunner:  runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
+		brew:        &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix},
+		oldPkg:      "old-shared",
+		replacement: "new-shared",
+		pkgKind:     "cask",
+		res:         res,
+	}
+	cmd.SetStdin(strings.NewReader("\n"))
+	cmd.SetStdout(&bytes.Buffer{})
+	_ = cmd.Run()
+
+	if res.Err == nil || !strings.Contains(res.Err.Error(), "restored") {
+		t.Fatalf("expected failure with APFS CoW restore message, got %v", res.Err)
+	}
+	calls := readFileText(callsLog)
+	uninstIdx := strings.Index(calls, "ARGS=uninstall --cask -- old-shared")
+	instIdx := strings.Index(calls, "ARGS=install --cask --appdir="+appsDir+" -- new-shared")
+	if uninstIdx < 0 || instIdx < 0 || uninstIdx > instIdx {
+		t.Fatalf("expected uninstall BEFORE install with --appdir=%s, got:\n%s", appsDir, calls)
+	}
+	if _, err := os.Stat(filepath.Join(appPath, "Contents", "Info.plist")); err != nil {
+		t.Fatalf("expected SharedApp.app to be restored from CoW backup after install failure, err=%v", err)
+	}
+}
+
+func TestBuildRollbackHooksTrustTeamIDOverride(t *testing.T) {
+	tmp := evalTempDir(t)
+	store := state.NewStore(tmp, tmp, 5, 5)
+	cfg := config.Default()
+	cfg.StateDir = tmp
+	appsDir := filepath.Join(tmp, "Applications")
+	appPath := filepath.Join(appsDir, "VendorApp.app")
+	writeMinimalTestBundle(t, appPath, "VendorApp", "com.example.vendor", "1.0.0")
+	brewPrefix := filepath.Join(tmp, "brew")
+	crDir := filepath.Join(brewPrefix, "Caskroom", "vendorapp", "1.0.0")
+	if err := os.MkdirAll(crDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(appPath, filepath.Join(crDir, "VendorApp.app")); err != nil {
+		t.Fatal(err)
+	}
+
+	phase := "before"
+	fakeR := &fakeScriptRunner{fn: func(spec runner.CmdSpec) runner.Result {
+		switch {
+		case spec.Name == "/bin/cp":
+			// Perform real copy so backup exists for rollback hook.
+			return runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}).Run(context.Background(), spec)
+		case spec.Name == "/usr/bin/codesign" && len(spec.Args) > 0 && spec.Args[0] == "-dv":
+			if phase == "before" {
+				return runner.Result{ExitCode: 0, Output: "TeamIdentifier=OLDTEAM123\nIdentifier=com.example.vendor\n"}
+			}
+			return runner.Result{ExitCode: 0, Output: "TeamIdentifier=NEWTEAM999\nIdentifier=com.example.vendor\n"}
+		default:
+			return runner.Result{ExitCode: 0}
+		}
+	}}
+
+	brew := &providers.BrewEnv{Bin: "/usr/bin/true", Prefix: brewPrefix}
+
+	// Default hook rejects TeamID change and rolls back.
+	phase = "before"
+	strict := buildRollbackHooksEx(cfg, store, fakeR, brew, nil, false)
+	if err := strict.Before(context.Background(), "cask", "vendorapp", "1.0.0", "2.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	phase = "after"
+	if rb, _ := strict.After(context.Background(), "cask", "vendorapp", "1.0.0", "2.0.0", true); !rb {
+		t.Fatalf("expected strict rollback hook to roll back on TeamID mismatch")
+	}
+
+	// Trust-transfer hook allows explicitly user-approved TeamID change!
+	phase = "before"
+	trust := buildRollbackHooksEx(cfg, store, fakeR, brew, nil, true)
+	if err := trust.Before(context.Background(), "cask", "vendorapp", "1.0.0", "2.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	phase = "after"
+	if rb, note := trust.After(context.Background(), "cask", "vendorapp", "1.0.0", "2.0.0", true); rb {
+		t.Fatalf("expected trustTeamID hook to allow vendor transfer, but rolled back: %s", note)
+	}
+}

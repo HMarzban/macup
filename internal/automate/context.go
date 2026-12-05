@@ -724,7 +724,8 @@ func DetectActiveBuild(psOut string) string {
 	return ""
 }
 
-// ParseRunningAppNames extracts lowercased top-level ".app" bundle names from `ps -axo comm=`.
+// ParseRunningAppNames extracts lowercased top-level ".app" bundle names from `ps -axo comm=`,
+// excluding macOS app extensions (`Contents/PlugIns/`) and XPC services (`Contents/XPCServices/`).
 func ParseRunningAppNames(psOut string) map[string]bool {
 	running := make(map[string]bool)
 	for _, line := range strings.Split(psOut, "\n") {
@@ -734,6 +735,10 @@ func ParseRunningAppNames(psOut string) map[string]bool {
 		}
 		idx := strings.Index(line, ".app/")
 		if idx < 0 {
+			continue
+		}
+		tail := strings.ToLower(line[idx+5:])
+		if strings.HasPrefix(tail, "contents/plugins/") || strings.HasPrefix(tail, "contents/xpcservices/") {
 			continue
 		}
 		base := filepath.Base(line[:idx+4])

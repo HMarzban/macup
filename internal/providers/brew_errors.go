@@ -76,6 +76,14 @@ func ClassifyBrewError(pkgName, kind, output string, exitCode int) BrewErrorTria
 			FixHint: "brew fetch --retry " + pkgName,
 		}
 
+	case (strings.Contains(low, "operation not permitted") || strings.Contains(low, "app management")) &&
+		containsAny(low, "/applications/", ".app", "app management"):
+		return BrewErrorTriage{
+			Tag:     "app-mgmt",
+			Summary: fmt.Sprintf("macOS blocked updating %s — grant App Management permission in System Settings -> Privacy & Security -> App Management", pkgName),
+			FixHint: "System Settings -> Privacy & Security -> App Management (enable for your terminal), then: " + upgradeCmd,
+		}
+
 	case engine.IsNetworkError(output, false):
 		return BrewErrorTriage{
 			Tag:     "net",

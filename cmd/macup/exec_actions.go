@@ -72,6 +72,14 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 			}
 			return cmd, res
 		},
+		BuildTrustRetryExec: func(stepIDs []string, dryRun bool) (tea.ExecCommand, *ui.RetryExecResult) {
+			res := &ui.RetryExecResult{StepIDs: stepIDs}
+			cmd := &retryExecCmd{
+				cfg: cfg, store: store, execRunner: execRunner, brew: brew,
+				allSteps: allSteps, sudoMgr: sudoMgr, theme: theme, stepIDs: stepIDs, dryRun: dryRun, trustTeamID: true, res: res,
+			}
+			return cmd, res
+		},
 		BuildDeferredUpgradeExec: func(appName, cask string) (tea.ExecCommand, *ui.DeferredUpgradeExecResult) {
 			res := &ui.DeferredUpgradeExecResult{AppName: appName, Cask: cask, Kind: "cask"}
 			cmd := &deferredUpgradeExecCmd{
@@ -224,11 +232,27 @@ func brewCapturedErr(pkgName, kind, outStr string, err error) (providers.BrewErr
 type brewUpgradeParams struct {
 	cfg        *config.Config
 	store      *state.Store
+	execRunner runner.Runner
 	brew       *providers.BrewEnv
 	neutralDir string
 	env        []string
 	stdin      io.Reader
 	out        io.Writer
+}
+
+func resolveCaskGreedyFlag(cfg *config.Config) string {
+	mode := "auto-updates"
+	if cfg != nil && strings.TrimSpace(cfg.GreedyCasks) != "" {
+		mode = strings.ToLower(strings.TrimSpace(cfg.GreedyCasks))
+	}
+	switch mode {
+	case "none":
+		return ""
+	case "all":
+		return "--greedy"
+	default:
+		return "--greedy-auto-updates"
+	}
 }
 
 func upgradeManagedFormula(p brewUpgradeParams, name string) error {
@@ -250,11 +274,24 @@ func upgradeManagedFormula(p brewUpgradeParams, name string) error {
 }
 
 func upgradeManagedCask(p brewUpgradeParams, cask, appName string) error {
+	short := brewShortToken(cask)
+	resolvedAppName := strings.TrimSpace(appName)
+	if resolvedAppName == "" && p.brew != nil {
+		resolvedAppName = strings.TrimSuffix(providers.FirstCaskAppName(providers.LoadBrew7Catalog(), p.brew, short), ".app")
+	}
+	var appPath string
+	if resolvedAppName != "" && p.brew != nil {
+		_, appPath = automate.ResolveInstalledCaskPath(p.brew.Prefix, short, resolvedAppName+".app", "")
+	}
+	if appPath == "" && resolvedAppName != "" {
+		appPath = resolveAppBundlePath(resolvedAppName, "")
+	}
+
 	didQuit, exited := false, true
-	safeApp := runner.CleanActivityLine(strings.TrimSpace(appName))
+	safeApp := runner.CleanActivityLine(resolvedAppName)
 	if safeApp != "" {
 		var quitReason string
-		didQuit, exited, quitReason = quitAppAndVerify(appName, "", p.out)
+		didQuit, exited, quitReason = quitAppAndVerify(resolvedAppName, appPath, p.out)
 		if !exited {
 			if quitReason == "" {
 				quitReason = "still running after quit request — close it manually and retry"
@@ -262,19 +299,67 @@ func upgradeManagedCask(p brewUpgradeParams, cask, appName string) error {
 			return fmt.Errorf("%s: %s", safeApp, quitReason)
 		}
 	}
+
+	ctx := context.Background()
+	var hooks rollbackHookSet
+	if p.store != nil && p.execRunner != nil {
+		hooks = buildRollbackHooks(p.cfg, p.store, p.execRunner, p.brew, nil)
+		if err := hooks.Before(ctx, "cask", cask, "", ""); err != nil {
+			_, _ = fmt.Fprintf(p.out, "   pre-upgrade cask backup warning for %s: %v\n", cask, err)
+		}
+	}
+
+	args := []string{"upgrade", "--cask"}
+	if gf := resolveCaskGreedyFlag(p.cfg); gf != "" {
+		args = append(args, gf)
+	}
+	args = append(args, "--", cask)
+
 	_, _ = fmt.Fprintf(p.out, "==> Upgrading cached cask %s\n", cask)
-	outStr, err := runBrewCaptured(p.brew.Bin, p.neutralDir, p.env, p.stdin, p.out, "upgrade", "--cask", "--greedy", "--", cask)
+	outStr, err := runBrewCaptured(p.brew.Bin, p.neutralDir, p.env, p.stdin, p.out, args...)
+	var triage providers.BrewErrorTriage
+	var reason string
 	if err != nil {
-		triage, reason := brewCapturedErr(cask, "cask", outStr, err)
-		if didQuit && exited && isPreInstallBrewTag(triage.Tag) && resolveAppBundlePath(appName, "") != "" {
+		triage, reason = brewCapturedErr(cask, "cask", outStr, err)
+	}
+	if hooks.After != nil {
+		afterCtx := ctx
+		if err != nil && triage.Tag == "net" {
+			afterCtx = engine.WithTransientFailure(ctx)
+		}
+		if rolledBack, note := hooks.After(afterCtx, "cask", cask, "", "", err == nil); rolledBack {
+			if note == "" {
+				note = "post-upgrade verification failed; rolled back via APFS CoW"
+			}
+			_, _ = fmt.Fprintf(p.out, "==> Rolled back %s: %s\n", cask, note)
+			return errors.New(note)
+		}
+	}
+	if err != nil {
+		if didQuit && exited && isPreInstallBrewTag(triage.Tag) && resolveAppBundlePath(resolvedAppName, appPath) != "" {
 			_, _ = fmt.Fprintf(p.out, "==> Reopening %s in background…\n", safeApp)
-			reopenAppDetached(appName, "")
+			reopenAppDetached(resolvedAppName, appPath)
 		}
 		return errors.New(reason)
 	}
-	if didQuit && exited {
+	if p.store != nil {
+		_ = p.store.UpdateDaemonState(func(ds *state.DaemonState) {
+			delete(ds.StagedCasks, cask)
+			delete(ds.StagedCasks, short)
+		})
+	}
+	postPath := appPath
+	if resolvedAppName != "" && p.brew != nil {
+		if _, resolved := automate.ResolveInstalledCaskPath(p.brew.Prefix, short, resolvedAppName+".app", ""); resolved != "" {
+			postPath = resolved
+		}
+	}
+	if hooks.After == nil && p.execRunner != nil && postPath != "" {
+		automate.RefreshLaunchServices(ctx, p.execRunner, postPath)
+	}
+	if didQuit && exited && safeApp != "" {
 		_, _ = fmt.Fprintf(p.out, "==> Reopening %s in background…\n", safeApp)
-		reopenAppDetached(appName, "")
+		reopenAppDetached(resolvedAppName, postPath)
 	}
 	return nil
 }
@@ -315,6 +400,7 @@ type retryExecCmd struct {
 	theme         ui.Theme
 	stepIDs       []string
 	dryRun        bool
+	trustTeamID   bool
 	res           *ui.RetryExecResult
 	customizeOpts func(*engine.Options)
 }
@@ -447,7 +533,7 @@ func (r *retryExecCmd) Run() error {
 	if r.dryRun {
 		networkMaxWait = -1
 	} else {
-		rbHooks = buildRollbackHooks(r.cfg, r.store, r.execRunner, r.brew, nil)
+		rbHooks = buildRollbackHooksEx(r.cfg, r.store, r.execRunner, r.brew, nil, r.trustTeamID)
 		sudoMgr = r.sudoMgr
 		keepRollback = r.cfg != nil && r.cfg.Schedule.RollbackRetentionDays > 0
 	}
@@ -567,6 +653,7 @@ func (d *deferredUpgradeExecCmd) Run() error {
 	p := brewUpgradeParams{
 		cfg:        d.cfg,
 		store:      d.store,
+		execRunner: d.execRunner,
 		brew:       d.brew,
 		neutralDir: neutralDir,
 		env:        buildBrewActionEnv(d.cfg, d.execRunner, d.sudoMgr, out),
