@@ -70,6 +70,9 @@ func TestResolveAdoptAppDirPreservesCustomAndUserApplications(t *testing.T) {
 }
 
 func TestQuitAppAndVerifyFailsClosedOnSquirrelAlternatePath(t *testing.T) {
+	tmp := evalTempDir(t)
+	discordApp := filepath.Join(tmp, "Discord.app")
+	writeMinimalTestBundle(t, discordApp, "Discord", "com.hnc.Discord", "0.0.424")
 	withStubAppOps(t, func(ops *appProcessOps) {
 		ops.psComm = func(context.Context) (string, error) {
 			return "/Users/test/Library/Application Support/discord/app-0.0.424/Discord.app/Contents/MacOS/Discord\n", nil
@@ -79,7 +82,7 @@ func TestQuitAppAndVerifyFailsClosedOnSquirrelAlternatePath(t *testing.T) {
 		}
 	})
 	var buf bytes.Buffer
-	didQuit, exited, reason := quitAppAndVerify("Discord", "/Applications/Discord.app", &buf)
+	didQuit, exited, reason := quitAppAndVerify("Discord", discordApp, &buf)
 	if didQuit || exited {
 		t.Fatalf("expected fail-closed (didQuit=false, exited=false) for alternate-path Squirrel process, got didQuit=%v exited=%v reason=%q", didQuit, exited, reason)
 	}
