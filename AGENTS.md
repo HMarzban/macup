@@ -4,11 +4,11 @@ Canonical project memory for engineers and AI agents working on `macup` (`github
 
 ---
 
-## 1. Current State & Release Status (as of 2026-12-05)
+## 1. Current State & Release Status (as of 2026-12-06)
 
 - **Language / Toolchain:** Go `1.26.0` minimum in `go.mod` (`module github.com/HMarzban/macup`); CI/Release compile on latest patched Go `1.26.x` with `GOTOOLCHAIN: local`, macOS (`arm64` & `amd64`).
-- **Latest Public Release:** `v6.1.1` (`2026-12-01`) at `https://github.com/HMarzban/macup` and `https://hmarzban.github.io/macup/`.
-- **Local Release Candidate `v6.2.0` (target `2026-12-06` — strictly local, signed tag `v6.2.0`, installed via `make install` to `~/.local/bin/macup`):**
+- **Latest Public Release:** `v6.2.0` (`2026-12-06`) at `https://github.com/HMarzban/macup` and `https://hmarzban.github.io/macup/`.
+- **Shipped in `v6.2.0`:**
   - **65 Providers & Autonomy Matrix:** 22 core + 43 zero-fork auto-detected ecosystems locked to `12 Safe / 29 IdleOnly / 24 InteractiveOnly` (`autonomy_matrix_test.go`), `claude-code` 3-way precedence (works without Brew), Tarjan cycle detection, dynamic `WaitForFormulae`/`WaitForAnyOutdatedCask`, `15m` SafeMode `Step.Timeout`, 4-tier `--only` group aliases, and `macup providers [--active]`.
   - **Flaky-Network Resilience & Corporate Hardening:** TCC-free `scutil --nwi` route check, captive-portal detection, hard-deny-first retries (`retry.go`), single-flight `NetworkGate` (`45s`/`15s`/`0s`), two-pass `runBrewFetchPool`, `WithTransientFailure` quarantine protection, themed pre-flight offline countdown, `0700` `PrepareNeutralWorkDir`, Darwin `SSL_CERT_FILE` CA trust, proxy-aware SSRF client (`CloseIdleConnections()` implemented), live `scutil --proxy` + PAC check in `doctor` Check #13, `0600` zero-secret LaunchAgent + `CaptureLaunchdEnv` allowlist, and redact-before-truncate scrubbing.
   - **Native Notifications, Adoption UX & Website:** Ad-hoc signed `~/Library/Application Support/macup/macup.app` (`AppIcon.icns`, `macup://` deeplinks, `macup notify`, `macup open`, `macup report --tab`, fixed `lsregister -f` without `--`); source-level disabled/MDM/`.pkg`-only cask exclusion; `.appex`/`XPCServices`-safe process detection; single-fork zero-TCC `quitAppAndVerify` with ancestor terminal/IDE guard and alternate self-updater path fail-closed check; global `x` / `x run` relaunch; `macup -i` live `/` filter; symmetric Dark/Light previews + interactive notification preview + `jq`/JXA menu-bar scripts (`docs/integrations/*.sh`); and `make loc-check` (`< 1,000` LOC per `.go` file).
@@ -97,7 +97,7 @@ internal/
 - **v6.0.0:** Full Autopilot Engine, pure-Go `internal/plist`, `CellarGraph`, `PrefetchPlan`, APFS CoW + Cellar rollback & 3-strike quarantine, Control Plane (`P`), Rollback Inspector (`b`), Smart Rules, Theme Studio (`S`), OWASP/AppSec hardening, GitHub Pages landing site, NEON DAG Arcade 2.0.
 - **v6.1.0:** Interactive rollback + snooze parity, `LC_RPATH` + `TeamIdentifier`/`CFBundleIdentifier` guard, Workbrew/MDM protection, `depends_on :macos`, 13-check `doctor` (`D`), depth-2 app audit, Rosetta Go tools, `check --exit-code`, `status --json` v2, menu-bar scripts.
 - **v6.1.1:** Safe `touchid --disable`, patched Go `1.26.x` CI/Release (0 CVEs), SLSA L3 provenance, CodeQL, OpenSSF Scorecard, Go fuzz tests, SSH-signed commits/tags, unified 3-page Pages portal (`/` · `/docs/` · `/changelog/`), cookie-free GoatCounter, streamlined `README.md`.
-- **v6.2.0 (`2026-12-06`, local RC):** 65 providers + 3-tier Autonomy matrix, flaky-network recovery & `NetworkGate`, corporate CA/proxy/PAC/neutral-CWD hardening, native `macup.app` notifications & `macup://` deeplinks, Tab 6/3 adoption & zero-TCC quit/reopen overhaul, APFS CoW + stage-first swap + CI toolchain auditability, full macOS Cask/Gatekeeper/app-lifecycle reliability pass, Bundle-ID-first app-to-cask identity matching & upfront adopt/upgrade guards, and 4-expert pre-release red-team hardening.
+- **v6.2.0 (`2026-12-06`):** 65 providers + 3-tier Autonomy matrix, flaky-network recovery & `NetworkGate`, corporate CA/proxy/PAC/neutral-CWD hardening, native `macup.app` notifications & `macup://` deeplinks, Tab 6/3 adoption & zero-TCC quit/reopen overhaul, APFS CoW + stage-first swap + CI toolchain auditability, full macOS Cask/Gatekeeper/app-lifecycle reliability pass, Bundle-ID-first app-to-cask identity matching & upfront adopt/upgrade guards, and 4-expert pre-release red-team hardening.
 
 ---
 
