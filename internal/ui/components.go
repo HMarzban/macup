@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/charmbracelet/lipgloss"
@@ -480,8 +481,17 @@ func stripNonSGRControl(s string) string {
 			i++
 			continue
 		}
-		b.WriteByte(s[i])
-		i++
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			i++
+			continue
+		}
+		if (r >= 0x80 && r <= 0x9f) || state.IsUnsafeBidiOrLineSep(r) {
+			i += size
+			continue
+		}
+		b.WriteString(s[i : i+size])
+		i += size
 	}
 	return b.String()
 }

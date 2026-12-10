@@ -8,6 +8,7 @@ import (
 	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 	"github.com/HMarzban/macup/internal/ui"
 )
 
@@ -22,37 +23,22 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	rules, _ := store.LoadRules()
 	ds, _ := store.LoadDaemonState()
 
-	unsnoozed, snoozedCount := automate.FilterUnsnoozedActionable(p, rules, now)
+	proj := triage.FromPending(p, rules, now)
+	unsnoozed, snoozedCount := automate.ActionableFromProjection(proj)
+	bd := proj.Breakdown()
+	secHigh, macosKEV, macosCVEs, _, _, _ := proj.SecurityCounts()
+	unsnoozedSec := proj.UnsnoozedSecurity()
+
 	pView := *p
 	pView.SnoozedCount = snoozedCount
 	pView.TotalPending = len(unsnoozed)
+	pView.Security = unsnoozedSec
 
 	// Ambient shell prompt badge: ↑N / ↑N! (^N / ^N! in --plain), excluding snoozed items.
 	if fl.prompt {
-		if len(unsnoozed) == 0 && p.LastRollbackNote == "" {
-			return 0
+		if badge := proj.PromptBadge(p.LastRollbackNote, fl.plain); badge != "" {
+			fmt.Print(badge)
 		}
-		arrow := "↑"
-		if fl.plain {
-			arrow = "^"
-		}
-		bang := ""
-		if p.LastRollbackNote != "" {
-			bang = "!"
-		} else {
-			for _, it := range unsnoozed {
-				if it.Critical {
-					bang = "!"
-					break
-				}
-			}
-		}
-		n := len(unsnoozed)
-		if n == 0 && p.LastRollbackNote != "" {
-			fmt.Printf("%s!", arrow)
-			return 0
-		}
-		fmt.Printf("%s%d%s", arrow, n, bang)
 		return 0
 	}
 
@@ -83,12 +69,7 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	}
 
 	if fl.jsonOut {
-		criticalCount := 0
-		for _, it := range unsnoozed {
-			if it.Critical {
-				criticalCount++
-			}
-		}
+		criticalCount := proj.CriticalCount()
 		if p.LastRollbackNote != "" {
 			criticalCount++
 		}
@@ -101,31 +82,11 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 		case p.HasAutonomousActivity():
 			severity = "info"
 		}
-		badge := ""
-		if len(unsnoozed) > 0 || p.LastRollbackNote != "" {
-			bang := ""
-			if criticalCount > 0 {
-				bang = "!"
-			}
-			if len(unsnoozed) == 0 {
-				badge = "↑!"
-			} else {
-				badge = fmt.Sprintf("↑%d%s", len(unsnoozed), bang)
-			}
-		}
-		if unsnoozed == nil {
-			unsnoozed = []automate.ActionableItem{}
-		}
+		badge := proj.PromptBadge(p.LastRollbackNote, false)
 		headline := "Up to date"
 		updWord := "updates"
 		if len(unsnoozed) == 1 {
 			updWord = "update"
-		}
-		secHigh, macosKEV, macosCVEs := 0, 0, 0
-		if p.Security != nil {
-			secHigh = len(p.Security.HighFormulae)
-			macosKEV = len(p.Security.MacOSKEVs)
-			macosCVEs = p.Security.MacOSCVECount
 		}
 		switch {
 		case p.CheckedAt.IsZero() && !p.HasAutonomousActivity():
@@ -158,12 +119,13 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 			"next_run":        nextRun,
 			"rollback_note":   p.LastRollbackNote,
 			"counts": map[string]int{
-				"formulae":      len(p.OutdatedFormulae),
-				"casks":         len(p.OutdatedCasks),
-				"apps":          p.SparkleUpdates,
-				"macos":         p.MacOSUpdates,
-				"clt":           p.CLTUpdates,
-				"deprecated":    p.DeprecatedCount,
+				"formulae":      bd.Formulae,
+				"casks":         bd.Casks,
+				"apps":          bd.Apps,
+				"macos":         bd.MacOS,
+				"clt":           bd.CLT,
+				"mas":           bd.MAS,
+				"deprecated":    bd.Deprecated,
 				"snoozed":       snoozedCount,
 				"prefetched":    p.PrefetchedCount,
 				"staged":        len(p.StagedReady),
@@ -174,8 +136,8 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 			},
 			"items": unsnoozed,
 		}
-		if p.Security != nil && !p.Security.IsEmpty() {
-			payload["security"] = p.Security
+		if unsnoozedSec != nil && !unsnoozedSec.IsEmpty() {
+			payload["security"] = unsnoozedSec
 		}
 		return printJSON(payload)
 	}
@@ -220,20 +182,20 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 			fmt.Println("- Up to date (0 unsnoozed actions pending)")
 		} else {
 			fmt.Printf("- **Pending:** %d (%d formulae, %d casks, %d apps, %d macOS, %d CLT)\n",
-				len(unsnoozed), len(p.OutdatedFormulae), len(p.OutdatedCasks), p.SparkleUpdates, p.MacOSUpdates, p.CLTUpdates)
-			if len(p.MajorBumps) > 0 {
-				fmt.Printf("- **Major bumps:** %s\n", ui.EscapeMarkdown(strings.Join(p.MajorBumps, ", ")))
+				len(unsnoozed), bd.Formulae, bd.Casks, bd.Apps, bd.MacOS, bd.CLT)
+			if len(bd.MajorBumps) > 0 {
+				fmt.Printf("- **Major bumps:** %s\n", ui.EscapeMarkdown(strings.Join(bd.MajorBumps, ", ")))
 			}
-			if len(p.DeferredRunning) > 0 {
-				fmt.Printf("- **Running apps:** %s\n", ui.EscapeMarkdown(strings.Join(p.DeferredRunning, ", ")))
+			if len(bd.RunningApps) > 0 {
+				fmt.Printf("- **Running apps:** %s\n", ui.EscapeMarkdown(strings.Join(bd.RunningApps, ", ")))
 			}
-			if p.Security != nil && !p.Security.IsEmpty() {
-				if len(p.Security.MacOSKEVs) > 0 {
+			if unsnoozedSec != nil && !unsnoozedSec.IsEmpty() {
+				if len(unsnoozedSec.MacOSKEVs) > 0 {
 					fmt.Printf("- **macOS KEV alert:** macOS %s patches %d actively exploited CVE(s) (%s)\n",
-						ui.EscapeMarkdown(p.Security.MacOSLatest), len(p.Security.MacOSKEVs), ui.EscapeMarkdown(strings.Join(p.Security.MacOSKEVs, ", ")))
+						ui.EscapeMarkdown(unsnoozedSec.MacOSLatest), len(unsnoozedSec.MacOSKEVs), ui.EscapeMarkdown(strings.Join(unsnoozedSec.MacOSKEVs, ", ")))
 				}
-				if len(p.Security.HighFormulae) > 0 {
-					fmt.Printf("- **Security fixes (HIGH/CRITICAL):** %s\n", ui.EscapeMarkdown(strings.Join(p.Security.HighFormulae, ", ")))
+				if len(unsnoozedSec.HighFormulae) > 0 {
+					fmt.Printf("- **Security fixes (HIGH/CRITICAL):** %s\n", ui.EscapeMarkdown(strings.Join(unsnoozedSec.HighFormulae, ", ")))
 				}
 			}
 		}
@@ -247,7 +209,7 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	cols := termWidth()
 	w := ui.StaticWidth(cols)
 	card := ui.RenderStatusCard(ui.StatusCardInput{
-		Pending:     &pView,
+		Pending:     p,
 		Rules:       rules,
 		Mode:        mode,
 		AgentActive: mode != "off",

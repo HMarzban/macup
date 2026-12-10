@@ -9,12 +9,14 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 	"github.com/HMarzban/macup/internal/ui"
 )
 
@@ -328,7 +330,7 @@ func TestCheckExitCodeUnitAndEndToEnd(t *testing.T) {
 		if hasPendingDryRunUpdates(rec) {
 			t.Fatal("apps-audit with adoptable Details and PendingUpdates=0 must NOT trigger exit 10")
 		}
-		if p := buildPendingFromRun(rec, "check"); p.TotalPending != 0 {
+		if p := triage.FromRun(rec, nil, time.Now()).ToPendingStatus(triage.PendingOpts{Mode: "check"}); p.TotalPending != 0 {
 			t.Fatalf("apps-audit adoptable Details must produce TotalPending=0, got %+v", p)
 		}
 	})
@@ -502,7 +504,7 @@ esac
 				},
 			},
 		}
-		p := buildPendingFromRun(rec, "check")
+		p := triage.FromRun(rec, nil, time.Now()).ToPendingStatus(triage.PendingOpts{Mode: "check"})
 		if p.MacOSUpdates != 1 || p.CLTUpdates != 1 {
 			t.Fatalf("expected 1 macOS + 1 CLT update, got macos=%d clt=%d", p.MacOSUpdates, p.CLTUpdates)
 		}

@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/HMarzban/macup/internal/state"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -640,16 +641,16 @@ func PrepareNeutralWorkDir(fallbackStateDir string) (dir string, cleanup func())
 
 var noiseLineRe = regexp.MustCompile(`^[#=O\s-]*[0-9.]+%$|^#+$`)
 
-// CleanActivityLine redacts secrets, strips all ANSI/CSI/OSC/DCS/C0/C1 control sequences
-// and brew/check noise prefixes, and bounds output to 160 runes.
+// CleanActivityLine redacts secrets, strips all ANSI/CSI/OSC/DCS/C0/C1 control sequences,
+// invalid UTF-8, Bidi/LineSep/BOM runes, and brew/check noise prefixes, bounding output to 160 runes.
 func CleanActivityLine(s string) string {
 	redacted := RedactSecrets(s)
-	s = ansi.Strip(redacted)
+	s = strings.ToValidUTF8(ansi.Strip(redacted), "")
 	s = strings.Map(func(r rune) rune {
 		if r == '\t' {
 			return ' '
 		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || state.IsUnsafeBidiOrLineSep(r) {
 			return -1
 		}
 		// Strip 4-byte emoji (supplementary plane) that break terminal cell width math.

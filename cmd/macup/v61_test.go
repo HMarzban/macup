@@ -13,6 +13,7 @@ import (
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 	"github.com/HMarzban/macup/internal/ui"
 )
 
@@ -100,7 +101,7 @@ func TestV61StatusJSONSchemaV2AndExitCodeCheck(t *testing.T) {
 			},
 		},
 	}
-	dp := buildPendingFromRun(dryBrewRec, "check")
+	dp := triage.FromRun(dryBrewRec, nil, time.Now()).ToPendingStatus(triage.PendingOpts{Mode: "check"})
 	if dp.TotalPending != 2 || len(dp.OutdatedFormulae) != 1 || len(dp.OutdatedCasks) != 1 {
 		t.Fatalf("expected dry-run buildPendingFromRun to keep 1 formula + 1 cask and drop blocked/snoozed, got %+v", dp)
 	}

@@ -377,7 +377,7 @@ func (m ReportModel) buildNotesBodyLines(iw int) []string {
 			lines = append(lines, "  "+m.theme.Dim.Render(wl))
 		}
 		if safeURL := m.notesBestURL(); safeURL != "" {
-			lbl := ClipRunes(safeURL, maxInt(12, iw-10), ascii)
+			lbl := ClipRunes(SanitizeText(safeURL, ascii), maxInt(12, iw-10), ascii)
 			lines = append(lines, "", "  "+m.theme.Subtle.Render("Link: ")+m.theme.Cyan.Render(OSCHTTPSLink(safeURL, lbl, m.theme.Mode)))
 			lines = append(lines, "  "+m.theme.Dim.Render("Press [o] to open in browser or [y] to copy URL."))
 		}

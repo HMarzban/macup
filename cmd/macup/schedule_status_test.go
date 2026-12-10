@@ -13,6 +13,7 @@ import (
 
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 )
 
 func captureStdout(t *testing.T, fn func() int) (int, string) {
@@ -243,7 +244,7 @@ func TestPersistScheduleConfigAndApplyModeIsolated(t *testing.T) {
 			},
 		},
 	}
-	p := buildPendingFromRun(rec, "smart-apply")
+	p := triage.FromRun(rec, nil, time.Now()).ToPendingStatus(triage.PendingOpts{Mode: "smart-apply"})
 	if len(p.OutdatedFormulae) != 1 || p.OutdatedFormulae[0] != "node" {
 		t.Errorf("expected formula node in OutdatedFormulae, got %v", p.OutdatedFormulae)
 	}

@@ -115,14 +115,8 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 		if err := store.SaveRules(rs); err != nil {
 			return err
 		}
-		// Immediately sync pending.json SnoozedCount so `macup status` and `--prompt` stay exact!
-		if p, _ := store.LoadPending(); p != nil && !p.CheckedAt.IsZero() {
-			_, snoozedN := automate.FilterUnsnoozedActionable(p, rs, time.Now())
-			if p.SnoozedCount != snoozedN {
-				p.SnoozedCount = snoozedN
-				_ = store.SavePending(p)
-			}
-		}
+		// Immediately sync pending.json SnoozedCount/TotalPending so `macup status` and `--prompt` stay exact!
+		_ = automate.SyncPendingRules(store, rs, time.Now())
 		return nil
 	}
 
@@ -455,6 +449,7 @@ func (rb *rollbackExecCmd) Run() error {
 	}
 	_ = rb.store.InvalidatePlan()
 	snoozed := snoozeRolledBackCask(rb.store, rb.rec)
+	_ = automate.RecordRollbackPending(rb.store, nil, fmt.Sprintf("%s restored to %s", rb.rec.Name, rb.rec.OldVer), time.Now())
 	_, _ = fmt.Fprintf(out, "✔ Restored %s to %s\n", rb.rec.Name, rb.rec.OldVer)
 	if rb.rec.Kind == "formula" {
 		_, _ = fmt.Fprintf(out, "  Pinned %s in Homebrew so future upgrades skip the broken version.\n", rb.rec.Name)

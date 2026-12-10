@@ -208,12 +208,17 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 		return 0, ui.RelaunchNone
 	}
 
+	var liveRules *state.RuleSet
+	if store != nil {
+		liveRules, _ = store.LoadRules()
+	}
 	card := ui.RenderReport(rec, ui.ReportOptions{
 		Width:    w,
 		Mode:     mode,
 		Icons:    iconRes.Effective,
 		Full:     fl.full,
 		CardMode: fl.cardMode,
+		Rules:    liveRules,
 	})
 	fmt.Print(ui.ShellMargin(card, cols))
 	return 0, ui.RelaunchNone

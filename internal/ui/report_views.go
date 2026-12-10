@@ -449,7 +449,7 @@ func (m ReportModel) renderStepsTab(w, bodyH int) string {
 		core := fmt.Sprintf("%s %s %s %s%s %s",
 			gs.Render(g),
 			prefixCol,
-			m.theme.Bold.Render(PadRightRunes(s.ShortName, 19, ascii)),
+			m.theme.Bold.Render(PadRightRunes(SanitizeText(s.ShortName, ascii), 19, ascii)),
 			ColorizeArrows(PadRightRunes(SanitizeText(s.Summary, ascii), sumW, ascii), m.theme, sumSty),
 			miniWF,
 			m.theme.Dim.Render(fmt.Sprintf("%6s", durTxt)),

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 )
 
 // explainDaemonPolicy evaluates every currently outdated Homebrew formula & cask through
@@ -271,11 +271,7 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 		delay := ds.RecordBackoff(now, guard.Reason, !guard.Online)
 		ds.LastTickAt = now
 		_ = store.SaveDaemonState(ds)
-		if prevPending == nil {
-			prevPending = &state.PendingStatus{}
-		}
-		prevPending.RecordGuardSkip(daemonMode, guard.Reason, now)
-		_ = store.SavePending(prevPending)
+		_ = automate.RecordGuardSkipPending(store, prevPending, daemonMode, guard.Reason, now)
 		fmt.Printf("[%s] macup daemon (%s): skipped by guard — %s (backoff %s)\n", now.Format(time.RFC3339), daemonMode, guard.Reason, delay)
 		return 0
 	}
@@ -420,17 +416,8 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 
 	// 4. Unified pending.json update (single atomic write) & zero-spam Notification Center engine.
 	if pending != nil {
-		if len(stagedApplied) > 0 {
-			pending.AutoAppliedRecent = append(stagedApplied, pending.AutoAppliedRecent...)
-			pending.LastAutonomousAt = now
-		}
-		if len(rolledBackAll) > 0 {
-			pending.LastRollbackNote = strings.Join(rolledBackAll, ", ") + " rolled back & quarantined"
-		}
-		pending.StagedReady = stagedTokens(ds)
-		actionable, snoozedN := automate.FilterUnsnoozedActionable(pending, rules, now)
-		pending.SnoozedCount = snoozedN
-		_ = store.SavePending(pending)
+		syncedPending, proj := automate.SyncDaemonPending(store, pending, rules, ds, stagedApplied, rolledBackAll, now)
+		actionable, _ := automate.ActionableFromProjection(proj)
 		nd := automate.DecideNotification(automate.NotifyInput{
 			Policy:           cfg.Schedule.NotifyPolicy,
 			QuietStart:       cfg.Schedule.QuietStart,
@@ -438,7 +425,7 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 			Now:              now,
 			LastHash:         ds.LastNotifyHash,
 			LastNotifyAt:     ds.LastNotifyAt,
-			AutoAppliedCount: len(pending.AutoAppliedRecent),
+			AutoAppliedCount: len(syncedPending.AutoAppliedRecent),
 			ActionableItems:  actionable,
 			RolledBack:       rolledBackAll,
 			Failures:         failuresAll,
@@ -601,7 +588,8 @@ func runDaemonSmartApply(
 		return rec, nil, rolledBack, true, netCaptive
 	}
 
-	pending := buildPendingFromRun(rec, "smart-apply")
+	proj := triage.FromRun(rec, rules, now)
+	pending := proj.ToPendingStatus(triage.PendingOpts{Mode: "smart-apply", CheckedAt: now})
 	if len(autoApplied) > 0 {
 		pending.LastAutonomousAt = now
 		pending.AutoAppliedRecent = autoApplied
@@ -611,12 +599,14 @@ func runDaemonSmartApply(
 	// — EXCEPT when a new security advisory (KEV / HIGH+ Brew CVE) appears so clicking macup://attention
 	// opens the actual alerts rather than a stale run!
 	newSecAlert := false
-	if !netAborted && pending.Security != nil && !pending.Security.IsEmpty() {
-		prev, _ := store.LoadPending()
-		prevKey := pendingSecurityKey(prev)
-		curKey := pendingSecurityKey(pending)
-		if curKey != "" && curKey != prevKey {
-			newSecAlert = true
+	if !netAborted {
+		curKey := proj.SecurityKey()
+		if curKey != "" {
+			prev, _ := store.LoadPending()
+			prevKey := triage.FromPending(prev, rules, now).SecurityKey()
+			if curKey != prevKey {
+				newSecAlert = true
+			}
 		}
 	}
 	if rec.TotalChanges > 0 || (!netAborted && len(rec.Failures) > 0) || len(rolledBack) > 0 || newSecAlert {
@@ -626,122 +616,6 @@ func runDaemonSmartApply(
 	fmt.Printf("[%s] macup daemon smart-apply complete: %d updated, %d pending, %d rolled back\n",
 		time.Now().Format(time.RFC3339), rec.TotalChanges, pending.TotalPending, len(rolledBack))
 	return rec, pending, rolledBack, netAborted, netCaptive
-}
-
-func pendingSecurityKey(p *state.PendingStatus) string {
-	if p == nil || p.Security == nil || p.Security.IsEmpty() {
-		return ""
-	}
-	return strings.Join(p.Security.HighFormulae, ",") + "|" + p.Security.MacOSLatest + "|" + strings.Join(p.Security.MacOSKEVs, ",")
-}
-
-func stagedTokens(ds *state.DaemonState) []string {
-	if ds == nil || len(ds.StagedCasks) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(ds.StagedCasks))
-	for tok := range ds.StagedCasks {
-		out = append(out, tok)
-	}
-	sort.Strings(out)
-	return out
-}
-
-func isBlockedOrSnoozedDeferred(dc state.DeferredCask) bool {
-	if strings.TrimSpace(dc.MinMacOS) != "" {
-		return true
-	}
-	lowReason := strings.ToLower(dc.Reason)
-	if strings.Contains(lowReason, "mdm") || strings.Contains(lowReason, "snoozed") {
-		return true
-	}
-	for _, tag := range dc.RiskTags {
-		if tag == state.TagMDMManaged || tag == state.TagMinMacOS {
-			return true
-		}
-	}
-	return false
-}
-
-func buildPendingFromRun(rec *state.RunRecord, mode string) *state.PendingStatus {
-	p := &state.PendingStatus{
-		CheckedAt: time.Now(),
-		Mode:      mode,
-	}
-	if rec == nil {
-		return p
-	}
-	seenF := make(map[string]bool)
-	seenC := make(map[string]bool)
-	addF := func(name string) {
-		if name != "" && !seenF[name] {
-			seenF[name] = true
-			p.OutdatedFormulae = append(p.OutdatedFormulae, name)
-		}
-	}
-	addC := func(name string) {
-		if name != "" && !seenC[name] {
-			seenC[name] = true
-			p.OutdatedCasks = append(p.OutdatedCasks, name)
-		}
-	}
-	extraPending := 0
-	for _, st := range rec.Steps {
-		for _, dc := range st.DeferredCasks {
-			if isBlockedOrSnoozedDeferred(dc) {
-				continue
-			}
-			// Bug #3 fix: route deferred formulae vs casks accurately by EffectiveKind()!
-			if dc.EffectiveKind() == "formula" {
-				addF(dc.Cask)
-			} else {
-				addC(dc.Cask)
-			}
-			if dc.Cached {
-				p.PrefetchedCount++
-			}
-			if strings.Contains(strings.ToLower(dc.Reason), "running") {
-				p.DeferredRunning = append(p.DeferredRunning, dc.Cask)
-			}
-			if state.IsMajorBump(dc.Old, dc.New) {
-				p.MajorBumps = append(p.MajorBumps, dc.Cask)
-			}
-		}
-		// Dry-run (`macup check`) reports actionable outdated formulae/casks in brew-upgrade Details.
-		if rec.DryRun && st.ID == "brew-upgrade" {
-			for _, det := range st.Details {
-				if rest, ok := strings.CutPrefix(det, "formula "); ok {
-					if name, _, ok := strings.Cut(rest, ":"); ok {
-						addF(strings.TrimSpace(name))
-					}
-				} else if rest, ok := strings.CutPrefix(det, "cask "); ok {
-					if name, _, ok := strings.Cut(rest, ":"); ok {
-						addC(strings.TrimSpace(name))
-					}
-				}
-			}
-		}
-		switch {
-		case st.ID == "mas" && st.PendingUpdates > 0:
-			extraPending += st.PendingUpdates
-		case st.ID == "mas":
-			extraPending += len(st.Details)
-		case rec.DryRun && st.ID != "brew-upgrade" && st.ID != "macos-updates" && st.ID != "apps-audit" && st.PendingUpdates > 0:
-			extraPending += st.PendingUpdates
-		}
-		p.SparkleUpdates += len(st.SparkleUpdates)
-		for _, mu := range st.MacOSUpdates {
-			if mu.IsCLT {
-				p.CLTUpdates++
-			} else {
-				p.MacOSUpdates++
-			}
-		}
-	}
-	p.Security = state.BuildPendingSecurity(rec.Steps)
-	p.TotalPending = len(p.OutdatedFormulae) + len(p.OutdatedCasks) + p.SparkleUpdates + p.MacOSUpdates + p.CLTUpdates + extraPending
-	p.EstApplySec = len(p.OutdatedCasks)*5 + len(p.OutdatedFormulae)*3 + extraPending*5
-	return p
 }
 
 // applyDaemonProxyEnv merges live macOS SystemConfiguration proxy variables into

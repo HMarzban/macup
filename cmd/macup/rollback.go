@@ -203,10 +203,7 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 
 	_ = store.InvalidatePlan()
 	snoozed := snoozeRolledBackCask(store, target)
-	if p, err := store.LoadPending(); err == nil && p != nil {
-		p.LastRollbackNote = fmt.Sprintf("%s restored to %s", target.Name, target.OldVer)
-		_ = store.SavePending(p)
-	}
+	_ = automate.RecordRollbackPending(store, nil, fmt.Sprintf("%s restored to %s", target.Name, target.OldVer), time.Now())
 	if fl.jsonOut {
 		return printJSON(target)
 	}

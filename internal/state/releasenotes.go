@@ -73,6 +73,12 @@ type ReleaseNoteResult struct {
 	Err            string            `json:"err,omitempty"`
 }
 
+// IsUnsafeBidiOrLineSep reports whether r is a Unicode line/paragraph separator,
+// BOM, or bidirectional override/isolate rune that can spoof terminal or log output.
+func IsUnsafeBidiOrLineSep(r rune) bool {
+	return isUnsafeBidiOrLineSep(r)
+}
+
 func isUnsafeBidiOrLineSep(r rune) bool {
 	switch {
 	case r == 0x2028 || r == 0x2029 || r == 0xfeff:
@@ -86,6 +92,33 @@ func isUnsafeBidiOrLineSep(r rune) bool {
 	default:
 		return false
 	}
+}
+
+var asciiPlainReplacer = strings.NewReplacer(
+	"\u2018", "'", "\u2019", "'",
+	"\u201C", `"`, "\u201D", `"`,
+	"—", "-", "–", "-",
+	"→", "->", "←", "<-",
+	"·", "|", "…", "...",
+	"•", "*", "↑", "^", "↓", "v",
+)
+
+// ToASCIIPlain sanitizes s into a pure 7-bit printable ASCII single-line string,
+// transliterating common typographic glyphs instead of silently dropping them.
+func ToASCIIPlain(s string) string {
+	s = SanitizeSingleLine(s)
+	if s == "" {
+		return ""
+	}
+	s = asciiPlainReplacer.Replace(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r >= 0x20 && r <= 0x7e {
+			b.WriteRune(r)
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // SanitizeMultilineText strips ANSI/CSI/OSC/DCS/APC escapes, invalid UTF-8, C0 (except \n),

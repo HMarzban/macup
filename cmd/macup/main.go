@@ -18,6 +18,7 @@ import (
 	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 	"github.com/HMarzban/macup/internal/ui"
 	tea "github.com/charmbracelet/bubbletea"
 	"golang.org/x/term"
@@ -294,6 +295,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 	defer cancelRun()
 
 	var runRec *state.RunRecord
+	var runRules *state.RuleSet
 	engDone := make(chan struct{})
 
 	go func() {
@@ -378,9 +380,11 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 
 		netAborted, _ := shared.NetworkAborted()
 		summaryASCII := persistRunRecord(store, rec, !fl.dryRun)
+		nowDone := time.Now()
+		var runProj *triage.Projection
 		if !fl.dryRun {
 			if !netAborted || rec.TotalChanges > 0 {
-				_ = store.SavePending(buildPendingFromRun(rec, "manual"))
+				_, runProj = automate.SyncPendingFromRun(store, rec, rules, "manual", false, nowDone)
 			}
 			if rec.Result != "interrupted" {
 				runPostHooks(context.Background(), cfg, execRunner, rec)
@@ -388,19 +392,23 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		} else if !fl.exitCode && !offlineDryRun && !netAborted && rec.SelectedSteps == rec.TotalSteps {
 			// Persist read-only check findings so `macup status` works right after `macup check`!
 			// Never overwrite pending.json during scripted `macup check --exit-code`.
-			_ = store.SavePending(buildPendingFromRun(rec, "check"))
+			_, runProj = automate.SyncPendingFromRun(store, rec, rules, "check", false, nowDone)
+		}
+		if runProj == nil {
+			runProj = triage.FromRun(rec, rules, nowDone)
 		}
 		_, _ = fmt.Fprintf(logFile, "\n%s", summaryASCII)
 		releaseLock()
 
 		// Deliver macOS notification synchronously (25s ceiling for cold macup.app build;
 		// SendRichNotification enforces tighter per-phase budgets internally).
-		if cfg.Notify && !fl.plain && !fl.dryRun && term.IsTerminal(int(os.Stdout.Fd())) && (rec.DurationSec >= 15 || len(rec.Failures) > 0) {
+		if cfg.Notify && !fl.plain && !fl.dryRun && term.IsTerminal(int(os.Stdout.Fd())) && (rec.DurationSec >= 15 || len(rec.Failures) > 0 || runProj.CriticalCount() > 0) {
 			nctx, ncancel := context.WithTimeout(context.Background(), 25*time.Second)
-			_, _ = automate.SendRichNotification(nctx, execRunner, buildRunNotification(rec), notifierConfigFor(cfg, store))
+			_, _ = automate.SendRichNotification(nctx, execRunner, buildRunNotification(rec, rules), notifierConfigFor(cfg, store))
 			ncancel()
 		}
 
+		runRules = rules
 		runRec = rec
 		readyCh <- rec
 	}()
@@ -486,6 +494,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 			Icons:    iconRes.Effective,
 			Full:     fl.full,
 			CardMode: cardMode,
+			Rules:    runRules,
 		})
 		fmt.Print("\n" + ui.ShellMargin(card, cols))
 	}
@@ -505,7 +514,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		if aborted, _ := shared.NetworkAborted(); offlineDryRun || aborted {
 			return 1, ui.RelaunchNone
 		}
-		if hasPendingDryRunUpdates(runRec) {
+		if hasPendingDryRunUpdatesWithRules(runRec, runRules, fl.includeSnoozed) {
 			return 10, ui.RelaunchNone
 		}
 	}
@@ -698,16 +707,9 @@ func preflightNetworkCheckWithTheme(ctx context.Context, r runner.Runner, select
 }
 
 func hasPendingDryRunUpdates(rec *state.RunRecord) bool {
-	if rec == nil {
-		return false
-	}
-	if p := buildPendingFromRun(rec, "check"); p != nil && p.TotalPending > 0 {
-		return true
-	}
-	for _, st := range rec.Steps {
-		if st.PendingUpdates > 0 || len(st.Changes) > 0 {
-			return true
-		}
-	}
-	return false
+	return hasPendingDryRunUpdatesWithRules(rec, nil, false)
+}
+
+func hasPendingDryRunUpdatesWithRules(rec *state.RunRecord, rules *state.RuleSet, includeSnoozed bool) bool {
+	return triage.FromRun(rec, rules, time.Now()).HasInstallableUpdates(includeSnoozed)
 }

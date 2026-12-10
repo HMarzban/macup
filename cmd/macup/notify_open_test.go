@@ -70,19 +70,44 @@ func TestParseFlagsNotifyOpenAndReportTab(t *testing.T) {
 }
 
 func TestBuildRunNotificationUXAndDeepLinks(t *testing.T) {
-	nClean := buildRunNotification(&state.RunRecord{TotalChanges: 12, DurationSec: 69})
+	nClean := buildRunNotification(&state.RunRecord{TotalChanges: 12, DurationSec: 69}, nil)
 	if nClean.Title != "macup" || !strings.Contains(nClean.Subtitle, "12 updated") || nClean.DeepLink != "macup://report" {
 		t.Errorf("unexpected clean run notification: %+v", nClean)
 	}
 
-	nWarn := buildRunNotification(&state.RunRecord{TotalChanges: 5, Warnings: []string{"Deferred: slack"}, DurationSec: 42})
+	nWarn := buildRunNotification(&state.RunRecord{TotalChanges: 5, Warnings: []string{"Deferred: slack"}, DurationSec: 42}, nil)
 	if nWarn.DeepLink != "macup://attention" || !strings.Contains(nWarn.Subtitle, "1 ready for review") {
 		t.Errorf("unexpected warning run notification: %+v", nWarn)
 	}
 
-	nFail := buildRunNotification(&state.RunRecord{Failures: []string{"brew-upgrade: timeout"}, DurationSec: 55})
+	nFail := buildRunNotification(&state.RunRecord{Failures: []string{"brew-upgrade: timeout"}, DurationSec: 55}, nil)
 	if nFail.DeepLink != "macup://attention" || !strings.Contains(nFail.Subtitle, "1 failure") || !strings.Contains(nFail.Body, "brew-upgrade: timeout") {
 		t.Errorf("unexpected failure run notification: %+v", nFail)
+	}
+
+	// KEV / formula CVE surfacing + snooze suppression via internal/triage.
+	secRec := &state.RunRecord{
+		DurationSec: 5,
+		Steps: []state.StepRecord{
+			{
+				ID: "macos-updates",
+				MacOSAdvisory: &state.MacOSSecurityAdvisory{
+					LatestVersion:         "26.4.1",
+					UniqueCVECount:        8,
+					ActivelyExploitedCVEs: []string{"CVE-2026-9999"},
+				},
+			},
+		},
+	}
+	nKEV := buildRunNotification(secRec, nil)
+	if nKEV.DeepLink != "macup://attention" || !strings.Contains(nKEV.Subtitle, "KEV alert") {
+		t.Errorf("expected KEV alert notification, got %+v", nKEV)
+	}
+	rules := state.NewRuleSet()
+	rules.SetSnooze(state.SnoozeRule{Key: state.RuleKey("macos", "26.4.1"), IgnoreVersion: "26.4.1"})
+	nSnoozed := buildRunNotification(secRec, rules)
+	if nSnoozed.DeepLink != "macup://report" {
+		t.Errorf("expected snoozed KEV to suppress attention notification, got %+v", nSnoozed)
 	}
 }
 

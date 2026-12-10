@@ -1,0 +1,317 @@
+package triage
+
+import (
+	"testing"
+	"time"
+
+	"github.com/HMarzban/macup/internal/state"
+)
+
+func assertPureASCII(t *testing.T, label, s string) {
+	t.Helper()
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			t.Errorf("%s contains non-7-bit-ASCII byte 0x%02x at offset %d: %q", label, s[i], i, s)
+			return
+		}
+	}
+}
+
+func TestFromRunExitCodeElevenRowMatrix(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	snoozedRule := state.NewRuleSet()
+	snoozedRule.SetSnooze(state.SnoozeRule{Key: state.RuleKey("cask", "raycast"), IgnoreVersion: "1.81.0"})
+	snoozedRule.SetSnooze(state.SnoozeRule{Key: state.RuleKey("macos", "26.4.1"), IgnoreVersion: "26.4.1"})
+
+	cases := []struct {
+		name               string
+		rec                *state.RunRecord
+		rules              *state.RuleSet
+		wantActionable     int
+		wantInstallDefault bool
+		wantInstallSnoozed bool
+	}{
+		{
+			name: "1_outdated_brew_formula_and_cask_dry_run_details",
+			rec: &state.RunRecord{
+				DryRun: true,
+				Steps: []state.StepRecord{{
+					ID:      "brew-upgrade",
+					Details: []string{"formula git: 2.48 -> 2.49", "cask docker: 4.38 -> 4.39"},
+				}},
+			},
+			wantActionable:     2,
+			wantInstallDefault: true,
+			wantInstallSnoozed: true,
+		},
+		{
+			name: "2_pinned_formula_high_cve_actionable_but_not_installable",
+			rec: &state.RunRecord{
+				DryRun: true,
+				Steps: []state.StepRecord{{
+					ID: "brew-upgrade",
+					FormulaVulns: []state.FormulaVuln{{
+						Formula:        "jq",
+						InstalledVer:   "1.7.0",
+						FixAvailable:   true,
+						FixedInVersion: "1.7.1",
+						MaxSeverity:    state.SeverityCritical,
+						Pinned:         true,
+					}},
+				}},
+			},
+			wantActionable:     1,
+			wantInstallDefault: false,
+			wantInstallSnoozed: false,
+		},
+		{
+			name: "3_mdm_hidden_macos_kev_actionable_but_not_installable",
+			rec: &state.RunRecord{
+				DryRun: true,
+				Steps: []state.StepRecord{{
+					ID: "macos-updates",
+					MacOSAdvisory: &state.MacOSSecurityAdvisory{
+						CurrentVersion:        "26.4",
+						LatestVersion:         "26.4.1",
+						UniqueCVECount:        12,
+						ActivelyExploitedCVEs: []string{"CVE-2026-9999"},
+					},
+				}},
+			},
+			wantActionable:     1,
+			wantInstallDefault: false,
+			wantInstallSnoozed: false,
+		},
+		{
+			name: "4_blocked_casks_min_os_mdm_bundle_mismatch_disabled",
+			rec: &state.RunRecord{
+				DryRun: true,
+				Steps: []state.StepRecord{{
+					ID: "brew-upgrade",
+					DeferredCasks: []state.DeferredCask{
+						{Cask: "futureapp", MinMacOS: "macOS 28+", Reason: "requires macOS 28+"},
+						{Cask: "falcon", RiskTags: []state.RiskTag{state.TagMDMManaged}, Reason: "MDM"},
+						{Cask: "impostor", RiskTags: []state.RiskTag{state.TagBundleIDMismatch}, Reason: "does not match Homebrew cask"},
+						{Cask: "deadcask", RiskTags: []state.RiskTag{state.TagDisabled}, Reason: "disabled"},
+					},
+				}},
+			},
+			wantActionable:     0,
+			wantInstallDefault: false,
+			wantInstallSnoozed: false,
+		},
+		{
+			name: "5_snoozed_cask_excluded_by_default_included_with_flag",
+			rec: &state.RunRecord{
+				DryRun: true,
+				Steps: []state.StepRecord{{
+					ID: "brew-upgrade",
+					DeferredCasks: []state.DeferredCask{
+						{Cask: "raycast", Kind: "cask", Old: "1.80.0", New: "1.81.0", Reason: "running"},
+					},
+				}},
+			},
+			rules:              snoozedRule,
+			wantActionable:     0,
+			wantInstallDefault: false,
+			wantInstallSnoozed: true,
+		},
+		{
+			name: "6_mas_update_installable",
+			rec: &state.RunRecord{
+				DryRun: true,
+				Steps: []state.StepRecord{{
+					ID:             "mas",
+					PendingUpdates: 1,
+					Details:        []string{"Xcode (16.2 -> 16.3)"},
+				}},
+			},
+			wantActionable:     1,
+			wantInstallDefault: true,
+			wantInstallSnoozed: true,
+		},
+		{
+			name: "7_macos_os_update_installable",
+			rec: &state.RunRecord{
+				DryRun: true,
+				Steps: []state.StepRecord{{
+					ID: "macos-updates",
+					MacOSUpdates: []state.MacOSUpdate{
+						{Label: "macOS 26.4.1", Name: "macOS 26.4.1", Version: "26.4.1"},
+					},
+				}},
+			},
+			wantActionable:     1,
+			wantInstallDefault: true,
+			wantInstallSnoozed: true,
+		},
+		{
+			name: "8_xcode_clt_update_installable",
+			rec: &state.RunRecord{
+				DryRun: true,
+				Steps: []state.StepRecord{{
+					ID: "macos-updates",
+					MacOSUpdates: []state.MacOSUpdate{
+						{Label: "Command Line Tools", Name: "Command Line Tools", IsCLT: true},
+					},
+				}},
+			},
+			wantActionable:     1,
+			wantInstallDefault: true,
+			wantInstallSnoozed: true,
+		},
+		{
+			name: "9_sparkle_update_installable_and_snoozable_via_cask_key",
+			rec: &state.RunRecord{
+				DryRun: true,
+				Steps: []state.StepRecord{{
+					ID: "apps-audit",
+					SparkleUpdates: []state.SparkleUpdate{
+						{AppName: "Raycast", Current: "1.80.0", Latest: "1.81.0", HomebrewCask: "raycast"},
+					},
+				}},
+			},
+			rules:              snoozedRule,
+			wantActionable:     0,
+			wantInstallDefault: false,
+			wantInstallSnoozed: true,
+		},
+		{
+			name: "10_non_brew_dry_run_pending_updates",
+			rec: &state.RunRecord{
+				DryRun: true,
+				Steps: []state.StepRecord{{
+					ID:             "rust",
+					PendingUpdates: 2,
+				}},
+			},
+			wantActionable:     2,
+			wantInstallDefault: true,
+			wantInstallSnoozed: true,
+		},
+		{
+			name: "11_diagnostic_problems_and_reboot_not_installable",
+			rec: &state.RunRecord{
+				DryRun:       true,
+				RebootNotice: "Restart required for macOS",
+				Steps: []state.StepRecord{{
+					ID: "brew-upgrade",
+					Problems: []state.Problem{
+						{Severity: state.StatusFail, Message: "network connection reset"},
+					},
+				}},
+			},
+			wantActionable:     0,
+			wantInstallDefault: false,
+			wantInstallSnoozed: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := FromRun(tc.rec, tc.rules, now)
+			if got := len(pr.Actionable()); got != tc.wantActionable {
+				t.Errorf("len(Actionable) = %d, want %d (items=%+v)", got, tc.wantActionable, pr.Items)
+			}
+			if got := pr.HasInstallableUpdates(false); got != tc.wantInstallDefault {
+				t.Errorf("HasInstallableUpdates(false) = %v, want %v", got, tc.wantInstallDefault)
+			}
+			if got := pr.HasInstallableUpdates(true); got != tc.wantInstallSnoozed {
+				t.Errorf("HasInstallableUpdates(true) = %v, want %v", got, tc.wantInstallSnoozed)
+			}
+		})
+	}
+}
+
+func TestSparkleCanonicalKeyUnifiesAppAndCaskRules(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	rec := &state.RunRecord{
+		Steps: []state.StepRecord{{
+			ID: "apps-audit",
+			SparkleUpdates: []state.SparkleUpdate{
+				{AppName: "Raycast", Current: "1.80.0", Latest: "1.81.0", HomebrewCask: "raycast"},
+			},
+		}},
+	}
+
+	// Snooze written as app:raycast matches adoptable Sparkle item.
+	appRules := state.NewRuleSet()
+	appRules.SetSnooze(state.SnoozeRule{Key: state.RuleKey("app", "Raycast"), IgnoreVersion: "1.81.0"})
+	if pr := FromRun(rec, appRules, now); len(pr.Actionable()) != 0 || len(pr.Snoozed()) != 1 {
+		t.Fatalf("expected app:raycast rule to snooze Sparkle item, got act=%d snz=%d", len(pr.Actionable()), len(pr.Snoozed()))
+	}
+
+	// Snooze written as cask:raycast (as Tab 3 writes) also matches!
+	caskRules := state.NewRuleSet()
+	caskRules.SetSnooze(state.SnoozeRule{Key: state.RuleKey("cask", "raycast"), IgnoreVersion: "1.81.0"})
+	if pr := FromRun(rec, caskRules, now); len(pr.Actionable()) != 0 || len(pr.Snoozed()) != 1 {
+		t.Fatalf("expected cask:raycast rule to snooze Sparkle item, got act=%d snz=%d", len(pr.Actionable()), len(pr.Snoozed()))
+	}
+}
+
+func TestCLTAndMDMHiddenMacOSKEVCoexistWithoutDroppingKEV(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	rec := &state.RunRecord{
+		Steps: []state.StepRecord{{
+			ID: "macos-updates",
+			MacOSUpdates: []state.MacOSUpdate{
+				{Label: "Command Line Tools for Xcode-16.3", Name: "Command Line Tools", IsCLT: true},
+			},
+			MacOSAdvisory: &state.MacOSSecurityAdvisory{
+				CurrentVersion:        "26.4",
+				LatestVersion:         "26.4.1",
+				UniqueCVECount:        14,
+				ActivelyExploitedCVEs: []string{"CVE-2026-9999"},
+			},
+		}},
+	}
+	pr := FromRun(rec, nil, now)
+	if len(pr.Actionable()) != 2 {
+		t.Fatalf("expected both CLT and MDM-hidden KEV advisory, got %d: %+v", len(pr.Actionable()), pr.Items)
+	}
+	_, macosKEV, macosCVEs, _, _, latest := pr.SecurityCounts()
+	if macosKEV != 1 || macosCVEs != 14 || latest != "26.4.1" {
+		t.Fatalf("unexpected SecurityCounts with CLT+KEV: kev=%d cves=%d latest=%q", macosKEV, macosCVEs, latest)
+	}
+}
+
+func TestProjectionEnforcesPure7BitASCIIInvariant(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	rec := &state.RunRecord{
+		RebootNotice: "Restart \x1b[31mnow\x1b[0m \u202e— required · macOS → 26.4",
+		Steps: []state.StepRecord{{
+			ID:        "brew-upgrade",
+			ShortName: "Homebrew \x1b]8;;https://evil.test\x07click\x1b]8;;\x07",
+			DeferredCasks: []state.DeferredCask{{
+				Cask:   "evil\u202ecask",
+				Kind:   "cask",
+				Old:    "1.0",
+				New:    "2.0",
+				Reason: "App running — close first · 1.0 → 2.0\x1b[31m",
+			}},
+			Problems: []state.Problem{{
+				Severity: state.StatusFail,
+				Message:  "Failed \u2028newline \x9bCSI\x07",
+			}},
+		}},
+	}
+	pr := FromRun(rec, nil, now)
+	for i, it := range pr.Items {
+		assertPureASCII(t, "Name", it.Name)
+		assertPureASCII(t, "StepName", it.StepName)
+		assertPureASCII(t, "Reason", it.Reason)
+		assertPureASCII(t, "OldVer", it.OldVer)
+		assertPureASCII(t, "NewVer", it.NewVer)
+		assertPureASCII(t, "SnoozeNote", it.SnoozeNote)
+		if i == 0 && it.Reason == "" {
+			t.Errorf("expected sanitized RebootNotice to remain non-empty")
+		}
+	}
+}

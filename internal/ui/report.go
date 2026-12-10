@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/charmbracelet/lipgloss"
@@ -13,7 +14,8 @@ type ReportOptions struct {
 	Mode     RenderMode
 	Icons    IconMode
 	Full     bool
-	CardMode string // "auto" | "compact" | "full" | "receipt"
+	CardMode string         // "auto" | "compact" | "full" | "receipt"
+	Rules    *state.RuleSet // optional: nil for canonical last-report.md, live rules for interactive/plain terminal
 }
 
 // RenderReport draws the redesigned cohesive Bento summary card (Color, Mono, ASCII, or Markdown).
@@ -22,7 +24,7 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 		rec = &state.RunRecord{}
 	}
 	if opts.Mode == ModeMD {
-		return renderMarkdown(rec)
+		return renderMarkdown(rec, opts.Rules)
 	}
 	w := opts.Width
 	if w <= 0 {
@@ -35,7 +37,7 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 		w = 60
 	}
 	theme := NewThemeWithIcons(opts.Mode, opts.Icons)
-	d := DigestRun(rec)
+	d := DigestRunWithRules(rec, opts.Rules, time.Time{})
 
 	if opts.CardMode == "receipt" {
 		return RenderScrollbackReceipt(rec, d, w, theme) + "\n"
@@ -126,11 +128,11 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 	return strings.Join(sections, "\n") + "\n"
 }
 
-func renderMarkdown(rec *state.RunRecord) string {
+func renderMarkdown(rec *state.RunRecord, rules *state.RuleSet) string {
 	if rec == nil {
 		rec = &state.RunRecord{}
 	}
-	d := DigestRun(rec)
+	d := DigestRunWithRules(rec, rules, time.Time{})
 	var o []string
 	when := rec.Start.Format("Mon 02 Jan 2006 15:04")
 	o = append(o, fmt.Sprintf("# macup %s report · %s", EscapeMarkdown(rec.Version), when), "")

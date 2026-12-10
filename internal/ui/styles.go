@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/charmbracelet/lipgloss"
@@ -584,11 +585,11 @@ func EmitOSCProgress(w io.Writer, stateCode, pct int) {
 // Refuses any URL containing control/escape bytes or non-http/file schemes to prevent OSC 8 breakout.
 func OSCLink(rawURL, label string, mode RenderMode) string {
 	cleanLabel := StripTerminalControl(label)
-	if mode != ModeColor || rawURL == "" || !SupportsOSC() {
+	if mode != ModeColor || rawURL == "" || !SupportsOSC() || !utf8.ValidString(rawURL) {
 		return cleanLabel
 	}
 	for _, r := range rawURL {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		if r <= 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || state.IsUnsafeBidiOrLineSep(r) {
 			return cleanLabel
 		}
 	}

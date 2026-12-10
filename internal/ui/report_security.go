@@ -5,15 +5,22 @@ import (
 	"strings"
 
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 	"github.com/charmbracelet/lipgloss"
 )
 
 func normalizeFormulaKey(name string) string {
-	s := strings.ToLower(strings.TrimSpace(name))
-	if idx := strings.LastIndexByte(s, '/'); idx >= 0 && idx+1 < len(s) {
-		s = s[idx+1:]
+	return triage.NormalizeFormulaKey(name)
+}
+
+func hasNonCLTMacOSUpdate(updates []state.MacOSUpdate) bool {
+	for _, u := range updates {
+		isCLT := u.IsCLT || strings.Contains(strings.ToLower(u.Name+" "+u.Label), "command line tools")
+		if !isCLT {
+			return true
+		}
 	}
-	return s
+	return false
 }
 
 func safeFormulaAdvisoryURL(fv state.FormulaVuln) string {
@@ -409,7 +416,7 @@ func formatStaticSecurityLines(st state.StepRecord, iw int, theme Theme) []strin
 		lines = append(lines, "  "+tag+" "+theme.RedBold.Render(ClipRunes(SanitizeText(msg, ascii), maxInt(12, iw-10), ascii)))
 	}
 
-	if st.MacOSAdvisory != nil && st.MacOSAdvisory.HasKEV() && len(st.MacOSUpdates) == 0 {
+	if st.MacOSAdvisory != nil && st.MacOSAdvisory.HasKEV() && !hasNonCLTMacOSUpdate(st.MacOSUpdates) {
 		tag := "[KEV]"
 		if theme.Mode == ModeColor {
 			tag = theme.RenderPill("KEV", theme.PillSoftDanger)
@@ -446,7 +453,7 @@ func formatMarkdownSecurityLines(st state.StepRecord) []string {
 			EscapeMarkdown(fv.InstalledVer), EscapeMarkdown(fv.FixedInVersion),
 			EscapeMarkdown(fallbackStr(cves, string(fv.MaxSeverity)))))
 	}
-	if st.MacOSAdvisory != nil && st.MacOSAdvisory.HasKEV() && len(st.MacOSUpdates) == 0 {
+	if st.MacOSAdvisory != nil && st.MacOSAdvisory.HasKEV() && !hasNonCLTMacOSUpdate(st.MacOSUpdates) {
 		kevs := strings.Join(st.MacOSAdvisory.ActivelyExploitedCVEs, ", ")
 		out = append(out, fmt.Sprintf("  - `KEV` **macOS %s security advisory**: %s (%s)",
 			EscapeMarkdown(fallbackStr(st.MacOSAdvisory.LatestVersion, "latest")),

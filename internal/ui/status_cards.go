@@ -7,6 +7,7 @@ import (
 
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 )
 
 const rollbackScopeNote = "Homebrew formulae & pure-.app casks; ecosystems self-manage."
@@ -147,84 +148,76 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 		}
 	}
 
+	proj := triage.FromPending(p, in.Rules, now)
+	bd := proj.Breakdown()
+	snoozedN := len(proj.Snoozed())
+	secHigh, macosKEV, _, highFormulae, _, _ := proj.SecurityCounts()
+
 	// Section 2: NEEDS YOUR CALL (omitted if 0 pending and 0 snoozed)
-	if p.TotalPending > 0 || p.SnoozedCount > 0 {
+	if bd.Total > 0 || snoozedN > 0 {
 		if len(lines) > 0 {
 			lines = append(lines, RenderHairline(theme, iw))
 		}
 		lines = append(lines, theme.LaneHdr.Render(IconPrefix(ic.TabAttention, "NEEDS YOUR CALL")))
-		if p.TotalPending == 0 {
+		if bd.Total == 0 {
 			g, gs := theme.StatusGlyph(state.StatusOK)
 			lines = append(lines, "  "+gs.Render(g)+" "+theme.Green.Render("No unsnoozed actions pending"))
 		} else {
 			var parts []string
-			if len(p.OutdatedFormulae) > 0 {
-				parts = append(parts, pluralStr(len(p.OutdatedFormulae), "formula", "formulae"))
+			if bd.Formulae > 0 {
+				parts = append(parts, pluralStr(bd.Formulae, "formula", "formulae"))
 			}
-			if len(p.OutdatedCasks) > 0 {
-				parts = append(parts, pluralStr(len(p.OutdatedCasks), "cask", "casks"))
+			if bd.Casks > 0 {
+				parts = append(parts, pluralStr(bd.Casks, "cask", "casks"))
 			}
-			if p.SparkleUpdates > 0 {
-				parts = append(parts, fmt.Sprintf("%d apps", p.SparkleUpdates))
+			if bd.Apps > 0 {
+				parts = append(parts, fmt.Sprintf("%d apps", bd.Apps))
 			}
-			if p.MacOSUpdates > 0 {
-				parts = append(parts, fmt.Sprintf("%d macOS", p.MacOSUpdates))
+			if bd.MacOS > 0 {
+				parts = append(parts, fmt.Sprintf("%d macOS", bd.MacOS))
 			}
-			if p.CLTUpdates > 0 {
-				parts = append(parts, fmt.Sprintf("%d CLT", p.CLTUpdates))
+			if bd.CLT > 0 {
+				parts = append(parts, fmt.Sprintf("%d CLT", bd.CLT))
 			}
-			if p.DeprecatedCount > 0 {
-				parts = append(parts, fmt.Sprintf("%d deprecated", p.DeprecatedCount))
+			if bd.MAS > 0 {
+				parts = append(parts, fmt.Sprintf("%d App Store", bd.MAS))
 			}
-			known := len(p.OutdatedFormulae) + len(p.OutdatedCasks) + p.SparkleUpdates + p.MacOSUpdates + p.CLTUpdates
-			secExtra := 0
-			if p.Security != nil {
-				if p.MacOSUpdates == 0 && len(p.Security.MacOSKEVs) > 0 {
-					secExtra++
-					parts = append(parts, fmt.Sprintf("%d macOS KEV", len(p.Security.MacOSKEVs)))
-				}
-				outSet := make(map[string]bool, len(p.OutdatedFormulae))
-				for _, f := range p.OutdatedFormulae {
-					outSet[strings.ToLower(f)] = true
-				}
-				pinnedSec := 0
-				for _, f := range p.Security.HighFormulae {
-					if !outSet[strings.ToLower(f)] {
-						pinnedSec++
-					}
-				}
-				if pinnedSec > 0 {
-					secExtra += pinnedSec
-					parts = append(parts, fmt.Sprintf("%d pinned CVE", pinnedSec))
-				}
+			if bd.Deprecated > 0 {
+				parts = append(parts, fmt.Sprintf("%d deprecated", bd.Deprecated))
 			}
-			if extra := p.TotalPending - known - secExtra; extra > 0 {
-				parts = append(parts, fmt.Sprintf("%d App Store/other", extra))
+			if bd.MacOSKEV > 0 {
+				parts = append(parts, fmt.Sprintf("%d macOS KEV", bd.MacOSKEV))
 			}
-			avail := theme.YellowB.Render(fmt.Sprintf("%d available", p.TotalPending))
+			if bd.PinnedCVE > 0 {
+				parts = append(parts, fmt.Sprintf("%d pinned CVE", bd.PinnedCVE))
+			}
+			if bd.Other > 0 {
+				parts = append(parts, fmt.Sprintf("%d App Store/other", bd.Other))
+			}
+			avail := theme.YellowB.Render(fmt.Sprintf("%d available", bd.Total))
 			if len(parts) > 0 {
 				avail += theme.Dim.Render(" (" + strings.Join(parts, ", ") + ")")
 			}
 			lines = append(lines, "  "+TruncateStyled(avail, maxInt(16, iw-2), ascii))
-			if p.Security != nil && (len(p.Security.MacOSKEVs) > 0 || len(p.Security.HighFormulae) > 0) {
+			if macosKEV > 0 || secHigh > 0 {
 				var secParts []string
-				if len(p.Security.MacOSKEVs) > 0 {
-					secParts = append(secParts, fmt.Sprintf("%d macOS KEV", len(p.Security.MacOSKEVs)))
+				if macosKEV > 0 {
+					secParts = append(secParts, fmt.Sprintf("%d macOS KEV", macosKEV))
 				}
-				if len(p.Security.HighFormulae) > 0 {
-					secParts = append(secParts, oneLineItems(maxInt(12, iw-24), p.Security.HighFormulae, ascii))
+				if len(highFormulae) > 0 {
+					secParts = append(secParts, oneLineItems(maxInt(12, iw-24), highFormulae, ascii))
 				}
 				lines = append(lines, "  "+theme.RedBold.Render("Security      ")+theme.Dim.Render(SanitizeText(strings.Join(secParts, " · "), ascii)))
 			}
-			if len(p.MajorBumps) > 0 {
-				lines = append(lines, "  "+theme.YellowB.Render("Major bumps   ")+theme.Dim.Render(oneLineItems(maxInt(16, iw-18), p.MajorBumps, ascii)))
+			if len(bd.MajorBumps) > 0 {
+				lines = append(lines, "  "+theme.YellowB.Render("Major bumps   ")+theme.Dim.Render(oneLineItems(maxInt(16, iw-18), bd.MajorBumps, ascii)))
 			}
-			if len(p.DeferredRunning) > 0 {
-				lines = append(lines, "  "+theme.Yellow.Render("Running apps  ")+theme.Dim.Render(oneLineItems(maxInt(16, iw-18), p.DeferredRunning, ascii)))
+			if len(bd.RunningApps) > 0 {
+				lines = append(lines, "  "+theme.Yellow.Render("Running apps  ")+theme.Dim.Render(oneLineItems(maxInt(16, iw-18), bd.RunningApps, ascii)))
 			}
 		}
-		if p.SnoozedCount > 0 {
-			lines = append(lines, "  "+theme.Subtle.Render(SanitizeText(fmt.Sprintf("· %d snoozed", p.SnoozedCount), ascii)))
+		if snoozedN > 0 {
+			lines = append(lines, "  "+theme.Subtle.Render(SanitizeText(fmt.Sprintf("· %d snoozed", snoozedN), ascii)))
 		}
 	} else {
 		if len(lines) > 0 {
@@ -246,9 +239,9 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 	lines = append(lines, foot)
 
 	bdr, col := theme.Border, theme.BorderFg
-	if p.Security != nil && (len(p.Security.MacOSKEVs) > 0 || len(p.Security.HighFormulae) > 0) {
+	if macosKEV > 0 || secHigh > 0 {
 		bdr, col = theme.BorderDanger, theme.BorderDangC
-	} else if p.LastRollbackNote != "" || p.TotalPending > 0 {
+	} else if p.LastRollbackNote != "" || bd.Total > 0 {
 		bdr, col = theme.BorderWarn, theme.BorderWarnC
 	} else if !p.CheckedAt.IsZero() {
 		bdr, col = theme.BorderOK, theme.BorderOKC

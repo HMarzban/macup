@@ -61,18 +61,19 @@ func (sc *StepContext) NeutralWorkDir() string {
 	return ""
 }
 
-// sanitizeRecordString strips ANSI escape sequences, redacts secrets, and removes
-// remaining C0/DEL/C1 control characters (preserving tabs and newlines).
+// sanitizeRecordString strips ANSI escape sequences, invalid UTF-8, redacts secrets,
+// and removes remaining C0/DEL/C1 control characters plus Bidi/LineSep/BOM runes
+// (preserving tabs and newlines).
 func sanitizeRecordString(s string) string {
 	if s == "" {
 		return ""
 	}
-	s = runner.RedactSecrets(ansi.Strip(s))
+	s = runner.RedactSecrets(strings.ToValidUTF8(ansi.Strip(s), ""))
 	return strings.Map(func(r rune) rune {
 		if r == '\t' || r == '\n' {
 			return r
 		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || state.IsUnsafeBidiOrLineSep(r) {
 			return -1
 		}
 		return r

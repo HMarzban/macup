@@ -12,6 +12,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/HMarzban/macup/internal/state"
 )
 
 // HookPayload carries structured run metrics to post_run / on_failure hooks and webhooks.
@@ -85,9 +87,19 @@ func DetectWebhookFormat(rawURL, configured string) string {
 
 func formatWebhookSummary(p HookPayload) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "macup (%s) on %s: %s — %d change(s) in %ds", p.Event, p.Host, p.Result, p.Changes, p.DurationSec)
+	fmt.Fprintf(&b, "macup (%s) on %s: %s - %d change(s) in %ds",
+		state.SanitizeSingleLine(p.Event),
+		state.SanitizeSingleLine(p.Host),
+		state.SanitizeSingleLine(p.Result),
+		p.Changes, p.DurationSec)
 	if len(p.Failures) > 0 {
-		fmt.Fprintf(&b, " | %d failure(s): %s", len(p.Failures), strings.Join(p.Failures, "; "))
+		cleanF := make([]string, 0, len(p.Failures))
+		for _, f := range p.Failures {
+			if cf := state.SanitizeSingleLine(f); cf != "" {
+				cleanF = append(cleanF, cf)
+			}
+		}
+		fmt.Fprintf(&b, " | %d failure(s): %s", len(p.Failures), strings.Join(cleanF, "; "))
 	} else if len(p.Warnings) > 0 {
 		fmt.Fprintf(&b, " | %d warning(s)", len(p.Warnings))
 	}

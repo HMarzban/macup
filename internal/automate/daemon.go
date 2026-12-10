@@ -448,14 +448,5 @@ func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.D
 }
 
 func toASCIIPlain(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r >= 0x20 && r <= 0x7e {
-			b.WriteRune(r)
-		} else if r == '\t' || r == '\n' || r == '\r' {
-			b.WriteByte(' ')
-		}
-	}
-	return b.String()
+	return state.ToASCIIPlain(s)
 }

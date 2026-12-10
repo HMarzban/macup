@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -244,21 +244,22 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 		}
 	}
 
-	// Build unified prioritized AttentionItems queue and apply active Smart Rules.
+	// Build unified prioritized AttentionItems queue and apply active Smart Rules via internal/triage.
 	d.AttentionItems = buildAttentionItems(rec)
 	for i := range d.AttentionItems {
 		it := &d.AttentionItems[i]
 		if rules != nil && it.RuleKey != "" {
-			it.Policy = rules.PolicyFor(it.RuleKey)
-			if rules.IsSnoozed(it.RuleKey, it.NewVer, now) {
+			keys := []string{it.RuleKey}
+			if it.Kind == AttnSparkle {
+				keys = triage.CanonicalRuleKeys(triage.KindApp, it.AppName, it.HomebrewCask)
+			} else if it.PackageKind != "" && it.PackageName != "" {
+				keys = triage.CanonicalRuleKeys(it.PackageKind, it.PackageName, it.HomebrewCask)
+			}
+			snoozed, note, pol := triage.CheckRule(rules, keys, it.NewVer, now)
+			it.Policy = pol
+			if snoozed {
 				it.Snoozed = true
-				if sr, ok := rules.Snoozes[it.RuleKey]; ok {
-					if sr.IgnoreVersion != "" {
-						it.SnoozeNote = "snoozed until next version (ignoring " + sr.IgnoreVersion + ")"
-					} else if !sr.Until.IsZero() {
-						it.SnoozeNote = "snoozed until " + sr.Until.Format("Mon 02 Jan")
-					}
-				}
+				it.SnoozeNote = note
 			}
 		}
 	}
@@ -570,16 +571,7 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 			if dc.AppName != "" && !strings.EqualFold(dc.AppName, dc.Cask) {
 				label = dc.AppName + " (" + dc.Cask + ")"
 			}
-			isMDM := strings.Contains(strings.ToLower(dc.Reason), "mdm")
-			isBundleMismatch := strings.Contains(strings.ToLower(dc.Reason), "does not match homebrew cask")
-			for _, tag := range dc.RiskTags {
-				if tag == state.TagMDMManaged {
-					isMDM = true
-				}
-				if tag == state.TagBundleIDMismatch {
-					isBundleMismatch = true
-				}
-			}
+			_, isMDM, isBundleMismatch := triage.IsBlockedDeferred(dc)
 			var title string
 			switch {
 			case isBundleMismatch:
@@ -704,21 +696,7 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 }
 
 func classifyProblem(p state.Problem) (teamMismatch, rolledBack bool, errTag string) {
-	low := strings.ToLower(p.Message)
-	teamMismatch = strings.Contains(low, "team-id!") || strings.Contains(low, "teamid") ||
-		strings.Contains(low, "team id") || strings.Contains(low, "signing identity") ||
-		strings.Contains(low, "bundleid") || strings.Contains(low, "bundle id")
-	rolledBack = strings.Contains(low, "rolled back") || strings.Contains(low, "auto-rollback") ||
-		strings.Contains(low, "restored previous") || strings.Contains(low, "restored prior")
-	switch {
-	case strings.Contains(low, "sha256") || strings.Contains(low, "checksum mismatch"):
-		errTag = "sha256!"
-	case strings.Contains(low, "http 403") || strings.Contains(low, "github api 403") || strings.Contains(low, "cloudflare") || strings.Contains(low, "403 forbidden"):
-		errTag = "http 403"
-	case !teamMismatch && (strings.EqualFold(p.Category, "network") || engine.IsNetworkError(p.Message, false)):
-		errTag = "net"
-	}
-	return teamMismatch, rolledBack, errTag
+	return triage.ClassifyProblem(p)
 }
 
 func isNetworkProblem(p state.Problem) bool {
