@@ -418,12 +418,13 @@ func TestSparkleMinOSVersionElectronAndFeedCache(t *testing.T) {
 
 	fcPath := filepath.Join(t.TempDir(), "feeds.json")
 	fc := LoadFeedCache(fcPath)
-	v1, dl1, _, ok1 := fetchSparkleLatestCached(context.Background(), srv.Client(), fc, srv.URL, "15.2")
+	feeds := runner.NewFeedClient(runner.FeedClientOptions{HTTPClient: srv.Client()})
+	v1, dl1, _, ok1 := fetchSparkleLatestCached(context.Background(), feeds, fc, srv.URL, "15.2")
 	if !ok1 || v1 != "4.2.1" || dl1 != "https://example.com/compat.zip" || hits != 1 {
 		t.Fatalf("first fetch = (%q, %q, %v) hits=%d", v1, dl1, ok1, hits)
 	}
 	// Fresh TTL hit -> 0 extra HTTP requests!
-	v2, _, _, ok2 := fetchSparkleLatestCached(context.Background(), srv.Client(), fc, srv.URL, "15.2")
+	v2, _, _, ok2 := fetchSparkleLatestCached(context.Background(), feeds, fc, srv.URL, "15.2")
 	if !ok2 || v2 != "4.2.1" || hits != 1 {
 		t.Fatalf("TTL cache hit should not re-fetch; got (%q, %v) hits=%d", v2, ok2, hits)
 	}
@@ -431,7 +432,7 @@ func TestSparkleMinOSVersionElectronAndFeedCache(t *testing.T) {
 	e, _ := fc.Get(srv.URL)
 	e.CheckedAt = time.Now().Add(-2 * time.Hour)
 	fc.Put(srv.URL, e)
-	v3, _, _, ok3 := fetchSparkleLatestCached(context.Background(), srv.Client(), fc, srv.URL, "15.2")
+	v3, _, _, ok3 := fetchSparkleLatestCached(context.Background(), feeds, fc, srv.URL, "15.2")
 	if !ok3 || v3 != "4.2.1" || hits != 2 {
 		t.Fatalf("304 ETag revalidate failed: got (%q, %v) hits=%d", v3, ok3, hits)
 	}

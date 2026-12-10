@@ -68,9 +68,8 @@ func nvmStep() *engine.Step {
 				return
 			}
 
-			cacheDir := filepath.Join(sc.Config.StateDir, "cache")
 			// Fast path (~150ms HTTP + ETag): avoid spawning bash + sourcing nvm.sh just to check versions!
-			target, ok := FetchLatestNodeVersion(ctx, cacheDir, sc.Config.NodeChannel)
+			target, ok := FetchLatestNodeVersion(ctx, sc.Feeds, sc.Config.NodeChannel)
 			if !ok || target == "" {
 				target = lastNonEmptyLine(sc.Runner.Run(ctx, nvmCmdSpec(sc.Config.NVMDir, nvmSh, remoteCmd, 30*time.Second)).Output)
 			}
@@ -107,7 +106,7 @@ func nvmStep() *engine.Step {
 			if hasTarget && before == target {
 				localNPM := ReadLocalNPMVersion(sc.Config.NVMDir, target)
 				if ab, _ := sc.NetworkAborted(); !ab {
-					if latestNPM, npmOK := FetchLatestNPMVersion(ctx, cacheDir); npmOK && localNPM != "" && localNPM == latestNPM {
+					if latestNPM, npmOK := FetchLatestNPMVersion(ctx, sc.Feeds); npmOK && localNPM != "" && localNPM == latestNPM {
 						sc.OK(fmt.Sprintf("Node %s (default) and npm %s already latest", target, localNPM))
 						sc.AddCurrent("Node (nvm)", target)
 						sc.AddCurrent("npm (nvm)", localNPM)
@@ -159,7 +158,7 @@ func nvmStep() *engine.Step {
 					var latestNPM string
 					var npmOK bool
 					if ab, _ := sc.NetworkAborted(); !ab {
-						latestNPM, npmOK = FetchLatestNPMVersion(ctx, cacheDir)
+						latestNPM, npmOK = FetchLatestNPMVersion(ctx, sc.Feeds)
 					}
 					if localNPM != "" && npmOK && localNPM == latestNPM {
 						sc.OK(fmt.Sprintf("npm for Node %s is %s (latest)", target, localNPM))

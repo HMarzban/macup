@@ -160,6 +160,7 @@ type Options struct {
 	AfterPkgUpgrade    PkgAfterHook
 	Config             *config.Config
 	Runner             runner.Runner
+	Feeds              *runner.FeedClient // optional; lazy-created & closed by Execute honoring ReadOnlyCache
 	Sudo               *runner.SudoManager
 	RunStart           time.Time
 	NetworkGate        *NetworkGate
@@ -276,6 +277,34 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 		}
 	}
 
+	feeds := opts.Feeds
+	if feeds == nil {
+		stateDir := ""
+		if opts.Store != nil && strings.TrimSpace(opts.Store.StateDir) != "" {
+			stateDir = opts.Store.StateDir
+		} else if opts.Config != nil && strings.TrimSpace(opts.Config.StateDir) != "" {
+			stateDir = opts.Config.StateDir
+		}
+		feeds = runner.NewFeedClient(runner.FeedClientOptions{
+			StateDir:  stateDir,
+			ReadOnly:  opts.ReadOnlyCache,
+			UserAgent: "macup/" + config.Version,
+		})
+		defer feeds.CloseIdleConnections()
+	}
+	opts.Feeds = feeds
+
+	onRecovered := opts.OnNetworkRecovered
+	if feeds != nil {
+		prev := onRecovered
+		onRecovered = func() {
+			feeds.CloseIdleConnections()
+			if prev != nil {
+				prev()
+			}
+		}
+	}
+
 	gate := opts.NetworkGate
 	ownsGate := false
 	if gate == nil && opts.Runner != nil && (opts.Config == nil || opts.Config.AutoRetryTransient) {
@@ -296,7 +325,7 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 		gate = NewNetworkGate(ctx, NetworkGateConfig{
 			Probe:        probe,
 			CheckCaptive: opts.CheckCaptive,
-			OnRecovered:  opts.OnNetworkRecovered,
+			OnRecovered:  onRecovered,
 			MaxWait:      maxWait,
 			OnStateChange: func(ns NetworkState) {
 				cp := ns
@@ -555,6 +584,7 @@ func runStep(ctx context.Context, st *Step, rec *state.StepRecord, opts Options,
 	sc := &StepContext{
 		Config:           opts.Config,
 		Runner:           opts.Runner,
+		Feeds:            opts.Feeds,
 		Sudo:             opts.Sudo,
 		Shared:           opts.Shared,
 		Store:            opts.Store,

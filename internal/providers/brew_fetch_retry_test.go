@@ -638,5 +638,6 @@ func TestLocalOnlyStepsAndResetFastHTTPIdleConnections(t *testing.T) {
 			t.Errorf("network step %q must have LocalOnly = false", id)
 		}
 	}
-	ResetFastHTTPIdleConnections()
+	feeds := runner.NewFeedClient(runner.FeedClientOptions{ReadOnly: true})
+	feeds.CloseIdleConnections()
 }

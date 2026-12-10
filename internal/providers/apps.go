@@ -71,10 +71,11 @@ func scanAppBundlesDepth2(dirs []string, fn func(full, base string)) {
 //  3. Zero-network Brew7 JWS offline cask catalog version comparison
 //  4. Classification-only tagging (Squirrel, Setapp, JetBrains Toolbox, none)
 func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config, brew *BrewEnv, checkSparkle bool) []state.UnmanagedApp {
-	return scanUnmanagedApps(ctx, r, cfg, brew, checkSparkle, false)
+	return scanUnmanagedAppsWithFeeds(ctx, r, cfg, brew, checkSparkle, nil)
 }
 
-func scanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config, brew *BrewEnv, checkSparkle, readOnlyCache bool) []state.UnmanagedApp {
+func scanUnmanagedAppsWithFeeds(ctx context.Context, r runner.Runner, cfg *config.Config, brew *BrewEnv, checkSparkle bool, feeds *runner.FeedClient) []state.UnmanagedApp {
+	readOnlyCache := feeds != nil && feeds.ReadOnly()
 	dirs := []string{"/Applications"}
 	home := userHomeDir()
 	if filepath.IsAbs(home) {
@@ -110,7 +111,6 @@ func scanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 	sem := make(chan struct{}, 8)
 
 	var (
-		client           *http.Client
 		noRedirectClient *http.Client
 		feedCache        *FeedCache
 		macosVer         string
@@ -121,11 +121,19 @@ func scanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 			timeoutS = cfg.SparkleTimeoutS
 		}
 		timeoutD := time.Duration(timeoutS) * time.Second
-		client = newSafeExternalHTTPClient(timeoutD, true)
-		defer client.CloseIdleConnections()
+		if feeds == nil {
+			feeds = runner.NewFeedClient(runner.FeedClientOptions{
+				StateDir:  resolveStateDir(nil, cfg),
+				ReadOnly:  readOnlyCache,
+				UserAgent: "macup/" + config.Version,
+				Timeout:   timeoutD,
+			})
+			defer feeds.CloseIdleConnections()
+		}
 		noRedirectClient = newSafeExternalHTTPClient(timeoutD, false)
 		defer noRedirectClient.CloseIdleConnections()
 		feedCache = LoadFeedCache(feedCachePathForConfig(cfg))
+		feedCache.readOnly = readOnlyCache
 		macosVer = currentMacOSVersion(ctx, r)
 	}
 
@@ -199,8 +207,8 @@ func scanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 
 			// Tier 1: Sparkle appcast (HTTPS-only SSRF-guarded, ETag cached + minimumSystemVersion check + DownloadURL/ReleaseNotesURL).
 			if checkSparkle && meta.SUFeedURL != "" && u.Version != "" {
-				if parsedFeed, verr := ValidatePublicHTTPSURL(meta.SUFeedURL); verr == nil {
-					if latest, dlURL, notesURL, ok := fetchSparkleLatestCached(ctx, client, feedCache, parsedFeed.String(), macosVer); ok && latest != "" {
+				if parsedFeed, verr := state.ValidateExternalURL(meta.SUFeedURL, false); verr == nil {
+					if latest, dlURL, notesURL, ok := fetchSparkleLatestCached(ctx, feeds, feedCache, parsedFeed.String(), macosVer); ok && latest != "" {
 						u.Latest = latest
 						u.DownloadURL = dlURL
 						u.ReleaseNotesURL = notesURL
@@ -216,7 +224,7 @@ func scanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 			if checkSparkle && u.Latest == "" && u.Version != "" {
 				if eu, ok := readElectronUpdateConfig(filepath.Join(p, "Contents", "Resources", "app-update.yml")); ok {
 					allowPre := isPrereleaseVersion(u.Version) || strings.Contains(strings.ToLower(u.Name), "beta")
-					if latest, dlURL, ok := fetchElectronLatest(ctx, client, noRedirectClient, feedCache, eu, allowPre); ok && latest != "" {
+					if latest, dlURL, ok := fetchElectronLatest(ctx, feeds, noRedirectClient, feedCache, eu, allowPre); ok && latest != "" {
 						u.Latest = latest
 						u.DownloadURL = dlURL
 						u.UpdateSource = "electron"
@@ -595,7 +603,7 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 				} else {
 					sc.SetActivity("scanning /Applications…")
 				}
-				apps = scanUnmanagedApps(ctx, sc.Runner, sc.Config, brew, checkSparkle, sc.ReadOnlyCache)
+				apps = scanUnmanagedAppsWithFeeds(ctx, sc.Runner, sc.Config, brew, checkSparkle, sc.Feeds)
 			}
 			sc.Shared.SetUnmanagedApps(apps)
 			skippedRemote := aborted && sc.Config.CheckSparkleUpdates && !reusedPlan

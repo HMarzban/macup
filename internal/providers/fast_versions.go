@@ -6,14 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/HMarzban/macup/internal/config"
@@ -21,35 +17,11 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 )
 
-var fastHTTPClient = &http.Client{
-	Timeout: 6 * time.Second,
-	Transport: &http.Transport{
-		TLSClientConfig: runner.TLSConfigWithCorpCA(),
-		Proxy: func(r *http.Request) (*url.URL, error) {
-			return runner.ParseProxyEnvForURL(r.URL)
-		},
-		TLSHandshakeTimeout:   5 * time.Second,
-		ResponseHeaderTimeout: 6 * time.Second,
-		IdleConnTimeout:       30 * time.Second,
-		ForceAttemptHTTP2:     true,
-	},
-	CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 3 {
-			return http.ErrUseLastResponse
-		}
-		if _, err := runner.ValidateExternalURL(req.URL.String(), false); err != nil {
-			return http.ErrUseLastResponse
-		}
-		return nil
-	},
-}
-
-// ResetFastHTTPIdleConnections closes idle keep-alive sockets on fastHTTPClient
-// so retries open fresh connections after a network drop or VPN transition.
-func ResetFastHTTPIdleConnections() {
-	if fastHTTPClient != nil {
-		fastHTTPClient.CloseIdleConnections()
-	}
+func ephemeralReadOnlyFeeds() *runner.FeedClient {
+	return runner.NewFeedClient(runner.FeedClientOptions{
+		ReadOnly:  true,
+		UserAgent: "macup/" + config.Version,
+	})
 }
 
 func offlineReason(captive bool) string {
@@ -152,51 +124,6 @@ func readTrimmed(p string) string {
 	return strings.TrimSpace(string(data))
 }
 
-// fetchWithETag fetches a JSON URL using conditional If-None-Match caching on disk.
-func fetchWithETag(ctx context.Context, rawURL, cacheDir, key string) ([]byte, bool) {
-	var bodyPath, etagPath, savedETag string
-	if cacheDir != "" && key != "" {
-		bodyPath = filepath.Join(cacheDir, key+".json")
-		etagPath = filepath.Join(cacheDir, key+".etag")
-		savedETag = readTrimmed(etagPath)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, false
-	}
-	req.Header.Set("User-Agent", "macup/"+config.Version)
-	req.Header.Set("Accept", "application/json")
-	if savedETag != "" {
-		req.Header.Set("If-None-Match", savedETag)
-	}
-	resp, err := fastHTTPClient.Do(req)
-	if err != nil {
-		return nil, false
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotModified && bodyPath != "" {
-		if data, err := os.ReadFile(bodyPath); err == nil && len(data) > 0 {
-			return data, true
-		}
-		return nil, false
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, false
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024))
-	if err != nil || len(data) == 0 {
-		return nil, false
-	}
-	if bodyPath != "" {
-		_ = state.WriteAtomic(bodyPath, data, 0o600)
-		if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {
-			_ = state.WriteAtomic(etagPath, []byte(etag), 0o600)
-		}
-	}
-	return data, true
-}
-
 func resolveMirrorBaseURL(defaultBase string, envKeys ...string) (base string, custom bool, ok bool) {
 	sawConfigured := false
 	for _, k := range envKeys {
@@ -205,7 +132,7 @@ func resolveMirrorBaseURL(defaultBase string, envKeys ...string) (base string, c
 			continue
 		}
 		sawConfigured = true
-		u, err := runner.ValidateExternalURL(raw, false)
+		u, err := state.ValidateExternalURL(raw, false)
 		if err != nil || u.RawQuery != "" || u.Fragment != "" {
 			continue
 		}
@@ -228,17 +155,27 @@ func mirrorCacheKey(baseKey, mirrorBase string, custom bool) string {
 // FetchLatestNodeVersion resolves the latest Node LTS or current version directly via
 // https://nodejs.org/dist/index.json (or NVM_NODEJS_ORG_MIRROR / FNM_NODE_DIST_MIRROR
 // when set to a valid external HTTPS URL) with ETag caching (~150ms vs ~6s spawning nvm.sh).
-func FetchLatestNodeVersion(ctx context.Context, cacheDir, channel string) (string, bool) {
+func FetchLatestNodeVersion(ctx context.Context, feeds *runner.FeedClient, channel string) (string, bool) {
 	base, custom, ok := resolveMirrorBaseURL("https://nodejs.org/dist", "NVM_NODEJS_ORG_MIRROR", "FNM_NODE_DIST_MIRROR")
 	if !ok {
 		return "", false
 	}
+	if feeds == nil {
+		feeds = ephemeralReadOnlyFeeds()
+		defer feeds.CloseIdleConnections()
+	}
 	key := mirrorCacheKey("node_index", base, custom)
-	data, ok := fetchWithETag(ctx, base+"/index.json", cacheDir, key)
-	if !ok {
+	res, err := feeds.FetchCached(ctx, runner.CachedFetchRequest{
+		URL:             base + "/index.json",
+		RelCachePath:    "cache/" + key + ".json",
+		Accept:          "application/json",
+		MaxWireBytes:    4 * 1024 * 1024,
+		MaxDecodedBytes: 8 * 1024 * 1024,
+	})
+	if err != nil || len(res.Body) == 0 {
 		return "", false
 	}
-	return ParseNodeIndexVersion(data, channel)
+	return ParseNodeIndexVersion(res.Body, channel)
 }
 
 // ParseNodeIndexVersion extracts the newest Node version for "lts" or "current" from index.json.
@@ -264,14 +201,14 @@ func ParseNodeIndexVersion(data []byte, channel string) (string, bool) {
 }
 
 // FetchLatestNPMVersion queries registry.npmjs.org/npm/latest with ETag caching (~120ms).
-func FetchLatestNPMVersion(ctx context.Context, cacheDir string) (string, bool) {
-	return FetchLatestNPMPackageVersion(ctx, cacheDir, "npm")
+func FetchLatestNPMVersion(ctx context.Context, feeds *runner.FeedClient) (string, bool) {
+	return FetchLatestNPMPackageVersion(ctx, feeds, "npm")
 }
 
 // FetchLatestNPMPackageVersion queries registry.npmjs.org/<pkg>/latest (or
 // NPM_CONFIG_REGISTRY / npm_config_registry when set to a valid external HTTPS URL)
 // with ETag caching (~120ms).
-func FetchLatestNPMPackageVersion(ctx context.Context, cacheDir, pkg string) (string, bool) {
+func FetchLatestNPMPackageVersion(ctx context.Context, feeds *runner.FeedClient, pkg string) (string, bool) {
 	pkg = strings.TrimSpace(pkg)
 	if pkg == "" || strings.HasPrefix(pkg, "/") || strings.Contains(pkg, "..") || strings.ContainsAny(pkg, " \t\r\n?#") {
 		return "", false
@@ -280,15 +217,25 @@ func FetchLatestNPMPackageVersion(ctx context.Context, cacheDir, pkg string) (st
 	if !ok {
 		return "", false
 	}
+	if feeds == nil {
+		feeds = ephemeralReadOnlyFeeds()
+		defer feeds.CloseIdleConnections()
+	}
 	safeKey := mirrorCacheKey("npm_"+strings.NewReplacer("/", "_", "@", "", ".", "_").Replace(pkg), base, custom)
-	data, ok := fetchWithETag(ctx, base+"/"+pkg+"/latest", cacheDir, safeKey)
-	if !ok {
+	res, err := feeds.FetchCached(ctx, runner.CachedFetchRequest{
+		URL:             base + "/" + pkg + "/latest",
+		RelCachePath:    "cache/" + safeKey + ".json",
+		Accept:          "application/json",
+		MaxWireBytes:    512 * 1024,
+		MaxDecodedBytes: 1024 * 1024,
+	})
+	if err != nil || len(res.Body) == 0 {
 		return "", false
 	}
 	var doc struct {
 		Version string `json:"version"`
 	}
-	if json.Unmarshal(data, &doc) != nil || strings.TrimSpace(doc.Version) == "" {
+	if json.Unmarshal(res.Body, &doc) != nil || strings.TrimSpace(doc.Version) == "" {
 		return "", false
 	}
 	return strings.TrimSpace(doc.Version), true
@@ -296,33 +243,29 @@ func FetchLatestNPMPackageVersion(ctx context.Context, cacheDir, pkg string) (st
 
 // FetchGoLatestVersion checks proxy.golang.org/<escapedMod>/@latest in ~150ms,
 // returning ("", false) for private modules or network failures so callers safely fall back.
-func FetchGoLatestVersion(ctx context.Context, modPath, goPrivate string) (string, bool) {
+func FetchGoLatestVersion(ctx context.Context, feeds *runner.FeedClient, modPath, goPrivate string) (string, bool) {
 	if !IsValidGoModulePath(modPath) || MatchGoPrivatePatterns(modPath, goPrivate) {
 		return "", false
 	}
+	if feeds == nil {
+		feeds = ephemeralReadOnlyFeeds()
+		defer feeds.CloseIdleConnections()
+	}
 	escaped := escapeGoModulePath(modPath)
 	reqURL := fmt.Sprintf("https://proxy.golang.org/%s/@latest", escaped)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-	if err != nil {
-		return "", false
-	}
-	req.Header.Set("User-Agent", "macup/"+config.Version)
-	resp, err := fastHTTPClient.Do(req)
-	if err != nil {
-		return "", false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", false
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-	if err != nil {
+	resp, err := feeds.GetBounded(ctx, runner.BoundedGetRequest{
+		URL:             reqURL,
+		Accept:          "application/json",
+		MaxWireBytes:    64 * 1024,
+		MaxDecodedBytes: 64 * 1024,
+	})
+	if err != nil || resp.StatusCode != 200 {
 		return "", false
 	}
 	var info struct {
 		Version string `json:"Version"`
 	}
-	if json.Unmarshal(body, &info) != nil || strings.TrimSpace(info.Version) == "" {
+	if json.Unmarshal(resp.Body, &info) != nil || strings.TrimSpace(info.Version) == "" {
 		return "", false
 	}
 	return strings.TrimSpace(info.Version), true

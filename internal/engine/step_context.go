@@ -20,6 +20,7 @@ import (
 type StepContext struct {
 	Config           *config.Config
 	Runner           runner.Runner
+	Feeds            *runner.FeedClient
 	Sudo             *runner.SudoManager
 	Shared           *SharedState
 	Store            *state.Store

@@ -3,18 +3,190 @@ package providers
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 )
+
+const feedCacheTTL = 60 * time.Minute
+
+// FeedCacheEntry persists conditional HTTP validators and parsed latest version metadata
+// for Sparkle appcasts and Electron update manifests.
+type FeedCacheEntry struct {
+	ETag            string    `json:"etag,omitempty"`
+	LastModified    string    `json:"last_modified,omitempty"`
+	Latest          string    `json:"latest,omitempty"`
+	DownloadURL     string    `json:"download_url,omitempty"`
+	ReleaseNotesURL string    `json:"release_notes_url,omitempty"`
+	CheckedAt       time.Time `json:"checked_at"`
+}
+
+// FeedCache manages ~/.local/share/macup/cache/feeds.json safely across concurrent goroutines
+// (load-once / save-once across 8 concurrent app-audit workers, root-confined safe I/O).
+type FeedCache struct {
+	mu       sync.Mutex
+	path     string
+	readOnly bool
+	entries  map[string]FeedCacheEntry
+	dirty    bool
+}
+
+// LoadFeedCache reads feeds.json safely via state.ReadSafeFile (returning an empty cache if absent).
+func LoadFeedCache(cachePath string) *FeedCache {
+	fc := &FeedCache{
+		path:    cachePath,
+		entries: make(map[string]FeedCacheEntry),
+	}
+	if cachePath == "" {
+		return fc
+	}
+	data, err := state.ReadSafeFile(filepath.Dir(cachePath), filepath.Base(cachePath), 4*1024*1024)
+	if err != nil {
+		return fc
+	}
+	var parsed map[string]FeedCacheEntry
+	if json.Unmarshal(data, &parsed) == nil && parsed != nil {
+		fc.entries = parsed
+	}
+	return fc
+}
+
+// GetFresh returns a cached entry if it is newer than ttl.
+func (fc *FeedCache) GetFresh(rawURL string, now time.Time, ttl time.Duration) (FeedCacheEntry, bool) {
+	if fc == nil {
+		return FeedCacheEntry{}, false
+	}
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	e, ok := fc.entries[rawURL]
+	if !ok || e.CheckedAt.IsZero() || e.Latest == "" {
+		return FeedCacheEntry{}, false
+	}
+	if age := now.Sub(e.CheckedAt); age < 0 || age > ttl {
+		return FeedCacheEntry{}, false
+	}
+	return e, true
+}
+
+// Get returns any stored entry for conditional ETag / Last-Modified headers.
+func (fc *FeedCache) Get(rawURL string) (FeedCacheEntry, bool) {
+	if fc == nil {
+		return FeedCacheEntry{}, false
+	}
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	e, ok := fc.entries[rawURL]
+	return e, ok
+}
+
+// Put stores an updated entry and marks the cache dirty.
+func (fc *FeedCache) Put(rawURL string, e FeedCacheEntry) {
+	if fc == nil || rawURL == "" {
+		return
+	}
+	fc.mu.Lock()
+	fc.entries[rawURL] = e
+	fc.dirty = true
+	fc.mu.Unlock()
+}
+
+// Save atomically persists feeds.json via state.WriteSafeAtomic (0600), pruning entries older than 30 days.
+func (fc *FeedCache) Save() error {
+	if fc == nil || fc.readOnly || fc.path == "" {
+		return nil
+	}
+	fc.mu.Lock()
+	if !fc.dirty {
+		fc.mu.Unlock()
+		return nil
+	}
+	cutoff := time.Now().Add(-30 * 24 * time.Hour)
+	clean := make(map[string]FeedCacheEntry, len(fc.entries))
+	for k, v := range fc.entries {
+		if !v.CheckedAt.IsZero() && v.CheckedAt.After(cutoff) {
+			clean[k] = v
+		}
+	}
+	fc.dirty = false
+	fc.mu.Unlock()
+
+	data, err := json.MarshalIndent(clean, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return state.WriteSafeAtomic(filepath.Dir(fc.path), filepath.Base(fc.path), data, 0o600)
+}
+
+func feedCachePathForConfig(cfg *config.Config) string {
+	if cfg == nil || strings.TrimSpace(cfg.StateDir) == "" {
+		return ""
+	}
+	return filepath.Join(cfg.StateDir, "cache", "feeds.json")
+}
+
+func fetchCachedFeedMeta(
+	ctx context.Context,
+	feeds *runner.FeedClient,
+	fc *FeedCache,
+	rawURL string,
+	maxWireBytes, maxDecodedBytes int64,
+	parse func(body []byte) (latest, downloadURL, releaseNotesURL string),
+) (latest, downloadURL, releaseNotesURL string, ok bool) {
+	now := feeds.Now()
+	if e, fresh := fc.GetFresh(rawURL, now, feedCacheTTL); fresh {
+		return e.Latest, e.DownloadURL, e.ReleaseNotesURL, true
+	}
+
+	req := runner.BoundedGetRequest{
+		URL:             rawURL,
+		MaxWireBytes:    maxWireBytes,
+		MaxDecodedBytes: maxDecodedBytes,
+	}
+	prev, hasPrev := fc.Get(rawURL)
+	if hasPrev {
+		req.IfNoneMatch = prev.ETag
+		req.IfModifiedSince = prev.LastModified
+	}
+
+	resp, err := feeds.GetBounded(ctx, req)
+	if err != nil {
+		return "", "", "", false
+	}
+	if resp.NotModified && hasPrev && prev.Latest != "" {
+		prev.CheckedAt = now
+		fc.Put(rawURL, prev)
+		return prev.Latest, prev.DownloadURL, prev.ReleaseNotesURL, true
+	}
+	if len(resp.Body) == 0 {
+		return "", "", "", false
+	}
+	ver, dl, notesURL := parse(resp.Body)
+	if ver == "" {
+		return "", "", "", false
+	}
+	fc.Put(rawURL, FeedCacheEntry{
+		ETag:            resp.ETag,
+		LastModified:    resp.LastModified,
+		Latest:          ver,
+		DownloadURL:     dl,
+		ReleaseNotesURL: notesURL,
+		CheckedAt:       now,
+	})
+	return ver, dl, notesURL, true
+}
 
 func isPrereleaseVersion(v string) bool {
 	low := strings.ToLower(v)
@@ -92,7 +264,8 @@ func ParseElectronUpdateYML(src string) (electronUpdateConfig, bool) {
 
 func fetchElectronLatest(
 	ctx context.Context,
-	client, noRedirectClient *http.Client,
+	feeds *runner.FeedClient,
+	noRedirectClient *http.Client,
 	fc *FeedCache,
 	eu electronUpdateConfig,
 	allowPrerelease bool,
@@ -103,7 +276,7 @@ func fetchElectronLatest(
 			return "", "", false
 		}
 		relURL := fmt.Sprintf("https://github.com/%s/%s/releases/latest", eu.Owner, eu.Repo)
-		now := time.Now()
+		now := feeds.Now()
 		if e, fresh := fc.GetFresh(relURL, now, feedCacheTTL); fresh {
 			return e.Latest, e.DownloadURL, true
 		}
@@ -123,7 +296,7 @@ func fetchElectronLatest(
 			return "", "", false
 		}
 		safeLoc := ""
-		if parsedLoc, lerr := ValidatePublicHTTPSURL(loc); lerr == nil && strings.EqualFold(parsedLoc.Hostname(), "github.com") {
+		if parsedLoc, lerr := state.ValidateExternalURL(loc, false); lerr == nil && strings.EqualFold(parsedLoc.Hostname(), "github.com") {
 			safeLoc = parsedLoc.String()
 		}
 		ver := strings.TrimPrefix(tag, "v")
@@ -132,7 +305,7 @@ func fetchElectronLatest(
 	}
 
 	if eu.Provider == "generic" {
-		parsedBase, verr := ValidatePublicHTTPSURL(eu.URL)
+		parsedBase, verr := state.ValidateExternalURL(eu.URL, false)
 		if verr != nil {
 			return "", "", false
 		}
@@ -144,12 +317,12 @@ func fetchElectronLatest(
 			fileName = eu.Channel + "-mac.yml"
 		}
 		ymlURL := strings.TrimRight(parsedBase.String(), "/") + "/" + fileName
-		ver, dl, ok := fetchCachedURL(ctx, client, fc, ymlURL, ua, 256*1024, func(body []byte) (string, string) {
+		ver, dl, _, ok := fetchCachedFeedMeta(ctx, feeds, fc, ymlURL, 256*1024, 256*1024, func(body []byte) (string, string, string) {
 			v := ParseElectronLatestMacYML(string(body))
 			if v == "" || (!allowPrerelease && isPrereleaseVersion(v)) {
-				return "", ""
+				return "", "", ""
 			}
-			return v, ymlURL
+			return v, ymlURL, ""
 		})
 		return ver, dl, ok
 	}
@@ -420,9 +593,8 @@ func parseSparkleFeedMeta(xmlData []byte, macosVer string) (version, downloadURL
 	return version, downloadURL, releaseNotesURL
 }
 
-func fetchSparkleLatestCached(ctx context.Context, client *http.Client, fc *FeedCache, feedURL, macosVer string) (string, string, string, bool) {
-	ua := "macup/" + config.Version + " Sparkle"
-	return fetchCachedFeedMeta(ctx, client, fc, feedURL, ua, 2*1024*1024, func(body []byte) (string, string, string) {
+func fetchSparkleLatestCached(ctx context.Context, feeds *runner.FeedClient, fc *FeedCache, feedURL, macosVer string) (string, string, string, bool) {
+	return fetchCachedFeedMeta(ctx, feeds, fc, feedURL, 2*1024*1024, 4*1024*1024, func(body []byte) (string, string, string) {
 		return parseSparkleFeedMeta(body, macosVer)
 	})
 }

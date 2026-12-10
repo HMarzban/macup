@@ -139,7 +139,7 @@ func VerifyMachOFile(path string) (missing []string, isMachO bool, err error) {
 	}()
 
 	const maxMachOBytes = 512 * 1024 * 1024
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, false, err
 	}

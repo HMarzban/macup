@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 )
 
@@ -259,20 +260,14 @@ func TestSparkleMultiLocaleAndLinkCache(t *testing.T) {
 
 	// Verify Source A link fetch + cache + ETag 304 + non-text rejection + SSRF rejection.
 	stateDir := t.TempDir()
-	cfg := &config.Config{StateDir: stateDir}
 	var hits atomic.Int32
 	var forceOffline atomic.Bool
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 
-	origClient := notesClientFactory
-	origNow := notesNowFunc
-	defer func() {
-		notesClientFactory = origClient
-		notesNowFunc = origNow
-	}()
-	notesNowFunc = func() time.Time { return now }
-	notesClientFactory = func() *http.Client {
-		return &http.Client{
+	feeds := runner.NewFeedClient(runner.FeedClientOptions{
+		StateDir: stateDir,
+		Now:      func() time.Time { return now },
+		HTTPClient: &http.Client{
 			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				hits.Add(1)
 				if forceOffline.Load() {
@@ -299,8 +294,8 @@ func TestSparkleMultiLocaleAndLinkCache(t *testing.T) {
 					return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
 				}
 			}),
-		}
-	}
+		},
+	})
 
 	req := state.ReleaseNoteRequest{
 		Kind:            "app",
@@ -309,7 +304,7 @@ func TestSparkleMultiLocaleAndLinkCache(t *testing.T) {
 		NewVersion:      "3.1.0",
 		ReleaseNotesURL: "https://updates.example.com/en.html",
 	}
-	res1 := FetchReleaseNotes(context.Background(), cfg, req)
+	res1 := fetchReleaseNotesWithClient(context.Background(), feeds, defaultNotesGitHubBaseURL, req)
 	if res1.Status != state.NotesStatusOK || res1.Source != state.NotesSourceSparkleLink || res1.FromCache || hits.Load() != 1 {
 		t.Fatalf("first Sparkle link fetch unexpected: %+v hits=%d", res1, hits.Load())
 	}
@@ -318,14 +313,14 @@ func TestSparkleMultiLocaleAndLinkCache(t *testing.T) {
 	}
 
 	// Second call within 24h TTL -> zero HTTP calls.
-	res2 := FetchReleaseNotes(context.Background(), cfg, req)
+	res2 := fetchReleaseNotesWithClient(context.Background(), feeds, defaultNotesGitHubBaseURL, req)
 	if !res2.FromCache || hits.Load() != 1 {
 		t.Fatalf("expected fresh cache hit, got FromCache=%v hits=%d", res2.FromCache, hits.Load())
 	}
 
 	// Expire TTL -> ETag 304 revalidates!
 	now = now.Add(25 * time.Hour)
-	res3 := FetchReleaseNotes(context.Background(), cfg, req)
+	res3 := fetchReleaseNotesWithClient(context.Background(), feeds, defaultNotesGitHubBaseURL, req)
 	if res3.Status != state.NotesStatusOK || !res3.FromCache || res3.StaleOffline || hits.Load() != 2 {
 		t.Fatalf("expected 304 revalidation: %+v hits=%d", res3, hits.Load())
 	}
@@ -333,14 +328,14 @@ func TestSparkleMultiLocaleAndLinkCache(t *testing.T) {
 	// Expire TTL again + network offline -> serves stale cached notes!
 	now = now.Add(25 * time.Hour)
 	forceOffline.Store(true)
-	res4 := FetchReleaseNotes(context.Background(), cfg, req)
+	res4 := fetchReleaseNotesWithClient(context.Background(), feeds, defaultNotesGitHubBaseURL, req)
 	if res4.Status != state.NotesStatusOK || !res4.StaleOffline {
 		t.Fatalf("expected stale offline fallback, got %+v", res4)
 	}
 	forceOffline.Store(false)
 
 	// Inline Sparkle appcast prefers xml:lang="en".
-	inlineRes := FetchReleaseNotes(context.Background(), cfg, state.ReleaseNoteRequest{
+	inlineRes := fetchReleaseNotesWithClient(context.Background(), feeds, defaultNotesGitHubBaseURL, state.ReleaseNoteRequest{
 		Kind:       "app",
 		Name:       "Raycast",
 		OldVersion: "3.0.0",
@@ -356,7 +351,7 @@ func TestSparkleMultiLocaleAndLinkCache(t *testing.T) {
 
 	// Non-text binary content-type and SSRF loopback/metadata URLs fall back cleanly without fetching unsafe URLs.
 	beforeHits := hits.Load()
-	ssrfRes := FetchReleaseNotes(context.Background(), cfg, state.ReleaseNoteRequest{
+	ssrfRes := fetchReleaseNotesWithClient(context.Background(), feeds, defaultNotesGitHubBaseURL, state.ReleaseNoteRequest{
 		Kind:            "app",
 		Name:            "BadApp",
 		ReleaseNotesURL: "https://169.254.169.254/latest/meta-data/",
@@ -364,7 +359,7 @@ func TestSparkleMultiLocaleAndLinkCache(t *testing.T) {
 	if ssrfRes.Status != state.NotesStatusFallback || hits.Load() != beforeHits {
 		t.Fatalf("SSRF URL should not trigger HTTP call: status=%v hits=%d->%d", ssrfRes.Status, beforeHits, hits.Load())
 	}
-	binRes := FetchReleaseNotes(context.Background(), cfg, state.ReleaseNoteRequest{
+	binRes := fetchReleaseNotesWithClient(context.Background(), feeds, defaultNotesGitHubBaseURL, state.ReleaseNoteRequest{
 		Kind:            "app",
 		Name:            "BinApp",
 		ReleaseNotesURL: "https://updates.example.com/binary.bin",
@@ -405,20 +400,12 @@ func TestFetchReleaseNotesGitHubAtomCacheSymlinkAndCancel(t *testing.T) {
 	defer srv.Close()
 
 	stateDir := t.TempDir()
-	cfg := &config.Config{StateDir: stateDir}
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-
-	origClient := notesClientFactory
-	origBase := notesGitHubBaseURL
-	origNow := notesNowFunc
-	defer func() {
-		notesClientFactory = origClient
-		notesGitHubBaseURL = origBase
-		notesNowFunc = origNow
-	}()
-	notesClientFactory = func() *http.Client { return srv.Client() }
-	notesGitHubBaseURL = srv.URL
-	notesNowFunc = func() time.Time { return now }
+	feeds := runner.NewFeedClient(runner.FeedClientOptions{
+		StateDir:   stateDir,
+		HTTPClient: srv.Client(),
+		Now:        func() time.Time { return now },
+	})
 
 	req := state.ReleaseNoteRequest{
 		Kind:        "formula",
@@ -427,7 +414,7 @@ func TestFetchReleaseNotesGitHubAtomCacheSymlinkAndCancel(t *testing.T) {
 		NewVersion:  "1.5.0",
 		HomepageURL: "https://github.com/acme/tool",
 	}
-	r1 := FetchReleaseNotes(context.Background(), cfg, req)
+	r1 := fetchReleaseNotesWithClient(context.Background(), feeds, srv.URL, req)
 	if r1.Status != state.NotesStatusOK || r1.Source != state.NotesSourceGitHubAtom || r1.FromCache || hits.Load() != 1 {
 		t.Fatalf("first atom fetch failed: %+v hits=%d", r1, hits.Load())
 	}
@@ -437,14 +424,14 @@ func TestFetchReleaseNotesGitHubAtomCacheSymlinkAndCancel(t *testing.T) {
 	}
 
 	// Fresh cache hit (0 HTTP hits).
-	r2 := FetchReleaseNotes(context.Background(), cfg, req)
+	r2 := fetchReleaseNotesWithClient(context.Background(), feeds, srv.URL, req)
 	if !r2.FromCache || hits.Load() != 1 {
 		t.Fatalf("expected atom cache hit, got FromCache=%v hits=%d", r2.FromCache, hits.Load())
 	}
 
 	// Expired + 304 Not Modified.
 	now = now.Add(25 * time.Hour)
-	r3 := FetchReleaseNotes(context.Background(), cfg, req)
+	r3 := fetchReleaseNotesWithClient(context.Background(), feeds, srv.URL, req)
 	if r3.Status != state.NotesStatusOK || !r3.FromCache || hits.Load() != 2 {
 		t.Fatalf("expected atom 304 hit, got %+v hits=%d", r3, hits.Load())
 	}
@@ -452,14 +439,14 @@ func TestFetchReleaseNotesGitHubAtomCacheSymlinkAndCancel(t *testing.T) {
 	// Expired + 503 serves stale cache.
 	now = now.Add(25 * time.Hour)
 	force500.Store(true)
-	r4 := FetchReleaseNotes(context.Background(), cfg, req)
+	r4 := fetchReleaseNotesWithClient(context.Background(), feeds, srv.URL, req)
 	if r4.Status != state.NotesStatusOK || !r4.StaleOffline {
 		t.Fatalf("expected stale cache on 503, got %+v", r4)
 	}
 	force500.Store(false)
 
 	// Unmatched tag falls back gracefully to GitHub releases URL.
-	rMiss := FetchReleaseNotes(context.Background(), cfg, state.ReleaseNoteRequest{
+	rMiss := fetchReleaseNotesWithClient(context.Background(), feeds, srv.URL, state.ReleaseNoteRequest{
 		Kind:        "formula",
 		Name:        "tool",
 		OldVersion:  "9.0.0",

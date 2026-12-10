@@ -5,13 +5,10 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/HMarzban/macup/internal/state"
@@ -375,10 +372,8 @@ func loadNotesCacheEntry(stateDir, key string) (notesCacheEntry, bool) {
 	if stateDir == "" {
 		return notesCacheEntry{}, false
 	}
-	notesCacheMu.Lock()
-	defer notesCacheMu.Unlock()
-	raw, ok := readSafeCacheFile(stateDir, "cache/release-notes.json", notesCacheMaxBytes)
-	if !ok {
+	raw, err := state.ReadSafeFile(stateDir, "cache/release-notes.json", notesCacheMaxBytes)
+	if err != nil {
 		return notesCacheEntry{}, false
 	}
 	var m map[string]notesCacheEntry
@@ -393,56 +388,38 @@ func saveNotesCacheEntry(stateDir, key string, entry notesCacheEntry, now time.T
 	if stateDir == "" || key == "" {
 		return
 	}
-	notesCacheMu.Lock()
-	defer notesCacheMu.Unlock()
-
-	cacheDir := filepath.Join(stateDir, "cache")
-	if st, err := os.Lstat(cacheDir); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
-			return
+	_ = state.WithLockFile(stateDir, "cache/release-notes.lock", func() error {
+		m := make(map[string]notesCacheEntry)
+		if raw, err := state.ReadSafeFile(stateDir, "cache/release-notes.json", notesCacheMaxBytes); err == nil {
+			_ = json.Unmarshal(raw, &m)
 		}
-	} else if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		return
-	}
+		m[key] = entry
 
-	lockPath := filepath.Join(cacheDir, "release-notes.lock")
-	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
-	if err == nil {
-		_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_EX)
-		defer func() {
-			_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
-			_ = lf.Close()
-		}()
-	}
-
-	m := make(map[string]notesCacheEntry)
-	if raw, ok := readSafeCacheFile(stateDir, "cache/release-notes.json", notesCacheMaxBytes); ok {
-		_ = json.Unmarshal(raw, &m)
-	}
-	m[key] = entry
-
-	// Prune >7d entries and cap at notesCacheMaxItems (oldest FetchedAt evicted first).
-	cutoff := now.Add(-notesCachePruneAge)
-	type kv struct {
-		k string
-		v notesCacheEntry
-	}
-	var kept []kv
-	for k, v := range m {
-		if !v.FetchedAt.IsZero() && v.FetchedAt.After(cutoff) {
-			kept = append(kept, kv{k: k, v: v})
+		// Prune >7d entries and cap at notesCacheMaxItems (oldest FetchedAt evicted first).
+		cutoff := now.Add(-notesCachePruneAge)
+		type kv struct {
+			k string
+			v notesCacheEntry
 		}
-	}
-	if len(kept) > notesCacheMaxItems {
-		sort.Slice(kept, func(i, j int) bool { return kept[i].v.FetchedAt.After(kept[j].v.FetchedAt) })
-		kept = kept[:notesCacheMaxItems]
-	}
-	pruned := make(map[string]notesCacheEntry, len(kept))
-	for _, it := range kept {
-		pruned[it.k] = it.v
-	}
-	if data, err := json.MarshalIndent(pruned, "", "  "); err == nil {
+		var kept []kv
+		for k, v := range m {
+			if !v.FetchedAt.IsZero() && v.FetchedAt.After(cutoff) {
+				kept = append(kept, kv{k: k, v: v})
+			}
+		}
+		if len(kept) > notesCacheMaxItems {
+			sort.Slice(kept, func(i, j int) bool { return kept[i].v.FetchedAt.After(kept[j].v.FetchedAt) })
+			kept = kept[:notesCacheMaxItems]
+		}
+		pruned := make(map[string]notesCacheEntry, len(kept))
+		for _, it := range kept {
+			pruned[it.k] = it.v
+		}
+		data, err := json.MarshalIndent(pruned, "", "  ")
+		if err != nil {
+			return err
+		}
 		data = append(data, '\n')
-		_ = state.WriteAtomic(filepath.Join(cacheDir, "release-notes.json"), data, 0o600)
-	}
+		return state.WriteSafeAtomic(stateDir, "cache/release-notes.json", data, 0o600)
+	})
 }

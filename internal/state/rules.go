@@ -236,5 +236,5 @@ func (s *Store) SaveRules(r *RuleSet) error {
 		return err
 	}
 	data = append(data, '\n')
-	return WriteAtomic(s.RulesPath(), data, 0o644)
+	return WriteAtomic(s.RulesPath(), data, 0o600)
 }

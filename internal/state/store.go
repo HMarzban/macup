@@ -424,42 +424,11 @@ func (s *Store) loadLegacyHistoryTSV() map[string]int {
 }
 
 func WriteAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+	clean := filepath.Clean(strings.TrimSpace(path))
+	if clean == "" || clean == "." {
+		return fmt.Errorf("empty atomic write path")
 	}
-	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	closed, committed := false, false
-	defer func() {
-		if !closed {
-			_ = f.Close()
-		}
-		if !committed {
-			_ = os.Remove(tmp)
-		}
-	}()
-	if _, err := f.Write(data); err != nil {
-		return err
-	}
-	if err := f.Chmod(perm); err != nil {
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		return err
-	}
-	closed = true
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	committed = true
-	return nil
+	return WriteSafeAtomic(filepath.Dir(clean), filepath.Base(clean), data, perm)
 }
 
 // ShortPath replaces $HOME prefix with ~ for display.

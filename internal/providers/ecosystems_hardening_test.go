@@ -351,13 +351,14 @@ func makeFakeVersionedGoBinary(t *testing.T, dst string) {
 }
 
 func TestDirectHTTPShortCircuitWhenNetworkAborted(t *testing.T) {
-	origClient := fastHTTPClient
 	var httpCalls atomic.Int32
-	fastHTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		httpCalls.Add(1)
-		return nil, errors.New("unexpected remote HTTP call: " + req.URL.String())
-	})}
-	t.Cleanup(func() { fastHTTPClient = origClient })
+	denyFeeds := runner.NewFeedClient(runner.FeedClientOptions{
+		ReadOnly: true,
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			httpCalls.Add(1)
+			return nil, errors.New("unexpected remote HTTP call: " + req.URL.String())
+		})},
+	})
 
 	runAborted := func(t *testing.T, step *engine.Step, cfg *config.Config, r runner.Runner, dryRun, captive bool) state.StepRecord {
 		t.Helper()
@@ -367,6 +368,7 @@ func TestDirectHTTPShortCircuitWhenNetworkAborted(t *testing.T) {
 			Steps:  []*engine.Step{step},
 			Config: cfg,
 			Runner: r,
+			Feeds:  denyFeeds,
 			Shared: shared,
 			DryRun: dryRun,
 		}).Steps[0]

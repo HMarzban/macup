@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/HMarzban/macup/internal/state"
 )
 
 const maxCorpCABytes = 4 << 20 // 4 MiB cap on corporate CA bundle files
@@ -71,47 +73,8 @@ func isLoopbackHostName(host string) bool {
 }
 
 // IsPublicIP reports whether ip is a globally routable public unicast IP address.
-// It rejects loopback, private RFC1918/ULA, link-local, multicast, unspecified,
-// CGNAT (100.64.0.0/10), 0.0.0.0/8, 192.0.0.0/24, 198.18.0.0/15, reserved 240.0.0.0/4,
-// and IPv4-mapped IPv6 addresses resolving to any non-public IPv4 range.
 func IsPublicIP(ip net.IP) bool {
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return false
-	}
-	addr = addr.Unmap()
-	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
-		return false
-	}
-	if addr.Is4() {
-		v4 := addr.As4()
-		switch {
-		case v4[0] == 0: // 0.0.0.0/8 ("this" network)
-			return false
-		case v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127: // 100.64.0.0/10 (RFC 6598 CGNAT)
-			return false
-		case v4[0] == 192 && v4[1] == 0 && v4[2] == 0: // 192.0.0.0/24 (IETF protocol assignments)
-			return false
-		case v4[0] == 198 && (v4[1] == 18 || v4[1] == 19): // 198.18.0.0/15 (benchmarking)
-			return false
-		case v4[0] >= 240: // 240.0.0.0/4 (reserved / broadcast)
-			return false
-		}
-		return true
-	}
-	v6 := addr.As16()
-	// 64:ff9b::/96 (RFC 6052 NAT64) and 64:ff9b:1::/48 (RFC 8215 local-use NAT64)
-	if v6[0] == 0x00 && v6[1] == 0x64 && v6[2] == 0xff && v6[3] == 0x9b {
-		if (v6[4] == 0 && v6[5] == 0 && v6[6] == 0 && v6[7] == 0 && v6[8] == 0 && v6[9] == 0 && v6[10] == 0 && v6[11] == 0) ||
-			(v6[4] == 0 && v6[5] == 0x01) {
-			return false
-		}
-	}
-	// 2001:db8::/32 (RFC 3849 documentation)
-	if v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x0d && v6[3] == 0xb8 {
-		return false
-	}
-	return true
+	return state.IsPublicIP(ip)
 }
 
 // isMetadataOrNonRoutableIP rejects link-local/cloud metadata (169.254.0.0/16, fe80::/10),
@@ -129,56 +92,9 @@ func isMetadataOrNonRoutableIP(ip net.IP) bool {
 }
 
 // ValidateExternalURL enforces HTTPS-only external targets (optionally permitting HTTP/HTTPS
-// loopback targets when allowLoopback is true), rejecting credentials, internal hostnames,
-// and non-public literal IP addresses.
+// loopback targets when allowLoopback is true).
 func ValidateExternalURL(rawURL string, allowLoopback bool) (*url.URL, error) {
-	rawURL = strings.TrimSpace(rawURL)
-	if rawURL == "" {
-		return nil, fmt.Errorf("empty URL")
-	}
-	for _, r := range rawURL {
-		if r < 0x20 || r == 0x7f || r == ' ' {
-			return nil, fmt.Errorf("control character or space in URL")
-		}
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return nil, err
-	}
-	if u.User != nil {
-		return nil, fmt.Errorf("userinfo not allowed in URL")
-	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if host == "" {
-		return nil, fmt.Errorf("missing host in URL")
-	}
-	if strings.Contains(host, "%") {
-		return nil, fmt.Errorf("zone-scoped host not allowed")
-	}
-	isLoopbackHost := isLoopbackHostName(host)
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "https" && !(scheme == "http" && allowLoopback && isLoopbackHost) {
-		return nil, fmt.Errorf("URL must use https:// (got %q)", u.Scheme)
-	}
-	if host == "localhost" {
-		if !allowLoopback {
-			return nil, fmt.Errorf("internal hostname %q rejected", host)
-		}
-		return u, nil
-	}
-	if strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
-		return nil, fmt.Errorf("internal hostname %q rejected", host)
-	}
-	if addr, err := netip.ParseAddr(host); err == nil {
-		addr = addr.Unmap()
-		if allowLoopback && addr.IsLoopback() {
-			return u, nil
-		}
-		if !IsPublicIP(addr.AsSlice()) {
-			return nil, fmt.Errorf("non-public IP %q rejected", host)
-		}
-	}
-	return u, nil
+	return state.ValidateExternalURL(rawURL, allowLoopback)
 }
 
 // ParseProxyEnvForURL resolves the proxy URL for target dynamically from process

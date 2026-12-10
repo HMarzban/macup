@@ -3,8 +3,6 @@ package providers
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -571,12 +569,6 @@ func TestAppsAuditSetappAndJetBrainsToolboxGuards(t *testing.T) {
 }
 
 func TestClaudeCodeThreeWayPrecedence(t *testing.T) {
-	origClient := fastHTTPClient
-	fastHTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return nil, errors.New("offline test transport")
-	})}
-	defer func() { fastHTTPClient = origClient }()
-
 	t.Run("brew-nil-native-binary", func(t *testing.T) {
 		home := isolateEcosystemEnv(t)
 		cfg := testIsolatedConfig(t)

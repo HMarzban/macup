@@ -93,7 +93,7 @@ func (s *Store) SavePlan(p *PrefetchPlan) error {
 		return err
 	}
 	data = append(data, '\n')
-	return WriteAtomic(s.PlanPath(), data, 0o644)
+	return WriteAtomic(s.PlanPath(), data, 0o600)
 }
 
 // LoadPlan loads plan.json if present and valid.

@@ -135,6 +135,12 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 
+	feeds := runner.NewFeedClient(runner.FeedClientOptions{
+		StateDir:  resolveStateDir(nil, cfg),
+		UserAgent: "macup/" + config.Version,
+	})
+	defer feeds.CloseIdleConnections()
+
 	// Local SafeMode NetworkGate (15s budget) scoped to this prefetch run.
 	gate := engine.NewNetworkGate(ctx, engine.NetworkGateConfig{
 		Probe: func(c context.Context) (bool, string) {
@@ -142,7 +148,7 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 		},
 		MaxWait:      prefetchGateMaxWait,
 		PollInterval: prefetchGatePollInterval,
-		OnRecovered:  ResetFastHTTPIdleConnections,
+		OnRecovered:  feeds.CloseIdleConnections,
 	})
 	defer gate.Close()
 
@@ -288,7 +294,7 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			apps := ScanUnmanagedApps(ctx, r, cfg, brew, true)
+			apps := scanUnmanagedAppsWithFeeds(ctx, r, cfg, brew, true, feeds)
 			outdated := 0
 			snoozedApps := 0
 			for _, a := range apps {
@@ -330,7 +336,7 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			checked := res.ExitCode == 0 || strings.Contains(res.Output, "No new software available") || len(updates) > 0
 			var sofaAdv *state.MacOSSecurityAdvisory
 			if cfg.CheckSecurityAdvisories {
-				sofaAdv = FetchMacOSSecurityAdvisory(ctx, resolveStateDir(nil, cfg), "", false, gate.HasOutageFailure())
+				sofaAdv = FetchMacOSSecurityAdvisory(ctx, feeds, "", gate.HasOutageFailure())
 			}
 			mu.Lock()
 			p.MacOSUpdates = osCnt

@@ -462,14 +462,9 @@ func fnmStep() *engine.Step {
 				return
 			}
 
-			channel, cacheDir := "lts", ""
-			if sc.Config != nil {
-				if strings.TrimSpace(sc.Config.NodeChannel) != "" {
-					channel = sc.Config.NodeChannel
-				}
-				if strings.TrimSpace(sc.Config.StateDir) != "" {
-					cacheDir = filepath.Join(sc.Config.StateDir, "cache")
-				}
+			channel := "lts"
+			if sc.Config != nil && strings.TrimSpace(sc.Config.NodeChannel) != "" {
+				channel = sc.Config.NodeChannel
 			}
 
 			before := resolveFNMCurrentVersion(ctx, sc.Runner, fnmBin)
@@ -485,7 +480,7 @@ func fnmStep() *engine.Step {
 				}
 				return
 			}
-			target, _ := FetchLatestNodeVersion(ctx, cacheDir, channel)
+			target, _ := FetchLatestNodeVersion(ctx, sc.Feeds, channel)
 
 			if sc.DryRun {
 				if target != "" && before != "" && before != target {

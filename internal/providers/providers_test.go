@@ -174,13 +174,14 @@ func TestFindSupersededNvmVersions(t *testing.T) {
 }
 
 func TestClaudeStepDoesNotFalsePositiveOnFailedNpmInstall(t *testing.T) {
-	// Keep fast HTTP client strictly offline so the test never queries live registry.npmjs.org
+	// Keep HTTP client strictly offline so the test never queries live registry.npmjs.org
 	// or writes cache files outside t.TempDir().
-	origClient := fastHTTPClient
-	fastHTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return nil, errors.New("offline test transport")
-	})}
-	defer func() { fastHTTPClient = origClient }()
+	offlineFeeds := runner.NewFeedClient(runner.FeedClientOptions{
+		ReadOnly: true,
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("offline test transport")
+		})},
+	})
 
 	tmp := t.TempDir()
 	npmBin := filepath.Join(tmp, "npm")
@@ -210,6 +211,7 @@ func TestClaudeStepDoesNotFalsePositiveOnFailedNpmInstall(t *testing.T) {
 	rec := engine.Execute(context.Background(), engine.Options{
 		Steps:  []*engine.Step{st},
 		Runner: r,
+		Feeds:  offlineFeeds,
 		Config: testIsolatedConfig(t),
 	})
 	if rec.Steps[0].Status != state.StatusWarn {

@@ -573,7 +573,7 @@ func brewNPMStep(brew *BrewEnv) *engine.Step {
 				sc.SetHeadline(reason + ", on " + fallbackStr(cur, "?"))
 				return
 			}
-			latest, ok := FetchLatestNPMVersion(ctx, filepath.Join(sc.Config.StateDir, "cache"))
+			latest, ok := FetchLatestNPMVersion(ctx, sc.Feeds)
 			if !ok || latest == "" {
 				latest = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: brew.NPM, Args: []string{"view", "npm", "version"}, Timeout: 20 * time.Second}).Output)
 			}
@@ -738,7 +738,7 @@ func claudeStep(brew *BrewEnv) *engine.Step {
 					}
 					return
 				}
-				latest, ok := FetchLatestNPMPackageVersion(ctx, filepath.Join(sc.Config.StateDir, "cache"), claudePkg)
+				latest, ok := FetchLatestNPMPackageVersion(ctx, sc.Feeds, claudePkg)
 				if !ok || latest == "" {
 					latest = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: brew.NPM, Args: []string{"view", claudePkg, "version"}, Timeout: 20 * time.Second}).Output)
 				}

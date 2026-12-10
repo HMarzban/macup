@@ -363,7 +363,6 @@ func applyNetworkOptions(opts *engine.Options, r runner.Runner) {
 		_, captive, detail := automate.ProbeNetworkHealth(ctx, r)
 		return captive, detail
 	}
-	opts.OnNetworkRecovered = providers.ResetFastHTTPIdleConnections
 }
 
 type plainNetPrinter struct {

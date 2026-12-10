@@ -3,34 +3,25 @@ package providers
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/plist"
+	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 )
 
 const (
+	defaultSOFAFeedURL  = "https://sofafeed.macadmins.io/v2/macos_data_feed.json"
 	sofaFreshTTL        = 4 * time.Hour
 	sofaStaleFallback   = 7 * 24 * time.Hour
 	sofaHTTPTimeout     = 6 * time.Second
 	sofaMaxWireBytes    = 1 * 1024 * 1024
 	sofaMaxDecodedBytes = 4 * 1024 * 1024
-)
-
-var (
-	sofaFeedURL       = "https://sofafeed.macadmins.io/v2/macos_data_feed.json"
-	sofaNowFunc       = time.Now
-	sofaClientFactory = func() *http.Client { return newSafeExternalHTTPClient(sofaHTTPTimeout, true) }
 )
 
 type sofaV2Feed struct {
@@ -68,14 +59,6 @@ type sofaAdvisory struct {
 	ID       string `json:"ID"`
 	URL      string `json:"URL"`
 	Severity string `json:"Severity"`
-}
-
-type sofaCacheEnvelope struct {
-	SchemaVersion int             `json:"schema_version"`
-	ETag          string          `json:"etag,omitempty"`
-	CheckedAt     time.Time       `json:"checked_at"`
-	FetchedAt     time.Time       `json:"fetched_at"`
-	Feed          json.RawMessage `json:"feed"`
 }
 
 func currentMacOSFullVersion() string {
@@ -193,60 +176,22 @@ func resolveStateDir(store *state.Store, cfg *config.Config) string {
 	return ""
 }
 
-func readSafeCacheFile(stateDir, relPath string, maxBytes int64) ([]byte, bool) {
-	if stateDir == "" {
-		return nil, false
-	}
-	baseReal, err := filepath.EvalSymlinks(stateDir)
-	if err != nil {
-		return nil, false
-	}
-	full := filepath.Join(stateDir, relPath)
-	parent := filepath.Dir(full)
-	if pst, err := os.Lstat(parent); err != nil || pst.Mode()&os.ModeSymlink != 0 || !pst.IsDir() {
-		return nil, false
-	}
-	parentReal, err := filepath.EvalSymlinks(parent)
-	if err != nil || (parentReal != baseReal && !strings.HasPrefix(parentReal, baseReal+string(filepath.Separator))) {
-		return nil, false
-	}
-	f, err := os.OpenFile(full, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		return nil, false
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > maxBytes {
-		return nil, false
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil || int64(len(data)) > maxBytes {
-		return nil, false
-	}
-	return data, true
-}
-
-func writeSafeCacheFile(stateDir, relPath string, data []byte) {
-	if stateDir == "" {
-		return
-	}
-	cacheDir := filepath.Dir(filepath.Join(stateDir, relPath))
-	if st, err := os.Lstat(cacheDir); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
-			return
-		}
-	} else if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		return
-	}
-	_ = state.WriteAtomic(filepath.Join(stateDir, relPath), data, 0o600)
-}
-
 // FetchMacOSSecurityAdvisory fetches (or reuses from the single-file 4h ETag cache) Apple's
 // SOFA v2 feed and matches unpatched CVEs/KEVs against currentMacOS. Never fails a run.
 func FetchMacOSSecurityAdvisory(
 	ctx context.Context,
-	stateDir, currentMacOS string,
-	readOnly, offline bool,
+	feeds *runner.FeedClient,
+	currentMacOS string,
+	offline bool,
+) *state.MacOSSecurityAdvisory {
+	return fetchMacOSSecurityAdvisoryFromURL(ctx, feeds, defaultSOFAFeedURL, currentMacOS, offline)
+}
+
+func fetchMacOSSecurityAdvisoryFromURL(
+	ctx context.Context,
+	feeds *runner.FeedClient,
+	feedURL, currentMacOS string,
+	offline bool,
 ) *state.MacOSSecurityAdvisory {
 	if strings.TrimSpace(currentMacOS) == "" {
 		currentMacOS = currentMacOSFullVersion()
@@ -254,75 +199,33 @@ func FetchMacOSSecurityAdvisory(
 	if currentMacOS == "" {
 		return nil
 	}
-	now := sofaNowFunc()
-	const relPath = "cache/sofa-v2.json"
-
-	var env sofaCacheEnvelope
-	hasCache := false
-	if raw, ok := readSafeCacheFile(stateDir, relPath, sofaMaxDecodedBytes+64*1024); ok {
-		if json.Unmarshal(raw, &env) == nil && env.SchemaVersion == 1 && len(env.Feed) > 0 {
-			hasCache = true
-		}
+	if feeds == nil {
+		feeds = runner.NewFeedClient(runner.FeedClientOptions{
+			ReadOnly:  true,
+			UserAgent: "macup/" + config.Version,
+			Timeout:   sofaHTTPTimeout,
+		})
+		defer feeds.CloseIdleConnections()
 	}
 
-	if hasCache && now.Sub(env.CheckedAt) < sofaFreshTTL {
-		return decodeAndMatchSOFA(env.Feed, currentMacOS)
+	res, err := feeds.FetchCached(ctx, runner.CachedFetchRequest{
+		URL:             feedURL,
+		RelCachePath:    "cache/sofa-v2.json",
+		Accept:          "application/json",
+		FreshTTL:        sofaFreshTTL,
+		StaleTTL:        sofaStaleFallback,
+		Offline:         offline,
+		MaxWireBytes:    sofaMaxWireBytes,
+		MaxDecodedBytes: sofaMaxDecodedBytes,
+		Validate: func(body []byte) bool {
+			var feed sofaV2Feed
+			return json.Unmarshal(body, &feed) == nil && len(feed.OSVersions) > 0
+		},
+	})
+	if err != nil || len(res.Body) == 0 {
+		return nil
 	}
-
-	if !offline && ctx.Err() == nil {
-		client := sofaClientFactory()
-		defer client.CloseIdleConnections()
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, sofaFeedURL, nil)
-		if err == nil {
-			req.Header.Set("User-Agent", "macup/"+config.Version)
-			req.Header.Set("Accept-Encoding", "gzip")
-			if hasCache && env.ETag != "" {
-				req.Header.Set("If-None-Match", env.ETag)
-			}
-			resp, err := client.Do(req)
-			if err == nil {
-				defer resp.Body.Close()
-				switch resp.StatusCode {
-				case http.StatusNotModified:
-					if hasCache {
-						env.CheckedAt = now
-						if !readOnly {
-							if out, mErr := json.Marshal(&env); mErr == nil {
-								writeSafeCacheFile(stateDir, relPath, out)
-							}
-						}
-						return decodeAndMatchSOFA(env.Feed, currentMacOS)
-					}
-				case http.StatusOK:
-					body, _, rErr := readBoundedHTTPBody(resp, sofaMaxWireBytes, sofaMaxDecodedBytes, false)
-					if rErr == nil {
-						var feed sofaV2Feed
-						if json.Unmarshal(body, &feed) == nil && len(feed.OSVersions) > 0 {
-							if !readOnly {
-								newEnv := sofaCacheEnvelope{
-									SchemaVersion: 1,
-									ETag:          strings.TrimSpace(resp.Header.Get("ETag")),
-									CheckedAt:     now,
-									FetchedAt:     now,
-									Feed:          json.RawMessage(body),
-								}
-								if out, mErr := json.Marshal(&newEnv); mErr == nil {
-									writeSafeCacheFile(stateDir, relPath, out)
-								}
-							}
-							return MatchMacOSSecurityAdvisory(&feed, currentMacOS)
-						}
-					}
-				}
-			}
-		}
-	}
-
-	if hasCache && now.Sub(env.FetchedAt) <= sofaStaleFallback {
-		return decodeAndMatchSOFA(env.Feed, currentMacOS)
-	}
-	return nil
+	return decodeAndMatchSOFA(res.Body, currentMacOS)
 }
 
 func decodeAndMatchSOFA(raw []byte, currentMacOS string) *state.MacOSSecurityAdvisory {

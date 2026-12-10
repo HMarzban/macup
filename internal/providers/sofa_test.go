@@ -12,6 +12,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 func gzipBytes(t *testing.T, raw []byte) []byte {
@@ -124,19 +127,19 @@ func TestSOFAFetchETag304TTLStaleAndReadOnly(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	origURL, origNow, origFactory := sofaFeedURL, sofaNowFunc, sofaClientFactory
-	t.Cleanup(func() {
-		sofaFeedURL, sofaNowFunc, sofaClientFactory = origURL, origNow, origFactory
-	})
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	sofaFeedURL = srv.URL
-	sofaNowFunc = func() time.Time { return now }
-	sofaClientFactory = func() *http.Client { return srv.Client() }
-
 	tmp := t.TempDir()
+	newFeeds := func(readOnly bool) *runner.FeedClient {
+		return runner.NewFeedClient(runner.FeedClientOptions{
+			StateDir:   tmp,
+			ReadOnly:   readOnly,
+			HTTPClient: srv.Client(),
+			Now:        func() time.Time { return now },
+		})
+	}
 
 	// 1. ReadOnlyCache (`check --exit-code`) fetches live but MUST NOT write disk cache!
-	advRO := FetchMacOSSecurityAdvisory(context.Background(), tmp, "26.3.1", true, false)
+	advRO := fetchMacOSSecurityAdvisoryFromURL(context.Background(), newFeeds(true), srv.URL, "26.3.1", false)
 	if advRO == nil || advRO.UniqueCVECount != 3 || len(advRO.ActivelyExploitedCVEs) != 2 {
 		t.Fatalf("unexpected read-only advisory: %+v", advRO)
 	}
@@ -145,7 +148,8 @@ func TestSOFAFetchETag304TTLStaleAndReadOnly(t *testing.T) {
 	}
 
 	// 2. Normal fetch writes 0600 single-file envelope inside 0700 cache dir.
-	adv := FetchMacOSSecurityAdvisory(context.Background(), tmp, "26.3.1", false, false)
+	feeds := newFeeds(false)
+	adv := fetchMacOSSecurityAdvisoryFromURL(context.Background(), feeds, srv.URL, "26.3.1", false)
 	if adv == nil || adv.LatestVersion != "26.4.1" || adv.UniqueCVECount != 3 {
 		t.Fatalf("unexpected advisory: %+v", adv)
 	}
@@ -165,28 +169,28 @@ func TestSOFAFetchETag304TTLStaleAndReadOnly(t *testing.T) {
 
 	// 3. Within 4h TTL -> 0 HTTP requests, and upgrading macOS to 26.4.1 clears findings immediately!
 	beforeHits := hits.Load()
-	advCached := FetchMacOSSecurityAdvisory(context.Background(), tmp, "26.3.1", false, false)
+	advCached := fetchMacOSSecurityAdvisoryFromURL(context.Background(), feeds, srv.URL, "26.3.1", false)
 	if advCached == nil || hits.Load() != beforeHits {
 		t.Fatalf("expected 4h TTL cache hit with 0 HTTP requests")
 	}
-	if advUpToDate := FetchMacOSSecurityAdvisory(context.Background(), tmp, "26.4.1", false, false); advUpToDate != nil {
+	if advUpToDate := fetchMacOSSecurityAdvisoryFromURL(context.Background(), feeds, srv.URL, "26.4.1", false); advUpToDate != nil {
 		t.Fatalf("expected nil advisory once upgraded to 26.4.1, got %+v", advUpToDate)
 	}
 
 	// 4. Advance clock >4h -> sends If-None-Match: "v1" and handles 304 Not Modified.
 	now = now.Add(5 * time.Hour)
-	adv304 := FetchMacOSSecurityAdvisory(context.Background(), tmp, "26.3.1", false, false)
+	adv304 := fetchMacOSSecurityAdvisoryFromURL(context.Background(), feeds, srv.URL, "26.3.1", false)
 	if adv304 == nil || gotIfNoneMatch.Load() != `"v1"` {
 		t.Fatalf("expected 304 ETag revalidation, got adv=%+v inm=%v", adv304, gotIfNoneMatch.Load())
 	}
 
 	// 5. Offline stale fallback: works at +2 days, expires at +8 days.
 	now = now.Add(48 * time.Hour)
-	if advStale := FetchMacOSSecurityAdvisory(context.Background(), tmp, "26.3.1", false, true); advStale == nil {
+	if advStale := fetchMacOSSecurityAdvisoryFromURL(context.Background(), feeds, srv.URL, "26.3.1", true); advStale == nil {
 		t.Fatalf("expected stale cache served at 2d offline")
 	}
 	now = now.Add(8 * 24 * time.Hour)
-	if advExpired := FetchMacOSSecurityAdvisory(context.Background(), tmp, "26.3.1", false, true); advExpired != nil {
+	if advExpired := fetchMacOSSecurityAdvisoryFromURL(context.Background(), feeds, srv.URL, "26.3.1", true); advExpired != nil {
 		t.Fatalf("expected nil after 7d stale cache expiry, got %+v", advExpired)
 	}
 }
@@ -198,12 +202,8 @@ func TestSOFARejectsUnsafeAdvisoryURLsAndSymlinkCache(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	origURL, origFactory := sofaFeedURL, sofaClientFactory
-	t.Cleanup(func() { sofaFeedURL, sofaClientFactory = origURL, origFactory })
-	sofaFeedURL = srv.URL
-	sofaClientFactory = func() *http.Client { return srv.Client() }
-
-	adv := FetchMacOSSecurityAdvisory(context.Background(), "", "26.3.1", false, false)
+	feeds := runner.NewFeedClient(runner.FeedClientOptions{HTTPClient: srv.Client()})
+	adv := fetchMacOSSecurityAdvisoryFromURL(context.Background(), feeds, srv.URL, "26.3.1", false)
 	if adv == nil {
 		t.Fatalf("expected advisory with stripped unsafe URL")
 	}
@@ -215,7 +215,7 @@ func TestSOFARejectsUnsafeAdvisoryURLsAndSymlinkCache(t *testing.T) {
 	tmp := t.TempDir()
 	outside := t.TempDir()
 	_ = os.Symlink(outside, filepath.Join(tmp, "cache"))
-	writeSafeCacheFile(tmp, "cache/sofa-v2.json", []byte(`{}`))
+	_ = state.WriteSafeAtomic(tmp, "cache/sofa-v2.json", []byte(`{}`), 0o600)
 	if _, err := os.Stat(filepath.Join(outside, "sofa-v2.json")); err == nil {
 		t.Fatalf("symlinked cache dir must not be written through")
 	}
@@ -241,7 +241,7 @@ func TestReadBoundedHTTPBodyRejectsOverflowAndGzipMultistream(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	data, trunc, err := readBoundedHTTPBody(resp, 4096, 4096, false)
+	data, trunc, err := runner.ReadBoundedBody(resp, 4096, 4096, false)
 	if err != nil || trunc {
 		t.Fatalf("unexpected err=%v trunc=%v", err, trunc)
 	}

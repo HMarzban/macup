@@ -95,7 +95,7 @@ func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 					return nil
 				}
 				netAborted, _ := sc.NetworkAborted()
-				adv := FetchMacOSSecurityAdvisory(ctx, resolveStateDir(sc.Store, sc.Config), ver, sc.ReadOnlyCache, netAborted)
+				adv := FetchMacOSSecurityAdvisory(ctx, sc.Feeds, ver, netAborted)
 				if adv != nil {
 					sc.SetMacOSAdvisory(adv)
 				}
