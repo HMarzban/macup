@@ -1,6 +1,9 @@
 package providers
 
 import (
+	"compress/gzip"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"path"
@@ -107,4 +110,39 @@ func newSafeExternalHTTPClient(timeout time.Duration, followRedirects bool) *htt
 		FollowRedirects:     followRedirects,
 		MaxRedirects:        3,
 	})
+}
+
+// readBoundedHTTPBody enforces two-layer wire + decompressed size caps (blocking gzip header
+// FNAME/FCOMMENT OOM and concatenated empty-member CPU bombs via gz.Multistream(false)).
+// Callers using gzip must explicitly set `req.Header.Set("Accept-Encoding", "gzip")` so Go's
+// http.Transport does not auto-wrap resp.Body before maxWireBytes is applied.
+func readBoundedHTTPBody(resp *http.Response, maxWireBytes, maxDecodedBytes int64, allowTruncate bool) ([]byte, bool, error) {
+	if resp == nil || resp.Body == nil {
+		return nil, false, fmt.Errorf("empty http response")
+	}
+	wire := io.LimitReader(resp.Body, maxWireBytes+1)
+	var reader io.Reader = wire
+	var gz *gzip.Reader
+	if strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Encoding")), "gzip") {
+		var err error
+		gz, err = gzip.NewReader(wire)
+		if err != nil {
+			return nil, false, err
+		}
+		gz.Multistream(false)
+		defer gz.Close()
+		reader = gz
+	}
+	data, err := io.ReadAll(io.LimitReader(reader, maxDecodedBytes+1))
+	if err != nil {
+		return nil, false, err
+	}
+	truncated := int64(len(data)) > maxDecodedBytes
+	if truncated {
+		if !allowTruncate {
+			return nil, true, fmt.Errorf("response exceeds %d byte cap", maxDecodedBytes)
+		}
+		data = data[:maxDecodedBytes]
+	}
+	return data, truncated, nil
 }

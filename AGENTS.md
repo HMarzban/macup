@@ -4,7 +4,7 @@ Canonical project memory for engineers and AI agents working on `macup` (`github
 
 ---
 
-## 1. Current State & Release Status (as of 2026-12-06)
+## 1. Current State & Release Status (as of 2026-12-10)
 
 - **Language / Toolchain:** Go `1.26.0` minimum in `go.mod` (`module github.com/HMarzban/macup`); CI/Release compile on latest patched Go `1.26.x` with `GOTOOLCHAIN: local`, macOS (`arm64` & `amd64`).
 - **Latest Public Release:** `v6.2.0` (`2026-12-06`) at `https://github.com/HMarzban/macup` and `https://hmarzban.github.io/macup/`.
@@ -13,7 +13,12 @@ Canonical project memory for engineers and AI agents working on `macup` (`github
   - **Flaky-Network Resilience & Corporate Hardening:** TCC-free `scutil --nwi` route check, captive-portal detection, hard-deny-first retries (`retry.go`), single-flight `NetworkGate` (`45s`/`15s`/`0s`), two-pass `runBrewFetchPool`, `WithTransientFailure` quarantine protection, themed pre-flight offline countdown, `0700` `PrepareNeutralWorkDir`, Darwin `SSL_CERT_FILE` CA trust, proxy-aware SSRF client (`CloseIdleConnections()` implemented), live `scutil --proxy` + PAC check in `doctor` Check #13, `0600` zero-secret LaunchAgent + `CaptureLaunchdEnv` allowlist, and redact-before-truncate scrubbing.
   - **Native Notifications, Adoption UX & Website:** Ad-hoc signed `~/Library/Application Support/macup/macup.app` (`AppIcon.icns`, `macup://` deeplinks, `macup notify`, `macup open`, `macup report --tab`, fixed `lsregister -f` without `--`); source-level disabled/MDM/`.pkg`-only cask exclusion; `.appex`/`XPCServices`-safe process detection; single-fork zero-TCC `quitAppAndVerify` with ancestor terminal/IDE guard and alternate self-updater path fail-closed check; global `x` / `x run` relaunch; `macup -i` live `/` filter; symmetric Dark/Light previews + interactive notification preview + `jq`/JXA menu-bar scripts (`docs/integrations/*.sh`); and `make loc-check` (`< 1,000` LOC per `.go` file).
   - **APFS CoW, Cask/Gatekeeper, Identity Matching & Pre-Release Red-Team Hardening:** Strict local writable APFS checks (`CheckCoWVolumes`/`CheckCoWPathReadiness` verifying `Fsid`, `Fstypename == "apfs"`, `MNT_LOCAL`, `!MNT_RDONLY`); stage-first hidden-sibling cask restores (`renameFn` fault-injected, unconditional `-Rp` fallback, retryable `"failed"` snapshots protected in `ProtectedRollbackFormulae`, `3m` rollback timeout, `context.WithoutCancel`); `EXDEV`-only `-Rp` cross-FS moves; immediate `StagedCasks` eviction on vanished/ineligible/post-preflight snapshot failures (`ErrCoWUnavailable` = 0 strikes); **Bundle-ID-first app-to-cask identity matching (`brew_cask_identity.go`)** indexing `KnownBundleIDs` from `:uninstall :quit` + `:zap` Preferences/SavedState across Brew7 & legacy JWS catalogs, requiring exact target `.app` filename agreement for in-place `--adopt` (preventing duplicates on `target:`-renamed casks like `telegram-desktop` & `cleanmymac`), disambiguating colliding `.app` names by `CFBundleIdentifier`, refusing Bundle ID contradictions or ambiguous editions, and enforcing upfront refusal before quitting/adopting/fetching/upgrading across `apps-audit`, `audit --deep`, `adopt`, `brew-upgrade`, `FlushCached`, and `daemon`; `--appdir` preservation on adoption + authoritative `ResolveInstalledCaskPath` (Caskroom symlink + `.metadata/config.json`); on-disk `Info.plist` downgrade guard (`state.IsOnDiskAtOrNewer`) + per-cask live running re-checks; timeout- and `Ctrl+C`-safe 25s `codesign --verify` + regression-only `/usr/sbin/spctl --assess --type execute --` + `RefreshLaunchServices`; CoW rollback hooks + version-aware fail-closed quarantine + `.app` suffix dedup on cached upgrades (`[u]`/`[U]`/`FlushCached`); locked + auto-snoozed manual cask rollbacks; `[r]` one-shot vendor-transfer override; CoW-backed same-`.app` cask migrations; tightened `PureAppSafe` (single `.app`, no `binary`/`uninstall trash:`) + `zap` ignored for sudo; App Management `EPERM` triage; staged-cache cleanup, core-catalog Cellar/Caskroom filtering (prevents Homebrew 7 `UntrustedTapError` aborts), dry-run `"would free approximately"` parsing & Caskroom child mtime fingerprint fixes; read-only broken Caskroom/CLI/Dock hygiene in `audit --deep` & `doctor` Check #9 (still 13 checks, skipping TCC folders `Desktop`/`Documents`/`Downloads`/`CloudStorage`/`Mobile Documents`); `.goreleaser.yaml` `xattr -dr`; Zsh `$funcstack[1]` autoload guard; clean `--md` stdout & side-effect-free `check --exit-code`; fresh-install `status --json` `"Not checked yet"`; `icons --mode`; pure-ASCII `--plain` sudo prompt; and CI/Release `GOTOOLCHAIN: local` + `go version -m` (`lipo -thin arm64`) + release-tag `govulncheck`.
-- **Local-Only Folder (`Note/`):** Strictly gitignored (`.gitignore`). Holds local marketing copy and Retina preview archives. **Never `git add Note/`.**
+- **Distribution Channels & Upstream PRs (as of 2026-12-10):**
+  - **Live:** Homebrew Cask (`brew install HMarzban/tap/macup` via `HMarzban/homebrew-tap`), **`aqua` & `mise`** (`aquaproj/aqua-registry#65432` merged `2026-12-08`: `aqua g -i HMarzban/macup` / `mise use -g aqua:HMarzban/macup`), `go install github.com/HMarzban/macup/cmd/macup@latest` (`pkg.go.dev`), GitHub Releases (SLSA L3), and GitHub Pages (`/` · `/docs/` · `/changelog/`).
+  - **Open Upstream PRs:** MacPorts (`macports/macports-ports#37622`, `sysutils/macup/Portfile`, opened `2026-12-10`; fork `portindex` parsed `sysutils/macup` cleanly on `macos-15`/`macos-26`) and `toolleeo/awesome-cli-apps-in-a-csv#742`. Curated lists already merged: `jaywcjlove/awesome-mac#5217`, `serhii-londar/open-source-mac-os-apps#2694`.
+  - **Implemented Locally for `v6.3.0` (Not Tagged/Released Yet):** (1) **Security Priority Triage** (`brew_vulns.go` scoped `brew vulns --fix-available --json` with isolated stdout/stderr `cappedResetWriter`, `sofa.go` Apple SOFA v2 4h ETag/7d stale cache + RSR `compareMacOSVersion`, `check_security_advisories`/`MACUP_CHECK_SECURITY`, `status --json` v2 additive security counts/object, `FilterUnsnoozedActionable` KEV/CVE escalation respecting `[z]` snooze, Tab 3 `report_security.go` zero-duplicate merge + Unified Severity Ladder + live `ResolvedInRun` & `pending.json` sync), (2) **On-Demand Release Notes (`n` Modal)** (`htmltext.go`, `releasenotes.go`, `releasenotes_atom.go`, `report_notes_modal.go`, Brew 7 `firstJSONString` `url_args`, Sparkle multi-locale + GitHub `releases.atom` `(old, new]` matcher, 24h `flock` cache, 0ms normal-run overhead, 3 fuzzers), and (3) **AppSec Hardening** (`pending.json` `0600`, NAT64 SSRF block, 2-layer `readBoundedHTTPBody`, `ReadOnlyCache` on `check --exit-code`, `U+2028`/Bidi sanitization).
+  - **Queued for `v6.2.1` (Not Shipped Yet — Never Claim as Live):** Dependabot PR `#2` (3 Go dep updates, CI green), plus the 3-phase `ENOSPC` negative-control & recovery test (`@diskbee` Dev.to feedback) paired with 3 verified Bucket A fixes in `internal/automate/`: (1) inherit `os.MkdirTemp`'s random suffix into `RollbackRecord.ID` (`rollback.go`) so snapshot/manifest IDs stay distinct within 1ms, (2) clear pre-recovery quarantine strikes on verified clean apply (`daemon.go`), and (3) guard same-tick re-staging on scan ticks and tighten `isCloneUnsupportedOutput` (`rollback.go`) so `ENOSPC` is never misclassified as structural `ErrCoWUnavailable` (plus optional Bucket B items: `FreeDiskKiB == 0` guard in `guard.go`/`store.go` and cross-process `daemon-state.json` locking).
+- **Local-Only Folder (`Note/`):** Strictly gitignored (`.gitignore`). Holds local marketing logs (`Note/README.md`), launch/HN copy (`Note/launch-kit.md`), X threads (`Note/x-story-pack-v620.md`), `v6.2.0` packaging recipes (`Note/recipes/`), and Retina preview archives. **Never `git add Note/`.**
 
 ---
 
@@ -50,23 +55,22 @@ internal/
                          redaction, hard-deny-first retry.go & single-flight NetworkGate
   plist/                 Pure-Go binary (bplist00) + XML plist parser with DAG-bomb/recursion caps
   providers/             65 update providers (ecosystems_*.go, brew_*.go, brew_cask_identity.go,
-                         fast_versions.go, toolchains*.go, shell_editors.go, system.go, apps*.go,
-                         housekeeping.go, hygiene.go, prefetch.go, final.go): Brew 7 JWS,
-                         CellarGraph, FeedCache + PrefetchPlan, 4-tier app audit, Bundle-ID-first
-                         cask matching & adopt/upgrade guards, .appex/XPC-safe process detection,
-                         SSRF HTTPS client, Rosetta & broken Caskroom/CLI/Dock hygiene checks
+                         brew_vulns.go, sofa.go, htmltext.go, releasenotes*.go, fast_versions.go,
+                         toolchains*.go, shell_editors.go, system.go, apps*.go, housekeeping.go,
+                         hygiene.go, prefetch.go, final.go): Brew 7 JWS, CellarGraph, FeedCache +
+                         PrefetchPlan, 4-tier app audit, Bundle-ID-first cask matching, .appex/XPC
+                         guard, SSRF HTTPS client, brew vulns + SOFA v2, on-demand release notes
   runner/                Subprocess runner (absolute-PATH LookPath, 0700 neutral CWD, ShellQuote,
-                         Setpgid process-group kill, stall timeouts, 4 MiB caps), netroute.go,
-                         corporate CA + proxy-aware SSRF HTTP client (tls.go), Touch ID sudo manager,
+                         Setpgid kill, SeparateStreams cappedResetWriter, 4 MiB caps), netroute.go,
+                         corporate CA + proxy-aware SSRF HTTP client (tls.go + NAT64), Touch ID,
                          <=15-regex redact-before-truncate redactor, HTTPS-only webhooks
   state/                 Flock single-instance locking (0700/0600, O_NOFOLLOW), CalVer-safe risk &
-                         on-disk version comparison (risk.go), rules.json, daemon-state.json, plan.json,
-                         rollbacks/, 8-editor KnownEditors, snapshots/ & history
+                         on-disk version comparison (risk.go), security.go, releasenotes.go,
+                         rules.json, daemon-state.json, plan.json, rollbacks/, snapshots/ & history
   ui/                    Unified Bubble Tea shell: Step Picker (-i), Live DAG, 7-Tab Report
                          (report_{actions,adopt,apps,attention_view,chrome,digest,history,keys,mouse,
-                         rules,tui,views}.go), Autopilot (P), Rollback (b), Settings (S), Doctor (D),
-                         6 adaptive WCAG themes, 3-tier 1-cell icons, smart footers, CWE-150 sanitizers,
-                         NEON DAG // SECRET ARCADE 2.0
+                         notes_modal,rules,security,tui,views}.go), Autopilot (P), Rollback (b),
+                         Settings (S), Doctor (D), 6 adaptive themes, 1-cell icons, CWE-150 sanitizers
 ```
 
 ---

@@ -77,28 +77,29 @@ type CustomStep struct {
 // Config holds all macup settings, loaded from TOML with env-var overrides.
 type Config struct {
 	// Policies
-	NodeChannel            string `toml:"node_channel"`  // lts | current
-	NvmPruneOld            bool   `toml:"nvm_prune_old"` // prune superseded patch versions within kept majors
-	GreedyCasks            string `toml:"greedy_casks"`  // auto-updates | all | none
-	UpdateRust             bool   `toml:"update_rust"`
-	UpdateUVTools          bool   `toml:"update_uv_tools"`
-	UpdatePipx             bool   `toml:"update_pipx"`
-	UpdateBun              bool   `toml:"update_bun"`
-	UpdateGoTools          bool   `toml:"update_go_tools"`
-	UpdateOMZ              bool   `toml:"update_omz"`
-	UpdateEditorExtensions bool   `toml:"update_editor_extensions"`
-	UpdateMAS              bool   `toml:"update_mas"`
-	UpdateMASXcode         bool   `toml:"update_mas_xcode"`
-	UpdateMacPorts         bool   `toml:"update_macports"` // opt-in: MacPorts (/opt/local/bin/port, interactive sudo only)
-	ReportMacOS            bool   `toml:"report_macos"`
-	InstallMacOSCLT        bool   `toml:"install_macos_clt"` // opt-in rebootless Xcode CLT install (interactive only)
-	AuditUnmanagedApps     bool   `toml:"audit_unmanaged_apps"`
-	CheckSparkleUpdates    bool   `toml:"check_sparkle_updates"`
-	AutoDiscoverEcosystems bool   `toml:"auto_discover_ecosystems"`
-	SkipDocker             bool   `toml:"skip_docker"`
-	ContainerFilter        string `toml:"container_filter"` // optional Docker container name filter to verify running
-	SupabaseFilter         string `toml:"supabase_filter"`  // legacy alias for container_filter
-	ExpectedContainers     int    `toml:"expected_containers"`
+	NodeChannel             string `toml:"node_channel"`  // lts | current
+	NvmPruneOld             bool   `toml:"nvm_prune_old"` // prune superseded patch versions within kept majors
+	GreedyCasks             string `toml:"greedy_casks"`  // auto-updates | all | none
+	UpdateRust              bool   `toml:"update_rust"`
+	UpdateUVTools           bool   `toml:"update_uv_tools"`
+	UpdatePipx              bool   `toml:"update_pipx"`
+	UpdateBun               bool   `toml:"update_bun"`
+	UpdateGoTools           bool   `toml:"update_go_tools"`
+	UpdateOMZ               bool   `toml:"update_omz"`
+	UpdateEditorExtensions  bool   `toml:"update_editor_extensions"`
+	UpdateMAS               bool   `toml:"update_mas"`
+	UpdateMASXcode          bool   `toml:"update_mas_xcode"`
+	UpdateMacPorts          bool   `toml:"update_macports"` // opt-in: MacPorts (/opt/local/bin/port, interactive sudo only)
+	ReportMacOS             bool   `toml:"report_macos"`
+	InstallMacOSCLT         bool   `toml:"install_macos_clt"` // opt-in rebootless Xcode CLT install (interactive only)
+	AuditUnmanagedApps      bool   `toml:"audit_unmanaged_apps"`
+	CheckSparkleUpdates     bool   `toml:"check_sparkle_updates"`
+	CheckSecurityAdvisories bool   `toml:"check_security_advisories"`
+	AutoDiscoverEcosystems  bool   `toml:"auto_discover_ecosystems"`
+	SkipDocker              bool   `toml:"skip_docker"`
+	ContainerFilter         string `toml:"container_filter"` // optional Docker container name filter to verify running
+	SupabaseFilter          string `toml:"supabase_filter"`  // legacy alias for container_filter
+	ExpectedContainers      int    `toml:"expected_containers"`
 
 	// Performance & Concurrency
 	FetchJobs         int  `toml:"fetch_jobs"`          // concurrent brew fetch workers (sliding window)
@@ -154,27 +155,28 @@ type Config struct {
 func Default() *Config {
 	home, _ := os.UserHomeDir()
 	return &Config{
-		NodeChannel:            "lts",
-		NvmPruneOld:            false,
-		GreedyCasks:            "auto-updates",
-		UpdateRust:             true,
-		UpdateUVTools:          true,
-		UpdatePipx:             true,
-		UpdateBun:              true,
-		UpdateGoTools:          true,
-		UpdateOMZ:              true,
-		UpdateEditorExtensions: true,
-		UpdateMAS:              true,
-		UpdateMASXcode:         false,
-		UpdateMacPorts:         false,
-		ReportMacOS:            true,
-		AuditUnmanagedApps:     true,
-		CheckSparkleUpdates:    true,
-		AutoDiscoverEcosystems: true,
-		SkipDocker:             false,
-		ContainerFilter:        "",
-		SupabaseFilter:         "",
-		ExpectedContainers:     0,
+		NodeChannel:             "lts",
+		NvmPruneOld:             false,
+		GreedyCasks:             "auto-updates",
+		UpdateRust:              true,
+		UpdateUVTools:           true,
+		UpdatePipx:              true,
+		UpdateBun:               true,
+		UpdateGoTools:           true,
+		UpdateOMZ:               true,
+		UpdateEditorExtensions:  true,
+		UpdateMAS:               true,
+		UpdateMASXcode:          false,
+		UpdateMacPorts:          false,
+		ReportMacOS:             true,
+		AuditUnmanagedApps:      true,
+		CheckSparkleUpdates:     true,
+		CheckSecurityAdvisories: true,
+		AutoDiscoverEcosystems:  true,
+		SkipDocker:              false,
+		ContainerFilter:         "",
+		SupabaseFilter:          "",
+		ExpectedContainers:      0,
 
 		FetchJobs:         6,
 		FetchTimeoutSec:   300,
@@ -292,6 +294,7 @@ func (c *Config) applyEnv() {
 	envBool("UPDATE_MACPORTS", &c.UpdateMacPorts)
 	envBool("MACUP_UPDATE_MACPORTS", &c.UpdateMacPorts)
 	envBool("REPORT_MACOS", &c.ReportMacOS)
+	envBool("MACUP_CHECK_SECURITY", &c.CheckSecurityAdvisories)
 	envBool("MACUP_INSTALL_CLT", &c.InstallMacOSCLT)
 	envBool("MACUP_DEFER_MAJOR_CASKS", &c.DeferMajorCasks)
 	envBool("MACUP_SKIP_DOCKER", &c.SkipDocker)

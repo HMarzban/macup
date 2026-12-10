@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
 	"fmt"
@@ -8,9 +9,11 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 func isPrereleaseVersion(v string) bool {
@@ -33,7 +36,7 @@ type electronUpdateConfig struct {
 }
 
 func readElectronUpdateConfig(path string) (electronUpdateConfig, bool) {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return electronUpdateConfig{}, false
 	}
@@ -178,24 +181,202 @@ func ParseElectronLatestMacYML(src string) string {
 	return ""
 }
 
-// Sparkle RSS appcast XML structures.
-type sparkleRSS struct {
-	Channel struct {
-		Items []sparkleItem `xml:"item"`
-	} `xml:"channel"`
+// Sparkle RSS appcast XML structures parsed via bounded manual dec.Token() streaming.
+type sparkleLangText struct {
+	Lang string
+	Text string
 }
 
-type sparkleItem struct {
-	ShortVersion string           `xml:"shortVersionString"`
-	Version      string           `xml:"version"`
-	MinSysVer    string           `xml:"minimumSystemVersion"`
-	Enclosure    sparkleEnclosure `xml:"enclosure"`
+type sparkleParsedItem struct {
+	Title            string
+	Link             string
+	PubDate          string
+	ShortVersion     string
+	Version          string
+	MinSysVer        string
+	EnclosureURL     string
+	EnclosureShort   string
+	EnclosureVersion string
+	Descriptions     []sparkleLangText
+	NotesLinks       []sparkleLangText
 }
 
-type sparkleEnclosure struct {
-	URL          string `xml:"url,attr"`
-	ShortVersion string `xml:"shortVersionString,attr"`
-	Version      string `xml:"version,attr"`
+func (it sparkleParsedItem) resolvedVersion() string {
+	for _, cand := range []string{it.EnclosureShort, it.ShortVersion, it.EnclosureVersion, it.Version} {
+		if v := strings.TrimSpace(cand); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func pickPreferredSparkleText(items []sparkleLangText) string {
+	first := ""
+	enMatch := ""
+	for _, it := range items {
+		t := strings.TrimSpace(it.Text)
+		if t == "" {
+			continue
+		}
+		if first == "" {
+			first = t
+		}
+		lang := strings.ToLower(strings.TrimSpace(it.Lang))
+		if lang == "" {
+			return t
+		}
+		if enMatch == "" && (lang == "en" || strings.HasPrefix(lang, "en-") || strings.HasPrefix(lang, "en_")) {
+			enMatch = t
+		}
+	}
+	if enMatch != "" {
+		return enMatch
+	}
+	return first
+}
+
+// parseSparkleItemsBounded streams Sparkle RSS XML with strict depth/token/item/byte bounds.
+func parseSparkleItemsBounded(xmlData []byte) []sparkleParsedItem {
+	const (
+		maxDepth      = 32
+		maxTokens     = 50_000
+		maxItems      = 100
+		maxLangs      = 16
+		maxFieldBytes = 4 * 1024
+		maxDescBytes  = 256 * 1024
+	)
+	dec := xml.NewDecoder(bytes.NewReader(xmlData))
+	dec.Strict = true
+	dec.Entity = xml.HTMLEntity
+
+	var (
+		items     []sparkleParsedItem
+		cur       *sparkleParsedItem
+		depth     int
+		tokens    int
+		inField   string
+		fieldLang string
+		fieldBuf  strings.Builder
+		fieldCap  int
+		itemDepth int
+	)
+	for {
+		if tokens >= maxTokens {
+			break
+		}
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		tokens++
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+			if depth > maxDepth {
+				return items
+			}
+			local := strings.ToLower(t.Name.Local)
+			if cur == nil && local == "item" {
+				if len(items) >= maxItems {
+					return items
+				}
+				cur = &sparkleParsedItem{}
+				itemDepth = depth
+				continue
+			}
+			if cur == nil || depth != itemDepth+1 {
+				continue
+			}
+			if local == "enclosure" {
+				for _, a := range t.Attr {
+					switch strings.ToLower(a.Name.Local) {
+					case "url":
+						if len(a.Value) <= maxFieldBytes {
+							cur.EnclosureURL = a.Value
+						}
+					case "shortversionstring":
+						if len(a.Value) <= maxFieldBytes {
+							cur.EnclosureShort = a.Value
+						}
+					case "version":
+						if len(a.Value) <= maxFieldBytes {
+							cur.EnclosureVersion = a.Value
+						}
+					}
+				}
+				continue
+			}
+			switch local {
+			case "title", "link", "pubdate", "shortversionstring", "version", "minimumsystemversion", "releasenoteslink":
+				inField = local
+				fieldCap = maxFieldBytes
+				fieldLang = ""
+				fieldBuf.Reset()
+				for _, a := range t.Attr {
+					if strings.ToLower(a.Name.Local) == "lang" {
+						fieldLang = a.Value
+					}
+				}
+			case "description":
+				inField = local
+				fieldCap = maxDescBytes
+				fieldLang = ""
+				fieldBuf.Reset()
+				for _, a := range t.Attr {
+					if strings.ToLower(a.Name.Local) == "lang" {
+						fieldLang = a.Value
+					}
+				}
+			}
+		case xml.CharData:
+			if cur != nil && inField != "" && fieldBuf.Len() < fieldCap {
+				rem := fieldCap - fieldBuf.Len()
+				if len(t) <= rem {
+					_, _ = fieldBuf.Write(t)
+				} else {
+					_, _ = fieldBuf.Write(t[:rem])
+				}
+			}
+		case xml.EndElement:
+			local := strings.ToLower(t.Name.Local)
+			if cur != nil && inField == local && depth == itemDepth+1 {
+				val := strings.TrimSpace(fieldBuf.String())
+				switch inField {
+				case "title":
+					cur.Title = val
+				case "link":
+					cur.Link = val
+				case "pubdate":
+					cur.PubDate = val
+				case "shortversionstring":
+					cur.ShortVersion = val
+				case "version":
+					cur.Version = val
+				case "minimumsystemversion":
+					cur.MinSysVer = val
+				case "description":
+					if len(cur.Descriptions) < maxLangs && val != "" {
+						cur.Descriptions = append(cur.Descriptions, sparkleLangText{Lang: fieldLang, Text: val})
+					}
+				case "releasenoteslink":
+					if len(cur.NotesLinks) < maxLangs && val != "" {
+						cur.NotesLinks = append(cur.NotesLinks, sparkleLangText{Lang: fieldLang, Text: val})
+					}
+				}
+				inField = ""
+				fieldBuf.Reset()
+			}
+			if cur != nil && local == "item" && depth == itemDepth {
+				items = append(items, *cur)
+				cur = nil
+				itemDepth = 0
+			}
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	return items
 }
 
 // ParseSparkleFeed extracts the highest non-prerelease version from a Sparkle XML appcast.
@@ -207,43 +388,41 @@ func ParseSparkleFeed(xmlData []byte) string {
 // ParseSparkleFeedDetails extracts the highest compatible non-prerelease version and enclosure download URL,
 // honoring sparkle:minimumSystemVersion when macosVer is non-empty.
 func ParseSparkleFeedDetails(xmlData []byte, macosVer string) (version, downloadURL string) {
-	var rss sparkleRSS
-	if err := xml.Unmarshal(xmlData, &rss); err != nil {
-		return "", ""
-	}
-	for _, item := range rss.Channel.Items {
+	version, downloadURL, _ = parseSparkleFeedMeta(xmlData, macosVer)
+	return version, downloadURL
+}
+
+func parseSparkleFeedMeta(xmlData []byte, macosVer string) (version, downloadURL, releaseNotesURL string) {
+	for _, item := range parseSparkleItemsBounded(xmlData) {
 		if macosVer != "" && strings.TrimSpace(item.MinSysVer) != "" {
 			if CompareSemver(macosVer, strings.TrimSpace(item.MinSysVer)) < 0 {
 				continue
 			}
 		}
-		v := strings.TrimSpace(item.Enclosure.ShortVersion)
-		if v == "" {
-			v = strings.TrimSpace(item.ShortVersion)
-		}
-		if v == "" {
-			v = strings.TrimSpace(item.Enclosure.Version)
-		}
-		if v == "" {
-			v = strings.TrimSpace(item.Version)
-		}
+		v := item.resolvedVersion()
 		if v == "" || isPrereleaseVersion(v) {
 			continue
 		}
 		if version == "" || CompareSemver(version, v) < 0 {
 			version = v
 			downloadURL = ""
-			if parsedDL, dlErr := ValidatePublicHTTPSURL(item.Enclosure.URL); dlErr == nil {
-				downloadURL = parsedDL.String()
+			if safeDL, ok := state.ValidatePublicHTTPSURL(item.EnclosureURL); ok {
+				downloadURL = safeDL
+			}
+			releaseNotesURL = ""
+			if cand := pickPreferredSparkleText(item.NotesLinks); cand != "" {
+				if safeNotes, ok := state.ValidatePublicHTTPSURL(cand); ok {
+					releaseNotesURL = safeNotes
+				}
 			}
 		}
 	}
-	return version, downloadURL
+	return version, downloadURL, releaseNotesURL
 }
 
-func fetchSparkleLatestCached(ctx context.Context, client *http.Client, fc *FeedCache, feedURL, macosVer string) (string, string, bool) {
+func fetchSparkleLatestCached(ctx context.Context, client *http.Client, fc *FeedCache, feedURL, macosVer string) (string, string, string, bool) {
 	ua := "macup/" + config.Version + " Sparkle"
-	return fetchCachedURL(ctx, client, fc, feedURL, ua, 2*1024*1024, func(body []byte) (string, string) {
-		return ParseSparkleFeedDetails(body, macosVer)
+	return fetchCachedFeedMeta(ctx, client, fc, feedURL, ua, 2*1024*1024, func(body []byte) (string, string, string) {
+		return parseSparkleFeedMeta(body, macosVer)
 	})
 }

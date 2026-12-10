@@ -46,7 +46,7 @@ macup check
 macup
 ```
 
-Run `macup init` for guided first-run setup, or install from source with Go 1.26+: `go install github.com/HMarzban/macup/cmd/macup@latest`. See [Install & First Run](https://hmarzban.github.io/macup/docs/#quickstart) for source builds, completions, and Touch ID `sudo`.
+Run `macup init` for guided first-run setup. Also available via [`aqua`](https://aquaproj.github.io/) / [`mise`](https://mise.jdx.dev/) (`aqua g -i HMarzban/macup` or `mise use -g aqua:HMarzban/macup`), or from source with Go 1.26+ (`go install github.com/HMarzban/macup/cmd/macup@latest`). See [Install & First Run](https://hmarzban.github.io/macup/docs/#quickstart) for all install methods, completions, and Touch ID `sudo`.
 
 ## Highlights
 
@@ -55,7 +55,7 @@ Run `macup init` for guided first-run setup, or install from source with Go 1.26
 - **Network drop recovery:** Handles Wi-Fi, Personal Hotspot, VPN, and captive-portal interruptions with shared offline waits, automatic retries, `net` badges, and one-key `R` retry from the report.
 - **Guarded upgrades & offline rollback:** Defers open GUI apps (with zero-popup verified quit & reopen when you approve from the report), verifies app bundle identity before adopting or upgrading, skips MDM/root-owned, disabled, and incompatible macOS casks, keeps 7-day Homebrew backups and APFS app snapshots for eligible pure-`.app` casks, and rolls back failed launch or code-signing checks automatically. — [Rollback guide →](https://hmarzban.github.io/macup/docs/#rollback)
 - **Corporate Mac support:** Uses Workbrew wrappers, trusts `SSL_CERT_FILE` corporate CAs and live macOS proxies, skips MDM-managed apps, classifies proxy/403/SHA-256 errors, and includes a 13-check `macup doctor`. — [Work Macs & Doctor →](https://hmarzban.github.io/macup/docs/#corporate)
-- **Interactive TUI, native alerts & scriptable CLI:** 7-tab terminal report with 6 adaptive themes (`macup settings`), clickable `macup.app` macOS notifications (`macup notify --test`), plus `--json`, `--md`, `--plain`, `--exit-code`, `<10ms` local-cache prompt badges, and SwiftBar/SketchyBar/Raycast scripts. — [Integrations →](https://hmarzban.github.io/macup/docs/#integrations)
+- **Interactive TUI, security triage, release notes & scriptable CLI:** 7-tab terminal report with 6 adaptive themes (`macup settings`), security priority triage for outdated Homebrew CVEs and macOS KEV advisories (Apple SOFA v2), on-demand pre-update release notes (`n` on Changes, Attention, or Apps), clickable `macup.app` macOS notifications (`macup notify --test`), plus `--json`, `--md`, `--plain`, `--exit-code`, `<10ms` local-cache prompt badges, and SwiftBar/SketchyBar/Raycast scripts. — [Integrations →](https://hmarzban.github.io/macup/docs/#integrations)
 
 ## Why `macup`?
 
@@ -181,7 +181,7 @@ Full guides, searchable CLI tables, and `config.toml` examples live at **[hmarzb
 - **No default background agent:** Installing `macup` creates no LaunchAgent. `~/Library/LaunchAgents/dev.macup.agent.plist` is created only when you enable Autopilot; its default `prefetch` mode is read-only and never runs `sudo`.
 - **Rollback scope:** Covers Homebrew formulae and eligible pure-`.app` casks only. Toolchains (`rustup`, `nvm`, `uv`, `sdkman`), `.pkg`/sudo installers, Mac App Store apps, and macOS updates do not create rollback snapshots.
 - **Autopilot tiers:** Steps default to manual-only (`safe-anytime`, `idle-only`, `manual-only`). `smart-apply` runs `safe-anytime` steps (plus `idle-only` when your Mac is idle/locked) and skips open GUI apps, `.pkg`/sudo/MDM/major-bump casks, MacPorts, and `[[custom_steps]]`.
-- **Privacy & security:** No CLI telemetry and no stored credentials. Uses an isolated owner-only working folder for subprocesses, owner-only symlink-safe state files, app developer-identity verification via `codesign`, `SSL_CERT_FILE` corporate CA trust with HTTPS clients that block local/private network redirects (`check_sparkle_updates = false` disables feeds), automatic secret redaction in logs and webhooks, and CI security checks (`govulncheck`, CodeQL, OpenSSF Scorecard). See [SECURITY.md](SECURITY.md) for details.
+- **Privacy & security:** No CLI telemetry and no stored credentials. Uses an isolated owner-only working folder for subprocesses, owner-only symlink-safe state files, app developer-identity verification via `codesign`, `SSL_CERT_FILE` corporate CA trust with HTTPS clients that block local/private network redirects (`check_sparkle_updates = false` and `check_security_advisories = false` disable optional external feeds), automatic secret redaction in logs and webhooks, and CI security checks (`govulncheck`, CodeQL, OpenSSF Scorecard). See [SECURITY.md](SECURITY.md) for details.
 - **Gatekeeper / unsigned binary:** `macup` is not notarized with an Apple Developer ID, so the Homebrew cask removes `com.apple.quarantine` on install. To build from source instead, run `go install github.com/HMarzban/macup/cmd/macup@latest`.
 
 <details>

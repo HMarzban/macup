@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/HMarzban/macup/internal/config"
@@ -20,12 +21,13 @@ const claudePkg = "@anthropic-ai/claude-code"
 
 // BrewEnv holds resolved Homebrew paths and base environment.
 type BrewEnv struct {
-	Bin        string
-	Prefix     string
-	NPM        string
-	Node       string
-	Claude     string
-	IsWorkbrew bool
+	Bin              string
+	Prefix           string
+	NPM              string
+	Node             string
+	Claude           string
+	IsWorkbrew       bool
+	vulnsUnsupported atomic.Bool
 }
 
 func isExecutableRegularFile(p string) bool {

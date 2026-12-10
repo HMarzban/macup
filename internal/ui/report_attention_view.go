@@ -19,6 +19,9 @@ func attentionItemGlyphFor(theme Theme, it AttentionItem) (string, lipgloss.Styl
 	if it.TeamIDMismatch || it.BundleIDMismatch {
 		return firstIcon(ic.Blocked, ic.StatusFail), theme.RedBold
 	}
+	if it.HasKEV || it.HasHighCVE {
+		return firstIcon(ic.Shield, ic.StatusFail), theme.RedBold
+	}
 	if it.MDMManaged {
 		return firstIcon(ic.Lock, ic.StatusDeferred), theme.Subtle
 	}
@@ -28,6 +31,8 @@ func attentionItemGlyphFor(theme Theme, it AttentionItem) (string, lipgloss.Styl
 	switch it.Kind {
 	case AttnFail:
 		return ic.StatusFail, theme.RedBold
+	case AttnSecurity:
+		return firstIcon(ic.Shield, ic.StatusFail), theme.RedBold
 	case AttnDeferred:
 		return ic.StatusDeferred, theme.YellowB
 	case AttnMacOS:
@@ -45,8 +50,6 @@ func (m ReportModel) attentionItemGlyph(it AttentionItem) (string, lipgloss.Styl
 
 func (m ReportModel) attentionRowTag(it AttentionItem) string {
 	switch {
-	case it.Snoozed:
-		return m.theme.RenderPill("snoozed", m.theme.PillTag)
 	case it.TeamIDMismatch:
 		return m.theme.RenderPill("team-id!", m.theme.PillSoftDanger)
 	case it.BundleIDMismatch:
@@ -55,6 +58,12 @@ func (m ReportModel) attentionRowTag(it AttentionItem) string {
 		return m.theme.RenderPill("sha256!", m.theme.PillSoftDanger)
 	case it.IsBSI:
 		return m.theme.RenderPill("BSI", m.theme.PillSoftDanger)
+	case it.HasKEV:
+		return m.theme.RenderPill("KEV", m.theme.PillSoftDanger)
+	case it.HasHighCVE && it.Kind != AttnMacOS:
+		return m.theme.RenderPill("CVE", m.theme.PillSoftDanger)
+	case it.Snoozed:
+		return m.theme.RenderPill("snoozed", m.theme.PillTag)
 	case it.ErrorTag == "http 403":
 		return m.theme.RenderPill("http 403", m.theme.PillSoftWarn)
 	case it.AutoRolledBack:
@@ -63,12 +72,12 @@ func (m ReportModel) attentionRowTag(it AttentionItem) string {
 		return m.theme.RenderPill("net", m.theme.PillSoftWarn)
 	case it.Replacement != "":
 		return m.theme.RenderPill("deprecated", m.theme.PillSoftWarn)
-	case it.MinMacOS != "":
-		return m.theme.RenderPill(it.MinMacOS, m.theme.PillTag)
-	case it.MDMManaged:
-		return m.theme.RenderPill("mdm", m.theme.PillTag)
 	case it.RiskTier == state.RiskHigh && it.Kind == AttnDeferred && state.IsMajorBump(it.OldVer, it.NewVer):
 		return m.theme.RenderPill("MAJOR", m.theme.PillSoftDanger)
+	case it.MDMManaged:
+		return m.theme.RenderPill("mdm", m.theme.PillTag)
+	case it.MinMacOS != "":
+		return m.theme.RenderPill(it.MinMacOS, m.theme.PillTag)
 	case it.IsCLT:
 		return m.theme.RenderPill("CLT", m.theme.PillInfo)
 	case it.Kind == AttnDeferred && it.Cached:
@@ -117,6 +126,14 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 			} else if it.BundleIDMismatch && !it.Resolved {
 				lines = append(lines, "    "+m.theme.RedBold.Render(ClipRunes(IconPrefix(ic.Blocked, "UPGRADE BLOCKED — On-disk app does not match this cask"), iw-6, ascii)))
 				lineToItem = append(lineToItem, i)
+			} else if it.HasKEV && !it.Resolved {
+				kevLbl := fmt.Sprintf("KEV ALERT — %s actively exploited", strings.Join(it.ActivelyExploitedCVEs[:minInt(2, len(it.ActivelyExploitedCVEs))], ", "))
+				lines = append(lines, "    "+m.theme.RedBold.Render(ClipRunes(IconPrefix(ic.Shield, kevLbl), iw-6, ascii)))
+				lineToItem = append(lineToItem, i)
+			} else if it.HasHighCVE && it.Kind != AttnMacOS && !it.Resolved {
+				cveLbl := fmt.Sprintf("SECURITY FIX — %s", strings.Join(it.SecurityCVEs[:minInt(2, len(it.SecurityCVEs))], ", "))
+				lines = append(lines, "    "+m.theme.RedBold.Render(ClipRunes(IconPrefix(ic.Shield, cveLbl), iw-6, ascii)))
+				lineToItem = append(lineToItem, i)
 			}
 			detLines := wrapText(it.Detail, iw-6, ascii)
 			if len(detLines) > 3 {
@@ -154,6 +171,16 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 				if it.StepID != "" {
 					hintBits = append(hintBits, "[l] logs")
 				}
+			case it.Kind == AttnSecurity && !it.Resolved:
+				if it.canDirectUpgrade() {
+					hintBits = append(hintBits, "[u] upgrade")
+				}
+				if it.AdvisoryURL != "" {
+					hintBits = append(hintBits, "[o] advisory")
+				}
+				if it.RuleKey != "" {
+					hintBits = append(hintBits, zVerb)
+				}
 			case it.Kind == AttnDeferred && !it.Resolved:
 				if it.BundleIDMismatch {
 					if len(it.FixCommands) > 0 {
@@ -182,7 +209,14 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 			case it.Kind == AttnSparkle && it.DownloadURL != "" && !it.Resolved:
 				hintBits = append(hintBits, "[o] download", zVerb)
 			case it.Kind == AttnMacOS && !it.Resolved:
-				hintBits = append(hintBits, "[o] Software Update")
+				if it.AdvisoryOnly && it.AdvisoryURL != "" {
+					hintBits = append(hintBits, "[o] advisory")
+				} else {
+					hintBits = append(hintBits, "[o] Software Update")
+				}
+				if it.RuleKey != "" {
+					hintBits = append(hintBits, zVerb)
+				}
 				if len(it.FixCommands) > 0 {
 					hintBits = append(hintBits, "[y] copy cmd")
 				}
@@ -196,6 +230,9 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 				if it.RuleKey != "" {
 					hintBits = append(hintBits, zVerb)
 				}
+			}
+			if m.canOpenReleaseNotes() {
+				hintBits = append(hintBits, "[n] notes")
 			}
 			if len(hintBits) > 0 {
 				lines = append(lines, "    "+m.theme.Subtle.Render(SanitizeText(strings.Join(hintBits, " · "), ascii)))
@@ -307,11 +344,11 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 			tSty := lipgloss.NewStyle()
 			if it.Resolved || it.Snoozed {
 				tSty = m.theme.Dim
-			} else if it.Kind == AttnSparkle || it.Kind == AttnDeferred {
+			} else if it.Kind == AttnSparkle || it.Kind == AttnDeferred || it.Kind == AttnSecurity {
 				title = ColorizeArrows(title, m.theme, m.theme.Bold)
 			}
 			var core string
-			if (it.Kind == AttnSparkle || it.Kind == AttnDeferred) && !it.Resolved && !it.Snoozed {
+			if (it.Kind == AttnSparkle || it.Kind == AttnDeferred || it.Kind == AttnSecurity) && !it.Resolved && !it.Snoozed {
 				core = gSty.Render(glyph) + "  " + title
 			} else {
 				core = gSty.Render(glyph) + "  " + tSty.Render(title)
@@ -382,6 +419,10 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 		}
 		if selItem.IsBSI {
 			addMetaTag("BSI", m.theme.PillSoftDanger)
+		} else if selItem.HasKEV {
+			addMetaTag("KEV", m.theme.PillSoftDanger)
+		} else if selItem.HasHighCVE && selItem.Kind != AttnMacOS {
+			addMetaTag("CVE", m.theme.PillSoftDanger)
 		} else if selItem.IsCLT {
 			addMetaTag("CLT", m.theme.PillInfo)
 		}
@@ -424,9 +465,12 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 		}
 
 		// Cap wrapped detail text dynamically so Quick Actions are NEVER clipped on 24-28 row screens!
+		secLines := renderDetailSecuritySection(selItem, rInner, viewH, m.theme)
 		rightLines = append(rightLines, "")
 		maxDetLines := 4
-		if viewH <= 18 {
+		if viewH <= 16 && len(secLines) > 0 {
+			maxDetLines = 1
+		} else if viewH <= 18 {
 			maxDetLines = 2
 		} else if viewH <= 21 {
 			maxDetLines = 3
@@ -438,7 +482,12 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 		}
 		rightLines = append(rightLines, detWrapped...)
 
-		if len(selItem.FixCommands) > 0 {
+		if len(secLines) > 0 {
+			rightLines = append(rightLines, secLines...)
+		}
+
+		// Keep FIX COMMAND when vertical budget leaves >=4 lines for Quick Actions.
+		if len(selItem.FixCommands) > 0 && (len(secLines) == 0 || viewH-len(rightLines) >= 8) {
 			rightLines = append(rightLines, "", m.theme.Subtle.Render("FIX COMMAND"))
 			fixWrapped := wrapText(selItem.FixCommands[0], rInner-4, ascii)
 			if viewH <= 18 && len(fixWrapped) > 2 {
@@ -501,17 +550,26 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 		}
 		if selItem.Kind == AttnMacOS {
 			hasPrimary = true
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("o", "Open macOS Software Update", true))
+			if selItem.AdvisoryOnly && selItem.AdvisoryURL != "" {
+				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("o", "Open Apple security advisory", true))
+			} else {
+				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("o", "Open macOS Software Update", true))
+			}
+		} else if (selItem.Kind == AttnDeferred || selItem.Kind == AttnSecurity) && selItem.AdvisoryURL != "" {
+			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("o", "Open security advisory", false))
 		} else if selItem.Kind == AttnSparkle && selItem.DownloadURL != "" {
 			isPri := !hasPrimary && selItem.HomebrewCask == ""
 			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("o", "Open release download", isPri))
+		}
+		if m.canOpenReleaseNotes() {
+			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("n", "View release notes", false))
 		}
 		if selItem.RuleKey != "" {
 			zLbl := "Snooze"
 			if selItem.Snoozed {
 				zLbl = "Unsnooze"
 			}
-			if selItem.MDMManaged {
+			if selItem.MDMManaged || selItem.AdvisoryOnly {
 				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("z", zLbl, false))
 			} else {
 				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("z", zLbl, false)+"  "+m.theme.RenderKeyHint("t", "Policy", false)+"  "+m.theme.RenderKeyHint("p", "Pin", false))
@@ -533,7 +591,7 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 
 		rBdrSty, rBdrCol := m.theme.Border, m.theme.BorderFg
 		if !selItem.Resolved && !selItem.Snoozed {
-			if selItem.Severity == state.StatusFail {
+			if selItem.Severity == state.StatusFail || selItem.HasKEV || (selItem.HasHighCVE && selItem.Kind != AttnMacOS) {
 				rBdrSty, rBdrCol = m.theme.BorderDanger, m.theme.BorderDangC
 			} else {
 				rBdrSty, rBdrCol = m.theme.BorderWarn, m.theme.BorderWarnC
@@ -547,7 +605,11 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 		}
 		qMeta := fmt.Sprintf("%d open", m.digest.UnresolvedAttn)
 		if m.theme.Mode == ModeColor && m.digest.UnresolvedAttn > 0 {
-			qMeta = m.theme.RenderPill(qMeta, m.theme.PillSoftWarn)
+			qPill := m.theme.PillSoftWarn
+			if m.digest.SecurityAttn > 0 || len(m.rec.Failures) > 0 {
+				qPill = m.theme.PillSoftDanger
+			}
+			qMeta = m.theme.RenderPill(qMeta, qPill)
 		}
 		if m.digest.SnoozedAttn > 0 {
 			snzCue := fmt.Sprintf("%d snoozed", m.digest.SnoozedAttn)

@@ -23,13 +23,14 @@ type brewPkg struct {
 }
 
 type brewUpgradeTracker struct {
-	total       int
-	doneInstall int
-	nFormulaUp  int
-	nCaskUp     int
-	upgraded    []string
-	failed      []string
-	deferred    []string
+	total         int
+	doneInstall   int
+	nFormulaUp    int
+	nCaskUp       int
+	upgraded      []string
+	failed        []string
+	deferred      []string
+	vulnByFormula map[string]state.FormulaVuln
 }
 
 func brewUpgradeStep(brew *BrewEnv) *engine.Step {
@@ -51,9 +52,52 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 
 			cat := LoadBrew7Catalog()
 			graph := LoadCellarGraph(brew.Prefix)
+
+			// Start scoped `brew vulns` across ALL outdated formulae (including pinned/snoozed)
+			// before early returns and strictly joined BEFORE Cellar mutation.
+			var (
+				vulnsWg      sync.WaitGroup
+				scannedVulns []state.FormulaVuln
+				vulnsStarted bool
+			)
+			netAborted, _ := sc.NetworkAborted()
+			if sc.Config.CheckSecurityAdvisories && len(out.Formulae) > 0 && !netAborted {
+				vulnsStarted = true
+				workDir := sc.NeutralWorkDir()
+				outFormulae := append([]BrewOutdatedFormula(nil), out.Formulae...)
+				vulnsWg.Add(1)
+				go func() {
+					defer vulnsWg.Done()
+					scannedVulns, _ = scanBrewFormulaVulns(ctx, sc.Runner, brew, outFormulae, cat, workDir)
+				}()
+			}
+			waitVulns := func() map[string]state.FormulaVuln {
+				if vulnsStarted {
+					vulnsWg.Wait()
+					vulnsStarted = false
+				}
+				if len(scannedVulns) == 0 {
+					return nil
+				}
+				m := make(map[string]state.FormulaVuln, len(scannedVulns))
+				for _, fv := range scannedVulns {
+					m[normalizeBrewFormulaName(fv.Formula)] = fv
+				}
+				return m
+			}
+			defer func() {
+				if vulnsStarted {
+					vulnsWg.Wait()
+				}
+			}()
+
 			formulae, casks := partitionBrewOutdated(ctx, sc, brew, out, cat)
 			total := len(formulae) + len(casks)
 			if total == 0 {
+				waitVulns()
+				if len(scannedVulns) > 0 {
+					sc.SetFormulaVulns(scannedVulns)
+				}
 				if sc.Shared.DeferredCount() > 0 {
 					sc.OK("No immediate Homebrew upgrades (remaining items deferred/snoozed)")
 					sc.SetHeadline(fmt.Sprintf("%d deferred", sc.Shared.DeferredCount()))
@@ -65,6 +109,10 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 			}
 
 			if sc.DryRun {
+				waitVulns()
+				if len(scannedVulns) > 0 {
+					sc.SetFormulaVulns(scannedVulns)
+				}
 				sc.AddPendingUpdates(total)
 				for _, list := range [][]brewPkg{formulae, casks} {
 					for _, p := range list {
@@ -119,7 +167,9 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				return
 			}
 
-			tr := &brewUpgradeTracker{total: total}
+			// Join `brew vulns` strictly BEFORE Cellar mutation so installed versions are accurate.
+			vulnByFormula := waitVulns()
+			tr := &brewUpgradeTracker{total: total, vulnByFormula: vulnByFormula}
 
 			// 2. Formulae (safe-mode policy deferral + rollback keg preservation + upgrade).
 			if sc.SafeMode && len(formulae) > 0 {
@@ -127,6 +177,20 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 			}
 			if len(formulae) > 0 {
 				upgradeBrewFormulae(ctx, sc, brew, formulae, cat, graph, tr)
+			}
+
+			// Mark cleanly upgraded formulae as resolved before persisting FormulaVulns.
+			if len(scannedVulns) > 0 {
+				upSet := make(map[string]bool, len(tr.upgraded))
+				for _, u := range tr.upgraded {
+					upSet[normalizeBrewFormulaName(u)] = true
+				}
+				for i := range scannedVulns {
+					if upSet[normalizeBrewFormulaName(scannedVulns[i].Formula)] {
+						scannedVulns[i].ResolvedInRun = true
+					}
+				}
+				sc.SetFormulaVulns(scannedVulns)
 			}
 
 			// 3. Casks (safe-mode deferral w/ rich risk & PureAppSafe metadata / running-app guard / local sudo detection).
@@ -186,7 +250,7 @@ func finalizeFormulaUpgrade(sc *engine.StepContext, f brewPkg, cat *Brew7Catalog
 		sc.Warn(fmt.Sprintf("%s rolled back after verification failure: %s", f.Name, fallbackStr(note, "health check failed")))
 		return
 	}
-	recordBrewChange(sc, f, cat, graph)
+	recordBrewChangeWithVuln(sc, f, cat, graph, tr.vulnByFormula)
 	tr.upgraded = append(tr.upgraded, f.Name)
 	tr.nFormulaUp++
 }
@@ -260,7 +324,7 @@ func deferSafeModeFormulae(sc *engine.StepContext, formulae []brewPkg, cat *Brew
 			Replacement:     fmeta.Replacement,
 		})
 		if !assessment.SafeForAuto {
-			deferBrewPkg(sc, tr, state.DeferredCask{
+			dc := state.DeferredCask{
 				Cask:            f.Name,
 				Kind:            "formula",
 				Old:             oldV,
@@ -271,7 +335,15 @@ func deferSafeModeFormulae(sc *engine.StepContext, formulae []brewPkg, cat *Brew
 				RiskTags:        assessment.Tags,
 				DependentsCount: depsCount,
 				Replacement:     fmeta.Replacement,
-			}, fmt.Sprintf("Deferred formula %s (%s -> %s; %s)", f.Name, oldV, newV, assessment.Reason), "brew upgrade --formula "+f.Name)
+			}
+			if tr != nil {
+				if fv, ok := tr.vulnByFormula[normalizeBrewFormulaName(f.Name)]; ok && fv.HasHighOrCriticalFix() {
+					dc.SecuritySeverity = fv.MaxSeverity
+					dc.SecurityCVEs = fv.CVEs()
+					dc.AdvisoryURL = fv.AdvisoryURL
+				}
+			}
+			deferBrewPkg(sc, tr, dc, fmt.Sprintf("Deferred formula %s (%s -> %s; %s)", f.Name, oldV, newV, assessment.Reason), "brew upgrade --formula "+f.Name)
 			continue
 		}
 		safe = append(safe, f)
@@ -471,6 +543,10 @@ func formatBrewUpgradeHeadline(tr *brewUpgradeTracker) string {
 }
 
 func recordBrewChange(sc *engine.StepContext, p brewPkg, cat *Brew7Catalog, graph *CellarGraph) {
+	recordBrewChangeWithVuln(sc, p, cat, graph, nil)
+}
+
+func recordBrewChangeWithVuln(sc *engine.StepContext, p brewPkg, cat *Brew7Catalog, graph *CellarGraph, vulnByFormula map[string]state.FormulaVuln) {
 	sc.Shared.MarkBrewUpgraded(p.Name)
 	oldV, newV, disp := FormatBrewVersionBump(p.Installed, p.Current)
 	group := "Formulae"
@@ -490,7 +566,7 @@ func recordBrewChange(sc *engine.StepContext, p brewPkg, cat *Brew7Catalog, grap
 		NewVer:          newV,
 		DependentsCount: depsCount,
 	})
-	sc.AddChange(state.Change{
+	ch := state.Change{
 		Group:    group,
 		Name:     p.Name,
 		Old:      oldV,
@@ -498,5 +574,12 @@ func recordBrewChange(sc *engine.StepContext, p brewPkg, cat *Brew7Catalog, grap
 		Display:  fmt.Sprintf("%s %s", p.Name, disp),
 		RiskTier: assess.Tier,
 		RiskTags: assess.Tags,
-	})
+	}
+	if p.Kind == "formula" && len(vulnByFormula) > 0 {
+		if fv, ok := vulnByFormula[normalizeBrewFormulaName(p.Name)]; ok && fv.FixAvailable && fv.MaxSeverity.IsHighOrCritical() {
+			ch.SecurityFix = true
+			ch.FixedCVEs = fv.CVEs()
+		}
+	}
+	sc.AddChange(ch)
 }

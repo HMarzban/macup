@@ -16,6 +16,9 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		m.arcade.HandleMouse(msg, ShellWidth(m.width), m.bodyHeight(), ShellMarginCols(m.width))
 		return m, nil
 	}
+	if m.notes.open {
+		return m.handleNotesMouse(msg)
+	}
 	if msg.Action == tea.MouseActionPress && (msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown) {
 		keyType := tea.KeyUp
 		wheelKey := "up"

@@ -4,6 +4,20 @@ All notable changes to `macup` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Security Priority Triage (`brew vulns` + Apple SOFA v2):** Scans outdated core Homebrew formulae with `brew vulns --fix-available --json` and checks the local macOS release train against the ETag-cached Apple SOFA v2 security feed (4-hour cache with 7-day offline fallback; disable via `check_security_advisories = false` or `MACUP_CHECK_SECURITY=0`). Floats actively exploited macOS KEVs and actionable `HIGH`/`CRITICAL` formula CVEs to the top of Tab 3 (`Attention`), escalates Masthead/KPI/Tab badges, marks patched formula CVEs with a `CVE fix` badge in Tab 2 (`Changes`), escalates critical alerts and prompt badges (`↑N!`), adds additive `counts.security_high`, `counts.macos_kev`, `counts.macos_cves`, and conditional `security` fields to `macup status --json` (`schema_version: 2`), respects `[z]` snooze rules (including per-version snoozing for MDM-hidden macOS KEV advisories), and clears patched CVEs immediately from saved state when upgraded via `[u]`.
+- **On-Demand Pre-Update Release Notes (`n` Modal):** Press `n` on Tab 2 (`Changes`), Tab 3 (`Attention`), or Tab 6 (`Apps`) to fetch and read sanitized release notes in a read-only overlay modal (`0 ms` overhead during normal `macup` and `macup check` runs). Resolves Sparkle release-notes links and appcasts, GitHub `releases.atom` feeds (no 60 req/hr REST API rate limit, matching the exact `(old, new]` version range), and clean browser fallback links (`[o]` open, `[y]` copy URL, `[r]` retry) with a 24-hour ETag disk cache, cancellable fetches on `Esc`, and full mouse-wheel/keyboard scrolling.
+- **Official `aqua` & `mise` Registry Distribution:** Added `HMarzban/macup` to `aquaproj/aqua-registry` (`#65432`), enabling universal macOS installs via `aqua g -i HMarzban/macup` and `mise use -g aqua:HMarzban/macup` with checksum verification alongside Homebrew and `go install`, and updated `README.md`, `/docs/`, `docs/llms.txt`, and `AGENTS.md`.
+
+### Security
+
+- **Hardened Feed, Stream & Sanitization Guards:** Added isolated stdout/stderr streaming caps for `brew vulns`, NAT64/documentation IPv6 SSRF rejection, two-layer compressed/uncompressed HTTP response size limits, bounded streaming XML parsers for Sparkle and GitHub Atom feeds, bounded linear-time HTML-to-text conversion decoding HTML entities before stripping ANSI/OSC/C1/Bidi/line-separator control sequences, `0600` owner-only permissions for pending/security/release-notes caches with `O_NOFOLLOW` and `flock` locking, strict read-only cache enforcement for `macup check --exit-code`, and 3 new Go native fuzz targets for HTML, Atom XML, and GitHub URL parsing.
+
+---
+
 ## [6.2.0] - 2026-12-06
 
 ### Added

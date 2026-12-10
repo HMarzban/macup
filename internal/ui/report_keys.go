@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
 	"sort"
@@ -76,6 +75,7 @@ func scrollOffset(scroll *int, maxOff, pageStep int, key string) bool {
 func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "q", "ctrl+c":
+		m.closeNotesModal()
 		m.quitting = true
 		return m, tea.Quit
 	case "esc":
@@ -338,6 +338,10 @@ func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.openRollbackInspector(filterPkg)
+	case "n":
+		if cmd := m.openSelectedReleaseNotes(); cmd != nil {
+			return m, cmd
+		}
 	case "y":
 		if m.chgCursor >= 0 && m.chgCursor < len(m.chgRows) && !m.chgRows[m.chgCursor].isGroup {
 			return m, copyToClipboardCmd(m.chgRows[m.chgCursor].change.Display, "✔ Copied change to clipboard")
@@ -489,6 +493,10 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				trustTeamID: it.TeamIDMismatch,
 				prompt:      prompt,
 			}
+		}
+	case "n":
+		if cmd := m.openSelectedReleaseNotes(); cmd != nil {
+			return m, cmd
 		}
 	case "l":
 		if it.StepID != "" {
@@ -787,26 +795,29 @@ func (m ReportModel) openSoftwareUpdateCmd() tea.Cmd {
 }
 
 func isSafeExternalHTTPSURL(raw string) (string, bool) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", false
-	}
-	for _, r := range raw {
-		if r < 0x20 || r == 0x7f || r == ' ' {
-			return "", false
-		}
-	}
-	u, err := url.Parse(raw)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil {
-		return "", false
-	}
-	return u.String(), true
+	return state.ValidatePublicHTTPSURL(raw)
 }
 
 func (m ReportModel) openExternalCmd() tea.Cmd {
 	items := m.visibleAttentionItems()
 	if m.activeTab == tabAttention && m.attnCursor >= 0 && m.attnCursor < len(items) {
 		it := items[m.attnCursor]
+		if (it.Kind == AttnDeferred || it.Kind == AttnSecurity || (it.Kind == AttnMacOS && it.AdvisoryOnly)) && it.AdvisoryURL != "" {
+			safeURL, ok := isSafeExternalHTTPSURL(it.AdvisoryURL)
+			if !ok {
+				return func() tea.Msg {
+					return toastMsg{text: "Blocked unsafe advisory URL", warn: true}
+				}
+			}
+			lbl := SanitizeText(fallbackStr(it.PackageName, it.Title), true)
+			return func() tea.Msg {
+				cmd := exec.Command("/usr/bin/open", "--", safeURL)
+				if cmd.Start() == nil {
+					go func() { _ = cmd.Wait() }()
+				}
+				return toastMsg{text: "Opened security advisory for " + lbl}
+			}
+		}
 		if it.Kind == AttnSparkle && it.DownloadURL != "" {
 			safeURL, ok := isSafeExternalHTTPSURL(it.DownloadURL)
 			if !ok {

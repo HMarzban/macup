@@ -87,6 +87,7 @@ type ReportModel struct {
 	rollbackFilter string
 	showArcade     bool
 	arcade         ArcadeGame
+	notes          notesModalState
 	brandClicks    int
 	lastBrandTap   time.Time
 	quitting       bool
@@ -470,6 +471,9 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.showArcade {
 			m.arcade.Resize(ShellWidth(m.width), m.bodyHeight())
 		}
+		if m.notes.open {
+			m.primeNotesCache()
+		}
 		if m.activeTab == tabSteps {
 			m.syncStepScroll(m.filteredSteps())
 		}
@@ -674,6 +678,27 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case notesSpinTickMsg:
+		if m.notes.open && m.notes.loading && msg.reqID == m.notes.reqID {
+			m.notes.spinFrame++
+			return m, notesSpinTickCmd(msg.reqID)
+		}
+		return m, nil
+
+	case notesLoadedMsg:
+		if !m.notes.open || msg.reqID != m.notes.reqID {
+			return m, nil
+		}
+		if m.notes.cancel != nil {
+			m.notes.cancel()
+			m.notes.cancel = nil
+		}
+		m.notes.loading = false
+		m.notes.result = msg.result
+		m.notes.scroll = 0
+		m.primeNotesCache()
+		return m, nil
+
 	case tea.KeyMsg:
 		if m.showArcade {
 			closed, quitApp := m.arcade.HandleKey(msg)
@@ -733,6 +758,10 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.setToast(status, false)
 			}
 			return m, nil
+		}
+
+		if m.notes.open {
+			return m.handleNotesKey(msg)
 		}
 
 		if m.showRollback {

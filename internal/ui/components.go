@@ -282,6 +282,12 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 	case len(rec.Failures) > 0 || rec.Result == "failed":
 		hlVal = theme.RedBold.Render(pluralStr(max1(len(rec.Failures)), "failure", "failures"))
 		hlSub = fallbackStr("Homebrew "+hb, "check attention")
+	case d.KEVCount > 0:
+		hlVal = theme.RedBold.Render(pluralStr(d.KEVCount, "KEV alert", "KEV alerts"))
+		hlSub = "actively exploited CVE"
+	case d.SecurityAttn > 0:
+		hlVal = theme.RedBold.Render(pluralStr(d.SecurityAttn, "security fix", "security fixes"))
+		hlSub = "high/critical CVE ready"
 	case rec.RebootNotice != "":
 		hlVal = theme.YellowB.Render("Restart needed")
 		hlSub = fallbackStr("Homebrew "+hb, "reboot required")
@@ -402,7 +408,7 @@ func RenderKPIStripOnly(rec *state.RunRecord, d RunDigest, outerW int, theme The
 	}
 	cells := buildKPICells(rec, d, theme)
 	healthBdrSty, healthBdrCol := theme.Border, theme.BorderFg
-	if len(rec.Failures) > 0 || rec.Result == "failed" {
+	if len(rec.Failures) > 0 || rec.Result == "failed" || d.SecurityAttn > 0 {
 		healthBdrSty, healthBdrCol = theme.BorderDanger, theme.BorderDangC
 	} else if d.UnresolvedAttn > 0 || rec.RebootNotice != "" {
 		healthBdrSty, healthBdrCol = theme.BorderWarn, theme.BorderWarnC
@@ -610,7 +616,9 @@ func BuildWhatChangedLinesEx(rec *state.RunRecord, d RunDigest, innerW int, full
 			items := make([]string, 0, len(d.ByGroup[g]))
 			for _, ch := range d.ByGroup[g] {
 				disp := ch.Display
-				if ch.MajorBump {
+				if ch.SecurityFix {
+					disp += " [CVE fix]"
+				} else if ch.MajorBump {
 					disp += " [MAJOR]"
 				}
 				items = append(items, disp)
@@ -649,6 +657,9 @@ func BuildWhatChangedLinesEx(rec *state.RunRecord, d RunDigest, innerW int, full
 					lPad = ClipRunes(lStr, lw-1, ascii) + " "
 				}
 				rendered := ColorizeArrows(ln, theme, lipgloss.NewStyle())
+				if theme.Mode == ModeColor && strings.Contains(ln, "[CVE fix]") {
+					rendered = strings.ReplaceAll(rendered, "[CVE fix]", theme.RenderPill("CVE fix", theme.PillSoftOK))
+				}
 				if theme.Mode == ModeColor && strings.Contains(ln, "[MAJOR]") {
 					rendered = strings.ReplaceAll(rendered, "[MAJOR]", theme.RenderPill("MAJOR", theme.PillSoftDanger))
 				}

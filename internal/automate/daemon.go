@@ -440,7 +440,7 @@ func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.D
 			parts = append(parts, fmt.Sprintf("%d need your call", len(items)))
 		}
 	}
-	msg := "macup: " + strings.Join(parts, sep) + sep + "run macup"
+	msg := state.SanitizeSingleLine("macup: " + strings.Join(parts, sep) + sep + "run macup")
 	if plain {
 		msg = toASCIIPlain(msg)
 	}

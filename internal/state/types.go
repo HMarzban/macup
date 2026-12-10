@@ -81,27 +81,32 @@ type Change struct {
 	RiskTier    RiskTier  `json:"risk_tier,omitempty"`
 	RiskTags    []RiskTag `json:"risk_tags,omitempty"`
 	AutoApplied bool      `json:"auto_applied,omitempty"`
+	SecurityFix bool      `json:"security_fix,omitempty"`
+	FixedCVEs   []string  `json:"fixed_cves,omitempty"`
 }
 
 // DeferredCask records a Homebrew cask or formula whose download was pre-fetched into cache
 // but whose installation was safely deferred (e.g., open GUI app, major bump, sudo, or manual policy).
 // The Go type name and JSON field `cask` are preserved for 100% backward compatibility with runs/*.json.
 type DeferredCask struct {
-	Cask            string    `json:"cask"`
-	Kind            string    `json:"kind,omitempty"` // "cask" (default when empty) | "formula"
-	AppName         string    `json:"app_name,omitempty"`
-	BundleIDs       []string  `json:"bundle_ids,omitempty"`
-	Old             string    `json:"old,omitempty"`
-	New             string    `json:"new,omitempty"`
-	Reason          string    `json:"reason"`
-	Cached          bool      `json:"cached"`
-	NeedsSudo       bool      `json:"needs_sudo,omitempty"`
-	SafeAutoApply   bool      `json:"safe_auto_apply,omitempty"`
-	RiskTier        RiskTier  `json:"risk_tier,omitempty"`
-	RiskTags        []RiskTag `json:"risk_tags,omitempty"`
-	DependentsCount int       `json:"dependents_count,omitempty"`
-	Replacement     string    `json:"replacement,omitempty"`
-	MinMacOS        string    `json:"min_macos,omitempty"`
+	Cask             string       `json:"cask"`
+	Kind             string       `json:"kind,omitempty"` // "cask" (default when empty) | "formula"
+	AppName          string       `json:"app_name,omitempty"`
+	BundleIDs        []string     `json:"bundle_ids,omitempty"`
+	Old              string       `json:"old,omitempty"`
+	New              string       `json:"new,omitempty"`
+	Reason           string       `json:"reason"`
+	Cached           bool         `json:"cached"`
+	NeedsSudo        bool         `json:"needs_sudo,omitempty"`
+	SafeAutoApply    bool         `json:"safe_auto_apply,omitempty"`
+	RiskTier         RiskTier     `json:"risk_tier,omitempty"`
+	RiskTags         []RiskTag    `json:"risk_tags,omitempty"`
+	DependentsCount  int          `json:"dependents_count,omitempty"`
+	Replacement      string       `json:"replacement,omitempty"`
+	MinMacOS         string       `json:"min_macos,omitempty"`
+	SecuritySeverity VulnSeverity `json:"security_severity,omitempty"`
+	SecurityCVEs     []string     `json:"security_cves,omitempty"`
+	AdvisoryURL      string       `json:"advisory_url,omitempty"`
 }
 
 // EffectiveKind returns "formula" when explicitly marked as a formula, else "cask".
@@ -138,23 +143,29 @@ type HealthEntry struct {
 }
 
 type MacOSUpdate struct {
-	Name    string `json:"name"`
-	Label   string `json:"label,omitempty"`
-	Version string `json:"version"`
-	SizeKiB int64  `json:"size_kib"`
-	Restart bool   `json:"restart"`
-	IsCLT   bool   `json:"is_clt,omitempty"`
-	IsBSI   bool   `json:"is_bsi,omitempty"`
+	Name                  string   `json:"name"`
+	Label                 string   `json:"label,omitempty"`
+	Version               string   `json:"version"`
+	SizeKiB               int64    `json:"size_kib"`
+	Restart               bool     `json:"restart"`
+	IsCLT                 bool     `json:"is_clt,omitempty"`
+	IsBSI                 bool     `json:"is_bsi,omitempty"`
+	CVECount              int      `json:"cve_count,omitempty"`
+	ActivelyExploitedCVEs []string `json:"actively_exploited_cves,omitempty"`
+	AdvisoryURL           string   `json:"advisory_url,omitempty"`
+	ReleaseDate           string   `json:"release_date,omitempty"`
 }
 
 type SparkleUpdate struct {
-	AppName      string `json:"app_name"`
-	BundleID     string `json:"bundle_id,omitempty"`
-	Current      string `json:"current"`
-	Latest       string `json:"latest"`
-	FeedURL      string `json:"feed_url,omitempty"`
-	DownloadURL  string `json:"download_url,omitempty"`
-	HomebrewCask string `json:"homebrew_cask,omitempty"`
+	AppName         string `json:"app_name"`
+	AppPath         string `json:"app_path,omitempty"`
+	BundleID        string `json:"bundle_id,omitempty"`
+	Current         string `json:"current"`
+	Latest          string `json:"latest"`
+	FeedURL         string `json:"feed_url,omitempty"`
+	DownloadURL     string `json:"download_url,omitempty"`
+	ReleaseNotesURL string `json:"release_notes_url,omitempty"`
+	HomebrewCask    string `json:"homebrew_cask,omitempty"`
 }
 
 type UnmanagedApp struct {
@@ -165,6 +176,7 @@ type UnmanagedApp struct {
 	HasSparkle         bool   `json:"has_sparkle"`
 	FeedURL            string `json:"feed_url,omitempty"`
 	DownloadURL        string `json:"download_url,omitempty"`
+	ReleaseNotesURL    string `json:"release_notes_url,omitempty"`
 	UpdateSource       string `json:"update_source,omitempty"` // sparkle | electron | brew-catalog | squirrel | setapp | jetbrains | mdm | untracked
 	Latest             string `json:"latest,omitempty"`
 	Outdated           bool   `json:"outdated"`
@@ -175,31 +187,33 @@ type UnmanagedApp struct {
 }
 
 type StepRecord struct {
-	Index          int             `json:"n"`
-	ID             string          `json:"id"`
-	Name           string          `json:"name"`
-	ShortName      string          `json:"short"`
-	Lane           Lane            `json:"lane"`
-	Status         Status          `json:"status"`
-	Summary        string          `json:"result"`
-	StartOffsetSec int             `json:"start_offset_sec"`
-	DurationSec    int             `json:"secs"`
-	EstSec         int             `json:"est_sec,omitempty"`
-	StartedAt      time.Time       `json:"started_at,omitempty"`
-	FinishedAt     time.Time       `json:"finished_at,omitempty"`
-	PendingUpdates int             `json:"pending_updates,omitempty"`
-	Retries        int             `json:"retries,omitempty"`
-	Changes        []Change        `json:"changes,omitempty"`
-	Current        []CurrentItem   `json:"current,omitempty"`
-	Problems       []Problem       `json:"problems,omitempty"`
-	Notes          []string        `json:"notes,omitempty"`
-	Details        []string        `json:"details,omitempty"`
-	FixHints       []string        `json:"fix_hints,omitempty"`
-	Health         []HealthEntry   `json:"health,omitempty"`
-	MacOSUpdates   []MacOSUpdate   `json:"macos_updates,omitempty"`
-	SparkleUpdates []SparkleUpdate `json:"sparkle_updates,omitempty"`
-	DeferredCasks  []DeferredCask  `json:"deferred_casks,omitempty"`
-	LogLines       []string        `json:"-"`
+	Index          int                    `json:"n"`
+	ID             string                 `json:"id"`
+	Name           string                 `json:"name"`
+	ShortName      string                 `json:"short"`
+	Lane           Lane                   `json:"lane"`
+	Status         Status                 `json:"status"`
+	Summary        string                 `json:"result"`
+	StartOffsetSec int                    `json:"start_offset_sec"`
+	DurationSec    int                    `json:"secs"`
+	EstSec         int                    `json:"est_sec,omitempty"`
+	StartedAt      time.Time              `json:"started_at,omitempty"`
+	FinishedAt     time.Time              `json:"finished_at,omitempty"`
+	PendingUpdates int                    `json:"pending_updates,omitempty"`
+	Retries        int                    `json:"retries,omitempty"`
+	Changes        []Change               `json:"changes,omitempty"`
+	Current        []CurrentItem          `json:"current,omitempty"`
+	Problems       []Problem              `json:"problems,omitempty"`
+	Notes          []string               `json:"notes,omitempty"`
+	Details        []string               `json:"details,omitempty"`
+	FixHints       []string               `json:"fix_hints,omitempty"`
+	Health         []HealthEntry          `json:"health,omitempty"`
+	MacOSUpdates   []MacOSUpdate          `json:"macos_updates,omitempty"`
+	SparkleUpdates []SparkleUpdate        `json:"sparkle_updates,omitempty"`
+	DeferredCasks  []DeferredCask         `json:"deferred_casks,omitempty"`
+	FormulaVulns   []FormulaVuln          `json:"formula_vulns,omitempty"`
+	MacOSAdvisory  *MacOSSecurityAdvisory `json:"macos_advisory,omitempty"`
+	LogLines       []string               `json:"-"`
 }
 
 // AutonomousSummary tracks silent updates, staged casks, and self-healing rollbacks

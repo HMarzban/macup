@@ -103,6 +103,9 @@ func planConfigHash(cfg *config.Config) string {
 	if cfg.ReportMacOS {
 		b.WriteString("macos=1\n")
 	}
+	if cfg.CheckSecurityAdvisories {
+		b.WriteString("sec=1\n")
+	}
 	sum := sha256.Sum256([]byte(b.String()))
 	return hex.EncodeToString(sum[:8])
 }
@@ -218,10 +221,45 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 				}
 			}
 
+			var (
+				vulnsWg      sync.WaitGroup
+				vulnsCancel  context.CancelFunc
+				scannedVulns []state.FormulaVuln
+			)
+			if cfg.CheckSecurityAdvisories && len(out.Formulae) > 0 {
+				var vulnsCtx context.Context
+				vulnsCtx, vulnsCancel = context.WithCancel(ctx)
+				outF := append([]BrewOutdatedFormula(nil), out.Formulae...)
+				vulnsWg.Add(1)
+				go func() {
+					defer vulnsWg.Done()
+					scannedVulns, _ = scanBrewFormulaVulns(vulnsCtx, r, brew, outF, cat, "/")
+				}()
+			}
+
 			fetchedMap, prefetched, aborted := prefetchBrewTargets(ctx, cfg, r, brew, gate, targets)
 			if aborted || gate.HasOutageFailure() {
+				if vulnsCancel != nil {
+					vulnsCancel()
+					vulnsWg.Wait()
+				}
 				markAborted()
 				return
+			}
+			if vulnsCancel != nil {
+				vulnsWg.Wait()
+				vulnsCancel()
+			}
+
+			var highSecFormulae []string
+			for _, fv := range scannedVulns {
+				if fv.HasHighOrCriticalFix() {
+					highSecFormulae = append(highSecFormulae, fv.Formula)
+				}
+			}
+			sort.Strings(highSecFormulae)
+			if len(highSecFormulae) > 20 {
+				highSecFormulae = highSecFormulae[:20]
 			}
 
 			mu.Lock()
@@ -232,6 +270,12 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			p.PrefetchedCount = prefetched
 			p.DeprecatedCount = len(depF) + len(depC)
 			p.SnoozedCount += snoozedN
+			if len(highSecFormulae) > 0 {
+				if p.Security == nil {
+					p.Security = &state.PendingSecurity{}
+				}
+				p.Security.HighFormulae = highSecFormulae
+			}
 			plan.BrewOutdated = rawOutdated
 			plan.Fetched = fetchedMap
 			mu.Unlock()
@@ -283,9 +327,27 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 				}
 			}
 			checked := res.ExitCode == 0 || strings.Contains(res.Output, "No new software available") || len(updates) > 0
+			var sofaAdv *state.MacOSSecurityAdvisory
+			if cfg.CheckSecurityAdvisories {
+				sofaAdv = FetchMacOSSecurityAdvisory(ctx, resolveStateDir(nil, cfg), "", false, gate.HasOutageFailure())
+			}
 			mu.Lock()
 			p.MacOSUpdates = osCnt
 			p.CLTUpdates = cltCnt
+			if sofaAdv != nil && (len(sofaAdv.ActivelyExploitedCVEs) > 0 || sofaAdv.UniqueCVECount > 0) {
+				if p.Security == nil {
+					p.Security = &state.PendingSecurity{}
+				}
+				p.Security.MacOSLatest = sofaAdv.LatestVersion
+				p.Security.MacOSCVECount = sofaAdv.UniqueCVECount
+				if len(sofaAdv.ActivelyExploitedCVEs) > 0 {
+					kevs := append([]string(nil), sofaAdv.ActivelyExploitedCVEs...)
+					if len(kevs) > 20 {
+						kevs = kevs[:20]
+					}
+					p.Security.MacOSKEVs = kevs
+				}
+			}
 			plan.MacOSChecked = checked
 			plan.MacOSUpdates = updates
 			mu.Unlock()

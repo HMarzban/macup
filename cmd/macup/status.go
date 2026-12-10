@@ -121,11 +121,21 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 		if len(unsnoozed) == 1 {
 			updWord = "update"
 		}
+		secHigh, macosKEV, macosCVEs := 0, 0, 0
+		if p.Security != nil {
+			secHigh = len(p.Security.HighFormulae)
+			macosKEV = len(p.Security.MacOSKEVs)
+			macosCVEs = p.Security.MacOSCVECount
+		}
 		switch {
 		case p.CheckedAt.IsZero() && !p.HasAutonomousActivity():
 			headline = "Not checked yet"
 		case p.LastRollbackNote != "":
 			headline = "Auto-rollback: " + p.LastRollbackNote
+		case macosKEV > 0:
+			headline = fmt.Sprintf("%d actively exploited macOS CVE(s) + %d %s", macosKEV, len(unsnoozed), updWord)
+		case secHigh > 0:
+			headline = fmt.Sprintf("%d security fix(es) + %d %s", secHigh, len(unsnoozed), updWord)
 		case len(unsnoozed) > 0 && p.PrefetchedCount > 0:
 			headline = fmt.Sprintf("%d %s available (%d cached)", len(unsnoozed), updWord, p.PrefetchedCount)
 		case len(unsnoozed) > 0:
@@ -133,7 +143,7 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 		case len(p.AutoAppliedRecent) > 0:
 			headline = fmt.Sprintf("%d silently updated", len(p.AutoAppliedRecent))
 		}
-		return printJSON(map[string]any{
+		payload := map[string]any{
 			"schema_version":  2,
 			"pending":         &pView,
 			"pending_count":   len(unsnoozed),
@@ -148,19 +158,26 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 			"next_run":        nextRun,
 			"rollback_note":   p.LastRollbackNote,
 			"counts": map[string]int{
-				"formulae":     len(p.OutdatedFormulae),
-				"casks":        len(p.OutdatedCasks),
-				"apps":         p.SparkleUpdates,
-				"macos":        p.MacOSUpdates,
-				"clt":          p.CLTUpdates,
-				"deprecated":   p.DeprecatedCount,
-				"snoozed":      snoozedCount,
-				"prefetched":   p.PrefetchedCount,
-				"staged":       len(p.StagedReady),
-				"auto_applied": len(p.AutoAppliedRecent),
+				"formulae":      len(p.OutdatedFormulae),
+				"casks":         len(p.OutdatedCasks),
+				"apps":          p.SparkleUpdates,
+				"macos":         p.MacOSUpdates,
+				"clt":           p.CLTUpdates,
+				"deprecated":    p.DeprecatedCount,
+				"snoozed":       snoozedCount,
+				"prefetched":    p.PrefetchedCount,
+				"staged":        len(p.StagedReady),
+				"auto_applied":  len(p.AutoAppliedRecent),
+				"security_high": secHigh,
+				"macos_kev":     macosKEV,
+				"macos_cves":    macosCVEs,
 			},
 			"items": unsnoozed,
-		})
+		}
+		if p.Security != nil && !p.Security.IsEmpty() {
+			payload["security"] = p.Security
+		}
+		return printJSON(payload)
 	}
 
 	if fl.md {
@@ -209,6 +226,15 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 			}
 			if len(p.DeferredRunning) > 0 {
 				fmt.Printf("- **Running apps:** %s\n", ui.EscapeMarkdown(strings.Join(p.DeferredRunning, ", ")))
+			}
+			if p.Security != nil && !p.Security.IsEmpty() {
+				if len(p.Security.MacOSKEVs) > 0 {
+					fmt.Printf("- **macOS KEV alert:** macOS %s patches %d actively exploited CVE(s) (%s)\n",
+						ui.EscapeMarkdown(p.Security.MacOSLatest), len(p.Security.MacOSKEVs), ui.EscapeMarkdown(strings.Join(p.Security.MacOSKEVs, ", ")))
+				}
+				if len(p.Security.HighFormulae) > 0 {
+					fmt.Printf("- **Security fixes (HIGH/CRITICAL):** %s\n", ui.EscapeMarkdown(strings.Join(p.Security.HighFormulae, ", ")))
+				}
 			}
 		}
 		if snoozedCount > 0 {

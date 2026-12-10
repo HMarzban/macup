@@ -130,6 +130,27 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 		},
 		PersistRun: func(rec *state.RunRecord) {
 			persistRunRecord(store, rec, true)
+			if store != nil && rec != nil && !rec.DryRun {
+				mode := "manual"
+				var autoRecent []state.Change
+				if prev, _ := store.LoadPending(); prev != nil {
+					if prev.Mode != "" {
+						mode = prev.Mode
+					}
+					autoRecent = prev.AutoAppliedRecent
+				}
+				fresh := buildPendingFromRun(rec, mode)
+				fresh.AutoAppliedRecent = autoRecent
+				if rs, _ := store.LoadRules(); rs != nil {
+					_, snoozedN := automate.FilterUnsnoozedActionable(fresh, rs, time.Now())
+					fresh.SnoozedCount = snoozedN
+				}
+				_ = store.SavePending(fresh)
+			}
+		},
+		HasReleaseNotesTarget: providers.HasReleaseNotesTarget,
+		FetchReleaseNotes: func(ctx context.Context, req state.ReleaseNoteRequest) state.ReleaseNoteResult {
+			return providers.FetchReleaseNotes(ctx, cfg, req)
 		},
 		LoadSettings: func() ui.AppSettings {
 			return ui.AppSettingsFromConfig(cfg)

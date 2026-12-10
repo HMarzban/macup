@@ -26,6 +26,8 @@ func (m ReportModel) View() string {
 		b.WriteString(m.settingsMod.RenderOverlay(w, bodyH))
 	} else if m.showAutopilot {
 		b.WriteString(m.autopilotMod.RenderOverlay(w, bodyH))
+	} else if m.notes.open {
+		b.WriteString(m.renderNotesOverlay(w, bodyH))
 	} else if m.showRollback {
 		b.WriteString(m.renderRollbackOverlay(w, bodyH))
 	} else if m.showPalette {
@@ -260,9 +262,15 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 			if r.stepID != "" {
 				tag = m.theme.Subtle.Render(r.stepID)
 			}
-			// Max 1 soft inline tag per row: MAJOR takes priority, else explicit auto/manual policy.
+			// Max 1 soft inline tag per row: SecurityFix > MAJOR > explicit auto/manual policy.
 			rowTag := ""
-			if r.change.MajorBump {
+			if r.change.SecurityFix {
+				if ascii {
+					rowTag = " [CVE fix]"
+				} else {
+					rowTag = " " + m.theme.RenderPill("CVE fix", m.theme.PillSoftOK)
+				}
+			} else if r.change.MajorBump {
 				if ascii {
 					rowTag = " [MAJOR]"
 				} else {

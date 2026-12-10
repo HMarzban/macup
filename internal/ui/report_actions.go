@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"strings"
 	"time"
 
@@ -89,6 +90,8 @@ type ReportActions struct {
 	LoadSettings                 func() AppSettings
 	SaveSettings                 func(AppSettings) error
 	SaveSettingsWithNotice       func(AppSettings) (string, error)
+	HasReleaseNotesTarget        func(state.ReleaseNoteRequest) bool
+	FetchReleaseNotes            func(context.Context, state.ReleaseNoteRequest) state.ReleaseNoteResult
 	PreloadedApps                []state.UnmanagedApp
 	ScheduleHint                 string // optional background schedule summary for All-Clean banner
 	Standalone                   bool   // true when opened via `macup report` / `macup last`
@@ -158,11 +161,18 @@ func (m *ReportModel) markDeferredUpgraded(pkg string) {
 	if pkg == "" {
 		return
 	}
+	normPkg := normalizeFormulaKey(pkg)
 	for i := range m.digest.AttentionItems {
 		it := &m.digest.AttentionItems[i]
-		if it.Kind == AttnDeferred && (it.PackageName == pkg || it.HomebrewCask == pkg) {
+		match := it.PackageName == pkg || it.HomebrewCask == pkg ||
+			(it.PackageKind == "formula" && normalizeFormulaKey(it.PackageName) == normPkg)
+		if (it.Kind == AttnDeferred || it.Kind == AttnSecurity) && match {
 			it.Resolved = true
-			it.ResolvedNote = "upgraded from cache"
+			if it.Kind == AttnSecurity {
+				it.ResolvedNote = "security fix applied"
+			} else {
+				it.ResolvedNote = "upgraded from cache"
+			}
 		}
 	}
 	for si := range m.rec.Steps {
@@ -173,6 +183,11 @@ func (m *ReportModel) markDeferredUpgraded(pkg string) {
 			}
 		}
 		m.rec.Steps[si].DeferredCasks = kept
+		for vi := range m.rec.Steps[si].FormulaVulns {
+			if normalizeFormulaKey(m.rec.Steps[si].FormulaVulns[vi].Formula) == normPkg {
+				m.rec.Steps[si].FormulaVulns[vi].ResolvedInRun = true
+			}
+		}
 	}
 	m.recomputeUnresolved()
 }
@@ -181,9 +196,11 @@ func (m *ReportModel) markMigrated(oldPkg, replacement string) {
 	if oldPkg == "" {
 		return
 	}
+	normPkg := normalizeFormulaKey(oldPkg)
 	for i := range m.digest.AttentionItems {
 		it := &m.digest.AttentionItems[i]
-		if it.PackageName == oldPkg || it.HomebrewCask == oldPkg {
+		if it.PackageName == oldPkg || it.HomebrewCask == oldPkg ||
+			(it.PackageKind == "formula" && normalizeFormulaKey(it.PackageName) == normPkg) {
 			it.Resolved = true
 			it.ResolvedNote = "migrated to " + replacement
 		}
@@ -196,21 +213,33 @@ func (m *ReportModel) markMigrated(oldPkg, replacement string) {
 			}
 		}
 		m.rec.Steps[si].DeferredCasks = kept
+		for vi := range m.rec.Steps[si].FormulaVulns {
+			if normalizeFormulaKey(m.rec.Steps[si].FormulaVulns[vi].Formula) == normPkg {
+				m.rec.Steps[si].FormulaVulns[vi].ResolvedInRun = true
+			}
+		}
 	}
 	m.recomputeUnresolved()
 }
 
 func (m *ReportModel) recomputeUnresolved() {
-	n, snoozed, cachedReady, netCount, netIDs := computeAttentionRollups(m.digest.AttentionItems)
+	n, snoozed, cachedReady, netCount, netIDs, kevN, highCVEN, secAttn := computeAttentionRollups(m.digest.AttentionItems)
 	m.digest.UnresolvedAttn = n
 	m.digest.SnoozedAttn = snoozed
 	m.digest.CachedReadyCount = cachedReady
 	m.digest.NetFailCount = netCount
 	m.digest.NetFailStepIDs = netIDs
+	m.digest.KEVCount = kevN
+	m.digest.HighCVECount = highCVEN
+	m.digest.SecurityAttn = secAttn
 	if m.rec.Result == "interrupted" || len(m.rec.Failures) > 0 || m.rec.Result == "failed" {
 		return
 	}
-	if n > 0 {
+	if kevN > 0 {
+		m.digest.VerdictStatus = state.StatusFail
+		m.digest.VerdictText = pluralStr(kevN, "KEV alert", "KEV alerts")
+		m.digest.VerdictPillText = strings.ToUpper(m.digest.VerdictText)
+	} else if n > 0 {
 		m.digest.VerdictStatus = state.StatusWarn
 		m.digest.VerdictText = pluralStr(n, "action", "actions")
 		m.digest.VerdictPillText = strings.ToUpper(m.digest.VerdictText)

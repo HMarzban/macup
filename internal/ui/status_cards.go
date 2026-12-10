@@ -177,7 +177,28 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 				parts = append(parts, fmt.Sprintf("%d deprecated", p.DeprecatedCount))
 			}
 			known := len(p.OutdatedFormulae) + len(p.OutdatedCasks) + p.SparkleUpdates + p.MacOSUpdates + p.CLTUpdates
-			if extra := p.TotalPending - known; extra > 0 {
+			secExtra := 0
+			if p.Security != nil {
+				if p.MacOSUpdates == 0 && len(p.Security.MacOSKEVs) > 0 {
+					secExtra++
+					parts = append(parts, fmt.Sprintf("%d macOS KEV", len(p.Security.MacOSKEVs)))
+				}
+				outSet := make(map[string]bool, len(p.OutdatedFormulae))
+				for _, f := range p.OutdatedFormulae {
+					outSet[strings.ToLower(f)] = true
+				}
+				pinnedSec := 0
+				for _, f := range p.Security.HighFormulae {
+					if !outSet[strings.ToLower(f)] {
+						pinnedSec++
+					}
+				}
+				if pinnedSec > 0 {
+					secExtra += pinnedSec
+					parts = append(parts, fmt.Sprintf("%d pinned CVE", pinnedSec))
+				}
+			}
+			if extra := p.TotalPending - known - secExtra; extra > 0 {
 				parts = append(parts, fmt.Sprintf("%d App Store/other", extra))
 			}
 			avail := theme.YellowB.Render(fmt.Sprintf("%d available", p.TotalPending))
@@ -185,6 +206,16 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 				avail += theme.Dim.Render(" (" + strings.Join(parts, ", ") + ")")
 			}
 			lines = append(lines, "  "+TruncateStyled(avail, maxInt(16, iw-2), ascii))
+			if p.Security != nil && (len(p.Security.MacOSKEVs) > 0 || len(p.Security.HighFormulae) > 0) {
+				var secParts []string
+				if len(p.Security.MacOSKEVs) > 0 {
+					secParts = append(secParts, fmt.Sprintf("%d macOS KEV", len(p.Security.MacOSKEVs)))
+				}
+				if len(p.Security.HighFormulae) > 0 {
+					secParts = append(secParts, oneLineItems(maxInt(12, iw-24), p.Security.HighFormulae, ascii))
+				}
+				lines = append(lines, "  "+theme.RedBold.Render("Security      ")+theme.Dim.Render(SanitizeText(strings.Join(secParts, " · "), ascii)))
+			}
 			if len(p.MajorBumps) > 0 {
 				lines = append(lines, "  "+theme.YellowB.Render("Major bumps   ")+theme.Dim.Render(oneLineItems(maxInt(16, iw-18), p.MajorBumps, ascii)))
 			}
@@ -215,7 +246,9 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 	lines = append(lines, foot)
 
 	bdr, col := theme.Border, theme.BorderFg
-	if p.LastRollbackNote != "" || p.TotalPending > 0 {
+	if p.Security != nil && (len(p.Security.MacOSKEVs) > 0 || len(p.Security.HighFormulae) > 0) {
+		bdr, col = theme.BorderDanger, theme.BorderDangC
+	} else if p.LastRollbackNote != "" || p.TotalPending > 0 {
 		bdr, col = theme.BorderWarn, theme.BorderWarnC
 	} else if !p.CheckedAt.IsZero() {
 		bdr, col = theme.BorderOK, theme.BorderOKC

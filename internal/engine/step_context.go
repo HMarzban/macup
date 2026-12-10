@@ -29,6 +29,7 @@ type StepContext struct {
 	BeforePkgUpgrade PkgBeforeHook
 	AfterPkgUpgrade  PkgAfterHook
 	DryRun           bool
+	ReadOnlyCache    bool
 	Verbose          bool
 	SafeMode         bool
 	MinAutonomy      Autonomy
@@ -283,6 +284,15 @@ func (sc *StepContext) Fail(msg string) { sc.recordProblem(state.StatusFail, "  
 
 func (sc *StepContext) AddChange(ch state.Change) {
 	sanitizeFields(&ch.Group, &ch.Name, &ch.Old, &ch.New, &ch.Display, &ch.URL)
+	if len(ch.FixedCVEs) > 0 {
+		clean := make([]string, 0, len(ch.FixedCVEs))
+		for _, id := range ch.FixedCVEs {
+			if s := strings.TrimSpace(sanitizeRecordString(id)); s != "" {
+				clean = append(clean, s)
+			}
+		}
+		ch.FixedCVEs = clean
+	}
 	if !ch.MajorBump && state.IsMajorBump(ch.Old, ch.New) {
 		ch.MajorBump = true
 	}
@@ -350,21 +360,30 @@ func (sc *StepContext) AddPendingUpdates(n int) {
 }
 
 func (sc *StepContext) AddMacOSUpdate(u state.MacOSUpdate) {
-	sanitizeFields(&u.Name, &u.Label, &u.Version)
+	sanitizeFields(&u.Name, &u.Label, &u.Version, &u.AdvisoryURL, &u.ReleaseDate)
+	if len(u.ActivelyExploitedCVEs) > 0 {
+		clean := make([]string, 0, len(u.ActivelyExploitedCVEs))
+		for _, id := range u.ActivelyExploitedCVEs {
+			if s := strings.TrimSpace(sanitizeRecordString(id)); s != "" {
+				clean = append(clean, s)
+			}
+		}
+		u.ActivelyExploitedCVEs = clean
+	}
 	sc.mu.Lock()
 	sc.rec.MacOSUpdates = append(sc.rec.MacOSUpdates, u)
 	sc.mu.Unlock()
 }
 
 func (sc *StepContext) AddSparkleUpdate(u state.SparkleUpdate) {
-	sanitizeFields(&u.AppName, &u.BundleID, &u.Current, &u.Latest, &u.FeedURL, &u.DownloadURL, &u.HomebrewCask)
+	sanitizeFields(&u.AppName, &u.AppPath, &u.BundleID, &u.Current, &u.Latest, &u.FeedURL, &u.DownloadURL, &u.ReleaseNotesURL, &u.HomebrewCask)
 	sc.mu.Lock()
 	sc.rec.SparkleUpdates = append(sc.rec.SparkleUpdates, u)
 	sc.mu.Unlock()
 }
 
 func (sc *StepContext) AddDeferredCask(dc state.DeferredCask) {
-	sanitizeFields(&dc.Cask, &dc.Kind, &dc.AppName, &dc.Old, &dc.New, &dc.Reason, &dc.Replacement, &dc.MinMacOS)
+	sanitizeFields(&dc.Cask, &dc.Kind, &dc.AppName, &dc.Old, &dc.New, &dc.Reason, &dc.Replacement, &dc.MinMacOS, &dc.AdvisoryURL)
 	if len(dc.BundleIDs) > 0 {
 		cleanIDs := make([]string, len(dc.BundleIDs))
 		for i, id := range dc.BundleIDs {
@@ -372,8 +391,87 @@ func (sc *StepContext) AddDeferredCask(dc state.DeferredCask) {
 		}
 		dc.BundleIDs = cleanIDs
 	}
+	if len(dc.SecurityCVEs) > 0 {
+		clean := make([]string, 0, len(dc.SecurityCVEs))
+		for _, id := range dc.SecurityCVEs {
+			if s := strings.TrimSpace(sanitizeRecordString(id)); s != "" {
+				clean = append(clean, s)
+			}
+		}
+		dc.SecurityCVEs = clean
+	}
 	sc.mu.Lock()
 	sc.rec.DeferredCasks = append(sc.rec.DeferredCasks, dc)
+	sc.mu.Unlock()
+}
+
+// SetFormulaVulns stores sanitized Homebrew formula security findings on the StepRecord.
+func (sc *StepContext) SetFormulaVulns(vulns []state.FormulaVuln) {
+	clean := make([]state.FormulaVuln, 0, len(vulns))
+	for _, fv := range vulns {
+		fv.Formula = state.SanitizeSingleLine(fv.Formula)
+		fv.InstalledVer = state.SanitizeSingleLine(fv.InstalledVer)
+		fv.FixedInVersion = state.SanitizeSingleLine(fv.FixedInVersion)
+		if u, ok := state.ValidatePublicHTTPSURL(fv.RepoURL); ok {
+			fv.RepoURL = u
+		} else {
+			fv.RepoURL = ""
+		}
+		if u, ok := state.ValidatePublicHTTPSURL(fv.AdvisoryURL); ok {
+			fv.AdvisoryURL = u
+		} else {
+			fv.AdvisoryURL = ""
+		}
+		entries := make([]state.VulnEntry, 0, min(len(fv.Vulnerabilities), 25))
+		for i, v := range fv.Vulnerabilities {
+			if i >= 25 {
+				break
+			}
+			v.ID = state.SanitizeSingleLine(v.ID)
+			v.CVE = state.SanitizeSingleLine(v.CVE)
+			v.Summary = state.SanitizeSingleLine(v.Summary)
+			if r := []rune(v.Summary); len(r) > 240 {
+				v.Summary = string(r[:240])
+			}
+			entries = append(entries, v)
+		}
+		fv.Vulnerabilities = entries
+		clean = append(clean, fv)
+	}
+	sc.mu.Lock()
+	sc.rec.FormulaVulns = clean
+	sc.mu.Unlock()
+}
+
+// SetMacOSAdvisory stores a sanitized Apple SOFA v2 macOS security advisory on the StepRecord.
+func (sc *StepContext) SetMacOSAdvisory(adv *state.MacOSSecurityAdvisory) {
+	if adv == nil {
+		return
+	}
+	cp := *adv
+	cp.CurrentVersion = state.SanitizeSingleLine(cp.CurrentVersion)
+	cp.LatestVersion = state.SanitizeSingleLine(cp.LatestVersion)
+	cp.LatestBuild = state.SanitizeSingleLine(cp.LatestBuild)
+	cp.ReleaseDate = state.SanitizeSingleLine(cp.ReleaseDate)
+	if u, ok := state.ValidatePublicHTTPSURL(cp.AdvisoryURL); ok {
+		cp.AdvisoryURL = u
+	} else {
+		cp.AdvisoryURL = ""
+	}
+	if len(cp.ActivelyExploitedCVEs) > 0 {
+		kevs := make([]string, 0, min(len(cp.ActivelyExploitedCVEs), 100))
+		for i, k := range cp.ActivelyExploitedCVEs {
+			if i >= 100 {
+				break
+			}
+			if s := state.SanitizeSingleLine(k); s != "" {
+				kevs = append(kevs, s)
+			}
+		}
+		cp.ActivelyExploitedCVEs = kevs
+	}
+	sc.mu.Lock()
+	sc.rec.MacOSAdvisory = &cp
 	sc.mu.Unlock()
 }
 

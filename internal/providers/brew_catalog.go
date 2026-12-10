@@ -18,6 +18,7 @@ type Brew7CaskMeta struct {
 	Token             string
 	Version           string
 	Homepage          string
+	DownloadURL       string
 	AppNames          []string
 	QuitBundleIDs     []string
 	KnownBundleIDs    []string // Bundle IDs from :uninstall :quit + :zap Preferences/SavedState (for identity matching)
@@ -40,6 +41,8 @@ type Brew7CaskMeta struct {
 type Brew7FormulaMeta struct {
 	Name          string
 	Homepage      string
+	StableURL     string
+	HeadURL       string
 	HasBottle     bool // true when a prebuilt bottle checksum exists for this macOS/arch
 	Deprecated    bool
 	Disabled      bool
@@ -150,6 +153,51 @@ func loadLegacyBrewCatalog(apiRoot string) *Brew7Catalog {
 	return ParseLegacyBrewJWS(casksPayload, formulaePayload)
 }
 
+// firstJSONString unmarshals either a JSON string ("https://...") or the leading string
+// element of a heterogeneous Homebrew 7 array (["https://...", {":branch":"main"}]) with zero map allocs.
+type firstJSONString string
+
+func (f *firstJSONString) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if s == "" || s == "null" {
+		*f = ""
+		return nil
+	}
+	if s[0] == '"' {
+		var out string
+		if json.Unmarshal([]byte(s), &out) == nil {
+			*f = firstJSONString(strings.TrimSpace(out))
+		}
+		return nil
+	}
+	if s[0] != '[' {
+		return nil
+	}
+	rest := strings.TrimSpace(s[1:])
+	if len(rest) == 0 || rest[0] != '"' {
+		return nil
+	}
+	escaped := false
+	for i := 1; i < len(rest); i++ {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if rest[i] == '\\' {
+			escaped = true
+			continue
+		}
+		if rest[i] == '"' {
+			var out string
+			if json.Unmarshal([]byte(rest[:i+1]), &out) == nil {
+				*f = firstJSONString(strings.TrimSpace(out))
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
 // ParseLegacyBrewJWS parses Homebrew 4/5/6 cask.jws.json & formula.jws.json payloads
 // into the unified Brew7Catalog format so older Homebrew installs work identically.
 func ParseLegacyBrewJWS(casksPayload, formulaePayload []byte) *Brew7Catalog {
@@ -162,6 +210,7 @@ func ParseLegacyBrewJWS(casksPayload, formulaePayload []byte) *Brew7Catalog {
 			Token             string                   `json:"token"`
 			Version           string                   `json:"version"`
 			Homepage          string                   `json:"homepage"`
+			URL               string                   `json:"url"`
 			AutoUpdates       bool                     `json:"auto_updates"`
 			Caveats           string                   `json:"caveats"`
 			Artifacts         []map[string]interface{} `json:"artifacts"`
@@ -187,6 +236,7 @@ func ParseLegacyBrewJWS(casksPayload, formulaePayload []byte) *Brew7Catalog {
 					Token:             c.Token,
 					Version:           strings.TrimSpace(c.Version),
 					Homepage:          strings.TrimSpace(c.Homepage),
+					DownloadURL:       strings.TrimSpace(c.URL),
 					AppNames:          apps,
 					QuitBundleIDs:     quitIDs,
 					KnownBundleIDs:    extractKnownBundleIDsFromArtifacts(c.Artifacts, quitIDs),
@@ -208,8 +258,16 @@ func ParseLegacyBrewJWS(casksPayload, formulaePayload []byte) *Brew7Catalog {
 	}
 	if len(formulaePayload) > 0 {
 		var formulae []struct {
-			Name              string                 `json:"name"`
-			Homepage          string                 `json:"homepage"`
+			Name     string `json:"name"`
+			Homepage string `json:"homepage"`
+			URLs     struct {
+				Stable struct {
+					URL string `json:"url"`
+				} `json:"stable"`
+				Head struct {
+					URL string `json:"url"`
+				} `json:"head"`
+			} `json:"urls"`
 			Bottle            map[string]interface{} `json:"bottle"`
 			Deprecated        bool                   `json:"deprecated"`
 			DeprecationDate   string                 `json:"deprecation_date"`
@@ -227,6 +285,8 @@ func ParseLegacyBrewJWS(casksPayload, formulaePayload []byte) *Brew7Catalog {
 				cat.Formulae[f.Name] = Brew7FormulaMeta{
 					Name:          f.Name,
 					Homepage:      strings.TrimSpace(f.Homepage),
+					StableURL:     strings.TrimSpace(f.URLs.Stable.URL),
+					HeadURL:       strings.TrimSpace(f.URLs.Head.URL),
 					HasBottle:     len(f.Bottle) > 0,
 					Deprecated:    f.Deprecated,
 					Disabled:      f.Disabled,
@@ -306,6 +366,7 @@ func ParseBrew7CatalogSections(casksBytes, formulaeBytes []byte, today string) *
 		var rawCasks map[string]struct {
 			Version        string                 `json:"version"`
 			Homepage       string                 `json:"homepage"`
+			URLArgs        firstJSONString        `json:"url_args"`
 			AutoUpdates    bool                   `json:"auto_updates"`
 			CaveatsRosetta bool                   `json:"caveats_rosetta"`
 			RawArtifacts   [][]interface{}        `json:"raw_artifacts"`
@@ -324,6 +385,7 @@ func ParseBrew7CatalogSections(casksBytes, formulaeBytes []byte, today string) *
 					Token:             token,
 					Version:           strings.TrimSpace(c.Version),
 					Homepage:          strings.TrimSpace(c.Homepage),
+					DownloadURL:       string(c.URLArgs),
 					AppNames:          apps,
 					QuitBundleIDs:     quitIDs,
 					KnownBundleIDs:    extractKnownBundleIDsFromRawArtifacts(c.RawArtifacts, quitIDs),
@@ -347,6 +409,8 @@ func ParseBrew7CatalogSections(casksBytes, formulaeBytes []byte, today string) *
 	if len(formulaeBytes) > 0 {
 		var rawFormulae map[string]struct {
 			Homepage       string                 `json:"homepage"`
+			StableURLArgs  firstJSONString        `json:"stable_url_args"`
+			HeadURLArgs    firstJSONString        `json:"head_url_args"`
 			BottleChecksum string                 `json:"bottle_checksum"`
 			DeprecateArgs  map[string]interface{} `json:"deprecate_args"`
 			DisableArgs    map[string]interface{} `json:"disable_args"`
@@ -357,6 +421,8 @@ func ParseBrew7CatalogSections(casksBytes, formulaeBytes []byte, today string) *
 				cat.Formulae[name] = Brew7FormulaMeta{
 					Name:          name,
 					Homepage:      strings.TrimSpace(f.Homepage),
+					StableURL:     string(f.StableURLArgs),
+					HeadURL:       string(f.HeadURLArgs),
 					HasBottle:     strings.TrimSpace(f.BottleChecksum) != "",
 					Deprecated:    dep,
 					Disabled:      dis,

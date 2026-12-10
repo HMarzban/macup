@@ -727,8 +727,5 @@ func buildNotifierInfoPlist(version string) string {
 }
 
 func sanitizeNotifyLine(s string) string {
-	s = strings.ReplaceAll(s, "\r", " ")
-	s = strings.ReplaceAll(s, "\n", " ")
-	s = strings.ReplaceAll(s, "\x00", "")
-	return strings.TrimSpace(s)
+	return state.SanitizeSingleLine(s)
 }

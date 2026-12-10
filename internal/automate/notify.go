@@ -450,27 +450,58 @@ func FilterUnsnoozedActionable(p *state.PendingStatus, rules *state.RuleSet, now
 	for _, m := range p.MajorBumps {
 		majorSet[strings.ToLower(m)] = true
 	}
+	secFormulaSet := make(map[string]bool)
+	if p.Security != nil {
+		for _, f := range p.Security.HighFormulae {
+			secFormulaSet[strings.ToLower(f)] = true
+		}
+	}
+	seenFormula := make(map[string]bool, len(p.OutdatedFormulae))
 
 	appendBrew := func(kind, defaultReason string, names []string) {
 		for _, name := range names {
+			low := strings.ToLower(name)
+			if kind == "formula" {
+				seenFormula[low] = true
+			}
 			if rules != nil && rules.IsSnoozed(state.RuleKey(kind, name), "", now) {
 				snoozedCount++
 				continue
 			}
-			isMaj := majorSet[strings.ToLower(name)]
+			isSec := kind == "formula" && secFormulaSet[low]
+			isMaj := majorSet[low]
 			reason := defaultReason
-			if isMaj {
+			if isSec {
+				reason = "HIGH/CRITICAL security fix"
+			} else if isMaj {
 				reason = "major bump"
 			}
 			items = append(items, ActionableItem{
 				Kind:     kind,
 				Name:     name,
 				Reason:   reason,
-				Critical: isMaj,
+				Critical: isSec || isMaj,
 			})
 		}
 	}
 	appendBrew("formula", "outdated formula", p.OutdatedFormulae)
+	if p.Security != nil {
+		for _, name := range p.Security.HighFormulae {
+			if seenFormula[strings.ToLower(name)] {
+				continue
+			}
+			if rules != nil && rules.IsSnoozed(state.RuleKey("formula", name), "", now) {
+				snoozedCount++
+				continue
+			}
+			items = append(items, ActionableItem{
+				Kind:     "formula",
+				Name:     name,
+				Reason:   "HIGH/CRITICAL security fix",
+				Critical: true,
+			})
+		}
+	}
 	appendBrew("cask", "outdated cask", p.OutdatedCasks)
 
 	for i := 0; i < p.SparkleUpdates; i++ {
@@ -479,14 +510,33 @@ func FilterUnsnoozedActionable(p *state.PendingStatus, rules *state.RuleSet, now
 			Reason: "unmanaged app update",
 		})
 	}
+	hasMacOSKEV := p.Security != nil && len(p.Security.MacOSKEVs) > 0
 	if p.MacOSUpdates > 0 {
+		reason := "macOS update available"
+		if hasMacOSKEV {
+			reason = fmt.Sprintf("%d actively exploited macOS CVE(s) (KEV)", len(p.Security.MacOSKEVs))
+		} else if p.Security != nil && p.Security.MacOSCVECount > 0 {
+			reason = fmt.Sprintf("macOS security update (%d CVEs)", p.Security.MacOSCVECount)
+		}
 		items = append(items, ActionableItem{
 			Kind:     "macos",
 			Name:     "macOS",
 			Version:  strconv.Itoa(p.MacOSUpdates),
-			Reason:   "macOS update available",
+			Reason:   reason,
 			Critical: true,
 		})
+	} else if hasMacOSKEV {
+		if rules != nil && rules.IsSnoozed(state.RuleKey("macos", p.Security.MacOSLatest), p.Security.MacOSLatest, now) {
+			snoozedCount++
+		} else {
+			items = append(items, ActionableItem{
+				Kind:     "macos",
+				Name:     "macOS",
+				Version:  p.Security.MacOSLatest,
+				Reason:   fmt.Sprintf("%d actively exploited macOS CVE(s) (KEV)", len(p.Security.MacOSKEVs)),
+				Critical: true,
+			})
+		}
 	}
 	if p.CLTUpdates > 0 {
 		items = append(items, ActionableItem{

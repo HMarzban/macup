@@ -133,15 +133,16 @@ func (st *Step) needsBrewUpgradeWait(sh *SharedState) bool {
 
 // Options configures a DAG execution run.
 type Options struct {
-	Steps       []*Step
-	Selected    map[string]bool
-	Estimates   map[string]int
-	Parallel    bool
-	MaxWorkers  int
-	DryRun      bool
-	Verbose     bool
-	SafeMode    bool
-	MinAutonomy Autonomy // enforced when SafeMode == true (defaults to AutonomySafe)
+	Steps         []*Step
+	Selected      map[string]bool
+	Estimates     map[string]int
+	Parallel      bool
+	MaxWorkers    int
+	DryRun        bool
+	ReadOnlyCache bool // true on `check --exit-code`: never mutate disk caches (SOFA, feeds)
+	Verbose       bool
+	SafeMode      bool
+	MinAutonomy   Autonomy // enforced when SafeMode == true (defaults to AutonomySafe)
 	// StepTimeout optionally sets a default per-step wall-clock budget when Step.Timeout <= 0.
 	// In SafeMode, a 15m ceiling applies if both Step.Timeout and StepTimeout are <= 0.
 	StepTimeout        time.Duration
@@ -563,6 +564,7 @@ func runStep(ctx context.Context, st *Step, rec *state.StepRecord, opts Options,
 		BeforePkgUpgrade: opts.BeforePkgUpgrade,
 		AfterPkgUpgrade:  opts.AfterPkgUpgrade,
 		DryRun:           opts.DryRun,
+		ReadOnlyCache:    opts.ReadOnlyCache,
 		Verbose:          opts.Verbose,
 		SafeMode:         opts.SafeMode,
 		MinAutonomy:      reqAutonomy,

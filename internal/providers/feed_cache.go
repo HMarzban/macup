@@ -20,11 +20,12 @@ const feedCacheTTL = 60 * time.Minute
 // FeedCacheEntry persists conditional HTTP validators and parsed latest version metadata
 // for Sparkle appcasts and Electron update manifests.
 type FeedCacheEntry struct {
-	ETag         string    `json:"etag,omitempty"`
-	LastModified string    `json:"last_modified,omitempty"`
-	Latest       string    `json:"latest,omitempty"`
-	DownloadURL  string    `json:"download_url,omitempty"`
-	CheckedAt    time.Time `json:"checked_at"`
+	ETag            string    `json:"etag,omitempty"`
+	LastModified    string    `json:"last_modified,omitempty"`
+	Latest          string    `json:"latest,omitempty"`
+	DownloadURL     string    `json:"download_url,omitempty"`
+	ReleaseNotesURL string    `json:"release_notes_url,omitempty"`
+	CheckedAt       time.Time `json:"checked_at"`
 }
 
 // FeedCache manages ~/.local/share/macup/cache/feeds.json safely across concurrent goroutines.
@@ -139,14 +140,29 @@ func fetchCachedURL(
 	maxBytes int64,
 	parse func(body []byte) (latest, downloadURL string),
 ) (latest, downloadURL string, ok bool) {
+	ver, dl, _, ok := fetchCachedFeedMeta(ctx, client, fc, url, userAgent, maxBytes, func(body []byte) (string, string, string) {
+		v, d := parse(body)
+		return v, d, ""
+	})
+	return ver, dl, ok
+}
+
+func fetchCachedFeedMeta(
+	ctx context.Context,
+	client *http.Client,
+	fc *FeedCache,
+	url, userAgent string,
+	maxBytes int64,
+	parse func(body []byte) (latest, downloadURL, releaseNotesURL string),
+) (latest, downloadURL, releaseNotesURL string, ok bool) {
 	now := time.Now()
 	if e, fresh := fc.GetFresh(url, now, feedCacheTTL); fresh {
-		return e.Latest, e.DownloadURL, true
+		return e.Latest, e.DownloadURL, e.ReleaseNotesURL, true
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return "", "", false
+		return "", "", "", false
 	}
 	if userAgent != "" {
 		req.Header.Set("User-Agent", userAgent)
@@ -163,32 +179,33 @@ func fetchCachedURL(
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", "", false
+		return "", "", "", false
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotModified && hasPrev && prev.Latest != "" {
 		prev.CheckedAt = now
 		fc.Put(url, prev)
-		return prev.Latest, prev.DownloadURL, true
+		return prev.Latest, prev.DownloadURL, prev.ReleaseNotesURL, true
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", "", false
+		return "", "", "", false
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
 	if err != nil || len(body) == 0 {
-		return "", "", false
+		return "", "", "", false
 	}
-	ver, dl := parse(body)
+	ver, dl, notesURL := parse(body)
 	if ver == "" {
-		return "", "", false
+		return "", "", "", false
 	}
 	fc.Put(url, FeedCacheEntry{
-		ETag:         strings.TrimSpace(resp.Header.Get("ETag")),
-		LastModified: strings.TrimSpace(resp.Header.Get("Last-Modified")),
-		Latest:       ver,
-		DownloadURL:  dl,
-		CheckedAt:    now,
+		ETag:            strings.TrimSpace(resp.Header.Get("ETag")),
+		LastModified:    strings.TrimSpace(resp.Header.Get("Last-Modified")),
+		Latest:          ver,
+		DownloadURL:     dl,
+		ReleaseNotesURL: notesURL,
+		CheckedAt:       now,
 	})
-	return ver, dl, true
+	return ver, dl, notesURL, true
 }

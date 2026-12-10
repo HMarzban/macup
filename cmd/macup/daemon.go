@@ -601,21 +601,38 @@ func runDaemonSmartApply(
 		return rec, nil, rolledBack, true, netCaptive
 	}
 
-	// Bug #5 fix: NEVER clobber last-run.json or flood runsKeep=20 with 0-change no-op daemon runs
-	// (routine pending macOS/Sparkle warnings already persist cleanly in pending.json).
-	if rec.TotalChanges > 0 || (!netAborted && len(rec.Failures) > 0) || len(rolledBack) > 0 {
-		persistRunRecord(store, rec, true)
-		runPostHooks(ctx, cfg, execRunner, rec)
-	}
-
 	pending := buildPendingFromRun(rec, "smart-apply")
 	if len(autoApplied) > 0 {
 		pending.LastAutonomousAt = now
 		pending.AutoAppliedRecent = autoApplied
 	}
+
+	// Bug #5 fix: NEVER clobber last-run.json or flood runsKeep=20 with 0-change no-op daemon runs
+	// — EXCEPT when a new security advisory (KEV / HIGH+ Brew CVE) appears so clicking macup://attention
+	// opens the actual alerts rather than a stale run!
+	newSecAlert := false
+	if !netAborted && pending.Security != nil && !pending.Security.IsEmpty() {
+		prev, _ := store.LoadPending()
+		prevKey := pendingSecurityKey(prev)
+		curKey := pendingSecurityKey(pending)
+		if curKey != "" && curKey != prevKey {
+			newSecAlert = true
+		}
+	}
+	if rec.TotalChanges > 0 || (!netAborted && len(rec.Failures) > 0) || len(rolledBack) > 0 || newSecAlert {
+		persistRunRecord(store, rec, true)
+		runPostHooks(ctx, cfg, execRunner, rec)
+	}
 	fmt.Printf("[%s] macup daemon smart-apply complete: %d updated, %d pending, %d rolled back\n",
 		time.Now().Format(time.RFC3339), rec.TotalChanges, pending.TotalPending, len(rolledBack))
 	return rec, pending, rolledBack, netAborted, netCaptive
+}
+
+func pendingSecurityKey(p *state.PendingStatus) string {
+	if p == nil || p.Security == nil || p.Security.IsEmpty() {
+		return ""
+	}
+	return strings.Join(p.Security.HighFormulae, ",") + "|" + p.Security.MacOSLatest + "|" + strings.Join(p.Security.MacOSKEVs, ",")
 }
 
 func stagedTokens(ds *state.DaemonState) []string {
@@ -721,6 +738,7 @@ func buildPendingFromRun(rec *state.RunRecord, mode string) *state.PendingStatus
 			}
 		}
 	}
+	p.Security = state.BuildPendingSecurity(rec.Steps)
 	p.TotalPending = len(p.OutdatedFormulae) + len(p.OutdatedCasks) + p.SparkleUpdates + p.MacOSUpdates + p.CLTUpdates + extraPending
 	p.EstApplySec = len(p.OutdatedCasks)*5 + len(p.OutdatedFormulae)*3 + extraPending*5
 	return p

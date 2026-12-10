@@ -319,6 +319,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 			Parallel:         !fl.serial,
 			MaxWorkers:       cfg.MaxParallelSteps,
 			DryRun:           fl.dryRun,
+			ReadOnlyCache:    fl.exitCode,
 			Verbose:          fl.verbose,
 			KeepRollbackKegs: cfg.Schedule.RollbackRetentionDays > 0,
 			IncludeSnoozed:   fl.includeSnoozed,

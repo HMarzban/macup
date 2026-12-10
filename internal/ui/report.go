@@ -150,7 +150,9 @@ func renderMarkdown(rec *state.RunRecord) string {
 		var items []string
 		for _, ch := range d.ByGroup[g] {
 			disp := EscapeMarkdown(strings.ReplaceAll(ch.Display, " -> ", " → "))
-			if ch.MajorBump {
+			if ch.SecurityFix {
+				disp += " `CVE fix`"
+			} else if ch.MajorBump {
 				disp += " `MAJOR`"
 			}
 			items = append(items, disp)
@@ -174,14 +176,25 @@ func renderMarkdown(rec *state.RunRecord) string {
 				o = append(o, fmt.Sprintf("- **%s (%s):**%s %s", EscapeMarkdown(st.ShortName), EscapeMarkdown(string(p.Severity)), netTag, EscapeMarkdown(p.Message)))
 			}
 			for _, u := range st.MacOSUpdates {
-				o = append(o, fmt.Sprintf("  - %s %s (%s)", EscapeMarkdown(u.Name), EscapeMarkdown(u.Version), formatGB(u.SizeKiB)))
+				extra := ""
+				if len(u.ActivelyExploitedCVEs) > 0 {
+					extra = fmt.Sprintf(" — `KEV` (%s)", EscapeMarkdown(strings.Join(u.ActivelyExploitedCVEs, ", ")))
+				} else if u.CVECount > 0 {
+					extra = fmt.Sprintf(" — %s", pluralStr(u.CVECount, "CVE", "CVEs"))
+				}
+				o = append(o, fmt.Sprintf("  - %s %s (%s)%s", EscapeMarkdown(u.Name), EscapeMarkdown(u.Version), formatGB(u.SizeKiB), extra))
 			}
 			for _, sp := range st.SparkleUpdates {
 				o = append(o, fmt.Sprintf("  - %s %s → %s", EscapeMarkdown(sp.AppName), EscapeMarkdown(sp.Current), EscapeMarkdown(sp.Latest)))
 			}
 			for _, dc := range st.DeferredCasks {
-				o = append(o, fmt.Sprintf("  - Deferred `%s` (%s → %s): %s", EscapeMarkdown(dc.Cask), EscapeMarkdown(dc.Old), EscapeMarkdown(dc.New), EscapeMarkdown(dc.Reason)))
+				cveTag := ""
+				if dc.SecuritySeverity == state.SeverityHigh || dc.SecuritySeverity == state.SeverityCritical {
+					cveTag = "`CVE` "
+				}
+				o = append(o, fmt.Sprintf("  - %sDeferred `%s` (%s → %s): %s", cveTag, EscapeMarkdown(dc.Cask), EscapeMarkdown(dc.Old), EscapeMarkdown(dc.New), EscapeMarkdown(dc.Reason)))
 			}
+			o = append(o, formatMarkdownSecurityLines(st)...)
 			if fixes := collectFixes(st); len(fixes) > 0 {
 				var q []string
 				for _, f := range fixes {

@@ -199,7 +199,7 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 	}
 	ascii := theme.IsASCII()
 	iw := CardInnerWidth(outerW, theme)
-	hasFail := len(rec.Failures) > 0 || rec.Result == "failed" || rec.Result == "interrupted"
+	hasFail := len(rec.Failures) > 0 || rec.Result == "failed" || rec.Result == "interrupted" || d.SecurityAttn > 0
 	bdrStyle := theme.BorderWarn
 	bdrColor := theme.BorderWarnC
 	if hasFail {
@@ -233,6 +233,10 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 				tag = theme.RenderPill("sha256!", theme.PillSoftDanger)
 			case it.Kind == AttnMacOS && it.IsBSI:
 				tag = theme.RenderPill("BSI", theme.PillSoftDanger)
+			case it.HasKEV:
+				tag = theme.RenderPill("KEV", theme.PillSoftDanger)
+			case it.HasHighCVE && it.Kind != AttnMacOS:
+				tag = theme.RenderPill("CVE", theme.PillSoftDanger)
 			case it.ErrorTag == "http 403":
 				tag = theme.RenderPill("http 403", theme.PillSoftWarn)
 			case it.AutoRolledBack:
@@ -368,6 +372,10 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			}
 			if u.IsBSI {
 				ln += "  " + theme.RedBold.Render("BSI security")
+			} else if len(u.ActivelyExploitedCVEs) > 0 {
+				ln += "  " + theme.RedBold.Render(fmt.Sprintf("[KEV] %s", pluralStr(len(u.ActivelyExploitedCVEs), "exploited CVE", "exploited CVEs")))
+			} else if u.CVECount > 0 {
+				ln += "  " + theme.Yellow.Render(pluralStr(u.CVECount, "CVE", "CVEs"))
 			} else if u.IsCLT {
 				ln += "  " + theme.Dim.Render("Command Line Tools")
 			} else if u.Restart {
@@ -437,8 +445,13 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			if dc.Cached && dc.MinMacOS == "" {
 				reason += " · cached"
 			}
-			body = append(body, gs.Render(g)+" "+theme.Bold.Render("Deferred")+"  "+theme.Bold.Render(lbl)+verTxt+"  "+theme.Dim.Render("("+SanitizeText(reason, ascii)+")"))
+			secPrefix := ""
+			if dc.SecuritySeverity == state.SeverityHigh || dc.SecuritySeverity == state.SeverityCritical {
+				secPrefix = theme.RedBold.Render("[CVE] ")
+			}
+			body = append(body, gs.Render(g)+" "+secPrefix+theme.Bold.Render("Deferred")+"  "+theme.Bold.Render(lbl)+verTxt+"  "+theme.Dim.Render("("+SanitizeText(reason, ascii)+")"))
 		}
+		body = append(body, formatStaticSecurityLines(st, iw, theme)...)
 		if fixes := collectFixes(st); len(fixes) > 0 {
 			var cmdStr string
 			if theme.Mode == ModeColor {

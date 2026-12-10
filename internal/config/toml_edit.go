@@ -422,6 +422,7 @@ report_macos = true                # report-only, never installs OS updates
 install_macos_clt = false          # opt-in: install rebootless Xcode Command Line Tools interactively
 audit_unmanaged_apps = true        # scan /Applications for apps outside Brew/MAS
 check_sparkle_updates = true       # query Sparkle/Electron feeds for unmanaged apps
+check_security_advisories = true   # check Homebrew formulae (brew vulns) & macOS (Apple SOFA v2) for security advisories
 auto_discover_ecosystems = true    # zero-fork auto-detection (dormant unless user-installed; skips SIP & Brew/wrapper binaries):
 #   JS/TS: fnm, volta (global packages only), npm/pnpm/yarn globals, deno
 #   Python: uv-python (uv self-update & managed Pythons), poetry, pdm, pixi, conda/mamba (base manager only), pyenv

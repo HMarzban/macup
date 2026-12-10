@@ -97,6 +97,19 @@ func IsPublicIP(ip net.IP) bool {
 		case v4[0] >= 240: // 240.0.0.0/4 (reserved / broadcast)
 			return false
 		}
+		return true
+	}
+	v6 := addr.As16()
+	// 64:ff9b::/96 (RFC 6052 NAT64) and 64:ff9b:1::/48 (RFC 8215 local-use NAT64)
+	if v6[0] == 0x00 && v6[1] == 0x64 && v6[2] == 0xff && v6[3] == 0x9b {
+		if (v6[4] == 0 && v6[5] == 0 && v6[6] == 0 && v6[7] == 0 && v6[8] == 0 && v6[9] == 0 && v6[10] == 0 && v6[11] == 0) ||
+			(v6[4] == 0 && v6[5] == 0x01) {
+			return false
+		}
+	}
+	// 2001:db8::/32 (RFC 3849 documentation)
+	if v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x0d && v6[3] == 0xb8 {
+		return false
 	}
 	return true
 }

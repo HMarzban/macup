@@ -71,6 +71,10 @@ func scanAppBundlesDepth2(dirs []string, fn func(full, base string)) {
 //  3. Zero-network Brew7 JWS offline cask catalog version comparison
 //  4. Classification-only tagging (Squirrel, Setapp, JetBrains Toolbox, none)
 func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config, brew *BrewEnv, checkSparkle bool) []state.UnmanagedApp {
+	return scanUnmanagedApps(ctx, r, cfg, brew, checkSparkle, false)
+}
+
+func scanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config, brew *BrewEnv, checkSparkle, readOnlyCache bool) []state.UnmanagedApp {
 	dirs := []string{"/Applications"}
 	home := userHomeDir()
 	if filepath.IsAbs(home) {
@@ -193,12 +197,13 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 				return
 			}
 
-			// Tier 1: Sparkle appcast (HTTPS-only SSRF-guarded, ETag cached + minimumSystemVersion check + DownloadURL).
+			// Tier 1: Sparkle appcast (HTTPS-only SSRF-guarded, ETag cached + minimumSystemVersion check + DownloadURL/ReleaseNotesURL).
 			if checkSparkle && meta.SUFeedURL != "" && u.Version != "" {
 				if parsedFeed, verr := ValidatePublicHTTPSURL(meta.SUFeedURL); verr == nil {
-					if latest, dlURL, ok := fetchSparkleLatestCached(ctx, client, feedCache, parsedFeed.String(), macosVer); ok && latest != "" {
+					if latest, dlURL, notesURL, ok := fetchSparkleLatestCached(ctx, client, feedCache, parsedFeed.String(), macosVer); ok && latest != "" {
 						u.Latest = latest
 						u.DownloadURL = dlURL
+						u.ReleaseNotesURL = notesURL
 						u.UpdateSource = "sparkle"
 						if CompareSemver(u.Version, latest) < 0 {
 							u.Outdated = true
@@ -247,7 +252,9 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 		}(appPath)
 	}
 	wg.Wait()
-	_ = feedCache.Save()
+	if !readOnlyCache {
+		_ = feedCache.Save()
+	}
 
 	sort.Slice(apps, func(i, j int) bool {
 		if apps[i].Outdated != apps[j].Outdated {
@@ -588,7 +595,7 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 				} else {
 					sc.SetActivity("scanning /Applications…")
 				}
-				apps = ScanUnmanagedApps(ctx, sc.Runner, sc.Config, brew, checkSparkle)
+				apps = scanUnmanagedApps(ctx, sc.Runner, sc.Config, brew, checkSparkle, sc.ReadOnlyCache)
 			}
 			sc.Shared.SetUnmanagedApps(apps)
 			skippedRemote := aborted && sc.Config.CheckSparkleUpdates && !reusedPlan
@@ -609,13 +616,15 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 					outdated++
 					sc.Logf("   outdated app (%s): %s %s -> %s", fallbackStr(a.UpdateSource, "sparkle"), a.Name, a.Version, a.Latest)
 					sc.AddSparkleUpdate(state.SparkleUpdate{
-						AppName:      a.Name,
-						BundleID:     a.BundleID,
-						Current:      a.Version,
-						Latest:       a.Latest,
-						FeedURL:      a.FeedURL,
-						DownloadURL:  a.DownloadURL,
-						HomebrewCask: a.HomebrewCask,
+						AppName:         a.Name,
+						AppPath:         a.Path,
+						BundleID:        a.BundleID,
+						Current:         a.Version,
+						Latest:          a.Latest,
+						FeedURL:         a.FeedURL,
+						DownloadURL:     a.DownloadURL,
+						ReleaseNotesURL: a.ReleaseNotesURL,
+						HomebrewCask:    a.HomebrewCask,
 					})
 				}
 			}

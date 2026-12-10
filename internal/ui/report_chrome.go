@@ -39,8 +39,10 @@ func (m ReportModel) computeTabBar(w int) tabBarLayout {
 	}
 
 	attnPill := m.theme.PillSoftWarn
-	if len(m.rec.Failures) > 0 {
+	attnText := m.theme.YellowB
+	if len(m.rec.Failures) > 0 || m.digest.SecurityAttn > 0 {
 		attnPill = m.theme.PillSoftDanger
+		attnText = m.theme.RedBold
 	}
 
 	type tabItem struct {
@@ -63,7 +65,7 @@ func (m ReportModel) computeTabBar(w int) tabBarLayout {
 	specs := []tabItem{
 		{tabOverview, ic.TabOverview, "1", "Overview", "Over", "", false, m.theme.PillTag, m.theme.Dim},
 		{tabChanges, ic.TabChanges, "2", "Changes", "Chg", nzBadge(m.digest.TotalChanges), false, m.theme.PillSoftOK, m.theme.GreenBold},
-		{tabAttention, ic.TabAttention, "3", "Attention", "Attn", nzBadge(m.digest.UnresolvedAttn), m.digest.UnresolvedAttn > 0, attnPill, m.theme.YellowB},
+		{tabAttention, ic.TabAttention, "3", "Attention", "Attn", nzBadge(m.digest.UnresolvedAttn), m.digest.UnresolvedAttn > 0, attnPill, attnText},
 		{tabSteps, ic.TabSteps, "4", "Steps", "Step", "", false, m.theme.PillTag, m.theme.Dim},
 		{tabLogs, ic.TabLogs, "5", "Logs", "Logs", "", false, m.theme.PillTag, m.theme.Dim},
 		{tabApps, ic.TabApps, "6", "Apps", "Apps", nzBadge(appsBadgeN), false, m.theme.PillInfo, m.theme.CyanBold},
@@ -298,7 +300,8 @@ func (m ReportModel) helpOverlayLines() []string {
 		"  r / R             Retry (or dry-run re-check) step / smart-retry failed & net drops, or rescan Apps",
 		"  x                 Run macup again (update all, dry-run check, or Step Picker)",
 		"  d                 Toggle multi-run Changelog Diff (History tab)",
-		"  o                 Open Software Update, Sparkle URL, or reveal App in Finder (Apps tab)",
+		"  n                 View on-demand release notes for selected package/app (Changes, Attention, Apps)",
+		"  o                 Open Software Update, security advisory, Sparkle URL, or reveal App in Finder",
 		"  l                 Jump directly to the selected step's logs",
 		"  c / y             Copy full Markdown report / copy selected fix command",
 		"  e                 Open full log file in $PAGER (less)",
@@ -371,6 +374,9 @@ func (m ReportModel) renderBottomBar(w int) string {
 		}
 		left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
 		return RenderShellFooter(m.theme, left, right, w)
+	}
+	if m.notes.open {
+		return m.renderNotesFooter(w)
 	}
 	if m.showRollback {
 		right := kh("Esc", "close")
@@ -496,6 +502,9 @@ func (m ReportModel) renderBottomBar(w int) string {
 					hints = append(hints, kh("Enter", lbl), kh("E", "all"))
 				} else {
 					if changeKindForGroup(r.group) != "" && r.change.Name != "" {
+						if m.canOpenReleaseNotes() {
+							hints = append(hints, kh("n", "notes"))
+						}
 						hints = append(hints, kh("p", "pin"), kh("t", "policy"))
 						if m.actions.LoadRollbacks != nil {
 							hints = append(hints, kh("b", "rollback"))
@@ -546,6 +555,8 @@ func (m ReportModel) renderBottomBar(w int) string {
 						hints = append(hints, kha("u", "upgrade"))
 					case it.Kind == AttnSparkle && it.HomebrewCask != "":
 						hints = append(hints, kha("a", "adopt"))
+					case it.Kind == AttnMacOS && it.AdvisoryOnly && it.AdvisoryURL != "":
+						hints = append(hints, kha("o", "advisory"))
 					case it.Kind == AttnMacOS || (it.Kind == AttnSparkle && it.DownloadURL != ""):
 						hints = append(hints, kha("o", "open"))
 					case it.AutoRolledBack && m.actions.LoadRollbacks != nil:
@@ -568,12 +579,18 @@ func (m ReportModel) renderBottomBar(w int) string {
 						hints = append(hints, retryHint(primary, netOnly))
 					}
 				}
+				if (it.Kind == AttnDeferred || it.Kind == AttnSecurity) && it.AdvisoryURL != "" {
+					hints = append(hints, kh("o", "advisory"))
+				}
+				if m.canOpenReleaseNotes() {
+					hints = append(hints, kh("n", "notes"))
+				}
 				if it.RuleKey != "" {
 					zLbl := "snooze"
 					if it.Snoozed {
 						zLbl = "unsnooze"
 					}
-					if it.MDMManaged {
+					if it.MDMManaged || it.AdvisoryOnly {
 						hints = append(hints, kh("z", zLbl))
 					} else {
 						hints = append(hints, kh("z", zLbl), kh("t", "policy"), kh("p", "pin"))
@@ -682,6 +699,9 @@ func (m ReportModel) renderBottomBar(w int) string {
 				}
 				if curApp.Path != "" {
 					hints = append(hints, kh("o", "reveal"))
+				}
+				if m.canOpenReleaseNotes() {
+					hints = append(hints, kh("n", "notes"))
 				}
 			}
 			hints = append(hints, kh("f", "filter"), kh("/", "search"), kh("R", "rescan"))
