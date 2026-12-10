@@ -37,8 +37,13 @@ Use these lightweight scripts to add `macup` to your macOS menu bar or launcher 
     "snoozed": 1,
     "prefetched": 2,
     "staged": 1,
-    "auto_applied": 4
+    "auto_applied": 4,
+    "security_high": 0,
+    "macos_kev": 0,
+    "macos_cves": 0
   },
   "items": []
 }
 ```
+
+> Security count fields (`security_high`, `macos_kev`, `macos_cves`) and an optional `"security"` summary object (omitted when clean) are additive extensions on `schema_version: 2` and remain 100% backward-compatible with existing menu-bar scripts.

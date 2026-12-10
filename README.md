@@ -219,5 +219,5 @@ rm -rf ~/.config/macup ~/.local/share/macup ~/Library/Logs/macup "$HOME/Library/
 
 ## Contributing & License
 
-- **Contributing & Development:** See [CONTRIBUTING.md](CONTRIBUTING.md) for `make` targets, tests, and local Apple Silicon install instructions (`make install`), plus [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) and [AGENTS.md](AGENTS.md).
+- **Contributing & Development:** See [CONTRIBUTING.md](CONTRIBUTING.md) for `make` targets, tests, and local Apple Silicon install instructions (`make install`), plus [CONTEXT.md](CONTEXT.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [AGENTS.md](AGENTS.md).
 - **License:** [MIT](LICENSE) © 2026 HMarzban
