@@ -1,6 +1,8 @@
 package state
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -295,7 +297,9 @@ func (s *Store) SaveRollback(rec *RollbackRecord) error {
 		rec.Timestamp = time.Now()
 	}
 	if rec.ID == "" {
-		rec.ID = fmt.Sprintf("%s-%s", rec.Timestamp.UTC().Format("20060102-150405.000"), sanitizeFilename(rec.Name))
+		var rnd [4]byte
+		_, _ = rand.Read(rnd[:])
+		rec.ID = fmt.Sprintf("%s-%s-%s", rec.Timestamp.UTC().Format("20060102-150405.000"), sanitizeFilename(rec.Name), hex.EncodeToString(rnd[:]))
 	}
 	if err := os.MkdirAll(s.RollbacksDir(), 0o700); err != nil {
 		return err

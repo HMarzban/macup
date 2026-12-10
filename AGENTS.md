@@ -1,6 +1,6 @@
 # AGENTS.md — `macup` Engineering Memory & Handoff Guide
 
-Canonical project memory for engineers and AI agents working on `macup` (`github.com/HMarzban/macup`). Kept strictly under Antigravity's 24 KB rule cap so all Invariants, Checklists, and Review Lenses stay in context (see `CHANGELOG.md` for detailed historical release notes).
+Canonical project memory for engineers and AI agents working on `macup` (`github.com/HMarzban/macup`). Kept strictly under Antigravity's 24 KB rule cap so all Invariants, Checklists, and Review Lenses stay in context (see `CHANGELOG.md` for release history and `CONTEXT.md` for canonical domain glossary).
 
 ---
 

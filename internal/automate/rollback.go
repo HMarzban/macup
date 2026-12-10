@@ -593,11 +593,12 @@ func BackupCaskCoW(ctx context.Context, r runner.Runner, store *state.Store, bre
 		return nil, fmt.Errorf("prepare rollbacks dir: %w", err)
 	}
 
-	id := fmt.Sprintf("%s-%s", now.UTC().Format("20060102-150405.000"), strings.ReplaceAll(strings.ToLower(token), "/", "_"))
-	backupDir, err := os.MkdirTemp(store.RollbacksDir(), "cow-"+id+"-*")
+	idPrefix := fmt.Sprintf("%s-%s", now.UTC().Format("20060102-150405.000"), strings.ReplaceAll(strings.ToLower(token), "/", "_"))
+	backupDir, err := os.MkdirTemp(store.RollbacksDir(), "cow-"+idPrefix+"-*")
 	if err != nil {
 		return nil, err
 	}
+	id := strings.TrimPrefix(filepath.Base(backupDir), "cow-")
 
 	appBase := filepath.Base(appPath)
 	appDst := filepath.Join(backupDir, appBase)
@@ -809,7 +810,27 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 
 func isCloneUnsupportedOutput(out string) bool {
 	low := strings.ToLower(out)
-	return strings.Contains(low, "clone") || strings.Contains(low, "not supported") || strings.Contains(low, "cross-device")
+	for _, nonStructural := range []string{
+		"no space left on device",
+		"enospc",
+		"disk quota",
+		"edquot",
+		"permission denied",
+		"eacces",
+		"operation not permitted",
+		"eperm",
+		"input/output error",
+		"timed out",
+	} {
+		if strings.Contains(low, nonStructural) {
+			return false
+		}
+	}
+	return strings.Contains(low, "operation not supported") ||
+		strings.Contains(low, "not supported") ||
+		strings.Contains(low, "enotsup") ||
+		strings.Contains(low, "cross-device") ||
+		strings.Contains(low, "exdev")
 }
 
 func formatCPFailure(res runner.Result) error {

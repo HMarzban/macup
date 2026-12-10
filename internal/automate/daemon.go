@@ -393,6 +393,7 @@ func ApplyStagedCask(
 	RefreshLaunchServices(ctx, r, appPath)
 	if ds != nil {
 		delete(ds.StagedCasks, sc.Token)
+		ds.ClearQuarantine(state.RuleKey("cask", sc.Token))
 	}
 	_ = store.InvalidatePlan()
 	return true, false, nil
