@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/providers"
@@ -434,83 +435,101 @@ func TestRollbackHooksTransientFailureSkipsQuarantineStrike(t *testing.T) {
 	}
 	t.Setenv("HOMEBREW_CASK_OPTS", "--appdir="+appsDir)
 
+	cowRunner := &fakeScriptRunner{fn: func(spec runner.CmdSpec) runner.Result {
+		if spec.Name == "/bin/cp" {
+			return runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}).Run(context.Background(), spec)
+		}
+		return runner.Result{ExitCode: 0}
+	}}
 	ds := state.NewDaemonState()
-	hooks := buildRollbackHooks(cfg, store, v61CLIRunner{}, brew, ds)
+	tx := newCLITxManager(cfg, store, cowRunner, nil, brew, nil, false)
+	tx.DaemonState = ds
 	baseCtx := context.Background()
-	transientCtx := engine.WithTransientFailure(baseCtx)
+	transientExec := func(context.Context, []string, []string) (string, int, bool) {
+		return "curl: (56) Recv failure: Connection reset by peer", 1, false
+	}
+	permExec := func(context.Context, []string, []string) (string, int, bool) {
+		return "Error: failed to build from source", 1, false
+	}
 
 	// 1. Formula: transient !upgradeOK cleans up intent AND skips quarantine strike.
-	if err := hooks.Before(baseCtx, "formula", "jq", "1.7", "1.8"); err != nil {
-		t.Fatalf("formula Before failed: %v", err)
-	}
-	if len(store.ListRollbacks()) != 1 {
-		t.Fatalf("expected 1 formula intent manifest before After, got %d", len(store.ListRollbacks()))
-	}
-	hooks.After(transientCtx, "formula", "jq", "1.7", "1.8", false)
+	tx.UpgradeFormulae(baseCtx, automate.FormulaUpgradeReq{
+		Targets:          []automate.FormulaTarget{{Name: "jq", OldVer: "1.7", NewVer: "1.8"}},
+		KeepRollbackKegs: true,
+		BrewExec:         transientExec,
+	})
 	if len(store.ListRollbacks()) != 0 {
-		t.Fatalf("expected formula intent to be cleaned up on transient failure, got %d", len(store.ListRollbacks()))
+		t.Fatalf("expected formula intent cleaned on transient failure, got %d", len(store.ListRollbacks()))
 	}
 	if q, ok := ds.Quarantine[state.RuleKey("formula", "jq")]; ok || q.FailCount != 0 {
 		t.Fatalf("expected transient formula failure to skip quarantine strike, got %+v", q)
 	}
 
 	// 2. Formula: non-transient !upgradeOK STILL records quarantine strike.
-	hooks.After(baseCtx, "formula", "jq", "1.7", "1.8", false)
+	tx.UpgradeFormulae(baseCtx, automate.FormulaUpgradeReq{
+		Targets:          []automate.FormulaTarget{{Name: "jq", OldVer: "1.7", NewVer: "1.8"}},
+		KeepRollbackKegs: true,
+		BrewExec:         permExec,
+	})
 	if q := ds.Quarantine[state.RuleKey("formula", "jq")]; q.FailCount != 1 {
 		t.Fatalf("expected non-transient formula failure to record strike=1, got %+v", q)
 	}
 
-	// 3. Cask without CoW intent (st == nil path): transient skips strike, non-transient records strike.
-	hooks.After(transientCtx, "cask", "no-intent-cask", "1.0", "1.1", false)
+	// 3. Cask without CoW intent: transient skips strike, non-transient records strike.
+	tx.UpgradeCask(baseCtx, automate.CaskUpgradeReq{Token: "no-intent-cask", OldVer: "1.0", NewVer: "1.1", BrewExec: transientExec})
 	if q, ok := ds.Quarantine[state.RuleKey("cask", "no-intent-cask")]; ok || q.FailCount != 0 {
 		t.Fatalf("expected transient cask (no-intent) failure to skip strike, got %+v", q)
 	}
-	hooks.After(baseCtx, "cask", "no-intent-cask", "1.0", "1.1", false)
+	tx.UpgradeCask(baseCtx, automate.CaskUpgradeReq{Token: "no-intent-cask", OldVer: "1.0", NewVer: "1.1", BrewExec: permExec})
 	if q := ds.Quarantine[state.RuleKey("cask", "no-intent-cask")]; q.FailCount != 1 {
 		t.Fatalf("expected non-transient cask (no-intent) failure to record strike=1, got %+v", q)
 	}
 
 	// 4. Cask WITH CoW backup & healthy app: transient !upgradeOK cleans CoW backup + intent AND skips strike.
-	if err := hooks.Before(baseCtx, "cask", "demoapp", "1.0", "1.1"); err != nil {
-		t.Fatalf("cask Before failed: %v", err)
+	var cowDir string
+	tx.UpgradeCask(baseCtx, automate.CaskUpgradeReq{
+		Token: "demoapp", OldVer: "1.0", NewVer: "1.1",
+		BrewExec: func(ctx context.Context, args, env []string) (string, int, bool) {
+			if rbs := store.ListRollbacks(); len(rbs) == 1 {
+				cowDir = rbs[0].BackupPath
+			}
+			return transientExec(ctx, args, env)
+		},
+	})
+	if cowDir == "" {
+		t.Fatal("expected CoW backup BackupPath during cask upgrade")
 	}
-	rbs := store.ListRollbacks()
-	if len(rbs) != 1 || rbs[0].BackupPath == "" {
-		t.Fatalf("expected 1 cask CoW intent with BackupPath, got %+v", rbs)
-	}
-	cowDir := rbs[0].BackupPath
-	hooks.After(transientCtx, "cask", "demoapp", "1.0", "1.1", false)
 	if _, err := os.Stat(cowDir); !os.IsNotExist(err) {
-		t.Fatalf("expected unused CoW backup dir %s to be removed on transient failure", cowDir)
+		t.Fatalf("expected unused CoW backup dir %s removed on transient failure", cowDir)
 	}
 	if len(store.ListRollbacks()) != 0 {
-		t.Fatalf("expected cask intent to be cleaned up on transient failure, got %d", len(store.ListRollbacks()))
+		t.Fatalf("expected cask intent cleaned on transient failure, got %d", len(store.ListRollbacks()))
 	}
 	if q, ok := ds.Quarantine[state.RuleKey("cask", "demoapp")]; ok || q.FailCount != 0 {
 		t.Fatalf("expected transient cask (with CoW) failure to skip strike, got %+v", q)
 	}
 
 	// 5. Cask WITH CoW backup & healthy app: non-transient !upgradeOK cleans up AND records strike.
-	if err := hooks.Before(baseCtx, "cask", "demoapp", "1.0", "1.1"); err != nil {
-		t.Fatalf("cask Before (non-transient) failed: %v", err)
-	}
-	hooks.After(baseCtx, "cask", "demoapp", "1.0", "1.1", false)
+	tx.UpgradeCask(baseCtx, automate.CaskUpgradeReq{Token: "demoapp", OldVer: "1.0", NewVer: "1.1", BrewExec: permExec})
 	if q := ds.Quarantine[state.RuleKey("cask", "demoapp")]; q.FailCount != 1 {
 		t.Fatalf("expected non-transient cask (with CoW) failure to record strike=1, got %+v", q)
 	}
 
-	// 6. Cask WITH CoW backup & corrupted .app (v.HardFailure): STILL records immediate quarantine strike even with transient ctx!
+	// 6. Cask WITH CoW backup & corrupted .app (v.HardFailure): STILL records immediate quarantine strike even on transient error!
 	dsCorrupt := state.NewDaemonState()
-	hooksCorrupt := buildRollbackHooks(cfg, store, v61CLIRunner{}, brew, dsCorrupt)
-	if err := hooksCorrupt.Before(baseCtx, "cask", "demoapp", "1.0", "1.1"); err != nil {
-		t.Fatalf("cask Before (corrupt) failed: %v", err)
-	}
-	if err := os.Remove(filepath.Join(appPath, "Contents", "Info.plist")); err != nil {
-		t.Fatal(err)
-	}
-	rolledBack, _ := hooksCorrupt.After(transientCtx, "cask", "demoapp", "1.0", "1.1", false)
-	if !rolledBack {
-		t.Fatalf("expected corrupted cask to trigger rollback even with transient ctx")
+	txCorrupt := newCLITxManager(cfg, store, cowRunner, nil, brew, nil, false)
+	txCorrupt.DaemonState = dsCorrupt
+	resCorrupt := txCorrupt.UpgradeCask(baseCtx, automate.CaskUpgradeReq{
+		Token: "demoapp", OldVer: "1.0", NewVer: "1.1",
+		BrewExec: func(ctx context.Context, args, env []string) (string, int, bool) {
+			if err := os.Remove(filepath.Join(appPath, "Contents", "Info.plist")); err != nil {
+				t.Errorf("remove Info.plist: %v", err)
+			}
+			return transientExec(ctx, args, env)
+		},
+	})
+	if !resCorrupt.RolledBack {
+		t.Fatalf("expected corrupted cask to trigger rollback even with transient error, got %+v", resCorrupt)
 	}
 	if q := dsCorrupt.Quarantine[state.RuleKey("cask", "demoapp")]; !q.Quarantined || q.FailCount != 1 {
 		t.Fatalf("expected corrupted cask HardFailure to immediately quarantine, got %+v", q)
@@ -557,8 +576,7 @@ func TestRetryExecCmdDryRunLockNeutralDirAndNetEvents(t *testing.T) {
 		var (
 			gotDryRun       bool
 			gotSudoNil      bool
-			gotBeforeNil    bool
-			gotAfterNil     bool
+			gotTrustTeamID  bool
 			gotKeepRollback bool
 			gotNeutralDir   string
 			neutralIsDir    bool
@@ -574,8 +592,7 @@ func TestRetryExecCmdDryRunLockNeutralDirAndNetEvents(t *testing.T) {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				gotDryRun = sc.DryRun
 				gotSudoNil = sc.Sudo == nil
-				gotBeforeNil = sc.BeforePkgUpgrade == nil
-				gotAfterNil = sc.AfterPkgUpgrade == nil
+				gotTrustTeamID = sc.TrustTeamID
 				gotKeepRollback = sc.KeepRollbackKegs
 				gotNeutralDir = sc.NeutralDir
 				if info, statErr := os.Stat(sc.NeutralDir); statErr == nil {
@@ -614,9 +631,9 @@ func TestRetryExecCmdDryRunLockNeutralDirAndNetEvents(t *testing.T) {
 		if !strings.Contains(outBuf.String(), "==> Re-checking rust (dry-run)") {
 			t.Fatalf("expected dry-run header in stdout, got %q", outBuf.String())
 		}
-		if !gotDryRun || !gotSudoNil || !gotBeforeNil || !gotAfterNil || gotKeepRollback {
-			t.Fatalf("dry-run fidelity failed: dryRun=%v sudoNil=%v beforeNil=%v afterNil=%v keepRollback=%v",
-				gotDryRun, gotSudoNil, gotBeforeNil, gotAfterNil, gotKeepRollback)
+		if !gotDryRun || !gotSudoNil || gotTrustTeamID || gotKeepRollback {
+			t.Fatalf("dry-run fidelity failed: dryRun=%v sudoNil=%v trustTeamID=%v keepRollback=%v",
+				gotDryRun, gotSudoNil, gotTrustTeamID, gotKeepRollback)
 		}
 		if gotNetMaxWait != -1 {
 			t.Fatalf("expected dry-run NetworkMaxWait=-1, got %v", gotNetMaxWait)
@@ -695,7 +712,7 @@ func TestRetryExecCmdDryRunLockNeutralDirAndNetEvents(t *testing.T) {
 		var (
 			gotDryRun          bool
 			gotSudoMatch       bool
-			gotHooksPresent    bool
+			gotStoreMatch      bool
 			gotKeepRollback    bool
 			gotNeutralDir      string
 			neutralIsDir       bool
@@ -711,7 +728,7 @@ func TestRetryExecCmdDryRunLockNeutralDirAndNetEvents(t *testing.T) {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				gotDryRun = sc.DryRun
 				gotSudoMatch = sc.Sudo == sudoMgr
-				gotHooksPresent = sc.BeforePkgUpgrade != nil && sc.AfterPkgUpgrade != nil
+				gotStoreMatch = sc.Store == store
 				gotKeepRollback = sc.KeepRollbackKegs
 				gotNeutralDir = sc.NeutralDir
 				if info, statErr := os.Stat(sc.NeutralDir); statErr == nil {
@@ -770,9 +787,9 @@ func TestRetryExecCmdDryRunLockNeutralDirAndNetEvents(t *testing.T) {
 		if len(res.Records) != 1 || res.Records[0].Status != state.StatusWarn {
 			t.Fatalf("unexpected live records: %+v", res.Records)
 		}
-		if gotDryRun || !gotSudoMatch || !gotHooksPresent || !gotKeepRollback {
-			t.Fatalf("live mode options mismatch: dryRun=%v sudoMatch=%v hooks=%v keepRollback=%v",
-				gotDryRun, gotSudoMatch, gotHooksPresent, gotKeepRollback)
+		if gotDryRun || !gotSudoMatch || !gotStoreMatch || !gotKeepRollback {
+			t.Fatalf("live mode options mismatch: dryRun=%v sudoMatch=%v storeMatch=%v keepRollback=%v",
+				gotDryRun, gotSudoMatch, gotStoreMatch, gotKeepRollback)
 		}
 		if gotNeutralDir == "" || !neutralIsDir || neutralPerm != 0o700 {
 			t.Fatalf("expected 0700 NeutralDir, got dir=%q isDir=%v perm=%o", gotNeutralDir, neutralIsDir, neutralPerm)

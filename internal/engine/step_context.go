@@ -26,9 +26,9 @@ type StepContext struct {
 	Store            *state.Store
 	Plan             *state.PrefetchPlan
 	Rules            *state.RuleSet
+	DaemonState      *state.DaemonState
+	TrustTeamID      bool
 	CheckPolicy      PolicyCheckFunc
-	BeforePkgUpgrade PkgBeforeHook
-	AfterPkgUpgrade  PkgAfterHook
 	DryRun           bool
 	ReadOnlyCache    bool
 	Verbose          bool

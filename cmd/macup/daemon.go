@@ -320,7 +320,7 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 					continue
 				}
 			}
-			applied, rb, aerr := automate.ApplyStagedCask(ctx, execRunner, store, brew.Prefix, brew.Bin, "", sc, cfg.Schedule.RollbackRetentionDays, ds, now)
+			applied, rb, aerr := automate.ApplyStagedCaskWithGreedy(ctx, execRunner, store, brew.Prefix, brew.Bin, "", sc, cfg.Schedule.RollbackRetentionDays, cfg.GreedyCasks, ds, now)
 			if applied {
 				stagedApplied = append(stagedApplied, state.Change{
 					Group: "Casks", Name: sc.Token, Old: sc.OldVer, New: sc.NewVer,
@@ -497,8 +497,6 @@ func runDaemonSmartApply(
 		minAut = engine.AutonomyIdleOnly
 	}
 
-	rbHooks := buildRollbackHooks(cfg, store, execRunner, brew, ds)
-
 	checkPolicy := func(in engine.PolicyCheckInput) state.RiskAssessment {
 		dec := automate.EvaluatePolicy(automate.PolicyInput{
 			Name: in.Name, Kind: in.Kind, OldVer: in.OldVer, NewVer: in.NewVer,
@@ -530,9 +528,8 @@ func runDaemonSmartApply(
 		Store:            store,
 		Plan:             cachedPlan,
 		Rules:            rules,
+		DaemonState:      ds,
 		CheckPolicy:      checkPolicy,
-		BeforePkgUpgrade: rbHooks.Before,
-		AfterPkgUpgrade:  rbHooks.After,
 		Config:           cfg,
 		Runner:           execRunner,
 		RunStart:         runStart,
@@ -575,7 +572,7 @@ func runDaemonSmartApply(
 	if ds != nil {
 		stagedCnt = len(ds.StagedCasks)
 	}
-	rolledBack := rbHooks.RolledBack()
+	rolledBack := shared.GetRolledBack()
 	rec.Autonomous = &state.AutonomousSummary{
 		AutoApplied:   autoApplied,
 		StagedCount:   stagedCnt,

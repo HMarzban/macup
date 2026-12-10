@@ -155,9 +155,9 @@ type Options struct {
 	Store              *state.Store
 	Plan               *state.PrefetchPlan
 	Rules              *state.RuleSet
+	DaemonState        *state.DaemonState
+	TrustTeamID        bool
 	CheckPolicy        PolicyCheckFunc
-	BeforePkgUpgrade   PkgBeforeHook
-	AfterPkgUpgrade    PkgAfterHook
 	Config             *config.Config
 	Runner             runner.Runner
 	Feeds              *runner.FeedClient // optional; lazy-created & closed by Execute honoring ReadOnlyCache
@@ -590,9 +590,9 @@ func runStep(ctx context.Context, st *Step, rec *state.StepRecord, opts Options,
 		Store:            opts.Store,
 		Plan:             opts.Plan,
 		Rules:            opts.Rules,
+		DaemonState:      opts.DaemonState,
+		TrustTeamID:      opts.TrustTeamID,
 		CheckPolicy:      opts.CheckPolicy,
-		BeforePkgUpgrade: opts.BeforePkgUpgrade,
-		AfterPkgUpgrade:  opts.AfterPkgUpgrade,
 		DryRun:           opts.DryRun,
 		ReadOnlyCache:    opts.ReadOnlyCache,
 		Verbose:          opts.Verbose,

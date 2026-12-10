@@ -423,6 +423,7 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 	failGlyph, failSty := theme.StatusGlyph(state.StatusFail)
 	warnGlyph, warnSty := theme.StatusGlyph(state.StatusWarn)
 	cat := providers.LoadBrew7Catalog()
+	tx := newCLITxManager(cfg, store, r, nil, brew, cat, false)
 
 	for _, a := range adoptable {
 		if ctx.Err() != nil {
@@ -434,81 +435,75 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 		}
 		safeName := ui.SanitizeText(a.Name, ascii)
 		appSys := automate.DefaultMacAppSystem(r)
-		// Refresh running apps per cask to avoid mid-batch TOCTOU if the user opens an app.
 		runningApps := appSys.DetectRunningApps(ctx)
 		if runningApps.IsCaskRunning(a.HomebrewCask, a.Name, a.Path) {
 			skipped++
 			fmt.Printf(" Skipping %s (%s) -- %s\n", theme.Bold.Render(safeName), a.HomebrewCask, theme.Yellow.Render("app is currently running (quit it first, then run: macup adopt "+a.HomebrewCask+")"))
 			continue
 		}
-		modeFlag := "--adopt"
-		if wantForce {
-			modeFlag = "--force"
-		}
-		resolvedPath, appDirFlag := appSys.ResolveAdoptAppDir(a.Name, a.Path)
-		if idErr := providers.ValidateAdoptCaskIdentity(cat, a.HomebrewCask, resolvedPath); idErr != nil {
-			failed++
-			fmt.Printf(" Refusing %s (%s): %s\n", theme.Bold.Render(safeName), a.HomebrewCask, failSty.Render(ui.SanitizeText(idErr.Error(), ascii)))
-			continue
-		}
-		brewArgs := []string{"install", "--cask"}
-		if appDirFlag != "" {
-			brewArgs = append(brewArgs, appDirFlag)
-		}
-		brewArgs = append(brewArgs, modeFlag, "--", a.HomebrewCask)
 		fmt.Printf(" Adopting %s (%s)... ", theme.Bold.Render(safeName), a.HomebrewCask)
-		spec := runner.CmdSpec{
-			Name:    brew.Bin,
-			Args:    brewArgs,
-			Dir:     neutralDir,
-			Timeout: timeoutD,
-		}
-		if cfg.Schedule.RollbackRetentionDays > 0 {
-			spec.Env = append(spec.Env, "HOMEBREW_NO_INSTALL_CLEANUP=1")
-		}
-		var ttyFile *os.File
-		if sudoMgr != nil {
-			if sudoMgr.Valid() && !cfg.BrewSudoReset {
-				spec.Env = append(spec.Env, "HOMEBREW_SUDO_CHECKED=1")
-			} else if sudoMgr.IsTTY() {
-				if f, err := os.Open("/dev/tty"); err == nil {
-					ttyFile = f
-					spec.Stdin = f
-					spec.AttachTTY = true
-					spec.RemoveEnv = []string{"SUDO_ASKPASS"}
+		var lastRawOut string
+		brewExec := func(cctx context.Context, args, extraEnv []string) (string, int, bool) {
+			spec := runner.CmdSpec{
+				Name:    brew.Bin,
+				Args:    args,
+				Dir:     neutralDir,
+				Env:     append([]string(nil), extraEnv...),
+				Timeout: timeoutD,
+			}
+			var ttyFile *os.File
+			if sudoMgr != nil {
+				if sudoMgr.Valid() && !cfg.BrewSudoReset {
+					spec.Env = append(spec.Env, "HOMEBREW_SUDO_CHECKED=1")
+				} else if sudoMgr.IsTTY() {
+					if f, err := os.Open("/dev/tty"); err == nil {
+						ttyFile = f
+						spec.Stdin = f
+						spec.AttachTTY = true
+						spec.RemoveEnv = []string{"SUDO_ASKPASS"}
+					}
 				}
 			}
+			res := r.Run(cctx, spec)
+			if ttyFile != nil {
+				_ = ttyFile.Close()
+			}
+			lastRawOut = res.Output
+			return res.Output, res.ExitCode, res.TimedOut
 		}
-		res := r.Run(ctx, spec)
-		if ttyFile != nil {
-			_ = ttyFile.Close()
-		}
-		if res.ExitCode == 0 {
+
+		res := tx.AdoptCask(ctx, automate.AdoptReq{
+			Token:       a.HomebrewCask,
+			AppName:     a.Name,
+			AppPath:     a.Path,
+			Force:       wantForce,
+			QuitOpen:    false,
+			RunningApps: &runningApps,
+			BrewExec:    brewExec,
+		})
+		if res.Status == "adopted" {
 			adopted++
-			if wantForce {
-				if postPath, ok := appSys.ResolveBundle("", "", a.Name, resolvedPath, ""); ok {
-					automate.RefreshLaunchServices(ctx, r, postPath)
-				}
-			}
 			fmt.Println(okSty.Render(okGlyph + " adopted"))
 			continue
 		}
+		if res.Status == "skipped_open" {
+			skipped++
+			fmt.Println(warnSty.Render(warnGlyph + " skipped (running)"))
+			continue
+		}
 		failed++
-		scrubbed := runner.RedactSecrets(res.Output)
-		triage := providers.ClassifyBrewError(a.HomebrewCask, "cask", scrubbed, res.ExitCode)
+		scrubbed := runner.RedactSecrets(lastRawOut)
 		sep := "— "
 		if ascii {
 			sep = "- "
 		}
 		switch {
-		case triage.Tag == "disabled":
-			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" disabled"), theme.Dim.Render(sep+ui.SanitizeText(triage.Summary, ascii)))
+		case res.Status == "disabled":
+			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" disabled"), theme.Dim.Render(sep+ui.SanitizeText(res.Reason, ascii)))
 		case !wantForce && strings.Contains(scrubbed, "bundle short version"):
 			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" version mismatch"), theme.Dim.Render("(older than Homebrew latest; run: macup adopt --force "+a.HomebrewCask+")"))
-		case triage.Tag != "" && strings.TrimSpace(triage.Summary) != "":
-			fmt.Printf("%s (%s)\n", failSty.Render(failGlyph+" failed"), theme.Dim.Render(ui.SanitizeText(triage.Summary, ascii)))
 		default:
-			fmt.Printf("%s (%s)\n", failSty.Render(failGlyph+" failed"), theme.Dim.Render(ui.SanitizeText(firstErrSummary(scrubbed, res.ExitCode), ascii)))
+			fmt.Printf("%s (%s)\n", failSty.Render(failGlyph+" failed"), theme.Dim.Render(ui.SanitizeText(res.Reason, ascii)))
 		}
 	}
 	if adopted > 0 && wantForce {

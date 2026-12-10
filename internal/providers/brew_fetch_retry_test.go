@@ -571,24 +571,16 @@ func TestBrewUpgradeQuarantineProtectionTransientVsRealFailure(t *testing.T) {
 			})
 		}
 
-		var afterCalled, gotTransient bool
+		ds := state.NewDaemonState()
 		engine.Execute(context.Background(), engine.Options{
 			Steps:       []*engine.Step{brewUpgradeStep(brew)},
 			Config:      cfg,
 			Runner:      r,
 			NetworkGate: gate,
-			AfterPkgUpgrade: func(ctx context.Context, k, n, _, _ string, upgradeOK bool) (bool, string) {
-				if k == kind && n == name && !upgradeOK {
-					afterCalled = true
-					gotTransient = engine.IsTransientFailure(ctx)
-				}
-				return false, ""
-			},
+			DaemonState: ds,
 		})
-		if !afterCalled {
-			t.Fatalf("expected AfterPkgUpgrade called with upgradeOK=false for %s:%s", kind, name)
-		}
-		return gotTransient
+		q := ds.Quarantine[state.RuleKey(kind, name)]
+		return q.FailCount == 0
 	}
 
 	const (
@@ -607,7 +599,7 @@ func TestBrewUpgradeQuarantineProtectionTransientVsRealFailure(t *testing.T) {
 	}
 	for _, tc := range cases {
 		if got := runCase(t, tc.kind, tc.name, tc.outdated, tc.errOut, tc.offlineGate); got != tc.wantTransient {
-			t.Errorf("%s: engine.IsTransientFailure(ctx) = %v, want %v", tc.label, got, tc.wantTransient)
+			t.Errorf("%s: zero-strike quarantine protection = %v, want %v", tc.label, got, tc.wantTransient)
 		}
 	}
 }

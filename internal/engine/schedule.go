@@ -1,10 +1,6 @@
 package engine
 
-import (
-	"context"
-
-	"github.com/HMarzban/macup/internal/state"
-)
+import "github.com/HMarzban/macup/internal/state"
 
 // Autonomy classifies whether a DAG step may run unattended in background Autopilot mode.
 // Zero-value is AutonomyInteractiveOnly so any step or custom_step that omits Autonomy fails closed.
@@ -45,13 +41,6 @@ type PolicyCheckInput struct {
 
 // PolicyCheckFunc evaluates whether a package update is safe for unattended auto-apply.
 type PolicyCheckFunc func(in PolicyCheckInput) state.RiskAssessment
-
-// PkgBeforeHook is invoked immediately before an autonomous package upgrade (e.g. to record a rollback intent).
-type PkgBeforeHook func(ctx context.Context, kind, name, oldVer, newVer string) error
-
-// PkgAfterHook is invoked immediately after an autonomous package upgrade (e.g. for post-apply verification & rollback).
-// If rolledBack is true, the engine records the package in SharedState.RolledBack and AutonomousSummary.
-type PkgAfterHook func(ctx context.Context, kind, name, oldVer, newVer string, upgradeOK bool) (rolledBack bool, note string)
 
 // ComputeBLevels calculates bottom-level critical-path priority for every step in the DAG:
 //

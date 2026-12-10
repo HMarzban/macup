@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -19,13 +18,14 @@ import (
 	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
-	"github.com/HMarzban/macup/internal/plist"
 	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
 	tea "github.com/charmbracelet/bubbletea"
 )
+
+var brewShortToken = automate.BrewShortToken
 
 // buildReportActions wires interactive TUI report actions without coupling ui to providers/runner.
 func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, allSteps []*engine.Step, sudoMgr *runner.SudoManager, shared *engine.SharedState, themeOpt ...ui.Theme) ui.ReportActions {
@@ -252,178 +252,158 @@ type brewUpgradeParams struct {
 	out        io.Writer
 }
 
-func resolveCaskGreedyFlag(cfg *config.Config) string {
-	mode := "auto-updates"
-	if cfg != nil && strings.TrimSpace(cfg.GreedyCasks) != "" {
-		mode = strings.ToLower(strings.TrimSpace(cfg.GreedyCasks))
+func newCLITxManager(
+	cfg *config.Config,
+	store *state.Store,
+	execRunner runner.Runner,
+	appSys *automate.MacAppSystem,
+	brew *providers.BrewEnv,
+	cat *providers.Brew7Catalog,
+	trustTeamID bool,
+) *automate.TxManager {
+	retention := 0
+	greedy := "auto-updates"
+	if cfg != nil {
+		retention = cfg.Schedule.RollbackRetentionDays
+		greedy = cfg.GreedyCasks
 	}
-	switch mode {
-	case "none":
-		return ""
-	case "all":
-		return "--greedy"
-	default:
-		return "--greedy-auto-updates"
+	prefix, bin := "", ""
+	if brew != nil {
+		prefix = brew.Prefix
+		bin = brew.Bin
+	}
+	if cat == nil {
+		cat = providers.LoadBrew7Catalog()
+	}
+	return &automate.TxManager{
+		Store:         store,
+		Runner:        execRunner,
+		AppSys:        resolveAppSys(appSys, execRunner),
+		BrewPrefix:    prefix,
+		BrewBin:       bin,
+		RetentionDays: retention,
+		TrustTeamID:   trustTeamID,
+		GreedyCasks:   greedy,
+		LookupCask: func(tok string) (automate.CaskMeta, bool) {
+			if cat != nil {
+				if meta, ok := cat.Casks[tok]; ok {
+					return automate.CaskMeta{
+						AppName:        providers.FirstCaskAppName(cat, brew, tok),
+						AppNames:       meta.AppNames,
+						Version:        meta.Version,
+						NeedsSudo:      meta.NeedsSudo,
+						PureAppSafe:    meta.PureAppSafe,
+						AutoUpdates:    meta.AutoUpdates,
+						KnownBundleIDs: meta.KnownBundleIDs,
+						QuitBundleIDs:  meta.QuitBundleIDs,
+					}, true
+				}
+			}
+			if brew != nil {
+				if app := providers.FirstCaskAppName(cat, brew, tok); app != "" {
+					return automate.CaskMeta{AppName: app, AppNames: []string{app}, PureAppSafe: true}, true
+				}
+			}
+			return automate.CaskMeta{}, false
+		},
+		ValidateCask: func(tok, appPath string) error {
+			return providers.ValidateCaskBundleIdentity(cat, tok, appPath)
+		},
+		ValidateAdopt: func(tok, appPath string) error {
+			return providers.ValidateAdoptCaskIdentity(cat, tok, appPath)
+		},
+	}
+}
+
+func capturedBrewExecFn(brewBin, neutralDir string, baseEnv []string, stdin io.Reader, out io.Writer) automate.BrewExecFunc {
+	return func(_ context.Context, args, extraEnv []string) (string, int, bool) {
+		env := append([]string(nil), baseEnv...)
+		for _, kv := range extraEnv {
+			k, _, ok := strings.Cut(kv, "=")
+			if !ok {
+				continue
+			}
+			found := false
+			for _, ex := range env {
+				if strings.HasPrefix(ex, k+"=") {
+					found = true
+					break
+				}
+			}
+			if !found {
+				env = append(env, kv)
+			}
+		}
+		outStr, err := runBrewCaptured(brewBin, neutralDir, env, stdin, out, args...)
+		if err != nil {
+			return outStr, exitCodeFromErr(err), false
+		}
+		return outStr, 0, false
 	}
 }
 
 func upgradeManagedFormula(p brewUpgradeParams, name string) error {
-	short := brewShortToken(name)
-	var intent *state.RollbackRecord
-	if p.cfg != nil && p.cfg.Schedule.RollbackRetentionDays > 0 && p.store != nil && short != "" {
-		intent, _ = automate.CaptureFormulaIntent(p.store, p.brew.Prefix, short, "", p.cfg.Schedule.RollbackRetentionDays, time.Now())
+	out := p.out
+	if out == nil {
+		out = io.Discard
 	}
-	_, _ = fmt.Fprintf(p.out, "==> Upgrading formula %s\n", name)
-	outStr, err := runBrewCaptured(p.brew.Bin, p.neutralDir, p.env, p.stdin, p.out, "upgrade", "--formula", "--", name)
-	if err != nil {
-		if intent != nil && p.store != nil {
-			_ = os.Remove(p.store.RollbackPath(intent.ID))
+	_, _ = fmt.Fprintf(out, "==> Upgrading formula %s\n", name)
+	tx := newCLITxManager(p.cfg, p.store, p.execRunner, p.appSys, p.brew, nil, false)
+	res := tx.UpgradeFormulae(context.Background(), automate.FormulaUpgradeReq{
+		Targets:          []automate.FormulaTarget{{Name: name}},
+		KeepRollbackKegs: p.cfg != nil && p.cfg.Schedule.RollbackRetentionDays > 0,
+		BrewExec:         capturedBrewExecFn(p.brew.Bin, p.neutralDir, p.env, p.stdin, out),
+	})
+	if len(res.Outcomes) == 0 {
+		return nil
+	}
+	o := res.Outcomes[0]
+	if o.RolledBack {
+		note := o.RollbackNote
+		if note == "" {
+			note = "post-upgrade verification failed; rolled back offline"
 		}
-		_, reason := brewCapturedErr(name, "formula", outStr, err)
-		return errors.New(reason)
+		_, _ = fmt.Fprintf(out, "==> Rolled back %s: %s\n", name, note)
+		return errors.New(note)
 	}
-	if intent != nil {
-		intent.NewVer = automate.DetectCurrentFormulaVersion(p.brew.Prefix, short)
-		_ = automate.MarkRollbackActive(p.store, intent)
-	}
-	return nil
+	return o.Err
 }
 
 func upgradeManagedCask(p brewUpgradeParams, cask, appName string) error {
-	appSys := resolveAppSys(p.appSys, p.execRunner)
-	short := brewShortToken(cask)
-	cat := providers.LoadBrew7Catalog()
-	resolvedAppName := automate.TrimAppSuffix(appName)
-	if resolvedAppName == "" && p.brew != nil {
-		resolvedAppName = automate.TrimAppSuffix(providers.FirstCaskAppName(cat, p.brew, short))
+	out := p.out
+	if out == nil {
+		out = io.Discard
 	}
-	var appPath string
-	if resolvedAppName != "" && p.brew != nil {
-		_, appPath = automate.ResolveInstalledCaskPath(p.brew.Prefix, short, resolvedAppName+".app", "")
+	_, _ = fmt.Fprintf(out, "==> Upgrading cached cask %s\n", cask)
+	tx := newCLITxManager(p.cfg, p.store, p.execRunner, p.appSys, p.brew, nil, false)
+	res := tx.UpgradeCask(context.Background(), automate.CaskUpgradeReq{
+		Token:               cask,
+		AppName:             appName,
+		RequireCoWBackup:    false,
+		CheckOnDiskVersion:  true,
+		QuitRunning:         true,
+		ReopenOnSuccess:     true,
+		EvictStaged:         true,
+		SkipQuarantineCheck: true,
+		BrewExec:            capturedBrewExecFn(p.brew.Bin, p.neutralDir, p.env, p.stdin, out),
+		Out:                 out,
+		OnWarning: func(msg string) {
+			_, _ = fmt.Fprintf(out, "   %s\n", msg)
+		},
+	})
+	if res.SkippedOnDisk {
+		_, _ = fmt.Fprintf(out, "==> %s already up to date on disk\n", cask)
+		return nil
 	}
-	if appPath == "" && resolvedAppName != "" {
-		appPath, _ = appSys.ResolveBundle("", "", resolvedAppName, "", "")
-	}
-	if idErr := providers.ValidateCaskBundleIdentity(cat, cask, appPath); idErr != nil {
-		if p.store != nil {
-			_ = p.store.UpdateDaemonState(func(ds *state.DaemonState) {
-				delete(ds.StagedCasks, cask)
-				delete(ds.StagedCasks, short)
-			})
+	if res.RolledBack {
+		note := res.RollbackNote
+		if note == "" {
+			note = "post-upgrade verification failed; rolled back via APFS CoW"
 		}
-		return idErr
+		_, _ = fmt.Fprintf(out, "==> Rolled back %s: %s\n", cask, note)
+		return errors.New(note)
 	}
-
-	var oldVer, newVer string
-	if appPath != "" {
-		if dict, ok := plist.ParseFile(filepath.Join(appPath, "Contents", "Info.plist"), "CFBundleShortVersionString", "CFBundleVersion"); ok {
-			oldVer = strings.TrimSpace(plist.String(dict, "CFBundleShortVersionString"))
-			if oldVer == "" {
-				oldVer = strings.TrimSpace(plist.String(dict, "CFBundleVersion"))
-			}
-		}
-	}
-	if cat != nil {
-		if meta, ok := cat.Casks[short]; ok && meta.Version != "" {
-			newVer = strings.TrimSpace(meta.Version)
-		}
-	}
-	if p.store != nil && (oldVer == "" || newVer == "") {
-		if ds, derr := p.store.LoadDaemonState(); derr == nil && ds != nil {
-			if sc, ok := ds.StagedCasks[short]; ok {
-				if oldVer == "" {
-					oldVer = sc.OldVer
-				}
-				if newVer == "" {
-					newVer = sc.NewVer
-				}
-			}
-		}
-	}
-
-	didQuit, exited := false, true
-	safeApp := runner.CleanActivityLine(resolvedAppName)
-	if safeApp != "" {
-		var quitReason string
-		didQuit, exited, quitReason = appSys.QuitAndVerify(context.Background(), resolvedAppName, appPath, p.out)
-		if !exited {
-			if quitReason == "" {
-				quitReason = "still running after quit request — close it manually and retry"
-			}
-			return fmt.Errorf("%s: %s", safeApp, quitReason)
-		}
-	}
-
-	ctx := context.Background()
-	var hooks rollbackHookSet
-	if p.store != nil && p.execRunner != nil {
-		hooks = buildRollbackHooks(p.cfg, p.store, p.execRunner, p.brew, nil)
-		if err := hooks.Before(ctx, "cask", cask, oldVer, newVer); err != nil {
-			_, _ = fmt.Fprintf(p.out, "   pre-upgrade cask backup warning for %s: %v\n", cask, err)
-		}
-	}
-
-	args := []string{"upgrade", "--cask"}
-	if gf := resolveCaskGreedyFlag(p.cfg); gf != "" {
-		args = append(args, gf)
-	}
-	args = append(args, "--", cask)
-
-	_, _ = fmt.Fprintf(p.out, "==> Upgrading cached cask %s\n", cask)
-	outStr, err := runBrewCaptured(p.brew.Bin, p.neutralDir, p.env, p.stdin, p.out, args...)
-	var triage providers.BrewErrorTriage
-	var reason string
-	if err != nil {
-		triage, reason = brewCapturedErr(cask, "cask", outStr, err)
-	}
-	if hooks.After != nil {
-		afterCtx := ctx
-		if err != nil && triage.Tag == "net" {
-			afterCtx = engine.WithTransientFailure(ctx)
-		}
-		if rolledBack, note := hooks.After(afterCtx, "cask", cask, oldVer, newVer, err == nil); rolledBack {
-			if p.store != nil {
-				_ = p.store.UpdateDaemonState(func(ds *state.DaemonState) {
-					delete(ds.StagedCasks, cask)
-					delete(ds.StagedCasks, short)
-				})
-			}
-			if note == "" {
-				note = "post-upgrade verification failed; rolled back via APFS CoW"
-			}
-			_, _ = fmt.Fprintf(p.out, "==> Rolled back %s: %s\n", cask, note)
-			return errors.New(note)
-		}
-	}
-	if err != nil {
-		if didQuit && exited && isPreInstallBrewTag(triage.Tag) {
-			if _, ok := appSys.ResolveBundle("", "", resolvedAppName, appPath, ""); ok {
-				_, _ = fmt.Fprintf(p.out, "==> Reopening %s in background…\n", safeApp)
-				appSys.ReopenDetached(resolvedAppName, appPath)
-			}
-		}
-		return errors.New(reason)
-	}
-	if p.store != nil {
-		_ = p.store.UpdateDaemonState(func(ds *state.DaemonState) {
-			delete(ds.StagedCasks, cask)
-			delete(ds.StagedCasks, short)
-		})
-	}
-	postPath := appPath
-	if resolvedAppName != "" && p.brew != nil {
-		if _, resolved := automate.ResolveInstalledCaskPath(p.brew.Prefix, short, resolvedAppName+".app", ""); resolved != "" {
-			postPath = resolved
-		}
-	}
-	if hooks.After == nil && p.execRunner != nil && postPath != "" {
-		automate.RefreshLaunchServices(ctx, p.execRunner, postPath)
-	}
-	if didQuit && exited && safeApp != "" {
-		_, _ = fmt.Fprintf(p.out, "==> Reopening %s in background…\n", safeApp)
-		appSys.ReopenDetached(resolvedAppName, postPath)
-	}
-	return nil
+	return res.Err
 }
 
 func acquireExecLock(store *state.Store) (func(), error) {
@@ -587,17 +567,17 @@ func (r *retryExecCmd) Run() error {
 		rules, _ = r.store.LoadRules()
 	}
 	var (
-		rbHooks        rollbackHookSet
 		sudoMgr        *runner.SudoManager
 		keepRollback   bool
+		trustTeamID    bool
 		networkMaxWait time.Duration
 	)
 	if r.dryRun {
 		networkMaxWait = -1
 	} else {
-		rbHooks = buildRollbackHooksEx(r.cfg, r.store, r.execRunner, r.brew, nil, r.trustTeamID)
 		sudoMgr = r.sudoMgr
 		keepRollback = r.cfg != nil && r.cfg.Schedule.RollbackRetentionDays > 0
+		trustTeamID = r.trustTeamID
 	}
 	opts := engine.Options{
 		Steps:            steps,
@@ -607,11 +587,10 @@ func (r *retryExecCmd) Run() error {
 		DryRun:           r.dryRun,
 		Verbose:          true,
 		KeepRollbackKegs: keepRollback,
+		TrustTeamID:      trustTeamID,
 		NeutralDir:       neutralDir,
 		Store:            r.store,
 		Rules:            rules,
-		BeforePkgUpgrade: rbHooks.Before,
-		AfterPkgUpgrade:  rbHooks.After,
 		Events:           events,
 		Shared:           shared,
 		Config:           r.cfg,

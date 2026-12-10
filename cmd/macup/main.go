@@ -306,10 +306,6 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		}
 		plan, _ := store.LoadPlan()
 		rules, _ := store.LoadRules()
-		var rbHooks rollbackHookSet
-		if !fl.dryRun {
-			rbHooks = buildRollbackHooks(cfg, store, execRunner, brew, nil)
-		}
 		netMaxWait := time.Duration(0)
 		if fl.dryRun || fl.exitCode {
 			netMaxWait = -1
@@ -329,8 +325,6 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 			Store:            store,
 			Plan:             plan,
 			Rules:            rules,
-			BeforePkgUpgrade: rbHooks.Before,
-			AfterPkgUpgrade:  rbHooks.After,
 			LogWriter:        logWriter,
 			Events:           events,
 			Shared:           shared,

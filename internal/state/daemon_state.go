@@ -343,8 +343,9 @@ func (s *Store) ListRollbacks() []*RollbackRecord {
 	return out
 }
 
-// ProtectedRollbackFormulae returns the set of formula names with active, unexpired
-// rollback records so interactive `brew-cleanup` never deletes their prior Cellar kegs.
+// ProtectedRollbackFormulae returns the set of formula names (both full and tap-stripped)
+// with active, unexpired rollback records so interactive `brew-cleanup` never deletes their
+// prior Cellar kegs.
 func (s *Store) ProtectedRollbackFormulae(now time.Time) map[string]bool {
 	out := make(map[string]bool)
 	for _, rec := range s.ListRollbacks() {
@@ -357,19 +358,40 @@ func (s *Store) ProtectedRollbackFormulae(now time.Time) map[string]bool {
 		if !rec.ExpiresAt.IsZero() && now.After(rec.ExpiresAt) {
 			continue
 		}
-		out[strings.ToLower(rec.Name)] = true
+		low := strings.ToLower(strings.TrimSpace(rec.Name))
+		if low == "" {
+			continue
+		}
+		out[low] = true
+		if idx := strings.LastIndexByte(low, '/'); idx >= 0 && idx+1 < len(low) {
+			out[low[idx+1:]] = true
+		}
 	}
 	return out
 }
 
 // PruneExpiredRollbacks removes expired or pruned rollback manifests, their CoW backup directories,
 // and aged quarantined kegs (>14 days) safely without following symlinks.
+// Intact "failed" rollbacks are preserved until manually resolved so recovery backups are never lost.
 func (s *Store) PruneExpiredRollbacks(now time.Time) int {
 	pruned := 0
 	for _, rec := range s.ListRollbacks() {
 		expired := !rec.ExpiresAt.IsZero() && now.After(rec.ExpiresAt)
 		if !expired && rec.Status != "pruned" {
 			continue
+		}
+		if rec.Status == "failed" {
+			if rec.Kind == "formula" {
+				continue
+			}
+			if rec.BackupPath != "" && isPathInsideDir(rec.BackupPath, s.RollbacksDir()) {
+				if rec.AppName == "" {
+					continue
+				}
+				if info, err := os.Lstat(filepath.Join(rec.BackupPath, rec.AppName)); err == nil && info.IsDir() {
+					continue
+				}
+			}
 		}
 		if rec.BackupPath != "" && isPathInsideDir(rec.BackupPath, s.RollbacksDir()) {
 			_ = os.RemoveAll(rec.BackupPath)

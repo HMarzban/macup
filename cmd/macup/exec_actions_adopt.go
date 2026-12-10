@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
@@ -73,183 +72,74 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 	if out == nil {
 		out = io.Discard
 	}
-	appSys := resolveAppSys(p.appSys, p.execRunner)
 	displayName := runner.CleanActivityLine(strings.TrimSpace(t.AppName))
 	if displayName == "" {
 		displayName = runner.CleanActivityLine(t.Cask)
 	}
-	// 1. Validate cask token BEFORE touching any running app.
 	if !providers.IsValidBrewToken(t.Cask) {
 		reason := sanitizeAdoptReason(fmt.Sprintf("invalid cask token %q", t.Cask))
 		_, _ = fmt.Fprintf(out, "✘ %s failed: %s\n\n", displayName, reason)
 		return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusFailed, Reason: reason}
 	}
 
-	resolvedPath, appDirFlag := appSys.ResolveAdoptAppDir(t.AppName, t.Path)
-
-	// 1b. Refuse adopting/replacing when on-disk bundle filename or CFBundleIdentifier contradicts
-	// the Homebrew cask metadata (prevents wrong-app overwrites like Telegram Desktop -> telegram
-	// and duplicate .app installs on target:-renamed casks).
-	cat := p.catalog
-	if cat == nil {
-		cat = providers.LoadBrew7Catalog()
-	}
-	if idErr := providers.ValidateAdoptCaskIdentity(cat, t.Cask, resolvedPath); idErr != nil {
-		reason := sanitizeAdoptReason(idErr.Error())
-		_, _ = fmt.Fprintf(out, "✘ %s refused: %s\n\n", displayName, reason)
-		return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusFailed, Reason: reason}
-	}
-
-	// 2-3. Detect running state and determine whether --force is required.
-	open := p.runningApps.IsCaskRunning(t.Cask, t.AppName, t.Path)
 	wantForce := p.forceAll || t.Outdated
-
-	// 4. Refuse overwriting a running app unless quitOpen is approved and verified.
-	didQuit, exited := false, true
-	ensureQuit := func(noQuitReason string) (ui.AdoptOutcome, bool) {
-		if !p.quitOpen {
-			_, _ = fmt.Fprintf(out, "! Skipping %s (%s) — %s\n\n", displayName, t.Cask, noQuitReason)
-			return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusSkippedOpen, Reason: noQuitReason}, false
-		}
-		var quitReason string
-		didQuit, exited, quitReason = appSys.QuitAndVerify(context.Background(), t.AppName, t.Path, out)
-		if !exited {
-			if quitReason == "" {
-				quitReason = "still running after quit request — close it manually and retry"
-			}
-			_, _ = fmt.Fprintf(out, "! Skipping %s (%s) — %s\n\n", displayName, t.Cask, quitReason)
-			return ui.AdoptOutcome{
-				Cask:        t.Cask,
-				AppName:     t.AppName,
-				Status:      ui.AdoptStatusSkippedOpen,
-				Reason:      quitReason,
-				ManualClose: true,
-			}, false
-		}
-		return ui.AdoptOutcome{}, true
-	}
-
-	if open && wantForce {
-		if o, ok := ensureQuit("app is open — quit first or approve with quit+update"); !ok {
-			return o
-		}
-	}
-
-	reopenIfIntact := func() {
-		postPath, _ := appSys.ResolveBundle("", "", t.AppName, resolvedPath, "")
-		if postPath == "" {
-			postPath, _ = appSys.ResolveBundle("", "", t.AppName, t.Path, "")
-		}
-		if didQuit && exited && postPath != "" {
-			_, _ = fmt.Fprintf(out, "==> Reopening %s in background…\n", displayName)
-			appSys.ReopenDetached(t.AppName, postPath)
-		}
-	}
-
-	runBrewCask := func(flag string) (string, error) {
-		var env []string
-		if p.getBrewEnv != nil {
-			env = p.getBrewEnv()
-		}
-		args := []string{"install", "--cask"}
-		if appDirFlag != "" {
-			args = append(args, appDirFlag)
-		}
-		args = append(args, flag, "--", t.Cask)
-		return runBrewCaptured(p.brew.Bin, p.neutralDir, env, p.stdin, out, args...)
-	}
-
-	// Capture pre-replace signing/Gatekeeper identity before any --force replace.
-	var beforeSig automate.AppSigInfo
-	sigCaptured := false
-	captureBeforeSig := func() {
-		if sigCaptured || p.execRunner == nil || resolvedPath == "" {
-			return
-		}
-		beforeSig = automate.InspectAppSignature(context.Background(), p.execRunner, resolvedPath)
-		sigCaptured = true
-	}
-
-	// 5. Invoke Homebrew Cask adopt/force install.
-	flag, action := "--adopt", "linking into Homebrew"
-	usedForce := false
+	action := "linking into Homebrew"
 	if wantForce {
-		flag, action = "--force", "updating & managing via Homebrew"
-		usedForce = true
-		captureBeforeSig()
+		action = "updating & managing via Homebrew"
 	}
 	_, _ = fmt.Fprintf(out, "==> %s (%s) — %s\n", displayName, t.Cask, action)
-	outStr, err := runBrewCask(flag)
 
-	// 6. Smart version-mismatch retry on closed app (or verified quit when approved);
-	// never retry disabled casks with --force.
-	if err != nil && flag == "--adopt" && !providers.IsBrewDisabledError(outStr) && strings.Contains(outStr, "bundle short version") {
-		if p.versionMismatch != nil {
-			*p.versionMismatch = true
-		}
-		// Re-check live running state so an app launched during --adopt isn't overwritten live by --force.
-		if !open {
-			liveOpen := appSys.DetectRunningApps(context.Background())
-			open = liveOpen.IsCaskRunning(t.Cask, t.AppName, resolvedPath)
-		}
-		if open {
-			if o, ok := ensureQuit("older version installed while open — quit & update to adopt"); !ok {
-				return o
+	tx := newCLITxManager(nil, p.store, p.execRunner, p.appSys, p.brew, p.catalog, false)
+	var brewExec automate.BrewExecFunc
+	if p.brew != nil {
+		brewExec = func(_ context.Context, args, extraEnv []string) (string, int, bool) {
+			var env []string
+			if p.getBrewEnv != nil {
+				env = p.getBrewEnv()
 			}
+			return capturedBrewExecFn(p.brew.Bin, p.neutralDir, env, p.stdin, out)(context.Background(), args, extraEnv)
 		}
-		usedForce = true
-		captureBeforeSig()
-		_, _ = fmt.Fprintf(out, "↻ Version mismatch detected on %s — upgrading to latest via --force…\n", displayName)
-		outStr, err = runBrewCask("--force")
 	}
 
-	// 7. Error path: redact BEFORE truncating; safely reopen only on pre-install errors.
-	if err != nil {
-		triage, reason := brewCapturedErr(t.Cask, "cask", outStr, err)
-		if isPreInstallBrewTag(triage.Tag) {
-			reopenIfIntact()
+	runningCopy := p.runningApps
+	res := tx.AdoptCask(context.Background(), automate.AdoptReq{
+		Token:                     t.Cask,
+		AppName:                   t.AppName,
+		AppPath:                   t.Path,
+		Force:                     wantForce,
+		QuitOpen:                  p.quitOpen,
+		SmartVersionMismatchRetry: true,
+		RunningApps:               &runningCopy,
+		BrewExec:                  brewExec,
+		Out:                       out,
+		OnWarning:                 func(msg string) { _, _ = fmt.Fprintf(out, "  ! %s\n", msg) },
+	})
+	if p.versionMismatch != nil && res.VersionMismatch {
+		*p.versionMismatch = true
+	}
+
+	reason := sanitizeAdoptReason(res.Reason)
+	switch res.Status {
+	case "adopted":
+		for _, w := range res.Warnings {
+			_, _ = fmt.Fprintf(out, "  ! %s\n", w)
 		}
-		if triage.Tag == "disabled" {
-			_, _ = fmt.Fprintf(out, "✘ %s disabled: %s\n\n", displayName, reason)
-			return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusDisabled, Reason: reason}
+		_, _ = fmt.Fprintf(out, "✔ %s approved into Homebrew Cask (future macup runs will auto-update it)\n", displayName)
+		if res.UsedForce {
+			_, _ = fmt.Fprintln(out, "  Note: first launch may ask macOS Gatekeeper to confirm; future Homebrew upgrades inherit approval.")
 		}
+		_, _ = fmt.Fprintln(out)
+		return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusAdopted}
+	case "skipped_open":
+		_, _ = fmt.Fprintf(out, "! Skipping %s (%s) — %s\n\n", displayName, t.Cask, reason)
+		return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusSkippedOpen, Reason: reason, ManualClose: res.ManualClose}
+	case "disabled":
+		_, _ = fmt.Fprintf(out, "✘ %s disabled: %s\n\n", displayName, reason)
+		return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusDisabled, Reason: reason}
+	default:
 		_, _ = fmt.Fprintf(out, "✘ %s failed: %s\n\n", displayName, reason)
 		return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusFailed, Reason: reason}
 	}
-
-	// 8. Success path: refresh LaunchServices, verify signature/Gatekeeper on --force replace,
-	// invalidate cached plan, and reopen if we quit it.
-	postPath, _ := appSys.ResolveBundle("", "", t.AppName, resolvedPath, "")
-	if postPath == "" {
-		postPath, _ = appSys.ResolveBundle("", "", t.AppName, t.Path, "")
-	}
-	if usedForce && postPath != "" && p.execRunner != nil {
-		vctx, vcancel := context.WithTimeout(context.Background(), 35*time.Second)
-		automate.RefreshLaunchServices(vctx, p.execRunner, postPath)
-		v := automate.VerifyCaskWithIdentity(vctx, p.execRunner, postPath, beforeSig)
-		vcancel()
-		if v.HardFailure {
-			reason := sanitizeAdoptReason(v.FailureReason)
-			_, _ = fmt.Fprintf(out, "✘ %s failed post-adopt verification: %s\n\n", displayName, reason)
-			return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusFailed, Reason: reason}
-		}
-		for _, w := range v.Warnings {
-			_, _ = fmt.Fprintf(out, "  ! %s\n", w)
-		}
-	}
-	if p.store != nil {
-		_ = p.store.InvalidatePlan()
-	}
-	if didQuit && exited && postPath != "" {
-		_, _ = fmt.Fprintf(out, "==> Reopening %s in background…\n", displayName)
-		appSys.ReopenDetached(t.AppName, postPath)
-	}
-	_, _ = fmt.Fprintf(out, "✔ %s approved into Homebrew Cask (future macup runs will auto-update it)\n", displayName)
-	if usedForce {
-		_, _ = fmt.Fprintln(out, "  Note: first launch may ask macOS Gatekeeper to confirm; future Homebrew upgrades inherit approval.")
-	}
-	_, _ = fmt.Fprintln(out)
-	return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusAdopted}
 }
 
 type adoptSession struct {

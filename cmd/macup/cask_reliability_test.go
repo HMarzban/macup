@@ -347,27 +347,27 @@ func TestBuildRollbackHooksTrustTeamIDOverride(t *testing.T) {
 	}}
 
 	brew := &providers.BrewEnv{Bin: "/usr/bin/true", Prefix: brewPrefix}
-
-	// Default hook rejects TeamID change and rolls back.
-	phase = "before"
-	strict := buildRollbackHooksEx(cfg, store, fakeR, brew, nil, false)
-	if err := strict.Before(context.Background(), "cask", "vendorapp", "1.0.0", "2.0.0"); err != nil {
-		t.Fatal(err)
-	}
-	phase = "after"
-	if rb, _ := strict.After(context.Background(), "cask", "vendorapp", "1.0.0", "2.0.0", true); !rb {
-		t.Fatalf("expected strict rollback hook to roll back on TeamID mismatch")
+	flipPhaseExec := func(context.Context, []string, []string) (string, int, bool) {
+		phase = "after"
+		return "", 0, false
 	}
 
-	// Trust-transfer hook allows explicitly user-approved TeamID change!
+	// Default TxManager rejects TeamID change and rolls back.
 	phase = "before"
-	trust := buildRollbackHooksEx(cfg, store, fakeR, brew, nil, true)
-	if err := trust.Before(context.Background(), "cask", "vendorapp", "1.0.0", "2.0.0"); err != nil {
-		t.Fatal(err)
+	strict := newCLITxManager(cfg, store, fakeR, nil, brew, nil, false)
+	if res := strict.UpgradeCask(context.Background(), automate.CaskUpgradeReq{
+		Token: "vendorapp", OldVer: "1.0.0", NewVer: "2.0.0", BrewExec: flipPhaseExec,
+	}); !res.RolledBack || !res.TeamIDMismatch {
+		t.Fatalf("expected strict TxManager to roll back on TeamID mismatch, got %+v", res)
 	}
-	phase = "after"
-	if rb, note := trust.After(context.Background(), "cask", "vendorapp", "1.0.0", "2.0.0", true); rb {
-		t.Fatalf("expected trustTeamID hook to allow vendor transfer, but rolled back: %s", note)
+
+	// Trust-transfer TxManager allows explicitly user-approved TeamID change!
+	phase = "before"
+	trust := newCLITxManager(cfg, store, fakeR, nil, brew, nil, true)
+	if res := trust.UpgradeCask(context.Background(), automate.CaskUpgradeReq{
+		Token: "vendorapp", OldVer: "1.0.0", NewVer: "2.0.0", BrewExec: flipPhaseExec,
+	}); res.RolledBack || !res.Upgraded {
+		t.Fatalf("expected trustTeamID TxManager to allow vendor transfer, got %+v", res)
 	}
 }
 

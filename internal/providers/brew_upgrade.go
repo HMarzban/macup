@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/runner"
@@ -359,158 +360,119 @@ func brewFormulaUpgradeEnv(sc *engine.StepContext) []string {
 	return env
 }
 
-func afterUpgradeCtx(ctx context.Context, sc *engine.StepContext, res runner.Result, upgradeOK bool) context.Context {
-	if !upgradeOK && (engine.IsNetworkError(res.Output, res.TimedOut) ||
-		(sc != nil && sc.NetworkGate != nil && sc.NetworkGate.HasOutageFailure())) {
-		return engine.WithTransientFailure(ctx)
+func newBrewTxManager(sc *engine.StepContext, brew *BrewEnv, cat *Brew7Catalog) *automate.TxManager {
+	retention := 0
+	greedy := "auto-updates"
+	if sc.Config != nil {
+		retention = sc.Config.Schedule.RollbackRetentionDays
+		greedy = sc.Config.GreedyCasks
 	}
-	return ctx
+	if sc.SafeMode && retention <= 0 {
+		retention = 7
+	}
+	return &automate.TxManager{
+		Store:         sc.Store,
+		Runner:        sc.Runner,
+		BrewPrefix:    brew.Prefix,
+		BrewBin:       brew.Bin,
+		RetentionDays: retention,
+		DaemonState:   sc.DaemonState,
+		TrustTeamID:   sc.TrustTeamID,
+		GreedyCasks:   greedy,
+		LookupCask: func(tok string) (automate.CaskMeta, bool) {
+			if meta, ok := caskMeta(cat, tok); ok {
+				return automate.CaskMeta{
+					AppName:        FirstCaskAppName(cat, brew, tok),
+					AppNames:       meta.AppNames,
+					Version:        meta.Version,
+					NeedsSudo:      meta.NeedsSudo,
+					PureAppSafe:    meta.PureAppSafe,
+					AutoUpdates:    meta.AutoUpdates,
+					KnownBundleIDs: meta.KnownBundleIDs,
+					QuitBundleIDs:  meta.QuitBundleIDs,
+				}, true
+			}
+			if app := FirstCaskAppName(cat, brew, tok); app != "" {
+				return automate.CaskMeta{AppName: app, AppNames: []string{app}, PureAppSafe: true}, true
+			}
+			return automate.CaskMeta{}, false
+		},
+	}
+}
+
+func scNetworkAbortedFn(sc *engine.StepContext) func() bool {
+	return func() bool {
+		return sc != nil && sc.NetworkGate != nil && sc.NetworkGate.HasOutageFailure()
+	}
 }
 
 func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, formulae []brewPkg, cat *Brew7Catalog, graph *CellarGraph, tr *brewUpgradeTracker) {
 	upgradeEnv := brewFormulaUpgradeEnv(sc)
-
-	upgradeOne := func(f brewPkg, label string, preCaptured bool) {
-		if !IsValidBrewToken(f.Name) {
-			return
-		}
-		tr.doneInstall++
-		sc.SetProgress(engine.Progress{Current: tr.doneInstall, Total: tr.total, Label: label, Active: []string{f.Name}})
-		oldV, newV, _ := FormatBrewVersionBump(f.Installed, f.Current)
-		if !preCaptured && sc.BeforePkgUpgrade != nil {
-			if err := sc.BeforePkgUpgrade(ctx, "formula", f.Name, oldV, newV); err != nil {
-				sc.Logf("   pre-upgrade hook warning for %s: %v", f.Name, err)
-			}
-		}
-		res := sc.RunCmdSmart(ctx, runner.CmdSpec{
-			Name: brew.Bin,
-			Args: []string{"upgrade", "--formula", "--", f.Name},
-			Env:  upgradeEnv,
-		})
-		ok := res.ExitCode == 0
-		if sc.AfterPkgUpgrade != nil {
-			afterCtx := afterUpgradeCtx(ctx, sc, res, ok)
-			if rolledBack, note := sc.AfterPkgUpgrade(afterCtx, "formula", f.Name, oldV, newV, ok); rolledBack {
-				finalizeFormulaUpgrade(sc, f, cat, graph, tr, true, note)
-				return
-			}
-		}
-		if ok {
-			finalizeFormulaUpgrade(sc, f, cat, graph, tr, false, "")
-			return
-		}
-		tr.failed = append(tr.failed, f.Name)
-		tri := ClassifyBrewError(f.Name, "formula", res.Output, res.ExitCode)
-		sc.Warn(tri.Summary)
-		sc.AddFix(fallbackStr(tri.FixHint, "brew upgrade --formula "+f.Name))
-	}
-
-	if !sc.Config.BatchBrewFormulae || len(formulae) <= 1 {
-		for _, f := range formulae {
-			if ctx.Err() != nil {
-				return
-			}
-			upgradeOne(f, "Upgrading", false)
-		}
-		return
-	}
-
-	// Capture rollback intents pre-batch, run one batched brew upgrade, then verify concurrently.
-	captured := make(map[string]bool, len(formulae))
-	names := make([]string, 0, len(formulae))
+	pkgByName := make(map[string]brewPkg, len(formulae))
+	targets := make([]automate.FormulaTarget, 0, len(formulae))
 	for _, f := range formulae {
 		if !IsValidBrewToken(f.Name) {
 			continue
 		}
-		names = append(names, f.Name)
-		if sc.BeforePkgUpgrade != nil {
-			oldV, newV, _ := FormatBrewVersionBump(f.Installed, f.Current)
-			if err := sc.BeforePkgUpgrade(ctx, "formula", f.Name, oldV, newV); err != nil {
-				sc.Logf("   pre-upgrade hook warning for %s: %v", f.Name, err)
-			} else {
-				captured[f.Name] = true
-			}
-		}
+		oldV, newV, _ := FormatBrewVersionBump(f.Installed, f.Current)
+		pkgByName[f.Name] = f
+		targets = append(targets, automate.FormulaTarget{Name: f.Name, OldVer: oldV, NewVer: newV})
 	}
-	sc.SetProgress(engine.Progress{Current: tr.doneInstall, Total: tr.total, Label: "Upgrading formulae", Active: []string{fmt.Sprintf("%d formulae (batched)", len(names))}})
-	res := sc.RunCmd(ctx, runner.CmdSpec{
-		Name: brew.Bin,
-		Args: append([]string{"upgrade", "--formula", "--"}, names...),
-		Env:  upgradeEnv,
-	})
-
-	verifyUpgraded := func(batch []brewPkg) {
-		if len(batch) == 0 {
-			return
-		}
-		if sc.AfterPkgUpgrade == nil {
-			for _, f := range batch {
-				finalizeFormulaUpgrade(sc, f, cat, graph, tr, false, "")
-				tr.doneInstall++
-			}
-			return
-		}
-		type verifyOutcome struct {
-			pkg        brewPkg
-			rolledBack bool
-			note       string
-		}
-		outcomes := make([]verifyOutcome, len(batch))
-		ch := make(chan int, len(batch))
-		for i := range batch {
-			ch <- i
-		}
-		close(ch)
-		var wg sync.WaitGroup
-		for range min(len(batch), 4) {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for idx := range ch {
-					f := batch[idx]
-					oldV, newV, _ := FormatBrewVersionBump(f.Installed, f.Current)
-					rb, note := sc.AfterPkgUpgrade(ctx, "formula", f.Name, oldV, newV, true)
-					outcomes[idx] = verifyOutcome{pkg: f, rolledBack: rb, note: note}
-				}
-			}()
-		}
-		wg.Wait()
-		for _, o := range outcomes {
-			tr.doneInstall++
-			finalizeFormulaUpgrade(sc, o.pkg, cat, graph, tr, o.rolledBack, o.note)
-		}
-	}
-
-	if res.ExitCode == 0 {
-		verifyUpgraded(formulae)
+	if len(targets) == 0 {
 		return
 	}
 
-	// Partial failure: check which formulae actually upgraded vs still outdated.
-	stillOut := make(map[string]bool)
-	if after, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, "none"); err == nil {
-		for _, af := range after.Formulae {
-			stillOut[af.Name] = true
+	tx := newBrewTxManager(sc, brew, cat)
+	res := tx.UpgradeFormulae(ctx, automate.FormulaUpgradeReq{
+		Targets:          targets,
+		Batch:            sc.Config.BatchBrewFormulae && len(targets) > 1,
+		KeepRollbackKegs: sc.SafeMode || sc.KeepRollbackKegs,
+		IsNetworkAborted: scNetworkAbortedFn(sc),
+		ExtraEnv:         upgradeEnv,
+		BrewExec: func(c context.Context, args, env []string) (string, int, bool) {
+			r := sc.RunCmdSmart(c, runner.CmdSpec{Name: brew.Bin, Args: args, Env: env})
+			return r.Output, r.ExitCode, r.TimedOut
+		},
+		BatchBrewExec: func(c context.Context, args, env []string) (string, int, bool) {
+			r := sc.RunCmd(c, runner.CmdSpec{Name: brew.Bin, Args: args, Env: env})
+			return r.Output, r.ExitCode, r.TimedOut
+		},
+		QueryStillOutdated: func(c context.Context) (map[string]bool, error) {
+			after, err := queryBrewOutdated(c, sc.Runner, brew.Bin, "none")
+			if err != nil {
+				return nil, err
+			}
+			still := make(map[string]bool, len(after.Formulae))
+			for _, af := range after.Formulae {
+				still[af.Name] = true
+			}
+			return still, nil
+		},
+		OnProgress: func(name, label string) {
+			sc.SetProgress(engine.Progress{Current: tr.doneInstall, Total: tr.total, Label: label, Active: []string{name}})
+		},
+		OnLog: func(msg string) { sc.Log(msg) },
+	})
+
+	for _, o := range res.Outcomes {
+		f, ok := pkgByName[o.Name]
+		if !ok {
+			continue
 		}
-	} else {
-		for _, f := range formulae {
-			stillOut[f.Name] = true
+		tr.doneInstall++
+		switch {
+		case o.RolledBack:
+			finalizeFormulaUpgrade(sc, f, cat, graph, tr, true, o.RollbackNote)
+		case o.RollbackNote != "":
+			tr.failed = append(tr.failed, f.Name)
+			sc.Warn(fmt.Sprintf("%s verification failed: %s", f.Name, o.RollbackNote))
+		case o.Upgraded:
+			finalizeFormulaUpgrade(sc, f, cat, graph, tr, false, "")
+		case ctx.Err() == nil:
+			tr.failed = append(tr.failed, f.Name)
+			sc.Warn(o.ErrorTriage.Summary)
+			sc.AddFix(fallbackStr(o.ErrorTriage.FixHint, "brew upgrade --formula "+f.Name))
 		}
-	}
-	var upgradedBatch, retryBatch []brewPkg
-	for _, f := range formulae {
-		if !stillOut[f.Name] {
-			upgradedBatch = append(upgradedBatch, f)
-		} else {
-			retryBatch = append(retryBatch, f)
-		}
-	}
-	verifyUpgraded(upgradedBatch)
-	for _, f := range retryBatch {
-		if ctx.Err() != nil {
-			return
-		}
-		upgradeOne(f, "Retrying formula", captured[f.Name])
 	}
 }
 

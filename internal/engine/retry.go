@@ -273,19 +273,3 @@ func (sc *StepContext) RunSpecWithRetry(
 func (sc *StepContext) RunCmdSmart(ctx context.Context, spec runner.CmdSpec) runner.Result {
 	return sc.RunSpecWithRetry(ctx, spec, nil)
 }
-
-type transientFailureCtxKey struct{}
-
-// WithTransientFailure tags ctx so rollback hooks skip quarantine strikes on transient network drops.
-func WithTransientFailure(ctx context.Context) context.Context {
-	return context.WithValue(ctx, transientFailureCtxKey{}, true)
-}
-
-// IsTransientFailure reports whether ctx was tagged via WithTransientFailure.
-func IsTransientFailure(ctx context.Context) bool {
-	if ctx == nil {
-		return false
-	}
-	v, _ := ctx.Value(transientFailureCtxKey{}).(bool)
-	return v
-}

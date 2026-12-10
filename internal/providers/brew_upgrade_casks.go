@@ -229,6 +229,7 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 
 	sudoCasks := resolveSudoCasks(ctx, sc.Runner, brew.Bin, toInstall, cat)
 	greedyFlag := brewGreedyFlag(sc.Config.GreedyCasks)
+	tx := newBrewTxManager(sc, brew, cat)
 
 	for _, c := range toInstall {
 		if ctx.Err() != nil {
@@ -282,57 +283,84 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 
 		tr.doneInstall++
 		sc.SetProgress(engine.Progress{Current: tr.doneInstall, Total: tr.total, Label: "Upgrading cask", Active: []string{c.Name}})
-		args := []string{"upgrade", "--cask"}
+		gf := ""
 		if c.Greedy && greedyFlag != "" {
-			args = append(args, greedyFlag)
+			gf = greedyFlag
 		}
-		args = append(args, "--", c.Name)
-
-		useHooks := !sudoCasks[c.Name] && (sc.BeforePkgUpgrade != nil || sc.AfterPkgUpgrade != nil)
-		if useHooks && sc.BeforePkgUpgrade != nil {
-			if err := sc.BeforePkgUpgrade(ctx, "cask", c.Name, oldV, newV); err != nil {
-				sc.Logf("   pre-upgrade cask backup warning for %s: %v", c.Name, err)
-			}
-		}
-
-		var res runner.Result
-		if sudoCasks[c.Name] {
-			res = runSudoCask(ctx, sc, brew.Bin, c.Name, args)
-		} else {
-			env := brewFormulaUpgradeEnv(sc)
-			if sc.Sudo != nil && sc.Sudo.Valid() && !sc.Config.BrewSudoReset {
-				env = append(env, "HOMEBREW_SUDO_CHECKED=1")
-			}
-			res = sc.RunCmdSmart(ctx, runner.CmdSpec{Name: brew.Bin, Args: args, Env: env})
-		}
-
-		ok := res.ExitCode == 0
-		if useHooks && sc.AfterPkgUpgrade != nil {
-			afterCtx := afterUpgradeCtx(ctx, sc, res, ok)
-			if rolledBack, note := sc.AfterPkgUpgrade(afterCtx, "cask", c.Name, oldV, newV, ok); rolledBack {
-				sc.Shared.RecordRolledBack(c.Name)
-				tr.failed = append(tr.failed, c.Name)
-				msg := fmt.Sprintf("%s (%s -> %s) rolled back: %s", c.Name, oldV, newV, fallbackStr(note, "verification failed"))
-				if containsAny(strings.ToLower(note), "team-id!", "teamid", "team id", "bundleid") {
-					sc.Fail(msg)
-				} else {
-					sc.Warn(msg)
+		isSudo := sudoCasks[c.Name]
+		noTermForSudo := false
+		var brewExec automate.BrewExecFunc
+		if isSudo {
+			brewExec = func(cctx context.Context, args, _ []string) (string, int, bool) {
+				r := runSudoCask(cctx, sc, brew.Bin, c.Name, args)
+				if r.Output == "no terminal for sudo" {
+					noTermForSudo = true
 				}
-				continue
+				return r.Output, r.ExitCode, r.TimedOut
+			}
+		} else {
+			brewExec = func(cctx context.Context, args, extraEnv []string) (string, int, bool) {
+				r := sc.RunCmdSmart(cctx, runner.CmdSpec{Name: brew.Bin, Args: args, Env: extraEnv})
+				return r.Output, r.ExitCode, r.TimedOut
 			}
 		}
+		extraEnv := brewFormulaUpgradeEnv(sc)
+		if !isSudo && sc.Sudo != nil && sc.Sudo.Valid() && !sc.Config.BrewSudoReset {
+			extraEnv = append(extraEnv, "HOMEBREW_SUDO_CHECKED=1")
+		}
 
-		if ok {
+		res := tx.UpgradeCask(ctx, automate.CaskUpgradeReq{
+			Token:               c.Name,
+			AppName:             appName,
+			OldVer:              oldV,
+			NewVer:              newV,
+			GreedyFlag:          gf,
+			RequireCoWBackup:    false,
+			SkipCoWBackup:       isSudo,
+			SkipQuarantineCheck: true,
+			IsNetworkAborted:    scNetworkAbortedFn(sc),
+			ExtraEnv:            extraEnv,
+			BrewExec:            brewExec,
+			OnWarning:           func(msg string) { sc.Log("   " + msg) },
+		})
+
+		switch {
+		case res.RolledBack:
+			sc.Shared.RecordRolledBack(c.Name)
+			tr.failed = append(tr.failed, c.Name)
+			msg := fmt.Sprintf("%s (%s -> %s) rolled back: %s", c.Name, oldV, newV, fallbackStr(res.RollbackNote, "verification failed"))
+			if res.TeamIDMismatch || containsAny(strings.ToLower(res.RollbackNote), "team-id!", "teamid", "team id", "bundleid") {
+				sc.Fail(msg)
+			} else {
+				sc.Warn(msg)
+			}
+		case res.RollbackNote != "":
+			tr.failed = append(tr.failed, c.Name)
+			msg := fmt.Sprintf("%s (%s -> %s) verification failed: %s", c.Name, oldV, newV, res.RollbackNote)
+			if res.TeamIDMismatch || containsAny(strings.ToLower(res.RollbackNote), "team-id!", "teamid", "team id", "bundleid") {
+				sc.Fail(msg)
+			} else {
+				sc.Warn(msg)
+			}
+		case res.Upgraded:
 			recordBrewChange(sc, c, cat, nil)
 			tr.upgraded = append(tr.upgraded, c.Name)
 			tr.nCaskUp++
-			continue
-		}
-		tr.failed = append(tr.failed, c.Name)
-		if res.Output != "no terminal for sudo" {
-			tri := ClassifyBrewError(c.Name, "cask", res.Output, res.ExitCode)
-			sc.Warn(tri.Summary)
-			sc.AddFix(fallbackStr(tri.FixHint, "brew "+strings.Join(args, " ")))
+		case ctx.Err() == nil:
+			tr.failed = append(tr.failed, c.Name)
+			if !noTermForSudo {
+				summary := res.ErrorTriage.Summary
+				if summary == "" && res.Err != nil {
+					summary = res.Err.Error()
+				}
+				sc.Warn(summary)
+				fixArgs := []string{"upgrade", "--cask"}
+				if gf != "" {
+					fixArgs = append(fixArgs, gf)
+				}
+				fixArgs = append(fixArgs, "--", c.Name)
+				sc.AddFix(fallbackStr(res.ErrorTriage.FixHint, "brew "+strings.Join(fixArgs, " ")))
+			}
 		}
 	}
 }
