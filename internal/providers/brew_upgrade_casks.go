@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/engine"
@@ -35,68 +34,53 @@ func loadNonGreedyCaskSet(ctx context.Context, r runner.Runner, brewBin, greedyM
 	return nonGreedyCasks
 }
 
-func partitionBrewOutdatedCasks(sc *engine.StepContext, brew *BrewEnv, outCasks []BrewOutdatedCask, cat *Brew7Catalog, greedyMode string, nonGreedyCasks map[string]bool, curMacOS string, now time.Time, enforceInteractiveSnooze bool) []brewPkg {
+func partitionClassifiedCasks(sc *engine.StepContext, classified []ClassifiedBrewItem, enforceInteractiveSnooze bool) []brewPkg {
 	var casks []brewPkg
-	for _, c := range outCasks {
-		if sc.Config.IsIgnored(sc.Config.IgnoreCasks, c.Name) {
+	for _, c := range classified {
+		switch c.SkipReason {
+		case BrewSkipIgnored:
 			sc.Note(fmt.Sprintf("Skipping ignored cask %s", c.Name))
 			continue
-		}
-		oldV, newV, _ := FormatBrewVersionBump(c.InstalledVersions, c.CurrentVersion)
-		meta, hasMeta := caskMeta(cat, c.Name)
-		// Zero-network depends_on :macos guard before downloading.
-		if hasMeta && meta.MinMacOS != "" && !MacOSVersionSatisfies(curMacOS, meta.MinMacOS) {
-			reason := fmt.Sprintf("requires macOS %s+ (this Mac runs macOS %s)", meta.MinMacOS, curMacOS)
+		case BrewSkipMinMacOS:
 			deferBrewPkg(sc, nil, state.DeferredCask{
 				Cask:     c.Name,
 				Kind:     "cask",
-				AppName:  strings.TrimSuffix(FirstCaskAppName(cat, brew, c.Name), ".app"),
-				Old:      oldV,
-				New:      newV,
-				Reason:   reason,
-				MinMacOS: "macOS " + meta.MinMacOS + "+",
+				AppName:  strings.TrimSuffix(c.AppName, ".app"),
+				Old:      c.OldVer,
+				New:      c.NewVer,
+				Reason:   c.SkipDetail,
+				MinMacOS: c.MinMacOS,
 				RiskTags: []state.RiskTag{state.TagMinMacOS},
-			}, fmt.Sprintf("Skipped cask %s: %s", c.Name, reason), "")
+			}, fmt.Sprintf("Skipped cask %s: %s", c.Name, c.SkipDetail), "")
+			continue
+		case BrewSkipBundleIDMismatch:
+			deferBrewPkg(sc, nil, state.DeferredCask{
+				Cask:     c.Name,
+				Kind:     "cask",
+				AppName:  strings.TrimSuffix(c.AppName, ".app"),
+				Old:      c.OldVer,
+				New:      c.NewVer,
+				Reason:   c.SkipDetail,
+				RiskTier: state.RiskHigh,
+				RiskTags: []state.RiskTag{state.TagBundleIDMismatch},
+			}, fmt.Sprintf("Skipped cask %s: %s", c.Name, c.SkipDetail), "")
+			continue
+		case BrewSkipOnDiskNewer:
+			sc.Note(fmt.Sprintf("Skipped cask %s: %s", c.Name, c.SkipDetail))
 			continue
 		}
-		if enforceInteractiveSnooze && sc.Rules.IsSnoozed(state.RuleKey("cask", c.Name), newV, now) {
+		if enforceInteractiveSnooze && c.Snoozed {
 			deferBrewPkg(sc, nil, state.DeferredCask{
 				Cask:    c.Name,
 				Kind:    "cask",
-				AppName: strings.TrimSuffix(FirstCaskAppName(cat, brew, c.Name), ".app"),
-				Old:     oldV,
-				New:     newV,
+				AppName: strings.TrimSuffix(c.AppName, ".app"),
+				Old:     c.OldVer,
+				New:     c.NewVer,
 				Reason:  "snoozed by user rule",
-			}, fmt.Sprintf("Skipping snoozed cask %s (%s -> %s)", c.Name, oldV, newV), "")
+			}, fmt.Sprintf("Skipping snoozed cask %s (%s -> %s)", c.Name, c.OldVer, c.NewVer), "")
 			continue
 		}
-		if appName := FirstCaskAppName(cat, brew, c.Name); appName != "" {
-			bundlePath := resolveInstalledCaskBundlePath(brew, c.Name, appName)
-			if idErr := ValidateCaskBundleIdentity(cat, c.Name, bundlePath); idErr != nil {
-				deferBrewPkg(sc, nil, state.DeferredCask{
-					Cask:     c.Name,
-					Kind:     "cask",
-					AppName:  strings.TrimSuffix(appName, ".app"),
-					Old:      oldV,
-					New:      newV,
-					Reason:   idErr.Error(),
-					RiskTier: state.RiskHigh,
-					RiskTags: []state.RiskTag{state.TagBundleIDMismatch},
-				}, fmt.Sprintf("Skipped cask %s: %v", c.Name, idErr), "")
-				continue
-			}
-		}
-		var greedy bool
-		if greedyMode == "all" {
-			greedy = true
-		} else if greedyMode != "none" {
-			if hasMeta {
-				greedy = meta.AutoUpdates
-			} else if cat == nil {
-				greedy = !nonGreedyCasks[c.Name]
-			}
-		}
-		casks = append(casks, brewPkg{Kind: "cask", Name: c.Name, Installed: c.InstalledVersions, Current: c.CurrentVersion, Greedy: greedy})
+		casks = append(casks, brewPkg{Kind: "cask", Name: c.Name, Installed: c.Installed, Current: c.Current, Greedy: c.Greedy})
 	}
 	return casks
 }

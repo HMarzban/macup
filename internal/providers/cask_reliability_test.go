@@ -111,7 +111,14 @@ func TestPartitionBrewOutdatedCasksGreedyAllIncludesLatest(t *testing.T) {
 		},
 	}
 	out := []BrewOutdatedCask{{Name: "rolling", InstalledVersions: []string{"latest"}, CurrentVersion: "latest"}}
-	pkgs := partitionBrewOutdatedCasks(sc, nil, out, cat, "all", nil, "27.2", time.Now(), false)
+	cls := ClassifyBrewOutdated(BrewClassifyInput{
+		Outdated: &BrewOutdatedJSON{Casks: out},
+		Config:   cfg,
+		Catalog:  cat,
+		CurMacOS: "27.2",
+		Now:      time.Now(),
+	})
+	pkgs := partitionClassifiedCasks(sc, cls.Casks, false)
 	if len(pkgs) != 1 || !pkgs[0].Greedy {
 		t.Fatalf("expected greedyMode=all to mark :latest cask Greedy=true, got %+v", pkgs)
 	}
@@ -560,7 +567,15 @@ func TestValidateAdoptAndUpgradeCaskIdentityAndPartitionSkip(t *testing.T) {
 		Steps: []*engine.Step{{
 			ID: "partition-test",
 			Run: func(_ context.Context, sc *engine.StepContext) {
-				got = partitionBrewOutdatedCasks(sc, &BrewEnv{Prefix: brewPrefix}, outCasks, cat, "auto", nil, "27.2", time.Now(), false)
+				cls := ClassifyBrewOutdated(BrewClassifyInput{
+					Outdated: &BrewOutdatedJSON{Casks: outCasks},
+					Config:   sc.Config,
+					Brew:     &BrewEnv{Prefix: brewPrefix},
+					Catalog:  cat,
+					CurMacOS: "27.2",
+					Now:      time.Now(),
+				})
+				got = partitionClassifiedCasks(sc, cls.Casks, false)
 			},
 		}},
 		Config: config.Default(),

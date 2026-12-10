@@ -184,45 +184,83 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			cat := LoadBrew7Catalog()
 			running := automate.DetectRunningApps(ctx, r)
 			depF, depC := CheckDeprecatedBrew(brew)
+			curMacOS := currentMacOSVersion(ctx, r)
+
+			cls := ClassifyBrewOutdated(BrewClassifyInput{
+				Outdated: out,
+				Config:   cfg,
+				Brew:     brew,
+				Catalog:  cat,
+				Running:  running,
+				Rules:    rules,
+				CurMacOS: curMacOS,
+				Now:      now,
+			})
 
 			var formulae, casks, majors, runningDeferred []string
+			var brewEntries []state.PendingEntry
 			var targets []brewPkg
 			snoozedN := 0
-			for _, f := range out.Formulae {
-				if f.Pinned {
+			for _, f := range cls.Formulae {
+				if f.SkipReason == BrewSkipPinned {
 					continue
 				}
-				oldV, newV, _ := FormatBrewVersionBump(f.InstalledVersions, f.CurrentVersion)
-				if rules != nil && rules.IsSnoozed(state.RuleKey("formula", f.Name), newV, now) {
+				if f.Snoozed {
 					snoozedN++
 				}
 				formulae = append(formulae, f.Name)
-				if state.IsMajorBump(oldV, newV) {
+				if f.MajorBump {
 					majors = append(majors, f.Name)
 				}
+				reason := "formula update"
+				if f.MajorBump {
+					reason = "major bump"
+				}
+				brewEntries = append(brewEntries, state.PendingEntry{
+					Kind:        "formula",
+					Name:        f.Name,
+					OldVer:      f.OldVer,
+					Version:     f.NewVer,
+					Reason:      reason,
+					Major:       f.MajorBump,
+					Installable: true,
+				})
 				if IsValidBrewToken(f.Name) {
 					targets = append(targets, brewPkg{Kind: "formula", Name: f.Name})
 				}
 			}
-			curMacOS := currentMacOSVersion(ctx, r)
-			for _, c := range out.Casks {
-				if cfg.IsIgnored(cfg.IgnoreCasks, c.Name) {
+			for _, c := range cls.Casks {
+				// Enforce identical guards to brew-upgrade: skip ignored, MinMacOS,
+				// BundleIDMismatch, on-disk self-updated, and MDM/root-owned casks.
+				if c.SkipReason != BrewSkipNone || c.IsMDM {
 					continue
 				}
-				if meta, ok := caskMeta(cat, c.Name); ok && meta.MinMacOS != "" && !MacOSVersionSatisfies(curMacOS, meta.MinMacOS) {
-					continue
-				}
-				oldV, newV, _ := FormatBrewVersionBump(c.InstalledVersions, c.CurrentVersion)
-				if rules != nil && rules.IsSnoozed(state.RuleKey("cask", c.Name), newV, now) {
+				if c.Snoozed {
 					snoozedN++
 				}
 				casks = append(casks, c.Name)
-				if state.IsMajorBump(oldV, newV) {
+				if c.MajorBump {
 					majors = append(majors, c.Name)
 				}
-				if app := findRunningAppForCask(cat, brew, c.Name, running); app != "" {
+				if c.RunningApp != "" {
 					runningDeferred = append(runningDeferred, c.Name)
 				}
+				reason := "cask update"
+				if c.MajorBump {
+					reason = "major bump"
+				} else if c.RunningApp != "" {
+					reason = c.RunningApp + " is running"
+				}
+				brewEntries = append(brewEntries, state.PendingEntry{
+					Kind:        "cask",
+					Name:        c.Name,
+					OldVer:      c.OldVer,
+					Version:     c.NewVer,
+					Reason:      reason,
+					Major:       c.MajorBump,
+					Running:     c.RunningApp != "",
+					Installable: true,
+				})
 				if IsValidBrewToken(c.Name) {
 					targets = append(targets, brewPkg{Kind: "cask", Name: c.Name})
 				}
@@ -259,14 +297,54 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			}
 
 			var highSecFormulae []string
+			highSecSet := make(map[string]state.FormulaVuln)
 			for _, fv := range scannedVulns {
 				if fv.HasHighOrCriticalFix() {
 					highSecFormulae = append(highSecFormulae, fv.Formula)
+					highSecSet[normalizeBrewFormulaName(fv.Formula)] = fv
 				}
 			}
 			sort.Strings(highSecFormulae)
 			if len(highSecFormulae) > 20 {
 				highSecFormulae = highSecFormulae[:20]
+			}
+			seenSec := make(map[string]bool)
+			for i := range brewEntries {
+				e := &brewEntries[i]
+				if fetchedMap[e.Kind+":"+e.Name] {
+					e.Cached = true
+				}
+				if e.Kind == "formula" {
+					nk := normalizeBrewFormulaName(e.Name)
+					if fv, ok := highSecSet[nk]; ok {
+						e.Critical = true
+						e.HighCVE = true
+						e.CVECount = len(fv.CVEs())
+						e.Reason = "HIGH/CRITICAL security fix"
+						seenSec[nk] = true
+					}
+				}
+			}
+			for _, fv := range scannedVulns {
+				if !fv.HasHighOrCriticalFix() {
+					continue
+				}
+				nk := normalizeBrewFormulaName(fv.Formula)
+				if seenSec[nk] {
+					continue
+				}
+				brewEntries = append(brewEntries, state.PendingEntry{
+					Kind:        "formula",
+					Name:        fv.Formula,
+					OldVer:      fv.InstalledVer,
+					Version:     fv.FixedInVersion,
+					Reason:      "HIGH/CRITICAL security fix (pinned)",
+					Critical:    true,
+					Pinned:      fv.Pinned,
+					Installable: !fv.Pinned,
+					HighCVE:     true,
+					CVECount:    len(fv.CVEs()),
+				})
 			}
 
 			mu.Lock()
@@ -277,6 +355,7 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			p.PrefetchedCount = prefetched
 			p.DeprecatedCount = len(depF) + len(depC)
 			p.SnoozedCount += snoozedN
+			p.Entries = append(p.Entries, brewEntries...)
 			if len(highSecFormulae) > 0 {
 				if p.Security == nil {
 					p.Security = &state.PendingSecurity{}
@@ -297,17 +376,28 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			apps := scanUnmanagedAppsWithFeeds(ctx, r, cfg, brew, true, feeds)
 			outdated := 0
 			snoozedApps := 0
+			var appEntries []state.PendingEntry
 			for _, a := range apps {
 				if a.Outdated {
 					if rules != nil && rules.IsSnoozed(state.RuleKey("app", a.Name), a.Latest, now) {
 						snoozedApps++
 					}
 					outdated++
+					appEntries = append(appEntries, state.PendingEntry{
+						Kind:        "app",
+						Name:        a.Name,
+						AltCask:     a.HomebrewCask,
+						OldVer:      a.Version,
+						Version:     a.Latest,
+						Reason:      "app update available",
+						Installable: true,
+					})
 				}
 			}
 			mu.Lock()
 			p.SparkleUpdates = outdated
 			p.SnoozedCount += snoozedApps
+			p.Entries = append(p.Entries, appEntries...)
 			plan.UnmanagedApps = apps
 			mu.Unlock()
 		}()
@@ -338,9 +428,60 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			if cfg.CheckSecurityAdvisories {
 				sofaAdv = FetchMacOSSecurityAdvisory(ctx, feeds, "", gate.HasOutageFailure())
 			}
+			var osEntries []state.PendingEntry
+			hasKEV := sofaAdv != nil && len(sofaAdv.ActivelyExploitedCVEs) > 0
+			kevCnt := 0
+			cveCnt := 0
+			macVer := ""
+			if sofaAdv != nil {
+				kevCnt = len(sofaAdv.ActivelyExploitedCVEs)
+				cveCnt = sofaAdv.UniqueCVECount
+				macVer = sofaAdv.LatestVersion
+			}
+			for _, u := range updates {
+				if u.IsCLT {
+					osEntries = append(osEntries, state.PendingEntry{
+						Kind:        "clt",
+						Name:        u.Label,
+						Version:     u.Version,
+						Reason:      "Command Line Tools update",
+						Installable: true,
+					})
+				} else {
+					ver := u.Version
+					if ver == "" {
+						ver = macVer
+					}
+					osEntries = append(osEntries, state.PendingEntry{
+						Kind:        "macos",
+						Name:        u.Label,
+						Version:     ver,
+						Reason:      "macOS update",
+						Critical:    hasKEV,
+						Installable: true,
+						HasKEV:      hasKEV,
+						KEVCount:    kevCnt,
+						CVECount:    cveCnt,
+					})
+				}
+			}
+			if osCnt == 0 && hasKEV {
+				osEntries = append(osEntries, state.PendingEntry{
+					Kind:         "macos",
+					Name:         "macOS",
+					Version:      macVer,
+					Reason:       "macOS actively exploited security advisory",
+					Critical:     true,
+					AdvisoryOnly: true,
+					HasKEV:       true,
+					KEVCount:     kevCnt,
+					CVECount:     cveCnt,
+				})
+			}
 			mu.Lock()
 			p.MacOSUpdates = osCnt
 			p.CLTUpdates = cltCnt
+			p.Entries = append(p.Entries, osEntries...)
 			if sofaAdv != nil && (len(sofaAdv.ActivelyExploitedCVEs) > 0 || sofaAdv.UniqueCVECount > 0) {
 				if p.Security == nil {
 					p.Security = &state.PendingSecurity{}

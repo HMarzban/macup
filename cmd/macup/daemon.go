@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -19,13 +17,13 @@ import (
 )
 
 // explainDaemonPolicy evaluates every currently outdated Homebrew formula & cask through
-// automate.EvaluatePolicy plus active non-Brew Autopilot steps without making any system mutations (used by `--explain`).
+// providers.ExplainBrewPolicy plus active non-Brew Autopilot steps without mutating the system.
 func explainDaemonPolicy(ctx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv) ([]automate.PolicyDecision, error) {
 	now := time.Now()
 	rules, _ := store.LoadRules()
 	ds, _ := store.LoadDaemonState()
 
-	decisions, err := explainBrewPolicy(ctx, cfg, store, r, brew, rules, ds, now)
+	decisions, err := providers.ExplainBrewPolicy(ctx, cfg, store, r, brew, rules, ds, now)
 	if err != nil {
 		return nil, err
 	}
@@ -35,94 +33,6 @@ func explainDaemonPolicy(ctx context.Context, cfg *config.Config, store *state.S
 		return nil, fmt.Errorf("Homebrew not found")
 	}
 	decisions = append(decisions, explainNonBrewSteps(activeSteps, cfg.Schedule.Mode)...)
-	return decisions, nil
-}
-
-func explainBrewPolicy(ctx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv, rules *state.RuleSet, ds *state.DaemonState, now time.Time) ([]automate.PolicyDecision, error) {
-	if brew == nil {
-		return nil, nil
-	}
-	var out *providers.BrewOutdatedJSON
-	if plan, err := store.LoadPlan(); err == nil && plan != nil && len(plan.BrewOutdated) > 0 &&
-		plan.IsBrewFresh(now, providers.CurrentPlanFingerprint(cfg, brew), 30*time.Minute) {
-		var cached providers.BrewOutdatedJSON
-		if json.Unmarshal(plan.BrewOutdated, &cached) == nil {
-			out = &cached
-		}
-	}
-	if out == nil {
-		args := []string{"outdated", "--json=v2"}
-		switch cfg.GreedyCasks {
-		case "all":
-			args = append(args, "--greedy")
-		case "auto-updates":
-			args = append(args, "--greedy-auto-updates")
-		}
-		res := r.Run(ctx, runner.CmdSpec{
-			Name:    brew.Bin,
-			Args:    args,
-			Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
-			Timeout: 30 * time.Second,
-		})
-		parsed, err := providers.ParseBrewOutdatedJSON(res.Output)
-		if err != nil {
-			return nil, err
-		}
-		out = parsed
-	}
-
-	cat := providers.LoadBrew7Catalog()
-	graph := providers.LoadCellarGraph(brew.Prefix)
-	running := automate.DetectRunningApps(ctx, r)
-
-	var decisions []automate.PolicyDecision
-	for _, f := range out.Formulae {
-		if f.Pinned {
-			continue
-		}
-		oldV, newV, _ := providers.FormatBrewVersionBump(f.InstalledVersions, f.CurrentVersion)
-		var dep, dis bool
-		var repl string
-		if cat != nil {
-			if m, ok := cat.Formulae[f.Name]; ok {
-				dep, dis, repl = m.Deprecated, m.Disabled, m.Replacement
-			}
-		}
-		depsCnt := 0
-		if graph != nil {
-			depsCnt = graph.DependentsCount(f.Name)
-		}
-		decisions = append(decisions, automate.EvaluatePolicy(automate.PolicyInput{
-			Name: f.Name, Kind: "formula", OldVer: oldV, NewVer: newV,
-			Deprecated: dep, Disabled: dis, DependentsCount: depsCnt, Replacement: repl,
-			Schedule: cfg.Schedule, Rules: rules, Daemon: ds, Now: now,
-		}))
-	}
-	for _, c := range out.Casks {
-		if cfg.IsIgnored(cfg.IgnoreCasks, c.Name) {
-			continue
-		}
-		oldV, newV, _ := providers.FormatBrewVersionBump(c.InstalledVersions, c.CurrentVersion)
-		var sudo, pureApp, dep, dis, isRun bool
-		var repl string
-		if cat != nil {
-			if m, ok := cat.Casks[c.Name]; ok {
-				sudo, pureApp, dep, dis, repl = m.NeedsSudo, m.PureAppSafe, m.Deprecated, m.Disabled, m.Replacement
-				for _, app := range m.AppNames {
-					if running.IsRunning(app) {
-						isRun = true
-						break
-					}
-				}
-			}
-		}
-		decisions = append(decisions, automate.EvaluatePolicy(automate.PolicyInput{
-			Name: c.Name, Kind: "cask", OldVer: oldV, NewVer: newV,
-			NeedsSudo: sudo, PureAppSafe: pureApp, RunningApp: isRun,
-			Deprecated: dep, Disabled: dis, Replacement: repl,
-			Schedule: cfg.Schedule, Rules: rules, Daemon: ds, Now: now,
-		}))
-	}
 	return decisions, nil
 }
 
@@ -226,238 +136,53 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 		return 0
 	}
 
-	_, _ = automate.RotateDaemonLog(filepath.Join(cfg.LogDir, "daemon.log"), automate.DefaultDaemonLogMaxBytes)
-
-	now := time.Now()
-	if daemonMode == "off" && !force {
-		return 0
+	brewPrefix, brewBin := "", ""
+	if brew != nil {
+		brewPrefix = brew.Prefix
+		brewBin = brew.Bin
 	}
-
-	lock, err := store.AcquireLock()
-	if err != nil {
-		fmt.Printf("[%s] macup daemon: skipped (%v)\n", now.Format(time.RFC3339), err)
-		return 0
-	}
-	defer lock.Release()
-
-	ds, _ := store.LoadDaemonState()
-	rules, _ := store.LoadRules()
-	prevPending, _ := store.LoadPending()
-
-	// Ultra-fast (~5ms, 0-subprocess) no-op fast-tick exit when nothing is due and no casks are staged.
-	scEffective := cfg.Schedule
-	scEffective.Mode = daemonMode
-	scanDue, _, dueReason := automate.ShouldRunScan(now, scEffective, ds, force)
-	hasStaged := daemonMode == "smart-apply" && len(ds.StagedCasks) > 0
-	if !force && !scanDue && !hasStaged {
-		ds.LastTickAt = now
-		_ = store.SaveDaemonState(ds)
-		return 0
-	}
-
-	// Detect live macOS SystemConfiguration proxy settings (office VPN <-> home Wi-Fi)
-	// and apply them to both process env (Go HTTP probes) and execRunner base env (child CLIs).
-	if proxyEnv := automate.DetectMacOSProxyEnv(ctx, execRunner); len(proxyEnv) > 0 {
-		applyDaemonProxyEnv(execRunner, proxyEnv)
-	}
-
-	// Probe TCC-free macOS SystemContext & evaluate guards.
-	guard := automate.EvaluateGuards(ctx, execRunner, scEffective)
-	if ds.WasOffline && guard.Online {
-		ds.ResetBackoff()
-		scanDue, _, dueReason = automate.ShouldRunScan(now, scEffective, ds, force)
-	}
-	if !force && !guard.Allowed {
-		delay := ds.RecordBackoff(now, guard.Reason, !guard.Online)
-		ds.LastTickAt = now
-		_ = store.SaveDaemonState(ds)
-		_ = automate.RecordGuardSkipPending(store, prevPending, daemonMode, guard.Reason, now)
-		fmt.Printf("[%s] macup daemon (%s): skipped by guard — %s (backoff %s)\n", now.Format(time.RFC3339), daemonMode, guard.Reason, delay)
-		return 0
-	}
-	ds.ResetBackoff()
-	ds.LastTickAt = now
-
-	fmt.Printf("[%s] macup daemon starting (mode=%s, reason=%s)\n", now.Format(time.RFC3339), daemonMode, dueReason)
-
-	var (
-		stagedApplied []state.Change
-		rolledBackAll []string
-		failuresAll   []string
-	)
-
-	// 1. Opportunistic app-quit apply for staged pure-.app casks (5m hysteresis or immediate when screen-locked).
-	// Re-verify Smart Rules (snooze / manual-only), ignore_casks, and fresh Homebrew 7 catalog policy before apply!
-	if daemonMode == "smart-apply" && brew != nil && len(ds.StagedCasks) > 0 && (force || guard.ApplyAllowed) {
-		cat := providers.LoadBrew7Catalog()
-		readyCasks := automate.UpdateStagedCasks(now, ds, guard.Context.RunningApps, cfg.Schedule.AppQuitGraceMin, guard.ScreenLocked)
-		for _, sc := range readyCasks {
-			rk := state.RuleKey("cask", sc.Token)
-			if cfg.IsIgnored(cfg.IgnoreCasks, sc.Token) ||
-				(rules != nil && (rules.IsSnoozed(rk, sc.NewVer, now) || rules.PolicyFor(rk) == state.PolicyManualOnly)) {
-				delete(ds.StagedCasks, sc.Token)
-				continue
-			}
-			// Re-verify fresh Brew 7 metadata & on-disk Bundle ID so a newly added pkg/sudo/major-bump
-			// or drifted cask identity never slips through.
-			if cat != nil {
-				if meta, ok := cat.Casks[strings.ToLower(sc.Token)]; ok {
-					dec := automate.EvaluatePolicy(automate.PolicyInput{
-						Name: sc.Token, Kind: "cask", OldVer: sc.OldVer, NewVer: meta.Version,
-						NeedsSudo: meta.NeedsSudo, RunningApp: false, PureAppSafe: meta.PureAppSafe,
-						Deprecated: meta.Deprecated, Disabled: meta.Disabled,
-						Schedule: cfg.Schedule, Rules: rules, Daemon: ds, Now: now,
-					})
-					if dec.Action != automate.ActionAutoApply {
-						delete(ds.StagedCasks, sc.Token)
-						continue
-					}
-				}
-				_, stagedPath := automate.ResolveInstalledCaskPath(brew.Prefix, sc.Token, sc.AppName, "")
-				if idErr := providers.ValidateCaskBundleIdentity(cat, sc.Token, stagedPath); idErr != nil {
-					delete(ds.StagedCasks, sc.Token)
-					fmt.Printf("[%s] macup daemon: staged cask %s evicted (%v)\n", time.Now().Format(time.RFC3339), sc.Token, idErr)
-					continue
-				}
-			}
-			applied, rb, aerr := automate.ApplyStagedCaskWithGreedy(ctx, execRunner, store, brew.Prefix, brew.Bin, "", sc, cfg.Schedule.RollbackRetentionDays, cfg.GreedyCasks, ds, now)
-			if applied {
-				stagedApplied = append(stagedApplied, state.Change{
-					Group: "Casks", Name: sc.Token, Old: sc.OldVer, New: sc.NewVer,
-					Display: fmt.Sprintf("%s %s -> %s", sc.Token, sc.OldVer, sc.NewVer), AutoApplied: true,
-				})
-				fmt.Printf("[%s] macup daemon: staged cask auto-applied %s (%s -> %s)\n", time.Now().Format(time.RFC3339), sc.Token, sc.OldVer, sc.NewVer)
-			} else if rb {
-				rolledBackAll = append(rolledBackAll, sc.Token)
-				fmt.Printf("[%s] macup daemon: staged cask %s rolled back (%v)\n", time.Now().Format(time.RFC3339), sc.Token, aerr)
-			} else if aerr != nil {
-				fmt.Printf("[%s] macup daemon: staged cask %s skipped (%v)\n", time.Now().Format(time.RFC3339), sc.Token, aerr)
-			}
+	var cat *providers.Brew7Catalog
+	loadCat := func() *providers.Brew7Catalog {
+		if cat == nil {
+			cat = providers.LoadBrew7Catalog()
 		}
+		return cat
+	}
+	isCoWEligible := func(tok, appName string) (bool, string) {
+		if store == nil {
+			return false, "store unavailable"
+		}
+		_, appPath := automate.ResolveInstalledCaskPath(brewPrefix, tok, appName, "")
+		return automate.IsCaskSafeForCoWBackup(appPath, store.RollbacksDir())
 	}
 
-	// 2. Full scan or smart-apply pass when due (or forced).
-	pending := prevPending
-	if scanDue || force {
-		if brew != nil {
-			if healed := automate.HealStaleBrewLocks(brew.Prefix, 30*time.Minute, now); len(healed) > 0 {
-				fmt.Printf("[%s] macup daemon: healed stale brew locks: %s\n", time.Now().Format(time.RFC3339), strings.Join(healed, ", "))
-			}
-		}
-
-		effectiveRunMode := daemonMode
-		if effectiveRunMode == "smart-apply" && !guard.ApplyAllowed && !force {
-			fmt.Printf("[%s] macup daemon: %s — running prefetch-only this tick\n", time.Now().Format(time.RFC3339), guard.ApplyReason)
-			effectiveRunMode = "prefetch"
-		}
-
-		if effectiveRunMode == "prefetch" {
-			pfPending, plan := providers.RunPrefetchPlan(ctx, cfg, execRunner, brew, rules)
-			if plan != nil && plan.NetworkAborted {
-				recordDaemonNetworkAbort(ds, now, "prefetch aborted", plan.CaptivePortal)
-				_ = store.SaveDaemonState(ds)
-				return 0
-			}
-			pending = pfPending
-			pending.Mode = daemonMode
-			pending.SkippedReason = ""
-			_ = store.SavePlan(plan)
-			ds.LastScanAt = now
-			fmt.Printf("[%s] macup daemon prefetch complete: %d pending (%d cached)\n",
-				time.Now().Format(time.RFC3339), pending.TotalPending, pending.PrefetchedCount)
-		} else {
-			rec, runPending, runRB, netAborted, netCaptive := runDaemonSmartApply(ctx, cfg, store, execRunner, brew, rules, ds, guard, now)
-			rolledBackAll = append(rolledBackAll, runRB...)
-			totalApplied := len(stagedApplied)
-			if rec != nil {
-				totalApplied += rec.TotalChanges
-			}
-			if netAborted && totalApplied == 0 && len(rolledBackAll) == 0 {
-				recordDaemonNetworkAbort(ds, now, "smart-apply aborted", netCaptive)
-				_ = store.SaveDaemonState(ds)
-				return 0
-			}
-			if netAborted {
-				recordDaemonNetworkAbort(ds, now, fmt.Sprintf("smart-apply interrupted mid-run after %d update(s)", totalApplied), netCaptive)
-				if runPending != nil && len(runPending.AutoAppliedRecent) > 0 {
-					if pending == nil {
-						pending = runPending
-					} else {
-						pending.AutoAppliedRecent = append(runPending.AutoAppliedRecent, pending.AutoAppliedRecent...)
-						pending.LastAutonomousAt = now
-					}
-				} else if pending == nil && (len(stagedApplied) > 0 || len(rolledBackAll) > 0) {
-					pending = &state.PendingStatus{CheckedAt: now, Mode: daemonMode}
-				}
-				if totalApplied > 0 {
-					ds.LastApplyAt = now
-				}
-			} else {
-				if rec != nil {
-					failuresAll = append(failuresAll, rec.Failures...)
-				}
-				pending = runPending
-				ds.LastScanAt = now
-				ds.LastApplyAt = now
-			}
-		}
-	} else if pending == nil && (len(stagedApplied) > 0 || len(rolledBackAll) > 0) {
-		pending = &state.PendingStatus{CheckedAt: now, Mode: daemonMode}
-	}
-
-	// 3. Weekly idle hygiene (prune expired rollbacks & snoozes once per 7d when idle).
-	if automate.ShouldRunWeeklyHygiene(now, ds, guard.IsIdleWindow) {
-		store.PruneExpiredRollbacks(now)
-		if rules != nil && rules.PruneExpired(now) > 0 {
-			_ = store.SaveRules(rules)
-		}
-		ds.LastHygieneAt = now
-	}
-
-	// 4. Unified pending.json update (single atomic write) & zero-spam Notification Center engine.
-	if pending != nil {
-		syncedPending, proj := automate.SyncDaemonPending(store, pending, rules, ds, stagedApplied, rolledBackAll, now)
-		actionable, _ := automate.ActionableFromProjection(proj)
-		nd := automate.DecideNotification(automate.NotifyInput{
-			Policy:           cfg.Schedule.NotifyPolicy,
-			QuietStart:       cfg.Schedule.QuietStart,
-			QuietEnd:         cfg.Schedule.QuietEnd,
-			Now:              now,
-			LastHash:         ds.LastNotifyHash,
-			LastNotifyAt:     ds.LastNotifyAt,
-			AutoAppliedCount: len(syncedPending.AutoAppliedRecent),
-			ActionableItems:  actionable,
-			RolledBack:       rolledBackAll,
-			Failures:         failuresAll,
-		})
-		if nd.Send {
-			nctx, ncancel := context.WithTimeout(ctx, 25*time.Second)
-			_, serr := automate.SendRichNotification(nctx, execRunner, automate.Notification{
-				Title:    nd.Title,
-				Subtitle: nd.Subtitle,
-				Body:     nd.Body,
-				DeepLink: nd.DeepLink,
-			}, notifierConfigFor(cfg, store))
-			ncancel()
-			if serr == nil {
-				ds.LastNotifyHash = nd.Hash
-				ds.LastNotifyAt = now
-			}
-		}
-	}
-
-	_ = store.SaveDaemonState(ds)
-	return 0
-}
-
-func recordDaemonNetworkAbort(ds *state.DaemonState, now time.Time, phase string, captive bool) {
-	reason := "network dropped mid-run"
-	if captive {
-		reason = "captive portal detected mid-run"
-	}
-	delay := ds.RecordBackoff(now, reason, true)
-	fmt.Printf("[%s] macup daemon %s — %s (backoff %s)\n",
-		time.Now().Format(time.RFC3339), phase, reason, delay)
+	tickRes := automate.RunTick(ctx, automate.TickDeps{
+		Config:      cfg,
+		Store:       store,
+		Runner:      execRunner,
+		Notifier:    notifierConfigFor(cfg, store),
+		Log:         os.Stdout,
+		Mode:        daemonMode,
+		Force:       force,
+		BrewPrefix:  brewPrefix,
+		BrewBin:     brewBin,
+		AcquireLock: true,
+		ApplyProxyEnv: func(proxyEnv []string) {
+			applyDaemonProxyEnv(execRunner, proxyEnv)
+		},
+		ValidateStaged: func(_ context.Context, sc state.StagedCask, rules *state.RuleSet, ds *state.DaemonState, now time.Time) (bool, string) {
+			return providers.ValidateStagedCaskPolicy(cfg, brew, loadCat(), sc, rules, ds, now)
+		},
+		IsCoWEligible: isCoWEligible,
+		RunPrefetch: func(c context.Context, rules *state.RuleSet) automate.TickPrefetchResult {
+			pfPending, plan := providers.RunPrefetchPlan(c, cfg, execRunner, brew, rules)
+			return automate.TickPrefetchResult{Pending: pfPending, Plan: plan}
+		},
+		RunSmartApply: func(c context.Context, rules *state.RuleSet, ds *state.DaemonState, guard automate.GuardResult, evicted map[string]bool, now time.Time) automate.TickSmartApplyResult {
+			return runDaemonSmartApply(c, cfg, store, execRunner, brew, rules, ds, guard, isCoWEligible, evicted, now)
+		},
+	})
+	return tickRes.ExitCode
 }
 
 func runDaemonSmartApply(
@@ -469,8 +194,10 @@ func runDaemonSmartApply(
 	rules *state.RuleSet,
 	ds *state.DaemonState,
 	guard automate.GuardResult,
+	isCoWEligible func(tok, appName string) (bool, string),
+	evictedThisTick map[string]bool,
 	now time.Time,
-) (*state.RunRecord, *state.PendingStatus, []string, bool, bool) {
+) automate.TickSmartApplyResult {
 	steps, _ := providers.BuildStepsForMode(ctx, cfg, execRunner, brew, true)
 	sel := make(map[string]bool, len(steps))
 	for _, st := range steps {
@@ -482,7 +209,9 @@ func runDaemonSmartApply(
 	logFile, logPath, lerr := store.CreateLogFile(runStart)
 	if lerr != nil {
 		fmt.Fprintf(os.Stderr, "macup daemon: couldn't create log: %v\n", lerr)
-		return nil, &state.PendingStatus{CheckedAt: now, Mode: "smart-apply"}, nil, false, false
+		return automate.TickSmartApplyResult{
+			Pending: &state.PendingStatus{CheckedAt: now, Mode: "smart-apply"},
+		}
 	}
 	defer logFile.Close()
 
@@ -546,27 +275,16 @@ func runDaemonSmartApply(
 	rec.DiskAfterKiB = state.FreeDiskKiB()
 
 	var autoApplied []state.Change
-	deferredCnt := 0
+	var allDeferred []state.DeferredCask
 	for _, st := range rec.Steps {
-		automate.SyncStagedFromDeferred(ds, st.DeferredCasks, now)
-		deferredCnt += len(st.DeferredCasks)
+		allDeferred = append(allDeferred, st.DeferredCasks...)
 		for _, ch := range st.Changes {
 			ch.AutoApplied = true
 			autoApplied = append(autoApplied, ch)
 		}
 	}
-	if ds != nil && store != nil && len(ds.StagedCasks) > 0 {
-		brewPrefix := ""
-		if brew != nil {
-			brewPrefix = brew.Prefix
-		}
-		for tok, sc := range ds.StagedCasks {
-			_, appPath := automate.ResolveInstalledCaskPath(brewPrefix, tok, sc.AppName, "")
-			if ok, reason := automate.IsCaskSafeForCoWBackup(appPath, store.RollbacksDir()); !ok {
-				delete(ds.StagedCasks, tok)
-				fmt.Printf("[%s] macup daemon: unstaging cask %s (%s)\n", time.Now().Format(time.RFC3339), tok, reason)
-			}
-		}
+	for _, u := range automate.SyncStagedFromDeferred(ds, allDeferred, now, isCoWEligible, evictedThisTick) {
+		fmt.Printf("[%s] macup daemon: unstaging cask %s\n", time.Now().Format(time.RFC3339), u)
 	}
 	stagedCnt := 0
 	if ds != nil {
@@ -576,13 +294,18 @@ func runDaemonSmartApply(
 	rec.Autonomous = &state.AutonomousSummary{
 		AutoApplied:   autoApplied,
 		StagedCount:   stagedCnt,
-		DeferredCount: deferredCnt,
+		DeferredCount: len(allDeferred),
 		RolledBack:    append([]string(nil), rolledBack...),
 	}
 
 	netAborted, netCaptive := shared.NetworkAborted()
 	if netAborted && rec.TotalChanges == 0 && len(rolledBack) == 0 {
-		return rec, nil, rolledBack, true, netCaptive
+		return automate.TickSmartApplyResult{
+			Record:        rec,
+			RolledBack:    rolledBack,
+			NetworkAbort:  true,
+			CaptivePortal: netCaptive,
+		}
 	}
 
 	proj := triage.FromRun(rec, rules, now)
@@ -592,7 +315,7 @@ func runDaemonSmartApply(
 		pending.AutoAppliedRecent = autoApplied
 	}
 
-	// Bug #5 fix: NEVER clobber last-run.json or flood runsKeep=20 with 0-change no-op daemon runs
+	// Never clobber last-run.json or flood runsKeep=20 with 0-change no-op daemon runs
 	// — EXCEPT when a new security advisory (KEV / HIGH+ Brew CVE) appears so clicking macup://attention
 	// opens the actual alerts rather than a stale run!
 	newSecAlert := false
@@ -612,7 +335,13 @@ func runDaemonSmartApply(
 	}
 	fmt.Printf("[%s] macup daemon smart-apply complete: %d updated, %d pending, %d rolled back\n",
 		time.Now().Format(time.RFC3339), rec.TotalChanges, pending.TotalPending, len(rolledBack))
-	return rec, pending, rolledBack, netAborted, netCaptive
+	return automate.TickSmartApplyResult{
+		Record:        rec,
+		Pending:       pending,
+		RolledBack:    rolledBack,
+		NetworkAbort:  netAborted,
+		CaptivePortal: netCaptive,
+	}
 }
 
 // applyDaemonProxyEnv merges live macOS SystemConfiguration proxy variables into

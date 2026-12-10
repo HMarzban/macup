@@ -171,7 +171,7 @@ func TestApplyStagedCaskOnDiskDowngradeSkipReopenDeferAndLatestExclusion(t *test
 	SyncStagedFromDeferred(ds, []state.DeferredCask{
 		{Cask: "rolling-app", Kind: "cask", AppName: "Rolling", New: "latest", SafeAutoApply: true, Cached: true},
 		{Cask: "selfup", Kind: "cask", AppName: "SelfUp", Old: "1.0.0", New: "2.4.0", SafeAutoApply: true, Cached: true},
-	}, time.Now())
+	}, time.Now(), nil, nil)
 	if _, ok := ds.StagedCasks["rolling-app"]; ok {
 		t.Fatalf("expected :latest cask to be excluded from StagedCasks")
 	}

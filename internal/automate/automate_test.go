@@ -437,7 +437,7 @@ func TestDaemonScheduleHysteresisAndGreeting(t *testing.T) {
 	// App-quit 5m hysteresis + reopen reset + screen-lock immediate apply.
 	SyncStagedFromDeferred(ds, []state.DeferredCask{
 		{Cask: "cursor", Kind: "cask", AppName: "Cursor", Old: "1.0", New: "1.1", Cached: true, SafeAutoApply: true},
-	}, now)
+	}, now, nil, nil)
 	// Running -> not ready, ClosedSince zero.
 	if ready := UpdateStagedCasks(now, ds, NewRunningSet("Cursor.app"), 5, false); len(ready) != 0 {
 		t.Fatalf("running app must not be ready")

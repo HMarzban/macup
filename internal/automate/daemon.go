@@ -120,14 +120,24 @@ func ShouldRunWeeklyHygiene(now time.Time, ds *state.DaemonState, isIdle bool) b
 	return now.Sub(ds.LastHygieneAt) >= weeklyHygieneInterval
 }
 
-// SyncStagedFromDeferred registers eligible pure-.app running casks from a scan into DaemonState.StagedCasks.
-func SyncStagedFromDeferred(ds *state.DaemonState, deferred []state.DeferredCask, now time.Time) {
+// SyncStagedFromDeferred registers eligible pure-.app running casks from a scan into
+// DaemonState.StagedCasks, respecting same-tick exclusions (e.g. freshly evicted casks)
+// and optional APFS CoW eligibility checks. Returns human-readable reasons for any
+// casks unstaged or rejected for CoW incompatibility.
+func SyncStagedFromDeferred(
+	ds *state.DaemonState,
+	deferred []state.DeferredCask,
+	now time.Time,
+	isCoWEligible func(tok, appName string) (bool, string),
+	excludeTokens map[string]bool,
+) []string {
 	if ds == nil {
-		return
+		return nil
 	}
 	if ds.StagedCasks == nil {
 		ds.StagedCasks = make(map[string]state.StagedCask)
 	}
+	var unstaged []string
 	for _, dc := range deferred {
 		if dc.EffectiveKind() != "cask" || !dc.SafeAutoApply || dc.NeedsSudo || !dc.Cached {
 			continue
@@ -139,6 +149,9 @@ func SyncStagedFromDeferred(ds *state.DaemonState, deferred []state.DeferredCask
 		if !isSafePathComponent(tok) {
 			continue
 		}
+		if excludeTokens != nil && (excludeTokens[tok] || excludeTokens[strings.ToLower(tok)]) {
+			continue
+		}
 		if ds.IsQuarantined(state.RuleKey("cask", tok), dc.New) {
 			continue
 		}
@@ -148,6 +161,13 @@ func SyncStagedFromDeferred(ds *state.DaemonState, deferred []state.DeferredCask
 		}
 		if !isSafePathComponent(appName) || !strings.HasSuffix(strings.ToLower(appName), ".app") {
 			continue
+		}
+		if isCoWEligible != nil {
+			if ok, reason := isCoWEligible(tok, appName); !ok {
+				delete(ds.StagedCasks, tok)
+				unstaged = append(unstaged, fmt.Sprintf("%s (%s)", tok, reason))
+				continue
+			}
 		}
 		existing, exists := ds.StagedCasks[tok]
 		if exists && existing.NewVer == dc.New {
@@ -166,6 +186,16 @@ func SyncStagedFromDeferred(ds *state.DaemonState, deferred []state.DeferredCask
 			StagedAt:  now,
 		}
 	}
+	// Also prune any previously-staged casks that are no longer CoW-eligible.
+	if isCoWEligible != nil && len(ds.StagedCasks) > 0 {
+		for tok, sc := range ds.StagedCasks {
+			if ok, reason := isCoWEligible(tok, sc.AppName); !ok {
+				delete(ds.StagedCasks, tok)
+				unstaged = append(unstaged, fmt.Sprintf("%s (%s)", tok, reason))
+			}
+		}
+	}
+	return unstaged
 }
 
 // UpdateStagedCasks evaluates app-quit hysteresis for all staged pure-.app casks.

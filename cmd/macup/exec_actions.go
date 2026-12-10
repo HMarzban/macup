@@ -284,28 +284,7 @@ func newCLITxManager(
 		RetentionDays: retention,
 		TrustTeamID:   trustTeamID,
 		GreedyCasks:   greedy,
-		LookupCask: func(tok string) (automate.CaskMeta, bool) {
-			if cat != nil {
-				if meta, ok := cat.Casks[tok]; ok {
-					return automate.CaskMeta{
-						AppName:        providers.FirstCaskAppName(cat, brew, tok),
-						AppNames:       meta.AppNames,
-						Version:        meta.Version,
-						NeedsSudo:      meta.NeedsSudo,
-						PureAppSafe:    meta.PureAppSafe,
-						AutoUpdates:    meta.AutoUpdates,
-						KnownBundleIDs: meta.KnownBundleIDs,
-						QuitBundleIDs:  meta.QuitBundleIDs,
-					}, true
-				}
-			}
-			if brew != nil {
-				if app := providers.FirstCaskAppName(cat, brew, tok); app != "" {
-					return automate.CaskMeta{AppName: app, AppNames: []string{app}, PureAppSafe: true}, true
-				}
-			}
-			return automate.CaskMeta{}, false
-		},
+		LookupCask:    providers.LookupCaskFunc(cat, brew),
 		ValidateCask: func(tok, appPath string) error {
 			return providers.ValidateCaskBundleIdentity(cat, tok, appPath)
 		},

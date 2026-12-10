@@ -264,25 +264,35 @@ func partitionBrewOutdated(ctx context.Context, sc *engine.StepContext, brew *Br
 	curMacOS := currentMacOSVersion(ctx, sc.Runner)
 	enforceInteractiveSnooze := !sc.SafeMode && !sc.IncludeSnoozed && sc.Rules != nil
 
-	for _, f := range out.Formulae {
-		if f.Pinned {
+	cls := ClassifyBrewOutdated(BrewClassifyInput{
+		Outdated:       out,
+		Config:         sc.Config,
+		Brew:           brew,
+		Catalog:        cat,
+		Rules:          sc.Rules,
+		CurMacOS:       curMacOS,
+		NonGreedyCasks: nonGreedyCasks,
+		Now:            now,
+	})
+
+	for _, f := range cls.Formulae {
+		if f.SkipReason == BrewSkipPinned {
 			sc.Note(fmt.Sprintf("Skipping pinned formula %s (%s)", f.Name, f.PinnedVersion))
 			continue
 		}
-		oldV, newV, _ := FormatBrewVersionBump(f.InstalledVersions, f.CurrentVersion)
-		if enforceInteractiveSnooze && sc.Rules.IsSnoozed(state.RuleKey("formula", f.Name), newV, now) {
+		if enforceInteractiveSnooze && f.Snoozed {
 			deferBrewPkg(sc, nil, state.DeferredCask{
 				Cask:   f.Name,
 				Kind:   "formula",
-				Old:    oldV,
-				New:    newV,
+				Old:    f.OldVer,
+				New:    f.NewVer,
 				Reason: "snoozed by user rule",
-			}, fmt.Sprintf("Skipping snoozed formula %s (%s -> %s)", f.Name, oldV, newV), "")
+			}, fmt.Sprintf("Skipping snoozed formula %s (%s -> %s)", f.Name, f.OldVer, f.NewVer), "")
 			continue
 		}
-		formulae = append(formulae, brewPkg{Kind: "formula", Name: f.Name, Installed: f.InstalledVersions, Current: f.CurrentVersion})
+		formulae = append(formulae, brewPkg{Kind: "formula", Name: f.Name, Installed: f.Installed, Current: f.Current})
 	}
-	casks = partitionBrewOutdatedCasks(sc, brew, out.Casks, cat, greedyMode, nonGreedyCasks, curMacOS, now, enforceInteractiveSnooze)
+	casks = partitionClassifiedCasks(sc, cls.Casks, enforceInteractiveSnooze)
 	return formulae, casks
 }
 
@@ -379,24 +389,7 @@ func newBrewTxManager(sc *engine.StepContext, brew *BrewEnv, cat *Brew7Catalog) 
 		DaemonState:   sc.DaemonState,
 		TrustTeamID:   sc.TrustTeamID,
 		GreedyCasks:   greedy,
-		LookupCask: func(tok string) (automate.CaskMeta, bool) {
-			if meta, ok := caskMeta(cat, tok); ok {
-				return automate.CaskMeta{
-					AppName:        FirstCaskAppName(cat, brew, tok),
-					AppNames:       meta.AppNames,
-					Version:        meta.Version,
-					NeedsSudo:      meta.NeedsSudo,
-					PureAppSafe:    meta.PureAppSafe,
-					AutoUpdates:    meta.AutoUpdates,
-					KnownBundleIDs: meta.KnownBundleIDs,
-					QuitBundleIDs:  meta.QuitBundleIDs,
-				}, true
-			}
-			if app := FirstCaskAppName(cat, brew, tok); app != "" {
-				return automate.CaskMeta{AppName: app, AppNames: []string{app}, PureAppSafe: true}, true
-			}
-			return automate.CaskMeta{}, false
-		},
+		LookupCask:    LookupCaskFunc(cat, brew),
 	}
 }
 
