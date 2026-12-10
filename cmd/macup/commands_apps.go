@@ -362,8 +362,9 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, store *state.Store, r run
 			return printJSON(adoptable)
 		}
 		var lines []string
+		appSys := automate.DefaultMacAppSystem(r)
 		for _, a := range adoptable {
-			_, appDirFlag := resolveAdoptAppDir(a.Name, a.Path)
+			_, appDirFlag := appSys.ResolveAdoptAppDir(a.Name, a.Path)
 			cmdStr := "brew install --cask "
 			if appDirFlag != "" {
 				cmdStr += runner.ShellQuote(appDirFlag) + " "
@@ -432,13 +433,10 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 			continue
 		}
 		safeName := ui.SanitizeText(a.Name, ascii)
+		appSys := automate.DefaultMacAppSystem(r)
 		// Refresh running apps per cask to avoid mid-batch TOCTOU if the user opens an app.
-		runningApps := providers.DetectRunningApps(ctx, r)
-		appOpen := runningApps[strings.ToLower(a.Name+".app")]
-		if !appOpen && a.Path != "" {
-			appOpen = runningApps[strings.ToLower(filepath.Base(strings.TrimRight(a.Path, "/")))]
-		}
-		if appOpen {
+		runningApps := appSys.DetectRunningApps(ctx)
+		if runningApps.IsCaskRunning(a.HomebrewCask, a.Name, a.Path) {
 			skipped++
 			fmt.Printf(" Skipping %s (%s) -- %s\n", theme.Bold.Render(safeName), a.HomebrewCask, theme.Yellow.Render("app is currently running (quit it first, then run: macup adopt "+a.HomebrewCask+")"))
 			continue
@@ -447,7 +445,7 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 		if wantForce {
 			modeFlag = "--force"
 		}
-		resolvedPath, appDirFlag := resolveAdoptAppDir(a.Name, a.Path)
+		resolvedPath, appDirFlag := appSys.ResolveAdoptAppDir(a.Name, a.Path)
 		if idErr := providers.ValidateAdoptCaskIdentity(cat, a.HomebrewCask, resolvedPath); idErr != nil {
 			failed++
 			fmt.Printf(" Refusing %s (%s): %s\n", theme.Bold.Render(safeName), a.HomebrewCask, failSty.Render(ui.SanitizeText(idErr.Error(), ascii)))
@@ -488,7 +486,9 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 		if res.ExitCode == 0 {
 			adopted++
 			if wantForce {
-				automate.RefreshLaunchServices(ctx, r, resolveAppBundlePath(a.Name, resolvedPath))
+				if postPath, ok := appSys.ResolveBundle("", "", a.Name, resolvedPath, ""); ok {
+					automate.RefreshLaunchServices(ctx, r, postPath)
+				}
 			}
 			fmt.Println(okSty.Render(okGlyph + " adopted"))
 			continue

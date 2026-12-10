@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/runner"
@@ -41,7 +42,7 @@ func CurrentPlanFingerprint(cfg *config.Config, brew *BrewEnv) state.PlanFingerp
 	_, fp.APICatalogMtime = brewAPICatalogPath()
 	home, _ := os.UserHomeDir()
 	fp.AppsMtimeUnix = statMtimeUnixNano("/Applications")
-	if customDir := parseBrewCaskAppDirEnv(os.Getenv("HOMEBREW_CASK_OPTS")); customDir != "" {
+	if customDir := automate.ParseHomebrewCaskAppDir(os.Getenv("HOMEBREW_CASK_OPTS")); customDir != "" {
 		if m := statMtimeUnixNano(customDir); m > fp.AppsMtimeUnix {
 			fp.AppsMtimeUnix = m
 		}
@@ -175,7 +176,7 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			rawOutdated, _ := json.Marshal(out)
 
 			cat := LoadBrew7Catalog()
-			running := DetectRunningApps(ctx, r)
+			running := automate.DetectRunningApps(ctx, r)
 			depF, depC := CheckDeprecatedBrew(brew)
 
 			var formulae, casks, majors, runningDeferred []string

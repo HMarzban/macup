@@ -2,13 +2,12 @@ package providers
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/plist"
 	"github.com/HMarzban/macup/internal/runner"
@@ -103,7 +102,7 @@ func partitionBrewOutdatedCasks(sc *engine.StepContext, brew *BrewEnv, outCasks 
 }
 
 func deferSafeModeCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, casks []brewPkg, cat *Brew7Catalog, fetchFailSet map[string]bool, tr *brewUpgradeTracker) {
-	runningApps := DetectRunningApps(ctx, sc.Runner)
+	runningApps := automate.DetectRunningApps(ctx, sc.Runner)
 	for _, c := range casks {
 		oldV, newV, _ := FormatBrewVersionBump(c.Installed, c.Current)
 		meta, _ := caskMeta(cat, c.Name)
@@ -169,9 +168,9 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 		return
 	}
 
-	var runningApps map[string]bool
+	var runningApps automate.RunningSet
 	if sc.Config.DeferRunningApps {
-		runningApps = DetectRunningApps(ctx, sc.Runner)
+		runningApps = automate.DetectRunningApps(ctx, sc.Runner)
 	}
 
 	var toInstall []brewPkg
@@ -240,7 +239,7 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 		appName := FirstCaskAppName(cat, brew, c.Name)
 		// Re-check live running state right before upgrading this cask to close mid-run TOCTOU.
 		if sc.Config.DeferRunningApps {
-			liveRunning := DetectRunningApps(ctx, sc.Runner)
+			liveRunning := automate.DetectRunningApps(ctx, sc.Runner)
 			if runningApp := findRunningAppForCask(cat, brew, c.Name, liveRunning); runningApp != "" {
 				deferBrewPkg(sc, tr, state.DeferredCask{
 					Cask:          c.Name,
@@ -366,137 +365,21 @@ func isOnDiskCaskAtOrNewer(bundlePath, targetVer string) (string, bool) {
 }
 
 func resolveInstalledCaskBundlePath(brew *BrewEnv, token, appName string) string {
-	if appName == "" {
+	if strings.TrimSpace(appName) == "" {
 		return ""
 	}
-	if !strings.HasSuffix(strings.ToLower(appName), ".app") {
-		appName += ".app"
+	prefix := ""
+	if brew != nil {
+		prefix = brew.Prefix
 	}
-	if brew != nil && brew.Prefix != "" && IsValidBrewToken(token) {
-		short := token
-		if idx := strings.LastIndex(short, "/"); idx >= 0 {
-			short = short[idx+1:]
-		}
-		caskRoot := filepath.Join(brew.Prefix, "Caskroom", short)
-		if matches, _ := filepath.Glob(filepath.Join(caskRoot, "*", appName)); len(matches) > 0 {
-			for _, m := range matches {
-				if target, err := os.Readlink(m); err == nil && target != "" {
-					if !filepath.IsAbs(target) {
-						target = filepath.Clean(filepath.Join(filepath.Dir(m), target))
-					} else {
-						target = filepath.Clean(target)
-					}
-					if info, serr := os.Lstat(target); serr == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
-						return target
-					}
-				}
-			}
-		}
-		if cfgBytes, err := os.ReadFile(filepath.Join(caskRoot, ".metadata", "config.json")); err == nil {
-			var parsed struct {
-				Explicit map[string]string `json:"explicit"`
-				Default  map[string]string `json:"default"`
-			}
-			if json.Unmarshal(cfgBytes, &parsed) == nil {
-				for _, raw := range []string{parsed.Explicit["appdir"], parsed.Default["appdir"]} {
-					if dir := expandHomePath(strings.TrimSpace(raw)); dir != "" {
-						cand := filepath.Join(dir, appName)
-						if info, serr := os.Lstat(cand); serr == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
-							return cand
-						}
-					}
-				}
-			}
-		}
-	}
-	return resolveInstalledAppBundlePath(appName)
-}
-
-func resolveInstalledAppBundlePath(appName string) string {
-	if appName == "" {
-		return ""
-	}
-	if !strings.HasSuffix(strings.ToLower(appName), ".app") {
-		appName += ".app"
-	}
-	var dirs []string
-	if customDir := parseBrewCaskAppDirEnv(os.Getenv("HOMEBREW_CASK_OPTS")); customDir != "" {
-		dirs = append(dirs, customDir)
-	}
-	dirs = append(dirs, "/Applications")
-	if h := userHomeDir(); h != "" {
-		dirs = append(dirs, filepath.Join(h, "Applications"))
-	}
-	for _, dir := range dirs {
-		cand := filepath.Join(dir, appName)
-		if info, err := os.Lstat(cand); err == nil && info.IsDir() {
-			return cand
-		}
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if !e.IsDir() || e.Type()&os.ModeSymlink != 0 || strings.HasPrefix(e.Name(), ".") || strings.HasSuffix(e.Name(), ".app") {
-				continue
-			}
-			subCand := filepath.Join(dir, e.Name(), appName)
-			if info, serr := os.Lstat(subCand); serr == nil && info.IsDir() {
-				return subCand
-			}
-		}
-	}
-	return filepath.Join("/Applications", appName)
-}
-
-func parseBrewCaskAppDirEnv(opts string) string {
-	fields := splitBrewOptsWords(opts)
-	for i := 0; i < len(fields); i++ {
-		if v, ok := strings.CutPrefix(fields[i], "--appdir="); ok {
-			return expandHomePath(strings.Trim(v, `"'`))
-		}
-		if fields[i] == "--appdir" && i+1 < len(fields) {
-			return expandHomePath(strings.Trim(fields[i+1], `"'`))
-		}
+	if resolved, ok := automate.DefaultMacAppSystem(nil).ResolveBundle(prefix, token, appName, "", ""); ok {
+		return resolved
 	}
 	return ""
 }
 
-func splitBrewOptsWords(s string) []string {
-	var out []string
-	var cur strings.Builder
-	var quote rune
-	inTok := false
-	for _, r := range s {
-		switch {
-		case quote != 0:
-			if r == quote {
-				quote = 0
-			} else {
-				cur.WriteRune(r)
-			}
-		case r == '"' || r == '\'':
-			quote = r
-			inTok = true
-		case r == ' ' || r == '\t' || r == '\n':
-			if inTok {
-				out = append(out, cur.String())
-				cur.Reset()
-				inTok = false
-			}
-		default:
-			cur.WriteRune(r)
-			inTok = true
-		}
-	}
-	if inTok {
-		out = append(out, cur.String())
-	}
-	return out
-}
-
-func findRunningAppForCask(cat *Brew7Catalog, brew *BrewEnv, token string, running map[string]bool) string {
-	if len(running) == 0 {
+func findRunningAppForCask(cat *Brew7Catalog, brew *BrewEnv, token string, running automate.RunningSet) string {
+	if running.Len() == 0 {
 		return ""
 	}
 	var candidates []string
@@ -507,7 +390,7 @@ func findRunningAppForCask(cat *Brew7Catalog, brew *BrewEnv, token string, runni
 		candidates = installedCaskAppsByToken(brew, token)
 	}
 	for _, app := range candidates {
-		if running[strings.ToLower(app)] {
+		if running.IsRunning(app) {
 			return app
 		}
 	}

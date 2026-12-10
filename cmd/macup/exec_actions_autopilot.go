@@ -169,6 +169,7 @@ type batchCachedExecCmd struct {
 	cfg        *config.Config
 	store      *state.Store
 	execRunner *runner.ExecRunner
+	appSys     *automate.MacAppSystem
 	brew       *providers.BrewEnv
 	sudoMgr    *runner.SudoManager
 	targets    []ui.CachedUpgradeTarget
@@ -199,6 +200,7 @@ func (b *batchCachedExecCmd) Run() error {
 		cfg:        b.cfg,
 		store:      b.store,
 		execRunner: b.execRunner,
+		appSys:     b.appSys,
 		brew:       b.brew,
 		neutralDir: neutralDir,
 		env:        buildBrewActionEnv(b.cfg, b.execRunner, b.sudoMgr, out),
@@ -241,6 +243,7 @@ type migrateExecCmd struct {
 	cfg         *config.Config
 	store       *state.Store
 	execRunner  *runner.ExecRunner
+	appSys      *automate.MacAppSystem
 	brew        *providers.BrewEnv
 	sudoMgr     *runner.SudoManager
 	oldPkg      string
@@ -283,9 +286,10 @@ func (m *migrateExecCmd) Run() error {
 		newShort := brewShortToken(m.replacement)
 		oldApp = providers.FirstCaskAppName(cat, m.brew, oldShort)
 		newApp = providers.FirstCaskAppName(cat, m.brew, newShort)
+		appSys := resolveAppSys(m.appSys, m.execRunner)
 		if oldApp != "" {
-			if open := detectOpenAppSet(); open[strings.TrimSuffix(strings.ToLower(oldApp), ".app")] {
-				m.res.Err = fmt.Errorf("%s is currently running — close it first, then retry migration", strings.TrimSuffix(oldApp, ".app"))
+			if appSys.DetectRunningApps(context.Background()).IsRunning(oldApp) {
+				m.res.Err = fmt.Errorf("%s is currently running — close it first, then retry migration", automate.TrimAppSuffix(oldApp))
 				releaseLock()
 				m.waitEnter(out, fmt.Sprintf("\n✘ %v\nPress Enter to return to macup report…", m.res.Err))
 				return nil
@@ -296,7 +300,7 @@ func (m *migrateExecCmd) Run() error {
 		installArgs = []string{"install", "--cask"}
 		if oldAppPath != "" {
 			if _, stErr := os.Lstat(oldAppPath); stErr == nil {
-				if _, appDirFlag := resolveAdoptAppDir(strings.TrimSuffix(oldApp, ".app"), oldAppPath); appDirFlag != "" {
+				if _, appDirFlag := appSys.ResolveAdoptAppDir(automate.TrimAppSuffix(oldApp), oldAppPath); appDirFlag != "" {
 					installArgs = append(installArgs, appDirFlag)
 				}
 			}

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/state"
 )
@@ -184,7 +185,7 @@ func resolveReleaseGitHubRepo(req state.ReleaseNoteRequest, cat *Brew7Catalog) (
 func extractRepoFromAppBundle(appPath string) (string, string, bool) {
 	p := strings.TrimSpace(appPath)
 	home, _ := os.UserHomeDir()
-	if p == "" || !filepath.IsAbs(p) || !strings.HasSuffix(p, ".app") || isTCCProtectedUserPath(p, home) {
+	if p == "" || !filepath.IsAbs(p) || !strings.HasSuffix(strings.ToLower(p), ".app") || automate.IsTCCProtectedPath(p, home) {
 		return "", "", false
 	}
 	if st, err := os.Lstat(p); err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {

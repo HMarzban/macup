@@ -148,9 +148,9 @@ func TestParseExpensiveNetworkIdleAndBuilds(t *testing.T) {
 	if b := DetectActiveBuild(psOut); b != "cargo" {
 		t.Errorf("DetectActiveBuild = %q, want cargo", b)
 	}
-	apps := ParseRunningAppNames(psOut)
-	if !apps["cursor.app"] || !apps["zoom.us.app"] {
-		t.Errorf("ParseRunningAppNames missing apps: %+v", apps)
+	apps := ParseRunningApps(psOut)
+	if !apps.IsRunning("Cursor.app") || !apps.IsRunning("zoom.us") {
+		t.Errorf("ParseRunningApps missing apps: %+v", apps)
 	}
 }
 

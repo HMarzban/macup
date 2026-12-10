@@ -73,7 +73,7 @@ func explainBrewPolicy(ctx context.Context, cfg *config.Config, store *state.Sto
 
 	cat := providers.LoadBrew7Catalog()
 	graph := providers.LoadCellarGraph(brew.Prefix)
-	running := providers.DetectRunningApps(ctx, r)
+	running := automate.DetectRunningApps(ctx, r)
 
 	var decisions []automate.PolicyDecision
 	for _, f := range out.Formulae {
@@ -109,7 +109,7 @@ func explainBrewPolicy(ctx context.Context, cfg *config.Config, store *state.Sto
 			if m, ok := cat.Casks[c.Name]; ok {
 				sudo, pureApp, dep, dis, repl = m.NeedsSudo, m.PureAppSafe, m.Deprecated, m.Disabled, m.Replacement
 				for _, app := range m.AppNames {
-					if running[strings.ToLower(app)] {
+					if running.IsRunning(app) {
 						isRun = true
 						break
 					}

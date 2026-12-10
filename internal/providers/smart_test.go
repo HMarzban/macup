@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 )
 
@@ -119,11 +120,11 @@ func TestParseRunningAppsPS(t *testing.T) {
 /Applications/Ghostty.app/Contents/MacOS/ghostty
 /usr/libexec/logd
 `
-	m := ParseRunningAppsPS(ps)
-	if !m["cursor.app"] || !m["ghostty.app"] {
+	m := automate.ParseRunningApps(ps)
+	if !m.IsRunning("Cursor.app") || !m.IsRunning("ghostty") {
 		t.Fatalf("expected cursor.app and ghostty.app running, got %+v", m)
 	}
-	if m["cursor helper.app"] {
+	if m.IsRunning("Cursor Helper.app") {
 		t.Fatalf("expected outer .app only, not nested helper app: %+v", m)
 	}
 }

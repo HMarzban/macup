@@ -112,11 +112,11 @@ func TestParseRunningAppNamesSkipsPlugInsAndXPCServices(t *testing.T) {
 		"/Applications/1Password.app/Contents/XPCServices/Helper.xpc/Contents/MacOS/Helper",
 		"/Applications/Notes.app/Contents/MacOS/Notes",
 	}, "\n")
-	got := ParseRunningAppNames(psOut)
-	if !got["discord.app"] || !got["notes.app"] {
+	got := ParseRunningApps(psOut)
+	if !got.IsRunning("Discord.app") || !got.IsRunning("Notes") {
 		t.Fatalf("expected Discord.app and Notes.app running, got %+v", got)
 	}
-	if got["slack.app"] || got["1password.app"] {
+	if got.IsRunning("Slack.app") || got.IsRunning("1Password.app") {
 		t.Fatalf("expected PlugIns/XPCServices helpers to be ignored, got %+v", got)
 	}
 }

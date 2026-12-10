@@ -3,9 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
@@ -29,25 +28,61 @@ func evalTempDir(t *testing.T) string {
 	return d
 }
 
-func withStubAppOps(t *testing.T, fn func(*appProcessOps)) {
+type stubAppOpts struct {
+	psComm       func(ctx context.Context) (string, error)
+	psTable      func(ctx context.Context) (string, error)
+	signalTerm   func(pid int) error
+	reopenCmd    func(args ...string) error
+	getUID       func() int
+	getPID       func() int
+	homeDir      string
+	pollTimeout  time.Duration
+	pollInterval time.Duration
+}
+
+func newStubAppSystem(t *testing.T, fn func(*stubAppOpts)) *automate.MacAppSystem {
 	t.Helper()
-	prev := execAppOps
-	ops := defaultAppProcessOps()
-	ops.pollTimeout = 30 * time.Millisecond
-	ops.pollInterval = 2 * time.Millisecond
-	ops.getUID = func() int { return 501 }
-	ops.getPID = func() int { return 99999 }
-	fakeHome := evalTempDir(t)
-	ops.homeDir = func() (string, error) { return fakeHome, nil }
-	ops.psComm = func(context.Context) (string, error) { return "", nil }
-	ops.psTable = func(context.Context) (string, error) { return "99999 1 501 /usr/local/bin/macup\n", nil }
-	ops.signalTerm = func(int) error { return nil }
-	ops.reopenCmd = func(...string) error { return nil }
-	if fn != nil {
-		fn(&ops)
+	opts := stubAppOpts{
+		psComm:       func(context.Context) (string, error) { return "", nil },
+		psTable:      func(context.Context) (string, error) { return "99999 1 501 /usr/local/bin/macup\n", nil },
+		signalTerm:   func(int) error { return nil },
+		reopenCmd:    func(...string) error { return nil },
+		getUID:       func() int { return 501 },
+		getPID:       func() int { return 99999 },
+		homeDir:      evalTempDir(t),
+		pollTimeout:  30 * time.Millisecond,
+		pollInterval: 2 * time.Millisecond,
 	}
-	execAppOps = ops
-	t.Cleanup(func() { execAppOps = prev })
+	if fn != nil {
+		fn(&opts)
+	}
+	r := &stubFnRunner{run: func(ctx context.Context, spec runner.CmdSpec) runner.Result {
+		if spec.Name == "/bin/ps" {
+			if len(spec.Args) >= 2 && spec.Args[1] == "comm=" {
+				out, err := opts.psComm(ctx)
+				if err != nil {
+					return runner.Result{ExitCode: 1, Err: err}
+				}
+				return runner.Result{ExitCode: 0, Output: out}
+			}
+			out, err := opts.psTable(ctx)
+			if err != nil {
+				return runner.Result{ExitCode: 1, Err: err}
+			}
+			return runner.Result{ExitCode: 0, Output: out}
+		}
+		return runner.Result{ExitCode: 0}
+	}}
+	return &automate.MacAppSystem{
+		Runner:       r,
+		HomeDir:      opts.homeDir,
+		GetUID:       opts.getUID,
+		GetPID:       opts.getPID,
+		SignalTerm:   opts.signalTerm,
+		Reopen:       opts.reopenCmd,
+		PollTimeout:  opts.pollTimeout,
+		PollInterval: opts.pollInterval,
+	}
 }
 
 func writeFakeBrew(t *testing.T, body string) (brewBin, callsLog string) {
@@ -70,315 +105,10 @@ func readFileText(path string) string {
 	return string(data)
 }
 
-func TestDetectOpenAppSetAndIsCaskAppRunning(t *testing.T) {
-	withStubAppOps(t, func(ops *appProcessOps) {
-		ops.psComm = func(context.Context) (string, error) {
-			return strings.Join([]string{
-				"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-				"/Applications/Stats.app/Contents/MacOS/Stats",
-				"/Applications/Dropbox.app/Contents/PlugIns/FinderSync.appex/Contents/MacOS/FinderSync",
-				"/Applications/Raycast.app/Contents/XPCServices/Helper.xpc/Contents/MacOS/Helper",
-				"/Applications/Tools/Custom App.app/Contents/MacOS/Custom App",
-			}, "\n"), nil
-		}
-	})
-
-	running := detectOpenAppSet()
-	if !running["google chrome"] || !running["stats"] || !running["custom app"] {
-		t.Fatalf("expected main apps detected without .app suffix, got %+v", running)
-	}
-	if running["dropbox"] || running["raycast"] {
-		t.Fatalf("expected .appex and XPCServices to be ignored, got %+v", running)
-	}
-
-	// Checks appPath basename & appName, and does NOT fall back to cask when appName/appPath are set.
-	if !isCaskAppRunning("unrelated-token", "Not Running", "/Applications/Tools/Custom App.app", running) {
-		t.Fatal("expected appPath basename match to detect running app")
-	}
-	if isCaskAppRunning("stats", "Different App", "/Applications/Different App.app", running) {
-		t.Fatal("must not fall back to cask token when appName/appPath are present")
-	}
-	if !isCaskAppRunning("google-chrome", "", "", running) {
-		expected := "fallback to cask token when both appName and appPath are empty"
-		t.Fatalf("expected %s", expected)
-	}
-}
-
-func TestResolveAppBundlePathAndReopenSafety(t *testing.T) {
-	tmp := evalTempDir(t)
-	realApp := filepath.Join(tmp, "Stats.app")
-	if err := os.MkdirAll(realApp, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	linkApp := filepath.Join(tmp, "Link.app")
-	if err := os.Symlink(realApp, linkApp); err != nil {
-		t.Fatal(err)
-	}
-	// Symlinked parent directory containing a real .app bundle (like symlinked ~/Applications or /var -> /private/var).
-	realParent := filepath.Join(tmp, "real-apps")
-	parentApp := filepath.Join(realParent, "LinkedParent.app")
-	if err := os.MkdirAll(parentApp, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	symParent := filepath.Join(tmp, "sym-apps")
-	if err := os.Symlink(realParent, symParent); err != nil {
-		t.Fatal(err)
-	}
-	homeApps := filepath.Join(tmp, "home", "Applications")
-	homeApp := filepath.Join(homeApps, "HomeTool.app")
-	if err := os.MkdirAll(homeApp, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	var reopenCalls [][]string
-	withStubAppOps(t, func(ops *appProcessOps) {
-		ops.homeDir = func() (string, error) { return filepath.Join(tmp, "home"), nil }
-		ops.reopenCmd = func(args ...string) error {
-			reopenCalls = append(reopenCalls, append([]string(nil), args...))
-			return nil
-		}
-	})
-
-	if got := resolveAppBundlePath("Stats", realApp); got != realApp {
-		t.Fatalf("resolveAppBundlePath(realApp) = %q, want %q", got, realApp)
-	}
-	if got := resolveAppBundlePath("LinkedParent", filepath.Join(symParent, "LinkedParent.app")); got != parentApp {
-		t.Fatalf("resolveAppBundlePath(symlinked parent) = %q, want canonical %q", got, parentApp)
-	}
-	if got := resolveAppBundlePath("Link", linkApp); got != "" {
-		t.Fatalf("resolveAppBundlePath must reject symlink .app, got %q", got)
-	}
-	if got := resolveAppBundlePath("HomeTool", ""); got != homeApp {
-		t.Fatalf("resolveAppBundlePath(~/Applications) = %q, want %q", got, homeApp)
-	}
-	for _, bad := range []string{"-evil", "../Stats", "Foo/Bar", ".."} {
-		if got := resolveAppBundlePath(bad, ""); got != "" {
-			t.Fatalf("resolveAppBundlePath(%q) = %q, want empty", bad, got)
-		}
-	}
-
-	// Reopen with resolved path uses `-g -- <path>`.
-	reopenAppDetached("Stats", realApp)
-	// Reopen without bundle on disk falls back to `-g -a <name>`.
-	reopenAppDetached("UnlistedApp", "")
-	// Dangerous names must never invoke open.
-	reopenAppDetached("-flag", "")
-	reopenAppDetached("bad/name", "")
-
-	if len(reopenCalls) != 2 {
-		t.Fatalf("expected exactly 2 reopen calls, got %d: %+v", len(reopenCalls), reopenCalls)
-	}
-	if strings.Join(reopenCalls[0], " ") != "-g -- "+realApp {
-		t.Fatalf("first reopen args = %v, want [-g -- %s]", reopenCalls[0], realApp)
-	}
-	if strings.Join(reopenCalls[1], " ") != "-g -a UnlistedApp" {
-		t.Fatalf("second reopen args = %v, want [-g -a UnlistedApp]", reopenCalls[1])
-	}
-}
-
-func TestQuitAppAndVerifyBranches(t *testing.T) {
-	t.Run("immediate exit on SIGTERM via symlinked parent and prints Quitting", func(t *testing.T) {
-		tmp := evalTempDir(t)
-		realDir := filepath.Join(tmp, "real")
-		realApp := filepath.Join(realDir, "Stats.app")
-		_ = os.MkdirAll(realApp, 0o755)
-		symDir := filepath.Join(tmp, "sym")
-		_ = os.Symlink(realDir, symDir)
-		symApp := filepath.Join(symDir, "Stats.app")
-
-		var signaled []int
-		alive := true
-		withStubAppOps(t, func(ops *appProcessOps) {
-			ops.psTable = func(context.Context) (string, error) {
-				if alive {
-					return fmt.Sprintf("4101 1 501 %s/Contents/MacOS/Stats\n4102 1 0 %s/Contents/MacOS/Stats\n99999 1 501 /usr/local/bin/macup\n", realApp, realApp), nil
-				}
-				return "99999 1 501 /usr/local/bin/macup\n", nil
-			}
-			ops.signalTerm = func(pid int) error {
-				signaled = append(signaled, pid)
-				alive = false
-				return nil
-			}
-		})
-
-		var buf bytes.Buffer
-		didQuit, exited, _ := quitAppAndVerify("Stats", symApp, &buf)
-		if !didQuit || !exited {
-			t.Fatalf("got (didQuit=%v, exited=%v), want (true, true)", didQuit, exited)
-		}
-		if len(signaled) != 1 || signaled[0] != 4101 {
-			t.Fatalf("expected SIGTERM strictly to UID-owned main PID 4101, got %v", signaled)
-		}
-		if !strings.Contains(buf.String(), "==> Quitting Stats cleanly") {
-			t.Fatalf("expected Quitting message before SIGTERM, got %q", buf.String())
-		}
-	})
-
-	t.Run("multi-tick wait until Frameworks helper exits", func(t *testing.T) {
-		tmp := evalTempDir(t)
-		appPath := filepath.Join(tmp, "Google Chrome.app")
-		_ = os.MkdirAll(appPath, 0o755)
-
-		var signaled []int
-		pollCount := 0
-		withStubAppOps(t, func(ops *appProcessOps) {
-			ops.psTable = func(context.Context) (string, error) {
-				pollCount++
-				switch pollCount {
-				case 1:
-					return fmt.Sprintf("5101 1 501 %s/Contents/MacOS/Google Chrome\n5102 5101 501 %s/Contents/Frameworks/Helper.app/Contents/MacOS/Helper\n", appPath, appPath), nil
-				case 2, 3:
-					return fmt.Sprintf("5102 1 501 %s/Contents/Frameworks/Helper.app/Contents/MacOS/Helper\n", appPath), nil
-				default:
-					return "", nil
-				}
-			}
-			ops.signalTerm = func(pid int) error {
-				signaled = append(signaled, pid)
-				return nil
-			}
-		})
-
-		didQuit, exited, _ := quitAppAndVerify("Google Chrome", appPath, io.Discard)
-		if !didQuit || !exited {
-			t.Fatalf("got (didQuit=%v, exited=%v), want (true, true)", didQuit, exited)
-		}
-		if len(signaled) != 1 || signaled[0] != 5101 {
-			t.Fatalf("must only SIGTERM main PID 5101 (never helper 5102), got %v", signaled)
-		}
-		if pollCount < 4 {
-			t.Fatalf("expected multi-tick polling until helper exited, got pollCount=%d", pollCount)
-		}
-	})
-
-	t.Run("fail-closed timeout refusal when still running", func(t *testing.T) {
-		var signaled []int
-		withStubAppOps(t, func(ops *appProcessOps) {
-			ops.pollTimeout = 10 * time.Millisecond
-			ops.pollInterval = 2 * time.Millisecond
-			ops.psTable = func(context.Context) (string, error) {
-				return "6101 1 501 /Applications/Stubborn.app/Contents/MacOS/Stubborn\n", nil
-			}
-			ops.signalTerm = func(pid int) error {
-				signaled = append(signaled, pid)
-				return nil
-			}
-		})
-
-		didQuit, exited, reason := quitAppAndVerify("Stubborn", "", io.Discard)
-		if !didQuit || exited || !strings.Contains(reason, "still running") {
-			t.Fatalf("got (didQuit=%v, exited=%v, reason=%q), want (true, false, still running)", didQuit, exited, reason)
-		}
-		if len(signaled) != 1 || signaled[0] != 6101 {
-			t.Fatalf("expected SIGTERM to 6101, got %v", signaled)
-		}
-	})
-
-	t.Run("fail-closed when psTable fails", func(t *testing.T) {
-		var signaled []int
-		withStubAppOps(t, func(ops *appProcessOps) {
-			ops.psTable = func(context.Context) (string, error) { return "", errors.New("ps failed") }
-			ops.signalTerm = func(pid int) error { signaled = append(signaled, pid); return nil }
-		})
-		didQuit, exited, reason := quitAppAndVerify("Stats", "", io.Discard)
-		if didQuit || exited || !strings.Contains(reason, "could not inspect running processes") {
-			t.Fatalf("expected fail-closed ps error, got (didQuit=%v, exited=%v, reason=%q)", didQuit, exited, reason)
-		}
-		if len(signaled) != 0 {
-			t.Fatalf("must not signal on ps error, got %v", signaled)
-		}
-	})
-
-	t.Run("ignores appex and XPCServices so already-closed returns (false, true) silently", func(t *testing.T) {
-		var signaled []int
-		withStubAppOps(t, func(ops *appProcessOps) {
-			ops.psTable = func(context.Context) (string, error) {
-				return strings.Join([]string{
-					"7101 1 501 /Applications/Dropbox.app/Contents/PlugIns/FinderSync.appex/Contents/MacOS/FinderSync",
-					"7102 1 501 /Applications/Dropbox.app/Contents/XPCServices/Helper.xpc/Contents/MacOS/Helper",
-				}, "\n"), nil
-			}
-			ops.signalTerm = func(pid int) error {
-				signaled = append(signaled, pid)
-				return nil
-			}
-		})
-
-		var buf bytes.Buffer
-		didQuit, exited, _ := quitAppAndVerify("Dropbox", "", &buf)
-		if didQuit || !exited {
-			t.Fatalf("got (didQuit=%v, exited=%v), want (false, true)", didQuit, exited)
-		}
-		if len(signaled) != 0 {
-			t.Fatalf("must not signal anything for already-closed app, got %v", signaled)
-		}
-		if buf.Len() != 0 {
-			t.Fatalf("must NOT print Quitting message for already-closed app, got %q", buf.String())
-		}
-	})
-
-	t.Run("helper without main executable fails closed (false, false)", func(t *testing.T) {
-		var signaled []int
-		withStubAppOps(t, func(ops *appProcessOps) {
-			ops.psTable = func(context.Context) (string, error) {
-				return "7201 1 501 /Applications/Orphan.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper\n", nil
-			}
-			ops.signalTerm = func(pid int) error {
-				signaled = append(signaled, pid)
-				return nil
-			}
-		})
-
-		didQuit, exited, reason := quitAppAndVerify("Orphan", "", io.Discard)
-		if didQuit || exited || !strings.Contains(reason, "helper process") {
-			t.Fatalf("got (didQuit=%v, exited=%v, reason=%q), want (false, false, helper process)", didQuit, exited, reason)
-		}
-		if len(signaled) != 0 {
-			t.Fatalf("must not signal unknown helper, got %v", signaled)
-		}
-	})
-
-	t.Run("refuses to quit current ancestor terminal or host IDE in single ps snapshot", func(t *testing.T) {
-		var signaled []int
-		psCalls := 0
-		withStubAppOps(t, func(ops *appProcessOps) {
-			ops.getPID = func() int { return 8300 }
-			ops.psTable = func(context.Context) (string, error) {
-				psCalls++
-				return strings.Join([]string{
-					"8300 8200 501 /usr/local/bin/macup",
-					"8200 8100 501 /bin/zsh",
-					"8100 1 501 /Applications/Ghostty.app/Contents/MacOS/ghostty",
-				}, "\n"), nil
-			}
-			ops.signalTerm = func(pid int) error {
-				signaled = append(signaled, pid)
-				return nil
-			}
-		})
-
-		var buf bytes.Buffer
-		didQuit, exited, reason := quitAppAndVerify("Ghostty", "", &buf)
-		if didQuit || exited || !strings.Contains(reason, "cannot quit current terminal") {
-			t.Fatalf("expected ancestor guard refusal, got (didQuit=%v, exited=%v, reason=%q)", didQuit, exited, reason)
-		}
-		if len(signaled) != 0 {
-			t.Fatalf("must NEVER SIGTERM an ancestor terminal/host IDE, got %v", signaled)
-		}
-		if psCalls != 1 {
-			t.Fatalf("expected single psTable snapshot, got %d calls", psCalls)
-		}
-		if buf.Len() != 0 {
-			t.Fatalf("must NOT print Quitting when ancestor guard refuses, got %q", buf.String())
-		}
-	})
-}
-
 func TestAdoptSingleAndBatchScenarios(t *testing.T) {
 	t.Run("open outdated app with quitOpen=false skips without calling brew", func(t *testing.T) {
 		brewBin, callsLog := writeFakeBrew(t, "exit 0")
-		withStubAppOps(t, func(ops *appProcessOps) {
+		sys := newStubAppSystem(t, func(ops *stubAppOpts) {
 			ops.psComm = func(context.Context) (string, error) {
 				return "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\n", nil
 			}
@@ -389,6 +119,7 @@ func TestAdoptSingleAndBatchScenarios(t *testing.T) {
 		cmd := &batchAdoptExecCmd{
 			cfg:      cfg,
 			store:    state.NewStore(cfg.StateDir, cfg.StateDir, 5, 5),
+			appSys:   sys,
 			brew:     &providers.BrewEnv{Bin: brewBin},
 			targets:  []ui.AdoptTarget{{AppName: "Google Chrome", Cask: "google-chrome", Outdated: true}},
 			quitOpen: false,
@@ -427,7 +158,7 @@ func TestAdoptSingleAndBatchScenarios(t *testing.T) {
 		var reopened [][]string
 		var mu sync.Mutex
 		alive := true
-		withStubAppOps(t, func(ops *appProcessOps) {
+		sys := newStubAppSystem(t, func(ops *stubAppOpts) {
 			ops.psComm = func(context.Context) (string, error) {
 				mu.Lock()
 				defer mu.Unlock()
@@ -468,6 +199,7 @@ func TestAdoptSingleAndBatchScenarios(t *testing.T) {
 			cfg:        cfg,
 			store:      state.NewStore(cfg.StateDir, cfg.StateDir, 5, 5),
 			execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin", "MACUP_TEST_ENV=1"}),
+			appSys:     sys,
 			brew:       &providers.BrewEnv{Bin: brewBin},
 			appName:    "Stats",
 			cask:       "stats",
@@ -505,7 +237,7 @@ func TestAdoptSingleAndBatchScenarios(t *testing.T) {
 
 	t.Run("open outdated app with quitOpen=true sets ManualClose and refuses brew on quit timeout", func(t *testing.T) {
 		brewBin, callsLog := writeFakeBrew(t, "exit 0")
-		withStubAppOps(t, func(ops *appProcessOps) {
+		sys := newStubAppSystem(t, func(ops *stubAppOpts) {
 			ops.pollTimeout = 10 * time.Millisecond
 			ops.pollInterval = 2 * time.Millisecond
 			ops.psComm = func(context.Context) (string, error) {
@@ -521,6 +253,7 @@ func TestAdoptSingleAndBatchScenarios(t *testing.T) {
 		res := &ui.AdoptExecResult{AppName: "Stubborn", Cask: "stubborn"}
 		cmd := &adoptExecCmd{
 			cfg:      cfg,
+			appSys:   sys,
 			brew:     &providers.BrewEnv{Bin: brewBin},
 			appName:  "Stubborn",
 			cask:     "stubborn",
@@ -549,7 +282,7 @@ exit 1
 `)
 		var reopened [][]string
 		alive := true
-		withStubAppOps(t, func(ops *appProcessOps) {
+		sys := newStubAppSystem(t, func(ops *stubAppOpts) {
 			ops.psComm = func(context.Context) (string, error) {
 				if alive {
 					return appPath + "/Contents/MacOS/Muse\n", nil
@@ -571,8 +304,9 @@ exit 1
 
 		outcome := adoptSingleCask(adoptCaskParams{
 			brew:        &providers.BrewEnv{Bin: brewBin},
+			appSys:      sys,
 			target:      ui.AdoptTarget{AppName: "Muse", Cask: "muse", Path: appPath, Outdated: false},
-			runningApps: map[string]bool{},
+			runningApps: automate.RunningSet{},
 			neutralDir:  t.TempDir(),
 			out:         &bytes.Buffer{},
 		})
@@ -589,9 +323,10 @@ exit 1
 		// Also verify pre-install disabled failure after verified quit reopens the untouched bundle.
 		outcome2 := adoptSingleCask(adoptCaskParams{
 			brew:        &providers.BrewEnv{Bin: brewBin},
+			appSys:      sys,
 			target:      ui.AdoptTarget{AppName: "Muse", Cask: "muse", Path: appPath, Outdated: true},
 			quitOpen:    true,
-			runningApps: map[string]bool{"muse": true},
+			runningApps: automate.NewRunningSet("Muse"),
 			neutralDir:  t.TempDir(),
 			out:         &bytes.Buffer{},
 		})
@@ -613,8 +348,9 @@ exit 1
 
 		outcome := adoptSingleCask(adoptCaskParams{
 			brew:        &providers.BrewEnv{Bin: brewBin},
+			appSys:      newStubAppSystem(t, nil),
 			target:      ui.AdoptTarget{AppName: "SecretApp", Cask: "secret-app"},
-			runningApps: map[string]bool{},
+			runningApps: automate.RunningSet{},
 			neutralDir:  t.TempDir(),
 			out:         &bytes.Buffer{},
 		})
@@ -633,7 +369,7 @@ exit 1
 	t.Run("invalid cask token is rejected BEFORE touching any running app", func(t *testing.T) {
 		brewBin, callsLog := writeFakeBrew(t, "exit 0")
 		var signaled []int
-		withStubAppOps(t, func(ops *appProcessOps) {
+		sys := newStubAppSystem(t, func(ops *stubAppOpts) {
 			ops.psTable = func(context.Context) (string, error) {
 				return "9101 1 501 /Applications/Chrome.app/Contents/MacOS/Chrome\n", nil
 			}
@@ -645,10 +381,11 @@ exit 1
 
 		outcome := adoptSingleCask(adoptCaskParams{
 			brew:        &providers.BrewEnv{Bin: brewBin},
+			appSys:      sys,
 			target:      ui.AdoptTarget{AppName: "Chrome", Cask: "--evil", Outdated: true},
 			forceAll:    true,
 			quitOpen:    true,
-			runningApps: map[string]bool{"chrome": true},
+			runningApps: automate.NewRunningSet("Chrome"),
 			neutralDir:  t.TempDir(),
 			out:         &bytes.Buffer{},
 		})
@@ -680,8 +417,9 @@ esac
 		var mismatch bool
 		o1 := adoptSingleCask(adoptCaskParams{
 			brew:            &providers.BrewEnv{Bin: brewBin},
+			appSys:          newStubAppSystem(t, nil),
 			target:          ui.AdoptTarget{AppName: "Tool", Cask: "tool"},
-			runningApps:     map[string]bool{},
+			runningApps:     automate.RunningSet{},
 			neutralDir:      t.TempDir(),
 			out:             &bytes.Buffer{},
 			versionMismatch: &mismatch,
@@ -701,9 +439,10 @@ exit 1
 `)
 		o2 := adoptSingleCask(adoptCaskParams{
 			brew:        &providers.BrewEnv{Bin: brewBin2},
+			appSys:      newStubAppSystem(t, nil),
 			target:      ui.AdoptTarget{AppName: "Tool", Cask: "tool"},
 			quitOpen:    false,
-			runningApps: map[string]bool{"tool": true},
+			runningApps: automate.NewRunningSet("Tool"),
 			neutralDir:  t.TempDir(),
 			out:         &bytes.Buffer{},
 		})
@@ -725,13 +464,13 @@ exit 1
 		defer held.Release()
 
 		brewBin, callsLog := writeFakeBrew(t, "exit 0")
-		withStubAppOps(t, nil)
+		sys := newStubAppSystem(t, nil)
 		cfg := config.Default()
 		cfg.StateDir = tmp
 		brewEnv := &providers.BrewEnv{Bin: brewBin}
 
 		aRes := &ui.AdoptExecResult{AppName: "Stats", Cask: "stats"}
-		aCmd := &adoptExecCmd{cfg: cfg, store: store, brew: brewEnv, appName: "Stats", cask: "stats", res: aRes}
+		aCmd := &adoptExecCmd{cfg: cfg, store: store, appSys: sys, brew: brewEnv, appName: "Stats", cask: "stats", res: aRes}
 		aCmd.SetStdout(&bytes.Buffer{})
 		_ = aCmd.Run()
 		if aRes.Err == nil || !strings.Contains(aRes.Err.Error(), "already running") {
@@ -739,7 +478,7 @@ exit 1
 		}
 
 		dRes := &ui.DeferredUpgradeExecResult{AppName: "Stats", Cask: "stats", Kind: "cask"}
-		dCmd := &deferredUpgradeExecCmd{cfg: cfg, store: store, brew: brewEnv, appName: "Stats", cask: "stats", pkgKind: "cask", res: dRes}
+		dCmd := &deferredUpgradeExecCmd{cfg: cfg, store: store, appSys: sys, brew: brewEnv, appName: "Stats", cask: "stats", pkgKind: "cask", res: dRes}
 		dCmd.SetStdout(&bytes.Buffer{})
 		_ = dCmd.Run()
 		if dRes.Err == nil || !strings.Contains(dRes.Err.Error(), "already running") {
@@ -747,7 +486,7 @@ exit 1
 		}
 
 		bRes := &ui.BatchCachedExecResult{}
-		bCmd := &batchCachedExecCmd{cfg: cfg, store: store, brew: brewEnv, targets: []ui.CachedUpgradeTarget{{Name: "jq", Kind: "formula"}}, res: bRes}
+		bCmd := &batchCachedExecCmd{cfg: cfg, store: store, appSys: sys, brew: brewEnv, targets: []ui.CachedUpgradeTarget{{Name: "jq", Kind: "formula"}}, res: bRes}
 		bCmd.SetStdout(&bytes.Buffer{})
 		_ = bCmd.Run()
 		if bRes.Err == nil || !strings.Contains(bRes.Err.Error(), "already running") {
@@ -755,7 +494,7 @@ exit 1
 		}
 
 		mRes := &ui.MigrateExecResult{OldPkg: "oldpkg", Replacement: "newpkg", Kind: "formula"}
-		mCmd := &migrateExecCmd{cfg: cfg, store: store, brew: brewEnv, oldPkg: "oldpkg", replacement: "newpkg", pkgKind: "formula", res: mRes}
+		mCmd := &migrateExecCmd{cfg: cfg, store: store, appSys: sys, brew: brewEnv, oldPkg: "oldpkg", replacement: "newpkg", pkgKind: "formula", res: mRes}
 		mCmd.SetStdout(&bytes.Buffer{})
 		_ = mCmd.Run()
 		if mRes.Err == nil || !strings.Contains(mRes.Err.Error(), "already running") {
@@ -787,7 +526,7 @@ exit 1
 
 		var reopened [][]string
 		alive := true
-		withStubAppOps(t, func(ops *appProcessOps) {
+		sys := newStubAppSystem(t, func(ops *stubAppOpts) {
 			ops.psTable = func(context.Context) (string, error) {
 				if alive {
 					return fmt.Sprintf("9301 1 501 %s/Contents/MacOS/VendorApp\n", appPath), nil
@@ -803,9 +542,10 @@ exit 1
 
 		o1 := adoptSingleCask(adoptCaskParams{
 			brew:        &providers.BrewEnv{Bin: brew403},
+			appSys:      sys,
 			target:      ui.AdoptTarget{AppName: "VendorApp", Cask: "vendor-app", Path: appPath, Outdated: true},
 			quitOpen:    true,
-			runningApps: map[string]bool{"vendorapp": true},
+			runningApps: automate.NewRunningSet("VendorApp"),
 			neutralDir:  t.TempDir(),
 			out:         &bytes.Buffer{},
 		})
@@ -821,9 +561,10 @@ exit 1
 		reopened = nil
 		o2 := adoptSingleCask(adoptCaskParams{
 			brew:        &providers.BrewEnv{Bin: brewUnknown},
+			appSys:      sys,
 			target:      ui.AdoptTarget{AppName: "VendorApp", Cask: "vendor-app", Path: appPath, Outdated: true},
 			quitOpen:    true,
-			runningApps: map[string]bool{"vendorapp": true},
+			runningApps: automate.NewRunningSet("VendorApp"),
 			neutralDir:  t.TempDir(),
 			out:         &bytes.Buffer{},
 		})
@@ -845,7 +586,7 @@ func TestDeferredBatchCachedAndCmdAdoptParity(t *testing.T) {
 
 	// 2. deferredUpgradeExecCmd & batchCachedExecCmd refuse brew on quit timeout AND surface triage.Summary on 403.
 	brewBin, callsLog := writeFakeBrew(t, "exit 0")
-	withStubAppOps(t, func(ops *appProcessOps) {
+	busySys := newStubAppSystem(t, func(ops *stubAppOpts) {
 		ops.pollTimeout = 10 * time.Millisecond
 		ops.pollInterval = 2 * time.Millisecond
 		ops.psTable = func(context.Context) (string, error) {
@@ -856,7 +597,7 @@ func TestDeferredBatchCachedAndCmdAdoptParity(t *testing.T) {
 	cfg.StateDir = t.TempDir()
 
 	dRes := &ui.DeferredUpgradeExecResult{AppName: "BusyApp", Cask: "busy-app", Kind: "cask"}
-	dCmd := &deferredUpgradeExecCmd{cfg: cfg, brew: &providers.BrewEnv{Bin: brewBin}, appName: "BusyApp", cask: "busy-app", pkgKind: "cask", res: dRes}
+	dCmd := &deferredUpgradeExecCmd{cfg: cfg, appSys: busySys, brew: &providers.BrewEnv{Bin: brewBin}, appName: "BusyApp", cask: "busy-app", pkgKind: "cask", res: dRes}
 	dCmd.SetStdin(strings.NewReader("\n"))
 	dCmd.SetStdout(&bytes.Buffer{})
 	_ = dCmd.Run()
@@ -865,7 +606,7 @@ func TestDeferredBatchCachedAndCmdAdoptParity(t *testing.T) {
 	}
 
 	bRes := &ui.BatchCachedExecResult{}
-	bCmd := &batchCachedExecCmd{cfg: cfg, brew: &providers.BrewEnv{Bin: brewBin}, targets: []ui.CachedUpgradeTarget{{AppName: "BusyApp", Name: "busy-app", Kind: "cask"}}, res: bRes}
+	bCmd := &batchCachedExecCmd{cfg: cfg, appSys: busySys, brew: &providers.BrewEnv{Bin: brewBin}, targets: []ui.CachedUpgradeTarget{{AppName: "BusyApp", Name: "busy-app", Kind: "cask"}}, res: bRes}
 	bCmd.SetStdin(strings.NewReader("\n"))
 	bCmd.SetStdout(&bytes.Buffer{})
 	_ = bCmd.Run()
@@ -878,9 +619,8 @@ func TestDeferredBatchCachedAndCmdAdoptParity(t *testing.T) {
 
 	// Triaged 403 error replaces raw "exit status 1" on deferredUpgradeExecCmd.
 	brew403, _ := writeFakeBrew(t, `echo "curl: (22) The requested URL returned error: 403" >&2; exit 1`)
-	withStubAppOps(t, nil)
 	d403 := &ui.DeferredUpgradeExecResult{AppName: "ClosedApp", Cask: "closed-app", Kind: "cask"}
-	dCmd403 := &deferredUpgradeExecCmd{cfg: cfg, brew: &providers.BrewEnv{Bin: brew403}, appName: "ClosedApp", cask: "closed-app", pkgKind: "cask", res: d403}
+	dCmd403 := &deferredUpgradeExecCmd{cfg: cfg, appSys: newStubAppSystem(t, nil), brew: &providers.BrewEnv{Bin: brew403}, appName: "ClosedApp", cask: "closed-app", pkgKind: "cask", res: d403}
 	dCmd403.SetStdin(strings.NewReader("\n"))
 	var d403Out bytes.Buffer
 	dCmd403.SetStdout(&d403Out)

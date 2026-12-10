@@ -175,7 +175,7 @@ func SyncStagedFromDeferred(ds *state.DaemonState, deferred []state.DeferredCask
 // UpdateStagedCasks evaluates app-quit hysteresis for all staged pure-.app casks.
 // An app must remain continuously closed for `graceMin` minutes (default 5m), or be closed while
 // `screenLocked == true`, before it becomes ready for silent APFS CoW apply.
-func UpdateStagedCasks(now time.Time, ds *state.DaemonState, runningApps map[string]bool, graceMin int, screenLocked bool) []state.StagedCask {
+func UpdateStagedCasks(now time.Time, ds *state.DaemonState, runningApps RunningSet, graceMin int, screenLocked bool) []state.StagedCask {
 	if ds == nil || len(ds.StagedCasks) == 0 {
 		return nil
 	}
@@ -201,11 +201,7 @@ func UpdateStagedCasks(now time.Time, ds *state.DaemonState, runningApps map[str
 			delete(ds.StagedCasks, tok)
 			continue
 		}
-		appKey := strings.ToLower(sc.AppName)
-		if !strings.HasSuffix(appKey, ".app") {
-			appKey += ".app"
-		}
-		if runningApps[appKey] {
+		if runningApps.IsRunning(sc.AppName) {
 			// App reopened -> reset hysteresis timer.
 			sc.ClosedSince = time.Time{}
 			ds.StagedCasks[tok] = sc
@@ -283,7 +279,7 @@ func ApplyStagedCask(
 	// Re-verify the app was not reopened mid-tick before replacing its bundle (closes TOCTOU window).
 	if r != nil {
 		ps := r.Run(ctx, runner.CmdSpec{Name: "/bin/ps", Args: []string{"-axo", "comm="}, Timeout: 3 * time.Second})
-		if ps.ExitCode == 0 && ParseRunningAppNames(ps.Output)[strings.ToLower(sc.AppName)] {
+		if ps.ExitCode == 0 && ParseRunningApps(ps.Output).IsRunning(sc.AppName) {
 			if ds != nil {
 				if cur, ok := ds.StagedCasks[sc.Token]; ok {
 					cur.ClosedSince = time.Time{}

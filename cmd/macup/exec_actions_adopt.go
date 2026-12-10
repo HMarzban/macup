@@ -5,12 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/HMarzban/macup/internal/automate"
@@ -21,317 +18,11 @@ import (
 	"github.com/HMarzban/macup/internal/ui"
 )
 
-type appProcessOps struct {
-	psComm       func(ctx context.Context) (string, error)
-	psTable      func(ctx context.Context) (string, error)
-	signalTerm   func(pid int) error
-	reopenCmd    func(args ...string) error
-	getUID       func() int
-	getPID       func() int
-	homeDir      func() (string, error)
-	pollTimeout  time.Duration
-	pollInterval time.Duration
-}
-
-func defaultAppProcessOps() appProcessOps {
-	return appProcessOps{
-		psComm: func(ctx context.Context) (string, error) {
-			out, err := exec.CommandContext(ctx, "/bin/ps", "-axo", "comm=").Output()
-			return string(out), err
-		},
-		psTable: func(ctx context.Context) (string, error) {
-			out, err := exec.CommandContext(ctx, "/bin/ps", "-axo", "pid=,ppid=,uid=,comm=").Output()
-			return string(out), err
-		},
-		signalTerm: func(pid int) error {
-			if pid <= 1 || pid == os.Getpid() {
-				return syscall.EPERM
-			}
-			return syscall.Kill(pid, syscall.SIGTERM)
-		},
-		reopenCmd: func(args ...string) error {
-			cmd := exec.Command("/usr/bin/open", args...)
-			if err := cmd.Start(); err != nil {
-				return err
-			}
-			go func() { _ = cmd.Wait() }()
-			return nil
-		},
-		getUID:       os.Getuid,
-		getPID:       os.Getpid,
-		homeDir:      os.UserHomeDir,
-		pollTimeout:  8 * time.Second,
-		pollInterval: 250 * time.Millisecond,
+func resolveAppSys(sys *automate.MacAppSystem, r runner.Runner) *automate.MacAppSystem {
+	if sys != nil {
+		return sys
 	}
-}
-
-var execAppOps = defaultAppProcessOps()
-
-// detectOpenAppSet runs `/bin/ps -axo comm=` (3s timeout) and returns lowercased
-// top-level `.app` bundle names WITHOUT the `.app` suffix (matching Tab 6 m.appsRunning),
-// automatically ignoring macOS app extensions (Contents/PlugIns/) and XPC services.
-func detectOpenAppSet() map[string]bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	out, err := execAppOps.psComm(ctx)
-	if err != nil {
-		return nil
-	}
-	raw := providers.ParseRunningAppsPS(out)
-	res := make(map[string]bool, len(raw))
-	for name := range raw {
-		key := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".app")
-		if key != "" {
-			res[key] = true
-		}
-	}
-	return res
-}
-
-// isCaskAppRunning checks whether a cask's app is running against a detectOpenAppSet map.
-// It checks appPath basename (without ".app"), then appName (without ".app"), and ONLY
-// falls back to the cask token when both appName and appPath are empty.
-func isCaskAppRunning(cask, appName, appPath string, running map[string]bool) bool {
-	if len(running) == 0 {
-		return false
-	}
-	normKey := func(s string) string {
-		s = strings.TrimSpace(s)
-		if s == "" {
-			return ""
-		}
-		return strings.TrimSuffix(strings.ToLower(s), ".app")
-	}
-	if p := strings.TrimSpace(appPath); p != "" {
-		base := filepath.Base(strings.TrimRight(p, "/"))
-		if strings.HasSuffix(strings.ToLower(base), ".app") {
-			if k := normKey(base); k != "" && running[k] {
-				return true
-			}
-		}
-	}
-	if k := normKey(appName); k != "" && running[k] {
-		return true
-	}
-	if strings.TrimSpace(appName) == "" && strings.TrimSpace(appPath) == "" {
-		ck := strings.ToLower(strings.TrimSpace(cask))
-		if ck != "" && (running[ck] || running[strings.ReplaceAll(ck, "-", " ")]) {
-			return true
-		}
-	}
-	return false
-}
-
-func isRealAppBundleDir(p string) bool {
-	info, err := os.Lstat(p)
-	return err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
-}
-
-func canonicalRealAppBundleDir(p string) string {
-	clean := filepath.Clean(p)
-	if !isRealAppBundleDir(clean) {
-		return ""
-	}
-	if realParent, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
-		clean = filepath.Join(realParent, filepath.Base(clean))
-	}
-	return clean
-}
-
-// resolveAppBundlePath returns a verified non-symlink `.app` directory path on disk
-// with any parent directory symlinks (e.g. /var -> /private/var or symlinked ~/Applications)
-// resolved so it always matches kernel `ps comm=` output.
-func resolveAppBundlePath(appName, appPath string) string {
-	if p := strings.TrimSpace(appPath); p != "" && !strings.ContainsRune(p, '\x00') {
-		clean := filepath.Clean(p)
-		if filepath.IsAbs(clean) && strings.HasSuffix(strings.ToLower(clean), ".app") && filepath.Base(clean) != ".app" {
-			if resolved := canonicalRealAppBundleDir(clean); resolved != "" {
-				return resolved
-			}
-		}
-	}
-	name := strings.TrimSpace(appName)
-	if name == "" || strings.HasPrefix(name, "-") || strings.ContainsAny(name, "/\\\x00") || strings.Contains(name, "..") {
-		return ""
-	}
-	bundle := name
-	if !strings.HasSuffix(strings.ToLower(bundle), ".app") {
-		bundle += ".app"
-	}
-	if strings.ToLower(bundle) == ".app" {
-		return ""
-	}
-	var candidates []string
-	if customDir := automate.ParseHomebrewCaskAppDir(os.Getenv("HOMEBREW_CASK_OPTS")); customDir != "" {
-		candidates = append(candidates, filepath.Join(customDir, bundle))
-	}
-	candidates = append(candidates, filepath.Join("/Applications", bundle))
-	if execAppOps.homeDir != nil {
-		if home, err := execAppOps.homeDir(); err == nil && strings.TrimSpace(home) != "" {
-			candidates = append(candidates, filepath.Join(home, "Applications", bundle))
-		}
-	}
-	for _, c := range candidates {
-		if resolved := canonicalRealAppBundleDir(c); resolved != "" {
-			return resolved
-		}
-	}
-	return ""
-}
-
-// resolveAdoptAppDir resolves an unmanaged app's canonical bundle path and returns an explicit
-// `--appdir=<dir>` flag whenever the bundle lives outside Homebrew's effective default appdir
-// (e.g. `~/Applications/Plex Media Server.app` or a depth-2 folder), preventing duplicate installs.
-func resolveAdoptAppDir(appName, appPath string) (resolvedBundle, appDirFlag string) {
-	resolvedBundle = resolveAppBundlePath(appName, appPath)
-	if resolvedBundle == "" {
-		return "", ""
-	}
-	dir := filepath.Dir(resolvedBundle)
-	defDir := automate.ParseHomebrewCaskAppDir(os.Getenv("HOMEBREW_CASK_OPTS"))
-	if defDir == "" {
-		defDir = "/Applications"
-	}
-	if realDef, err := filepath.EvalSymlinks(defDir); err == nil && realDef != "" {
-		defDir = filepath.Clean(realDef)
-	} else {
-		defDir = filepath.Clean(defDir)
-	}
-	if dir != defDir && filepath.IsAbs(dir) && !strings.ContainsRune(dir, '\x00') {
-		return resolvedBundle, "--appdir=" + dir
-	}
-	return resolvedBundle, ""
-}
-
-func isAncestorApp(mainPIDs, allPIDs []int, ancestors map[int]bool) bool {
-	for _, pid := range mainPIDs {
-		if ancestors[pid] {
-			return true
-		}
-	}
-	for _, pid := range allPIDs {
-		if ancestors[pid] {
-			return true
-		}
-	}
-	return false
-}
-
-// quitAppAndVerify cleanly asks a macOS app to quit using zero-TCC SIGTERM strictly to
-// UID-owned main bundle executables under Contents/MacOS/ (never SIGKILL and never our
-// own ancestor terminal/IDE), reading `/bin/ps -axo pid=,ppid=,uid=,comm=` in a single
-// snapshot and polling every 250ms up to 8s until all bundle processes exit.
-// Returns (didQuit, exited, reason): callers MUST refuse overwriting the bundle when !exited.
-func quitAppAndVerify(appName, appPath string, out io.Writer) (didQuit bool, exited bool, reason string) {
-	resolvedPath := resolveAppBundlePath(appName, appPath)
-	if resolvedPath == "" && strings.TrimSpace(appName) == "" {
-		return false, false, "still running after quit request — close it manually and retry"
-	}
-	readPS := func() ([]providers.PSProcess, error) {
-		if execAppOps.psTable == nil {
-			return nil, errors.New("process table unavailable")
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		raw, err := execAppOps.psTable(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return providers.ParsePSProcesses(raw), nil
-	}
-	procs, err := readPS()
-	if err != nil {
-		return false, false, "could not inspect running processes — close app manually and retry"
-	}
-	uid := execAppOps.getUID()
-	mainPIDs := providers.FilterAppPIDs(procs, uid, resolvedPath, appName, true)
-	allPIDs := providers.FilterAppPIDs(procs, uid, resolvedPath, appName, false)
-	if len(mainPIDs) == 0 {
-		if len(allPIDs) == 0 {
-			// Guard Squirrel/self-updater alternate paths (e.g. ~/Library/Application Support/discord/app-X/Discord.app)
-			// so a running instance outside /Applications is never falsely treated as closed.
-			if resolvedPath != "" && strings.TrimSpace(appName) != "" && len(providers.FilterAppPIDs(procs, uid, "", appName, false)) > 0 {
-				return false, false, "running from another path (e.g. self-updater) — close it manually and retry"
-			}
-			return false, true, ""
-		}
-		return false, false, "helper process still running — close app manually and retry"
-	}
-
-	selfPID := os.Getpid()
-	if execAppOps.getPID != nil {
-		selfPID = execAppOps.getPID()
-	}
-	ancestors := providers.AncestorPIDs(procs, selfPID)
-	if isAncestorApp(mainPIDs, allPIDs, ancestors) {
-		return false, false, "cannot quit current terminal/host app — close it from another terminal and retry"
-	}
-
-	if out != nil {
-		safeApp := runner.CleanActivityLine(strings.TrimSpace(appName))
-		if safeApp == "" && resolvedPath != "" {
-			safeApp = runner.CleanActivityLine(strings.TrimSuffix(filepath.Base(resolvedPath), ".app"))
-		}
-		if safeApp != "" {
-			_, _ = fmt.Fprintf(out, "==> Quitting %s cleanly…\n", safeApp)
-		}
-	}
-
-	sentAny := false
-	for _, pid := range mainPIDs {
-		if pid <= 1 || ancestors[pid] {
-			continue
-		}
-		if serr := execAppOps.signalTerm(pid); serr == nil || errors.Is(serr, syscall.ESRCH) {
-			sentAny = true
-		}
-	}
-	if !sentAny {
-		if postProcs, perr := readPS(); perr == nil && len(providers.FilterAppPIDs(postProcs, uid, resolvedPath, appName, false)) == 0 {
-			return false, true, ""
-		}
-		return false, false, "still running after quit request — close it manually and retry"
-	}
-
-	timeout := execAppOps.pollTimeout
-	if timeout <= 0 {
-		timeout = 8 * time.Second
-	}
-	interval := execAppOps.pollInterval
-	if interval <= 0 {
-		interval = 250 * time.Millisecond
-	}
-	deadline := time.Now().Add(timeout)
-	for {
-		if postProcs, perr := readPS(); perr == nil {
-			if len(providers.FilterAppPIDs(postProcs, uid, resolvedPath, appName, false)) == 0 {
-				return true, true, ""
-			}
-		}
-		rem := time.Until(deadline)
-		if rem <= 0 {
-			return true, false, "still running after quit request — close it manually and retry"
-		}
-		sleep := interval
-		if rem < sleep {
-			sleep = rem
-		}
-		time.Sleep(sleep)
-	}
-}
-
-// reopenAppDetached relaunches a macOS app in the background without blocking or
-// allowing leading-`-` flag injection into `/usr/bin/open`.
-func reopenAppDetached(appName, appPath string) {
-	if resolved := resolveAppBundlePath(appName, appPath); resolved != "" {
-		_ = execAppOps.reopenCmd("-g", "--", resolved)
-		return
-	}
-	name := strings.TrimSpace(appName)
-	if name == "" || strings.HasPrefix(name, "-") || strings.ContainsAny(name, "/\x00") {
-		return
-	}
-	_ = execAppOps.reopenCmd("-g", "-a", name)
+	return automate.DefaultMacAppSystem(r)
 }
 
 func exitCodeFromErr(err error) int {
@@ -363,11 +54,12 @@ type adoptCaskParams struct {
 	brew            *providers.BrewEnv
 	store           *state.Store
 	execRunner      runner.Runner
+	appSys          *automate.MacAppSystem  // optional; defaults to automate.DefaultMacAppSystem(execRunner)
 	catalog         *providers.Brew7Catalog // optional test override; defaults to providers.LoadBrew7Catalog()
 	target          ui.AdoptTarget
 	forceAll        bool
 	quitOpen        bool
-	runningApps     map[string]bool
+	runningApps     automate.RunningSet
 	neutralDir      string
 	stdin           io.Reader
 	out             io.Writer
@@ -381,6 +73,7 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 	if out == nil {
 		out = io.Discard
 	}
+	appSys := resolveAppSys(p.appSys, p.execRunner)
 	displayName := runner.CleanActivityLine(strings.TrimSpace(t.AppName))
 	if displayName == "" {
 		displayName = runner.CleanActivityLine(t.Cask)
@@ -392,7 +85,7 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 		return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusFailed, Reason: reason}
 	}
 
-	resolvedPath, appDirFlag := resolveAdoptAppDir(t.AppName, t.Path)
+	resolvedPath, appDirFlag := appSys.ResolveAdoptAppDir(t.AppName, t.Path)
 
 	// 1b. Refuse adopting/replacing when on-disk bundle filename or CFBundleIdentifier contradicts
 	// the Homebrew cask metadata (prevents wrong-app overwrites like Telegram Desktop -> telegram
@@ -408,7 +101,7 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 	}
 
 	// 2-3. Detect running state and determine whether --force is required.
-	open := isCaskAppRunning(t.Cask, t.AppName, t.Path, p.runningApps)
+	open := p.runningApps.IsCaskRunning(t.Cask, t.AppName, t.Path)
 	wantForce := p.forceAll || t.Outdated
 
 	// 4. Refuse overwriting a running app unless quitOpen is approved and verified.
@@ -419,7 +112,7 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 			return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusSkippedOpen, Reason: noQuitReason}, false
 		}
 		var quitReason string
-		didQuit, exited, quitReason = quitAppAndVerify(t.AppName, t.Path, out)
+		didQuit, exited, quitReason = appSys.QuitAndVerify(context.Background(), t.AppName, t.Path, out)
 		if !exited {
 			if quitReason == "" {
 				quitReason = "still running after quit request — close it manually and retry"
@@ -443,13 +136,13 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 	}
 
 	reopenIfIntact := func() {
-		postPath := resolveAppBundlePath(t.AppName, resolvedPath)
+		postPath, _ := appSys.ResolveBundle("", "", t.AppName, resolvedPath, "")
 		if postPath == "" {
-			postPath = resolveAppBundlePath(t.AppName, t.Path)
+			postPath, _ = appSys.ResolveBundle("", "", t.AppName, t.Path, "")
 		}
 		if didQuit && exited && postPath != "" {
 			_, _ = fmt.Fprintf(out, "==> Reopening %s in background…\n", displayName)
-			reopenAppDetached(t.AppName, postPath)
+			appSys.ReopenDetached(t.AppName, postPath)
 		}
 	}
 
@@ -496,8 +189,8 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 		}
 		// Re-check live running state so an app launched during --adopt isn't overwritten live by --force.
 		if !open {
-			liveOpen := detectOpenAppSet()
-			open = isCaskAppRunning(t.Cask, t.AppName, resolvedPath, liveOpen)
+			liveOpen := appSys.DetectRunningApps(context.Background())
+			open = liveOpen.IsCaskRunning(t.Cask, t.AppName, resolvedPath)
 		}
 		if open {
 			if o, ok := ensureQuit("older version installed while open — quit & update to adopt"); !ok {
@@ -526,9 +219,9 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 
 	// 8. Success path: refresh LaunchServices, verify signature/Gatekeeper on --force replace,
 	// invalidate cached plan, and reopen if we quit it.
-	postPath := resolveAppBundlePath(t.AppName, resolvedPath)
+	postPath, _ := appSys.ResolveBundle("", "", t.AppName, resolvedPath, "")
 	if postPath == "" {
-		postPath = resolveAppBundlePath(t.AppName, t.Path)
+		postPath, _ = appSys.ResolveBundle("", "", t.AppName, t.Path, "")
 	}
 	if usedForce && postPath != "" && p.execRunner != nil {
 		vctx, vcancel := context.WithTimeout(context.Background(), 35*time.Second)
@@ -549,7 +242,7 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 	}
 	if didQuit && exited && postPath != "" {
 		_, _ = fmt.Fprintf(out, "==> Reopening %s in background…\n", displayName)
-		reopenAppDetached(t.AppName, postPath)
+		appSys.ReopenDetached(t.AppName, postPath)
 	}
 	_, _ = fmt.Fprintf(out, "✔ %s approved into Homebrew Cask (future macup runs will auto-update it)\n", displayName)
 	if usedForce {
@@ -595,6 +288,7 @@ type batchAdoptExecCmd struct {
 	cfg        *config.Config
 	store      *state.Store
 	execRunner *runner.ExecRunner
+	appSys     *automate.MacAppSystem
 	brew       *providers.BrewEnv
 	sudoMgr    *runner.SudoManager
 	targets    []ui.AdoptTarget
@@ -607,7 +301,8 @@ func (b *batchAdoptExecCmd) Run() error {
 	if b.res == nil {
 		b.res = &ui.BatchAdoptExecResult{}
 	}
-	defer func() { b.res.RunningApps = detectOpenAppSet() }()
+	appSys := resolveAppSys(b.appSys, b.execRunner)
+	defer func() { b.res.RunningApps = appSys.DetectRunningApps(context.Background()).RawKeys() }()
 
 	out := b.outWriter()
 	if b.brew == nil {
@@ -631,11 +326,12 @@ func (b *batchAdoptExecCmd) Run() error {
 
 	for _, t := range b.targets {
 		// Refresh running apps per cask (~5ms) to avoid mid-batch TOCTOU if user opens an app.
-		runningApps := detectOpenAppSet()
+		runningApps := appSys.DetectRunningApps(context.Background())
 		outcome := adoptSingleCask(adoptCaskParams{
 			brew:        b.brew,
 			store:       b.store,
 			execRunner:  b.execRunner,
+			appSys:      appSys,
 			target:      t,
 			forceAll:    b.forceAll,
 			quitOpen:    b.quitOpen,
@@ -664,6 +360,7 @@ type adoptExecCmd struct {
 	cfg        *config.Config
 	store      *state.Store
 	execRunner *runner.ExecRunner
+	appSys     *automate.MacAppSystem
 	brew       *providers.BrewEnv
 	sudoMgr    *runner.SudoManager
 	appName    string
@@ -678,7 +375,8 @@ func (a *adoptExecCmd) Run() error {
 	if a.res == nil {
 		a.res = &ui.AdoptExecResult{AppName: a.appName, Cask: a.cask}
 	}
-	defer func() { a.res.RunningApps = detectOpenAppSet() }()
+	appSys := resolveAppSys(a.appSys, a.execRunner)
+	defer func() { a.res.RunningApps = appSys.DetectRunningApps(context.Background()).RawKeys() }()
 
 	out := a.outWriter()
 	if a.brew == nil {
@@ -694,12 +392,13 @@ func (a *adoptExecCmd) Run() error {
 	}
 	defer sess.cleanup()
 
-	runningApps := detectOpenAppSet()
+	runningApps := appSys.DetectRunningApps(context.Background())
 	var versionMismatch bool
 	outcome := adoptSingleCask(adoptCaskParams{
 		brew:            a.brew,
 		store:           a.store,
 		execRunner:      a.execRunner,
+		appSys:          appSys,
 		target:          ui.AdoptTarget{AppName: a.appName, Cask: a.cask, Path: a.appPath},
 		forceAll:        a.force,
 		quitOpen:        a.quitOpen,

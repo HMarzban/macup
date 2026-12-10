@@ -121,7 +121,9 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 			}
 			return providers.ScanUnmanagedApps(context.Background(), execRunner, cfg, brew, cfg.CheckSparkleUpdates)
 		},
-		DetectRunningApps: detectOpenAppSet,
+		DetectRunningApps: func() map[string]bool {
+			return automate.DefaultMacAppSystem(execRunner).DetectRunningApps(context.Background()).RawKeys()
+		},
 		LoadHistory: func() []*state.RunRecord {
 			return store.LoadRecentRuns(0)
 		},
@@ -256,6 +258,7 @@ type brewUpgradeParams struct {
 	cfg        *config.Config
 	store      *state.Store
 	execRunner runner.Runner
+	appSys     *automate.MacAppSystem
 	brew       *providers.BrewEnv
 	neutralDir string
 	env        []string
@@ -300,27 +303,20 @@ func upgradeManagedFormula(p brewUpgradeParams, name string) error {
 	return nil
 }
 
-func trimAppSuffix(name string) string {
-	s := strings.TrimSpace(name)
-	if strings.HasSuffix(strings.ToLower(s), ".app") {
-		return s[:len(s)-4]
-	}
-	return s
-}
-
 func upgradeManagedCask(p brewUpgradeParams, cask, appName string) error {
+	appSys := resolveAppSys(p.appSys, p.execRunner)
 	short := brewShortToken(cask)
 	cat := providers.LoadBrew7Catalog()
-	resolvedAppName := trimAppSuffix(appName)
+	resolvedAppName := automate.TrimAppSuffix(appName)
 	if resolvedAppName == "" && p.brew != nil {
-		resolvedAppName = trimAppSuffix(providers.FirstCaskAppName(cat, p.brew, short))
+		resolvedAppName = automate.TrimAppSuffix(providers.FirstCaskAppName(cat, p.brew, short))
 	}
 	var appPath string
 	if resolvedAppName != "" && p.brew != nil {
 		_, appPath = automate.ResolveInstalledCaskPath(p.brew.Prefix, short, resolvedAppName+".app", "")
 	}
 	if appPath == "" && resolvedAppName != "" {
-		appPath = resolveAppBundlePath(resolvedAppName, "")
+		appPath, _ = appSys.ResolveBundle("", "", resolvedAppName, "", "")
 	}
 	if idErr := providers.ValidateCaskBundleIdentity(cat, cask, appPath); idErr != nil {
 		if p.store != nil {
@@ -363,7 +359,7 @@ func upgradeManagedCask(p brewUpgradeParams, cask, appName string) error {
 	safeApp := runner.CleanActivityLine(resolvedAppName)
 	if safeApp != "" {
 		var quitReason string
-		didQuit, exited, quitReason = quitAppAndVerify(resolvedAppName, appPath, p.out)
+		didQuit, exited, quitReason = appSys.QuitAndVerify(context.Background(), resolvedAppName, appPath, p.out)
 		if !exited {
 			if quitReason == "" {
 				quitReason = "still running after quit request — close it manually and retry"
@@ -414,9 +410,11 @@ func upgradeManagedCask(p brewUpgradeParams, cask, appName string) error {
 		}
 	}
 	if err != nil {
-		if didQuit && exited && isPreInstallBrewTag(triage.Tag) && resolveAppBundlePath(resolvedAppName, appPath) != "" {
-			_, _ = fmt.Fprintf(p.out, "==> Reopening %s in background…\n", safeApp)
-			reopenAppDetached(resolvedAppName, appPath)
+		if didQuit && exited && isPreInstallBrewTag(triage.Tag) {
+			if _, ok := appSys.ResolveBundle("", "", resolvedAppName, appPath, ""); ok {
+				_, _ = fmt.Fprintf(p.out, "==> Reopening %s in background…\n", safeApp)
+				appSys.ReopenDetached(resolvedAppName, appPath)
+			}
 		}
 		return errors.New(reason)
 	}
@@ -437,7 +435,7 @@ func upgradeManagedCask(p brewUpgradeParams, cask, appName string) error {
 	}
 	if didQuit && exited && safeApp != "" {
 		_, _ = fmt.Fprintf(p.out, "==> Reopening %s in background…\n", safeApp)
-		reopenAppDetached(resolvedAppName, postPath)
+		appSys.ReopenDetached(resolvedAppName, postPath)
 	}
 	return nil
 }
@@ -697,6 +695,7 @@ type deferredUpgradeExecCmd struct {
 	cfg        *config.Config
 	store      *state.Store
 	execRunner *runner.ExecRunner
+	appSys     *automate.MacAppSystem
 	brew       *providers.BrewEnv
 	sudoMgr    *runner.SudoManager
 	appName    string
@@ -732,6 +731,7 @@ func (d *deferredUpgradeExecCmd) Run() error {
 		cfg:        d.cfg,
 		store:      d.store,
 		execRunner: d.execRunner,
+		appSys:     d.appSys,
 		brew:       d.brew,
 		neutralDir: neutralDir,
 		env:        buildBrewActionEnv(d.cfg, d.execRunner, d.sudoMgr, out),

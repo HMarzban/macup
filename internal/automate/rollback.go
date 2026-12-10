@@ -2,7 +2,6 @@ package automate
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -358,191 +357,6 @@ func atomicRelinkOpt(brewPrefix, name, ver string) error {
 	return nil
 }
 
-// ParseHomebrewCaskAppDir extracts an explicit --appdir value from HOMEBREW_CASK_OPTS,
-// properly honoring single- and double-quoted paths containing spaces.
-func ParseHomebrewCaskAppDir(caskOpts string) string {
-	fields := splitShellWords(caskOpts)
-	for i := 0; i < len(fields); i++ {
-		f := fields[i]
-		if v, ok := strings.CutPrefix(f, "--appdir="); ok {
-			return expandHomePath(strings.Trim(v, `"'`))
-		}
-		if f == "--appdir" && i+1 < len(fields) {
-			return expandHomePath(strings.Trim(fields[i+1], `"'`))
-		}
-	}
-	return ""
-}
-
-func splitShellWords(s string) []string {
-	var out []string
-	var cur strings.Builder
-	var quote rune
-	inTok := false
-	for _, r := range s {
-		switch {
-		case quote != 0:
-			if r == quote {
-				quote = 0
-			} else {
-				cur.WriteRune(r)
-			}
-		case r == '"' || r == '\'':
-			quote = r
-			inTok = true
-		case r == ' ' || r == '\t' || r == '\n':
-			if inTok {
-				out = append(out, cur.String())
-				cur.Reset()
-				inTok = false
-			}
-		default:
-			cur.WriteRune(r)
-			inTok = true
-		}
-	}
-	if inTok {
-		out = append(out, cur.String())
-	}
-	return out
-}
-
-func expandHomePath(p string) string {
-	p = strings.TrimSpace(p)
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			return filepath.Join(home, strings.TrimPrefix(p, "~"))
-		}
-	}
-	return p
-}
-
-// ResolveCaskAppPath finds the actual installation directory and path for a cask's .app bundle
-// across explicit appDir, HOMEBREW_CASK_OPTS --appdir, /Applications, and ~/Applications
-// (including depth-2 non-symlink subdirectories such as /Applications/Utilities/).
-func ResolveCaskAppPath(appName, explicitAppDir string) (appDir, appPath string) {
-	appName = strings.TrimSpace(appName)
-	if !isSafePathComponent(appName) {
-		return "", ""
-	}
-	var dirs []string
-	addDir := func(d string) {
-		d = expandHomePath(d)
-		if d == "" {
-			return
-		}
-		for _, ex := range dirs {
-			if ex == d {
-				return
-			}
-		}
-		dirs = append(dirs, d)
-	}
-	addDir(explicitAppDir)
-	addDir(ParseHomebrewCaskAppDir(os.Getenv("HOMEBREW_CASK_OPTS")))
-	addDir("/Applications")
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		addDir(filepath.Join(home, "Applications"))
-	}
-	for _, d := range dirs {
-		cand := filepath.Join(d, appName)
-		if info, err := os.Lstat(cand); err == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
-			return d, cand
-		}
-		entries, err := os.ReadDir(d)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if !e.IsDir() || e.Type()&os.ModeSymlink != 0 || strings.HasPrefix(e.Name(), ".") || strings.HasSuffix(strings.ToLower(e.Name()), ".app") {
-				continue
-			}
-			subDir := filepath.Join(d, e.Name())
-			subCand := filepath.Join(subDir, appName)
-			if info, serr := os.Lstat(subCand); serr == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
-				return subDir, subCand
-			}
-		}
-	}
-	if len(dirs) > 0 {
-		return dirs[0], filepath.Join(dirs[0], appName)
-	}
-	return "/Applications", filepath.Join("/Applications", appName)
-}
-
-// ResolveInstalledCaskPath resolves an installed Homebrew cask's actual on-disk .app bundle
-// using Homebrew's authoritative Caskroom symlink and `.metadata/config.json` (`explicit.appdir` /
-// `default.appdir`) before falling back to ResolveCaskAppPath.
-func ResolveInstalledCaskPath(brewPrefix, token, appName, explicitAppDir string) (appDir, appPath string) {
-	if brewPrefix != "" && isSafePathComponent(token) && isSafePathComponent(appName) {
-		caskRoot := filepath.Join(brewPrefix, "Caskroom", token)
-		// 1. Authoritative Caskroom/<token>/<ver>/<appName> symlink -> actual .app path.
-		if matches, _ := filepath.Glob(filepath.Join(caskRoot, "*", appName)); len(matches) > 0 {
-			for _, m := range matches {
-				if target, err := os.Readlink(m); err == nil && target != "" {
-					if !filepath.IsAbs(target) {
-						target = filepath.Clean(filepath.Join(filepath.Dir(m), target))
-					} else {
-						target = filepath.Clean(target)
-					}
-					if info, serr := os.Lstat(target); serr == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
-						return filepath.Dir(target), target
-					}
-				}
-			}
-		}
-		// 2. Per-cask persisted appdir in Caskroom/<token>/.metadata/config.json.
-		if explicitAppDir == "" {
-			if cfgDir := readCaskMetadataAppDir(filepath.Join(caskRoot, ".metadata", "config.json")); cfgDir != "" {
-				explicitAppDir = cfgDir
-			}
-		}
-	}
-	return ResolveCaskAppPath(appName, explicitAppDir)
-}
-
-func readCaskMetadataAppDir(configPath string) string {
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		return ""
-	}
-	var parsed struct {
-		Explicit map[string]string `json:"explicit"`
-		Default  map[string]string `json:"default"`
-	}
-	if json.Unmarshal(data, &parsed) != nil {
-		return ""
-	}
-	if v := strings.TrimSpace(parsed.Explicit["appdir"]); v != "" {
-		return expandHomePath(v)
-	}
-	if v := strings.TrimSpace(parsed.Default["appdir"]); v != "" {
-		return expandHomePath(v)
-	}
-	return ""
-}
-
-// RefreshLaunchServices re-registers an updated or restored .app bundle with macOS
-// LaunchServices (`lsregister -f`) so Finder, Spotlight, and open(1) see the new bundle cleanly.
-func RefreshLaunchServices(ctx context.Context, r runner.Runner, appPath string) {
-	appPath = filepath.Clean(strings.TrimSpace(appPath))
-	if r == nil || !filepath.IsAbs(appPath) || strings.HasPrefix(appPath, "-") || !strings.HasSuffix(strings.ToLower(appPath), ".app") {
-		return
-	}
-	info, err := os.Lstat(appPath)
-	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return
-	}
-	if _, err := os.Stat(lsRegisterBin); err != nil {
-		return
-	}
-	_ = r.Run(ctx, runner.CmdSpec{
-		Name:    lsRegisterBin,
-		Args:    []string{"-f", appPath},
-		Timeout: 5 * time.Second,
-	})
-}
-
 // IsCaskSafeForCoWBackup verifies (read-only) that appPath is a real (non-symlink),
 // user-writable .app bundle living on the same writable local APFS volume as rollbacksDir
 // so `/bin/cp -cRp` clones via clonefile(2) with zero disk blocks.
@@ -686,8 +500,7 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 
 	if !forceIfRunning && r != nil {
 		ps := r.Run(ctx, runner.CmdSpec{Name: "/bin/ps", Args: []string{"-axo", "comm="}, Timeout: 3 * time.Second})
-		running := ParseRunningAppNames(ps.Output)
-		if running[strings.ToLower(rec.AppName)] {
+		if ParseRunningApps(ps.Output).IsRunning(rec.AppName) {
 			return fmt.Errorf("%s is currently running; quit it before rolling back", rec.AppName)
 		}
 	}

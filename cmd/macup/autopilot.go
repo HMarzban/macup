@@ -231,7 +231,7 @@ func collectCachedTargetsFromStore(store *state.Store, brew *providers.BrewEnv) 
 	}
 	if ds, _ := store.LoadDaemonState(); ds != nil {
 		for _, sc := range ds.StagedCasks {
-			add("cask", sc.Token, trimAppSuffix(sc.AppName))
+			add("cask", sc.Token, automate.TrimAppSuffix(sc.AppName))
 		}
 	}
 	keys := make([]string, 0, len(byKey))
