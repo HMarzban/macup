@@ -353,8 +353,7 @@ func cmdSettings(cfg *config.Config, fl cliFlags) int {
 	}
 
 	execRunner := runner.NewExecRunner(nil)
-	sm := ui.NewSettingsModel(cur, theme, true, nil)
-	sm.SetSaveWithNotice(func(next ui.AppSettings) (string, error) {
+	sm := ui.NewSettingsModel(cur, theme, true, func(next ui.AppSettings) (string, error) {
 		return saveAppSettingsAndSync(context.Background(), execRunner, cfg, next)
 	})
 	prog := tea.NewProgram(sm, tea.WithAltScreen(), tea.WithMouseCellMotion())

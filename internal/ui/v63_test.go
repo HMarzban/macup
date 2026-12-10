@@ -327,8 +327,8 @@ func TestV63ReleaseNotesModalLifecycleCancelStaleGuardAndScroll(t *testing.T) {
 	// Press 'n' -> opens modal in loading state & launches async cmd.
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
 	m = next.(ReportModel)
-	if !m.notes.open || !m.notes.loading || m.notes.reqID != 1 {
-		t.Fatalf("expected open loading modal reqID=1, got open=%v loading=%v reqID=%d", m.notes.open, m.notes.loading, m.notes.reqID)
+	if m.overlay != overlayNotes || !m.notes.loading || m.notes.reqID != 1 {
+		t.Fatalf("expected open loading modal reqID=1, got overlay=%v loading=%v reqID=%d", m.overlay, m.notes.loading, m.notes.reqID)
 	}
 	if cmd == nil {
 		t.Fatal("expected non-nil batch cmd on opening modal")
@@ -350,7 +350,7 @@ func TestV63ReleaseNotesModalLifecycleCancelStaleGuardAndScroll(t *testing.T) {
 	time.Sleep(15 * time.Millisecond)
 	next2, _ := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m = next2.(ReportModel)
-	if m.notes.open {
+	if m.overlay == overlayNotes {
 		t.Fatal("expected Esc to close notes modal")
 	}
 	select {
@@ -412,8 +412,8 @@ func TestV63ReleaseNotesModalLifecycleCancelStaleGuardAndScroll(t *testing.T) {
 	}
 	next7, _ := m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: 5, Y: 1})
 	m = next7.(ReportModel)
-	if !m.notes.open || m.activeTab != tabChanges {
-		t.Fatalf("background mouse click leaked through notes modal: open=%v tab=%v", m.notes.open, m.activeTab)
+	if m.overlay != overlayNotes || m.activeTab != tabChanges {
+		t.Fatalf("background mouse click leaked through notes modal: overlay=%v tab=%v", m.overlay, m.activeTab)
 	}
 
 	// Offline state shows [r] retry and pressing 'r' starts reqID=3.
@@ -459,8 +459,8 @@ func TestV63ZeroKeyCollisionsAndSmartContextAwareFooters(t *testing.T) {
 	m.recomputeLogMatches()
 	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
 	m = next.(ReportModel)
-	if m.notes.open || m.logCurMatch != 1 {
-		t.Fatalf("Tab 5 'n' must navigate log matches without opening notes modal: open=%v curMatch=%d", m.notes.open, m.logCurMatch)
+	if m.overlay == overlayNotes || m.logCurMatch != 1 {
+		t.Fatalf("Tab 5 'n' must navigate log matches without opening notes modal: overlay=%v curMatch=%d", m.overlay, m.logCurMatch)
 	}
 
 	// Global 'c' stays Copy Markdown (never opens release notes)!
@@ -468,8 +468,8 @@ func TestV63ZeroKeyCollisionsAndSmartContextAwareFooters(t *testing.T) {
 	m.chgCursor = 1
 	nextC, cmdC := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
 	m = nextC.(ReportModel)
-	if m.notes.open || cmdC == nil {
-		t.Fatalf("global 'c' must copy markdown, not open notes modal: open=%v cmd=%v", m.notes.open, cmdC != nil)
+	if m.overlay == overlayNotes || cmdC == nil {
+		t.Fatalf("global 'c' must copy markdown, not open notes modal: overlay=%v cmd=%v", m.overlay, cmdC != nil)
 	}
 
 	// Context-aware footer checks:

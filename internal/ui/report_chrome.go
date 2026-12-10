@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -335,91 +334,8 @@ func (m ReportModel) renderBottomBar(w int) string {
 	kha := func(k, l string) string { return m.theme.RenderKeyHint(k, l, true) }
 
 	// Overlay-specific keycap footers so bottom bar NEVER shows stale tab hints!
-	if m.showArcade {
-		return m.arcade.RenderFooter(m.theme, "back to report", w)
-	}
-	if m.showSettings {
-		right := kh("Esc", "close")
-		hints := []string{kh("↑/↓", "nav")}
-		if m.settingsMod.cursor >= 0 && m.settingsMod.cursor < len(m.settingsMod.rows) && m.settingsMod.rows[m.settingsMod.cursor].id != "font_info" {
-			hints = append(hints, kh("←/→ Space", "change"))
-		}
-		if m.settingsMod.dirty {
-			hints = append(hints, kha("s", "save config.toml"))
-		} else {
-			hints = append(hints, kh("s", "save"))
-		}
-		hints = append(hints, kh("r", "defaults"))
-		left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
-		return RenderShellFooter(m.theme, left, right, w)
-	}
-	if m.showAutopilot {
-		right := kh("Esc", "close")
-		snap := m.autopilotMod.Snapshot()
-		pauseLbl := "pause"
-		if snap.Paused {
-			pauseLbl = "resume"
-		}
-		hints := []string{kha("m/←→", "mode")}
-		if config.NormalizeScheduleMode(snap.Mode) != "off" {
-			hints = append(hints, kh("p", pauseLbl), kh("r", "run now"))
-		}
-		hints = append(hints, kh("g", "guards"))
-		if len(snap.Staged) > 0 || m.digest.CachedReadyCount > 0 {
-			hints = append(hints, kha("U", "flush"))
-		}
-		hints = append(hints, kh("S", "settings"))
-		if m.actions.LoadRollbacks != nil {
-			hints = append(hints, kh("b", "rollbacks"))
-		}
-		left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
-		return RenderShellFooter(m.theme, left, right, w)
-	}
-	if m.notes.open {
-		return m.renderNotesFooter(w)
-	}
-	if m.showRollback {
-		right := kh("Esc", "close")
-		recs := m.filteredRollbacks()
-		var hints []string
-		if len(recs) > 0 {
-			hints = append(hints, kh("↑/↓", "select"), kha("Enter", "rollback"))
-			if m.actions.ClearQuarantine != nil && m.rollbackCur >= 0 && m.rollbackCur < len(recs) {
-				if _, isQ := m.isRollbackQuarantined(recs[m.rollbackCur]); isQ {
-					hints = append(hints, kh("u", "un-quarantine"))
-				}
-			}
-		}
-		if m.rollbackFilter != "" {
-			hints = append(hints, kh("a", "show all"))
-		}
-		left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
-		return RenderShellFooter(m.theme, left, right, w)
-	}
-	if m.showPalette {
-		right := kh("Esc", "close")
-		left := FitKeyHints([]string{kh("↑/↓", "select"), kha("Enter", "run command"), kh("type", "fuzzy filter")}, w-lipgloss.Width(right)-3)
-		return RenderShellFooter(m.theme, left, right, w)
-	}
-	if m.showDoctor {
-		right := kh("Esc", "return")
-		hints := []string{kh("↑/↓", "scroll")}
-		if m.actions.RunDoctor != nil {
-			hints = append(hints, kh("r", "re-run"))
-		}
-		for _, c := range m.doctorRep.Checks {
-			if c.Fix != "" && c.Status != state.StatusOK {
-				hints = append(hints, kh("y", "copy fix"))
-				break
-			}
-		}
-		left := FitKeyHints(hints, w-lipgloss.Width(right)-3)
-		return RenderShellFooter(m.theme, left, right, w)
-	}
-	if m.showHelp {
-		right := kh("Esc", "close")
-		left := FitKeyHints([]string{kh("↑/↓", "scroll"), kh("?", "toggle")}, w-lipgloss.Width(right)-3)
-		return RenderShellFooter(m.theme, left, right, w)
+	if ovFooter, ok := m.renderOverlayFooter(w); ok {
+		return ovFooter
 	}
 
 	if m.confirm.kind != confirmNone {
@@ -469,7 +385,7 @@ func (m ReportModel) renderBottomBar(w int) string {
 		if primary, _, netOnly := m.retryTargets(); len(primary) > 0 && m.actions.BuildRetryExec != nil {
 			hints = append(hints, retryHint(primary, netOnly))
 		}
-		if m.autopilotSnap != nil || m.actions.LoadAutopilot != nil {
+		if m.autopilotSnap != nil || m.actions.Autopilot.Refresh != nil {
 			hints = append(hints, kh("P", "autopilot"))
 		}
 		if m.actions.CanRelaunch {
@@ -534,74 +450,43 @@ func (m ReportModel) renderBottomBar(w int) string {
 			hints = append(hints, kh("↑/↓", "nav"))
 			if m.attnCursor >= 0 && m.attnCursor < len(items) {
 				it := items[m.attnCursor]
-				addedRollback := false
-				addedCopy := false
-				if !it.Resolved {
-					switch {
-					case it.TeamIDMismatch && it.AutoRolledBack && m.actions.LoadRollbacks != nil:
-						hints = append(hints, kha("b", "rollback"))
-						addedRollback = true
-						if it.StepID != "" && m.actions.BuildRetryExec != nil {
-							hints = append(hints, kh("r", m.retryVerb()))
+				plan := m.planForAttentionItem(it)
+				enabled := plan.Enabled()
+				batchInserted := false
+				appendBatchHints := func() {
+					if batchInserted {
+						return
+					}
+					batchInserted = true
+					if m.digest.CachedReadyCount >= 2 {
+						hints = append(hints, kha("U", fmt.Sprintf("apply %d", m.digest.CachedReadyCount)))
+					}
+					if primary, _, netOnly := m.retryTargets(); len(primary) > 0 && m.actions.BuildRetryExec != nil {
+						soleFocused := len(primary) == 1 && !it.Resolved &&
+							(it.Kind == AttnFail || it.Kind == AttnWarn) && it.StepID == primary[0]
+						if len(primary) >= 2 || !soleFocused {
+							hints = append(hints, retryHint(primary, netOnly))
 						}
-					case it.Kind == AttnDeferred && it.BundleIDMismatch:
-						if len(it.FixCommands) > 0 {
-							hints = append(hints, kha("y", "copy unlink"))
-							addedCopy = true
-						}
-					case it.Kind == AttnDeferred && it.Replacement != "" && !it.MDMManaged:
-						hints = append(hints, kha("m", "migrate"))
-					case it.canDirectUpgrade():
-						hints = append(hints, kha("u", "upgrade"))
-					case it.Kind == AttnSparkle && it.HomebrewCask != "":
-						hints = append(hints, kha("a", "adopt"))
-					case it.Kind == AttnMacOS && it.AdvisoryOnly && it.AdvisoryURL != "":
-						hints = append(hints, kha("o", "advisory"))
-					case it.Kind == AttnMacOS || (it.Kind == AttnSparkle && it.DownloadURL != ""):
-						hints = append(hints, kha("o", "open"))
-					case it.AutoRolledBack && m.actions.LoadRollbacks != nil:
-						hints = append(hints, kha("b", "rollback"))
-						addedRollback = true
-					case it.StepID != "" && m.actions.BuildRetryExec != nil:
-						hints = append(hints, kha("r", m.retryVerb()))
 					}
 				}
-				if it.AutoRolledBack && m.actions.LoadRollbacks != nil && !addedRollback {
-					hints = append(hints, kh("b", "rollback"))
-				}
-				if m.digest.CachedReadyCount >= 2 {
-					hints = append(hints, kha("U", fmt.Sprintf("apply %d", m.digest.CachedReadyCount)))
-				}
-				if primary, _, netOnly := m.retryTargets(); len(primary) > 0 && m.actions.BuildRetryExec != nil {
-					soleFocused := len(primary) == 1 && !it.Resolved &&
-						(it.Kind == AttnFail || it.Kind == AttnWarn) && it.StepID == primary[0]
-					if len(primary) >= 2 || !soleFocused {
-						hints = append(hints, retryHint(primary, netOnly))
+				for _, act := range enabled {
+					if !act.Primary && (act.Key == "o" || act.Key == "n" || act.Key == "z" || act.Key == "l" || act.Key == "y") {
+						appendBatchHints()
 					}
-				}
-				if (it.Kind == AttnDeferred || it.Kind == AttnSecurity) && it.AdvisoryURL != "" {
-					hints = append(hints, kh("o", "advisory"))
-				}
-				if m.canOpenReleaseNotes() {
-					hints = append(hints, kh("n", "notes"))
-				}
-				if it.RuleKey != "" {
-					zLbl := "snooze"
-					if it.Snoozed {
-						zLbl = "unsnooze"
+					lbl := act.FooterLabel
+					if act.Key == "o" && lbl == "Software Update" {
+						lbl = "open"
 					}
-					if it.MDMManaged || it.AdvisoryOnly {
-						hints = append(hints, kh("z", zLbl))
+					if act.Key == "y" && lbl == "copy cmd" {
+						lbl = "copy"
+					}
+					if act.Primary {
+						hints = append(hints, kha(act.Key, lbl))
 					} else {
-						hints = append(hints, kh("z", zLbl), kh("t", "policy"), kh("p", "pin"))
+						hints = append(hints, kh(act.Key, lbl))
 					}
 				}
-				if it.StepID != "" {
-					hints = append(hints, kh("l", "logs"))
-				}
-				if len(it.FixCommands) > 0 && !addedCopy {
-					hints = append(hints, kh("y", "copy"))
-				}
+				appendBatchHints()
 			}
 			if m.digest.SnoozedAttn > 0 {
 				hints = append(hints, kh("Z", "snoozed"))

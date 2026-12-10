@@ -11,28 +11,27 @@ import (
 
 // SettingsModel drives both the standalone `macup settings` TUI and the in-report Settings overlay.
 type SettingsModel struct {
-	theme        Theme
-	initial      AppSettings
-	cur          AppSettings
-	rows         []settingRow
-	cursor       int
-	scroll       int
-	dirty        bool
-	saved        bool
-	standalone   bool
-	width        int
-	height       int
-	statusMsg    string
-	statusWarn   bool
-	saveFn       func(AppSettings) error
-	saveNoticeFn func(AppSettings) (string, error)
-	showArcade   bool
-	arcade       ArcadeGame
-	brandTap     brandTapTracker
+	theme      Theme
+	initial    AppSettings
+	cur        AppSettings
+	rows       []settingRow
+	cursor     int
+	scroll     int
+	dirty      bool
+	saved      bool
+	standalone bool
+	width      int
+	height     int
+	statusMsg  string
+	statusWarn bool
+	saveFn     func(AppSettings) (string, error)
+	showArcade bool
+	arcade     ArcadeGame
+	brandTap   brandTapTracker
 }
 
 // NewSettingsModel constructs an interactive Settings Studio with live preview.
-func NewSettingsModel(cur AppSettings, theme Theme, standalone bool, saveFn func(AppSettings) error) SettingsModel {
+func NewSettingsModel(cur AppSettings, theme Theme, standalone bool, saveFn func(AppSettings) (string, error)) SettingsModel {
 	if cur.ScheduleMode == "" {
 		cur.ScheduleMode = "prefetch"
 	}
@@ -308,33 +307,12 @@ func (s *SettingsModel) resetDefaults() {
 	s.applyLivePreview()
 }
 
-// SetSaveWithNotice wires an optional save callback that returns a live status banner message
-// (e.g., confirming LaunchAgent reconciliation alongside config.toml persistence).
-func (s *SettingsModel) SetSaveWithNotice(fn func(AppSettings) (string, error)) {
-	s.saveNoticeFn = fn
-}
-
 func (s *SettingsModel) save() error {
-	if s.saveNoticeFn != nil {
-		msg, err := s.saveNoticeFn(s.cur)
-		if err != nil {
-			s.statusWarn = true
-			s.statusMsg = "Save failed: " + err.Error()
-			return err
-		}
-		s.initial = s.cur
-		s.dirty = false
-		s.saved = true
-		s.statusWarn = false
-		if msg != "" {
-			s.statusMsg = msg
-		} else {
-			s.statusMsg = "✔ Saved preferences to " + s.cur.ConfigPath
-		}
-		return nil
-	}
+	var msg string
 	if s.saveFn != nil {
-		if err := s.saveFn(s.cur); err != nil {
+		var err error
+		msg, err = s.saveFn(s.cur)
+		if err != nil {
 			s.statusWarn = true
 			s.statusMsg = "Save failed: " + err.Error()
 			return err
@@ -344,7 +322,11 @@ func (s *SettingsModel) save() error {
 	s.dirty = false
 	s.saved = true
 	s.statusWarn = false
-	s.statusMsg = "✔ Saved preferences to " + s.cur.ConfigPath
+	if msg != "" {
+		s.statusMsg = msg
+	} else {
+		s.statusMsg = "✔ Saved preferences to " + s.cur.ConfigPath
+	}
 	return nil
 }
 

@@ -66,52 +66,13 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 			}
 			return cmd, res
 		},
-		BuildRetryExec: func(stepIDs []string, dryRun bool) (tea.ExecCommand, *ui.RetryExecResult) {
+		BuildRetryExec: func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *ui.RetryExecResult) {
 			res := &ui.RetryExecResult{StepIDs: stepIDs}
 			cmd := &retryExecCmd{
 				cfg: cfg, store: store, execRunner: execRunner, brew: brew,
-				allSteps: allSteps, sudoMgr: sudoMgr, theme: theme, stepIDs: stepIDs, dryRun: dryRun, res: res,
+				allSteps: allSteps, sudoMgr: sudoMgr, theme: theme, stepIDs: stepIDs, dryRun: dryRun, trustTeamID: trustTeamID, res: res,
 			}
 			return cmd, res
-		},
-		BuildTrustRetryExec: func(stepIDs []string, dryRun bool) (tea.ExecCommand, *ui.RetryExecResult) {
-			res := &ui.RetryExecResult{StepIDs: stepIDs}
-			cmd := &retryExecCmd{
-				cfg: cfg, store: store, execRunner: execRunner, brew: brew,
-				allSteps: allSteps, sudoMgr: sudoMgr, theme: theme, stepIDs: stepIDs, dryRun: dryRun, trustTeamID: true, res: res,
-			}
-			return cmd, res
-		},
-		BuildDeferredUpgradeExec: func(appName, cask string) (tea.ExecCommand, *ui.DeferredUpgradeExecResult) {
-			res := &ui.DeferredUpgradeExecResult{AppName: appName, Cask: cask, Kind: "cask"}
-			cmd := &deferredUpgradeExecCmd{
-				cfg: cfg, store: store, execRunner: execRunner, brew: brew, sudoMgr: sudoMgr,
-				appName: appName, cask: cask, pkgKind: "cask", res: res,
-			}
-			return cmd, res
-		},
-		PinPackage: func(group, name string) (string, error) {
-			if group == "Formulae" {
-				if brew == nil {
-					return "", errors.New("Homebrew not found")
-				}
-				if !providers.IsValidBrewToken(name) {
-					return "", fmt.Errorf("invalid formula name %q", name)
-				}
-				r := execRunner.Run(context.Background(), runner.CmdSpec{
-					Name:    brew.Bin,
-					Args:    []string{"pin", "--", name},
-					Timeout: 15 * time.Second,
-				})
-				if r.ExitCode != 0 {
-					return "", errors.New(firstErrSummary(r.Output, r.ExitCode))
-				}
-				return fmt.Sprintf("Pinned formula %s (unpin anytime: macup unpin %s)", name, name), nil
-			}
-			if err := config.ToggleIgnoreCask(cfg.ConfigPath, name, true); err != nil {
-				return "", err
-			}
-			return fmt.Sprintf("Pinned cask %s in ignore_casks (unpin anytime: macup unpin %s)", name, name), nil
 		},
 		ScanApps: func(force bool) []state.UnmanagedApp {
 			if !force && shared != nil {
@@ -143,11 +104,7 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 		LoadSettings: func() ui.AppSettings {
 			return ui.AppSettingsFromConfig(cfg)
 		},
-		SaveSettings: func(s ui.AppSettings) error {
-			_, err := saveAppSettingsAndSync(context.Background(), execRunner, cfg, s)
-			return err
-		},
-		SaveSettingsWithNotice: func(s ui.AppSettings) (string, error) {
+		SaveSettings: func(s ui.AppSettings) (string, error) {
 			return saveAppSettingsAndSync(context.Background(), execRunner, cfg, s)
 		},
 	}

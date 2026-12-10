@@ -66,18 +66,14 @@ type RollbackExecResult struct {
 type ReportActions struct {
 	BuildAdoptExec               func(appName, cask, appPath string, force, quitOpen bool) (tea.ExecCommand, *AdoptExecResult)
 	BuildBatchAdoptExec          func(targets []AdoptTarget, forceAll, quitOpen bool) (tea.ExecCommand, *BatchAdoptExecResult)
-	BuildRetryExec               func(stepIDs []string, dryRun bool) (tea.ExecCommand, *RetryExecResult)
-	BuildTrustRetryExec          func(stepIDs []string, dryRun bool) (tea.ExecCommand, *RetryExecResult)
-	BuildDeferredUpgradeExec     func(appName, cask string) (tea.ExecCommand, *DeferredUpgradeExecResult)
+	BuildRetryExec               func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *RetryExecResult)
 	BuildDeferredItemUpgradeExec func(appName, pkg, kind string) (tea.ExecCommand, *DeferredUpgradeExecResult)
 	BuildBatchCachedExec         func(targets []CachedUpgradeTarget) (tea.ExecCommand, *BatchCachedExecResult)
 	BuildMigrateExec             func(oldPkg, replacement, kind string) (tea.ExecCommand, *MigrateExecResult)
-	PinPackage                   func(group, name string) (string, error)
 	PinItem                      func(kind, name string) (string, error)
 	LoadRules                    func() *state.RuleSet
 	SaveRules                    func(*state.RuleSet) error
 	PreloadedAutopilot           *AutopilotSnapshot
-	LoadAutopilot                func() AutopilotSnapshot
 	Autopilot                    AutopilotActions
 	LoadRollbacks                func() ([]*state.RollbackRecord, []state.QuarantineEntry)
 	BuildRollbackExec            func(rec *state.RollbackRecord) (tea.ExecCommand, *RollbackExecResult)
@@ -88,8 +84,7 @@ type ReportActions struct {
 	RunDoctor                    func() DoctorReport
 	PersistRun                   func(rec *state.RunRecord)
 	LoadSettings                 func() AppSettings
-	SaveSettings                 func(AppSettings) error
-	SaveSettingsWithNotice       func(AppSettings) (string, error)
+	SaveSettings                 func(AppSettings) (string, error)
 	HasReleaseNotesTarget        func(state.ReleaseNoteRequest) bool
 	FetchReleaseNotes            func(context.Context, state.ReleaseNoteRequest) state.ReleaseNoteResult
 	PreloadedApps                []state.UnmanagedApp
@@ -260,14 +255,10 @@ func (m *ReportModel) execRetryCmd(stepIDs []string) tea.Cmd {
 }
 
 func (m *ReportModel) execRetryCmdWithTrust(stepIDs []string, trustTeamID bool) tea.Cmd {
-	builder := m.actions.BuildRetryExec
-	if trustTeamID && m.actions.BuildTrustRetryExec != nil {
-		builder = m.actions.BuildTrustRetryExec
-	}
-	if builder == nil {
+	if m.actions.BuildRetryExec == nil {
 		return m.setToast("Retry action unavailable in this mode", true)
 	}
-	execCmd, res := builder(stepIDs, m.rec != nil && m.rec.DryRun)
+	execCmd, res := m.actions.BuildRetryExec(stepIDs, m.rec != nil && m.rec.DryRun, trustTeamID)
 	return tea.Exec(execCmd, func(err error) tea.Msg {
 		if err != nil && res.Err == nil {
 			res.Err = err
@@ -353,19 +344,10 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case confirmRetry, confirmRetryAll:
 			return m, m.execRetryCmdWithTrust(c.stepIDs, c.kind == confirmRetry && c.trustTeamID)
 		case confirmDeferredUpgrade:
-			if m.actions.BuildDeferredItemUpgradeExec != nil {
-				execCmd, res := m.actions.BuildDeferredItemUpgradeExec(c.appName, c.cask, fallbackStr(c.pkgKind, "cask"))
-				return m, tea.Exec(execCmd, func(err error) tea.Msg {
-					if err != nil && res.Err == nil {
-						res.Err = err
-					}
-					return deferredUpgradeDoneMsg{res: res}
-				})
-			}
-			if m.actions.BuildDeferredUpgradeExec == nil {
+			if m.actions.BuildDeferredItemUpgradeExec == nil {
 				return m, m.setToast("Upgrade action unavailable in this mode", true)
 			}
-			execCmd, res := m.actions.BuildDeferredUpgradeExec(c.appName, c.cask)
+			execCmd, res := m.actions.BuildDeferredItemUpgradeExec(c.appName, c.cask, fallbackStr(c.pkgKind, "cask"))
 			return m, tea.Exec(execCmd, func(err error) tea.Msg {
 				if err != nil && res.Err == nil {
 					res.Err = err
@@ -406,19 +388,12 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return rollbackDoneMsg{res: res}
 			})
 		case confirmPin:
-			if m.actions.PinItem != nil && c.pinKind != "" {
-				k, pkg := c.pinKind, c.pinPkg
-				return m, func() tea.Msg {
-					out, err := m.actions.PinItem(k, pkg)
-					return pinDoneMsg{msg: out, err: err}
-				}
-			}
-			if m.actions.PinPackage == nil {
+			if m.actions.PinItem == nil {
 				return m, m.setToast("Pin action unavailable in this mode", true)
 			}
-			grp, pkg := c.pinGroup, c.pinPkg
+			k, pkg := c.pinKind, c.pinPkg
 			return m, func() tea.Msg {
-				out, err := m.actions.PinPackage(grp, pkg)
+				out, err := m.actions.PinItem(k, pkg)
 				return pinDoneMsg{msg: out, err: err}
 			}
 		}

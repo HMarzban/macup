@@ -41,36 +41,33 @@ docs/                    GitHub Pages 3-page site: landing page (index.html, sty
 .github/                 Node 24 SHA-pinned workflows with permissions: {} and GOTOOLCHAIN: local —
                          ci.yml, release.yml (GoReleaser + govulncheck + thinned go version -m + SLSA),
                          pages.yml, codeql.yml, scorecard.yml, dependabot.yml, issue/PR templates
-internal/
-  automate/              TCC-free SystemContext guards (~15ms), scutil proxy/PAC (proxy.go), launchd
-                         manager (dev.macup.agent, 0600 plist + allowlist), RiskTier policy engine,
-                         app-quit APFS CoW apply (CheckCoWVolumes, ResolveInstalledCaskPath,
-                         ErrCoWUnavailable), macup.app notifier (notifier_app.go, AppIcon.icns,
-                         macup:// deeplinks), health gates (Mach-O LC_RPATH + 3s smoke + codesign +
-                         regression-only spctl + TeamID/BundleID), stage-first rollback & quarantine
+internal/                (9 flat packages — zero-cycle DAG: triage->state; ui has zero providers/runner/automate)
+  automate/              MacAppSystem/RunningSet (macapp.go, process.go — FUS & case-insensitive TCC guards),
+                         TxManager (tx.go, tx_cask.go, brew_errors.go — 5 atomic ops, WithoutCancel 3m rollbacks),
+                         RunTick coordinator (coordinator.go, daemon.go), SyncPending (pending_sync.go),
+                         TCC-free guards, proxy/PAC, launchd agent, RiskTier policy, macup.app notifier, health gates
   config/                TOML config loader, defaults (update_macports=false, CustomStep.Dir), env
                          overrides, section-aware atomic TOML writers
   engine/                EWMA + Critical-Path DAG scheduler, dynamic WaitForFormulae/WaitForCask,
-                         Tarjan cycle detection, Step.Timeout, fail-closed Step.Autonomy, ANSI-first
-                         redaction, hard-deny-first retry.go & single-flight NetworkGate
+                         Tarjan cycle detection, Step.Timeout, fail-closed Step.Autonomy, Feeds/DaemonState/TrustTeamID,
+                         ANSI-first redaction, thin retry.go aliases & single-flight NetworkGate
   plist/                 Pure-Go binary (bplist00) + XML plist parser with DAG-bomb/recursion caps
-  providers/             65 update providers (ecosystems_*.go, brew_*.go, brew_cask_identity.go,
+  providers/             65 update providers + single Brew classifier (brew_classify.go), brew_cask_identity.go,
                          brew_vulns.go, sofa.go, htmltext.go, releasenotes*.go, fast_versions.go,
                          toolchains*.go, shell_editors.go, system.go, apps*.go, housekeeping.go,
-                         hygiene.go, prefetch.go, final.go): Brew 7 JWS, CellarGraph, FeedCache +
-                         PrefetchPlan, 4-tier app audit, Bundle-ID-first cask matching, .appex/XPC
-                         guard, SSRF HTTPS client, brew vulns + SOFA v2, on-demand release notes
+                         hygiene.go, prefetch.go, final.go
   runner/                Subprocess runner (absolute-PATH LookPath, 0700 neutral CWD, ShellQuote,
                          Setpgid kill, SeparateStreams cappedResetWriter, 4 MiB caps), netroute.go,
-                         corporate CA + proxy-aware SSRF HTTP client (tls.go + NAT64), Touch ID,
-                         <=15-regex redact-before-truncate redactor, HTTPS-only webhooks
-  state/                 Flock single-instance locking (0700/0600, O_NOFOLLOW), CalVer-safe risk &
-                         on-disk version comparison (risk.go), security.go, releasenotes.go,
-                         rules.json, daemon-state.json, plan.json, rollbacks/, snapshots/ & history
-  ui/                    Unified Bubble Tea shell: Step Picker (-i), Live DAG, 7-Tab Report
-                         (report_{actions,adopt,apps,attention_view,chrome,digest,history,keys,mouse,
-                         notes_modal,rules,security,tui,views}.go), Autopilot (P), Rollback (b),
-                         Settings (S), Doctor (D), 6 adaptive themes, 1-cell icons, CWE-150 sanitizers
+                         FeedClient (httpcache.go), corporate CA + proxy-aware SSRF HTTP client (tls.go),
+                         Touch ID, <=15-regex redact-before-truncate redactor, HTTPS-only webhooks
+  state/                 os.Root safe I/O (safefile.go: O_NOFOLLOW/O_NONBLOCK/flock/0600), strict
+                         ValidateExternalURL/IsPublicIP, pure neterr.go, CalVer-safe risk & on-disk version
+                         comparison, security.go, releasenotes.go, rules/daemon-state/plan/rollbacks/history
+  triage/                Pure zero-I/O 7-bit-ASCII projection engine (triage.go, from_run.go, pending.go)
+                         driving Tab 3, Static/MD, pending.json, all 5 status modes, exit-code 10/0 & notify
+  ui/                    Unified Bubble Tea shell: Step Picker (-i), Live DAG, 7-Tab Report with closed
+                         activeOverlay (report_overlay.go) & 5-site PlanAttentionActions (attention_plan.go),
+                         Autopilot (P), Rollback (b), Settings (S), Doctor (D), 6 adaptive themes, CWE-150 guards
 ```
 
 ---

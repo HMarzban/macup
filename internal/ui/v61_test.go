@@ -30,12 +30,14 @@ func TestV61GlobalDoctorAndSettingsSyncNotice(t *testing.T) {
 			}
 		},
 		LoadSettings: func() AppSettings { return initial },
-		SaveSettingsWithNotice: func(s AppSettings) (string, error) {
+		SaveSettings: func(s AppSettings) (string, error) {
 			return "✔ Saved config.toml & synced LaunchAgent (smart-apply)", nil
 		},
-		LoadAutopilot: func() AutopilotSnapshot {
-			autopilotLoads++
-			return AutopilotSnapshot{Mode: "smart-apply", Installed: true}
+		Autopilot: AutopilotActions{
+			Refresh: func() AutopilotSnapshot {
+				autopilotLoads++
+				return AutopilotSnapshot{Mode: "smart-apply", Installed: true}
+			},
 		},
 	})
 
@@ -44,8 +46,8 @@ func TestV61GlobalDoctorAndSettingsSyncNotice(t *testing.T) {
 	var cmd tea.Cmd
 	mod, cmd = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
 	rm = mod.(ReportModel)
-	if !rm.showDoctor || cmd == nil {
-		t.Fatalf("expected 'D' to open Doctor overlay and return async cmd (show=%v cmd=%v)", rm.showDoctor, cmd != nil)
+	if rm.overlay != overlayDoctor || cmd == nil {
+		t.Fatalf("expected 'D' to open Doctor overlay and return async cmd (overlay=%v cmd=%v)", rm.overlay, cmd != nil)
 	}
 	msg := cmd()
 	mod, _ = mod.Update(msg)
@@ -55,7 +57,7 @@ func TestV61GlobalDoctorAndSettingsSyncNotice(t *testing.T) {
 	}
 	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	rm = mod.(ReportModel)
-	if rm.showDoctor {
+	if rm.overlay == overlayDoctor {
 		t.Fatal("expected Esc to close Doctor overlay")
 	}
 
@@ -107,7 +109,7 @@ func TestV61AttentionSecurityRollbackTagsAndGuards(t *testing.T) {
 	}
 	rm := NewReportModel(rec, theme, 122, 36, ReportActions{
 		LoadRollbacks: func() ([]*state.RollbackRecord, []state.QuarantineEntry) { return rbRecs, nil },
-		BuildRetryExec: func(stepIDs []string, dryRun bool) (tea.ExecCommand, *RetryExecResult) {
+		BuildRetryExec: func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *RetryExecResult) {
 			return nil, &RetryExecResult{StepIDs: stepIDs}
 		},
 		BuildDeferredItemUpgradeExec: func(appName, pkg, kind string) (tea.ExecCommand, *DeferredUpgradeExecResult) {
@@ -150,8 +152,8 @@ func TestV61AttentionSecurityRollbackTagsAndGuards(t *testing.T) {
 	// Pressing Enter on team-id! auto-rolled-back item opens Rollback Inspector filtered to cursor!
 	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	rm = mod.(ReportModel)
-	if !rm.showRollback || rm.rollbackFilter != "cursor" {
-		t.Fatalf("expected Enter on team-id! item to open Rollback Inspector for cursor (show=%v filter=%q)", rm.showRollback, rm.rollbackFilter)
+	if rm.overlay != overlayRollback || rm.rollbackFilter != "cursor" {
+		t.Fatalf("expected Enter on team-id! item to open Rollback Inspector for cursor (overlay=%v filter=%q)", rm.overlay, rm.rollbackFilter)
 	}
 	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	rm = mod.(ReportModel)
@@ -318,7 +320,7 @@ func TestV61LiveDAGFetchElapsedTimer(t *testing.T) {
 		checks = append(checks, DoctorCheck{Name: "Check", Status: state.StatusOK, Detail: "Healthy line"})
 	}
 	rmDoc := NewReportModel(&state.RunRecord{Version: "6.1.0", Result: "ok"}, theme, 100, 18, ReportActions{})
-	rmDoc.showDoctor = true
+	rmDoc.setOverlay(overlayDoctor)
 	rmDoc.doctorRep = DoctorReport{Checks: checks, Healthy: 14}
 	rmDoc.docScroll = 4
 	docView := stripANSI(rmDoc.renderDoctorOverlay(96, 12))
@@ -517,8 +519,8 @@ func TestIconsDagAndRollbackToast(t *testing.T) {
 	rmod, _ = rmod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'b'}})
 	rmChg = rmod.(ReportModel)
 	wantToast := "Offline rollback covers Homebrew formulae & pure-.app casks only"
-	if rmChg.showRollback || rmChg.toastText != wantToast {
-		t.Fatalf("Tab 2 non-Brew 'b': showRollback=%v toast=%q, want false / %q", rmChg.showRollback, rmChg.toastText, wantToast)
+	if rmChg.overlay == overlayRollback || rmChg.toastText != wantToast {
+		t.Fatalf("Tab 2 non-Brew 'b': overlay=%v toast=%q, want none / %q", rmChg.overlay, rmChg.toastText, wantToast)
 	}
 	for i, r := range rmChg.chgRows {
 		if !r.isGroup && r.group == "Formulae" {
@@ -528,7 +530,7 @@ func TestIconsDagAndRollbackToast(t *testing.T) {
 	}
 	rmod, _ = rmChg.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'b'}})
 	rmChg = rmod.(ReportModel)
-	if !rmChg.showRollback {
+	if rmChg.overlay != overlayRollback {
 		t.Fatal("expected Tab 2 Brew formula 'b' to open Rollback Inspector")
 	}
 }

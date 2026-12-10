@@ -279,7 +279,7 @@ func TestSevenTabReportAppsHistoryAndCommandPalette(t *testing.T) {
 	// Command Palette (:) -> type "doctor" -> Enter -> doctorLoadedMsg renders Doctor overlay!
 	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{':'}})
 	m = nm.(ReportModel)
-	if !m.showPalette || !strings.Contains(m.View(), "Command Palette") {
+	if m.overlay != overlayPalette || !strings.Contains(m.View(), "Command Palette") {
 		t.Fatalf("expected Command Palette overlay after ':'")
 	}
 	for _, r := range "doctor" {
@@ -292,7 +292,7 @@ func TestSevenTabReportAppsHistoryAndCommandPalette(t *testing.T) {
 		nm, _ = m.Update(cmd())
 		m = nm.(ReportModel)
 	}
-	if !m.showDoctor || !strings.Contains(m.View(), "macup doctor") {
+	if m.overlay != overlayDoctor || !strings.Contains(m.View(), "macup doctor") {
 		t.Fatalf("expected inline Doctor overlay from Command Palette:\n%s", m.View())
 	}
 }

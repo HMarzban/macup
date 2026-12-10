@@ -148,91 +148,14 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 				lineToItem = append(lineToItem, i)
 				break
 			}
-			// 1 inline key-hint line in narrow accordion matching live available actions (zero dead keys).
+			// 1 inline key-hint line in narrow accordion driven directly from PlanAttentionActions.
+			plan := m.planForAttentionItem(it)
 			var hintBits []string
-			zVerb := "[z] snooze"
-			if it.Snoozed {
-				zVerb = "[z] unsnooze"
-			}
-			switch {
-			case it.TeamIDMismatch && it.AutoRolledBack && m.actions.LoadRollbacks != nil && !it.Resolved:
-				hintBits = append(hintBits, "[b] rollback")
-				if it.StepID != "" && m.actions.BuildRetryExec != nil {
-					hintBits = append(hintBits, "[r] trust & retry")
+			for _, act := range plan.Enabled() {
+				if act.Key == "t" || act.Key == "p" {
+					continue // keep narrow accordion compact; full rules appear in footer & wide pane
 				}
-				if it.StepID != "" {
-					hintBits = append(hintBits, "[l] logs")
-				}
-			case it.AutoRolledBack && m.actions.LoadRollbacks != nil && !it.Resolved:
-				hintBits = append(hintBits, "[b] rollback")
-				if it.StepID != "" && m.actions.BuildRetryExec != nil {
-					hintBits = append(hintBits, "[r] "+m.retryVerb())
-				}
-				if it.StepID != "" {
-					hintBits = append(hintBits, "[l] logs")
-				}
-			case it.Kind == AttnSecurity && !it.Resolved:
-				if it.canDirectUpgrade() {
-					hintBits = append(hintBits, "[u] upgrade")
-				}
-				if it.AdvisoryURL != "" {
-					hintBits = append(hintBits, "[o] advisory")
-				}
-				if it.RuleKey != "" {
-					hintBits = append(hintBits, zVerb)
-				}
-			case it.Kind == AttnDeferred && !it.Resolved:
-				if it.BundleIDMismatch {
-					if len(it.FixCommands) > 0 {
-						hintBits = append(hintBits, "[y] copy unlink")
-					}
-					if it.RuleKey != "" {
-						hintBits = append(hintBits, zVerb)
-					}
-					if it.StepID != "" {
-						hintBits = append(hintBits, "[l] logs")
-					}
-				} else if it.MinMacOS != "" || it.MDMManaged {
-					if it.RuleKey != "" {
-						hintBits = append(hintBits, zVerb)
-					}
-					if it.StepID != "" {
-						hintBits = append(hintBits, "[l] logs")
-					}
-				} else if it.Replacement != "" {
-					hintBits = append(hintBits, "[m] migrate", zVerb)
-				} else if it.canDirectUpgrade() {
-					hintBits = append(hintBits, "[u] upgrade", zVerb)
-				}
-			case it.Kind == AttnSparkle && it.HomebrewCask != "" && !it.Resolved:
-				hintBits = append(hintBits, "[a] adopt", zVerb)
-			case it.Kind == AttnSparkle && it.DownloadURL != "" && !it.Resolved:
-				hintBits = append(hintBits, "[o] download", zVerb)
-			case it.Kind == AttnMacOS && !it.Resolved:
-				if it.AdvisoryOnly && it.AdvisoryURL != "" {
-					hintBits = append(hintBits, "[o] advisory")
-				} else {
-					hintBits = append(hintBits, "[o] Software Update")
-				}
-				if it.RuleKey != "" {
-					hintBits = append(hintBits, zVerb)
-				}
-				if len(it.FixCommands) > 0 {
-					hintBits = append(hintBits, "[y] copy cmd")
-				}
-			default:
-				if !it.Resolved && it.StepID != "" && m.actions.BuildRetryExec != nil {
-					hintBits = append(hintBits, "[r] "+m.retryVerb())
-				}
-				if it.StepID != "" {
-					hintBits = append(hintBits, "[l] logs")
-				}
-				if it.RuleKey != "" {
-					hintBits = append(hintBits, zVerb)
-				}
-			}
-			if m.canOpenReleaseNotes() {
-				hintBits = append(hintBits, "[n] notes")
+				hintBits = append(hintBits, fmt.Sprintf("[%s] %s", act.Key, act.FooterLabel))
 			}
 			if len(hintBits) > 0 {
 				lines = append(lines, "    "+m.theme.Subtle.Render(SanitizeText(strings.Join(hintBits, " · "), ascii)))
@@ -499,94 +422,44 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 		}
 
 		rightLines = append(rightLines, "", m.theme.Subtle.Render("QUICK ACTIONS  ")+m.theme.Dim.Render("(Enter runs primary)"))
-		hasPrimary := false
-		if selItem.AutoRolledBack && m.actions.LoadRollbacks != nil && !selItem.Resolved {
-			isPri := selItem.TeamIDMismatch || (selItem.Kind != AttnDeferred && selItem.Kind != AttnSparkle && selItem.Kind != AttnMacOS)
-			if isPri {
-				hasPrimary = true
+		plan := m.planForAttentionItem(selItem)
+		var ruleRow, utilRow []string
+		batchInserted := false
+		appendBatchActions := func() {
+			if batchInserted {
+				return
 			}
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("b", "Inspect rollback snapshot", isPri))
-		}
-		if selItem.Kind == AttnDeferred && selItem.Replacement != "" && !selItem.MDMManaged && !selItem.BundleIDMismatch && !selItem.Resolved {
-			hasPrimary = true
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("m", "Migrate to '"+selItem.Replacement+"' safely", true))
-		}
-		if selItem.canDirectUpgrade() {
-			pkg := fallbackStr(selItem.PackageName, selItem.HomebrewCask)
-			isPri := !hasPrimary && selItem.Replacement == ""
-			if isPri {
-				hasPrimary = true
+			batchInserted = true
+			if m.digest.CachedReadyCount >= 2 {
+				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("U", fmt.Sprintf("Apply all %d cached updates", m.digest.CachedReadyCount), false))
 			}
-			if selItem.PackageKind == "formula" {
-				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("u", "Upgrade formula '"+pkg+"' now", isPri))
-			} else if selItem.AppName != "" {
-				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("u", "Quit "+selItem.AppName+", upgrade cached cask & reopen", isPri))
-			} else {
-				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("u", "Upgrade cached '"+pkg+"' now", isPri))
+			if len(m.digest.NetFailStepIDs) >= 2 && m.actions.BuildRetryExec != nil {
+				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("R", fmt.Sprintf("Retry all %d network-dropped steps", len(m.digest.NetFailStepIDs)), false))
 			}
 		}
-		if m.digest.CachedReadyCount >= 2 {
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("U", fmt.Sprintf("Apply all %d cached updates", m.digest.CachedReadyCount), false))
-		}
-		if selItem.Kind == AttnSparkle && selItem.HomebrewCask != "" && !selItem.Resolved {
-			hasPrimary = true
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("a", "Adopt / upgrade via Homebrew Cask", true))
-		}
-		if !selItem.Resolved && selItem.StepID != "" && (selItem.Kind == AttnFail || selItem.Kind == AttnWarn) && m.actions.BuildRetryExec != nil {
-			rLbl := "Retry step '" + selItem.StepID + "' now"
-			if m.isDryRun() {
-				rLbl = "Re-check step '" + selItem.StepID + "' (dry-run)"
-			} else if selItem.TeamIDMismatch {
-				rLbl = "Trust vendor transfer & retry '" + selItem.StepID + "'"
-			}
-			isPri := !hasPrimary && !selItem.TeamIDMismatch
-			if isPri {
-				hasPrimary = true
-			}
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("r", rLbl, isPri))
-		}
-		if len(m.digest.NetFailStepIDs) >= 2 && m.actions.BuildRetryExec != nil {
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("R", fmt.Sprintf("Retry all %d network-dropped steps", len(m.digest.NetFailStepIDs)), false))
-		}
-		if selItem.Kind == AttnMacOS {
-			hasPrimary = true
-			if selItem.AdvisoryOnly && selItem.AdvisoryURL != "" {
-				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("o", "Open Apple security advisory", true))
-			} else {
-				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("o", "Open macOS Software Update", true))
-			}
-		} else if (selItem.Kind == AttnDeferred || selItem.Kind == AttnSecurity) && selItem.AdvisoryURL != "" {
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("o", "Open security advisory", false))
-		} else if selItem.Kind == AttnSparkle && selItem.DownloadURL != "" {
-			isPri := !hasPrimary && selItem.HomebrewCask == ""
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("o", "Open release download", isPri))
-		}
-		if m.canOpenReleaseNotes() {
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("n", "View release notes", false))
-		}
-		if selItem.RuleKey != "" {
-			zLbl := "Snooze"
-			if selItem.Snoozed {
-				zLbl = "Unsnooze"
-			}
-			if selItem.MDMManaged || selItem.AdvisoryOnly {
-				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("z", zLbl, false))
-			} else {
-				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("z", zLbl, false)+"  "+m.theme.RenderKeyHint("t", "Policy", false)+"  "+m.theme.RenderKeyHint("p", "Pin", false))
+		for _, act := range plan.Enabled() {
+			switch act.Key {
+			case "z", "t", "p":
+				ruleRow = append(ruleRow, m.theme.RenderKeyHint(act.Key, act.DetailLabel, act.Primary))
+			case "y", "l":
+				lbl := act.DetailLabel
+				if act.Key == "l" && len(selItem.FixCommands) == 0 {
+					lbl = "Inspect step logs"
+				}
+				utilRow = append(utilRow, m.theme.RenderKeyHint(act.Key, lbl, act.Primary))
+			default:
+				if act.Key == "o" || act.Key == "n" {
+					appendBatchActions()
+				}
+				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint(act.Key, act.DetailLabel, act.Primary))
 			}
 		}
-		if len(selItem.FixCommands) > 0 && selItem.StepID != "" {
-			copyPri := !hasPrimary && selItem.BundleIDMismatch && !selItem.Resolved
-			copyLbl := "Copy fix command"
-			if copyPri {
-				copyLbl = "Copy unlink command"
-			}
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("y", copyLbl, copyPri)+"  "+m.theme.RenderKeyHint("l", "Logs", false))
-		} else if len(selItem.FixCommands) > 0 {
-			copyPri := !hasPrimary && selItem.BundleIDMismatch && !selItem.Resolved
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("y", "Copy fix command", copyPri))
-		} else if selItem.StepID != "" {
-			rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("l", "Inspect step logs", false))
+		appendBatchActions()
+		if len(ruleRow) > 0 {
+			rightLines = append(rightLines, "  "+strings.Join(ruleRow, "  "))
+		}
+		if len(utilRow) > 0 {
+			rightLines = append(rightLines, "  "+strings.Join(utilRow, "  "))
 		}
 
 		rBdrSty, rBdrCol := m.theme.Border, m.theme.BorderFg

@@ -212,8 +212,8 @@ func TestSmartRulesFormulaBug3AndAutopilotRollbackOverlays(t *testing.T) {
 			return nil, &MigrateExecResult{OldPkg: oldPkg, Replacement: replacement, Kind: kind}
 		},
 		PreloadedAutopilot: &snap,
-		LoadAutopilot:      func() AutopilotSnapshot { return snap },
 		Autopilot: AutopilotActions{
+			Refresh: func() AutopilotSnapshot { return snap },
 			SetMode: func(mode string) (string, error) { gotMode = mode; snap.Mode = mode; return "Mode " + mode, nil },
 		},
 		LoadRollbacks: func() ([]*state.RollbackRecord, []state.QuarantineEntry) {
@@ -303,7 +303,7 @@ func TestSmartRulesFormulaBug3AndAutopilotRollbackOverlays(t *testing.T) {
 	// Global 'P' opens Autopilot Control Plane overlay; 'm' cycles mode; 'b' jumps to Rollback Inspector!
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'P'}})
 	rm = mod.(ReportModel)
-	if !rm.showAutopilot || !strings.Contains(stripANSI(rm.View()), "Autopilot Control Plane") {
+	if rm.overlay != overlayAutopilot || !strings.Contains(stripANSI(rm.View()), "Autopilot Control Plane") {
 		t.Fatal("expected 'P' to open Autopilot Control Plane overlay")
 	}
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
@@ -313,7 +313,7 @@ func TestSmartRulesFormulaBug3AndAutopilotRollbackOverlays(t *testing.T) {
 	}
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'b'}})
 	rm = mod.(ReportModel)
-	if !rm.showRollback || rm.showAutopilot || !strings.Contains(stripANSI(rm.View()), "Rollback & Version Inspector") {
+	if rm.overlay != overlayRollback || !strings.Contains(stripANSI(rm.View()), "Rollback & Version Inspector") {
 		t.Fatal("expected 'b' from Autopilot to open Rollback Inspector overlay")
 	}
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
@@ -323,7 +323,7 @@ func TestSmartRulesFormulaBug3AndAutopilotRollbackOverlays(t *testing.T) {
 	}
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	rm = mod.(ReportModel)
-	if rm.showRollback {
+	if rm.overlay == overlayRollback {
 		t.Fatal("expected Esc to close Rollback Inspector")
 	}
 }

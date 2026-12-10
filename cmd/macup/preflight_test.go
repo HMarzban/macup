@@ -545,13 +545,13 @@ func TestRetryExecCmdDryRunLockNeutralDirAndNetEvents(t *testing.T) {
 		tmp := t.TempDir()
 		store := state.NewStore(tmp, tmp, 5, 5)
 		actions := buildReportActions(nil, store, nil, nil, nil, nil, nil)
-		cmdDry, _ := actions.BuildRetryExec([]string{"rust"}, true)
-		if rc, ok := cmdDry.(*retryExecCmd); !ok || !rc.dryRun {
-			t.Fatalf("expected BuildRetryExec(..., true) to produce dryRun=true retryExecCmd, got %#v", cmdDry)
+		cmdDry, _ := actions.BuildRetryExec([]string{"rust"}, true, false)
+		if rc, ok := cmdDry.(*retryExecCmd); !ok || !rc.dryRun || rc.trustTeamID {
+			t.Fatalf("expected BuildRetryExec(..., true, false) to produce dryRun=true retryExecCmd, got %#v", cmdDry)
 		}
-		cmdLive, _ := actions.BuildRetryExec([]string{"rust"}, false)
-		if rc, ok := cmdLive.(*retryExecCmd); !ok || rc.dryRun {
-			t.Fatalf("expected BuildRetryExec(..., false) to produce dryRun=false retryExecCmd, got %#v", cmdLive)
+		cmdLive, _ := actions.BuildRetryExec([]string{"rust"}, false, true)
+		if rc, ok := cmdLive.(*retryExecCmd); !ok || rc.dryRun || !rc.trustTeamID {
+			t.Fatalf("expected BuildRetryExec(..., false, true) to produce dryRun=false trustTeamID=true retryExecCmd, got %#v", cmdLive)
 		}
 	})
 
@@ -895,7 +895,7 @@ func TestPreflightStyledCountdownAndRetrySummary(t *testing.T) {
 		}
 		theme := ui.NewThemeWithIcons(ui.ModeColor, ui.IconUnicode)
 		actions := buildReportActions(cfg, store, nil, nil, []*engine.Step{st}, nil, nil, theme)
-		execCmd, res := actions.BuildRetryExec([]string{"rust"}, true)
+		execCmd, res := actions.BuildRetryExec([]string{"rust"}, true, false)
 		var outBuf bytes.Buffer
 		execCmd.SetStdout(&outBuf)
 		execCmd.SetStderr(&outBuf)

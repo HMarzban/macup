@@ -20,22 +20,8 @@ func (m ReportModel) View() string {
 
 	bodyH := m.bodyHeight()
 
-	if m.showArcade {
-		b.WriteString(m.arcade.Render(w, bodyH, m.theme))
-	} else if m.showSettings {
-		b.WriteString(m.settingsMod.RenderOverlay(w, bodyH))
-	} else if m.showAutopilot {
-		b.WriteString(m.autopilotMod.RenderOverlay(w, bodyH))
-	} else if m.notes.open {
-		b.WriteString(m.renderNotesOverlay(w, bodyH))
-	} else if m.showRollback {
-		b.WriteString(m.renderRollbackOverlay(w, bodyH))
-	} else if m.showPalette {
-		b.WriteString(m.renderPaletteOverlay(w, bodyH))
-	} else if m.showDoctor {
-		b.WriteString(m.renderDoctorOverlay(w, bodyH))
-	} else if m.showHelp {
-		b.WriteString(m.renderHelpOverlay(w, bodyH))
+	if ovBody, ok := m.renderActiveOverlay(w, bodyH); ok {
+		b.WriteString(ovBody)
 	} else {
 		var body string
 		switch m.activeTab {

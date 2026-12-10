@@ -15,7 +15,6 @@ import (
 const notesFetchTimeout = 10 * time.Second
 
 type notesModalState struct {
-	open        bool
 	reqID       int
 	req         state.ReleaseNoteRequest
 	loading     bool
@@ -173,7 +172,7 @@ func (m *ReportModel) openNotesModal(req state.ReleaseNoteRequest) tea.Cmd {
 	reqCopy.SecurityCVEs = append([]string(nil), req.SecurityCVEs...)
 
 	ctx, cancel := context.WithTimeout(context.Background(), notesFetchTimeout)
-	m.notes.open = true
+	m.setOverlay(overlayNotes)
 	m.notes.req = reqCopy
 	m.notes.loading = true
 	m.notes.spinFrame = 0
@@ -203,15 +202,21 @@ func notesSpinTickCmd(reqID int) tea.Cmd {
 	})
 }
 
-func (m *ReportModel) closeNotesModal() {
+func (m *ReportModel) resetNotesModalState() {
 	if m.notes.cancel != nil {
 		m.notes.cancel()
 		m.notes.cancel = nil
 	}
-	m.notes.open = false
 	m.notes.loading = false
 	m.notes.scroll = 0
 	m.notes.cachedLines = nil
+}
+
+func (m *ReportModel) closeNotesModal() {
+	m.resetNotesModalState()
+	if m.overlay == overlayNotes {
+		m.overlay = overlayNone
+	}
 }
 
 func (m ReportModel) notesBestURL() string {
@@ -299,7 +304,7 @@ func (m ReportModel) notesMaxScroll() int {
 }
 
 func (m *ReportModel) primeNotesCache() {
-	if !m.notes.open || m.notes.loading {
+	if m.overlay != overlayNotes || m.notes.loading {
 		return
 	}
 	iw := CardInnerWidth(m.notesModalWidth(ShellWidth(m.width)), m.theme)

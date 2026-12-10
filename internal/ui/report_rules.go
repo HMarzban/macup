@@ -112,7 +112,7 @@ func (m *ReportModel) startUnifiedPinPrompt(kind, group, name string) tea.Cmd {
 	if strings.TrimSpace(name) == "" {
 		return m.setToast("Nothing pin-able selected", true)
 	}
-	if m.actions.PinItem == nil && m.actions.PinPackage == nil {
+	if m.actions.PinItem == nil {
 		return m.setToast("Run 'macup pin "+name+"' from your shell", false)
 	}
 	desc := "formula (brew pin)"
@@ -154,7 +154,7 @@ func (m ReportModel) collectCachedTargets() []CachedUpgradeTarget {
 		out = append(out, CachedUpgradeTarget{AppName: app, Name: n, Kind: k})
 	}
 	for _, it := range m.digest.AttentionItems {
-		if it.Resolved || it.Snoozed || it.Kind != AttnDeferred || !it.Cached || it.MinMacOS != "" || it.MDMManaged {
+		if it.Resolved || it.Snoozed || it.Kind != AttnDeferred || !it.Cached || it.MinMacOS != "" || it.MDMManaged || it.BundleIDMismatch {
 			continue
 		}
 		add(fallbackStr(it.PackageKind, "cask"), fallbackStr(it.PackageName, it.HomebrewCask), it.AppName)
@@ -209,8 +209,8 @@ func (m *ReportModel) triggerMigrateConfirm(it AttentionItem) tea.Cmd {
 // openAutopilot opens the interactive [P] Autopilot Control Plane overlay.
 func (m *ReportModel) openAutopilot() {
 	var snap AutopilotSnapshot
-	if m.actions.LoadAutopilot != nil {
-		snap = m.actions.LoadAutopilot()
+	if m.actions.Autopilot.Refresh != nil {
+		snap = m.actions.Autopilot.Refresh()
 		cp := snap
 		m.autopilotSnap = &cp
 	} else if m.autopilotSnap != nil {
@@ -222,7 +222,7 @@ func (m *ReportModel) openAutopilot() {
 	m.autopilotMod = NewAutopilotModel(snap, m.theme, false, m.actions.Autopilot)
 	m.autopilotMod.width = m.width
 	m.autopilotMod.height = m.height
-	m.showAutopilot = true
+	m.setOverlay(overlayAutopilot)
 }
 
 // ---- Rollback & Version Inspector Overlay ([b] on Tab 2 / Tab 7 / : rollback) ----
@@ -241,7 +241,7 @@ func (m *ReportModel) openRollbackInspector(filterPkg string) {
 	if m.rollbackFilter != "" && len(m.filteredRollbacks()) == 0 {
 		m.rollbackFilter = ""
 	}
-	m.showRollback = true
+	m.setOverlay(overlayRollback)
 }
 
 func (m ReportModel) filteredRollbacks() []*state.RollbackRecord {
@@ -277,7 +277,7 @@ func (m ReportModel) handleRollbackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	switch key {
 	case "esc", "q":
-		m.showRollback = false
+		m.closeOverlay()
 		return m, nil
 	case "ctrl+c":
 		m.quitting = true
@@ -294,7 +294,7 @@ func (m ReportModel) handleRollbackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.actions.BuildRollbackExec == nil {
 				return m, m.setToast("Run 'macup rollback "+rec.Name+"' from your shell", false)
 			}
-			m.showRollback = false
+			m.closeOverlay()
 			m.confirm = confirmState{
 				kind:        confirmRollback,
 				rollbackRec: rec,
