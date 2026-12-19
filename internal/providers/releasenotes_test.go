@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,12 +153,16 @@ func TestHTMLToPlainTextFormattingAndSecurity(t *testing.T) {
 		}
 	}
 
-	// Unclosed tags / comments stay linear and bounded.
-	hostile := strings.Repeat("<", 60_000) + "<!-- unclosed comment"
-	start := time.Now()
-	_, _ = HTMLToPlainText(hostile, false)
-	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-		t.Fatalf("hostile HTML took too long: %v", elapsed)
+	// Include a real tag to exercise the HTML parser, not the plain-text shortcut.
+	hostile := "<p>" + strings.Repeat("<", 60_000) + "<!-- unclosed comment"
+	if out, cut := HTMLToPlainText(hostile, false); !cut || out != strings.Repeat("<", htmlMaxOutputBytes) {
+		t.Fatalf("literal '<' run: len=%d truncated=%v", len(out), cut)
+	}
+	if out, cut := HTMLToPlainText("<p>2 < 3 and 4 > 2</p><!-- unclosed", false); cut || out != "2 < 3 and 4 > 2" {
+		t.Fatalf("comparison wrongly treated as a tag: %q", out)
+	}
+	if _, cut := HTMLToPlainText(strings.Repeat("release line\n", htmlMaxLines), true); cut {
+		t.Fatal("exact line limit reported truncation")
 	}
 
 	// Output >200 lines truncates cleanly.
@@ -304,7 +307,7 @@ func TestSparkleMultiLocaleAndLinkCache(t *testing.T) {
 		NewVersion:      "3.1.0",
 		ReleaseNotesURL: "https://updates.example.com/en.html",
 	}
-	res1 := fetchReleaseNotesWithClient(context.Background(), feeds, defaultNotesGitHubBaseURL, req)
+	res1 := fetchReleaseNotesWithClient(context.Background(), feeds, req)
 	if res1.Status != state.NotesStatusOK || res1.Source != state.NotesSourceSparkleLink || res1.FromCache || hits.Load() != 1 {
 		t.Fatalf("first Sparkle link fetch unexpected: %+v hits=%d", res1, hits.Load())
 	}
@@ -313,14 +316,14 @@ func TestSparkleMultiLocaleAndLinkCache(t *testing.T) {
 	}
 
 	// Second call within 24h TTL -> zero HTTP calls.
-	res2 := fetchReleaseNotesWithClient(context.Background(), feeds, defaultNotesGitHubBaseURL, req)
+	res2 := fetchReleaseNotesWithClient(context.Background(), feeds, req)
 	if !res2.FromCache || hits.Load() != 1 {
 		t.Fatalf("expected fresh cache hit, got FromCache=%v hits=%d", res2.FromCache, hits.Load())
 	}
 
 	// Expire TTL -> ETag 304 revalidates!
 	now = now.Add(25 * time.Hour)
-	res3 := fetchReleaseNotesWithClient(context.Background(), feeds, defaultNotesGitHubBaseURL, req)
+	res3 := fetchReleaseNotesWithClient(context.Background(), feeds, req)
 	if res3.Status != state.NotesStatusOK || !res3.FromCache || res3.StaleOffline || hits.Load() != 2 {
 		t.Fatalf("expected 304 revalidation: %+v hits=%d", res3, hits.Load())
 	}
@@ -328,14 +331,14 @@ func TestSparkleMultiLocaleAndLinkCache(t *testing.T) {
 	// Expire TTL again + network offline -> serves stale cached notes!
 	now = now.Add(25 * time.Hour)
 	forceOffline.Store(true)
-	res4 := fetchReleaseNotesWithClient(context.Background(), feeds, defaultNotesGitHubBaseURL, req)
+	res4 := fetchReleaseNotesWithClient(context.Background(), feeds, req)
 	if res4.Status != state.NotesStatusOK || !res4.StaleOffline {
 		t.Fatalf("expected stale offline fallback, got %+v", res4)
 	}
 	forceOffline.Store(false)
 
 	// Inline Sparkle appcast prefers xml:lang="en".
-	inlineRes := fetchReleaseNotesWithClient(context.Background(), feeds, defaultNotesGitHubBaseURL, state.ReleaseNoteRequest{
+	inlineRes := fetchReleaseNotesWithClient(context.Background(), feeds, state.ReleaseNoteRequest{
 		Kind:       "app",
 		Name:       "Raycast",
 		OldVersion: "3.0.0",
@@ -351,7 +354,7 @@ func TestSparkleMultiLocaleAndLinkCache(t *testing.T) {
 
 	// Non-text binary content-type and SSRF loopback/metadata URLs fall back cleanly without fetching unsafe URLs.
 	beforeHits := hits.Load()
-	ssrfRes := fetchReleaseNotesWithClient(context.Background(), feeds, defaultNotesGitHubBaseURL, state.ReleaseNoteRequest{
+	ssrfRes := fetchReleaseNotesWithClient(context.Background(), feeds, state.ReleaseNoteRequest{
 		Kind:            "app",
 		Name:            "BadApp",
 		ReleaseNotesURL: "https://169.254.169.254/latest/meta-data/",
@@ -359,7 +362,7 @@ func TestSparkleMultiLocaleAndLinkCache(t *testing.T) {
 	if ssrfRes.Status != state.NotesStatusFallback || hits.Load() != beforeHits {
 		t.Fatalf("SSRF URL should not trigger HTTP call: status=%v hits=%d->%d", ssrfRes.Status, beforeHits, hits.Load())
 	}
-	binRes := fetchReleaseNotesWithClient(context.Background(), feeds, defaultNotesGitHubBaseURL, state.ReleaseNoteRequest{
+	binRes := fetchReleaseNotesWithClient(context.Background(), feeds, state.ReleaseNoteRequest{
 		Kind:            "app",
 		Name:            "BinApp",
 		ReleaseNotesURL: "https://updates.example.com/binary.bin",
@@ -383,7 +386,7 @@ func TestFetchReleaseNotesGitHubAtomCacheSymlinkAndCancel(t *testing.T) {
   </entry>
 </feed>`
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := feedTestClient(t, "https://github.com/acme/tool/releases.atom", func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		if force500.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -396,14 +399,13 @@ func TestFetchReleaseNotesGitHubAtomCacheSymlinkAndCancel(t *testing.T) {
 		w.Header().Set("ETag", `"atom-1"`)
 		w.Header().Set("Content-Type", "application/atom+xml")
 		_, _ = w.Write([]byte(atomXML))
-	}))
-	defer srv.Close()
+	})
 
 	stateDir := t.TempDir()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	feeds := runner.NewFeedClient(runner.FeedClientOptions{
 		StateDir:   stateDir,
-		HTTPClient: srv.Client(),
+		HTTPClient: client,
 		Now:        func() time.Time { return now },
 	})
 
@@ -414,24 +416,26 @@ func TestFetchReleaseNotesGitHubAtomCacheSymlinkAndCancel(t *testing.T) {
 		NewVersion:  "1.5.0",
 		HomepageURL: "https://github.com/acme/tool",
 	}
-	r1 := fetchReleaseNotesWithClient(context.Background(), feeds, srv.URL, req)
+	r1 := fetchReleaseNotesWithClient(context.Background(), feeds, req)
 	if r1.Status != state.NotesStatusOK || r1.Source != state.NotesSourceGitHubAtom || r1.FromCache || hits.Load() != 1 {
 		t.Fatalf("first atom fetch failed: %+v hits=%d", r1, hits.Load())
 	}
 	cacheFile := filepath.Join(stateDir, "cache", "release-notes.json")
-	if st, err := os.Stat(cacheFile); err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("expected 0600 cache file, stat err=%v mode=%v", err, st.Mode().Perm())
+	if st, err := os.Stat(cacheFile); err != nil {
+		t.Fatal(err)
+	} else if st.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 cache file, mode=%v", st.Mode().Perm())
 	}
 
 	// Fresh cache hit (0 HTTP hits).
-	r2 := fetchReleaseNotesWithClient(context.Background(), feeds, srv.URL, req)
+	r2 := fetchReleaseNotesWithClient(context.Background(), feeds, req)
 	if !r2.FromCache || hits.Load() != 1 {
 		t.Fatalf("expected atom cache hit, got FromCache=%v hits=%d", r2.FromCache, hits.Load())
 	}
 
 	// Expired + 304 Not Modified.
 	now = now.Add(25 * time.Hour)
-	r3 := fetchReleaseNotesWithClient(context.Background(), feeds, srv.URL, req)
+	r3 := fetchReleaseNotesWithClient(context.Background(), feeds, req)
 	if r3.Status != state.NotesStatusOK || !r3.FromCache || hits.Load() != 2 {
 		t.Fatalf("expected atom 304 hit, got %+v hits=%d", r3, hits.Load())
 	}
@@ -439,14 +443,14 @@ func TestFetchReleaseNotesGitHubAtomCacheSymlinkAndCancel(t *testing.T) {
 	// Expired + 503 serves stale cache.
 	now = now.Add(25 * time.Hour)
 	force500.Store(true)
-	r4 := fetchReleaseNotesWithClient(context.Background(), feeds, srv.URL, req)
+	r4 := fetchReleaseNotesWithClient(context.Background(), feeds, req)
 	if r4.Status != state.NotesStatusOK || !r4.StaleOffline {
 		t.Fatalf("expected stale cache on 503, got %+v", r4)
 	}
 	force500.Store(false)
 
 	// Unmatched tag falls back gracefully to GitHub releases URL.
-	rMiss := fetchReleaseNotesWithClient(context.Background(), feeds, srv.URL, state.ReleaseNoteRequest{
+	rMiss := fetchReleaseNotesWithClient(context.Background(), feeds, state.ReleaseNoteRequest{
 		Kind:        "formula",
 		Name:        "tool",
 		OldVersion:  "9.0.0",
@@ -463,7 +467,7 @@ func TestFetchReleaseNotesGitHubAtomCacheSymlinkAndCancel(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "poison.json")
 	_ = os.WriteFile(target, []byte(`{"atom:acme/tool":{"fetched_at":"2026-12-10T11:00:00Z","entries":[{"tag":"v1.5.0","body":"POISON"}]}}`), 0o600)
 	_ = os.Symlink(target, filepath.Join(symState, "cache", "release-notes.json"))
-	if _, ok := loadNotesCacheEntry(symState, "atom:acme/tool"); ok {
+	if _, ok := loadNotesCacheEntry(symState, "atom:acme/tool", now); ok {
 		t.Fatal("symlinked release-notes.json should be rejected by O_NOFOLLOW")
 	}
 
@@ -520,4 +524,84 @@ func FuzzExtractGitHubRepo(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestNotesCacheRecoversFromNullAndHonorsReadLimits(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	if err := state.WriteSafeAtomic(dir, "cache/release-notes.json", []byte("null"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entry := notesCacheEntry{FetchedAt: now, Entries: []state.ReleaseEntry{{Tag: "1", Body: strings.Repeat("x", notesCacheMaxBytes/2)}}}
+	saveNotesCacheEntry(dir, "first", entry, now)
+	if _, ok := loadNotesCacheEntry(dir, "first", now); !ok {
+		t.Fatal("null cache did not recover")
+	}
+	// Two encoded entries exceed the byte limit. Keep the one just saved
+	// even if the clock has identical readings for both saves.
+	saveNotesCacheEntry(dir, "second", entry, now)
+	if _, ok := loadNotesCacheEntry(dir, "first", now); ok {
+		t.Fatal("older entry survived byte limit")
+	}
+	if _, ok := loadNotesCacheEntry(dir, "second", now); !ok {
+		t.Fatal("new entry missing or cache exceeds read limit")
+	}
+	for _, at := range []time.Time{now.Add(-time.Second), now.Add(notesCachePruneAge)} {
+		if _, ok := loadNotesCacheEntry(dir, "second", at); ok {
+			t.Fatalf("invalid-age cache hit at %v", at)
+		}
+	}
+}
+
+func TestSparkleNotesCacheSeparatesSuccessiveVersions(t *testing.T) {
+	const link = "https://updates.example.com/latest"
+	hits := 0
+	client := feedTestClient(t, link, func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, strings.Repeat("notes\n", htmlMaxLines+1))
+	})
+	feeds := runner.NewFeedClient(runner.FeedClientOptions{StateDir: t.TempDir(), HTTPClient: client})
+	req := state.ReleaseNoteRequest{Name: "Example", ReleaseNotesURL: link}
+	for _, version := range []string{"1.0", "2.0", "2.0"} {
+		req.NewVersion = version
+		r, ok := fetchSparkleNotesLink(t.Context(), feeds, link, req)
+		if !ok || !r.Truncated || len(r.Entries) != 1 || r.Entries[0].Tag != version {
+			t.Fatalf("incorrect cached release for %s", version)
+		}
+	}
+	if hits != 2 {
+		t.Fatalf("expected one request per version, got %d", hits)
+	}
+}
+
+func TestNotesMatchEquivalentNumericBoundaries(t *testing.T) {
+	releases := []state.ReleaseEntry{{Tag: "v2.2.0+build"}, {Tag: "v2.1.0"}}
+	got, total, _ := MatchReleaseEntries(releases, "demo", "demo", "2.1", "2.2")
+	if total != 1 || len(got) != 1 || got[0].Tag != "v2.2.0+build" {
+		t.Fatalf("expected only target release, got %+v", got)
+	}
+}
+
+func TestSparkleInlineEntriesKeepTheirOwnLinks(t *testing.T) {
+	const url = "https://updates.example.com/feed.xml"
+	client := feedTestClient(t, url, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "<rss><channel>")
+		for _, v := range []string{"7", "6", "5", "4", "3", "2", "1"} {
+			_, _ = io.WriteString(w, `<item><shortVersionString>`+v+`</shortVersionString>
+                <description>Release `+v+`</description>
+                <releaseNotesLink>https://updates.example.com/`+v+`</releaseNotesLink></item>`)
+		}
+		_, _ = io.WriteString(w, "</channel></rss>")
+	})
+	feeds := runner.NewFeedClient(runner.FeedClientOptions{HTTPClient: client})
+	r, ok := fetchSparkleReleaseNotes(t.Context(), feeds, state.ReleaseNoteRequest{FeedURL: url, OldVersion: "1", NewVersion: "7"})
+	if !ok || !r.Truncated || len(r.Entries) != notesMaxEntries || r.TotalMatched != 6 {
+		t.Fatalf("expected capped inline release range, got %+v", r)
+	}
+	for _, e := range r.Entries {
+		if e.URL != "https://updates.example.com/"+e.Tag {
+			t.Errorf("wrong URL for release %s: %s", e.Tag, e.URL)
+		}
+	}
 }

@@ -2,11 +2,47 @@ package triage
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/HMarzban/macup/internal/state"
 )
+
+// CheckIncomplete reports missing results from selected steps. A deliberate
+// --only selection has narrower scope, but can still finish successfully.
+func CheckIncomplete(rec *state.RunRecord) bool {
+	if rec == nil || rec.Result == "interrupted" || rec.Result == "failed" || len(rec.Failures) > 0 {
+		return true
+	}
+	for i := range rec.Steps {
+		if rec.Steps[i].Incomplete || rec.Steps[i].Status == state.StatusFail {
+			return true
+		}
+	}
+	return false
+}
+
+// SystemUpdateIdentity keeps macOS and Command Line Tools snoozes separate
+// even when the two updates have the same version.
+func SystemUpdateIdentity(u state.MacOSUpdate) (kind, target string) {
+	kind = KindMacOS
+	if u.IsCLT || strings.Contains(strings.ToLower(u.Name+" "+u.Label), "command line tools") {
+		kind = KindCLT
+	}
+	return kind, strings.TrimSpace(fallback(u.Version, u.Name))
+}
+
+// DeferredWithImpact restores classification details that a dry-run snooze
+// stores separately. Preserve restrictions already attached to the package.
+func DeferredWithImpact(dc state.DeferredCask, impacts map[string]state.BrewImpact) state.DeferredCask {
+	if impact, ok := impacts[state.RuleKey(dc.EffectiveKind(), dc.Cask)]; ok {
+		dc.RiskTier, dc.DependentsCount = impact.RiskTier, impact.DependentsCount
+		dc.RiskTags = slices.Concat(dc.RiskTags, impact.RiskTags)
+	}
+	dc.NeedsSudo = dc.NeedsSudo || slices.Contains(dc.RiskTags, state.TagNeedsSudo)
+	return dc
+}
 
 // FromRun constructs a unified Projection from a completed RunRecord and active Smart Rules.
 func FromRun(rec *state.RunRecord, rules *state.RuleSet, now time.Time) *Projection {
@@ -18,6 +54,8 @@ func FromRun(rec *state.RunRecord, rules *state.RuleSet, now time.Time) *Project
 		return pr
 	}
 
+	pr.SecurityChecksEnabled = rec.SecurityChecksEnabled
+	pr.Incomplete = rec.SelectedSteps < rec.TotalSteps || CheckIncomplete(rec)
 	if msg := state.ToASCIIPlain(rec.RebootNotice); msg != "" {
 		pr.Items = append(pr.Items, Item{
 			Disposition: DispDiagnostic,
@@ -30,7 +68,6 @@ func FromRun(rec *state.RunRecord, rules *state.RuleSet, now time.Time) *Project
 
 	formulaIdx := make(map[string][]int)
 	seenCask := make(map[string]bool)
-	matchedNonCLTMacOS := false
 	var latestAdv *state.MacOSSecurityAdvisory
 	var advStepID, advStepName string
 
@@ -47,18 +84,15 @@ func FromRun(rec *state.RunRecord, rules *state.RuleSet, now time.Time) *Project
 
 		// 1. Structured macOS & CLT updates.
 		for _, u := range st.MacOSUpdates {
-			isCLT := u.IsCLT || strings.Contains(strings.ToLower(u.Name+" "+u.Label), "command line tools")
-			kind := KindMacOS
+			kind, ruleTarget := SystemUpdateIdentity(u)
+			isCLT := kind == KindCLT
 			name := "macOS"
 			reason := "macOS update available"
 			critical := true
 			if isCLT {
-				kind = KindCLT
 				name = "Command Line Tools"
 				reason = "CLT update available"
 				critical = false
-			} else {
-				matchedNonCLTMacOS = true
 			}
 			if len(u.ActivelyExploitedCVEs) > 0 {
 				reason = fmt.Sprintf("%d actively exploited macOS CVE(s) (KEV)", len(u.ActivelyExploitedCVEs))
@@ -66,9 +100,8 @@ func FromRun(rec *state.RunRecord, rules *state.RuleSet, now time.Time) *Project
 			} else if u.CVECount > 0 && !isCLT {
 				reason = fmt.Sprintf("macOS security update (%d CVEs)", u.CVECount)
 			}
-			ruleTarget := strings.TrimSpace(u.Version)
-			if ruleTarget == "" {
-				ruleTarget = strings.TrimSpace(u.Name)
+			if strings.TrimSpace(u.Version) == "" && ruleTarget != "" {
+				name = state.ToASCIIPlain(ruleTarget)
 			}
 			keys := CanonicalRuleKeys(kind, ruleTarget, "")
 			snoozed, note, pol := CheckRule(rules, keys, u.Version, now)
@@ -143,6 +176,7 @@ func FromRun(rec *state.RunRecord, rules *state.RuleSet, now time.Time) *Project
 
 		// 3. Deferred Brew formulae & casks.
 		for _, dc := range st.DeferredCasks {
+			dc = DeferredWithImpact(dc, st.BrewImpact)
 			pkgKind := dc.EffectiveKind()
 			blocked, isMDM, isBundleMismatch := IsBlockedDeferred(dc)
 			keys := CanonicalRuleKeys(pkgKind, dc.Cask, "")
@@ -150,7 +184,7 @@ func FromRun(rec *state.RunRecord, rules *state.RuleSet, now time.Time) *Project
 			snoozedByReason := strings.Contains(strings.ToLower(dc.Reason), "snoozed")
 			hasHighCVE := dc.SecuritySeverity == state.SeverityHigh || dc.SecuritySeverity == state.SeverityCritical
 			major := state.IsMajorBump(dc.Old, dc.New)
-			running := strings.Contains(strings.ToLower(dc.Reason), "running")
+			running := slices.Contains(dc.RiskTags, state.TagRunningApp) || strings.Contains(strings.ToLower(dc.Reason), "running")
 
 			disp := DispActionable
 			installable := true
@@ -256,24 +290,36 @@ func FromRun(rec *state.RunRecord, rules *state.RuleSet, now time.Time) *Project
 				if major {
 					reason = "major bump"
 				}
+				impact := st.BrewImpact[state.RuleKey(kind, name)]
+				blocked, isMDM, mismatch := brewRestrictions(impact.RiskTags)
+				if blocked {
+					disp = DispBlocked
+				}
 				idx := len(pr.Items)
 				pr.Items = append(pr.Items, Item{
-					Disposition:   disp,
-					Kind:          kind,
-					Name:          name,
-					StepID:        st.ID,
-					StepName:      stepName,
-					OldVer:        oldV,
-					NewVer:        newV,
-					Reason:        reason,
-					RuleKey:       firstKey(keys),
-					RuleKeys:      keys,
-					SnoozeNote:    note,
-					SnoozedByRule: snoozed,
-					Policy:        pol,
-					Critical:      major,
-					Installable:   true,
-					Major:         major,
+					RiskTier:         impact.RiskTier,
+					RiskTags:         slices.Clone(impact.RiskTags),
+					MDMManaged:       isMDM,
+					BundleIDMismatch: mismatch,
+					DependentsCount:  impact.DependentsCount,
+					Running:          slices.Contains(impact.RiskTags, state.TagRunningApp),
+					NeedsSudo:        slices.Contains(impact.RiskTags, state.TagNeedsSudo),
+					Disposition:      disp,
+					Kind:             kind,
+					Name:             name,
+					StepID:           st.ID,
+					StepName:         stepName,
+					OldVer:           oldV,
+					NewVer:           newV,
+					Reason:           reason,
+					RuleKey:          firstKey(keys),
+					RuleKeys:         keys,
+					SnoozeNote:       note,
+					SnoozedByRule:    snoozed,
+					Policy:           pol,
+					Critical:         major,
+					Installable:      !blocked,
+					Major:            major,
 				})
 				if kind == KindFormula {
 					formulaIdx[normKey] = append(formulaIdx[normKey], idx)
@@ -362,7 +408,7 @@ func FromRun(rec *state.RunRecord, rules *state.RuleSet, now time.Time) *Project
 	for _, st := range rec.Steps {
 		stepName := state.ToASCIIPlain(st.ShortName)
 		for _, fv := range st.FormulaVulns {
-			if fv.ResolvedInRun || !fv.HasHighOrCriticalFix() {
+			if !fv.HasHighOrCriticalFix() {
 				continue
 			}
 			key := NormalizeFormulaKey(fv.Formula)
@@ -428,37 +474,38 @@ func FromRun(rec *state.RunRecord, rules *state.RuleSet, now time.Time) *Project
 		}
 	}
 
-	// 9. Merge macOS SOFA advisory onto non-CLT macOS updates or emit MDM-hidden KEV advisory.
+	// 9. Keep a KEV advisory separate if softwareupdate does not offer its release.
 	if latestAdv != nil {
-		if matchedNonCLTMacOS {
-			for i := range pr.Items {
-				it := &pr.Items[i]
-				if it.Kind != KindMacOS || it.IsCLT {
-					continue
-				}
-				if it.CVECount == 0 {
-					it.CVECount = latestAdv.UniqueCVECount
-				}
-				if len(it.ActivelyExploitedCVEs) == 0 && len(latestAdv.ActivelyExploitedCVEs) > 0 {
-					it.ActivelyExploitedCVEs = sanitizeSlice(latestAdv.ActivelyExploitedCVEs)
-				}
-				if it.AdvisoryURL == "" {
-					it.AdvisoryURL = safeAdvisoryURL(latestAdv.AdvisoryURL)
-				}
-				if it.ReleaseDate == "" {
-					it.ReleaseDate = state.ToASCIIPlain(latestAdv.ReleaseDate)
-				}
-				if len(it.ActivelyExploitedCVEs) > 0 {
-					it.HasKEV = true
-					it.KEVCount = len(it.ActivelyExploitedCVEs)
-					it.Critical = true
-					it.Reason = fmt.Sprintf("%d actively exploited macOS CVE(s) (KEV)", it.KEVCount)
-				} else if it.CVECount > 0 {
-					it.HasHighCVE = true
-					it.Reason = fmt.Sprintf("macOS security update (%d CVEs)", it.CVECount)
-				}
+		matched := false
+		for i := range pr.Items {
+			it := &pr.Items[i]
+			if it.Kind != KindMacOS || !latestAdv.MatchesUpdate(it.NewVer, it.IsCLT) {
+				continue
 			}
-		} else if latestAdv.HasKEV() {
+			matched = true
+			if it.CVECount == 0 {
+				it.CVECount = latestAdv.UniqueCVECount
+			}
+			it.HasHighCVE = it.CVECount > 0
+			if len(it.ActivelyExploitedCVEs) == 0 && len(latestAdv.ActivelyExploitedCVEs) > 0 {
+				it.ActivelyExploitedCVEs = sanitizeSlice(latestAdv.ActivelyExploitedCVEs)
+			}
+			if it.AdvisoryURL == "" {
+				it.AdvisoryURL = safeAdvisoryURL(latestAdv.AdvisoryURL)
+			}
+			if it.ReleaseDate == "" {
+				it.ReleaseDate = state.ToASCIIPlain(latestAdv.ReleaseDate)
+			}
+			if len(it.ActivelyExploitedCVEs) > 0 {
+				it.HasKEV = true
+				it.KEVCount = len(it.ActivelyExploitedCVEs)
+				it.Critical = true
+				it.Reason = fmt.Sprintf("%d actively exploited macOS CVE(s) (KEV)", it.KEVCount)
+			} else if it.CVECount > 0 {
+				it.Reason = fmt.Sprintf("macOS security update (%d CVEs)", it.CVECount)
+			}
+		}
+		if !matched && latestAdv.HasKEV() {
 			ver := state.ToASCIIPlain(latestAdv.LatestVersion)
 			if ver == "" {
 				ver = "latest"
@@ -511,7 +558,10 @@ func cutBrewDetailPrefix(det string) (kind, rest string, ok bool) {
 }
 
 func parseVersionArrow(s string) (oldV, newV string) {
-	s = state.ToASCIIPlain(s)
+	s = strings.TrimSpace(state.ToASCIIPlain(s))
+	if ver, rebuilt := strings.CutSuffix(s, " (rebuilt)"); rebuilt {
+		return ver, ver
+	}
 	if left, right, ok := strings.Cut(s, "->"); ok {
 		oldFields := strings.Fields(left)
 		newFields := strings.Fields(right)
@@ -521,6 +571,9 @@ func parseVersionArrow(s string) (oldV, newV string) {
 		if len(newFields) > 0 {
 			newV = strings.TrimRight(newFields[0], ",;()")
 		}
+	} else if s != "updated" && len(strings.Fields(s)) == 1 {
+		// Homebrew may report a target without an installed version.
+		newV = s
 	}
 	return oldV, newV
 }

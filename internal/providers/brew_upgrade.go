@@ -46,6 +46,7 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			out, err := loadOrQueryOutdated(ctx, sc, brew)
 			if err != nil {
+				sc.MarkIncomplete()
 				sc.Warn("Couldn't list outdated Homebrew packages: " + err.Error())
 				sc.AddFix("brew outdated --greedy")
 				return
@@ -62,14 +63,22 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				vulnsStarted bool
 			)
 			netAborted, _ := sc.NetworkAborted()
-			if sc.Config.CheckSecurityAdvisories && len(out.Formulae) > 0 && !netAborted {
+			checkVulns := sc.Config.CheckSecurityAdvisories && len(out.Formulae) > 0
+			if checkVulns && netAborted {
+				sc.MarkIncomplete()
+			}
+			if checkVulns && !netAborted {
 				vulnsStarted = true
 				workDir := sc.NeutralWorkDir()
 				outFormulae := append([]BrewOutdatedFormula(nil), out.Formulae...)
 				vulnsWg.Add(1)
 				go func() {
 					defer vulnsWg.Done()
-					scannedVulns, _ = scanBrewFormulaVulns(ctx, sc.Runner, brew, outFormulae, cat, workDir)
+					var unavailable bool
+					scannedVulns, unavailable = scanBrewFormulaVulns(ctx, sc.Runner, brew, outFormulae, cat, workDir)
+					if unavailable {
+						sc.MarkIncomplete()
+					}
 				}()
 			}
 			waitVulns := func() map[string]state.FormulaVuln {
@@ -92,7 +101,7 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				}
 			}()
 
-			formulae, casks := partitionBrewOutdated(ctx, sc, brew, out, cat)
+			formulae, casks := partitionBrewOutdated(ctx, sc, brew, out, cat, graph)
 			total := len(formulae) + len(casks)
 			if total == 0 {
 				waitVulns()
@@ -256,7 +265,7 @@ func finalizeFormulaUpgrade(sc *engine.StepContext, f brewPkg, cat *Brew7Catalog
 	tr.nFormulaUp++
 }
 
-func partitionBrewOutdated(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, out *BrewOutdatedJSON, cat *Brew7Catalog) (formulae, casks []brewPkg) {
+func partitionBrewOutdated(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, out *BrewOutdatedJSON, cat *Brew7Catalog, graph *CellarGraph) (formulae, casks []brewPkg) {
 	greedyMode := config.NormalizeGreedyCasks(sc.Config.GreedyCasks)
 	nonGreedyCasks := loadNonGreedyCaskSet(ctx, sc.Runner, brew.Bin, greedyMode, out.Casks, cat)
 
@@ -264,7 +273,13 @@ func partitionBrewOutdated(ctx context.Context, sc *engine.StepContext, brew *Br
 	curMacOS := currentMacOSVersion(ctx, sc.Runner)
 	enforceInteractiveSnooze := !sc.SafeMode && !sc.IncludeSnoozed && sc.Rules != nil
 
+	var running automate.RunningSet
+	if sc.DryRun && len(out.Casks) > 0 {
+		running = automate.DetectRunningApps(ctx, sc.Runner)
+	}
 	cls := ClassifyBrewOutdated(BrewClassifyInput{
+		Graph:          graph,
+		Running:        running,
 		Outdated:       out,
 		Config:         sc.Config,
 		Brew:           brew,
@@ -275,6 +290,15 @@ func partitionBrewOutdated(ctx context.Context, sc *engine.StepContext, brew *Br
 		Now:            now,
 	})
 
+	if sc.DryRun {
+		for _, group := range [][]ClassifiedBrewItem{cls.Formulae, cls.Casks} {
+			for _, item := range group {
+				if item.SkipReason == BrewSkipNone {
+					sc.RecordBrewImpact(item.Kind, item.Name, item.Policy.Assessment, item.DependentsCnt)
+				}
+			}
+		}
+	}
 	for _, f := range cls.Formulae {
 		if f.SkipReason == BrewSkipPinned {
 			sc.Note(fmt.Sprintf("Skipping pinned formula %s (%s)", f.Name, f.PinnedVersion))
@@ -423,11 +447,7 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 		IsNetworkAborted: scNetworkAbortedFn(sc),
 		ExtraEnv:         upgradeEnv,
 		BrewExec: func(c context.Context, args, env []string) (string, int, bool) {
-			r := sc.RunCmdSmart(c, runner.CmdSpec{Name: brew.Bin, Args: args, Env: env})
-			return r.Output, r.ExitCode, r.TimedOut
-		},
-		BatchBrewExec: func(c context.Context, args, env []string) (string, int, bool) {
-			r := sc.RunCmd(c, runner.CmdSpec{Name: brew.Bin, Args: args, Env: env})
+			r := sc.RunMutation(c, runner.CmdSpec{Name: brew.Bin, Args: args, Env: env})
 			return r.Output, r.ExitCode, r.TimedOut
 		},
 		QueryStillOutdated: func(c context.Context) (map[string]bool, error) {
@@ -448,6 +468,9 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 	})
 
 	for _, o := range res.Outcomes {
+		if o.Err != nil {
+			sc.MarkIncomplete()
+		}
 		f, ok := pkgByName[o.Name]
 		if !ok {
 			continue

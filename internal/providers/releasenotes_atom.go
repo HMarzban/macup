@@ -281,6 +281,13 @@ func compareReleaseVer(a, b string) (int, bool) {
 			return 1, true
 		}
 	}
+	// Equal numeric versions can have different zero padding or build
+	// metadata. Neither should move a release across the (old, new] bounds.
+	a, _, _ = strings.Cut(a, "+")
+	b, _, _ = strings.Cut(b, "+")
+	if !strings.Contains(a, "-") && !strings.Contains(b, "-") {
+		return 0, true
+	}
 	pa := rePrereleaseTok.MatchString(a)
 	pb := rePrereleaseTok.MatchString(b)
 	if pa != pb {
@@ -366,9 +373,10 @@ type notesCacheEntry struct {
 	ETag      string               `json:"etag,omitempty"`
 	FetchedAt time.Time            `json:"fetched_at"`
 	Entries   []state.ReleaseEntry `json:"entries"`
+	Truncated bool                 `json:"truncated,omitempty"`
 }
 
-func loadNotesCacheEntry(stateDir, key string) (notesCacheEntry, bool) {
+func loadNotesCacheEntry(stateDir, key string, now time.Time) (notesCacheEntry, bool) {
 	if stateDir == "" {
 		return notesCacheEntry{}, false
 	}
@@ -380,8 +388,11 @@ func loadNotesCacheEntry(stateDir, key string) (notesCacheEntry, bool) {
 	if json.Unmarshal(raw, &m) != nil {
 		return notesCacheEntry{}, false
 	}
-	e, ok := m[key]
-	return e, ok
+	e := m[key]
+	if len(e.Entries) == 0 || e.FetchedAt.After(now) || now.Sub(e.FetchedAt) >= notesCachePruneAge {
+		return notesCacheEntry{}, false
+	}
+	return e, true
 }
 
 func saveNotesCacheEntry(stateDir, key string, entry notesCacheEntry, now time.Time) {
@@ -389,37 +400,57 @@ func saveNotesCacheEntry(stateDir, key string, entry notesCacheEntry, now time.T
 		return
 	}
 	_ = state.WithLockFile(stateDir, "cache/release-notes.lock", func() error {
-		m := make(map[string]notesCacheEntry)
+		var m map[string]notesCacheEntry
 		if raw, err := state.ReadSafeFile(stateDir, "cache/release-notes.json", notesCacheMaxBytes); err == nil {
-			_ = json.Unmarshal(raw, &m)
+			if json.Unmarshal(raw, &m) != nil {
+				m = nil
+			}
+		}
+		// JSON null decodes to a nil map without an error.
+		if m == nil {
+			m = make(map[string]notesCacheEntry)
 		}
 		m[key] = entry
 
-		// Prune >7d entries and cap at notesCacheMaxItems (oldest FetchedAt evicted first).
-		cutoff := now.Add(-notesCachePruneAge)
-		type kv struct {
-			k string
-			v notesCacheEntry
-		}
-		var kept []kv
+		// Retain the most recent entries that fit both read limits. A single
+		// oversized feed must never make every other cache entry unreadable.
+		keys := make([]string, 0, len(m))
 		for k, v := range m {
-			if !v.FetchedAt.IsZero() && v.FetchedAt.After(cutoff) {
-				kept = append(kept, kv{k: k, v: v})
+			if len(v.Entries) > 0 && !v.FetchedAt.After(now) && now.Sub(v.FetchedAt) < notesCachePruneAge {
+				keys = append(keys, k)
 			}
 		}
-		if len(kept) > notesCacheMaxItems {
-			sort.Slice(kept, func(i, j int) bool { return kept[i].v.FetchedAt.After(kept[j].v.FetchedAt) })
-			kept = kept[:notesCacheMaxItems]
+		sort.Slice(keys, func(i, j int) bool {
+			a, b := keys[i], keys[j]
+			if m[a].FetchedAt.Equal(m[b].FetchedAt) {
+				if a == key || b == key {
+					return a == key && b != key
+				}
+				return a < b
+			}
+			return m[a].FetchedAt.After(m[b].FetchedAt)
+		})
+		kept := make(map[string]json.RawMessage)
+		remaining := notesCacheMaxBytes - 2 // braces
+		for _, k := range keys {
+			if len(kept) >= notesCacheMaxItems {
+				break
+			}
+			raw, err := json.Marshal(m[k])
+			if err != nil {
+				return err
+			}
+			quoted, _ := json.Marshal(k)
+			cost := len(quoted) + len(raw) + 2 // colon and separator
+			if cost <= remaining {
+				kept[k] = raw
+				remaining -= cost
+			}
 		}
-		pruned := make(map[string]notesCacheEntry, len(kept))
-		for _, it := range kept {
-			pruned[it.k] = it.v
-		}
-		data, err := json.MarshalIndent(pruned, "", "  ")
+		data, err := json.Marshal(kept)
 		if err != nil {
 			return err
 		}
-		data = append(data, '\n')
 		return state.WriteSafeAtomic(stateDir, "cache/release-notes.json", data, 0o600)
 	})
 }

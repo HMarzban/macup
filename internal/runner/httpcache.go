@@ -296,7 +296,9 @@ func (c *FeedClient) FetchCached(ctx context.Context, req CachedFetchRequest) (C
 	hasCache := false
 	if c.stateDir != "" && req.RelCachePath != "" {
 		if raw, err := state.ReadSafeFile(c.stateDir, req.RelCachePath, maxEnvelopeBytes); err == nil {
-			if json.Unmarshal(raw, &env) == nil && env.SchemaVersion == 1 && len(env.payload()) > 0 {
+			if json.Unmarshal(raw, &env) == nil && env.SchemaVersion == 1 &&
+				len(env.payload()) > 0 && int64(len(env.payload())) <= maxDec &&
+				(req.Validate == nil || req.Validate(env.payload())) {
 				hasCache = true
 			}
 		}
@@ -332,8 +334,14 @@ func (c *FeedClient) FetchCached(ctx context.Context, req CachedFetchRequest) (C
 		}
 		resp, err := c.GetBounded(ctx, getReq)
 		if err == nil {
-			if resp.NotModified && hasCache {
+			if resp.NotModified && hasCache && (getReq.IfNoneMatch != "" || getReq.IfModifiedSince != "") {
 				env.CheckedAt = now
+				if resp.ETag != "" {
+					env.ETag = resp.ETag
+				}
+				if resp.LastModified != "" {
+					env.LastModified = resp.LastModified
+				}
 				writeEnvelope(env)
 				return CachedFetchResult{Body: env.payload(), FromCache: true, StatusCode: http.StatusNotModified}, nil
 			}
@@ -356,7 +364,8 @@ func (c *FeedClient) FetchCached(ctx context.Context, req CachedFetchRequest) (C
 	}
 
 	if hasCache && req.StaleTTL > 0 {
-		if age := now.Sub(env.FetchedAt); age >= 0 && age <= req.StaleTTL {
+		// A 304 confirms the content is still current, even when the bytes are old.
+		if age := now.Sub(env.CheckedAt); age >= 0 && age <= req.StaleTTL {
 			return CachedFetchResult{Body: env.payload(), FromCache: true, Stale: true}, nil
 		}
 	}

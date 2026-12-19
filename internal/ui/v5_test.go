@@ -286,7 +286,7 @@ func TestV52AllNineUXUpgrades(t *testing.T) {
 	rm = mod.(ReportModel)
 
 	// Item 1: Live verdict sync when all unresolved Attention items are resolved interactively!
-	rm.markDeferredUpgraded("slack")
+	rm.markPackageResolved("cask", "slack", "")
 	rm.markCaskAdopted("iterm2")
 	if rm.digest.UnresolvedAttn != 0 || rm.digest.VerdictPillText != "ALL GOOD" || rm.digest.VerdictStatus != state.StatusOK {
 		t.Fatalf("expected live verdict sync to ALL GOOD after resolving all items, got unresolved=%d pill=%q status=%s",

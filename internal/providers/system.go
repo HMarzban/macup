@@ -74,6 +74,10 @@ func ParseMacOSUpdates(out string) []state.MacOSUpdate {
 	return updates
 }
 
+func usableMacOSCheck(res runner.Result, updates []state.MacOSUpdate) bool {
+	return !res.TimedOut && !res.Stalled && (strings.Contains(res.Output, "No new software available") || res.ExitCode == 0 && len(updates) > 0)
+}
+
 func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 	return &engine.Step{
 		ID:        "macos-updates",
@@ -95,7 +99,10 @@ func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 					return nil
 				}
 				netAborted, _ := sc.NetworkAborted()
-				adv := FetchMacOSSecurityAdvisory(ctx, sc.Feeds, ver, netAborted)
+				adv, unavailable := checkMacOSSecurityAdvisory(ctx, sc.Feeds, ver, netAborted)
+				if unavailable {
+					sc.MarkIncomplete()
+				}
 				if adv != nil {
 					sc.SetMacOSAdvisory(adv)
 				}
@@ -110,7 +117,11 @@ func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 				sc.Logf("   reused fresh prefetch macOS check (%d updates)", len(updates))
 			} else {
 				res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: "/usr/sbin/softwareupdate", Args: []string{"-l"}, Timeout: 120 * time.Second})
-				if strings.Contains(res.Output, "No new software available") {
+				updates = ParseMacOSUpdates(res.Output)
+				if !usableMacOSCheck(res, updates) {
+					sc.MarkIncomplete()
+				}
+				if !res.TimedOut && !res.Stalled && strings.Contains(res.Output, "No new software available") {
 					ver := currentMacOSFullVersion()
 					if ver == "" {
 						ver = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "/usr/bin/sw_vers", Args: []string{"-productVersion"}, Timeout: 5 * time.Second}).Output)
@@ -130,7 +141,6 @@ func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 					}
 					return
 				}
-				updates = ParseMacOSUpdates(res.Output)
 				if len(updates) == 0 {
 					_ = fetchSOFA(currentMacOSFullVersion())
 					sc.Warn("softwareupdate gave no usable answer: " + fallbackStr(firstLine(res.Output), "no output"))
@@ -200,7 +210,7 @@ func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 			var names []string
 			hasOS, hasCLT := false, false
 			for _, u := range remaining {
-				if sofaAdv != nil && !u.IsCLT {
+				if sofaAdv.MatchesUpdate(u.Version, u.IsCLT) {
 					u.CVECount = sofaAdv.UniqueCVECount
 					u.ActivelyExploitedCVEs = append([]string(nil), sofaAdv.ActivelyExploitedCVEs...)
 					u.AdvisoryURL = sofaAdv.AdvisoryURL
@@ -276,7 +286,13 @@ var (
 
 // ParseMASOutdated handles leading-space padded 9-digit App Store IDs (fixes active v3.1 bug!).
 func ParseMASOutdated(out string) []MASApp {
+	apps, _ := parseMASInventory(out)
+	return apps
+}
+
+func parseMASInventory(out string) ([]MASApp, bool) {
 	var apps []MASApp
+	complete := true
 	for _, raw := range strings.Split(out, "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" {
@@ -294,9 +310,11 @@ func ParseMASOutdated(out string) []MASApp {
 		fields := strings.Fields(line)
 		if len(fields) >= 2 && isDigits(fields[0]) {
 			apps = append(apps, MASApp{ID: fields[0], Name: strings.Join(fields[1:], " ")})
+		} else {
+			complete = false
 		}
 	}
-	return apps
+	return apps, complete
 }
 
 func masErrorReason(out string) (why, hint string) {
@@ -352,8 +370,9 @@ func masStep() *engine.Step {
 				sc.SetHeadline("mas not installed")
 				return
 			}
-			outRes := sc.Runner.Run(ctx, runner.CmdSpec{Name: "mas", Args: []string{"outdated"}, Timeout: 45 * time.Second})
-			if outRes.ExitCode != 0 {
+			outRes := sc.Runner.Run(ctx, runner.CmdSpec{Name: "mas", Args: []string{"outdated"}, Timeout: 45 * time.Second, SeparateStreams: true})
+			if !probeSucceeded(outRes) {
+				sc.MarkIncomplete()
 				why, hint := masErrorReason(outRes.Output)
 				msg := "mas outdated failed: " + why
 				if hint != "" {
@@ -366,7 +385,12 @@ func masStep() *engine.Step {
 				return
 			}
 
-			rawApps := ParseMASOutdated(outRes.Output)
+			rawApps, complete := parseMASInventory(outRes.Stdout)
+			if !complete {
+				sc.MarkIncomplete()
+				sc.Warn("Could not read all App Store update results")
+				sc.AddFix("mas outdated")
+			}
 			var apps []MASApp
 			for _, a := range rawApps {
 				if !sc.Config.UpdateMASXcode && strings.EqualFold(a.Name, "Xcode") {
@@ -380,6 +404,10 @@ func masStep() *engine.Step {
 				apps = append(apps, a)
 			}
 			if len(apps) == 0 {
+				if !complete {
+					sc.SetHeadline("incomplete App Store check")
+					return
+				}
 				sc.OK("App Store apps up to date")
 				sc.AddCurrent("App Store apps", "all current")
 				sc.SetHeadline("all apps current")

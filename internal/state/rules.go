@@ -2,6 +2,7 @@ package state
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -200,16 +201,15 @@ func (s *Store) RulesPath() string {
 
 // LoadRules loads rules.json, returning an empty initialized RuleSet if absent.
 func (s *Store) LoadRules() (*RuleSet, error) {
-	data, err := os.ReadFile(s.RulesPath())
-	if err != nil {
+	r := NewRuleSet()
+	if err := readStateObject(s.RulesPath(), r); err != nil {
 		if os.IsNotExist(err) {
 			return NewRuleSet(), nil
 		}
 		return NewRuleSet(), err
 	}
-	r := NewRuleSet()
-	if err := json.Unmarshal(data, r); err != nil {
-		return NewRuleSet(), err
+	if r.SchemaVersion < 0 || r.SchemaVersion > 1 {
+		return NewRuleSet(), fmt.Errorf("unsupported rules version %d", r.SchemaVersion)
 	}
 	if r.SchemaVersion == 0 {
 		r.SchemaVersion = 1

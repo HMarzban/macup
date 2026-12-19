@@ -247,7 +247,9 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 				tag = theme.RenderPill(it.MinMacOS, theme.PillTag)
 			case it.Kind == AttnDeferred && it.MDMManaged:
 				tag = theme.RenderPill("mdm", theme.PillTag)
-			case it.Kind == AttnDeferred && it.Replacement != "":
+			case it.Blocked:
+				tag = theme.RenderPill("blocked", theme.PillTag)
+			case it.canDirectUpgrade() && it.Replacement != "":
 				tag = theme.RenderPill("m migrate", theme.PillAction)
 			case it.canDirectUpgrade():
 				tag = theme.RenderPill("u upgrade", theme.PillAction)

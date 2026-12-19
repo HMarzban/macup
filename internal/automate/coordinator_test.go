@@ -3,8 +3,10 @@ package automate
 import (
 	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,164 @@ import (
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 )
+
+func TestFailedHygieneRemainsDue(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg := config.Default()
+	cfg.Schedule.NotifyPolicy = "off"
+	store := state.NewStore(cfg.StateDir, cfg.LogDir, 10, 10)
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	if err := store.SaveRollback(&state.RollbackRecord{
+		ID: "expired", Kind: "formula", Name: "jq", Status: "active", ExpiresAt: now.Add(-time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bad := store.RollbackPath("unreadable")
+	if err := os.WriteFile(bad, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	deps := TickDeps{Config: cfg, Store: store, Force: true, Mode: "prefetch", Log: &log,
+		Now: func() time.Time { return now },
+		EvalGuards: func(context.Context, runner.Runner, config.ScheduleConfig) GuardResult {
+			return GuardResult{Allowed: true, Online: true, IsIdleWindow: true}
+		},
+		RunPrefetch: func(context.Context, *state.RuleSet) TickPrefetchResult { return TickPrefetchResult{} },
+	}
+	res := RunTick(t.Context(), deps)
+	ds, err := store.LoadDaemonState()
+	if err != nil || res.RanHygiene || res.ExitCode != 1 || !ds.LastHygieneAt.IsZero() || !strings.Contains(log.String(), "cleanup") || len(store.ListRollbacks()) != 1 {
+		t.Fatalf("cleanup failure was hidden: result=%+v err=%v log=%q", res, err, log.String())
+	}
+	if err := os.Remove(bad); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(6 * time.Hour)
+	res = RunTick(t.Context(), deps)
+	ds, err = store.LoadDaemonState()
+	if err != nil || !res.RanHygiene || res.ExitCode != 0 || !ds.LastHygieneAt.Equal(now) || len(store.ListRollbacks()) != 0 {
+		t.Fatalf("cleanup was not retried: result=%+v err=%v", res, err)
+	}
+}
+
+func TestTeamPolicyCapsForcedTicks(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	cfg := config.Default()
+	cfg.LogDir = ""
+	cfg.Team.PrefetchOnly = true
+	cfg.Schedule.Mode = "smart-apply"
+	store := state.NewStore(tmp, tmp, 10, 10)
+	deps := TickDeps{Config: cfg, Store: store, Force: true, Mode: "safe-apply",
+		EvalGuards: func(context.Context, runner.Runner, config.ScheduleConfig) GuardResult {
+			return GuardResult{Allowed: true, ApplyAllowed: true, Online: true}
+		},
+		RunPrefetch: func(context.Context, *state.RuleSet) TickPrefetchResult { return TickPrefetchResult{} },
+		RunSmartApply: func(context.Context, *state.RuleSet, *state.DaemonState, GuardResult, map[string]bool, time.Time) TickSmartApplyResult {
+			t.Fatal("smart-apply bypassed policy")
+			return TickSmartApplyResult{}
+		},
+	}
+	if res := RunTick(context.Background(), deps); !res.RanPrefetch || res.RanSmartApply {
+		t.Fatalf("forced tick: %+v", res)
+	}
+	deps.Mode = "off"
+	if due, _, _ := ShouldRunScan(time.Now(), config.ScheduleConfig{Mode: deps.Mode}, nil, true); due {
+		t.Fatal("force cannot schedule an off tick")
+	}
+	for _, restricted := range []bool{true, false} {
+		cfg.Team.PrefetchOnly = restricted
+		if res := RunTick(context.Background(), deps); res.RanPrefetch || res.RanSmartApply || res.SkippedReason != "mode is off" {
+			t.Fatalf("forced off tick (restricted=%v): %+v", restricted, res)
+		}
+	}
+}
+
+func TestCoordinatorStopsBeforeGuardsOnUnreadablePolicy(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	for _, file := range []string{"rules.json", "daemon-state.json"} {
+		for _, unsafe := range []bool{false, true} {
+			dir := t.TempDir()
+			path := filepath.Join(dir, file)
+			if unsafe {
+				if err := os.Symlink(filepath.Join(dir, "missing"), path); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(path, []byte("{invalid"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, force := range []bool{false, true} {
+				res := RunTick(context.Background(), TickDeps{
+					Config: config.Default(), Mode: "smart-apply", Force: force,
+					Store: state.NewStore(dir, dir, 10, 10),
+					EvalGuards: func(context.Context, runner.Runner, config.ScheduleConfig) GuardResult {
+						t.Fatalf("ignored %s (symlink=%v, force=%v)", file, unsafe, force)
+						return GuardResult{}
+					},
+				})
+				if res.ExitCode != 1 || !strings.Contains(res.SkippedReason, file) {
+					t.Fatalf("expected error for %s, got %+v", file, res)
+				}
+			}
+		}
+	}
+}
+
+func TestCoordinatorInterruptedApplyCannotReportCleanScan(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	cfg := config.Default()
+	cfg.Schedule.Mode = "smart-apply"
+	cfg.Schedule.NotifyPolicy = "off"
+	store := state.NewStore(cfg.StateDir, cfg.LogDir, 10, 10)
+	now := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	deps := TickDeps{
+		Config: cfg, Store: store, Force: true, Now: func() time.Time { return now },
+		EvalGuards: func(context.Context, runner.Runner, config.ScheduleConfig) GuardResult {
+			return GuardResult{Allowed: true, ApplyAllowed: true, Online: true}
+		},
+		RunSmartApply: func(context.Context, *state.RuleSet, *state.DaemonState, GuardResult, map[string]bool, time.Time) TickSmartApplyResult {
+			return TickSmartApplyResult{NetworkAbort: true, RolledBack: []string{"editor"}}
+		},
+	}
+	for _, checked := range []time.Time{{}, now.Add(-time.Hour)} {
+		if !checked.IsZero() {
+			if err := store.SavePending(&state.PendingStatus{CheckedAt: checked, TotalPending: 1}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res := RunTick(context.Background(), deps)
+		p, err := store.LoadPending()
+		if err != nil || !res.NetworkAborted || !p.Incomplete || !p.CheckedAt.Equal(checked) || p.LastRollbackNote == "" {
+			t.Fatalf("interrupted apply: result %+v, pending %+v, err %v", res, p, err)
+		}
+	}
+}
+
+func TestCoordinatorReportsFailedCheckpoint(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	store := state.NewStore(tmp, tmp, 10, 10)
+	var log bytes.Buffer
+	res := RunTick(context.Background(), TickDeps{
+		Config: config.Default(), Store: store, Log: &log,
+		EvalGuards: func(context.Context, runner.Runner, config.ScheduleConfig) GuardResult {
+			return GuardResult{Allowed: true, Online: true}
+		},
+		RunPrefetch: func(context.Context, *state.RuleSet) TickPrefetchResult {
+			// The file becomes unreadable after the coordinator's initial checks.
+			if err := os.WriteFile(store.DaemonStatePath(), []byte("{invalid"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return TickPrefetchResult{}
+		},
+	})
+	data, err := os.ReadFile(store.DaemonStatePath())
+	if res.ExitCode != 1 || !strings.Contains(log.String(), "cannot save daemon-state.json") || err != nil || string(data) != "{invalid" {
+		t.Fatalf("failed checkpoint: %+v, log %q, data %q, error %v", res, log.String(), data, err)
+	}
+}
 
 func TestCoordinatorFastTickNoOpAndGuardBackoff(t *testing.T) {
 	tmp := t.TempDir()

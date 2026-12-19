@@ -122,7 +122,7 @@ func (m ReportModel) renderHistoryBottomCard(w int) string {
 			break
 		}
 	}
-	summary := "Everything was already up to date."
+	summary := emptyChangesText(sel.DryRun)
 	if len(sumBits) > 0 {
 		summary = oneLineItems(iw-24, sumBits, ascii)
 	}

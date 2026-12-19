@@ -3,7 +3,6 @@ package state
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -146,5 +145,24 @@ func TestSafeFileFIFONonBlockingAndLockFileFailClosed(t *testing.T) {
 	if fi, err := os.Stat(store.RulesPath()); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("expected 0600 rules.json, err=%v mode=%v", err, fi.Mode().Perm())
 	}
-	_ = strings.TrimSpace("")
+}
+
+func TestRunLockAndLogRejectLinkedDirectories(t *testing.T) {
+	actual := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(actual, alias); err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(alias, alias, 0, 0)
+	if lock, err := s.AcquireLock(); err == nil {
+		lock.Release()
+		t.Error("created run lock under linked directory")
+	}
+	if f, _, err := s.CreateLogFile(time.Now()); err == nil {
+		f.Close()
+		t.Error("created log under linked directory")
+	}
+	if files, err := os.ReadDir(actual); err != nil || len(files) != 0 {
+		t.Fatalf("unexpected files behind link: %v, %v", files, err)
+	}
 }

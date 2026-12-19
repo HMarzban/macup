@@ -176,28 +176,20 @@ func resolveStateDir(store *state.Store, cfg *config.Config) string {
 	return ""
 }
 
-// FetchMacOSSecurityAdvisory fetches (or reuses from the single-file 4h ETag cache) Apple's
-// SOFA v2 feed and matches unpatched CVEs/KEVs against currentMacOS. Never fails a run.
-func FetchMacOSSecurityAdvisory(
+// checkMacOSSecurityAdvisory separates "no unpatched advisories" from an
+// unavailable or incomplete check. Stale results still surface known issues.
+func checkMacOSSecurityAdvisory(
 	ctx context.Context,
 	feeds *runner.FeedClient,
 	currentMacOS string,
 	offline bool,
-) *state.MacOSSecurityAdvisory {
-	return fetchMacOSSecurityAdvisoryFromURL(ctx, feeds, defaultSOFAFeedURL, currentMacOS, offline)
-}
-
-func fetchMacOSSecurityAdvisoryFromURL(
-	ctx context.Context,
-	feeds *runner.FeedClient,
-	feedURL, currentMacOS string,
-	offline bool,
-) *state.MacOSSecurityAdvisory {
+) (adv *state.MacOSSecurityAdvisory, unavailable bool) {
 	if strings.TrimSpace(currentMacOS) == "" {
 		currentMacOS = currentMacOSFullVersion()
 	}
-	if currentMacOS == "" {
-		return nil
+	curNums, _, ok := parseMacOSVersion(currentMacOS)
+	if !ok {
+		return nil, true
 	}
 	if feeds == nil {
 		feeds = runner.NewFeedClient(runner.FeedClientOptions{
@@ -209,7 +201,7 @@ func fetchMacOSSecurityAdvisoryFromURL(
 	}
 
 	res, err := feeds.FetchCached(ctx, runner.CachedFetchRequest{
-		URL:             feedURL,
+		URL:             defaultSOFAFeedURL,
 		RelCachePath:    "cache/sofa-v2.json",
 		Accept:          "application/json",
 		FreshTTL:        sofaFreshTTL,
@@ -222,51 +214,35 @@ func fetchMacOSSecurityAdvisoryFromURL(
 			return json.Unmarshal(body, &feed) == nil && len(feed.OSVersions) > 0
 		},
 	})
-	if err != nil || len(res.Body) == 0 {
-		return nil
+	if err != nil {
+		return nil, true
 	}
-	return decodeAndMatchSOFA(res.Body, currentMacOS)
-}
-
-func decodeAndMatchSOFA(raw []byte, currentMacOS string) *state.MacOSSecurityAdvisory {
 	var feed sofaV2Feed
-	if json.Unmarshal(raw, &feed) != nil {
-		return nil
+	if json.Unmarshal(res.Body, &feed) != nil {
+		return nil, true
 	}
-	return MatchMacOSSecurityAdvisory(&feed, currentMacOS)
-}
-
-// MatchMacOSSecurityAdvisory matches currentMacOS against its SOFA v2 major train and
-// aggregates deduplicated CVEs and actively exploited CVEs across all unpatched releases.
-func MatchMacOSSecurityAdvisory(feed *sofaV2Feed, currentMacOS string) *state.MacOSSecurityAdvisory {
-	if feed == nil {
-		return nil
-	}
-	curNums, _, ok := parseMacOSVersion(currentMacOS)
-	if !ok || len(curNums) == 0 {
-		return nil
-	}
-	curMajor := curNums[0]
-
 	var train *sofaOSVersion
 	for i := range feed.OSVersions {
-		ov := &feed.OSVersions[i]
-		probe := ov.Latest.ProductVersion
-		if probe == "" && len(ov.SecurityReleases) > 0 {
-			probe = ov.SecurityReleases[0].ProductVersion
-		}
-		if nums, _, ok := parseMacOSVersion(probe); ok && len(nums) > 0 && nums[0] == curMajor {
-			train = ov
+		candidate := &feed.OSVersions[i]
+		nums, _, ok := parseMacOSVersion(candidate.Latest.ProductVersion)
+		if ok && nums[0] == curNums[0] && len(candidate.SecurityReleases) > 0 {
+			train = candidate
 			break
 		}
 	}
-	if train == nil || train.Latest.ProductVersion == "" {
-		return nil
+	if train == nil {
+		return nil, true
 	}
-	if cmp, ok := compareMacOSVersion(train.Latest.ProductVersion, currentMacOS); !ok || cmp <= 0 {
-		return nil
-	}
+	adv, incomplete := matchSOFATrain(train, currentMacOS)
+	return adv, res.Stale || incomplete
+}
 
+// matchSOFATrain deduplicates CVEs and actively exploited CVEs across unpatched releases.
+func matchSOFATrain(train *sofaOSVersion, currentMacOS string) (*state.MacOSSecurityAdvisory, bool) {
+	if cmp, ok := compareMacOSVersion(train.Latest.ProductVersion, currentMacOS); !ok || cmp <= 0 {
+		return nil, !ok
+	}
+	incomplete := false
 	cveSet := make(map[string]struct{})
 	kevSet := make(map[string]struct{})
 	fallbackCVECount := 0
@@ -275,7 +251,17 @@ func MatchMacOSSecurityAdvisory(feed *sofaV2Feed, currentMacOS string) *state.Ma
 	for i := range train.SecurityReleases {
 		rel := &train.SecurityReleases[i]
 		cmp, ok := compareMacOSVersion(rel.ProductVersion, currentMacOS)
-		if !ok || cmp <= 0 {
+		if !ok {
+			incomplete = true
+			continue
+		}
+		if cmp <= 0 {
+			continue
+		}
+		// A row beyond this train's advertised update cannot describe a
+		// fix supplied by that update, even if the feed grouped them together.
+		if upper, ok := compareMacOSVersion(rel.ProductVersion, train.Latest.ProductVersion); !ok || upper > 0 {
+			incomplete = true
 			continue
 		}
 		if newestRel == nil {
@@ -286,8 +272,10 @@ func MatchMacOSSecurityAdvisory(feed *sofaV2Feed, currentMacOS string) *state.Ma
 		if len(rel.CVEs) > 0 {
 			for k := range rel.CVEs {
 				k = strings.TrimSpace(k)
-				if k != "" {
+				if reCVEStrict.MatchString(k) {
 					cveSet[k] = struct{}{}
+				} else {
+					incomplete = true
 				}
 			}
 		} else if rel.UniqueCVEsCount > 0 {
@@ -297,14 +285,14 @@ func MatchMacOSSecurityAdvisory(feed *sofaV2Feed, currentMacOS string) *state.Ma
 			kev = strings.TrimSpace(kev)
 			if reCVEStrict.MatchString(kev) {
 				kevSet[kev] = struct{}{}
+				cveSet[kev] = struct{}{}
+			} else {
+				incomplete = true
 			}
 		}
 	}
 
-	uniqueCVEs := len(cveSet)
-	if uniqueCVEs == 0 {
-		uniqueCVEs = fallbackCVECount
-	}
+	uniqueCVEs := max(len(cveSet), fallbackCVECount)
 	kevs := make([]string, 0, len(kevSet))
 	for k := range kevSet {
 		kevs = append(kevs, k)
@@ -312,6 +300,7 @@ func MatchMacOSSecurityAdvisory(feed *sofaV2Feed, currentMacOS string) *state.Ma
 	sort.Strings(kevs)
 	if len(kevs) > 100 {
 		kevs = kevs[:100]
+		incomplete = true
 	}
 
 	var advURL string
@@ -333,8 +322,8 @@ func MatchMacOSSecurityAdvisory(feed *sofaV2Feed, currentMacOS string) *state.Ma
 		}
 	}
 
-	if uniqueCVEs == 0 && len(kevs) == 0 {
-		return nil
+	if uniqueCVEs == 0 {
+		return nil, incomplete
 	}
 	return &state.MacOSSecurityAdvisory{
 		CurrentVersion:        currentMacOS,
@@ -344,5 +333,5 @@ func MatchMacOSSecurityAdvisory(feed *sofaV2Feed, currentMacOS string) *state.Ma
 		UniqueCVECount:        uniqueCVEs,
 		ActivelyExploitedCVEs: kevs,
 		AdvisoryURL:           advURL,
-	}
+	}, incomplete
 }

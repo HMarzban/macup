@@ -118,6 +118,14 @@ func HTMLToPlainText(src string, forcePlain bool) (text string, truncated bool) 
 			continue
 		}
 
+		// A comparison or a run of literal '<' characters is not a tag.
+		// Reject it before scanning for a closing bracket in the next tag.
+		if i+1 == len(src) || strings.ContainsRune("<=> \t\n\r", rune(src[i+1])) {
+			appendRaw("<")
+			i++
+			continue
+		}
+
 		// Bounded tag scan (never scans past htmlMaxTagBytes -> O(n) worst case)
 		limit := min(len(src), i+htmlMaxTagBytes)
 		end := findTagEnd(src, i+1, limit)
@@ -283,6 +291,9 @@ func findTagEnd(s string, start, limit int) int {
 			quote = c
 			continue
 		}
+		if c == '<' {
+			return -1
+		}
 		if c == '>' {
 			return i
 		}
@@ -323,12 +334,12 @@ func finalizePlainText(s string, alreadyTruncated bool) (string, bool) {
 			clean = append(clean, "")
 			continue
 		}
-		blankRun = 0
-		clean = append(clean, trimmed)
 		if len(clean) >= htmlMaxLines {
 			truncated = true
 			break
 		}
+		blankRun = 0
+		clean = append(clean, trimmed)
 	}
 	for len(clean) > 0 && clean[len(clean)-1] == "" {
 		clean = clean[:len(clean)-1]

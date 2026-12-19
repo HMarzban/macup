@@ -222,8 +222,8 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 		oldV, newV, _ := FormatBrewVersionBump(c.Installed, c.Current)
 		meta, _ := caskMeta(cat, c.Name)
 		appName := FirstCaskAppName(cat, brew, c.Name)
-		// Re-check live running state right before upgrading this cask to close mid-run TOCTOU.
-		if sc.Config.DeferRunningApps {
+		// UpgradeCask checks the primary app. Also check any other apps in this cask.
+		if sc.Config.DeferRunningApps && len(meta.AppNames) != 1 {
 			liveRunning := automate.DetectRunningApps(ctx, sc.Runner)
 			if runningApp := findRunningAppForCask(cat, brew, c.Name, liveRunning); runningApp != "" {
 				deferBrewPkg(sc, tr, state.DeferredCask{
@@ -265,8 +265,7 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 			}
 		}
 
-		tr.doneInstall++
-		sc.SetProgress(engine.Progress{Current: tr.doneInstall, Total: tr.total, Label: "Upgrading cask", Active: []string{c.Name}})
+		sc.SetProgress(engine.Progress{Current: tr.doneInstall + 1, Total: tr.total, Label: "Upgrading cask", Active: []string{c.Name}})
 		gf := ""
 		if c.Greedy && greedyFlag != "" {
 			gf = greedyFlag
@@ -284,7 +283,7 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 			}
 		} else {
 			brewExec = func(cctx context.Context, args, extraEnv []string) (string, int, bool) {
-				r := sc.RunCmdSmart(cctx, runner.CmdSpec{Name: brew.Bin, Args: args, Env: extraEnv})
+				r := sc.RunMutation(cctx, runner.CmdSpec{Name: brew.Bin, Args: args, Env: extraEnv})
 				return r.Output, r.ExitCode, r.TimedOut
 			}
 		}
@@ -294,20 +293,31 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 		}
 
 		res := tx.UpgradeCask(ctx, automate.CaskUpgradeReq{
-			Token:               c.Name,
-			AppName:             appName,
-			OldVer:              oldV,
-			NewVer:              newV,
-			GreedyFlag:          gf,
-			RequireCoWBackup:    false,
-			SkipCoWBackup:       isSudo,
-			SkipQuarantineCheck: true,
-			IsNetworkAborted:    scNetworkAbortedFn(sc),
-			ExtraEnv:            extraEnv,
-			BrewExec:            brewExec,
-			OnWarning:           func(msg string) { sc.Log("   " + msg) },
+			Token:                     c.Name,
+			AppName:                   appName,
+			OldVer:                    oldV,
+			NewVer:                    newV,
+			GreedyFlag:                gf,
+			RequireCoWBackup:          false,
+			SkipCoWBackup:             isSudo,
+			SkipQuarantineCheck:       true,
+			CheckRunningBeforeUpgrade: sc.Config.DeferRunningApps && appName != "",
+			IsNetworkAborted:          scNetworkAbortedFn(sc),
+			ExtraEnv:                  extraEnv,
+			BrewExec:                  brewExec,
+			OnWarning:                 func(msg string) { sc.Log("   " + msg) },
 		})
 
+		if res.Deferred {
+			deferBrewPkg(sc, tr, state.DeferredCask{
+				Cask: c.Name, Kind: "cask", AppName: strings.TrimSuffix(appName, ".app"),
+				Old: oldV, New: newV, Reason: res.Err.Error(), Cached: !fetchFailSet[c.Name],
+				BundleIDs: append([]string(nil), meta.QuitBundleIDs...), NeedsSudo: meta.NeedsSudo,
+				SafeAutoApply: meta.PureAppSafe && !meta.NeedsSudo, Replacement: meta.Replacement,
+			}, fmt.Sprintf("Deferred %s (%s)", c.Name, res.Err), "brew upgrade --cask "+c.Name)
+			continue
+		}
+		tr.doneInstall++
 		switch {
 		case res.RolledBack:
 			sc.Shared.RecordRolledBack(c.Name)

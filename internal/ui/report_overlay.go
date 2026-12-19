@@ -95,7 +95,7 @@ func (m ReportModel) renderOverlayFooter(w int) (string, bool) {
 			hints = append(hints, kh("p", pauseLbl), kh("r", "run now"))
 		}
 		hints = append(hints, kh("g", "guards"))
-		if len(snap.Staged) > 0 || m.digest.CachedReadyCount > 0 {
+		if m.batchReadyCount() > 0 {
 			hints = append(hints, kha("U", "flush"))
 		}
 		hints = append(hints, kh("S", "settings"))

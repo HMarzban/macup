@@ -544,7 +544,7 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 	// Quarantines / active rollbacks summary (only shown when non-empty)
 	activeRB := 0
 	for _, rb := range a.snap.Rollbacks {
-		if rb.Status == "active" || rb.Status == "intent" {
+		if rb.CanRestore() {
 			activeRB++
 		}
 	}

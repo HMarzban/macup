@@ -32,6 +32,14 @@ func savePreflightHooks(t *testing.T) {
 	})
 }
 
+func preflightNetworkCheck(ctx context.Context, r runner.Runner, selected []*engine.Step, fl cliFlags, isTTY bool, stderr io.Writer) (exitCode int, offlineDryRun bool, stop bool) {
+	theme := ui.NewTheme(ui.ModeASCII)
+	if isTTY && !fl.plain && !fl.jsonOut && !fl.md {
+		theme = ui.NewThemeWithIcons(ui.ModeColor, ui.IconUnicode)
+	}
+	return preflightNetworkCheckWithTheme(ctx, r, selected, fl, isTTY, theme, stderr)
+}
+
 func TestPreflightNetworkCheck(t *testing.T) {
 	netSteps := []*engine.Step{
 		{ID: "brew-update", ShortName: "Homebrew update"},
@@ -392,7 +400,7 @@ func TestStreamPlainEventsNetworkResilienceASCII(t *testing.T) {
 }
 
 func TestRollbackHooksTransientFailureSkipsQuarantineStrike(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := isolatedCLIHome(t)
 	store := state.NewStore(tmp, tmp, 10, 10)
 	cfg := config.Default()
 	cfg.StateDir = tmp
@@ -485,37 +493,33 @@ func TestRollbackHooksTransientFailureSkipsQuarantineStrike(t *testing.T) {
 		t.Fatalf("expected non-transient cask (no-intent) failure to record strike=1, got %+v", q)
 	}
 
-	// 4. Cask WITH CoW backup & healthy app: transient !upgradeOK cleans CoW backup + intent AND skips strike.
-	var cowDir string
+	// 4. A network error cannot prove the cask was untouched. Keep a usable
+	// snapshot through the normal retention period, without a strike.
 	tx.UpgradeCask(baseCtx, automate.CaskUpgradeReq{
-		Token: "demoapp", OldVer: "1.0", NewVer: "1.1",
-		BrewExec: func(ctx context.Context, args, env []string) (string, int, bool) {
-			if rbs := store.ListRollbacks(); len(rbs) == 1 {
-				cowDir = rbs[0].BackupPath
-			}
-			return transientExec(ctx, args, env)
-		},
+		Token: "demoapp", OldVer: "1.0", NewVer: "1.1", BrewExec: transientExec,
 	})
-	if cowDir == "" {
-		t.Fatal("expected CoW backup BackupPath during cask upgrade")
+	records := store.ListRollbacks()
+	if len(records) != 1 || records[0].Status != "intent" || records[0].Error == "" || records[0].ExpiresAt.IsZero() ||
+		!automate.IsAppBundleIntact(filepath.Join(records[0].BackupPath, records[0].AppName)) {
+		t.Fatalf("missing recoverable cask after transient failure: %+v", records)
 	}
-	if _, err := os.Stat(cowDir); !os.IsNotExist(err) {
-		t.Fatalf("expected unused CoW backup dir %s removed on transient failure", cowDir)
+	if count, err := store.PruneRollbacks(records[0].ExpiresAt.Add(time.Second), false); err != nil || count != 1 {
+		t.Fatalf("expected snapshot to expire normally: pruned %d, err=%v", count, err)
 	}
-	if len(store.ListRollbacks()) != 0 {
-		t.Fatalf("expected cask intent cleaned on transient failure, got %d", len(store.ListRollbacks()))
+	if _, err := os.Stat(records[0].BackupPath); !os.IsNotExist(err) {
+		t.Fatalf("expired backup directory still present: %v", err)
 	}
 	if q, ok := ds.Quarantine[state.RuleKey("cask", "demoapp")]; ok || q.FailCount != 0 {
 		t.Fatalf("expected transient cask (with CoW) failure to skip strike, got %+v", q)
 	}
 
-	// 5. Cask WITH CoW backup & healthy app: non-transient !upgradeOK cleans up AND records strike.
+	// 5. A non-transient failure with a healthy app records a strike.
 	tx.UpgradeCask(baseCtx, automate.CaskUpgradeReq{Token: "demoapp", OldVer: "1.0", NewVer: "1.1", BrewExec: permExec})
 	if q := ds.Quarantine[state.RuleKey("cask", "demoapp")]; q.FailCount != 1 {
 		t.Fatalf("expected non-transient cask (with CoW) failure to record strike=1, got %+v", q)
 	}
 
-	// 6. Cask WITH CoW backup & corrupted .app (v.HardFailure): STILL records immediate quarantine strike even on transient error!
+	// 6. Cask WITH CoW backup & corrupted .app (v.HardFailure) on transient error: rolls back via APFS CoW without quarantine strike.
 	dsCorrupt := state.NewDaemonState()
 	txCorrupt := newCLITxManager(cfg, store, cowRunner, nil, brew, nil, false)
 	txCorrupt.DaemonState = dsCorrupt
@@ -531,8 +535,28 @@ func TestRollbackHooksTransientFailureSkipsQuarantineStrike(t *testing.T) {
 	if !resCorrupt.RolledBack {
 		t.Fatalf("expected corrupted cask to trigger rollback even with transient error, got %+v", resCorrupt)
 	}
-	if q := dsCorrupt.Quarantine[state.RuleKey("cask", "demoapp")]; !q.Quarantined || q.FailCount != 1 {
-		t.Fatalf("expected corrupted cask HardFailure to immediately quarantine, got %+v", q)
+	if q, ok := dsCorrupt.Quarantine[state.RuleKey("cask", "demoapp")]; ok || q.Quarantined || q.FailCount != 0 {
+		t.Fatalf("expected transient corrupted cask HardFailure to skip quarantine strike, got %+v", q)
+	}
+
+	// 7. Cask WITH CoW backup & corrupted .app (v.HardFailure) on non-transient error: rolls back AND immediately quarantines.
+	dsPermCorrupt := state.NewDaemonState()
+	txPermCorrupt := newCLITxManager(cfg, store, cowRunner, nil, brew, nil, false)
+	txPermCorrupt.DaemonState = dsPermCorrupt
+	resPermCorrupt := txPermCorrupt.UpgradeCask(baseCtx, automate.CaskUpgradeReq{
+		Token: "demoapp", OldVer: "1.0", NewVer: "1.1",
+		BrewExec: func(ctx context.Context, args, env []string) (string, int, bool) {
+			if err := os.Remove(filepath.Join(appPath, "Contents", "Info.plist")); err != nil {
+				t.Errorf("remove Info.plist: %v", err)
+			}
+			return permExec(ctx, args, env)
+		},
+	})
+	if !resPermCorrupt.RolledBack {
+		t.Fatalf("expected non-transient corrupted cask to trigger rollback, got %+v", resPermCorrupt)
+	}
+	if q := dsPermCorrupt.Quarantine[state.RuleKey("cask", "demoapp")]; !q.Quarantined || q.FailCount != 1 {
+		t.Fatalf("expected non-transient corrupted cask HardFailure to immediately quarantine, got %+v", q)
 	}
 }
 

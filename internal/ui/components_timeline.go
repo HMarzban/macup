@@ -497,10 +497,8 @@ func RenderScrollbackReceipt(rec *state.RunRecord, d RunDigest, outerW int, them
 		pre := PadRightRunes(IconPrefix(theme.Icons.KPIUpdates, fmt.Sprintf("Updated (%d)", d.TotalChanges)), lblW, ascii)
 		one := oneLineItems(iw-lipgloss.Width(pre), flat, ascii)
 		body = append(body, theme.Bold.Render(pre)+ColorizeArrows(one, theme, lipgloss.NewStyle()))
-	} else if rec.DryRun {
-		body = append(body, theme.Dim.Render("Dry-run complete: no changes were applied."))
 	} else {
-		body = append(body, theme.Dim.Render("No updates needed: every tool was already current."))
+		body = append(body, theme.Dim.Render(emptyChangesText(rec.DryRun)))
 	}
 
 	if d.UnresolvedAttn > 0 {

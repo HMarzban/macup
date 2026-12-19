@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/BurntSushi/toml"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/providers"
@@ -22,6 +22,20 @@ import (
 	"golang.org/x/term"
 )
 
+// Sanitize complete documents before rendering each line, keeping indentation
+// and line breaks intact for configuration and legacy text reports.
+func displayDocument(data []byte, plain bool) string {
+	text := state.SanitizeMultilineText(string(data))
+	if !plain {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = ui.SanitizeText(line, true)
+	}
+	return strings.Join(lines, "\n")
+}
+
 func cmdConfig(cfg *config.Config, fl cliFlags) int {
 	sub := "show"
 	if len(fl.subArgs) > 0 {
@@ -30,29 +44,34 @@ func cmdConfig(cfg *config.Config, fl cliFlags) int {
 	mode, _, theme := resolveUI(cfg, fl)
 	cols := termWidth()
 	w := ui.StaticWidth(cols)
+	path := ui.StripTerminalControl(cfg.ConfigPath)
+	if fl.plain {
+		path = ui.SanitizeText(path, true)
+	}
+	shortPath := state.ShortPath(path)
 	switch sub {
 	case "path":
-		fmt.Println(cfg.ConfigPath)
+		fmt.Println(path)
 		return 0
 	case "init":
 		if _, err := os.Stat(cfg.ConfigPath); err == nil {
-			fmt.Printf("Config already exists at %s\n", state.ShortPath(cfg.ConfigPath))
+			fmt.Printf("Config already exists at %s\n", shortPath)
 			return 0
 		}
-		if err := state.WriteAtomic(cfg.ConfigPath, []byte(config.DefaultTOML()), 0o600); err != nil {
+		if err := state.CreateSafeAtomic(cfg.ConfigPath, []byte(config.DefaultTOML())); err != nil {
 			fmt.Fprintf(os.Stderr, "macup: couldn't write %s: %v\n", cfg.ConfigPath, err)
 			return 1
 		}
 		g, gs := theme.StatusGlyph(state.StatusOK)
 		lines := []string{
-			gs.Render(g) + " Created " + theme.Cyan.Render(state.ShortPath(cfg.ConfigPath)),
+			gs.Render(g) + " Created " + theme.Cyan.Render(shortPath),
 			theme.Dim.Render("Edit anytime with: ") + theme.Cyan.Render("macup config edit"),
 		}
 		fmt.Println(ui.ShellMargin(ui.RenderTitledCard("macup config init", "TOML", lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 		return 0
 	case "edit":
 		if _, err := os.Stat(cfg.ConfigPath); os.IsNotExist(err) {
-			if werr := state.WriteAtomic(cfg.ConfigPath, []byte(config.DefaultTOML()), 0o600); werr != nil {
+			if werr := state.CreateSafeAtomic(cfg.ConfigPath, []byte(config.DefaultTOML())); werr != nil {
 				fmt.Fprintf(os.Stderr, "macup: couldn't create %s: %v\n", cfg.ConfigPath, werr)
 				return 1
 			}
@@ -81,10 +100,14 @@ func cmdConfig(cfg *config.Config, fl cliFlags) int {
 				fmt.Fprintf(os.Stderr, "macup config edit: editor failed: %v\n", err)
 				return 1
 			}
-			var check config.Config
-			if _, err := toml.DecodeFile(cfg.ConfigPath, &check); err != nil {
+			// A missing file is valid on first run, but not after an edit.
+			_, err := os.Stat(cfg.ConfigPath)
+			if err == nil {
+				_, err = config.Load()
+			}
+			if err != nil {
 				fg, fgs := theme.StatusGlyph(state.StatusFail)
-				fmt.Fprintf(os.Stderr, "\n%s Invalid TOML in %s:\n  %v\n", fgs.Render(fg), state.ShortPath(cfg.ConfigPath), err)
+				fmt.Fprintf(os.Stderr, "\n%s Invalid configuration in %s:\n  %s\n", fgs.Render(fg), shortPath, ui.SanitizeText(err.Error(), fl.plain))
 				if !term.IsTerminal(int(os.Stdin.Fd())) {
 					return 1
 				}
@@ -97,7 +120,7 @@ func cmdConfig(cfg *config.Config, fl cliFlags) int {
 				return 1
 			}
 			og, ogs := theme.StatusGlyph(state.StatusOK)
-			fmt.Printf("%s Saved and validated %s\n", ogs.Render(og), state.ShortPath(cfg.ConfigPath))
+			fmt.Printf("%s Saved and validated %s\n", ogs.Render(og), shortPath)
 			return 0
 		}
 	default:
@@ -105,11 +128,12 @@ func cmdConfig(cfg *config.Config, fl cliFlags) int {
 			return printJSON(cfg)
 		}
 		if data, err := os.ReadFile(cfg.ConfigPath); err == nil {
+			doc := displayDocument(data, fl.plain)
 			if mode == ui.ModeASCII {
-				fmt.Print(string(data))
+				fmt.Print(doc)
 				return 0
 			}
-			rawLines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+			rawLines := strings.Split(strings.TrimRight(doc, "\n"), "\n")
 			styled := make([]string, 0, len(rawLines))
 			for _, ln := range rawLines {
 				t := strings.TrimSpace(ln)
@@ -122,9 +146,9 @@ func cmdConfig(cfg *config.Config, fl cliFlags) int {
 				}
 			}
 			fmt.Println()
-			fmt.Println(ui.ShellMargin(ui.RenderTitledCard("macup config", state.ShortPath(cfg.ConfigPath), styled, w, 0, theme.Border, theme.BorderFg, theme), cols))
+			fmt.Println(ui.ShellMargin(ui.RenderTitledCard("macup config", shortPath, styled, w, 0, theme.Border, theme.BorderFg, theme), cols))
 		} else {
-			fmt.Printf("# No config file at %s yet (using built-in defaults).\n# Run 'macup config init' or 'macup config edit' to create one.\n\n%s", cfg.ConfigPath, config.DefaultTOML())
+			fmt.Printf("# No config file at %s yet (using built-in defaults).\n# Run 'macup config init' or 'macup config edit' to create one.\n\n%s", path, config.DefaultTOML())
 		}
 		return 0
 	}
@@ -157,8 +181,8 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 			return printJSON(map[string]any{"runs": 0, "record": nil}), ui.RelaunchNone
 		}
 		if n == 1 {
-			if legacy, lerr := os.ReadFile(store.LastSummaryPath()); lerr == nil && len(legacy) > 0 {
-				fmt.Print(string(legacy))
+			if legacy, lerr := state.ReadSafeFile(store.StateDir, filepath.Base(store.LastSummaryPath()), 8<<20); lerr == nil && len(legacy) > 0 {
+				fmt.Print(displayDocument(legacy, fl.plain))
 				return 0, ui.RelaunchNone
 			}
 			lines := []string{
@@ -177,12 +201,7 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 	if fl.jsonOut {
 		return printJSON(rec), ui.RelaunchNone
 	}
-	if fl.md {
-		fmt.Print(ui.RenderReport(rec, ui.ReportOptions{Width: 100, Mode: ui.ModeMD, Full: true}))
-		return 0, ui.RelaunchNone
-	}
-
-	staticRequested := fl.plain || fl.full || fl.noStay || fl.cardMode != "auto"
+	staticRequested := fl.md || fl.plain || fl.full || fl.noStay || fl.cardMode != "auto"
 	canInteractive := mode != ui.ModeASCII && !staticRequested &&
 		term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 
@@ -208,9 +227,10 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 		return 0, ui.RelaunchNone
 	}
 
-	var liveRules *state.RuleSet
-	if store != nil {
-		liveRules, _ = store.LoadRules()
+	liveRules, _ := store.LoadRules()
+	if fl.md {
+		fmt.Print(ui.RenderReport(rec, ui.ReportOptions{Mode: ui.ModeMD, Rules: liveRules}))
+		return 0, ui.RelaunchNone
 	}
 	card := ui.RenderReport(rec, ui.ReportOptions{
 		Width:    w,
@@ -269,7 +289,7 @@ func cmdHistory(cfg *config.Config, store *state.Store, fl cliFlags) int {
 				issues = fmt.Sprintf("%d fail, %d warn", len(rec.Failures), len(rec.Warnings))
 			}
 			fmt.Printf("| #%d | %s | %s | %s | %d | %s |\n",
-				i+1, rec.Start.Format("2006-01-02 15:04"), rec.Result, ui.FormatDur(rec.DurationSec), rec.TotalChanges, issues)
+				i+1, rec.Start.Format("2006-01-02 15:04"), ui.EscapeMarkdownCell(rec.Result), ui.FormatDur(rec.DurationSec), rec.TotalChanges, issues)
 		}
 		return 0
 	}

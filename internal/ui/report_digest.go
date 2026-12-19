@@ -57,6 +57,7 @@ type AttentionItem struct {
 	Restart               bool
 	IsBSI                 bool               // Background Security Improvement / RSR
 	IsCLT                 bool               // Command Line Tools for Xcode
+	Blocked               bool               // triage restriction, including tag-only requirements
 	MinMacOS              string             // normalized e.g. "macOS 26+" from depends_on :macos
 	MDMManaged            bool               // Enterprise MDM / root-owned app/cask
 	AutoRolledBack        bool               // automatically rolled back after failed verify
@@ -81,8 +82,30 @@ type AttentionItem struct {
 	ResolvedNote          string
 }
 
+func (it AttentionItem) upgradeRestriction() string {
+	switch {
+	case it.MDMManaged:
+		return "managed by MDM/IT"
+	case it.BundleIDMismatch:
+		return "on-disk app Bundle ID does not match this cask"
+	case it.MinMacOS != "":
+		return "requires " + it.MinMacOS
+	case it.Blocked:
+		return "package is unavailable for this Mac"
+	default:
+		return ""
+	}
+}
+
 func (it AttentionItem) canDirectUpgrade() bool {
-	return (it.Kind == AttnDeferred || (it.Kind == AttnSecurity && !it.Pinned)) && !it.Resolved && it.MinMacOS == "" && !it.MDMManaged && !it.BundleIDMismatch && fallbackStr(it.PackageName, it.HomebrewCask) != ""
+	return (it.Kind == AttnDeferred || it.Kind == AttnSecurity) && !it.Resolved && !it.Pinned &&
+		it.upgradeRestriction() == "" && !it.AdvisoryOnly &&
+		(it.PackageKind == "" || it.PackageKind == "formula" || it.PackageKind == "cask") &&
+		strings.TrimSpace(fallbackStr(it.PackageName, it.HomebrewCask)) != ""
+}
+
+func (it AttentionItem) cachedReady() bool {
+	return it.Kind == AttnDeferred && it.Cached && !it.Snoozed && it.canDirectUpgrade()
 }
 
 type HealthRow struct {
@@ -107,6 +130,7 @@ func (h HealthRow) Style(t Theme) lipgloss.Style {
 // RunDigest is the single source of truth powering the Interactive Report TUI,
 // the Static Bento Card, the Compact Scrollback Receipt, and Markdown export.
 type RunDigest struct {
+	Incomplete      bool
 	VerdictStatus   state.Status
 	VerdictPillText string
 	VerdictText     string
@@ -171,6 +195,7 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 		now = time.Now()
 	}
 	var d RunDigest
+	d.Incomplete = triage.CheckIncomplete(rec)
 	d.ByGroup = make(map[string][]state.Change)
 	d.HealthMap = make(map[string]string)
 	if rec == nil {
@@ -293,6 +318,10 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 			d.VerdictText = pluralStr(max1(len(rec.Warnings)), "warning", "warnings")
 		}
 		d.VerdictPillText = strings.ToUpper(d.VerdictText)
+	case d.Incomplete:
+		d.VerdictStatus = state.StatusWarn
+		d.VerdictText = "Partial results"
+		d.VerdictPillText = "PARTIAL RESULTS"
 	default:
 		d.VerdictStatus = state.StatusOK
 		if rec.DryRun {
@@ -471,7 +500,12 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 				if u.SizeKiB > 0 {
 					sz = formatGB(u.SizeKiB)
 				}
-				isCLT := u.IsCLT || strings.Contains(strings.ToLower(u.Name+" "+u.Label), "command line tools")
+				kind, target := triage.SystemUpdateIdentity(u)
+				isCLT := kind == triage.KindCLT
+				var ruleKey string
+				if target != "" {
+					ruleKey = state.RuleKey(kind, target)
+				}
 				det := "macOS system update available"
 				if u.IsBSI {
 					det = "Background Security Improvement (BSI) available"
@@ -505,6 +539,9 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 					StepName:              st.ShortName,
 					Title:                 nm,
 					Detail:                det,
+					PackageKind:           kind,
+					PackageName:           target,
+					RuleKey:               ruleKey,
 					NewVer:                u.Version,
 					SizeText:              sz,
 					Restart:               u.Restart,
@@ -566,12 +603,13 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 
 		// Safely deferred casks or formulae (e.g. open GUI app, major bump, deprecated, OS req, MDM, or manual rule).
 		for _, dc := range st.DeferredCasks {
+			dc = triage.DeferredWithImpact(dc, st.BrewImpact)
 			pkgKind := dc.EffectiveKind()
 			label := dc.Cask
 			if dc.AppName != "" && !strings.EqualFold(dc.AppName, dc.Cask) {
 				label = dc.AppName + " (" + dc.Cask + ")"
 			}
-			_, isMDM, isBundleMismatch := triage.IsBlockedDeferred(dc)
+			blocked, isMDM, isBundleMismatch := triage.IsBlockedDeferred(dc)
 			var title string
 			switch {
 			case isBundleMismatch:
@@ -586,13 +624,13 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 				title = "Deferred: " + label
 			}
 			det := dc.Reason
-			if dc.Cached && dc.MinMacOS == "" && !isMDM && !isBundleMismatch {
+			if dc.Cached && !blocked {
 				det += " — update is already downloaded in Homebrew cache"
 			}
 			var fixList []string
-			if isBundleMismatch {
+			if isBundleMismatch && !isMDM {
 				fixList = []string{"brew uninstall --cask " + dc.Cask}
-			} else if dc.MinMacOS == "" && !isMDM {
+			} else if !blocked {
 				cmdFix := "brew upgrade --cask " + dc.Cask
 				if pkgKind == "formula" {
 					cmdFix = "brew upgrade " + dc.Cask
@@ -622,7 +660,8 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 				RuleKey:          state.RuleKey(pkgKind, dc.Cask),
 				OldVer:           dc.Old,
 				NewVer:           dc.New,
-				Cached:           dc.Cached && !isBundleMismatch,
+				Blocked:          blocked,
+				Cached:           dc.Cached && !blocked,
 				NeedsSudo:        dc.NeedsSudo,
 				RiskTier:         dc.RiskTier,
 				RiskTags:         dc.RiskTags,
@@ -652,7 +691,7 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 			if p.Severity == state.StatusWarn && len(st.MacOSUpdates) > 0 && (strings.Contains(low, "macos update") || strings.Contains(low, "xcode clt update")) && strings.Contains(low, "available") {
 				continue
 			}
-			teamMismatch, rolledBack, errTag := classifyProblem(p)
+			teamMismatch, rolledBack, errTag := triage.ClassifyProblem(p)
 			pkgName := ""
 			if teamMismatch || rolledBack {
 				pkgName = extractProblemPackageToken(p.Message)
@@ -695,12 +734,8 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 	return partitionSecurityItems(secFails, fails, reboots, warns, deferreds, macos, sparkles, secFormula)
 }
 
-func classifyProblem(p state.Problem) (teamMismatch, rolledBack bool, errTag string) {
-	return triage.ClassifyProblem(p)
-}
-
 func isNetworkProblem(p state.Problem) bool {
-	_, _, tag := classifyProblem(p)
+	_, _, tag := triage.ClassifyProblem(p)
 	return tag == "net"
 }
 
@@ -733,7 +768,7 @@ func computeAttentionRollups(items []AttentionItem) (unresolved, snoozed, cached
 			highCVECount++
 			securityAttn++
 		}
-		if it.Kind == AttnDeferred && it.Cached && it.MinMacOS == "" && !it.MDMManaged {
+		if it.cachedReady() {
 			cachedReady++
 		}
 		if it.ErrorTag == "net" && !it.TeamIDMismatch {

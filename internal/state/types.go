@@ -187,6 +187,8 @@ type UnmanagedApp struct {
 }
 
 type StepRecord struct {
+	Incomplete     bool                   `json:"incomplete,omitempty"`
+	BrewImpact     map[string]BrewImpact  `json:"brew_impact,omitempty"`
 	Index          int                    `json:"n"`
 	ID             string                 `json:"id"`
 	Name           string                 `json:"name"`
@@ -228,6 +230,8 @@ type AutonomousSummary struct {
 }
 
 type RunRecord struct {
+	SecurityChecksEnabled bool `json:"security_checks_enabled,omitempty"`
+
 	Version       string             `json:"version"`
 	Trigger       string             `json:"trigger,omitempty"` // "" | "manual" | "daemon" | "autopilot" | "check"
 	Start         time.Time          `json:"start"`

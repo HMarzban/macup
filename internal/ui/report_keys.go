@@ -147,7 +147,9 @@ func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		md := RenderReport(m.rec, ReportOptions{Mode: ModeMD, Full: true})
 		return m, copyToClipboardCmd(md, "✔ Copied Markdown report to clipboard")
 	case "o":
-		return m, m.openExternalCmd()
+		if m.activeTab != tabAttention {
+			return m, m.openExternalCmd()
+		}
 	case "e":
 		if m.rec.LogPath != "" {
 			pagerParts := strings.Fields(strings.TrimSpace(os.Getenv("PAGER")))
@@ -198,20 +200,12 @@ func (m ReportModel) buildDeferredConfirm(it AttentionItem) (confirmState, bool)
 		return confirmState{}, false
 	}
 	kind := fallbackStr(it.PackageKind, "cask")
-	var prompt string
-	if kind == "formula" {
-		prompt = fmt.Sprintf("Upgrade formula '%s' now?  [y] upgrade now  [n/Esc] cancel", pkg)
-	} else if it.AppName != "" {
-		prompt = fmt.Sprintf("Quit %s, upgrade cached cask '%s' & reopen?  [y] run now  [n/Esc] cancel", it.AppName, pkg)
-	} else {
-		prompt = fmt.Sprintf("Upgrade cached cask '%s' now?  [y] upgrade now  [n/Esc] cancel", pkg)
-	}
 	return confirmState{
 		kind:    confirmDeferredUpgrade,
 		appName: it.AppName,
 		cask:    pkg,
 		pkgKind: kind,
-		prompt:  prompt,
+		prompt:  it.upgradeLabel() + "?  [y] upgrade now  [n/Esc] cancel",
 	}, true
 }
 
@@ -762,7 +756,7 @@ func (m *ReportModel) triggerRetryAllConfirm(showEmptyToast bool) tea.Cmd {
 
 func (m ReportModel) openSoftwareUpdateCmd() tea.Cmd {
 	return func() tea.Msg {
-		cmd := exec.Command("/usr/bin/open", "x-apple.systempreferences:com.apple.Software-Update-Settings.extension")
+		cmd := exec.Command("/usr/bin/open", "--", "x-apple.systempreferences:com.apple.Software-Update-Settings.extension")
 		if cmd.Start() == nil {
 			go func() { _ = cmd.Wait() }()
 		}

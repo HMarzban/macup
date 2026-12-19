@@ -277,6 +277,12 @@ func TestEvaluateGuardsFromContextAllCases(t *testing.T) {
 		t.Errorf("expected 90s wake grace block, got %+v", res)
 	}
 
+	unknownDisk := cleanCtx
+	unknownDisk.FreeDiskKiB, unknownDisk.FreeDiskGB = 0, 0
+	if got := EvaluateGuardsFromContext(baseSC, unknownDisk); got.Allowed || got.ApplyAllowed || !strings.Contains(got.Reason, "disk") {
+		t.Fatalf("empty or unknown disk must block background work: %+v", got)
+	}
+
 	// Low disk headroom (<5 GB).
 	lowDisk := cleanCtx
 	lowDisk.FreeDiskKiB = 2 * 1024 * 1024

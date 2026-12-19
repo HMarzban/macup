@@ -2,7 +2,6 @@ package state
 
 import (
 	"encoding/json"
-	"os"
 	"time"
 )
 
@@ -10,29 +9,38 @@ import (
 // pending.json so `macup status`, `--prompt`, `--greeting`, and notifications
 // evaluate exact per-item snoozes, versions, and canonical rule keys in <1ms.
 type PendingEntry struct {
-	Kind         string `json:"kind"` // formula | cask | app | macos | clt | mas | deprecated | other
-	Name         string `json:"name,omitempty"`
-	AltCask      string `json:"alt_cask,omitempty"`
-	OldVer       string `json:"old_ver,omitempty"`
-	Version      string `json:"version,omitempty"`
-	Reason       string `json:"reason,omitempty"`
-	Critical     bool   `json:"critical,omitempty"`
-	AdvisoryOnly bool   `json:"advisory_only,omitempty"`
-	Pinned       bool   `json:"pinned,omitempty"`
-	Cached       bool   `json:"cached,omitempty"`
-	Major        bool   `json:"major,omitempty"`
-	Running      bool   `json:"running,omitempty"`
-	Installable  bool   `json:"installable,omitempty"`
-	HighCVE      bool   `json:"high_cve,omitempty"`
-	HasKEV       bool   `json:"has_kev,omitempty"`
-	KEVCount     int    `json:"kev_count,omitempty"`
-	CVECount     int    `json:"cve_count,omitempty"`
+	Kind            string    `json:"kind"` // formula | cask | app | macos | clt | mas | deprecated | other
+	Name            string    `json:"name,omitempty"`
+	AltCask         string    `json:"alt_cask,omitempty"`
+	OldVer          string    `json:"old_ver,omitempty"`
+	Version         string    `json:"version,omitempty"`
+	Reason          string    `json:"reason,omitempty"`
+	Critical        bool      `json:"critical,omitempty"`
+	AdvisoryOnly    bool      `json:"advisory_only,omitempty"`
+	Pinned          bool      `json:"pinned,omitempty"`
+	Cached          bool      `json:"cached,omitempty"`
+	Major           bool      `json:"major,omitempty"`
+	Running         bool      `json:"running,omitempty"`
+	Installable     bool      `json:"installable,omitempty"`
+	RiskTier        RiskTier  `json:"risk_tier,omitempty"`
+	RiskTags        []RiskTag `json:"risk_tags,omitempty"`
+	DependentsCount int       `json:"dependents_count,omitempty"`
+	Restart         bool      `json:"restart,omitempty"`
+	NeedsSudo       bool      `json:"needs_sudo,omitempty"`
+	HighCVE         bool      `json:"high_cve,omitempty"`
+	HasKEV          bool      `json:"has_kev,omitempty"`
+	KEVCount        int       `json:"kev_count,omitempty"`
+	KEVDigest       string    `json:"kev_digest,omitempty"` // Full set identity, independent of the capped display sample.
+	CVECount        int       `json:"cve_count,omitempty"`
 }
 
 // PendingStatus is the ultra-fast local cache written by background `macup daemon`
 // (and cleared/refreshed by interactive `macup` runs) so `macup status` / `--prompt`
 // / `--greeting` return in <1ms with zero network or subprocess overhead.
 type PendingStatus struct {
+	SecurityChecksEnabled bool `json:"security_checks_enabled,omitempty"`
+
+	Incomplete        bool             `json:"incomplete,omitempty"`
 	CheckedAt         time.Time        `json:"checked_at"`
 	Mode              string           `json:"mode"` // off | prefetch | smart-apply | manual | check
 	SkippedReason     string           `json:"skipped_reason,omitempty"`
@@ -91,12 +99,8 @@ func (s *Store) SavePending(p *PendingStatus) error {
 }
 
 func (s *Store) LoadPending() (*PendingStatus, error) {
-	data, err := os.ReadFile(s.PendingPath())
-	if err != nil {
-		return nil, err
-	}
 	var p PendingStatus
-	if err := json.Unmarshal(data, &p); err != nil {
+	if err := readStateObject(s.PendingPath(), &p); err != nil {
 		return nil, err
 	}
 	return &p, nil

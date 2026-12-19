@@ -1,7 +1,9 @@
 package triage
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -68,6 +70,7 @@ type Item struct {
 	KEVCount              int
 	CVECount              int
 	ActivelyExploitedCVEs []string
+	cachedKEVDigest       string
 	SecuritySeverity      state.VulnSeverity
 	SecurityCVEs          []string
 	SecurityVulns         []state.VulnEntry
@@ -102,6 +105,9 @@ type Item struct {
 // Projection is the single source of truth for actionable/snoozed/blocked/diagnostic
 // triage across `check --exit-code`, `pending.json`, `status`, notifications, and reports.
 type Projection struct {
+	Incomplete            bool
+	SecurityChecksEnabled bool
+
 	Items []Item
 	Now   time.Time
 
@@ -171,8 +177,6 @@ func CanonicalRuleKeys(kind, name, altCask string) []string {
 		if short := NormalizeFormulaKey(n); short != strings.ToLower(n) {
 			add(k, short)
 		}
-	case KindMacOS:
-		add(KindMacOS, n)
 	default:
 		add(k, n)
 	}
@@ -181,14 +185,10 @@ func CanonicalRuleKeys(kind, name, altCask string) []string {
 
 // CheckRule evaluates active snooze and auto-policy overrides across all canonical keys.
 func CheckRule(rules *state.RuleSet, keys []string, version string, now time.Time) (snoozed bool, note string, policy state.AutoPolicy) {
-	if rules == nil || len(keys) == 0 {
-		return false, "", state.PolicyDefault
-	}
+	policy = state.PolicyDefault
 	for _, key := range keys {
 		if policy == state.PolicyDefault {
-			if p := rules.PolicyFor(key); p != state.PolicyDefault {
-				policy = p
-			}
+			policy = rules.PolicyFor(key)
 		}
 		if !snoozed && rules.IsSnoozed(key, version, now) {
 			snoozed = true
@@ -207,25 +207,25 @@ func CheckRule(rules *state.RuleSet, keys []string, version string, now time.Tim
 // IsBlockedDeferred reports whether a DeferredCask cannot be installed on this machine
 // (requires newer macOS, managed by MDM, BundleID mismatch, or disabled).
 func IsBlockedDeferred(dc state.DeferredCask) (blocked, isMDM, isBundleMismatch bool) {
+	blocked, isMDM, isBundleMismatch = brewRestrictions(dc.RiskTags)
 	lowReason := strings.ToLower(dc.Reason)
-	isMDM = strings.Contains(lowReason, "mdm")
-	isBundleMismatch = strings.Contains(lowReason, "does not match homebrew cask")
-	isMinOS := strings.TrimSpace(dc.MinMacOS) != ""
-	isDisabled := false
-	for _, tag := range dc.RiskTags {
+	isMDM = isMDM || strings.Contains(lowReason, "mdm")
+	isBundleMismatch = isBundleMismatch || strings.Contains(lowReason, "does not match homebrew cask")
+	return blocked || isMDM || isBundleMismatch || strings.TrimSpace(dc.MinMacOS) != "", isMDM, isBundleMismatch
+}
+
+func brewRestrictions(tags []state.RiskTag) (blocked, isMDM, isBundleMismatch bool) {
+	for _, tag := range tags {
 		switch tag {
 		case state.TagMDMManaged:
 			isMDM = true
-		case state.TagMinMacOS:
-			isMinOS = true
+		case state.TagMinMacOS, state.TagDisabled:
+			blocked = true
 		case state.TagBundleIDMismatch:
 			isBundleMismatch = true
-		case state.TagDisabled:
-			isDisabled = true
 		}
 	}
-	blocked = isMinOS || isMDM || isBundleMismatch || isDisabled
-	return blocked, isMDM, isBundleMismatch
+	return blocked || isMDM || isBundleMismatch, isMDM, isBundleMismatch
 }
 
 // ClassifyProblem identifies signing/identity failures, automatic rollbacks, and error tags.
@@ -315,13 +315,23 @@ func (p *Projection) CriticalCount() int {
 
 // SecurityCounts computes unsnoozed HIGH/CRITICAL formula and macOS KEV/CVE rollups.
 func (p *Projection) SecurityCounts() (secHigh, macosKEV, macosCVEs int, highFormulae, macosKEVIDs []string, macosLatest string) {
+	return p.securityCounts(false)
+}
+
+// FleetSecurityFindings includes snoozed findings without changing interactive counts.
+func (p *Projection) FleetSecurityFindings() int {
+	high, kev, _, _, _, _ := p.securityCounts(true)
+	return high + kev
+}
+
+func (p *Projection) securityCounts(includeSnoozed bool) (secHigh, macosKEV, macosCVEs int, highFormulae, macosKEVIDs []string, macosLatest string) {
 	if p == nil {
 		return 0, 0, 0, nil, nil, ""
 	}
 	seenF := make(map[string]bool)
 	seenK := make(map[string]bool)
 	for _, it := range p.Items {
-		if it.Disposition != DispActionable {
+		if it.Disposition != DispActionable && !(includeSnoozed && it.Disposition == DispSnoozed) {
 			continue
 		}
 		if it.Kind == KindFormula && it.HasHighCVE && it.Name != "" {
@@ -344,8 +354,9 @@ func (p *Projection) SecurityCounts() (secHigh, macosKEV, macosCVEs int, highFor
 					macosKEVIDs = append(macosKEVIDs, id)
 				}
 			}
-			if it.HasKEV && len(it.ActivelyExploitedCVEs) == 0 && it.KEVCount > macosKEV {
-				macosKEV = it.KEVCount
+			// pending.json stores at most 20 IDs, but retains the full per-update count.
+			if it.HasKEV {
+				macosKEV = max(macosKEV, it.KEVCount, 1)
 			}
 		}
 	}
@@ -359,21 +370,21 @@ func (p *Projection) SecurityCounts() (secHigh, macosKEV, macosCVEs int, highFor
 
 // UnsnoozedSecurity builds a PendingSecurity containing strictly unsnoozed advisories, or nil if clean.
 func (p *Projection) UnsnoozedSecurity() *state.PendingSecurity {
-	_, macosKEV, macosCVEs, highFormulae, kevIDs, macosLatest := p.SecurityCounts()
+	return p.pendingSecurity(false)
+}
+
+const securitySampleLimit = 20
+
+func (p *Projection) pendingSecurity(includeSnoozed bool) *state.PendingSecurity {
+	_, macosKEV, macosCVEs, highFormulae, kevIDs, macosLatest := p.securityCounts(includeSnoozed)
 	if len(highFormulae) == 0 && macosKEV == 0 && macosCVEs == 0 {
 		return nil
 	}
-	if len(highFormulae) > 20 {
-		highFormulae = highFormulae[:20]
-	}
-	if len(kevIDs) > 20 {
-		kevIDs = kevIDs[:20]
-	}
 	ps := &state.PendingSecurity{
-		HighFormulae:  highFormulae,
+		HighFormulae:  highFormulae[:min(len(highFormulae), securitySampleLimit)],
 		MacOSLatest:   macosLatest,
 		MacOSCVECount: macosCVEs,
-		MacOSKEVs:     kevIDs,
+		MacOSKEVs:     kevIDs[:min(len(kevIDs), securitySampleLimit)],
 	}
 	if ps.IsEmpty() {
 		return nil
@@ -459,14 +470,35 @@ func (p *Projection) PromptBadge(lastRollbackNote string, plain bool) string {
 	return fmt.Sprintf("%s%d%s", arrow, len(act), bang)
 }
 
+// Keep an identity for each macOS update so changing a snooze does not
+// require a fresh scan. Older caches can only identify their saved sample.
+func (it Item) kevDigest() string {
+	if it.Kind != KindMacOS || !it.HasKEV {
+		return ""
+	}
+	if len(it.cachedKEVDigest) == sha256.Size*2 {
+		return it.cachedKEVDigest
+	}
+	ids := slices.Clone(it.ActivelyExploitedCVEs)
+	sort.Strings(ids)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(slices.Compact(ids), "\x00"))))
+}
+
 // SecurityKey returns a deterministic key representing unsnoozed security advisories
 // (used to detect newly surfaced CVEs/KEVs during background daemon ticks).
 func (p *Projection) SecurityKey() string {
-	sec := p.UnsnoozedSecurity()
-	if sec == nil || sec.IsEmpty() {
+	high, kev, cves, names, _, latest := p.SecurityCounts()
+	if high == 0 && kev == 0 && cves == 0 {
 		return ""
 	}
-	return strings.Join(sec.HighFormulae, ",") + "|" + sec.MacOSLatest + "|" + strings.Join(sec.MacOSKEVs, ",")
+	var digests []string
+	for _, it := range p.Items {
+		if it.Disposition == DispActionable && it.HasKEV && it.Kind == KindMacOS {
+			digests = append(digests, it.kevDigest())
+		}
+	}
+	sort.Strings(digests)
+	return fmt.Sprintf("%s|%s|%d|%s", strings.Join(names, ","), latest, kev, strings.Join(digests, ","))
 }
 
 func firstKey(keys []string) string {

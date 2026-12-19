@@ -56,12 +56,11 @@ func (p AttentionPlan) Enabled() []AttentionAction {
 
 // AttentionPlanContext supplies live host capabilities to PlanAttentionActions.
 type AttentionPlanContext struct {
-	CanRetry        bool
-	HasRollbacks    bool
-	CanOpenNotes    bool
-	DryRun          bool
-	RetryVerb       string // "retry" or "re-check"
-	DirectUpgradeOK bool
+	CanRetry     bool
+	HasRollbacks bool
+	CanOpenNotes bool
+	DryRun       bool
+	RetryVerb    string // "retry" or "re-check"
 }
 
 func isPinOrPolicyKind(it AttentionItem) bool {
@@ -76,6 +75,21 @@ func isPinOrPolicyKind(it AttentionItem) bool {
 	default:
 		return false
 	}
+}
+
+func (it AttentionItem) upgradeLabel() string {
+	pkg := fallbackStr(it.PackageName, it.HomebrewCask)
+	if it.PackageKind == "formula" {
+		return fmt.Sprintf("Upgrade formula '%s' now", pkg)
+	}
+	cask := "cask"
+	if it.Cached {
+		cask = "cached cask"
+	}
+	if it.AppName != "" {
+		return fmt.Sprintf("Quit %s, upgrade %s '%s' & reopen", it.AppName, cask, pkg)
+	}
+	return fmt.Sprintf("Upgrade %s '%s' now", cask, pkg)
 }
 
 // PlanAttentionActions computes the single source-of-truth action plan for one AttentionItem,
@@ -110,21 +124,18 @@ func PlanAttentionActions(it AttentionItem, ctx AttentionPlanContext) AttentionP
 		plan = append(plan, a)
 	}
 
-	// Explicit security/policy denials (hidden from UI hints/Enter; key press gives clear feedback).
-	if it.BundleIDMismatch && !it.Resolved {
-		add(AttentionAction{Key: "u", DisabledMsg: "Upgrade blocked — on-disk app Bundle ID does not match this cask"})
-		add(AttentionAction{Key: "m", DisabledMsg: "Migration blocked — on-disk app Bundle ID does not match this cask"})
-		add(AttentionAction{Key: "t", DisabledMsg: "Auto-policy disabled — resolve Bundle ID mismatch first"})
+	// Denied keys stay out of all hints but explain the restriction on press.
+	reason := it.upgradeRestriction()
+	if it.Pinned {
+		reason = "formula is pinned"
+		add(AttentionAction{Key: "p", DisabledMsg: "This formula is already pinned"})
 	}
-	if it.MinMacOS != "" && !it.Resolved {
-		add(AttentionAction{Key: "u", DisabledMsg: "Upgrade blocked — requires " + it.MinMacOS})
-		add(AttentionAction{Key: "m", DisabledMsg: "Migration blocked — requires " + it.MinMacOS})
-		add(AttentionAction{Key: "t", DisabledMsg: "Auto-policy disabled — requires " + it.MinMacOS})
+	if reason != "" {
+		add(AttentionAction{Key: "u", DisabledMsg: "Upgrade blocked — " + reason})
+		add(AttentionAction{Key: "m", DisabledMsg: "Migration blocked — " + reason})
+		add(AttentionAction{Key: "t", DisabledMsg: "Auto-policy disabled — " + reason})
 	}
 	if it.MDMManaged {
-		add(AttentionAction{Key: "u", DisabledMsg: "Managed by MDM/IT — upgrade disabled"})
-		add(AttentionAction{Key: "m", DisabledMsg: "Managed by MDM/IT — migration disabled"})
-		add(AttentionAction{Key: "t", DisabledMsg: "Managed by MDM/IT — auto-policy disabled"})
 		add(AttentionAction{Key: "p", DisabledMsg: "Managed by MDM/IT — already excluded from upgrades"})
 	}
 	if it.AdvisoryOnly || it.Kind == AttnMacOS ||
@@ -155,7 +166,7 @@ func PlanAttentionActions(it AttentionItem, ctx AttentionPlanContext) AttentionP
 	}
 
 	// 3. Deprecated replacement migration [m].
-	if it.Kind == AttnDeferred && it.Replacement != "" && !it.MDMManaged && !it.BundleIDMismatch && it.MinMacOS == "" && !it.Resolved {
+	if it.Kind == AttnDeferred && it.Replacement != "" && it.canDirectUpgrade() {
 		add(AttentionAction{
 			Key:         "m",
 			FooterLabel: "migrate",
@@ -165,27 +176,17 @@ func PlanAttentionActions(it AttentionItem, ctx AttentionPlanContext) AttentionP
 	}
 
 	// 4. Direct package upgrade [u].
-	if it.canDirectUpgrade() && !seen["u"] {
-		pkg := fallbackStr(it.PackageName, it.HomebrewCask)
-		var detail string
-		switch {
-		case it.PackageKind == "formula":
-			detail = fmt.Sprintf("Upgrade formula '%s' now", pkg)
-		case it.AppName != "":
-			detail = fmt.Sprintf("Quit %s, upgrade cached cask & reopen", it.AppName)
-		default:
-			detail = fmt.Sprintf("Upgrade cached '%s' now", pkg)
-		}
+	if it.canDirectUpgrade() {
 		add(AttentionAction{
 			Key:         "u",
 			FooterLabel: "upgrade",
-			DetailLabel: detail,
+			DetailLabel: it.upgradeLabel(),
 			Primary:     !hasPrimary && it.Replacement == "",
 		})
 	}
 
 	// 5. Unmanaged Sparkle app adopt via Homebrew Cask [a].
-	if it.Kind == AttnSparkle && it.HomebrewCask != "" && !it.Resolved {
+	if it.Kind == AttnSparkle && it.HomebrewCask != "" && !it.Resolved && reason == "" {
 		add(AttentionAction{
 			Key:         "a",
 			FooterLabel: "adopt",
@@ -195,24 +196,21 @@ func PlanAttentionActions(it AttentionItem, ctx AttentionPlanContext) AttentionP
 	}
 
 	// 6. Step retry / trust-transfer retry [r].
-	if !it.Resolved && it.StepID != "" && ctx.CanRetry {
-		isFailOrWarn := it.Kind == AttnFail || it.Kind == AttnWarn
-		if isFailOrWarn || (!hasPrimary && it.Kind != AttnMacOS && it.Kind != AttnSparkle && !it.BundleIDMismatch && it.MinMacOS == "" && !it.MDMManaged) {
-			fLbl := retryVerb
-			dLbl := fmt.Sprintf("Retry step '%s' now", it.StepID)
-			if ctx.DryRun {
-				dLbl = fmt.Sprintf("Re-check step '%s' (dry-run)", it.StepID)
-			} else if it.TeamIDMismatch {
-				fLbl = "trust & retry"
-				dLbl = fmt.Sprintf("Trust vendor transfer & retry '%s'", it.StepID)
-			}
-			add(AttentionAction{
-				Key:         "r",
-				FooterLabel: fLbl,
-				DetailLabel: dLbl,
-				Primary:     !hasPrimary && !it.TeamIDMismatch,
-			})
+	if !it.Resolved && it.StepID != "" && ctx.CanRetry && (it.Kind == AttnFail || it.Kind == AttnWarn) {
+		fLbl := retryVerb
+		dLbl := fmt.Sprintf("Retry step '%s' now", it.StepID)
+		if ctx.DryRun {
+			dLbl = fmt.Sprintf("Re-check step '%s' (dry-run)", it.StepID)
+		} else if it.TeamIDMismatch {
+			fLbl = "trust & retry"
+			dLbl = fmt.Sprintf("Trust vendor transfer & retry '%s'", it.StepID)
 		}
+		add(AttentionAction{
+			Key:         "r",
+			FooterLabel: fLbl,
+			DetailLabel: dLbl,
+			Primary:     !hasPrimary && !it.TeamIDMismatch,
+		})
 	}
 
 	// 7. External open [o]: macOS Software Update / Apple advisory / CVE advisory / Sparkle download.
@@ -312,11 +310,10 @@ func PlanAttentionActions(it AttentionItem, ctx AttentionPlanContext) AttentionP
 
 func (m ReportModel) planForAttentionItem(it AttentionItem) AttentionPlan {
 	return PlanAttentionActions(it, AttentionPlanContext{
-		CanRetry:        m.actions.BuildRetryExec != nil,
-		HasRollbacks:    m.actions.LoadRollbacks != nil,
-		CanOpenNotes:    m.canOpenReleaseNotes(),
-		DryRun:          m.isDryRun(),
-		RetryVerb:       m.retryVerb(),
-		DirectUpgradeOK: m.actions.BuildDeferredItemUpgradeExec != nil,
+		CanRetry:     m.actions.BuildRetryExec != nil,
+		HasRollbacks: m.actions.LoadRollbacks != nil,
+		CanOpenNotes: m.canOpenReleaseNotes(),
+		DryRun:       m.isDryRun(),
+		RetryVerb:    m.retryVerb(),
 	})
 }

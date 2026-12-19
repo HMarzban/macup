@@ -12,24 +12,22 @@ import (
 	"syscall"
 )
 
-func cleanSafeRelPath(relPath string) (string, error) {
-	rel := strings.TrimSpace(relPath)
-	if rel == "" || strings.ContainsRune(rel, '\x00') {
+func cleanSafeRelPath(rel string) (string, error) {
+	if strings.TrimSpace(rel) == "" || strings.ContainsRune(rel, '\x00') {
 		return "", fmt.Errorf("empty or invalid relative path")
 	}
 	if filepath.IsAbs(rel) {
-		return "", fmt.Errorf("path must be relative to baseDir: %q", relPath)
+		return "", fmt.Errorf("path must be relative to baseDir: %q", rel)
 	}
 	clean := filepath.Clean(rel)
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("path escapes baseDir: %q", relPath)
+		return "", fmt.Errorf("path escapes baseDir: %q", rel)
 	}
 	return clean, nil
 }
 
-func openVerifiedRoot(baseDir string, createIfMissing bool) (*os.Root, error) {
-	base := strings.TrimSpace(baseDir)
-	if base == "" || strings.ContainsRune(base, '\x00') {
+func openVerifiedRoot(base string, createIfMissing bool) (*os.Root, error) {
+	if strings.TrimSpace(base) == "" || strings.ContainsRune(base, '\x00') {
 		return nil, fmt.Errorf("empty baseDir rejected")
 	}
 	base = filepath.Clean(base)
@@ -90,6 +88,23 @@ func ensureSafeRootParents(root *os.Root, rel string, create bool) error {
 	return nil
 }
 
+// os.Root may resolve an in-root symlink. Verify the opened descriptor against
+// the directory entry itself before using its contents or locking the inode.
+func regularEntry(root *os.Root, rel string, f *os.File) (os.FileInfo, error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	entry, err := root.Lstat(rel)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || !entry.Mode().IsRegular() || !os.SameFile(fi, entry) {
+		return nil, fmt.Errorf("refusing non-regular or replaced file %q", rel)
+	}
+	return fi, nil
+}
+
 // ReadSafeFile reads relPath strictly confined under baseDir using Go 1.26 os.Root (kernel
 // openat, eliminating parent-dir swap TOCTOU), rejecting symlinks (O_NOFOLLOW), FIFOs
 // (O_NONBLOCK + IsRegular), and files exceeding maxBytes. Completely lock-free and never calls MkdirAll.
@@ -110,18 +125,23 @@ func ReadSafeFile(baseDir, relPath string, maxBytes int64) ([]byte, error) {
 	if err := ensureSafeRootParents(root, rel, false); err != nil {
 		return nil, err
 	}
+	// A dangling relative link can otherwise look like an absent file.
+	entry, err := root.Lstat(rel)
+	if err != nil {
+		return nil, err
+	}
+	if !entry.Mode().IsRegular() {
+		return nil, fmt.Errorf("refusing non-regular file %q", rel)
+	}
 	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 
-	fi, err := f.Stat()
+	fi, err := regularEntry(root, rel, f)
 	if err != nil {
 		return nil, err
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("refusing non-regular file %q", rel)
 	}
 	if fi.Size() > maxBytes {
 		return nil, fmt.Errorf("file %q exceeds %d byte cap", rel, maxBytes)
@@ -140,6 +160,15 @@ func ReadSafeFile(baseDir, relPath string, maxBytes int64) ([]byte, error) {
 // os.Root + O_EXCL|O_NOFOLLOW temp creation + fchmod + fsync + root.Rename (renameat).
 // Rejects empty baseDir, symlinked baseDir/parents, and symlinked destination targets.
 func WriteSafeAtomic(baseDir, relPath string, data []byte, perm os.FileMode) error {
+	return writeSafeAtomic(baseDir, relPath, data, perm, false)
+}
+
+// CreateSafeAtomic publishes a complete new file without replacing a concurrent edit.
+func CreateSafeAtomic(path string, data []byte) error {
+	return writeSafeAtomic(filepath.Dir(path), filepath.Base(path), data, 0o600, true)
+}
+
+func writeSafeAtomic(baseDir, relPath string, data []byte, perm os.FileMode, createOnly bool) error {
 	rel, err := cleanSafeRelPath(relPath)
 	if err != nil {
 		return err
@@ -154,9 +183,14 @@ func WriteSafeAtomic(baseDir, relPath string, data []byte, perm os.FileMode) err
 		return err
 	}
 	if st, err := root.Lstat(rel); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 || st.IsDir() {
-			return fmt.Errorf("refusing to overwrite symlink or directory %q", rel)
+		if !st.Mode().IsRegular() {
+			return fmt.Errorf("refusing to overwrite non-regular file %q", rel)
 		}
+		if createOnly {
+			return os.ErrExist
+		}
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 
 	parent := filepath.Dir(rel)
@@ -197,6 +231,10 @@ func WriteSafeAtomic(baseDir, relPath string, data []byte, perm os.FileMode) err
 	if err := f.Close(); err != nil {
 		return err
 	}
+	if createOnly {
+		// Link is exclusive. The deferred cleanup removes the temporary name.
+		return root.Link(tmpRel, rel)
+	}
 	if err := root.Rename(tmpRel, rel); err != nil {
 		return err
 	}
@@ -204,41 +242,50 @@ func WriteSafeAtomic(baseDir, relPath string, data []byte, perm os.FileMode) err
 	return nil
 }
 
-// WithLockFile acquires an exclusive advisory BSD flock(2) on relLockPath under baseDir,
-// failing closed on empty baseDir, symlinks (ELOOP), non-regular files (FIFOs/dirs), or
-// non-EINTR flock errors. Strictly non-reentrant: never nest WithLockFile on the same file
-// (Darwin flock locks per open file description and self-deadlocks on re-entry).
-// Never unlinks the lock inode so concurrent waiters synchronize on the same inode.
-func WithLockFile(baseDir, relLockPath string, fn func() error) error {
-	if fn == nil {
-		return fmt.Errorf("lock callback is nil")
-	}
-	rel, err := cleanSafeRelPath(relLockPath)
+// openStateFile opens or creates a regular lock or append-only log. The caller
+// owns the returned descriptor. Never truncate until the entry has been verified.
+func openStateFile(baseDir, name string, flags int) (*os.File, error) {
+	rel, err := cleanSafeRelPath(name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	root, err := openVerifiedRoot(baseDir, true)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer root.Close()
 
 	if err := ensureSafeRootParents(root, rel, true); err != nil {
-		return err
+		return nil, err
 	}
-	f, err := root.OpenFile(rel, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	flags |= syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	f, err := root.OpenFile(rel, os.O_CREATE|os.O_EXCL|flags, 0o600)
+	// Concurrent creators may see ENOENT during the first publication on Darwin.
+	// Reopen only an existing entry so a dangling symlink cannot create its target.
+	if os.IsExist(err) || os.IsNotExist(err) {
+		f, err = root.OpenFile(rel, flags, 0)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, err := regularEntry(root, rel, f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// WithLockFile takes an exclusive advisory lock. Do not nest calls for the
+// same file. Never unlink the inode while concurrent waiters can hold it.
+func WithLockFile(baseDir, relLockPath string, fn func() error) error {
+	if fn == nil {
+		return fmt.Errorf("lock callback is nil")
+	}
+	f, err := openStateFile(baseDir, relLockPath, os.O_RDWR)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-
-	fi, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("lock path %q is not a regular file", rel)
-	}
 	for {
 		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
 		if err == nil {
@@ -247,7 +294,7 @@ func WithLockFile(baseDir, relLockPath string, fn func() error) error {
 		if errors.Is(err, syscall.EINTR) {
 			continue
 		}
-		return fmt.Errorf("flock %q: %w", rel, err)
+		return fmt.Errorf("flock %q: %w", relLockPath, err)
 	}
 	defer func() {
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)

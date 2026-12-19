@@ -472,6 +472,7 @@ func (m *ReportModel) setToastFor(text string, warn bool, d time.Duration) tea.C
 func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
+		oldWidth := m.width
 		m.width = msg.Width
 		m.height = msg.Height
 		m.settingsMod.width = msg.Width
@@ -486,6 +487,10 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.activeTab == tabSteps {
 			m.syncStepScroll(m.filteredSteps())
+		}
+		// Terminal can retain the previous right pane in the new margin.
+		if m.width > 0 && m.width < oldWidth {
+			return m, tea.ClearScreen
 		}
 		return m, nil
 
@@ -610,7 +615,7 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.res.Err == nil {
-			m.markDeferredUpgraded(msg.res.Cask)
+			m.markPackageResolved(msg.res.Kind, msg.res.Cask, "")
 			m.reconcilePostExec()
 			if m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
 				m.actions.PersistRun(m.rec)
@@ -633,7 +638,7 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		for _, pkg := range msg.res.Upgraded {
-			m.markDeferredUpgraded(pkg)
+			m.markPackageResolved(pkg.Kind, pkg.Name, "")
 		}
 		m.reconcilePostExec()
 		if len(msg.res.Upgraded) > 0 && m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
@@ -655,7 +660,7 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.res.Err == nil {
-			m.markMigrated(msg.res.OldPkg, msg.res.Replacement)
+			m.markPackageResolved(msg.res.Kind, msg.res.OldPkg, msg.res.Replacement)
 			m.reconcilePostExec()
 			if m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
 				m.actions.PersistRun(m.rec)

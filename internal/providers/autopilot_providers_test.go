@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -426,34 +425,37 @@ func TestSparkleMinOSVersionElectronAndFeedCache(t *testing.T) {
 
 	// FeedCache ETag 304 Not Modified round-trip.
 	hits := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	const feedURL = "https://updates.example.com/appcast.xml"
+	client := feedTestClient(t, feedURL, func(w http.ResponseWriter, r *http.Request) {
 		hits++
 		if r.Header.Get("If-None-Match") == `"v421"` {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
+		if hits > 1 {
+			t.Fatal("missing ETag validator on second feed request")
+		}
 		w.Header().Set("ETag", `"v421"`)
 		_, _ = w.Write(xmlFeed)
-	}))
-	defer srv.Close()
+	})
 
 	fcPath := filepath.Join(t.TempDir(), "feeds.json")
 	fc := LoadFeedCache(fcPath)
-	feeds := runner.NewFeedClient(runner.FeedClientOptions{HTTPClient: srv.Client()})
-	v1, dl1, _, ok1 := fetchSparkleLatestCached(context.Background(), feeds, fc, srv.URL, "15.2")
+	feeds := runner.NewFeedClient(runner.FeedClientOptions{HTTPClient: client})
+	v1, dl1, _, ok1 := fetchSparkleLatestCached(context.Background(), feeds, fc, feedURL, "15.2")
 	if !ok1 || v1 != "4.2.1" || dl1 != "https://example.com/compat.zip" || hits != 1 {
 		t.Fatalf("first fetch = (%q, %q, %v) hits=%d", v1, dl1, ok1, hits)
 	}
 	// Fresh TTL hit -> 0 extra HTTP requests!
-	v2, _, _, ok2 := fetchSparkleLatestCached(context.Background(), feeds, fc, srv.URL, "15.2")
+	v2, _, _, ok2 := fetchSparkleLatestCached(context.Background(), feeds, fc, feedURL, "15.2")
 	if !ok2 || v2 != "4.2.1" || hits != 1 {
 		t.Fatalf("TTL cache hit should not re-fetch; got (%q, %v) hits=%d", v2, ok2, hits)
 	}
 	// Expire CheckedAt -> sends If-None-Match -> server returns 304!
-	e, _ := fc.Get(srv.URL)
+	e, _ := fc.Get(feedURL)
 	e.CheckedAt = time.Now().Add(-2 * time.Hour)
-	fc.Put(srv.URL, e)
-	v3, _, _, ok3 := fetchSparkleLatestCached(context.Background(), feeds, fc, srv.URL, "15.2")
+	fc.Put(feedURL, e)
+	v3, _, _, ok3 := fetchSparkleLatestCached(context.Background(), feeds, fc, feedURL, "15.2")
 	if !ok3 || v3 != "4.2.1" || hits != 2 {
 		t.Fatalf("304 ETag revalidate failed: got (%q, %v) hits=%d", v3, ok3, hits)
 	}

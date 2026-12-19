@@ -32,6 +32,7 @@ func nvmStep() *engine.Step {
 			}
 			safeNvmSh, okSafe := resolveSafeNVMScript(nvmSh, sc.Config.NVMDir)
 			if !okSafe {
+				sc.MarkIncomplete()
 				sc.Warn("Refused to source unsafe nvm.sh (must be user-owned regular file or Homebrew Cellar symlink): " + nvmSh)
 				sc.SetHeadline("unsafe nvm.sh")
 				return
@@ -57,6 +58,7 @@ func nvmStep() *engine.Step {
 			before := ResolveNVMDefaultVersion(sc.Config.NVMDir)
 			if aborted, captive := sc.NetworkAborted(); aborted {
 				reason := offlineReason(captive)
+				sc.MarkIncomplete()
 				sc.MarkNetworkError()
 				if before != "" {
 					sc.Warn(fmt.Sprintf("Skipped Node release check (%s); nvm left on %s", reason, before))
@@ -71,9 +73,14 @@ func nvmStep() *engine.Step {
 			// Fast path (~150ms HTTP + ETag): avoid spawning bash + sourcing nvm.sh just to check versions!
 			target, ok := FetchLatestNodeVersion(ctx, sc.Feeds, sc.Config.NodeChannel)
 			if !ok || target == "" {
-				target = lastNonEmptyLine(sc.Runner.Run(ctx, nvmCmdSpec(sc.Config.NVMDir, nvmSh, remoteCmd, 30*time.Second)).Output)
+				spec := nvmCmdSpec(sc.Config.NVMDir, nvmSh, remoteCmd, 30*time.Second)
+				spec.SeparateStreams = true
+				res := sc.Runner.Run(ctx, spec)
+				target = lastNonEmptyLine(res.Stdout)
+				ok = probeSucceeded(res)
 			}
-			if target == "" || target == "N/A" || !IsValidNodeVersion(target) {
+			if !ok || !IsValidNodeVersion(target) {
+				sc.MarkIncomplete()
 				sc.Warn("Couldn't reach Node release list (offline?); nvm left as is")
 				sc.SetHeadline("release list unreachable")
 				return

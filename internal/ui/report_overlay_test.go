@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"maps"
 	"testing"
 	"time"
 
@@ -94,27 +95,12 @@ func TestRollbackDoneMsgReloadsRulesBeforeNextSnooze(t *testing.T) {
 
 	rm := NewReportModel(rec, theme, 120, 36, ReportActions{
 		LoadRules: func() *state.RuleSet {
-			// Return a deep copy so mutations in ReportModel only persist via SaveRules.
 			cp := state.NewRuleSet()
-			for k, s := range diskRules.Snoozes {
-				cp.Snoozes[k] = s
-			}
-			for k, p := range diskRules.Policies {
-				cp.Policies[k] = p
-			}
+			maps.Copy(cp.Snoozes, diskRules.Snoozes)
+			maps.Copy(cp.Policies, diskRules.Policies)
 			return cp
 		},
-		SaveRules: func(rs *state.RuleSet) error {
-			cp := state.NewRuleSet()
-			for k, s := range rs.Snoozes {
-				cp.Snoozes[k] = s
-			}
-			for k, p := range rs.Policies {
-				cp.Policies[k] = p
-			}
-			diskRules = cp
-			return nil
-		},
+		UpdateRules: func(edit func(*state.RuleSet) error) error { return edit(diskRules) },
 	})
 
 	// Simulate external rollbackExecCmd writing a rollback auto-snooze for demoapp 2.0.0 directly to rules.json!
@@ -144,5 +130,22 @@ func TestRollbackDoneMsgReloadsRulesBeforeNextSnooze(t *testing.T) {
 	}
 	if !diskRules.IsSnoozed(state.RuleKey("cask", "cursor"), "2.0.0", now) {
 		t.Fatalf("expected cursor snooze saved alongside preserved rollback snooze: %+v", diskRules.Snoozes)
+	}
+}
+
+func TestRollbackInspectorRejectsCompletedRecords(t *testing.T) {
+	for _, status := range []string{"rolled_back", "pruned", "failed", "active", "intent"} {
+		rm := NewReportModel(&state.RunRecord{}, NewThemeWithIcons(ModeASCII, IconASCII), 110, 30, ReportActions{
+			LoadRollbacks: func() ([]*state.RollbackRecord, []state.QuarantineEntry) {
+				return []*state.RollbackRecord{{Name: "editor", Kind: "cask", Status: status}}, nil
+			},
+			BuildRollbackExec: func(*state.RollbackRecord) (tea.ExecCommand, *RollbackExecResult) { return nil, nil },
+		})
+		rm.openRollbackInspector("")
+		got, _ := rm.handleRollbackKey(tea.KeyMsg{Type: tea.KeyEnter})
+		want := status == "active" || status == "intent" || status == "failed"
+		if (got.(ReportModel).confirm.kind == confirmRollback) != want {
+			t.Errorf("%s: want rollback confirmation %v", status, want)
+		}
 	}
 }

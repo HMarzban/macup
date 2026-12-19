@@ -352,6 +352,13 @@ func (sc *StepContext) AddHealth(key, val string) {
 	sc.mu.Unlock()
 }
 
+// MarkIncomplete records a partial scan without turning an optional check into a failed run.
+func (sc *StepContext) MarkIncomplete() {
+	sc.mu.Lock()
+	sc.rec.Incomplete = true
+	sc.mu.Unlock()
+}
+
 func (sc *StepContext) AddPendingUpdates(n int) {
 	if n <= 0 {
 		return
@@ -382,6 +389,16 @@ func (sc *StepContext) AddSparkleUpdate(u state.SparkleUpdate) {
 	sc.mu.Lock()
 	sc.rec.SparkleUpdates = append(sc.rec.SparkleUpdates, u)
 	sc.mu.Unlock()
+}
+
+func (sc *StepContext) RecordBrewImpact(kind, name string, assessment state.RiskAssessment, dependents int) {
+	key := state.RuleKey(kind, sanitizeRecordString(name))
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	if sc.rec.BrewImpact == nil {
+		sc.rec.BrewImpact = make(map[string]state.BrewImpact)
+	}
+	sc.rec.BrewImpact[key] = state.BrewImpact{RiskTier: assessment.Tier, RiskTags: slices.Clone(assessment.Tags), DependentsCount: dependents}
 }
 
 func (sc *StepContext) AddDeferredCask(dc state.DeferredCask) {
@@ -501,6 +518,26 @@ func isSilentInstallerCmd(spec runner.CmdSpec) bool {
 		})
 	}
 	return false
+}
+
+// RunMutation honors the network gate but never replays a command. A timeout
+// or stalled process may already have changed the installed package.
+func (sc *StepContext) RunMutation(ctx context.Context, spec runner.CmdSpec) runner.Result {
+	if aborted, captive := sc.NetworkAborted(); aborted {
+		sc.MarkNetworkError()
+		return networkAbortResult(captive)
+	}
+	outcome := sc.waitGate(ctx, false, 0, 0, "network drop")
+	if outcome == GateStillOffline || outcome == GateCaptivePortal {
+		sc.MarkNetworkError()
+		return networkAbortResult(outcome == GateCaptivePortal)
+	}
+	if ctx.Err() != nil || outcome == GateCancelled {
+		return runner.Result{ExitCode: 130, Err: context.Canceled}
+	}
+	res := sc.RunCmd(ctx, spec)
+	res.TimedOut = res.TimedOut || res.Stalled
+	return res
 }
 
 // RunCmd executes a command while streaming its lines to the step log and live activity.

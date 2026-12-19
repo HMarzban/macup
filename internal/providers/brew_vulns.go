@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ const (
 	brewVulnsChunkSize    = 64
 	brewVulnsTotalTimeout = 15 * time.Second
 	brewVulnsMaxBytes     = 4 * 1024 * 1024
+	brewVulnsDetailLimit  = 25
 )
 
 var reCVEStrict = regexp.MustCompile(`^CVE-\d{4}-\d{4,7}$`)
@@ -32,6 +34,7 @@ type brewVulnsFinding struct {
 	Tag             string          `json:"tag"`
 	RepoURL         string          `json:"repo_url"`
 	Vulnerabilities []brewVulnsItem `json:"vulnerabilities"`
+	Patched         []brewVulnsItem `json:"patched"`
 }
 
 type brewVulnsItem struct {
@@ -75,6 +78,119 @@ func advisoryURLForEntry(v state.VulnEntry) string {
 		return "https://osv.dev/vulnerability/" + v.ID
 	}
 	return ""
+}
+
+func sameMajorMinor(a, b []int) bool {
+	return len(a) >= 2 && len(b) >= 2 && a[0] == b[0] && a[1] == b[1]
+}
+
+// Homebrew's --fix-available means an upstream release exists. Multiple
+// upstream fixes can refer to different branches, so accept exact matches,
+// single numeric fixes in (installed, target], or multi-branch fixes on the
+// same major.minor release branch when no same-branch fix is newer than target.
+func brewUpgradeIncludesFix(installed, target string, fixes []string) bool {
+	installed, target = normalizeBrewVer(installed), normalizeBrewVer(target)
+	if target == "" {
+		return false
+	}
+	targetNums, targetOK := parseVerNums(target)
+	if cmp, ok := compareReleaseVer(installed, target); installed != "" && (!ok || cmp >= 0) {
+		return false
+	}
+	branchMatched := false
+	for _, raw := range fixes {
+		// Only the package manager's versions have Homebrew revision syntax.
+		// Stripping an upstream suffix could make a newer fix look included.
+		fix := strings.TrimSpace(raw)
+		if strings.HasPrefix(fix, "v") || strings.HasPrefix(fix, "V") {
+			fix = fix[1:]
+		}
+		if fix == target {
+			branchMatched = true
+			continue
+		}
+		if !targetOK || strings.ContainsAny(fix, "+-") || strings.ContainsAny(target, "+-") {
+			continue
+		}
+		fixNums, fixOK := parseVerNums(fix)
+		if !fixOK {
+			continue
+		}
+		upper, upperOK := compareReleaseVer(fix, target)
+		if !upperOK {
+			continue
+		}
+		if len(fixes) == 1 {
+			if upper > 0 {
+				return false
+			}
+			if installed == "" {
+				return true
+			}
+			lower, lowerOK := compareReleaseVer(installed, fix)
+			return lowerOK && lower < 0
+		}
+		if !sameMajorMinor(fixNums, targetNums) {
+			continue
+		}
+		if upper > 0 {
+			return false
+		}
+		if installed == "" {
+			branchMatched = true
+			continue
+		}
+		if lower, lowerOK := compareReleaseVer(installed, fix); lowerOK && lower < 0 {
+			branchMatched = true
+		}
+	}
+	return branchMatched
+}
+
+// Keep the most severe fixes, even when a later row describes the same formula.
+func retainBrewFixes(fv *state.FormulaVuln, items []brewVulnsItem) (complete bool) {
+	complete = len(items) > 0
+	for _, item := range items {
+		fixed := item.FixedVersions[:0]
+		for _, v := range item.FixedVersions {
+			if version := state.SanitizeSingleLine(v); version != "" {
+				fixed = append(fixed, version)
+			}
+		}
+		if !brewUpgradeIncludesFix(fv.InstalledVer, fv.FixedInVersion, fixed) {
+			complete = false
+			continue
+		}
+		sev := state.ParseVulnSeverity(item.Severity)
+		entries := fv.Vulnerabilities
+		pos := sort.Search(len(entries), func(i int) bool { return entries[i].Severity.Rank() < sev.Rank() })
+		if pos >= brewVulnsDetailLimit {
+			continue
+		}
+		entry := state.VulnEntry{
+			ID:            state.SanitizeSingleLine(item.ID),
+			Severity:      sev,
+			Summary:       state.SanitizeSingleLine(item.Summary),
+			FixedVersions: fixed,
+		}
+		if r := []rune(entry.Summary); len(r) > 240 {
+			entry.Summary = string(r[:240])
+		}
+		for _, alias := range item.Aliases {
+			if cve := strings.TrimSpace(alias); reCVEStrict.MatchString(cve) {
+				entry.CVE = cve
+				break
+			}
+		}
+		if entry.CVE == "" && reCVEStrict.MatchString(entry.ID) {
+			entry.CVE = entry.ID
+		}
+		if len(entries) == brewVulnsDetailLimit {
+			entries = entries[:brewVulnsDetailLimit-1]
+		}
+		fv.Vulnerabilities = slices.Insert(entries, pos, entry)
+	}
+	return complete
 }
 
 // scanBrewFormulaVulns runs `brew vulns --fix-available --json -- <tokens...>` scoped to
@@ -145,8 +261,7 @@ func scanBrewFormulaVulns(
 		dir = "/"
 	}
 
-	var out []state.FormulaVuln
-	seenFormula := make(map[string]struct{})
+	byFormula := make(map[string]state.FormulaVuln)
 
 	for start := 0; start < len(tokens); start += brewVulnsChunkSize {
 		if scanCtx.Err() != nil {
@@ -174,102 +289,67 @@ func scanBrewFormulaVulns(
 		}
 		if res.ExitCode != 0 && strings.TrimSpace(res.Stdout) == "" && isBrewVulnsUnsupportedStderr(res.Stderr) {
 			brew.vulnsUnsupported.Store(true)
-			return nil, true
+			unavailable = true
+			break
 		}
 		if len(res.Stdout) == 0 || len(res.Stdout) >= brewVulnsMaxBytes {
 			unavailable = true
 			continue
 		}
 		var parsed brewVulnsJSON
-		if err := json.Unmarshal([]byte(res.Stdout), &parsed); err != nil {
+		if err := json.Unmarshal([]byte(res.Stdout), &parsed); err != nil || parsed.Findings == nil {
 			unavailable = true
 			continue
 		}
-		// Strict exit-code rule: rc=0 is clean; rc=1 is valid ONLY when findings are non-empty.
-		if res.ExitCode != 0 && !(res.ExitCode == 1 && len(parsed.Findings) > 0) {
+		// A patch-only row is clean. Exit 1 requires an open finding.
+		hasOpen := slices.ContainsFunc(parsed.Findings, func(f brewVulnsFinding) bool {
+			return len(f.Vulnerabilities) > 0
+		})
+		if res.ExitCode != 0 && !(res.ExitCode == 1 && hasOpen) {
 			unavailable = true
 			continue
 		}
 
+		if !parsed.Complete || parsed.Checked != len(chunk) {
+			unavailable = true
+		}
 		for _, f := range parsed.Findings {
-			norm := normalizeBrewFormulaName(f.Formula)
-			if norm == "" {
+			// Only accept the bare requested token or its core-qualified name.
+			norm := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(f.Formula)), "homebrew/core/")
+			meta, ok := metaByNorm[norm]
+			if !ok || !slices.Contains(chunk, meta.rawName) {
+				unavailable = true
 				continue
 			}
-			if _, dup := seenFormula[norm]; dup {
+			if f.Vulnerabilities != nil && len(f.Vulnerabilities) == 0 && len(f.Patched) > 0 {
 				continue
 			}
-			meta := metaByNorm[norm]
-			name := meta.rawName
-			if name == "" {
-				name = norm
-			}
-			if !IsValidBrewToken(name) {
-				continue
-			}
-			fv := state.FormulaVuln{
-				Formula:        name,
-				InstalledVer:   fallbackStr(state.SanitizeSingleLine(f.Version), meta.installed),
-				FixedInVersion: meta.targetVer,
-				Pinned:         meta.pinned,
-			}
-			if u, ok := state.ValidatePublicHTTPSURL(f.RepoURL); ok {
-				fv.RepoURL = u
-			}
-			for i, item := range f.Vulnerabilities {
-				if i >= 25 {
-					break
+			fv, seen := byFormula[norm]
+			if !seen {
+				fv = state.FormulaVuln{
+					Formula:        meta.rawName,
+					InstalledVer:   fallbackStr(state.SanitizeSingleLine(f.Version), meta.installed),
+					FixedInVersion: meta.targetVer,
+					Pinned:         meta.pinned,
 				}
-				sev := state.ParseVulnSeverity(item.Severity)
-				cve := ""
-				for _, al := range item.Aliases {
-					al = strings.TrimSpace(al)
-					if reCVEStrict.MatchString(al) {
-						cve = al
-						break
-					}
-				}
-				id := state.SanitizeSingleLine(item.ID)
-				if cve == "" && reCVEStrict.MatchString(id) {
-					cve = id
-				}
-				summary := state.SanitizeSingleLine(item.Summary)
-				if r := []rune(summary); len(r) > 240 {
-					summary = string(r[:240])
-				}
-				entry := state.VulnEntry{
-					ID:            id,
-					CVE:           cve,
-					Severity:      sev,
-					Summary:       summary,
-					FixedVersions: item.FixedVersions,
-				}
-				if len(item.FixedVersions) > 0 {
-					fv.FixAvailable = true
-				}
-				if sev.Rank() > fv.MaxSeverity.Rank() {
-					fv.MaxSeverity = sev
-					if advURL := advisoryURLForEntry(entry); advURL != "" {
-						fv.AdvisoryURL = advURL
-					}
-				} else if fv.AdvisoryURL == "" {
-					if advURL := advisoryURLForEntry(entry); advURL != "" {
-						fv.AdvisoryURL = advURL
-					}
-				}
-				fv.Vulnerabilities = append(fv.Vulnerabilities, entry)
+				fv.RepoURL, _ = state.ValidatePublicHTTPSURL(f.RepoURL)
 			}
-			if len(fv.Vulnerabilities) == 0 {
-				continue
+			if !retainBrewFixes(&fv, f.Vulnerabilities) {
+				unavailable = true
 			}
-			if fv.AdvisoryURL == "" && fv.RepoURL != "" {
-				fv.AdvisoryURL = fv.RepoURL
+			if len(fv.Vulnerabilities) > 0 {
+				byFormula[norm] = fv
 			}
-			seenFormula[norm] = struct{}{}
-			out = append(out, fv)
 		}
 	}
 
+	var out []state.FormulaVuln
+	for _, fv := range byFormula {
+		fv.FixAvailable = true
+		fv.MaxSeverity = fv.Vulnerabilities[0].Severity
+		fv.AdvisoryURL = fallbackStr(advisoryURLForEntry(fv.Vulnerabilities[0]), fv.RepoURL)
+		out = append(out, fv)
+	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].MaxSeverity.Rank() != out[j].MaxSeverity.Rank() {
 			return out[i].MaxSeverity.Rank() > out[j].MaxSeverity.Rank()

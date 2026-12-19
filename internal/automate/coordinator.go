@@ -23,7 +23,7 @@ type TickPrefetchResult struct {
 // TickSmartApplyResult holds the outcome of the DAG-bridged smart-apply pass.
 type TickSmartApplyResult struct {
 	Record        *state.RunRecord
-	Pending       *state.PendingStatus
+	Pending       *state.PendingStatus // nil if the scan could not run
 	RolledBack    []string
 	DeferredCasks []state.DeferredCask
 	NetworkAbort  bool
@@ -83,6 +83,9 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if ctx.Err() != nil {
+		return TickResult{SkippedReason: "cancelled", ExitCode: 1}
+	}
 	logW := deps.Log
 	if logW == nil {
 		logW = io.Discard
@@ -101,12 +104,13 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 	if strings.TrimSpace(mode) == "" {
 		mode = cfg.Schedule.Mode
 	}
-	daemonMode := config.NormalizeScheduleMode(mode)
+	daemonMode := cfg.Team.EffectiveMode(mode)
 
 	if cfg.LogDir != "" {
 		_, _ = RotateDaemonLog(filepath.Join(cfg.LogDir, "daemon.log"), DefaultDaemonLogMaxBytes)
 	}
-	if daemonMode == "off" && !deps.Force {
+	// Force bypasses cadence and guards, but cannot enable a disabled schedule.
+	if daemonMode == "off" {
 		res.SkippedReason = "mode is off"
 		return res
 	}
@@ -126,23 +130,36 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 		defer lock.Release()
 	}
 
-	ds, _ := deps.Store.LoadDaemonState()
-	if ds == nil {
-		ds = state.NewDaemonState()
+	// Missing files have safe defaults. A read error could hide a quarantine or snooze.
+	ds, dsErr := deps.Store.LoadDaemonState()
+	rules, rulesErr := deps.Store.LoadRules()
+	if dsErr != nil || rulesErr != nil {
+		res.ExitCode = 1
+		res.SkippedReason = "cannot read daemon-state.json"
+		if rulesErr != nil {
+			res.SkippedReason = "cannot read rules.json"
+		}
+		_, _ = fmt.Fprintf(logW, "[%s] macup daemon: %s\n", now.Format(time.RFC3339), res.SkippedReason)
+		return res
 	}
-	rules, _ := deps.Store.LoadRules()
 	prevPending, _ := deps.Store.LoadPending()
+	finish := func() TickResult {
+		if err := deps.Store.SaveTickState(ds); err != nil {
+			res.ExitCode = 1
+			_, _ = fmt.Fprintf(logW, "[%s] macup daemon: cannot save daemon-state.json\n", nowFn().Format(time.RFC3339))
+		}
+		return res
+	}
 
 	// Ultra-fast (~5ms, 0-subprocess) no-op fast-tick exit when nothing is due and no casks are staged.
 	scEffective := cfg.Schedule
 	scEffective.Mode = daemonMode
 	scanDue, _, dueReason := ShouldRunScan(now, scEffective, ds, deps.Force)
 	hasStaged := daemonMode == "smart-apply" && len(ds.StagedCasks) > 0
-	if !deps.Force && !scanDue && !hasStaged {
+	if !deps.Force && !scanDue && (!hasStaged || now.Before(ds.NextEligibleAt)) {
 		ds.LastTickAt = now
-		_ = deps.Store.SaveDaemonState(ds)
 		res.SkippedReason = dueReason
-		return res
+		return finish()
 	}
 
 	// Detect live macOS SystemConfiguration proxy settings (office VPN <-> home Wi-Fi).
@@ -159,6 +176,9 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 		}
 	}
 	guard := evalGuards(ctx, deps.Runner, scEffective)
+	if ctx.Err() != nil {
+		return TickResult{SkippedReason: "cancelled", ExitCode: 1}
+	}
 	if ds.WasOffline && guard.Online {
 		ds.ResetBackoff()
 		scanDue, _, dueReason = ShouldRunScan(now, scEffective, ds, deps.Force)
@@ -166,14 +186,22 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 	if !deps.Force && !guard.Allowed {
 		delay := ds.RecordBackoff(now, guard.Reason, !guard.Online)
 		ds.LastTickAt = now
-		_ = deps.Store.SaveDaemonState(ds)
-		_ = RecordGuardSkipPending(deps.Store, prevPending, daemonMode, guard.Reason, now)
+		if err := RecordGuardSkipPending(deps.Store, prevPending, daemonMode, guard.Reason, now); err != nil {
+			res.ExitCode = 1
+			fmt.Fprintln(logW, "macup daemon: cannot save guard status")
+		}
 		_, _ = fmt.Fprintf(logW, "[%s] macup daemon (%s): skipped by guard — %s (backoff %s)\n", now.Format(time.RFC3339), daemonMode, guard.Reason, delay)
 		res.SkippedReason = guard.Reason
-		return res
+		return finish()
 	}
-	ds.ResetBackoff()
 	ds.LastTickAt = now
+	// Retry incomplete work on a later tick without consuming the scan slot.
+	failScan := func(reason string) {
+		res.ExitCode = 1
+		res.SkippedReason = reason
+		delay := ds.RecordBackoff(nowFn(), reason, false)
+		fmt.Fprintf(logW, "macup daemon: %s (backoff %s)\n", reason, delay)
+	}
 
 	_, _ = fmt.Fprintf(logW, "[%s] macup daemon starting (mode=%s, reason=%s)\n", now.Format(time.RFC3339), daemonMode, dueReason)
 
@@ -197,6 +225,9 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 	if daemonMode == "smart-apply" && (deps.BrewBin != "" || deps.Tx != nil) && len(ds.StagedCasks) > 0 && (deps.Force || guard.ApplyAllowed) {
 		readyCasks := UpdateStagedCasks(now, ds, guard.Context.RunningApps, cfg.Schedule.AppQuitGraceMin, guard.ScreenLocked)
 		for _, sc := range readyCasks {
+			if ctx.Err() != nil {
+				break
+			}
 			rk := state.RuleKey("cask", sc.Token)
 			if cfg.IsIgnored(cfg.IgnoreCasks, sc.Token) ||
 				(rules != nil && (rules.IsSnoozed(rk, sc.NewVer, now) || rules.PolicyFor(rk) == state.PolicyManualOnly)) {
@@ -279,7 +310,9 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 
 	// 2. Full scan or smart-apply pass when due (or forced).
 	pending := prevPending
-	if scanDue || deps.Force {
+	if ctx.Err() != nil {
+		failScan("cancelled")
+	} else if scanDue || deps.Force {
 		if deps.BrewPrefix != "" {
 			if healed := HealStaleBrewLocks(deps.BrewPrefix, 30*time.Minute, now); len(healed) > 0 {
 				_, _ = fmt.Fprintf(logW, "[%s] macup daemon: healed stale brew locks: %s\n", nowFn().Format(time.RFC3339), strings.Join(healed, ", "))
@@ -296,27 +329,30 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 			if deps.RunPrefetch != nil {
 				res.RanPrefetch = true
 				pfRes := deps.RunPrefetch(ctx, rules)
+				if ctx.Err() != nil {
+					failScan("cancelled")
+					return finish()
+				}
 				if pfRes.Plan != nil && pfRes.Plan.NetworkAborted {
 					recordTickNetworkAbort(logW, ds, now, nowFn, "prefetch aborted", pfRes.Plan.CaptivePortal)
-					_ = deps.Store.SaveDaemonState(ds)
 					res.NetworkAborted = true
-					return res
+					return finish()
 				}
 				if pfRes.Pending != nil {
 					pending = pfRes.Pending
 					pending.Mode = daemonMode
 					pending.SkippedReason = ""
 				}
-				if pfRes.Plan != nil {
-					_ = deps.Store.SavePlan(pfRes.Plan)
+				if err := deps.Store.SavePlan(pfRes.Plan); err != nil {
+					failScan("cannot save cached plan")
+					return finish()
 				}
-				ds.LastScanAt = now
 				if pending != nil {
 					_, _ = fmt.Fprintf(logW, "[%s] macup daemon prefetch complete: %d pending (%d cached)\n",
 						nowFn().Format(time.RFC3339), pending.TotalPending, pending.PrefetchedCount)
 				}
 			}
-		} else if deps.RunSmartApply != nil {
+		} else if effectiveRunMode == "smart-apply" && deps.RunSmartApply != nil {
 			res.RanSmartApply = true
 			saRes := deps.RunSmartApply(ctx, rules, ds, guard, evictedThisTick, now)
 			if len(saRes.DeferredCasks) > 0 {
@@ -329,24 +365,25 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 			if saRes.Record != nil {
 				totalApplied += saRes.Record.TotalChanges
 			}
-			if saRes.NetworkAbort && totalApplied == 0 && len(rolledBackAll) == 0 {
-				recordTickNetworkAbort(logW, ds, now, nowFn, "smart-apply aborted", saRes.CaptivePortal)
-				_ = deps.Store.SaveDaemonState(ds)
-				res.NetworkAborted = true
-				return res
-			}
-			if saRes.NetworkAbort {
+			switch {
+			case ctx.Err() != nil:
+				failScan("cancelled")
+			case saRes.NetworkAbort:
 				res.NetworkAborted = true
 				recordTickNetworkAbort(logW, ds, now, nowFn, fmt.Sprintf("smart-apply interrupted mid-run after %d update(s)", totalApplied), saRes.CaptivePortal)
+			case saRes.Pending == nil:
+				failScan("cannot complete smart-apply scan")
+			}
+			if res.NetworkAborted || res.ExitCode != 0 {
+				if totalApplied == 0 && len(rolledBackAll) == 0 {
+					return finish()
+				}
 				if saRes.Pending != nil && len(saRes.Pending.AutoAppliedRecent) > 0 {
 					if pending == nil {
-						pending = saRes.Pending
-					} else {
-						pending.AutoAppliedRecent = append(saRes.Pending.AutoAppliedRecent, pending.AutoAppliedRecent...)
-						pending.LastAutonomousAt = now
+						pending = &state.PendingStatus{Mode: daemonMode}
 					}
-				} else if pending == nil && (len(stagedApplied) > 0 || len(rolledBackAll) > 0) {
-					pending = &state.PendingStatus{CheckedAt: now, Mode: daemonMode}
+					pending.AutoAppliedRecent = append(saRes.Pending.AutoAppliedRecent, pending.AutoAppliedRecent...)
+					pending.LastAutonomousAt = now
 				}
 				if totalApplied > 0 {
 					ds.LastApplyAt = now
@@ -356,33 +393,60 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 					failuresAll = append(failuresAll, saRes.Record.Failures...)
 				}
 				pending = saRes.Pending
-				ds.LastScanAt = now
 				ds.LastApplyAt = now
 			}
 		}
-	} else if pending == nil && (len(stagedApplied) > 0 || len(rolledBackAll) > 0) {
-		pending = &state.PendingStatus{CheckedAt: now, Mode: daemonMode}
+	}
+	// Activity without a complete scan must not manufacture a fresh, clean report.
+	res.StagedApplied = stagedApplied
+	res.RolledBack = rolledBackAll
+	sort.Strings(res.EvictedStaged)
+	interrupted := res.NetworkAborted || res.ExitCode != 0
+	if interrupted || (!res.RanSmartApply && (len(stagedApplied) > 0 || len(rolledBackAll) > 0)) {
+		if pending == nil {
+			pending = &state.PendingStatus{Mode: daemonMode}
+		}
+		pending.Incomplete = true
 	}
 
 	// 3. Weekly idle hygiene (prune expired rollbacks & snoozes once per 7d when idle).
-	if ShouldRunWeeklyHygiene(now, ds, guard.IsIdleWindow) {
-		deps.Store.PruneExpiredRollbacks(now)
-		if rules != nil && rules.PruneExpired(now) > 0 {
-			_ = deps.Store.SaveRules(rules)
+	if !interrupted && ShouldRunWeeklyHygiene(now, ds, guard.IsIdleWindow) {
+		_, err := deps.Store.PruneRollbacks(now, false)
+		if err == nil && rules != nil && rules.PruneExpired(now) > 0 {
+			err = deps.Store.SaveRules(rules)
 		}
-		ds.LastHygieneAt = now
-		res.RanHygiene = true
+		if err != nil {
+			res.ExitCode = 1
+			fmt.Fprintln(logW, "macup daemon: weekly cleanup incomplete, will retry during a later idle run")
+		} else {
+			ds.LastHygieneAt = now
+			res.RanHygiene = true
+		}
 	}
 
 	// 4. Unified pending.json update (single atomic write) & zero-spam Notification Center engine.
 	if pending != nil {
-		syncedPending, proj := SyncDaemonPending(deps.Store, pending, rules, ds, stagedApplied, rolledBackAll, now)
+		syncedPending, proj, err := SyncDaemonPending(deps.Store, pending, rules, ds, stagedApplied, rolledBackAll, now)
+		if err != nil {
+			failScan("cannot save cached status")
+			return finish()
+		}
+		if !interrupted {
+			ds.ResetBackoff()
+			if res.RanPrefetch || res.RanSmartApply {
+				ds.LastScanAt = now
+			}
+		}
+		if ctx.Err() != nil || res.SkippedReason != "" {
+			return finish()
+		}
 		actionable, _ := ActionableFromProjection(proj)
+		notifyAt := nowFn()
 		nd := DecideNotification(NotifyInput{
 			Policy:           cfg.Schedule.NotifyPolicy,
 			QuietStart:       cfg.Schedule.QuietStart,
 			QuietEnd:         cfg.Schedule.QuietEnd,
-			Now:              now,
+			Now:              notifyAt,
 			LastHash:         ds.LastNotifyHash,
 			LastNotifyAt:     ds.LastNotifyAt,
 			AutoAppliedCount: len(syncedPending.AutoAppliedRecent),
@@ -396,26 +460,25 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 				sendFn = SendRichNotification
 			}
 			nctx, ncancel := context.WithTimeout(ctx, 25*time.Second)
-			_, serr := sendFn(nctx, deps.Runner, Notification{
+			usedApp, serr := sendFn(nctx, deps.Runner, Notification{
 				Title:    nd.Title,
 				Subtitle: nd.Subtitle,
 				Body:     nd.Body,
 				DeepLink: nd.DeepLink,
 			}, deps.Notifier)
 			ncancel()
-			if serr == nil {
+			// A sent banner must stay deduplicated even if saving its destination failed.
+			if usedApp || serr == nil {
 				ds.LastNotifyHash = nd.Hash
-				ds.LastNotifyAt = now
+				ds.LastNotifyAt = notifyAt
 				res.Notified = true
 			}
 		}
+	} else if !interrupted {
+		ds.ResetBackoff()
 	}
 
-	_ = deps.Store.SaveDaemonState(ds)
-	res.StagedApplied = stagedApplied
-	res.RolledBack = rolledBackAll
-	sort.Strings(res.EvictedStaged)
-	return res
+	return finish()
 }
 
 func recordTickNetworkAbort(logW io.Writer, ds *state.DaemonState, now time.Time, nowFn func() time.Time, phase string, captive bool) {

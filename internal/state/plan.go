@@ -2,6 +2,7 @@ package state
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -98,13 +99,12 @@ func (s *Store) SavePlan(p *PrefetchPlan) error {
 
 // LoadPlan loads plan.json if present and valid.
 func (s *Store) LoadPlan() (*PrefetchPlan, error) {
-	data, err := os.ReadFile(s.PlanPath())
-	if err != nil {
+	var p PrefetchPlan
+	if err := readStateObject(s.PlanPath(), &p); err != nil {
 		return nil, err
 	}
-	var p PrefetchPlan
-	if err := json.Unmarshal(data, &p); err != nil {
-		return nil, err
+	if p.SchemaVersion < 0 || p.SchemaVersion > 1 {
+		return nil, fmt.Errorf("unsupported plan version %d", p.SchemaVersion)
 	}
 	return &p, nil
 }

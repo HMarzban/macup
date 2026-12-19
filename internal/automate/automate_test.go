@@ -317,7 +317,7 @@ func TestNotificationCriticalFailuresAndNoSyntheticAppNames(t *testing.T) {
 	if strings.Contains(dApps.Body, "app-1") || strings.Contains(dApps.Body, "app-2") {
 		t.Errorf("banner body must not contain synthetic placeholder names: %q", dApps.Body)
 	}
-	if dApps.Body != "Click to review pending updates" {
+	if dApps.Body != "See pending updates in Attention" {
 		t.Errorf("expected clean fallback body for unnamed app updates, got %q", dApps.Body)
 	}
 }

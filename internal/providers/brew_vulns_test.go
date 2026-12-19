@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,11 +148,73 @@ func TestBrewVulnsExitCode0CleanAndMissingSubcommandSentinel(t *testing.T) {
 	}
 }
 
+func TestBrewVulnsRetainsHighestFixableAdvisories(t *testing.T) {
+	low := brewVulnsItem{ID: "CVE-2026-1111", Severity: "LOW", FixedVersions: []string{"1.8"}}
+	critical := brewVulnsItem{ID: "CVE-2026-2222", Severity: "CRITICAL", FixedVersions: []string{"1.8"}}
+	many := make([]brewVulnsItem, 25)
+	for i := range many {
+		many[i] = low
+		many[i].ID = fmt.Sprintf("CVE-2026-%d", 3000+i)
+	}
+	for _, tc := range []struct {
+		name       string
+		rows       [][]brewVulnsItem
+		count      int
+		severity   state.VulnSeverity
+		incomplete bool
+	}{
+		{"critical after display limit", [][]brewVulnsItem{append(many, critical)}, 25, state.SeverityCritical, false},
+		{"critical in later row", [][]brewVulnsItem{{low}, {critical}}, 2, state.SeverityCritical, false},
+		{"low fix and unfixed critical", [][]brewVulnsItem{{low, {ID: critical.ID, Severity: critical.Severity}}}, 1, state.SeverityLow, true},
+		{"blank fix version", [][]brewVulnsItem{{{ID: critical.ID, Severity: critical.Severity, FixedVersions: []string{" "}}, low}}, 1, state.SeverityLow, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := brewVulnsJSON{Checked: 1, Complete: true}
+			for _, items := range tc.rows {
+				resp.Findings = append(resp.Findings, brewVulnsFinding{Formula: "jq", Vulnerabilities: items})
+			}
+			data, err := json.Marshal(resp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stub := &vulnsStubRunner{handler: func(runner.CmdSpec) runner.Result { return runner.Result{ExitCode: 1, Stdout: string(data)} }}
+			v, incomplete := scanBrewFormulaVulns(t.Context(), stub, &BrewEnv{Bin: "/fake/brew"}, []BrewOutdatedFormula{{Name: "jq", CurrentVersion: "1.8"}}, nil, t.TempDir())
+			if incomplete != tc.incomplete || len(v) != 1 || len(v[0].Vulnerabilities) != tc.count ||
+				v[0].MaxSeverity != tc.severity || v[0].HasHighOrCriticalFix() != tc.severity.IsHighOrCritical() {
+				t.Fatalf("findings=%+v incomplete=%v", v, incomplete)
+			}
+			first := v[0].Vulnerabilities[0]
+			if first.CVE == "" || first.Severity != tc.severity || !strings.HasSuffix(v[0].AdvisoryURL, first.CVE) {
+				t.Fatalf("wrong priority or advisory link: %+v", v[0])
+			}
+		})
+	}
+}
+
+func TestBrewVulnsPreservesEarlierChunksOnPolicyFailure(t *testing.T) {
+	outdated := make([]BrewOutdatedFormula, brewVulnsChunkSize+1)
+	for i := range outdated {
+		outdated[i] = BrewOutdatedFormula{Name: fmt.Sprintf("pkg%03d", i), CurrentVersion: "1.8"}
+	}
+	stub := &vulnsStubRunner{handler: func(spec runner.CmdSpec) runner.Result {
+		if len(spec.Args) < 5 || spec.Args[4] != "pkg000" {
+			return runner.Result{ExitCode: 2, Stderr: "Workbrew policy blocked"}
+		}
+		return runner.Result{ExitCode: 1, Stdout: fmt.Sprintf(`{"checked":%d,"complete":true,"findings":[{"formula":"pkg000","vulnerabilities":[{"id":"CVE-2026-3333","severity":"HIGH","fixed_versions":["1.8"]}]}]}`, brewVulnsChunkSize)}
+	}}
+	v, incomplete := scanBrewFormulaVulns(t.Context(), stub, &BrewEnv{Bin: "/fake/brew"}, outdated, nil, t.TempDir())
+	if !incomplete || len(stub.calls) != 2 || len(v) != 1 || v[0].Formula != "pkg000" || !v[0].HasHighOrCriticalFix() {
+		t.Fatalf("findings=%+v incomplete=%v calls=%d", v, incomplete, len(stub.calls))
+	}
+}
+
 func TestBrewVulnsRejectsRC1EmptyFindingsAndMalformedJSON(t *testing.T) {
 	outdated := []BrewOutdatedFormula{{Name: "jq", InstalledVersions: []string{"1.7"}, CurrentVersion: "1.8"}}
 	for name, res := range map[string]runner.Result{
 		"rc1_empty_findings": {ExitCode: 1, Stdout: `{"findings":[],"checked":1,"complete":true}`, Stderr: "Error: API error"},
 		"malformed_json":     {ExitCode: 1, Stdout: `{not-json`},
+		"unrelated_tap":      {ExitCode: 1, Stdout: `{"complete":true,"checked":1,"findings":[{"formula":"other/tap/jq","vulnerabilities":[{"id":"CVE-2026-1111","severity":"HIGH","fixed_versions":["1.8"]}]}]}`},
+		"unexpected_formula": {ExitCode: 1, Stdout: `{"complete":true,"checked":1,"findings":[{"formula":"other","vulnerabilities":[{"id":"CVE-2026-1111","severity":"HIGH","fixed_versions":["1.8"]}]}]}`},
 		"timed_out":          {ExitCode: 124, TimedOut: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -166,6 +229,7 @@ func TestBrewVulnsRejectsRC1EmptyFindingsAndMalformedJSON(t *testing.T) {
 }
 
 func TestBrewUpgradeRunsVulnsOnDryRunAndLiveRunWithDisabledConfigGate(t *testing.T) {
+	isolateEcosystemEnv(t)
 	outdatedJSON := `{"formulae":[{"name":"curl","installed_versions":["8.11.0"],"current_version":"8.12.1","pinned":false},{"name":"openssl@3","installed_versions":["3.4.0"],"current_version":"3.4.1","pinned":true}],"casks":[]}`
 	vulnsJSON := `{"findings":[{"formula":"curl","version":"8.11.0","vulnerabilities":[{"id":"CVE-2026-1111","severity":"HIGH","summary":"fixed in upgrade","aliases":["CVE-2026-1111"],"fixed_versions":["8.12.1"]}]},{"formula":"openssl@3","version":"3.4.0","vulnerabilities":[{"id":"CVE-2026-2222","severity":"CRITICAL","summary":"still pinned","aliases":["CVE-2026-2222"],"fixed_versions":["3.4.1"]}]}],"checked":2,"complete":true}`
 
@@ -215,6 +279,9 @@ func TestBrewUpgradeRunsVulnsOnDryRunAndLiveRunWithDisabledConfigGate(t *testing
 	})
 	if vulnsCalls != 1 {
 		t.Fatalf("expected 1 brew vulns call on dry-run, got %d", vulnsCalls)
+	}
+	if got := recDry.Steps[0].BrewImpact["formula:curl"]; got.RiskTier != state.RiskLow || len(got.RiskTags) != 1 || got.RiskTags[0] != state.TagSafeMinor {
+		t.Fatalf("check changed the classifier's risk assessment: %+v", got)
 	}
 	sumDry := state.BuildSecuritySummary(recDry.Steps)
 	if sumDry == nil || sumDry.HighFixableFormulae != 2 {

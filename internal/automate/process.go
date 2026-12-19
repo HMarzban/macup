@@ -2,6 +2,7 @@ package automate
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -142,18 +143,35 @@ func ParseRunningApps(psCommOut string) RunningSet {
 
 // DetectRunningApps queries `/bin/ps -axo comm=` (~5ms) via r and parses running app bundles.
 func DetectRunningApps(ctx context.Context, r runner.Runner) RunningSet {
+	apps, _ := inspectRunningApps(ctx, r)
+	return apps
+}
+
+// Replacement and rollback must distinguish a failed probe from a closed app.
+func inspectRunningApps(ctx context.Context, r runner.Runner) (RunningSet, error) {
+	output, err := readProcesses(ctx, r, "comm=")
+	if err != nil {
+		return RunningSet{}, err
+	}
+	return ParseRunningApps(output), nil
+}
+
+func readProcesses(ctx context.Context, r runner.Runner, columns string) (string, error) {
 	if r == nil {
-		return RunningSet{}
+		return "", errors.New("cannot inspect running apps")
 	}
 	res := r.Run(ctx, runner.CmdSpec{
 		Name:    "/bin/ps",
-		Args:    []string{"-axo", "comm="},
+		Args:    []string{"-axo", columns},
 		Timeout: 3 * time.Second,
 	})
-	if res.ExitCode != 0 {
-		return RunningSet{}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-	return ParseRunningApps(res.Output)
+	if res.ExitCode != 0 || res.Err != nil || res.TimedOut || res.Stalled {
+		return "", errors.New("could not check running apps")
+	}
+	return res.Output, nil
 }
 
 // PSProcess represents one parsed process entry from `/bin/ps -axo pid=,ppid=,uid=,comm=`.

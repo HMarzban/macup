@@ -433,11 +433,20 @@ func parseFNMDefaultVersion(listOut string) string {
 }
 
 func resolveFNMCurrentVersion(ctx context.Context, r runner.Runner, fnmBin string) string {
-	cur := probeToolVersion(ctx, r, fnmBin, nil, "current")
-	if cur != "" && !strings.EqualFold(cur, "none") && !strings.EqualFold(cur, "system") && IsValidNodeVersion(cur) {
+	probe := func(command string, timeout time.Duration) string {
+		res := r.Run(ctx, runner.CmdSpec{
+			Name: fnmBin, Args: []string{command}, Env: nonInteractiveEnv(),
+			Timeout: timeout, SeparateStreams: true,
+		})
+		if !probeSucceeded(res) {
+			return ""
+		}
+		return res.Stdout
+	}
+	if cur := sanitizeVersion(probe("current", 15*time.Second)); IsValidNodeVersion(cur) {
 		return cur
 	}
-	return parseFNMDefaultVersion(probeToolOutput(ctx, r, fnmBin, nil, 10*time.Second, "list"))
+	return parseFNMDefaultVersion(probe("list", 10*time.Second))
 }
 
 func fnmStep() *engine.Step {
@@ -470,6 +479,7 @@ func fnmStep() *engine.Step {
 			before := resolveFNMCurrentVersion(ctx, sc.Runner, fnmBin)
 			if aborted, captive := sc.NetworkAborted(); aborted {
 				reason := offlineReason(captive)
+				sc.MarkIncomplete()
 				sc.MarkNetworkError()
 				if before != "" {
 					sc.Warn(fmt.Sprintf("Skipped Node (fnm) release check (%s); left on %s", reason, before))
@@ -480,22 +490,32 @@ func fnmStep() *engine.Step {
 				}
 				return
 			}
-			target, _ := FetchLatestNodeVersion(ctx, sc.Feeds, channel)
+			target, ok := FetchLatestNodeVersion(ctx, sc.Feeds, channel)
+			if !ok {
+				target = ""
+			}
 
 			if sc.DryRun {
-				if target != "" && before != "" && before != target {
+				if target == "" {
+					sc.MarkIncomplete()
+					sc.Warn("Couldn't check Node releases for fnm")
+					sc.SetHeadline("release list unavailable")
+					return
+				}
+				if before == "" {
+					sc.MarkIncomplete()
+					sc.Warn("Couldn't determine the installed Node version for fnm")
+					sc.SetHeadline("current version unknown")
+					return
+				}
+				if before != target {
 					sc.AddPendingUpdates(1)
 					sc.OK(fmt.Sprintf("Node %s -> %s available via fnm (dry-run)", before, target))
 					sc.SetHeadline(fmt.Sprintf("%s -> %s (dry-run)", before, target))
 					return
 				}
-				if before != "" {
-					sc.OK(fmt.Sprintf("Node %s default via fnm (dry-run)", before))
-					sc.SetHeadline(before + " (dry-run)")
-				} else {
-					sc.OK("fnm detected (dry-run)")
-					sc.SetHeadline("fnm detected (dry-run)")
-				}
+				sc.OK(fmt.Sprintf("Node %s default via fnm (dry-run)", before))
+				sc.SetHeadline(before + " (dry-run)")
 				return
 			}
 

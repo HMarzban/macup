@@ -68,7 +68,10 @@ var errCancelled = errors.New("cancelled")
 func printJSON(v any) int {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
-	_ = enc.Encode(v)
+	if err := enc.Encode(v); err != nil {
+		fmt.Fprintln(os.Stderr, "macup: cannot write JSON output")
+		return 1
+	}
 	return 0
 }
 

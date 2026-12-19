@@ -4,9 +4,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/httptest"
+
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,21 +76,29 @@ func TestReadBoundedBodyUncompressedWireCapAndEncodingChecks(t *testing.T) {
 	}
 }
 
+type feedTransport func(*http.Request) (*http.Response, error)
+
+func (f feedTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func TestFeedClientReadOnlyZeroWritesAndLifecycle(t *testing.T) {
 	t.Parallel()
 
 	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	const feedURL = "https://feeds.example.com/test.json"
+	payload := gzipPayload(t, []byte(`{"version":"2.0.0"}`))
+	client := &http.Client{Transport: feedTransport(func(r *http.Request) (*http.Response, error) {
 		hits.Add(1)
-		if r.Header.Get("If-None-Match") == `"etag-1"` {
-			w.WriteHeader(http.StatusNotModified)
-			return
+		if r.URL.String() != feedURL || r.Header.Get("Accept-Encoding") != "gzip" || r.Header.Get("User-Agent") != "macup/test" {
+			t.Fatalf("unexpected feed request: %v %v", r.URL, r.Header)
 		}
-		w.Header().Set("ETag", `"etag-1"`)
-		w.Header().Set("Content-Encoding", "gzip")
-		_, _ = w.Write(gzipPayload(t, []byte(`{"version":"2.0.0"}`)))
-	}))
-	defer srv.Close()
+		if r.Header.Get("If-None-Match") == `"etag-1"` {
+			return &http.Response{StatusCode: http.StatusNotModified, Body: http.NoBody}, nil
+		}
+		h := make(http.Header)
+		h.Set("ETag", `"etag-1"`)
+		h.Set("Content-Encoding", "gzip")
+		return &http.Response{StatusCode: http.StatusOK, Header: h, Body: io.NopCloser(bytes.NewReader(payload))}, nil
+	})}
 
 	// 1. ReadOnly on a chmod 0500 read-only directory MUST succeed with zero MkdirAll/write/lock calls.
 	roDir := t.TempDir()
@@ -102,12 +111,12 @@ func TestFeedClientReadOnlyZeroWritesAndLifecycle(t *testing.T) {
 		StateDir:   roDir,
 		ReadOnly:   true,
 		UserAgent:  "macup/test",
-		HTTPClient: srv.Client(),
+		HTTPClient: client,
 	})
 	defer roClient.CloseIdleConnections()
 
 	resRO, err := roClient.FetchCached(context.Background(), CachedFetchRequest{
-		URL:             srv.URL,
+		URL:             feedURL,
 		RelCachePath:    "cache/test.json",
 		FreshTTL:        time.Hour,
 		StaleTTL:        24 * time.Hour,
@@ -127,13 +136,13 @@ func TestFeedClientReadOnlyZeroWritesAndLifecycle(t *testing.T) {
 	rwClient := NewFeedClient(FeedClientOptions{
 		StateDir:   rwDir,
 		UserAgent:  "macup/test",
-		HTTPClient: srv.Client(),
+		HTTPClient: client,
 		Now:        func() time.Time { return now },
 	})
 	defer rwClient.CloseIdleConnections()
 
 	req := CachedFetchRequest{
-		URL:             srv.URL,
+		URL:             feedURL,
 		RelCachePath:    "cache/item.json",
 		FreshTTL:        time.Hour,
 		StaleTTL:        48 * time.Hour,
@@ -145,8 +154,10 @@ func TestFeedClientReadOnlyZeroWritesAndLifecycle(t *testing.T) {
 	if err != nil || r1.FromCache || hits.Load() != hitsBefore+1 {
 		t.Fatalf("initial fetch unexpected: res=%+v err=%v hits=%d", r1, err, hits.Load())
 	}
-	if fi, err := os.Stat(filepath.Join(rwDir, "cache", "item.json")); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("expected 0600 cache file, err=%v mode=%v", err, fi.Mode().Perm())
+	if fi, err := os.Stat(filepath.Join(rwDir, "cache", "item.json")); err != nil {
+		t.Fatal(err)
+	} else if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 cache file, mode=%v", fi.Mode().Perm())
 	}
 
 	// Fresh TTL hit -> 0 extra HTTP calls.
@@ -163,15 +174,54 @@ func TestFeedClientReadOnlyZeroWritesAndLifecycle(t *testing.T) {
 	}
 
 	// Offline stale fallback within StaleTTL, then miss after expiry.
-	now = now.Add(24 * time.Hour)
+	now = now.Add(req.StaleTTL)
 	reqOffline := req
 	reqOffline.Offline = true
 	r4, err := rwClient.FetchCached(context.Background(), reqOffline)
 	if err != nil || !r4.Stale {
 		t.Fatalf("expected stale cache offline fallback, got res=%+v err=%v", r4, err)
 	}
-	now = now.Add(72 * time.Hour)
+	now = now.Add(time.Nanosecond)
 	if _, err := rwClient.FetchCached(context.Background(), reqOffline); err == nil {
 		t.Fatal("expected cache miss after StaleTTL expiry")
+	}
+}
+
+func TestFeedClientRejectsInvalidCachedBodiesBeforeRevalidation(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	for _, tt := range []struct{ name, body string }{
+		{"invalid", "null"},
+		{"oversized", "valid but too long"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			env := cachedFeedEnvelope{SchemaVersion: 1, CheckedAt: now, FetchedAt: now, ETag: `"bad"`, Body: []byte(tt.body)}
+			data, err := json.Marshal(env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "item.json"), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			httpClient := &http.Client{Transport: feedTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Header.Get("If-None-Match") != "" {
+					t.Fatal("invalid cache must not supply validators")
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("valid"))}, nil
+			})}
+			feeds := NewFeedClient(FeedClientOptions{StateDir: root, HTTPClient: httpClient, Now: func() time.Time { return now }})
+			req := CachedFetchRequest{
+				URL: "https://feeds.example.com/test", RelCachePath: "item.json",
+				FreshTTL: time.Hour, StaleTTL: time.Hour * 24, Offline: true,
+				MaxDecodedBytes: 5, Validate: func(body []byte) bool { return strings.HasPrefix(string(body), "valid") },
+			}
+			if _, err := feeds.FetchCached(t.Context(), req); err == nil {
+				t.Fatal("returned invalid cache while offline")
+			}
+			req.Offline = false
+			if got, err := feeds.FetchCached(t.Context(), req); err != nil || got.FromCache || string(got.Body) != "valid" {
+				t.Fatalf("replacement: %+v %v", got, err)
+			}
+		})
 	}
 }

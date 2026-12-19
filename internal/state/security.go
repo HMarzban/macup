@@ -122,6 +122,12 @@ func (m *MacOSSecurityAdvisory) HasKEV() bool {
 	return m != nil && len(m.ActivelyExploitedCVEs) > 0
 }
 
+// MatchesUpdate requires the specific SOFA release, including any security response suffix.
+func (m *MacOSSecurityAdvisory) MatchesUpdate(version string, isCLT bool) bool {
+	version = strings.TrimSpace(version)
+	return m != nil && !isCLT && version != "" && strings.EqualFold(version, strings.TrimSpace(m.LatestVersion))
+}
+
 // SecuritySummary rolls up active security findings computed on the fly from StepRecord data.
 type SecuritySummary struct {
 	HighFixableFormulae int                    `json:"high_fixable_formulae"`

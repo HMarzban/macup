@@ -19,7 +19,8 @@ type BrewErrorTriage struct {
 	FixHint string
 }
 
-// IsPreInstallBrewTag reports whether a BrewErrorTriage tag occurred before mutating the app bundle.
+// IsPreInstallBrewTag recognizes common download and eligibility errors.
+// The tag alone cannot establish whether the app changed.
 func IsPreInstallBrewTag(tag string) bool {
 	switch tag {
 	case "disabled", "http 403", "github-403", "sha256!", "ghcr-timeout", "net":

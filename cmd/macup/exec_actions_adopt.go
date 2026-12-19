@@ -35,15 +35,6 @@ func exitCodeFromErr(err error) int {
 	return 1
 }
 
-func isPreInstallBrewTag(tag string) bool {
-	switch tag {
-	case "disabled", "http 403", "github-403", "sha256!", "ghcr-timeout", "net":
-		return true
-	default:
-		return false
-	}
-}
-
 func sanitizeAdoptReason(s string) string {
 	c := runner.CleanActivityLine(runner.RedactSecrets(s))
 	if runes := []rune(c); len(runes) > 140 {
@@ -430,9 +421,21 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 		return state.NewRuleSet()
 	}
 
-	actions.SaveRules = func(rs *state.RuleSet) error {
+	actions.UpdateRules = func(edit func(*state.RuleSet) error) error {
 		if store == nil {
 			return errors.New("state store unavailable")
+		}
+		lock, err := store.AcquireLock()
+		if err != nil {
+			return err
+		}
+		defer lock.Release()
+		rs, err := store.LoadRules()
+		if err != nil {
+			return errors.New("cannot read existing update rules")
+		}
+		if err := edit(rs); err != nil {
+			return err
 		}
 		if err := store.SaveRules(rs); err != nil {
 			return err
@@ -464,12 +467,8 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 		if store == nil {
 			return errors.New("state store unavailable")
 		}
-		ds, _ := store.LoadDaemonState()
-		if ds == nil {
-			return nil
-		}
-		ds.ClearQuarantine(key)
-		return store.SaveDaemonState(ds)
+		_, err := clearQuarantine(store, key)
+		return err
 	}
 }
 
@@ -532,7 +531,7 @@ func (b *batchCachedExecCmd) Run() error {
 			b.res.Failed = append(b.res.Failed, t.Name)
 			_, _ = fmt.Fprintf(out, "✘ %s failed: %v\n\n", t.Name, uerr)
 		} else {
-			b.res.Upgraded = append(b.res.Upgraded, t.Name)
+			b.res.Upgraded = append(b.res.Upgraded, t)
 			_, _ = fmt.Fprintf(out, "✔ %s upgraded\n\n", t.Name)
 		}
 	}
@@ -632,7 +631,12 @@ func (rb *rollbackExecCmd) Run() error {
 		return nil
 	}
 	defer releaseLock()
-	_, _ = fmt.Fprintf(out, "\n==> Restoring %s %s (%s -> %s) offline…\n\n", rb.rec.Kind, rb.rec.Name, rb.rec.NewVer, rb.rec.OldVer)
+	if !rb.store.IsCurrentRollback(rb.rec) {
+		rb.res.Err = errors.New("snapshot changed or is no longer available. Reopen rollback history")
+		return nil
+	}
+	name := state.SanitizeSingleLine(rb.rec.Name)
+	_, _ = fmt.Fprintf(out, "\n==> Restoring %s %s (%s -> %s) offline…\n\n", rb.rec.Kind, name, state.SanitizeSingleLine(rb.rec.NewVer), state.SanitizeSingleLine(rb.rec.OldVer))
 	tx := newCLITxManager(rb.cfg, rb.store, rb.execRunner, nil, rb.brew, nil, false)
 	res := tx.Rollback(context.Background(), automate.RollbackReq{
 		Record:         rb.rec,
@@ -644,14 +648,16 @@ func (rb *rollbackExecCmd) Run() error {
 	if res.Err != nil {
 		rb.res.Err = res.Err
 		releaseLock()
-		rb.waitEnter(out, fmt.Sprintf("\n✘ Rollback failed: %v\nPress Enter to return to macup report…", res.Err))
+		rb.waitEnter(out, fmt.Sprintf("\n✘ Rollback failed: %s\nPress Enter to return to macup report…", state.SanitizeSingleLine(res.Err.Error())))
 		return nil
 	}
-	_, _ = fmt.Fprintf(out, "✔ Restored %s to %s\n", rb.rec.Name, rb.rec.OldVer)
-	if rb.rec.Kind == "formula" {
-		_, _ = fmt.Fprintf(out, "  Pinned %s in Homebrew so future upgrades skip the broken version.\n", rb.rec.Name)
+	_, _ = fmt.Fprintf(out, "✔ Restored %s to %s\n", name, state.SanitizeSingleLine(rb.rec.OldVer))
+	if rb.rec.Error != "" {
+		_, _ = fmt.Fprintln(out, state.SanitizeSingleLine(rb.rec.Error))
+	} else if rb.rec.Kind == "formula" {
+		_, _ = fmt.Fprintf(out, "  Pinned %s in Homebrew so future upgrades skip the broken version.\n", name)
 	} else if res.SnoozedCask {
-		_, _ = fmt.Fprintf(out, "  Snoozed %s %s so future runs skip the broken version.\n", rb.rec.Name, rb.rec.NewVer)
+		_, _ = fmt.Fprintf(out, "  Snoozed %s %s so future runs skip the broken version.\n", name, state.SanitizeSingleLine(rb.rec.NewVer))
 	}
 	if _, statErr := os.Stdout.Stat(); statErr == nil {
 		time.Sleep(600 * time.Millisecond)

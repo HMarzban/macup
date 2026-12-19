@@ -97,6 +97,15 @@ type MigrateResult struct {
 	Err        error
 }
 
+// A failed process probe cannot establish that a bundle is safe to replace.
+func checkCaskRunning(ctx context.Context, r runner.Runner, appName string) (bool, error) {
+	if appName == "" {
+		return false, errors.New("cannot determine whether the app is running")
+	}
+	apps, err := inspectRunningApps(ctx, r)
+	return apps.IsRunning(appName), err
+}
+
 // UpgradeCask executes a single transactional Homebrew cask upgrade with pre-flight
 // BundleID/version/running guards, APFS CoW backup, Ctrl+C-safe verification, and
 // WithoutCancel 3-minute automatic rollback.
@@ -104,6 +113,9 @@ func (tm *TxManager) UpgradeCask(ctx context.Context, req CaskUpgradeReq) CaskUp
 	var out CaskUpgradeResult
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return CaskUpgradeResult{Err: err}
 	}
 	w := req.Out
 	if w == nil {
@@ -145,6 +157,9 @@ func (tm *TxManager) UpgradeCask(ctx context.Context, req CaskUpgradeReq) CaskUp
 			return out
 		}
 		if appDir != "" {
+			if protectedUserPath(appDir) {
+				return CaskUpgradeResult{Err: errors.New("cannot upgrade an app in a protected folder")}
+			}
 			appPath = filepath.Join(appDir, appBundle)
 		} else if tm.BrewPrefix != "" {
 			appDir, appPath = ResolveInstalledCaskPath(tm.BrewPrefix, short, appBundle, "")
@@ -162,12 +177,7 @@ func (tm *TxManager) UpgradeCask(ctx context.Context, req CaskUpgradeReq) CaskUp
 		newVer = strings.TrimSpace(meta.Version)
 	}
 	if oldVer == "" && appPath != "" {
-		if dict, ok := plist.ParseFile(filepath.Join(appPath, "Contents", "Info.plist"), "CFBundleShortVersionString", "CFBundleVersion"); ok {
-			oldVer = strings.TrimSpace(plist.String(dict, "CFBundleShortVersionString"))
-			if oldVer == "" {
-				oldVer = strings.TrimSpace(plist.String(dict, "CFBundleVersion"))
-			}
-		}
+		oldVer = readBundleVersion(appPath)
 	}
 	if tm.Store != nil && (oldVer == "" || newVer == "") {
 		if ds, derr := tm.Store.LoadDaemonState(); derr == nil && ds != nil {
@@ -200,10 +210,9 @@ func (tm *TxManager) UpgradeCask(ctx context.Context, req CaskUpgradeReq) CaskUp
 		}
 	}
 
-	// Mandatory CoW preflight BEFORE quarantine/version/ps subprocesses for RequireCoWBackup callers.
 	if req.RequireCoWBackup {
-		if tm.Store == nil {
-			out.Err = fmt.Errorf("state store is required")
+		if tm.Store == nil || tm.Runner == nil || req.SkipCoWBackup {
+			out.Err = fmt.Errorf("cask %s requires a backup before upgrading", req.Token)
 			return out
 		}
 		var cowOK bool
@@ -250,20 +259,27 @@ func (tm *TxManager) UpgradeCask(ctx context.Context, req CaskUpgradeReq) CaskUp
 	// Running-app handling: daemon re-checks and defers; TUI quits and verifies.
 	didQuit, exited := false, true
 	safeApp := runner.CleanActivityLine(resolvedAppName)
-	if req.CheckRunningBeforeUpgrade && resolvedAppName != "" && tm.Runner != nil {
-		ps := tm.Runner.Run(ctx, runner.CmdSpec{Name: "/bin/ps", Args: []string{"-axo", "comm="}, Timeout: 3 * time.Second})
-		if ps.ExitCode == 0 && ParseRunningApps(ps.Output).IsRunning(resolvedAppName+".app") {
-			if tm.DaemonState != nil {
-				tm.mu.Lock()
-				if cur, ok := tm.DaemonState.StagedCasks[short]; ok {
-					cur.ClosedSince = time.Time{}
-					tm.DaemonState.StagedCasks[short] = cur
-				}
-				tm.mu.Unlock()
+	checkClosed := func() error {
+		running, err := checkCaskRunning(ctx, tm.appSys().run(), resolvedAppName)
+		if !running && err == nil {
+			return nil
+		}
+		if tm.DaemonState != nil {
+			tm.mu.Lock()
+			if cur, ok := tm.DaemonState.StagedCasks[short]; ok {
+				cur.ClosedSince = time.Time{}
+				tm.DaemonState.StagedCasks[short] = cur
 			}
-			out.Deferred = true
-			out.Err = fmt.Errorf("cask %s reopened before apply — deferred", req.Token)
-			return out
+			tm.mu.Unlock()
+		}
+		if err != nil {
+			return fmt.Errorf("%w — deferred", err)
+		}
+		return fmt.Errorf("cask %s reopened before apply — deferred", req.Token)
+	}
+	if req.CheckRunningBeforeUpgrade {
+		if err := checkClosed(); err != nil {
+			return CaskUpgradeResult{Deferred: true, Err: err}
 		}
 	} else if req.QuitRunning && safeApp != "" {
 		var quitReason string
@@ -296,6 +312,10 @@ func (tm *TxManager) UpgradeCask(ctx context.Context, req CaskUpgradeReq) CaskUp
 			tm.withTempHooks(func() {
 				rbRec, berr = BackupCaskCoW(ctx, tm.Runner, tm.Store, tm.BrewPrefix, short, appPath, oldVer, newVer, tm.retentionDays(), tm.now())
 			})
+			if err := ctx.Err(); err != nil {
+				tm.cleanupRollbackRecord(rbRec)
+				return CaskUpgradeResult{Err: err}
+			}
 			if berr != nil {
 				// RequireCoWBackup=false warns & proceeds ONLY on structural ErrCoWUnavailable;
 				// ENOSPC / I/O / permission errors ALWAYS abort before mutating the app!
@@ -319,8 +339,17 @@ func (tm *TxManager) UpgradeCask(ctx context.Context, req CaskUpgradeReq) CaskUp
 				// Persist pre-upgrade signing identity BEFORE running brew!
 				rbRec.TeamIDBefore = beforeSig.TeamID
 				rbRec.BundleIDBefore = beforeSig.BundleID
-				_ = tm.Store.SaveRollback(rbRec)
+				if err := tm.Store.SaveRollback(rbRec); err != nil {
+					tm.cleanupRollbackRecord(rbRec)
+					return CaskUpgradeResult{Err: fmt.Errorf("save backup identity: %w", err)}
+				}
 			}
+		}
+	}
+	if wantCoW && (req.CheckRunningBeforeUpgrade || req.QuitRunning) {
+		if err := checkClosed(); err != nil {
+			tm.cleanupRollbackRecord(rbRec)
+			return CaskUpgradeResult{Deferred: true, Err: err}
 		}
 	}
 
@@ -340,80 +369,79 @@ func (tm *TxManager) UpgradeCask(ctx context.Context, req CaskUpgradeReq) CaskUp
 		env = appendEnvIfMissing(env, "HOMEBREW_NO_INSTALL_CLEANUP=1")
 	}
 
-	output, exitCode, timedOut := tm.execBrew(ctx, req.BrewExec, args, env)
+	output, exitCode, timedOut := tm.execBrew(ctx, req.BrewExec, args, env, req.OnWarning)
 	upgradeOK := exitCode == 0
 
-	// P0-2 Ctrl+C safety: never run codesign/VerifyCaskWithIdentity on a canceled context (0 strikes).
-	// If the bundle was corrupted mid-upgrade before Ctrl+C, restore cleanly with WithoutCancel.
-	if ctx.Err() != nil {
-		if rbRec != nil {
-			if !IsAppBundleIntact(appPath) {
-				rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
-				tm.rbMu.Lock()
-				_ = RollbackCask(rbCtx, tm.Runner, tm.Store, tm.BrewPrefix, appDir, rbRec, true)
-				tm.rbMu.Unlock()
-				rbCancel()
-				out.RolledBack = true
-				out.RollbackNote = "interrupted mid-upgrade — restored previous bundle via APFS CoW"
-			} else if !upgradeOK {
-				tm.cleanupRollbackRecord(rbRec)
-			}
-		}
-		out.Err = ctx.Err()
-		return out
-	}
-
-	// Post-upgrade verification & automatic rollback when a CoW backup was captured.
-	if rbRec != nil {
+	var v VerifyResult
+	if rbRec != nil && ctx.Err() == nil {
 		checkSig := beforeSig
 		if tm.TrustTeamID {
 			checkSig.TeamID = ""
 		}
-		v := VerifyCaskWithIdentity(ctx, tm.Runner, appPath, checkSig)
-		if ctx.Err() != nil {
-			out.Err = ctx.Err()
-			return out
+		v = VerifyCaskWithIdentity(ctx, tm.Runner, appPath, checkSig)
+	}
+	// A subprocess can report an interruption before its parent observes cancellation.
+	if err := brewInterruption(ctx, exitCode, timedOut); err != nil {
+		out.Err = err
+		if rbRec != nil {
+			if v.HardFailure || !IsAppBundleIntact(appPath) {
+				if req.EvictStaged {
+					tm.evictStaged(req.Token, short)
+				}
+				if rbErr := tm.restoreCask(ctx, rbRec); rbErr != nil {
+					out.RollbackNote = fmt.Sprintf("interrupted mid-upgrade — rollback failed: %v", rbErr)
+					out.Err = fmt.Errorf("%w: %s", err, out.RollbackNote)
+				} else {
+					tm.recordRolledBack(req.Token)
+					out.RolledBack = true
+					out.RollbackNote = "interrupted mid-upgrade — restored previous bundle via APFS CoW"
+				}
+			} else {
+				// Keep Status "intent" so intact-bundle snapshots remain recoverable
+				// yet expire normally under retention instead of leaking unprunable backups.
+				rbRec.Error = err.Error()
+				_ = tm.Store.SaveRollback(rbRec)
+			}
 		}
-		if v.HardFailure {
-			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
-			tm.rbMu.Lock()
-			rbErr := RollbackCask(rbCtx, tm.Runner, tm.Store, tm.BrewPrefix, appDir, rbRec, true)
-			tm.rbMu.Unlock()
-			rbCancel()
-			rbRec.TeamIDAfter = v.AfterSig.TeamID
-			rbRec.BundleIDAfter = v.AfterSig.BundleID
-			if rbErr != nil {
-				rbRec.Status = "failed"
-				rbRec.Error = v.FailureReason + "; rollback failed: " + rbErr.Error()
-			} else {
-				rbRec.Error = v.FailureReason
-			}
-			_ = tm.Store.SaveRollback(rbRec)
+		return out
+	}
+	if v.HardFailure {
+		rbErr := tm.restoreCask(ctx, rbRec)
+		rbRec.TeamIDAfter = v.AfterSig.TeamID
+		rbRec.BundleIDAfter = v.AfterSig.BundleID
+		if rbErr != nil {
+			rbRec.Error = v.FailureReason + "; rollback failed: " + rbErr.Error()
+		} else {
+			rbRec.Error = v.FailureReason
+		}
+		_ = tm.Store.SaveRollback(rbRec)
+		if upgradeOK || !isTransientBrewFailure(ctx, output, timedOut, req.IsNetworkAborted) {
 			tm.recordStrike(state.RuleKey("cask", req.Token), newVer, v.FailureReason, true)
-			if req.EvictStaged {
-				tm.evictStaged(req.Token, short)
-			}
-			out.TeamIDMismatch = v.TeamIDMismatch
-			if rbErr != nil {
-				out.RollbackNote = fmt.Sprintf("%s (APFS CoW rollback failed: %v — manual restore required)", v.FailureReason, rbErr)
-				out.Err = errors.New(out.RollbackNote)
-				return out
-			}
-			tm.recordRolledBack(req.Token)
-			out.RolledBack = true
-			if upgradeOK && v.TeamIDMismatch {
-				out.RollbackNote = fmt.Sprintf("%s — rolled back to %s via APFS CoW; quarantined %s", v.FailureReason, oldVer, newVer)
-			} else {
-				out.RollbackNote = v.FailureReason + " — rolled back via APFS CoW"
-			}
+		}
+		if req.EvictStaged {
+			tm.evictStaged(req.Token, short)
+		}
+		out.TeamIDMismatch = v.TeamIDMismatch
+		if rbErr != nil {
+			out.RollbackNote = fmt.Sprintf("%s (APFS CoW rollback failed: %v — manual restore required)", v.FailureReason, rbErr)
 			out.Err = errors.New(out.RollbackNote)
 			return out
 		}
+		tm.recordRolledBack(req.Token)
+		out.RolledBack = true
+		if upgradeOK && v.TeamIDMismatch {
+			out.RollbackNote = fmt.Sprintf("%s — rolled back to %s via APFS CoW; quarantined %s", v.FailureReason, oldVer, newVer)
+		} else {
+			out.RollbackNote = v.FailureReason + " — rolled back via APFS CoW"
+		}
+		out.Err = errors.New(out.RollbackNote)
+		return out
 	}
 
 	if !upgradeOK {
-		tm.cleanupRollbackRecord(rbRec)
 		tri := ClassifyBrewError(req.Token, "cask", output, exitCode)
+		// Download errors can follow a successful swap. Keep the original
+		// snapshot and leave the app closed until the outcome is known.
 		out.ErrorTriage = tri
 		if !isTransientBrewFailure(ctx, output, timedOut, req.IsNetworkAborted) {
 			qEntry := tm.recordStrike(state.RuleKey("cask", req.Token), newVer, firstLineShort(output), false)
@@ -421,16 +449,14 @@ func (tm *TxManager) UpgradeCask(ctx context.Context, req CaskUpgradeReq) CaskUp
 				tm.evictStaged(req.Token, short)
 			}
 		}
-		if didQuit && exited && IsPreInstallBrewTag(tri.Tag) {
-			if _, ok := tm.appSys().ResolveBundle("", "", resolvedAppName, appPath, ""); ok {
-				_, _ = fmt.Fprintf(w, "==> Reopening %s in background…\n", safeApp)
-				tm.appSys().ReopenDetached(resolvedAppName, appPath)
-			}
-		}
 		if tri.Tag != "" && strings.TrimSpace(tri.Summary) != "" {
 			out.Err = errors.New(tri.Summary)
 		} else {
 			out.Err = fmt.Errorf("cask %s upgrade failed: %s", req.Token, FirstErrorLine(output, exitCode))
+		}
+		if rbRec != nil {
+			rbRec.Error = out.Err.Error()
+			_ = tm.Store.SaveRollback(rbRec)
 		}
 		return out
 	}
@@ -451,9 +477,6 @@ func (tm *TxManager) UpgradeCask(ctx context.Context, req CaskUpgradeReq) CaskUp
 		tm.evictStaged(req.Token, short)
 	}
 	tm.clearQuarantine(state.RuleKey("cask", req.Token))
-	if tm.Store != nil {
-		_ = tm.Store.InvalidatePlan()
-	}
 	if didQuit && exited && req.ReopenOnSuccess && safeApp != "" && postPath != "" {
 		_, _ = fmt.Fprintf(w, "==> Reopening %s in background…\n", safeApp)
 		tm.appSys().ReopenDetached(resolvedAppName, postPath)
@@ -462,9 +485,103 @@ func (tm *TxManager) UpgradeCask(ctx context.Context, req CaskUpgradeReq) CaskUp
 	return out
 }
 
-// AdoptCask adopts an unmanaged .app bundle into Homebrew Cask (shared by CLI and TUI).
-// Takes a best-effort APFS CoW backup before any --force replace and runs signature/Gatekeeper
-// verification with automatic rollback on hard failures for BOTH CLI and TUI.
+// Homebrew and independent installers can write receipts concurrently. Report
+// new receipts after recovery instead of deleting metadata we may not own.
+func (tm *TxManager) receiptWarning(token string) func() string {
+	if tm.BrewPrefix != "" {
+		path := filepath.Join(tm.BrewPrefix, "Caskroom", token)
+		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			return func() string {
+				if _, err := os.Lstat(path); err == nil {
+					return fmt.Sprintf("Check the new Homebrew receipt for %s. ", token)
+				}
+				return ""
+			}
+		}
+	}
+	return func() string { return "" }
+}
+
+func readBundleVersion(appPath string) string {
+	if appPath == "" {
+		return ""
+	}
+	dict, ok := plist.ParseFile(filepath.Join(appPath, "Contents", "Info.plist"), "CFBundleShortVersionString", "CFBundleVersion")
+	if !ok {
+		return ""
+	}
+	if v := strings.TrimSpace(plist.String(dict, "CFBundleShortVersionString")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(plist.String(dict, "CFBundleVersion"))
+}
+
+// replacementBackup protects the original app before an uninstall or forced install.
+// An unsupported volume is a refusal here: both operations can remove the only copy.
+func (tm *TxManager) replacementBackup(ctx context.Context, token, path string) (*state.RollbackRecord, AppSigInfo, error) {
+	if tm.Store == nil || tm.Runner == nil || path == "" {
+		return nil, AppSigInfo{}, errors.New("cannot back up the existing app")
+	}
+	var oldVer, newVer string
+	if !protectedUserPath(filepath.Dir(path)) {
+		oldVer = readBundleVersion(path)
+	}
+	if tm.LookupCask != nil {
+		if meta, ok := tm.LookupCask(token); ok {
+			newVer = strings.TrimSpace(meta.Version)
+		}
+	}
+	var rec *state.RollbackRecord
+	var err error
+	tm.withTempHooks(func() {
+		rec, err = BackupCaskCoW(ctx, tm.Runner, tm.Store, tm.BrewPrefix, token, path, oldVer, newVer, tm.retentionDays(), tm.now())
+	})
+	if err != nil {
+		return nil, AppSigInfo{}, err
+	}
+	before := InspectAppSignature(ctx, tm.Runner, path)
+	rec.TeamIDBefore = before.TeamID
+	rec.BundleIDBefore = before.BundleID
+	if err = ctx.Err(); err == nil {
+		err = tm.Store.SaveRollback(rec)
+	}
+	// Copying and signature checks can take long enough for the app to reopen.
+	if err == nil {
+		var running bool
+		running, err = checkCaskRunning(ctx, tm.appSys().run(), filepath.Base(path))
+		if running {
+			err = fmt.Errorf("%s reopened before replacement", filepath.Base(path))
+		}
+	}
+	if err != nil {
+		tm.cleanupRollbackRecord(rec)
+		return nil, AppSigInfo{}, err
+	}
+	return rec, before, nil
+}
+
+func (tm *TxManager) verifyReplacement(ctx context.Context, path string, before AppSigInfo) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !isRealAppBundleDir(path, tm.appSys().home()) {
+		return nil, errors.New("original app bundle missing after replacement")
+	}
+	v := VerifyCaskWithIdentity(ctx, tm.Runner, path, before)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if v.HardFailure {
+		return nil, errors.New(v.FailureReason)
+	}
+	RefreshLaunchServices(ctx, tm.Runner, path)
+	return v.Warnings, nil
+}
+
+// AdoptCask links an unmanaged app into Homebrew. Only a forced replacement
+// needs a live process check, a backup of the existing app, and verification.
 func (tm *TxManager) AdoptCask(ctx context.Context, req AdoptReq) AdoptResult {
 	if ctx == nil {
 		ctx = context.Background()
@@ -492,92 +609,12 @@ func (tm *TxManager) AdoptCask(ctx context.Context, req AdoptReq) AdoptResult {
 		}
 	}
 
-	var running RunningSet
-	if req.RunningApps != nil {
-		running = *req.RunningApps
-	} else {
-		running = appSys.DetectRunningApps(ctx)
-	}
-	open := running.IsCaskRunning(req.Token, req.AppName, req.AppPath)
-	wantForce := req.Force
-
 	didQuit, exited := false, true
-	ensureQuit := func(noQuitReason string) (AdoptResult, bool) {
-		if !req.QuitOpen {
-			return AdoptResult{Status: "skipped_open", Reason: noQuitReason}, false
-		}
-		var quitReason string
-		didQuit, exited, quitReason = appSys.QuitAndVerify(ctx, req.AppName, req.AppPath, w)
-		if !exited {
-			if quitReason == "" {
-				quitReason = "still running after quit request — close it manually and retry"
-			}
-			return AdoptResult{Status: "skipped_open", Reason: quitReason, ManualClose: true}, false
-		}
-		return AdoptResult{}, true
-	}
-
-	if open && wantForce {
-		if res, ok := ensureQuit("app is open — quit first or approve with quit+update"); !ok {
-			return res
-		}
-	}
-
 	reopenIfIntact := func() {
-		postPath, _ := appSys.ResolveBundle("", "", req.AppName, resolvedPath, "")
-		if postPath == "" {
-			postPath, _ = appSys.ResolveBundle("", "", req.AppName, req.AppPath, "")
-		}
-		if didQuit && exited && postPath != "" {
+		if didQuit && exited && resolvedPath != "" && IsAppBundleIntact(resolvedPath) {
 			_, _ = fmt.Fprintf(w, "==> Reopening %s in background…\n", displayName)
-			appSys.ReopenDetached(req.AppName, postPath)
+			appSys.ReopenDetached(req.AppName, resolvedPath)
 		}
-	}
-
-	// Best-effort APFS CoW backup + pre-replace signature capture before any --force replace.
-	var (
-		beforeSig  AppSigInfo
-		sigReady   bool
-		rbRec      *state.RollbackRecord
-		appDir     string
-		backupDone bool
-	)
-	prepareForceSafety := func() error {
-		if !sigReady && tm.Runner != nil && resolvedPath != "" {
-			beforeSig = InspectAppSignature(ctx, tm.Runner, resolvedPath)
-			sigReady = true
-		}
-		if backupDone || tm.Store == nil || tm.Runner == nil || resolvedPath == "" {
-			return nil
-		}
-		backupDone = true
-		appDir = filepath.Dir(resolvedPath)
-		var cowOK bool
-		tm.withTempHooks(func() {
-			cowOK, _ = IsCaskSafeForCoWBackup(resolvedPath, tm.Store.RollbacksDir())
-		})
-		if !cowOK {
-			return nil
-		}
-		var berr error
-		tm.withTempHooks(func() {
-			rbRec, berr = BackupCaskCoW(ctx, tm.Runner, tm.Store, tm.BrewPrefix, short, resolvedPath, "", "", tm.retentionDays(), tm.now())
-		})
-		if berr != nil {
-			if errors.Is(berr, ErrCoWUnavailable) {
-				if req.OnWarning != nil {
-					req.OnWarning(fmt.Sprintf("pre-adopt CoW backup unavailable for %s: %v", req.Token, berr))
-				}
-				return nil
-			}
-			return fmt.Errorf("pre-adopt APFS backup for %s failed: %w", displayName, berr)
-		}
-		if rbRec != nil {
-			rbRec.TeamIDBefore = beforeSig.TeamID
-			rbRec.BundleIDBefore = beforeSig.BundleID
-			_ = tm.Store.SaveRollback(rbRec)
-		}
-		return nil
 	}
 
 	env := append([]string(nil), req.ExtraEnv...)
@@ -591,68 +628,75 @@ func (tm *TxManager) AdoptCask(ctx context.Context, req AdoptReq) AdoptResult {
 			args = append(args, appDirFlag)
 		}
 		args = append(args, flag, "--", req.Token)
-		return tm.execBrew(ctx, req.BrewExec, args, env)
+		return tm.execBrew(ctx, req.BrewExec, args, env, req.OnWarning)
 	}
 
-	flag := "--adopt"
-	usedForce := false
-	if wantForce {
-		flag = "--force"
-		usedForce = true
-		if berr := prepareForceSafety(); berr != nil {
-			reopenIfIntact()
-			return AdoptResult{Status: "failed", UsedForce: true, Reason: runner.CleanActivityLine(berr.Error())}
-		}
-	}
-
-	output, exitCode, _ := runBrewInstall(flag)
+	var output string
+	var exitCode int
 	var versionMismatch bool
-
-	if exitCode != 0 && flag == "--adopt" && req.SmartVersionMismatchRetry &&
-		!IsBrewDisabledError(output) && strings.Contains(output, "bundle short version") {
-		versionMismatch = true
-		if !open {
-			liveOpen := appSys.DetectRunningApps(ctx)
-			open = liveOpen.IsCaskRunning(req.Token, req.AppName, resolvedPath)
+	if !req.Force {
+		var timedOut bool
+		output, exitCode, timedOut = runBrewInstall("--adopt")
+		if err := brewInterruption(ctx, exitCode, timedOut); err != nil {
+			return AdoptResult{Status: "failed", Reason: err.Error()}
 		}
+		versionMismatch = exitCode != 0 && req.SmartVersionMismatchRetry &&
+			!IsBrewDisabledError(output) && strings.Contains(output, "bundle short version")
+	}
+
+	var beforeSig AppSigInfo
+	var rbRec *state.RollbackRecord
+	var receiptWarning func() string
+	usedForce := req.Force || versionMismatch
+	if usedForce {
+		// A cached running set can identify an open app, but cannot prove it stayed closed.
+		live, err := inspectRunningApps(ctx, appSys.run())
+		if err != nil {
+			return AdoptResult{Status: "failed", VersionMismatch: versionMismatch, Reason: err.Error()}
+		}
+		open := live.IsCaskRunning(req.Token, req.AppName, resolvedPath) ||
+			(req.RunningApps != nil && req.RunningApps.IsCaskRunning(req.Token, req.AppName, req.AppPath))
 		if open {
-			if res, ok := ensureQuit("older version installed while open — quit & update to adopt"); !ok {
-				res.VersionMismatch = true
-				return res
+			if !req.QuitOpen {
+				return AdoptResult{Status: "skipped_open", VersionMismatch: versionMismatch, Reason: "app is open — quit first or approve with quit+update"}
+			}
+			var quitReason string
+			didQuit, exited, quitReason = appSys.QuitAndVerify(ctx, req.AppName, req.AppPath, w)
+			if !exited {
+				return AdoptResult{Status: "skipped_open", VersionMismatch: versionMismatch, Reason: quitReason, ManualClose: true}
 			}
 		}
-		usedForce = true
-		if berr := prepareForceSafety(); berr != nil {
+		receiptWarning = tm.receiptWarning(short)
+		rbRec, beforeSig, err = tm.replacementBackup(ctx, short, resolvedPath)
+		if err != nil {
 			reopenIfIntact()
-			return AdoptResult{Status: "failed", UsedForce: true, VersionMismatch: true, Reason: runner.CleanActivityLine(berr.Error())}
+			return AdoptResult{Status: "failed", VersionMismatch: versionMismatch,
+				Reason: runner.CleanActivityLine(fmt.Sprintf("could not replace %s: %v", displayName, err))}
 		}
-		_, _ = fmt.Fprintf(w, "↻ Version mismatch detected on %s — upgrading to latest via --force…\n", displayName)
+		if versionMismatch {
+			_, _ = fmt.Fprintf(w, "↻ Version mismatch detected on %s — upgrading to latest via --force…\n", displayName)
+		}
 		output, exitCode, _ = runBrewInstall("--force")
 	}
 
+	restoreAdoption := func(reason string) (string, bool) {
+		if err := tm.restoreCask(ctx, rbRec); err != nil {
+			return fmt.Sprintf("%sRollback failed: %v. %s", receiptWarning(), err, reason), false
+		}
+		return receiptWarning() + "Restored previous app. " + reason, true
+	}
 	if exitCode != 0 {
 		tri := ClassifyBrewError(req.Token, "cask", runner.RedactSecrets(output), exitCode)
-		rolledBack := false
-		if rbRec != nil {
-			if !IsAppBundleIntact(resolvedPath) {
-				rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
-				tm.rbMu.Lock()
-				rbErr := RollbackCask(rbCtx, tm.Runner, tm.Store, tm.BrewPrefix, appDir, rbRec, true)
-				tm.rbMu.Unlock()
-				rbCancel()
-				if rbErr == nil {
-					rolledBack = true
-				}
-			} else {
-				tm.cleanupRollbackRecord(rbRec)
-			}
-		}
-		if IsPreInstallBrewTag(tri.Tag) || rolledBack {
-			reopenIfIntact()
-		}
 		reason := tri.Summary
 		if tri.Tag == "" {
 			reason = FirstErrorLine(output, exitCode)
+		}
+		rolledBack := false
+		if rbRec != nil {
+			reason, rolledBack = restoreAdoption(reason)
+		}
+		if rolledBack && IsPreInstallBrewTag(tri.Tag) {
+			reopenIfIntact()
 		}
 		status := "failed"
 		if tri.Tag == "disabled" {
@@ -668,53 +712,26 @@ func (tm *TxManager) AdoptCask(ctx context.Context, req AdoptReq) AdoptResult {
 		}
 	}
 
-	postPath, _ := appSys.ResolveBundle("", "", req.AppName, resolvedPath, "")
-	if postPath == "" {
-		postPath, _ = appSys.ResolveBundle("", "", req.AppName, req.AppPath, "")
-	}
 	var warnings []string
-	if usedForce && postPath != "" && tm.Runner != nil && ctx.Err() == nil {
-		vctx, vcancel := context.WithTimeout(ctx, 35*time.Second)
-		RefreshLaunchServices(vctx, tm.Runner, postPath)
-		v := VerifyCaskWithIdentity(vctx, tm.Runner, postPath, beforeSig)
-		vcancel()
-		if v.HardFailure {
-			rolledBack := false
-			if rbRec != nil {
-				rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
-				tm.rbMu.Lock()
-				rbErr := RollbackCask(rbCtx, tm.Runner, tm.Store, tm.BrewPrefix, appDir, rbRec, true)
-				tm.rbMu.Unlock()
-				rbCancel()
-				if rbErr == nil {
-					rolledBack = true
-				}
-			}
-			reason := runner.CleanActivityLine(v.FailureReason)
-			if rolledBack {
-				reason += " — restored previous app via APFS CoW"
-			}
+	if usedForce {
+		var err error
+		warnings, err = tm.verifyReplacement(ctx, resolvedPath, beforeSig)
+		if err != nil {
+			reason, rolledBack := restoreAdoption(err.Error())
 			return AdoptResult{
 				Status:          "failed",
 				UsedForce:       true,
 				VersionMismatch: versionMismatch,
 				RolledBack:      rolledBack,
-				Reason:          reason,
+				Reason:          runner.CleanActivityLine(reason),
 			}
 		}
-		warnings = append(warnings, v.Warnings...)
 	}
 
 	if rbRec != nil {
 		_ = MarkRollbackActive(tm.Store, rbRec)
 	}
-	if tm.Store != nil {
-		_ = tm.Store.InvalidatePlan()
-	}
-	if didQuit && exited && postPath != "" {
-		_, _ = fmt.Fprintf(w, "==> Reopening %s in background…\n", displayName)
-		appSys.ReopenDetached(req.AppName, postPath)
-	}
+	reopenIfIntact()
 	return AdoptResult{
 		Status:          "adopted",
 		UsedForce:       usedForce,
@@ -742,6 +759,9 @@ func (tm *TxManager) Migrate(ctx context.Context, req MigrateReq) MigrateResult 
 		return res
 	}
 
+	if strings.EqualFold(oldShort, newShort) {
+		return MigrateResult{Err: errors.New("migration requires distinct Homebrew package names")}
+	}
 	appSys := tm.appSys()
 	installArgs := []string{"install", "--", req.Replacement}
 	uninstallArgs := []string{"uninstall", "--", req.OldPkg}
@@ -749,6 +769,13 @@ func (tm *TxManager) Migrate(ctx context.Context, req MigrateReq) MigrateResult 
 	var oldAppDir, oldAppPath string
 	sameApp := false
 
+	checkOldApp := func() error {
+		running, err := checkCaskRunning(ctx, appSys.run(), oldApp)
+		if running {
+			return fmt.Errorf("%s is currently running — close it first, then retry migration", TrimAppSuffix(oldApp))
+		}
+		return err
+	}
 	if req.Kind == "cask" {
 		if oldApp == "" && tm.LookupCask != nil {
 			if m, ok := tm.LookupCask(oldShort); ok {
@@ -761,19 +788,23 @@ func (tm *TxManager) Migrate(ctx context.Context, req MigrateReq) MigrateResult 
 			}
 		}
 		if oldApp != "" {
-			if appSys.DetectRunningApps(ctx).IsRunning(oldApp) {
-				res.Err = fmt.Errorf("%s is currently running — close it first, then retry migration", TrimAppSuffix(oldApp))
-				return res
+			if err := checkOldApp(); err != nil {
+				return MigrateResult{Err: err}
 			}
-			oldAppDir, oldAppPath = ResolveInstalledCaskPath(tm.BrewPrefix, oldShort, oldApp, "")
+			if path, ok := appSys.ResolveBundle(tm.BrewPrefix, oldShort, oldApp, "", ""); ok {
+				oldAppPath, oldAppDir = path, filepath.Dir(path)
+				if tm.ValidateCask != nil {
+					if err := tm.ValidateCask(req.OldPkg, path); err != nil {
+						return MigrateResult{Err: err}
+					}
+				}
+			}
 		}
-		sameApp = oldApp != "" && newApp != "" && strings.EqualFold(oldApp, newApp)
+		sameApp = oldApp != "" && newApp != "" && strings.EqualFold(TrimAppSuffix(oldApp), TrimAppSuffix(newApp))
 		installArgs = []string{"install", "--cask"}
 		if oldAppPath != "" {
-			if _, stErr := os.Lstat(oldAppPath); stErr == nil {
-				if _, appDirFlag := appSys.ResolveAdoptAppDir(TrimAppSuffix(oldApp), oldAppPath); appDirFlag != "" {
-					installArgs = append(installArgs, appDirFlag)
-				}
+			if _, appDirFlag := appSys.ResolveAdoptAppDir(TrimAppSuffix(oldApp), oldAppPath); appDirFlag != "" {
+				installArgs = append(installArgs, appDirFlag)
 			}
 		}
 		installArgs = append(installArgs, "--", req.Replacement)
@@ -785,119 +816,75 @@ func (tm *TxManager) Migrate(ctx context.Context, req MigrateReq) MigrateResult 
 		env = appendEnvIfMissing(env, "HOMEBREW_NO_INSTALL_CLEANUP=1")
 	}
 
-	restoreCoW := func(rbRec *state.RollbackRecord) error {
-		rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
-		defer rbCancel()
-		tm.rbMu.Lock()
-		defer tm.rbMu.Unlock()
-		return RollbackCask(rbCtx, tm.Runner, tm.Store, tm.BrewPrefix, oldAppDir, rbRec, true)
+	runStep := func(token string, args []string) error {
+		output, code, timedOut := tm.execBrew(ctx, req.BrewExec, args, env, nil)
+		if err := brewInterruption(ctx, code, timedOut); err != nil {
+			return err
+		}
+		if code == 0 {
+			return nil
+		}
+		output = runner.RedactSecrets(output)
+		if tri := ClassifyBrewError(token, req.Kind, output, code); tri.Tag != "" {
+			return errors.New(tri.Summary)
+		}
+		return errors.New(FirstErrorLine(output, code))
 	}
 
 	if sameApp {
-		var rbRec *state.RollbackRecord
-		if tm.Store != nil && tm.Runner != nil && oldAppPath != "" {
-			var cowOK bool
-			tm.withTempHooks(func() {
-				cowOK, _ = IsCaskSafeForCoWBackup(oldAppPath, tm.Store.RollbacksDir())
-			})
-			if cowOK {
-				var berr error
-				tm.withTempHooks(func() {
-					rbRec, berr = BackupCaskCoW(ctx, tm.Runner, tm.Store, tm.BrewPrefix, oldShort, oldAppPath, "", "", tm.retentionDays(), tm.now())
-				})
-				if berr != nil {
-					res.Err = fmt.Errorf("pre-migration APFS backup for %s failed (deprecated %s untouched): %v", oldApp, req.OldPkg, berr)
-					return res
-				}
-			}
+		rbRec, beforeSig, err := tm.replacementBackup(ctx, oldShort, oldAppPath)
+		if err != nil {
+			return MigrateResult{Err: fmt.Errorf("pre-migration backup for %s failed (deprecated %s untouched): %w", oldApp, req.OldPkg, err)}
 		}
-
+		receiptWarning := tm.receiptWarning(newShort)
+		restore := func(cause error) MigrateResult {
+			if note := receiptWarning(); note != "" {
+				cause = fmt.Errorf("%s%w", note, cause)
+			}
+			if rbErr := tm.restoreCask(ctx, rbRec); rbErr != nil {
+				return MigrateResult{Err: fmt.Errorf("%w; APFS CoW restore failed (%w)", cause, rbErr)}
+			}
+			return MigrateResult{RolledBack: true, Err: fmt.Errorf("%w; restored %s from APFS CoW backup", cause, oldApp)}
+		}
 		_, _ = fmt.Fprintf(w, "\n==> Step 1/2: Removing deprecated cask (shared %s): brew %s\n\n", oldApp, strings.Join(uninstallArgs, " "))
-		outStr, exitCode, _ := tm.execBrew(ctx, req.BrewExec, uninstallArgs, env)
-		if exitCode != 0 {
-			tri := ClassifyBrewError(req.OldPkg, req.Kind, runner.RedactSecrets(outStr), exitCode)
-			reason := tri.Summary
-			if tri.Tag == "" {
-				reason = FirstErrorLine(outStr, exitCode)
-			}
-			if rbRec != nil {
-				// P0/P1 partial-uninstall safety: restore whenever oldAppPath is missing OR damaged.
-				if !IsAppBundleIntact(oldAppPath) {
-					if rbErr := restoreCoW(rbRec); rbErr == nil {
-						res.RolledBack = true
-						res.Err = fmt.Errorf("uninstall %s failed (%s); restored %s from APFS CoW backup", req.OldPkg, reason, oldApp)
-					} else {
-						res.Err = fmt.Errorf("uninstall %s failed (%s); APFS CoW restore failed (%v)", req.OldPkg, reason, rbErr)
-					}
-				} else {
-					tm.cleanupRollbackRecord(rbRec)
-					res.Err = fmt.Errorf("uninstall %s failed: %s", req.OldPkg, reason)
-				}
-			} else {
-				res.Err = fmt.Errorf("uninstall %s failed: %s", req.OldPkg, reason)
-			}
-			return res
+		if err := runStep(req.OldPkg, uninstallArgs); err != nil {
+			return restore(fmt.Errorf("uninstall %s failed: %w", req.OldPkg, err))
 		}
-
 		_, _ = fmt.Fprintf(w, "\n==> Step 2/2: Installing replacement cask: brew %s\n\n", strings.Join(installArgs, " "))
-		outStr, exitCode, _ = tm.execBrew(ctx, req.BrewExec, installArgs, env)
-		if exitCode != 0 {
-			tri := ClassifyBrewError(req.Replacement, req.Kind, runner.RedactSecrets(outStr), exitCode)
-			reason := tri.Summary
-			if tri.Tag == "" {
-				reason = FirstErrorLine(outStr, exitCode)
-			}
-			if rbRec != nil {
-				if rbErr := restoreCoW(rbRec); rbErr == nil {
-					res.RolledBack = true
-					res.Err = fmt.Errorf("install replacement %s failed (%s); restored %s from APFS CoW backup", req.Replacement, reason, oldApp)
-				} else {
-					res.Err = fmt.Errorf("install replacement %s failed (%s); APFS CoW restore failed (%v)", req.Replacement, reason, rbErr)
-				}
-			} else {
-				res.Err = fmt.Errorf("install replacement %s failed after removing %s: %s", req.Replacement, req.OldPkg, reason)
-			}
-			return res
+		if err := runStep(req.Replacement, installArgs); err != nil {
+			return restore(fmt.Errorf("install replacement %s failed: %w", req.Replacement, err))
 		}
-
+		if _, err := tm.verifyReplacement(ctx, oldAppPath, beforeSig); err != nil {
+			return restore(fmt.Errorf("verify replacement %s: %w", req.Replacement, err))
+		}
 		tm.cleanupRollbackRecord(rbRec)
-		if tm.Runner != nil {
-			_, postPath := ResolveInstalledCaskPath(tm.BrewPrefix, newShort, newApp, oldAppDir)
-			RefreshLaunchServices(ctx, tm.Runner, postPath)
-		}
 	} else {
 		_, _ = fmt.Fprintf(w, "\n==> Step 1/2: Installing replacement: brew %s\n\n", strings.Join(installArgs, " "))
-		outStr, exitCode, _ := tm.execBrew(ctx, req.BrewExec, installArgs, env)
-		if exitCode != 0 {
-			tri := ClassifyBrewError(req.Replacement, req.Kind, runner.RedactSecrets(outStr), exitCode)
-			reason := tri.Summary
-			if tri.Tag == "" {
-				reason = FirstErrorLine(outStr, exitCode)
-			}
-			res.Err = fmt.Errorf("install replacement %s failed (deprecated %s untouched): %s", req.Replacement, req.OldPkg, reason)
-			return res
+		if err := runStep(req.Replacement, installArgs); err != nil {
+			return MigrateResult{Err: fmt.Errorf("install replacement %s failed (deprecated %s untouched): %w", req.Replacement, req.OldPkg, err)}
 		}
 
-		_, _ = fmt.Fprintf(w, "\n==> Step 2/2: Removing deprecated package: brew %s\n\n", strings.Join(uninstallArgs, " "))
-		outStr, exitCode, _ = tm.execBrew(ctx, req.BrewExec, uninstallArgs, env)
-		if exitCode != 0 {
-			tri := ClassifyBrewError(req.OldPkg, req.Kind, runner.RedactSecrets(outStr), exitCode)
-			reason := tri.Summary
-			if tri.Tag == "" {
-				reason = FirstErrorLine(outStr, exitCode)
+		if req.Kind == "cask" && oldApp != "" {
+			if err := checkOldApp(); err != nil {
+				return MigrateResult{Err: fmt.Errorf("replacement %s installed, but kept %s: %w", req.Replacement, req.OldPkg, err)}
 			}
-			res.Err = fmt.Errorf("replacement %s installed, but uninstall %s failed: %s", req.Replacement, req.OldPkg, reason)
-			return res
 		}
-		if req.Kind == "cask" && tm.Runner != nil && newApp != "" {
-			_, postPath := ResolveInstalledCaskPath(tm.BrewPrefix, newShort, newApp, oldAppDir)
+		var postPath string
+		if req.Kind == "cask" && newApp != "" {
+			postPath, _ = appSys.ResolveBundle(tm.BrewPrefix, newShort, newApp, "", oldAppDir)
+			if strings.EqualFold(postPath, oldAppPath) || !IsAppBundleIntact(postPath) {
+				return MigrateResult{Err: fmt.Errorf("could not verify a separate %s bundle, kept %s", newApp, req.OldPkg)}
+			}
+		}
+		_, _ = fmt.Fprintf(w, "\n==> Step 2/2: Removing deprecated package: brew %s\n\n", strings.Join(uninstallArgs, " "))
+		if err := runStep(req.OldPkg, uninstallArgs); err != nil {
+			return MigrateResult{Err: fmt.Errorf("replacement %s installed, but uninstall %s failed: %w", req.Replacement, req.OldPkg, err)}
+		}
+		if postPath != "" {
 			RefreshLaunchServices(ctx, tm.Runner, postPath)
 		}
 	}
 
-	if tm.Store != nil {
-		_ = tm.Store.InvalidatePlan()
-	}
 	res.Migrated = true
 	return res
 }

@@ -94,6 +94,12 @@ func TestMacAppSystemResolveBundleAndTCCRefusal(t *testing.T) {
 	if got, ok := sys.ResolveBundle("", "", "Stats", filepath.Join(symParent, "Stats.app"), ""); !ok || got != realApp {
 		t.Fatalf("ResolveBundle(symlink parent) = (%q, %v), want canonical (%q, true)", got, ok, realApp)
 	}
+	if got, ok := sys.ResolveBundle("", "", "SubTool", "", symParent); !ok || got != subApp {
+		t.Fatalf("app search through an alias = (%q, %v), want %q", got, ok, subApp)
+	}
+	if got, ok := sys.resolveBundle("", "", "SubTool", "", symParent, false); !ok || got != filepath.Join(symParent, "Utilities", "SubTool.app") {
+		t.Fatalf("lost configured app directory during search: (%q, %v)", got, ok)
+	}
 	if got, ok := sys.ResolveBundle("", "", "Link", linkApp, ""); ok || got != "" {
 		t.Fatalf("ResolveBundle must reject symlinked .app, got (%q, %v)", got, ok)
 	}
@@ -164,5 +170,74 @@ func TestRefreshLaunchServicesGuardsNoDoubleDashAndInvalidPaths(t *testing.T) {
 		if len(calls) != 1 || len(calls[0].Args) != 2 || calls[0].Args[0] != "-f" || calls[0].Args[1] != realApp {
 			t.Fatalf("expected lsregister -f %s (no --), got %+v", realApp, calls)
 		}
+	}
+}
+
+func TestSymlinkedHomeAndAppDirTCCProtection(t *testing.T) {
+	base := t.TempDir()
+	realHome := filepath.Join(base, "real-home")
+	linkHome := filepath.Join(base, "link-home")
+	docsApp := filepath.Join(realHome, "Documents", "Secret.app")
+	deskApp := filepath.Join(realHome, "Desktop", "DeskSecret.app")
+	safeApp := filepath.Join(realHome, "Applications", "Safe.app")
+	for _, d := range []string{docsApp, deskApp, safeApp} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+	docsAlias := filepath.Join(realHome, "docs-alias")
+	if err := os.Symlink("Documents", docsAlias); err != nil {
+		t.Fatal(err)
+	}
+	symDesktop := filepath.Join(base, "sym-desktop")
+	if err := os.Symlink(filepath.Join(linkHome, "Desktop"), symDesktop); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", linkHome)
+
+	for _, protected := range []string{
+		filepath.Join(linkHome, "Documents", "Secret.app"),
+		docsApp,
+		filepath.Join(linkHome, "docs-alias", "Secret.app"),
+		filepath.Join(symDesktop, "DeskSecret.app"),
+		symDesktop,
+	} {
+		if !IsProtectedUserPath(protected, linkHome) {
+			t.Errorf("IsProtectedUserPath(%q, %q) = false, want true", protected, linkHome)
+		}
+	}
+	if IsProtectedUserPath(filepath.Join(linkHome, "Applications", "Safe.app"), linkHome) {
+		t.Fatalf("IsProtectedUserPath rejected safe ~/Applications bundle under symlinked HOME")
+	}
+
+	// MacAppSystem must refuse TCC folders both via symlinked appdir and depth-2 descent under symlinked HOME.
+	sys := &MacAppSystem{
+		HomeDir:  linkHome,
+		AppRoots: []string{linkHome, symDesktop},
+	}
+	if got, ok := sys.ResolveBundle("", "", "Secret", "", ""); ok || got != "" {
+		t.Fatalf("ResolveBundle descended into Documents under symlinked HOME: (%q, %v)", got, ok)
+	}
+	if got, ok := sys.ResolveBundle("", "", "DeskSecret", "", symDesktop); ok || got != "" {
+		t.Fatalf("ResolveBundle followed symlinked appdir into Desktop: (%q, %v)", got, ok)
+	}
+	if got, ok := sys.ResolveBundle("", "", "Safe", "", ""); !ok || got == "" {
+		t.Fatalf("ResolveBundle failed to find safe app under symlinked HOME: (%q, %v)", got, ok)
+	}
+
+	// RefreshLaunchServices must never invoke lsregister through a symlinked appdir -> Desktop.
+	var lsCalls []runner.CmdSpec
+	mr := &mockRunner{handler: func(spec runner.CmdSpec) runner.Result {
+		lsCalls = append(lsCalls, spec)
+		return runner.Result{ExitCode: 0}
+	}}
+	RefreshLaunchServices(context.Background(), mr, filepath.Join(symDesktop, "DeskSecret.app"))
+	RefreshLaunchServices(context.Background(), mr, filepath.Join(linkHome, "docs-alias", "Secret.app"))
+	if len(lsCalls) != 0 {
+		t.Fatalf("RefreshLaunchServices invoked lsregister on symlinked TCC target: %+v", lsCalls)
 	}
 }

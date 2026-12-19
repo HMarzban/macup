@@ -14,6 +14,16 @@ import (
 
 const weeklyHygieneInterval = 7 * 24 * time.Hour
 
+// Daily schedules follow local wall time, including daylight-saving transitions.
+func dailySlot(now time.Time, sc config.ScheduleConfig, ds *state.DaemonState) (time.Time, bool) {
+	minute := sc.Minute
+	if minute < 0 || minute > 59 {
+		minute = 0
+	}
+	slot := time.Date(now.Year(), now.Month(), now.Day(), sc.Hour, minute, 0, 0, now.Location())
+	return slot, ds != nil && !ds.LastScanAt.Before(slot)
+}
+
 // ShouldRunScan evaluates the 15m launchd fast-tick against ScheduleConfig and DaemonState
 // in pure Go (<1ms, 0 subprocesses) to decide whether a full discovery/apply pass is due.
 func ShouldRunScan(now time.Time, sc config.ScheduleConfig, ds *state.DaemonState, force bool) (due bool, nextRun time.Time, reason string) {
@@ -21,7 +31,7 @@ func ShouldRunScan(now time.Time, sc config.ScheduleConfig, ds *state.DaemonStat
 		now = time.Now()
 	}
 	mode := config.NormalizeScheduleMode(sc.Mode)
-	if mode == "off" && !force {
+	if mode == "off" {
 		return false, time.Time{}, "mode is off"
 	}
 	if force {
@@ -36,17 +46,9 @@ func ShouldRunScan(now time.Time, sc config.ScheduleConfig, ds *state.DaemonStat
 	}
 
 	if sc.Hour >= 0 && sc.Hour <= 23 {
-		min := sc.Minute
-		if min < 0 || min > 59 {
-			min = 0
-		}
-		todaySlot := time.Date(now.Year(), now.Month(), now.Day(), sc.Hour, min, 0, 0, now.Location())
-		lastScan := time.Time{}
-		if ds != nil {
-			lastScan = ds.LastScanAt
-		}
-		if !now.Before(todaySlot) && lastScan.Before(todaySlot) {
-			return true, todaySlot.Add(24 * time.Hour), "daily slot due"
+		todaySlot, scanned := dailySlot(now, sc, ds)
+		if !now.Before(todaySlot) && !scanned {
+			return true, todaySlot.AddDate(0, 0, 1), "daily slot due"
 		}
 		return false, nextRun, "waiting for daily slot"
 	}
@@ -72,21 +74,13 @@ func NextScheduledRun(now time.Time, sc config.ScheduleConfig, ds *state.DaemonS
 	}
 	var next time.Time
 	if sc.Hour >= 0 && sc.Hour <= 23 {
-		min := sc.Minute
-		if min < 0 || min > 59 {
-			min = 0
-		}
-		todaySlot := time.Date(now.Year(), now.Month(), now.Day(), sc.Hour, min, 0, 0, now.Location())
-		lastScan := time.Time{}
-		if ds != nil {
-			lastScan = ds.LastScanAt
-		}
+		todaySlot, scanned := dailySlot(now, sc, ds)
 		if now.Before(todaySlot) {
 			next = todaySlot
-		} else if lastScan.Before(todaySlot) {
+		} else if !scanned {
 			next = now
 		} else {
-			next = todaySlot.Add(24 * time.Hour)
+			next = todaySlot.AddDate(0, 0, 1)
 		}
 	} else {
 		hrs := sc.IntervalHours

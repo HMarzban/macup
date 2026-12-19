@@ -43,7 +43,7 @@ type CachedUpgradeTarget struct {
 
 // BatchCachedExecResult captures the outcome of batch-applying cached updates ([U]).
 type BatchCachedExecResult struct {
-	Upgraded []string
+	Upgraded []CachedUpgradeTarget
 	Failed   []string
 	Err      error
 }
@@ -72,7 +72,7 @@ type ReportActions struct {
 	BuildMigrateExec             func(oldPkg, replacement, kind string) (tea.ExecCommand, *MigrateExecResult)
 	PinItem                      func(kind, name string) (string, error)
 	LoadRules                    func() *state.RuleSet
-	SaveRules                    func(*state.RuleSet) error
+	UpdateRules                  func(edit func(*state.RuleSet) error) error
 	PreloadedAutopilot           *AutopilotSnapshot
 	Autopilot                    AutopilotActions
 	LoadRollbacks                func() ([]*state.RollbackRecord, []state.QuarantineEntry)
@@ -152,65 +152,48 @@ type confirmState struct {
 	rollbackRec   *state.RollbackRecord
 }
 
-func (m *ReportModel) markDeferredUpgraded(pkg string) {
-	if pkg == "" {
+// A cask and a formula can share a token. Only a formula operation resolves
+// formula advisories, including those stored under the short name of a tap.
+func (m *ReportModel) markPackageResolved(kind, pkg, replacement string) {
+	if pkg == "" || (kind != "formula" && kind != "cask") {
 		return
 	}
-	normPkg := normalizeFormulaKey(pkg)
+	matches := func(name string) bool {
+		if strings.EqualFold(name, pkg) {
+			return true
+		}
+		return kind == "formula" && (!strings.Contains(name, "/") || !strings.Contains(pkg, "/")) &&
+			normalizeFormulaKey(name) == normalizeFormulaKey(pkg)
+	}
 	for i := range m.digest.AttentionItems {
 		it := &m.digest.AttentionItems[i]
-		match := it.PackageName == pkg || it.HomebrewCask == pkg ||
-			(it.PackageKind == "formula" && normalizeFormulaKey(it.PackageName) == normPkg)
-		if (it.Kind == AttnDeferred || it.Kind == AttnSecurity) && match {
-			it.Resolved = true
-			if it.Kind == AttnSecurity {
-				it.ResolvedNote = "security fix applied"
-			} else {
-				it.ResolvedNote = "upgraded from cache"
-			}
+		if (it.Kind != AttnDeferred && it.Kind != AttnSecurity) || it.PackageKind != kind || !matches(it.PackageName) {
+			continue
 		}
-	}
-	for si := range m.rec.Steps {
-		var kept []state.DeferredCask
-		for _, dc := range m.rec.Steps[si].DeferredCasks {
-			if dc.Cask != pkg {
-				kept = append(kept, dc)
-			}
-		}
-		m.rec.Steps[si].DeferredCasks = kept
-		for vi := range m.rec.Steps[si].FormulaVulns {
-			if normalizeFormulaKey(m.rec.Steps[si].FormulaVulns[vi].Formula) == normPkg {
-				m.rec.Steps[si].FormulaVulns[vi].ResolvedInRun = true
-			}
-		}
-	}
-	m.recomputeUnresolved()
-}
-
-func (m *ReportModel) markMigrated(oldPkg, replacement string) {
-	if oldPkg == "" {
-		return
-	}
-	normPkg := normalizeFormulaKey(oldPkg)
-	for i := range m.digest.AttentionItems {
-		it := &m.digest.AttentionItems[i]
-		if it.PackageName == oldPkg || it.HomebrewCask == oldPkg ||
-			(it.PackageKind == "formula" && normalizeFormulaKey(it.PackageName) == normPkg) {
-			it.Resolved = true
+		it.Resolved = true
+		switch {
+		case replacement != "":
 			it.ResolvedNote = "migrated to " + replacement
+		case it.HasHighCVE:
+			it.ResolvedNote = "security fix applied"
+		default:
+			it.ResolvedNote = "upgraded"
 		}
 	}
 	for si := range m.rec.Steps {
+		step := &m.rec.Steps[si]
 		var kept []state.DeferredCask
-		for _, dc := range m.rec.Steps[si].DeferredCasks {
-			if dc.Cask != oldPkg {
+		for _, dc := range step.DeferredCasks {
+			if dc.EffectiveKind() != kind || !matches(dc.Cask) {
 				kept = append(kept, dc)
 			}
 		}
-		m.rec.Steps[si].DeferredCasks = kept
-		for vi := range m.rec.Steps[si].FormulaVulns {
-			if normalizeFormulaKey(m.rec.Steps[si].FormulaVulns[vi].Formula) == normPkg {
-				m.rec.Steps[si].FormulaVulns[vi].ResolvedInRun = true
+		step.DeferredCasks = kept
+		if kind == "formula" {
+			for vi := range step.FormulaVulns {
+				if matches(step.FormulaVulns[vi].Formula) {
+					step.FormulaVulns[vi].ResolvedInRun = true
+				}
 			}
 		}
 	}

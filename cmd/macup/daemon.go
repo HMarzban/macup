@@ -20,8 +20,14 @@ import (
 // providers.ExplainBrewPolicy plus active non-Brew Autopilot steps without mutating the system.
 func explainDaemonPolicy(ctx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv) ([]automate.PolicyDecision, error) {
 	now := time.Now()
-	rules, _ := store.LoadRules()
-	ds, _ := store.LoadDaemonState()
+	rules, err := store.LoadRules()
+	if err != nil {
+		return nil, fmt.Errorf("cannot read rules.json")
+	}
+	ds, err := store.LoadDaemonState()
+	if err != nil {
+		return nil, fmt.Errorf("cannot read daemon-state.json")
+	}
 
 	decisions, err := providers.ExplainBrewPolicy(ctx, cfg, store, r, brew, rules, ds, now)
 	if err != nil {
@@ -104,7 +110,11 @@ func explainNonBrewSteps(activeSteps []*engine.Step, rawMode string) []automate.
 
 // cmdDaemon runs one autonomous fast-tick background pass (invoked by launchd every 15m or manually).
 func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, fl cliFlags) int {
-	daemonMode := config.NormalizeScheduleMode(cfg.Schedule.Mode)
+	if fl.dryRun && !fl.explain {
+		fmt.Fprintln(os.Stderr, "macup daemon: use --explain to preview a run")
+		return 2
+	}
+	daemonMode := cfg.Team.EffectiveMode(cfg.Schedule.Mode)
 	force := fl.force
 	explain := fl.explain
 	for i := 0; i < len(fl.subArgs); i++ {
@@ -115,16 +125,24 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 		case a == "--explain":
 			explain = true
 		case a == "--mode" || strings.HasPrefix(a, "--mode="):
-			if val, ok := consumeFlagVal(fl.subArgs, &i, "--mode"); ok {
-				daemonMode = config.NormalizeScheduleMode(val)
+			val, _ := consumeFlagVal(fl.subArgs, &i, "--mode")
+			if err := cfg.Team.CheckMode(val); err != nil {
+				fmt.Fprintln(os.Stderr, "macup daemon:", err)
+				return 2
 			}
+			daemonMode = config.NormalizeScheduleMode(val)
+		default:
+			fmt.Fprintf(os.Stderr, "macup daemon: unknown argument %+q\n", a)
+			return 2
 		}
 	}
 
+	// Use the same mode for policy evaluation and execution without editing user settings.
+	cfgCopy := *cfg
+	cfgCopy.Schedule.Mode = daemonMode
+	cfg = &cfgCopy
 	if explain {
-		cfgCopy := *cfg
-		cfgCopy.Schedule.Mode = daemonMode
-		decs, err := explainDaemonPolicy(ctx, &cfgCopy, store, execRunner, brew)
+		decs, err := explainDaemonPolicy(ctx, cfg, store, execRunner, brew)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "macup daemon --explain: %v\n", err)
 			return 1
@@ -209,9 +227,7 @@ func runDaemonSmartApply(
 	logFile, logPath, lerr := store.CreateLogFile(runStart)
 	if lerr != nil {
 		fmt.Fprintf(os.Stderr, "macup daemon: couldn't create log: %v\n", lerr)
-		return automate.TickSmartApplyResult{
-			Pending: &state.PendingStatus{CheckedAt: now, Mode: "smart-apply"},
-		}
+		return automate.TickSmartApplyResult{}
 	}
 	defer logFile.Close()
 

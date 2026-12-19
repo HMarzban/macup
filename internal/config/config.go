@@ -130,6 +130,7 @@ type Config struct {
 	SnapshotsKeep      int            `toml:"snapshots_keep"`
 	BackupsKeep        int            `toml:"backups_keep"`
 	SparkleTimeoutS    int            `toml:"sparkle_timeout_sec"`
+	Team               TeamPolicy     `toml:"team"`
 	Schedule           ScheduleConfig `toml:"schedule"`
 	Hooks              HooksConfig    `toml:"hooks"`
 
@@ -204,6 +205,7 @@ func Default() *Config {
 		SnapshotsKeep:      15,
 		BackupsKeep:        5,
 		SparkleTimeoutS:    6,
+		Team:               TeamPolicy{MaxCheckAgeHours: 24},
 		Schedule: ScheduleConfig{
 			Mode:                  "prefetch",
 			IntervalHours:         6,
@@ -233,25 +235,57 @@ func Default() *Config {
 	}
 }
 
-// Load reads defaults, overlays ~/.config/macup/config.toml (if present),
-// and applies backwards-compatible environment variable overrides.
-func Load() (*Config, error) {
+// DefaultWithPath resolves MACUP_CONFIG without parsing the selected file.
+// This keeps config path and edit usable when that file needs repair.
+func DefaultWithPath() *Config {
 	cfg := Default()
 	if p := os.Getenv("MACUP_CONFIG"); p != "" {
 		cfg.ConfigPath = expandHome(p)
 	}
-	if _, err := os.Stat(cfg.ConfigPath); err == nil {
+	return cfg
+}
+
+// Load reads defaults, overlays the selected file, and applies env overrides.
+func Load() (*Config, error) {
+	cfg := DefaultWithPath()
+	if info, err := os.Stat(cfg.ConfigPath); err == nil {
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("expected a regular config file")
+		}
 		md, err := toml.DecodeFile(cfg.ConfigPath, cfg)
 		if err != nil {
 			return nil, fmt.Errorf("parse %s: %w", cfg.ConfigPath, err)
+		}
+		for _, key := range md.Undecoded() {
+			if len(key) > 0 && strings.EqualFold(key[0], "team") {
+				return nil, fmt.Errorf("unknown [team] setting %q", key.String())
+			}
+		}
+		// TOML keys are case-sensitive, but the decoder matches struct fields
+		// case-insensitively. Two spellings would make the winning value random.
+		teamKeys := make(map[string]bool)
+		for _, key := range md.Keys() {
+			if len(key) == 0 || !strings.EqualFold(key[0], "team") {
+				continue
+			}
+			name := strings.ToUpper(strings.Join(key, "."))
+			if teamKeys[name] {
+				return nil, fmt.Errorf("ambiguous [team] setting %q", key.String())
+			}
+			teamKeys[name] = true
 		}
 		// Backwards compatibility: honor legacy `notify_on_updates = false` when
 		// `notify_policy` was not explicitly configured in [schedule].
 		if md.IsDefined("schedule", "notify_on_updates") && !md.IsDefined("schedule", "notify_policy") && !cfg.Schedule.NotifyOnUpdates {
 			cfg.Schedule.NotifyPolicy = "off"
 		}
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("cannot read config: %w", err)
 	}
 	cfg.applyEnv()
+	if cfg.Team.MaxCheckAgeHours < 1 || cfg.Team.MaxCheckAgeHours > 8760 || cfg.Team.MaxSecurityFindings < 0 {
+		return nil, fmt.Errorf("invalid [team] policy: max_check_age_hours must be 1-8760 and max_security_findings must be nonnegative")
+	}
 	cfg.normalize()
 	return cfg, nil
 }
@@ -410,7 +444,7 @@ func (c *Config) normalize() {
 		c.SnapshotsKeep = 15
 	}
 
-	c.Schedule.Mode = NormalizeScheduleMode(c.Schedule.Mode)
+	c.Schedule.Mode = c.Team.EffectiveMode(c.Schedule.Mode)
 	if c.Schedule.IntervalHours < 1 {
 		c.Schedule.IntervalHours = 6
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -123,12 +124,13 @@ func DecideNotification(in NotifyInput) NotifyDecision {
 		return NotifyDecision{Send: false, Reason: "quiet hours"}
 	}
 
-	criticalUpdateCount := 0
+	var criticalItems []ActionableItem
 	for _, it := range in.ActionableItems {
 		if it.Critical {
-			criticalUpdateCount++
+			criticalItems = append(criticalItems, it)
 		}
 	}
+	criticalUpdateCount := len(criticalItems)
 	hasCritical := len(in.RolledBack) > 0 || len(in.Failures) > 0 || criticalUpdateCount > 0
 
 	switch policy {
@@ -136,6 +138,8 @@ func DecideNotification(in NotifyInput) NotifyDecision {
 		if !hasCritical {
 			return NotifyDecision{Send: false, Reason: "no critical items"}
 		}
+		// Only items eligible for this alert should affect its fingerprint or preview.
+		in.ActionableItems = criticalItems
 	case "weekly":
 		if !in.LastNotifyAt.IsZero() && now.Sub(in.LastNotifyAt) < weeklyCooldown && len(in.RolledBack) == 0 {
 			return NotifyDecision{Send: false, Reason: "weekly cooldown"}
@@ -150,15 +154,22 @@ func DecideNotification(in NotifyInput) NotifyDecision {
 	}
 
 	hash := FingerprintActionable(in.ActionableItems, in.RolledBack, in.Failures)
+	// Keep the original hash for ordinary updates. A newly critical item
+	// must notify even when the package, version and reason did not change.
+	if criticalUpdateCount > 0 {
+		hash += ":critical:" + FingerprintActionable(criticalItems, nil, nil)
+	}
 	if policy == "weekly" && hash == "" && in.AutoAppliedCount > 0 {
 		isoYear, isoWeek := now.ISOWeek()
 		hash = fmt.Sprintf("weekly-auto-%d-%04d-W%02d", in.AutoAppliedCount, isoYear, isoWeek)
 	}
-	if hash != "" && hash == in.LastHash && policy != "weekly" {
+	// A return to ordinary priority alone should not repeat the same notice.
+	downgraded := criticalUpdateCount == 0 && strings.HasPrefix(in.LastHash, hash+":critical:")
+	if hash != "" && (hash == in.LastHash || downgraded) && policy != "weekly" {
 		return NotifyDecision{Send: false, Hash: hash, Reason: "duplicate fingerprint"}
 	}
 
-	title, subtitle, body, deepLink := formatNotificationCopy(policy, in, criticalUpdateCount)
+	title, subtitle, body, deepLink := formatNotificationCopy(policy, in)
 
 	return NotifyDecision{
 		Send:     true,
@@ -171,7 +182,7 @@ func DecideNotification(in NotifyInput) NotifyDecision {
 	}
 }
 
-func formatNotificationCopy(policy string, in NotifyInput, criticalUpdateCount int) (title, subtitle, body, deepLink string) {
+func formatNotificationCopy(policy string, in NotifyInput) (title, subtitle, body, deepLink string) {
 	title = "macup"
 	deepLink = "macup://report"
 
@@ -186,11 +197,11 @@ func formatNotificationCopy(policy string, in NotifyInput, criticalUpdateCount i
 		if len(in.Failures) > 0 {
 			subtitle += fmt.Sprintf(" · %d failed", len(in.Failures))
 		}
-		body = "Health check failed and version was quarantined · Click to inspect"
+		body = "Health check failed. Version quarantined."
 		return title, subtitle, body, deepLink
 	}
 
-	showUpdates := len(in.ActionableItems) > 0 && (policy != "critical" || criticalUpdateCount > 0)
+	showUpdates := len(in.ActionableItems) > 0
 	hasFailures := len(in.Failures) > 0
 
 	var subParts []string
@@ -205,7 +216,8 @@ func formatNotificationCopy(policy string, in NotifyInput, criticalUpdateCount i
 	if showUpdates {
 		deepLink = "macup://attention"
 		if policy == "critical" {
-			subParts = append(subParts, fmt.Sprintf("%d critical %s ready", criticalUpdateCount, pluralWord(criticalUpdateCount, "update", "updates")))
+			n := len(in.ActionableItems)
+			subParts = append(subParts, fmt.Sprintf("%d critical %s ready", n, pluralWord(n, "update", "updates")))
 		} else if in.AutoAppliedCount > 0 {
 			subParts = append(subParts, fmt.Sprintf("%d ready for review", len(in.ActionableItems)))
 		} else {
@@ -230,7 +242,7 @@ func formatNotificationCopy(policy string, in NotifyInput, criticalUpdateCount i
 	switch {
 	case hasFailures && showUpdates:
 		failPrev := formatFailuresPreview(in.Failures)
-		updPrev := formatActionablePreview(in.ActionableItems, policy == "critical", 2)
+		updPrev := formatActionablePreview(in.ActionableItems, 2)
 		var parts []string
 		if failPrev != "" {
 			parts = append(parts, failPrev)
@@ -239,24 +251,24 @@ func formatNotificationCopy(policy string, in NotifyInput, criticalUpdateCount i
 			parts = append(parts, updPrev)
 		}
 		if len(parts) > 0 {
-			body = strings.Join(parts, " · ") + " · Click to inspect"
+			body = strings.Join(parts, " · ")
 		} else {
-			body = "Click to inspect failures and pending updates"
+			body = "See failures and updates in Attention"
 		}
 	case hasFailures:
 		if failPrev := formatFailuresPreview(in.Failures); failPrev != "" {
-			body = failPrev + " · Click to inspect"
+			body = failPrev
 		} else {
-			body = "Click to inspect failed steps"
+			body = "See failed steps in Attention"
 		}
 	case showUpdates:
-		if preview := formatActionablePreview(in.ActionableItems, policy == "critical", 3); preview != "" {
-			body = preview + " · Click to review"
+		if preview := formatActionablePreview(in.ActionableItems, 3); preview != "" {
+			body = preview
 		} else {
-			body = "Click to review pending updates"
+			body = "See pending updates in Attention"
 		}
 	default:
-		body = "All packages up to date · Click to view report"
+		body = "See updated packages in Changes"
 	}
 
 	return title, subtitle, body, deepLink
@@ -278,17 +290,8 @@ func formatFailuresPreview(failures []string) string {
 	return clean[0]
 }
 
-func formatActionablePreview(items []ActionableItem, criticalOnly bool, maxNames int) string {
-	ordered := make([]ActionableItem, 0, len(items))
-	for _, it := range items {
-		if criticalOnly && !it.Critical {
-			continue
-		}
-		ordered = append(ordered, it)
-	}
-	if len(ordered) == 0 {
-		return ""
-	}
+func formatActionablePreview(items []ActionableItem, maxNames int) string {
+	ordered := slices.Clone(items)
 	sort.SliceStable(ordered, func(i, j int) bool {
 		if ordered[i].Critical != ordered[j].Critical {
 			return ordered[i].Critical
@@ -375,13 +378,10 @@ func SendRichNotification(ctx context.Context, r runner.Runner, n Notification, 
 
 		if ensureErr == nil && appPath != "" {
 			cleanupStaleNotifyPayloads(appDir, notifyStalePayloadAge)
-			_ = SaveNotifyAction(stateDir, NotifyAction{
-				URL:       deepLink,
-				Terminal:  cfg.Terminal,
-				UpdatedAt: time.Now(),
-			})
 			if token, terr := generateNotifyToken(); terr == nil {
-				payload := title + "\n" + subtitle + "\n" + body + "\n"
+				// AppleScript reopens the app without identifying the clicked banner.
+				// Only the native helper can open the most recent action.
+				payload := title + "\n" + subtitle + "\n" + body + " · Opens the latest alert\n"
 				if payloadPath, werr := writeNotifyPayload(appDir, token, []byte(payload)); werr == nil {
 					delivCtx, delivCancel := freshTimeoutIfExpired(ctx, notifierDeliverTimeout)
 					res := r.Run(delivCtx, runner.CmdSpec{
@@ -390,7 +390,12 @@ func SendRichNotification(ctx context.Context, r runner.Runner, n Notification, 
 						Timeout: notifierDeliverTimeout,
 					})
 					delivCancel()
-					if res.ExitCode == 0 {
+					if res.ExitCode == 0 && res.Err == nil && !res.TimedOut {
+						// A failed handoff must not redirect previously delivered alerts.
+						err := SaveNotifyAction(stateDir, NotifyAction{URL: deepLink, Terminal: cfg.Terminal})
+						if err != nil {
+							return true, fmt.Errorf("notification sent but its destination could not be saved: %w", err)
+						}
 						return true, nil
 					}
 					if !res.TimedOut {
@@ -411,7 +416,7 @@ func sendOsascriptNotification(ctx context.Context, r runner.Runner, title, subt
 		return nil
 	}
 	if _, err := r.LookPath("/usr/bin/osascript"); err != nil {
-		return nil
+		return fmt.Errorf("notification fallback unavailable: %w", err)
 	}
 	title = sanitizeNotifyLine(title)
 	subtitle = sanitizeNotifyLine(subtitle)

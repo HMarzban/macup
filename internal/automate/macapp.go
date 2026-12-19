@@ -44,6 +44,7 @@ func IsTCCProtectedPath(target, homeDir string) bool {
 		filepath.Join("library", "messages"),
 		filepath.Join("library", "reminders"),
 		filepath.Join("library", "safari"),
+		filepath.Join("library", "application support", "com.apple.tcc"),
 	} {
 		p := filepath.Join(cleanHome, rel)
 		if cleanTarget == p || strings.HasPrefix(cleanTarget, p+string(filepath.Separator)) {
@@ -51,6 +52,87 @@ func IsTCCProtectedPath(target, homeDir string) bool {
 		}
 	}
 	return false
+}
+
+func canonicalHomeDir(home string) string {
+	clean := filepath.Clean(strings.TrimSpace(home))
+	if clean == "" || clean == "." {
+		return ""
+	}
+	real, err := filepath.EvalSymlinks(clean)
+	if err != nil {
+		return ""
+	}
+	return filepath.Clean(real)
+}
+
+func isTCCProtectedAnyHome(target, home, realHome string) bool {
+	if IsTCCProtectedPath(target, home) {
+		return true
+	}
+	return realHome != "" && realHome != home && IsTCCProtectedPath(target, realHome)
+}
+
+// Resolve aliases one component at a time. EvalSymlinks on the whole path
+// would probe the protected target before we could check it.
+func unprotectedPath(path, home string) (string, bool) {
+	return unprotectedPathWithRealHome(path, home, canonicalHomeDir(home))
+}
+
+func unprotectedPathWithRealHome(path, home, realHome string) (string, bool) {
+	abs, err := filepath.Abs(path)
+	if err != nil || strings.TrimSpace(home) == "" {
+		return "", false
+	}
+	cleanHome := filepath.Clean(home)
+resolve:
+	for range 40 {
+		if isTCCProtectedAnyHome(abs, cleanHome, realHome) {
+			return "", false
+		}
+		dir := "/"
+		parts := strings.Split(strings.TrimPrefix(abs, "/"), "/")
+		for i, part := range parts {
+			if part == "" {
+				continue
+			}
+			next := filepath.Join(dir, part)
+			info, err := os.Lstat(next)
+			if os.IsNotExist(err) {
+				// A configured destination may not have been created yet.
+				return abs, true
+			}
+			if err != nil {
+				return "", false
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				target, err := os.Readlink(next)
+				if err != nil {
+					return "", false
+				}
+				if !filepath.IsAbs(target) {
+					target = filepath.Join(dir, target)
+				}
+				abs = filepath.Join(target, filepath.Join(parts[i+1:]...))
+				continue resolve
+			}
+			dir = next
+		}
+		return abs, true
+	}
+	return "", false
+}
+
+// IsProtectedUserPath reports whether path (or any symlink component along it)
+// resolves inside a TCC-protected folder under home or its canonical target.
+func IsProtectedUserPath(path, home string) bool {
+	_, ok := unprotectedPath(path, home)
+	return !ok
+}
+
+func protectedUserPath(path string) bool {
+	home, _ := os.UserHomeDir()
+	return IsProtectedUserPath(path, home)
 }
 
 // MacAppSystem encapsulates macOS application bundle resolution, process inspection,
@@ -144,13 +226,24 @@ func (s *MacAppSystem) expandHome(p string) string {
 	return p
 }
 
-func (s *MacAppSystem) searchRoots(explicitAppDir string) []string {
-	var dirs []string
+func (s *MacAppSystem) searchRoots(explicitAppDir string, canonicalize bool) []string {
 	home := s.home()
+	return s.searchRootsWithRealHome(explicitAppDir, home, canonicalHomeDir(home), canonicalize)
+}
+
+func (s *MacAppSystem) searchRootsWithRealHome(explicitAppDir, home, realHome string, canonicalize bool) []string {
+	var dirs []string
 	addDir := func(d string) {
 		d = s.expandHome(d)
-		if d == "" || IsTCCProtectedPath(d, home) {
+		if d == "" {
 			return
+		}
+		resolved, ok := unprotectedPathWithRealHome(d, home, realHome)
+		if !ok {
+			return
+		}
+		if canonicalize {
+			d = resolved
 		}
 		for _, ex := range dirs {
 			if ex == d {
@@ -175,25 +268,28 @@ func (s *MacAppSystem) searchRoots(explicitAppDir string) []string {
 }
 
 func isRealAppBundleDir(p, homeDir string) bool {
-	if IsTCCProtectedPath(p, homeDir) {
+	return isRealAppBundleDirWithRealHome(p, homeDir, canonicalHomeDir(homeDir))
+}
+
+func isRealAppBundleDirWithRealHome(p, homeDir, realHome string) bool {
+	if isTCCProtectedAnyHome(p, homeDir, realHome) {
 		return false
 	}
 	info, err := os.Lstat(p)
 	return err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
 }
 
-func realAppBundleDir(p, homeDir string, canonicalizeParent bool) string {
+func realAppBundleDirWithRealHome(p, homeDir, realHome string, canonicalizeParent bool) string {
 	clean := filepath.Clean(p)
-	if !isRealAppBundleDir(clean, homeDir) {
+	realParent, ok := unprotectedPathWithRealHome(filepath.Dir(clean), homeDir, realHome)
+	if !ok {
 		return ""
 	}
-	if realParent, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil && realParent != "" {
-		if IsTCCProtectedPath(realParent, homeDir) {
-			return ""
-		}
-		if canonicalizeParent {
-			clean = filepath.Join(realParent, filepath.Base(clean))
-		}
+	if canonicalizeParent {
+		clean = filepath.Join(realParent, filepath.Base(clean))
+	}
+	if !isRealAppBundleDirWithRealHome(clean, homeDir, realHome) {
+		return ""
 	}
 	return clean
 }
@@ -209,10 +305,11 @@ func (s *MacAppSystem) ResolveBundle(brewPrefix, token, appName, explicitPath, e
 
 func (s *MacAppSystem) resolveBundle(brewPrefix, token, appName, explicitPath, explicitAppDir string, canonicalizeParent bool) (string, bool) {
 	home := s.home()
+	realHome := canonicalHomeDir(home)
 	if p := strings.TrimSpace(explicitPath); p != "" && !strings.ContainsAny(p, "\x00\r\n") {
 		clean := filepath.Clean(p)
 		if filepath.IsAbs(clean) && strings.HasSuffix(strings.ToLower(clean), ".app") && !strings.EqualFold(filepath.Base(clean), ".app") {
-			if resolved := realAppBundleDir(clean, home, canonicalizeParent); resolved != "" {
+			if resolved := realAppBundleDirWithRealHome(clean, home, realHome, canonicalizeParent); resolved != "" {
 				return resolved, true
 			}
 		}
@@ -242,7 +339,7 @@ func (s *MacAppSystem) resolveBundle(brewPrefix, token, appName, explicitPath, e
 					} else {
 						target = filepath.Clean(target)
 					}
-					if resolved := realAppBundleDir(target, home, canonicalizeParent); resolved != "" {
+					if resolved := realAppBundleDirWithRealHome(target, home, realHome, canonicalizeParent); resolved != "" {
 						return resolved, true
 					}
 				}
@@ -256,13 +353,11 @@ func (s *MacAppSystem) resolveBundle(brewPrefix, token, appName, explicitPath, e
 		}
 	}
 
-	for _, d := range s.searchRoots(explicitAppDir) {
+	// Check each root once. Below it we only descend into real directories.
+	for _, d := range s.searchRootsWithRealHome(explicitAppDir, home, realHome, canonicalizeParent) {
 		cand := filepath.Join(d, bundle)
-		if resolved := realAppBundleDir(cand, home, canonicalizeParent); resolved != "" {
-			return resolved, true
-		}
-		if IsTCCProtectedPath(d, home) {
-			continue
+		if isRealAppBundleDirWithRealHome(cand, home, realHome) {
+			return cand, true
 		}
 		entries, err := os.ReadDir(d)
 		if err != nil {
@@ -273,12 +368,12 @@ func (s *MacAppSystem) resolveBundle(brewPrefix, token, appName, explicitPath, e
 				continue
 			}
 			subDir := filepath.Join(d, e.Name())
-			if IsTCCProtectedPath(subDir, home) {
+			if isTCCProtectedAnyHome(subDir, home, realHome) {
 				continue
 			}
 			subCand := filepath.Join(subDir, bundle)
-			if resolved := realAppBundleDir(subCand, home, canonicalizeParent); resolved != "" {
-				return resolved, true
+			if isRealAppBundleDirWithRealHome(subCand, home, realHome) {
+				return subCand, true
 			}
 		}
 	}
@@ -297,7 +392,7 @@ func (s *MacAppSystem) ResolveAdoptAppDir(appName, appPath string) (resolvedBund
 	if defDir == "" {
 		defDir = "/Applications"
 	}
-	if realDef, err := filepath.EvalSymlinks(defDir); err == nil && realDef != "" {
+	if realDef, ok := unprotectedPath(defDir, s.home()); ok {
 		defDir = filepath.Clean(realDef)
 	} else {
 		defDir = filepath.Clean(defDir)
@@ -315,18 +410,11 @@ func (s *MacAppSystem) DetectRunningApps(ctx context.Context) RunningSet {
 
 // ReadProcessTable queries `/bin/ps -axo pid=,ppid=,uid=,comm=` in a single fork.
 func (s *MacAppSystem) ReadProcessTable(ctx context.Context) (ProcessTable, error) {
-	res := s.run().Run(ctx, runner.CmdSpec{
-		Name:    "/bin/ps",
-		Args:    []string{"-axo", "pid=,ppid=,uid=,comm="},
-		Timeout: 3 * time.Second,
-	})
-	if res.ExitCode != 0 {
-		if res.Err != nil {
-			return ProcessTable{}, res.Err
-		}
-		return ProcessTable{}, fmt.Errorf("ps exited %d", res.ExitCode)
+	output, err := readProcesses(ctx, s.run(), "pid=,ppid=,uid=,comm=")
+	if err != nil {
+		return ProcessTable{}, err
 	}
-	return ParsePSProcesses(res.Output), nil
+	return ParsePSProcesses(output), nil
 }
 
 // QuitAndVerify cleanly asks a macOS app to quit using zero-TCC SIGTERM strictly to
@@ -530,7 +618,7 @@ func ResolveCaskAppPath(appName, explicitAppDir string) (appDir, appPath string)
 	if resolved, ok := sys.resolveBundle("", "", appName, "", explicitAppDir, false); ok {
 		return filepath.Dir(resolved), resolved
 	}
-	roots := sys.searchRoots(explicitAppDir)
+	roots := sys.searchRoots(explicitAppDir, false)
 	if len(roots) > 0 {
 		return roots[0], filepath.Join(roots[0], appName)
 	}
@@ -568,7 +656,7 @@ func RefreshLaunchServices(ctx context.Context, r runner.Runner, appPath string)
 	if !strings.HasSuffix(strings.ToLower(appPath), ".app") || strings.EqualFold(filepath.Base(appPath), ".app") {
 		return
 	}
-	if home, err := os.UserHomeDir(); err == nil && IsTCCProtectedPath(appPath, home) {
+	if protectedUserPath(appPath) {
 		return
 	}
 	info, err := os.Lstat(appPath)

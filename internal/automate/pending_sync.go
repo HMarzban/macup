@@ -37,7 +37,7 @@ func SyncPendingFromRun(
 	mode string,
 	preserveAutonomous bool,
 	now time.Time,
-) (*state.PendingStatus, *triage.Projection) {
+) (*state.PendingStatus, *triage.Projection, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -45,7 +45,11 @@ func SyncPendingFromRun(
 	if store != nil {
 		prev, _ = store.LoadPending()
 		if rules == nil {
-			rules, _ = store.LoadRules()
+			var err error
+			rules, err = store.LoadRules()
+			if err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	if mode == "" && (prev == nil || prev.Mode == "") {
@@ -59,9 +63,9 @@ func SyncPendingFromRun(
 		PreserveAutonomous: preserveAutonomous,
 	})
 	if store != nil {
-		_ = store.SavePending(fresh)
+		return fresh, proj, store.SavePending(fresh)
 	}
-	return fresh, proj
+	return fresh, proj, nil
 }
 
 // SyncPendingRules re-evaluates pending.json counts after rules.json changes (snooze/unsnooze).
@@ -133,9 +137,9 @@ func SyncDaemonPending(
 	stagedApplied []state.Change,
 	rolledBack []string,
 	now time.Time,
-) (*state.PendingStatus, *triage.Projection) {
+) (*state.PendingStatus, *triage.Projection, error) {
 	if pending == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if now.IsZero() {
 		now = time.Now()
@@ -149,11 +153,21 @@ func SyncDaemonPending(
 	}
 	pending.StagedReady = stagedTokensFromDaemon(ds)
 	proj := triage.FromPending(pending, rules, now)
-	pending.SnoozedCount = len(proj.Snoozed())
-	if store != nil {
-		_ = store.SavePending(pending)
+	if proj.RemoveAppliedCasks(stagedApplied) {
+		// Rebuild both structured rows and legacy counts. A staged apply does
+		// not advance the last scan or clear an earlier guard decision.
+		fresh := proj.ToPendingStatus(triage.PendingOpts{Prev: pending, PreserveAutonomous: true, CheckedAt: pending.CheckedAt})
+		fresh.CheckedAt = pending.CheckedAt
+		fresh.SkippedReason, fresh.LastGuardAt = pending.SkippedReason, pending.LastGuardAt
+		pending = fresh
 	}
-	return pending, proj
+	pending.SnoozedCount = len(proj.Snoozed())
+	pending.TotalPending = len(proj.Actionable())
+	pending.Incomplete = proj.Incomplete
+	if store != nil {
+		return pending, proj, store.SavePending(pending)
+	}
+	return pending, proj, nil
 }
 
 func stagedTokensFromDaemon(ds *state.DaemonState) []string {

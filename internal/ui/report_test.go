@@ -14,6 +14,26 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
+func TestReportClearsOldColumnsOnShrink(t *testing.T) {
+	m := NewReportModel(sampleRunRecord(), NewTheme(ModeColor), 144, 30, ReportActions{})
+	m.activeTab = tabAttention
+	for _, width := range []int{144, 78, 78, 122, 144, 78} {
+		oldWidth := m.width
+		next, cmd := m.Update(tea.WindowSizeMsg{Width: width, Height: 30})
+		m = next.(ReportModel)
+		if m.activeTab != tabAttention || m.width != width || m.settingsMod.width != width || m.autopilotMod.width != width {
+			t.Fatalf("resize to %d lost tab or child dimensions", width)
+		}
+		if width < oldWidth {
+			if cmd == nil || cmd() != tea.ClearScreen() {
+				t.Fatalf("shrinking %d to %d columns must clear the previous frame", oldWidth, width)
+			}
+		} else if cmd != nil {
+			t.Fatalf("unexpected redraw command for %d to %d columns", oldWidth, width)
+		}
+	}
+}
+
 func sampleRunRecord() *state.RunRecord {
 	t0 := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 	return &state.RunRecord{
@@ -69,6 +89,56 @@ func sampleRunRecord() *state.RunRecord {
 				},
 			},
 		},
+	}
+}
+
+func TestEmptyChangesNeverImplyUpdatesWereUnnecessary(t *testing.T) {
+	for _, name := range []string{"deferred", "incomplete", "selected", "interrupted", "dry-run"} {
+		t.Run(name, func(t *testing.T) {
+			rec := &state.RunRecord{
+				Version: "6.3.0", Result: "ok", TotalSteps: 1, SelectedSteps: 1,
+				Steps: []state.StepRecord{{Index: 1, ID: "brew-upgrade", ShortName: "Homebrew upgrade", Status: state.StatusOK}},
+			}
+			want := "No updates recorded."
+			switch name {
+			case "deferred":
+				rec.TotalSteps = 5
+				rec.Steps[0].DeferredCasks = []state.DeferredCask{{
+					Cask: "demo", AppName: "Demo.app", Old: "1.0.0", New: "1.0.1", Cached: true, Reason: "Demo.app is running",
+				}}
+			case "incomplete":
+				rec.Steps[0].Incomplete = true
+			case "selected":
+				rec.TotalSteps = 5
+			case "interrupted":
+				rec.Result = "interrupted"
+			case "dry-run":
+				rec.DryRun = true
+				rec.Steps[0].PendingUpdates = 1
+				want = "Dry run. No changes applied."
+			}
+			m := NewReportModel(rec, NewTheme(ModeASCII), 100, 36, ReportActions{})
+			m.histRuns = []*state.RunRecord{rec}
+			static := RenderReport(rec, ReportOptions{Width: 100, Mode: ModeASCII, Full: true})
+			if name == "deferred" && (!strings.Contains(static, "Deferred") || !strings.Contains(static, "1.0.0 -> 1.0.1")) {
+				t.Errorf("missing deferred version: %s", static)
+			}
+			for view, out := range map[string]string{
+				"static":   static,
+				"receipt":  RenderReport(rec, ReportOptions{Width: 100, Mode: ModeASCII, CardMode: "receipt"}),
+				"overview": strings.Join(m.overviewLines(100, 30), "\n"),
+				"changes":  m.renderChangesTab(100, 30),
+				"history":  m.renderHistoryBottomCard(100),
+				"markdown": RenderReport(rec, ReportOptions{Mode: ModeMD}),
+			} {
+				if view != "markdown" {
+					assertPure7BitASCII(t, view, out)
+				}
+				if !strings.Contains(out, want) || strings.Contains(out, "nothing to update") || strings.Contains(out, "All systems current") {
+					t.Errorf("%s misrepresented %s: %s", view, name, out)
+				}
+			}
+		})
 	}
 }
 

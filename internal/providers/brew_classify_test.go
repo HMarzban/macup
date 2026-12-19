@@ -120,6 +120,9 @@ func TestBrewClassifyExplainPrefetchUpgradeParity(t *testing.T) {
 	var fetchedCasks []string
 	var upgradedCasks []string
 	r := &ecoMockRunner{allFound: true, runFn: func(spec runner.CmdSpec) runner.Result {
+		if spec.Name == "/bin/cp" {
+			return runner.Result{Err: os.CopyFS(spec.Args[3], os.DirFS(spec.Args[2]))}
+		}
 		if spec.Name == "/usr/bin/sw_vers" {
 			return runner.Result{ExitCode: 0, Output: "15.3\n"}
 		}

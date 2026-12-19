@@ -2,6 +2,7 @@ package state
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +12,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 )
@@ -23,7 +23,19 @@ type Store struct {
 	RunsKeep      int
 	LogsKeep      int
 	SnapshotsKeep int
-	dsMu          sync.Mutex
+}
+
+// Operational snapshots are JSON objects. In particular, null must
+// never decode as an empty set of rules or quarantine entries.
+func readStateObject(path string, dst any) error {
+	data, err := ReadSafeFile(filepath.Dir(path), filepath.Base(path), 8<<20)
+	if err != nil {
+		return err
+	}
+	if data = bytes.TrimSpace(data); len(data) == 0 || data[0] != '{' {
+		return fmt.Errorf("invalid %s: expected an object", filepath.Base(path))
+	}
+	return json.Unmarshal(data, dst)
 }
 
 func NewStore(stateDir, logDir string, runsKeep, logsKeep int) *Store {
@@ -57,7 +69,6 @@ func (s *Store) LockPath() string        { return filepath.Join(s.StateDir, "mac
 
 // Lock represents a kernel flock(2)-backed single-instance run lock.
 type Lock struct {
-	path string
 	file *os.File
 }
 
@@ -65,19 +76,17 @@ type Lock struct {
 // Because the kernel automatically releases flock on process exit or SIGKILL, there is zero
 // TOCTOU race and zero need to shell out to `ps` or unlink live lock files.
 func (s *Store) AcquireLock() (*Lock, error) {
-	if err := os.MkdirAll(s.StateDir, 0o700); err != nil {
-		return nil, err
-	}
 	lp := s.LockPath()
-	f, err := os.OpenFile(lp, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	f, err := openStateFile(s.StateDir, filepath.Base(lp), os.O_RDWR)
 	if err != nil {
 		return nil, err
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = f.Close()
+		defer f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-			if data, rerr := os.ReadFile(lp); rerr == nil {
-				if pid, perr := strconv.Atoi(strings.TrimSpace(string(data))); perr == nil && pid > 0 {
+			var data [32]byte
+			if n, rerr := f.Read(data[:]); rerr == nil && n < len(data) {
+				if pid, perr := strconv.Atoi(strings.TrimSpace(string(data[:n]))); perr == nil && pid > 0 {
 					return nil, fmt.Errorf("macup is already running (pid %d). Wait for it, or stop it with: kill %d", pid, pid)
 				}
 			}
@@ -90,7 +99,7 @@ func (s *Store) AcquireLock() (*Lock, error) {
 	_, _ = f.Seek(0, 0)
 	_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
 	_ = f.Sync()
-	return &Lock{path: lp, file: f}, nil
+	return &Lock{file: f}, nil
 }
 
 // Release releases the kernel flock and closes the descriptor without unlinking the inode.
@@ -106,12 +115,9 @@ func (l *Lock) Release() {
 
 // CreateLogFile creates a timestamped log file and prunes old logs + orphan .act/.vers files.
 func (s *Store) CreateLogFile(ts time.Time) (*os.File, string, error) {
-	if err := os.MkdirAll(s.LogDir, 0o700); err != nil {
-		return nil, "", err
-	}
 	name := fmt.Sprintf("macup-%s.log", ts.Format("20060102-150405"))
 	path := filepath.Join(s.LogDir, name)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+	f, err := openStateFile(s.LogDir, name, os.O_APPEND|os.O_WRONLY)
 	if err != nil {
 		return nil, "", err
 	}
@@ -233,7 +239,7 @@ func (s *Store) LoadRecentRuns(limit int) []*RunRecord {
 }
 
 func loadRunJSON(path string) (*RunRecord, error) {
-	data, err := os.ReadFile(path)
+	data, err := ReadSafeFile(filepath.Dir(path), filepath.Base(path), 64<<20)
 	if err != nil {
 		return nil, err
 	}
@@ -387,13 +393,12 @@ var legacyLabelToID = map[string]string{
 
 func (s *Store) loadLegacyHistoryTSV() map[string]int {
 	out := make(map[string]int)
-	f, err := os.Open(filepath.Join(s.StateDir, "history.tsv"))
+	data, err := ReadSafeFile(s.StateDir, "history.tsv", 8<<20)
 	if err != nil {
 		return out
 	}
-	defer f.Close()
 	vals := make(map[string][]int)
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(bytes.NewReader(data))
 	for sc.Scan() {
 		parts := strings.Split(sc.Text(), "\t")
 		if len(parts) < 4 || parts[3] == "skip" {
@@ -424,8 +429,8 @@ func (s *Store) loadLegacyHistoryTSV() map[string]int {
 }
 
 func WriteAtomic(path string, data []byte, perm os.FileMode) error {
-	clean := filepath.Clean(strings.TrimSpace(path))
-	if clean == "" || clean == "." {
+	clean := filepath.Clean(path)
+	if strings.TrimSpace(path) == "" || clean == "." {
 		return fmt.Errorf("empty atomic write path")
 	}
 	return WriteSafeAtomic(filepath.Dir(clean), filepath.Base(clean), data, perm)

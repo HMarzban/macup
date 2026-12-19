@@ -204,7 +204,10 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 			upVal = theme.GreenBold.Render("0 updated")
 		}
 	}
-	upSub := "all tools up to date"
+	upSub := "no updates applied"
+	if rec.DryRun {
+		upSub = "no changes made"
+	}
 	if d.TotalChanges > 0 {
 		upSub = fmt.Sprintf("%s · %d current", pluralStr(len(d.Groups), "group", "groups"), len(d.AllCurrent))
 	} else if len(d.AllCurrent) > 0 {
@@ -301,6 +304,15 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 		} else {
 			hlSub = "review items below"
 		}
+	case d.Incomplete:
+		hlVal = theme.YellowB.Render("Incomplete")
+		hlSub = "some checks failed"
+	case d.WarnCount > 0 || len(rec.Warnings) > 0:
+		hlVal = theme.YellowB.Render("Review warnings")
+		hlSub = "see step details"
+	case rec.SelectedSteps < rec.TotalSteps:
+		hlVal = theme.CyanBold.Render("Selected steps")
+		hlSub = "no issues reported"
 	case strings.HasPrefix(hb, "0 "):
 		hlVal = theme.GreenBold.Render("0 outdated")
 		if dkUp {
@@ -310,7 +322,7 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 		}
 	default:
 		hlVal = theme.GreenBold.Render("Healthy")
-		hlSub = "all checks passed"
+		hlSub = "no issues reported"
 	}
 
 	ic := theme.Icons
@@ -583,6 +595,14 @@ func pluralWord(n int, s, p string) string {
 	return p
 }
 
+// An empty change list also occurs when an update was deferred or a run stopped.
+func emptyChangesText(dryRun bool) string {
+	if dryRun {
+		return "Dry run. No changes applied."
+	}
+	return "No updates recorded."
+}
+
 // BuildWhatChangedLines generates body lines for the What Changed card (static Bento).
 func BuildWhatChangedLines(rec *state.RunRecord, d RunDigest, innerW int, full bool, maxGroupItems int, theme Theme) []string {
 	return BuildWhatChangedLinesEx(rec, d, innerW, full, maxGroupItems, false, theme)
@@ -599,12 +619,7 @@ func BuildWhatChangedLinesEx(rec *state.RunRecord, d RunDigest, innerW int, full
 		lw = 13
 	}
 	if d.TotalChanges == 0 {
-		if rec.DryRun {
-			lines = append(lines, theme.Dim.Render("Dry-run complete: no changes were applied."))
-		} else {
-			g, gs := theme.StatusGlyph(state.StatusOK)
-			lines = append(lines, gs.Render(g)+" "+theme.Green.Render("Everything is already on its latest version."))
-		}
+		lines = append(lines, theme.Dim.Render(emptyChangesText(rec.DryRun)))
 	} else {
 		for _, g := range d.Groups {
 			lab := IconPrefix(theme.Icons.Group(g), g)

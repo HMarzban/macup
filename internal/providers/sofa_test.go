@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,8 +16,21 @@ import (
 	"time"
 
 	"github.com/HMarzban/macup/internal/runner"
-	"github.com/HMarzban/macup/internal/state"
 )
+
+// feedTestClient exercises the HTTP client, headers and responses without
+// opening a socket or relying on a test server's scheduling.
+func feedTestClient(t *testing.T, wantURL string, h http.HandlerFunc) *http.Client {
+	t.Helper()
+	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodGet || r.URL.String() != wantURL || r.Header.Get("Accept-Encoding") != "gzip" {
+			t.Fatalf("unexpected feed request: %s %s %v", r.Method, r.URL, r.Header)
+		}
+		w := httptest.NewRecorder()
+		h(w, r)
+		return w.Result(), nil
+	})}
+}
 
 func gzipBytes(t *testing.T, raw []byte) []byte {
 	t.Helper()
@@ -111,7 +126,7 @@ func TestCompareMacOSVersionIncludingRSR(t *testing.T) {
 func TestSOFAFetchETag304TTLStaleAndReadOnly(t *testing.T) {
 	var hits atomic.Int32
 	var gotIfNoneMatch atomic.Value
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := feedTestClient(t, defaultSOFAFeedURL, func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		if inm := r.Header.Get("If-None-Match"); inm != "" {
 			gotIfNoneMatch.Store(inm)
@@ -124,8 +139,7 @@ func TestSOFAFetchETag304TTLStaleAndReadOnly(t *testing.T) {
 		w.Header().Set("Content-Encoding", "gzip")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(gzipBytes(t, []byte(sampleSOFAv2JSON)))
-	}))
-	defer srv.Close()
+	})
 
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	tmp := t.TempDir()
@@ -133,14 +147,14 @@ func TestSOFAFetchETag304TTLStaleAndReadOnly(t *testing.T) {
 		return runner.NewFeedClient(runner.FeedClientOptions{
 			StateDir:   tmp,
 			ReadOnly:   readOnly,
-			HTTPClient: srv.Client(),
+			HTTPClient: client,
 			Now:        func() time.Time { return now },
 		})
 	}
 
 	// 1. ReadOnlyCache (`check --exit-code`) fetches live but MUST NOT write disk cache!
-	advRO := fetchMacOSSecurityAdvisoryFromURL(context.Background(), newFeeds(true), srv.URL, "26.3.1", false)
-	if advRO == nil || advRO.UniqueCVECount != 3 || len(advRO.ActivelyExploitedCVEs) != 2 {
+	advRO, unavailable := checkMacOSSecurityAdvisory(context.Background(), newFeeds(true), "26.3.1", false)
+	if unavailable || advRO == nil || advRO.UniqueCVECount != 3 || len(advRO.ActivelyExploitedCVEs) != 2 {
 		t.Fatalf("unexpected read-only advisory: %+v", advRO)
 	}
 	if _, err := os.Stat(filepath.Join(tmp, "cache", "sofa-v2.json")); err == nil {
@@ -149,8 +163,8 @@ func TestSOFAFetchETag304TTLStaleAndReadOnly(t *testing.T) {
 
 	// 2. Normal fetch writes 0600 single-file envelope inside 0700 cache dir.
 	feeds := newFeeds(false)
-	adv := fetchMacOSSecurityAdvisoryFromURL(context.Background(), feeds, srv.URL, "26.3.1", false)
-	if adv == nil || adv.LatestVersion != "26.4.1" || adv.UniqueCVECount != 3 {
+	adv, unavailable := checkMacOSSecurityAdvisory(context.Background(), feeds, "26.3.1", false)
+	if unavailable || adv == nil || adv.LatestVersion != "26.4.1" || adv.UniqueCVECount != 3 {
 		t.Fatalf("unexpected advisory: %+v", adv)
 	}
 	if strings.Join(adv.ActivelyExploitedCVEs, ",") != "CVE-2026-1001,CVE-2026-1003" {
@@ -169,42 +183,41 @@ func TestSOFAFetchETag304TTLStaleAndReadOnly(t *testing.T) {
 
 	// 3. Within 4h TTL -> 0 HTTP requests, and upgrading macOS to 26.4.1 clears findings immediately!
 	beforeHits := hits.Load()
-	advCached := fetchMacOSSecurityAdvisoryFromURL(context.Background(), feeds, srv.URL, "26.3.1", false)
-	if advCached == nil || hits.Load() != beforeHits {
+	advCached, unavailable := checkMacOSSecurityAdvisory(context.Background(), feeds, "26.3.1", false)
+	if unavailable || advCached == nil || hits.Load() != beforeHits {
 		t.Fatalf("expected 4h TTL cache hit with 0 HTTP requests")
 	}
-	if advUpToDate := fetchMacOSSecurityAdvisoryFromURL(context.Background(), feeds, srv.URL, "26.4.1", false); advUpToDate != nil {
+	if advUpToDate, unavailable := checkMacOSSecurityAdvisory(context.Background(), feeds, "26.4.1", false); unavailable || advUpToDate != nil {
 		t.Fatalf("expected nil advisory once upgraded to 26.4.1, got %+v", advUpToDate)
 	}
 
 	// 4. Advance clock >4h -> sends If-None-Match: "v1" and handles 304 Not Modified.
 	now = now.Add(5 * time.Hour)
-	adv304 := fetchMacOSSecurityAdvisoryFromURL(context.Background(), feeds, srv.URL, "26.3.1", false)
-	if adv304 == nil || gotIfNoneMatch.Load() != `"v1"` {
+	adv304, unavailable := checkMacOSSecurityAdvisory(context.Background(), feeds, "26.3.1", false)
+	if unavailable || adv304 == nil || gotIfNoneMatch.Load() != `"v1"` {
 		t.Fatalf("expected 304 ETag revalidation, got adv=%+v inm=%v", adv304, gotIfNoneMatch.Load())
 	}
 
 	// 5. Offline stale fallback: works at +2 days, expires at +8 days.
 	now = now.Add(48 * time.Hour)
-	if advStale := fetchMacOSSecurityAdvisoryFromURL(context.Background(), feeds, srv.URL, "26.3.1", true); advStale == nil {
+	if advStale, unavailable := checkMacOSSecurityAdvisory(context.Background(), feeds, "26.3.1", true); !unavailable || advStale == nil {
 		t.Fatalf("expected stale cache served at 2d offline")
 	}
 	now = now.Add(8 * 24 * time.Hour)
-	if advExpired := fetchMacOSSecurityAdvisoryFromURL(context.Background(), feeds, srv.URL, "26.3.1", true); advExpired != nil {
+	if advExpired, unavailable := checkMacOSSecurityAdvisory(context.Background(), feeds, "26.3.1", true); !unavailable || advExpired != nil {
 		t.Fatalf("expected nil after 7d stale cache expiry, got %+v", advExpired)
 	}
 }
 
 func TestSOFARejectsUnsafeAdvisoryURLsAndSymlinkCache(t *testing.T) {
 	badJSON := `{"OSVersions":[{"OSVersion":"Tahoe 26","Latest":{"ProductVersion":"26.4.1","SecurityInfo":"https://support.apple.com.evil.com/phish"},"SecurityReleases":[{"ProductVersion":"26.4.1","SecurityInfo":"http://127.0.0.1/evil","CVEs":{"CVE-2026-1001":true},"ActivelyExploitedCVEs":["CVE-2026-1001"]}]}]}`
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := feedTestClient(t, defaultSOFAFeedURL, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(badJSON))
-	}))
-	defer srv.Close()
+	})
 
-	feeds := runner.NewFeedClient(runner.FeedClientOptions{HTTPClient: srv.Client()})
-	adv := fetchMacOSSecurityAdvisoryFromURL(context.Background(), feeds, srv.URL, "26.3.1", false)
-	if adv == nil {
+	feeds := runner.NewFeedClient(runner.FeedClientOptions{HTTPClient: client})
+	adv, unavailable := checkMacOSSecurityAdvisory(context.Background(), feeds, "26.3.1", false)
+	if unavailable || adv == nil {
 		t.Fatalf("expected advisory with stripped unsafe URL")
 	}
 	if adv.AdvisoryURL != "" {
@@ -214,38 +227,136 @@ func TestSOFARejectsUnsafeAdvisoryURLsAndSymlinkCache(t *testing.T) {
 	// Symlinked cache dir must be refused cleanly.
 	tmp := t.TempDir()
 	outside := t.TempDir()
-	_ = os.Symlink(outside, filepath.Join(tmp, "cache"))
-	_ = state.WriteSafeAtomic(tmp, "cache/sofa-v2.json", []byte(`{}`), 0o600)
-	if _, err := os.Stat(filepath.Join(outside, "sofa-v2.json")); err == nil {
+	if err := os.Symlink(outside, filepath.Join(tmp, "cache")); err != nil {
+		t.Fatal(err)
+	}
+	feeds = runner.NewFeedClient(runner.FeedClientOptions{HTTPClient: client, StateDir: tmp})
+	if adv, unavailable := checkMacOSSecurityAdvisory(t.Context(), feeds, "26.3.1", false); unavailable || adv == nil {
+		t.Fatal("unwritable cache should still return live advisory")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "sofa-v2.json")); !os.IsNotExist(err) {
 		t.Fatalf("symlinked cache dir must not be written through")
 	}
 }
 
-func TestReadBoundedHTTPBodyRejectsOverflowAndGzipMultistream(t *testing.T) {
+func TestReadBoundedHTTPBodyStopsAtFirstGzipMember(t *testing.T) {
 	// Concatenated two gzip members: Multistream(false) stops after first member cleanly.
 	m1 := gzipBytes(t, []byte(`{"ok":1}`))
 	m2 := gzipBytes(t, []byte(`{"evil":2}`))
 	combined := append(m1, m2...)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Encoding", "gzip")
-		_, _ = w.Write(combined)
-	}))
-	defer srv.Close()
-
-	req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
-	req.Header.Set("Accept-Encoding", "gzip")
-	resp, err := srv.Client().Do(req)
-	if err != nil {
-		t.Fatalf("http do: %v", err)
+	resp := &http.Response{
+		Header: http.Header{"Content-Encoding": []string{"gzip"}},
+		Body:   io.NopCloser(bytes.NewReader(combined)),
 	}
-	defer resp.Body.Close()
-
 	data, trunc, err := runner.ReadBoundedBody(resp, 4096, 4096, false)
 	if err != nil || trunc {
 		t.Fatalf("unexpected err=%v trunc=%v", err, trunc)
 	}
 	if string(data) != `{"ok":1}` {
 		t.Fatalf("expected Multistream(false) to stop after first gzip member, got %q", string(data))
+	}
+}
+
+func TestSOFAIncompleteChecks(t *testing.T) {
+	for _, tt := range []struct {
+		name, version, body string
+		status              int
+	}{
+		{"server error", "26.1", "", http.StatusServiceUnavailable},
+		{"invalid JSON", "26.1", "{", http.StatusOK},
+		{"unsupported train", "14.1", sampleSOFAv2JSON, http.StatusOK},
+		{"missing releases", "26.1", `{"OSVersions":[{"Latest":{"ProductVersion":"26.4"}}]}`, http.StatusOK},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := feedTestClient(t, defaultSOFAFeedURL, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = io.WriteString(w, tt.body)
+			})
+			feeds := runner.NewFeedClient(runner.FeedClientOptions{HTTPClient: client})
+			if adv, unavailable := checkMacOSSecurityAdvisory(t.Context(), feeds, tt.version, false); adv != nil || !unavailable {
+				t.Fatalf("expected unavailable, got %+v, unavailable=%v", adv, unavailable)
+			}
+		})
+	}
+}
+
+func TestSOFAFlagsCappedKEVList(t *testing.T) {
+	var ids []string
+	for i := 0; i < 101; i++ {
+		ids = append(ids, fmt.Sprintf("CVE-2026-%04d", i+1000))
+	}
+	train := &sofaOSVersion{
+		Latest:           sofaRelease{ProductVersion: "26.4"},
+		SecurityReleases: []sofaSecurityRelease{{ProductVersion: "26.4", ActivelyExploitedCVEs: ids}},
+	}
+	adv, incomplete := matchSOFATrain(train, "26.3")
+	if !incomplete || adv == nil || len(adv.ActivelyExploitedCVEs) != 100 || adv.UniqueCVECount != 101 {
+		t.Fatalf("expected incomplete capped advisory, got %+v, incomplete=%v", adv, incomplete)
+	}
+}
+
+func TestSOFARejectsReleasesBeyondAdvertisedUpdate(t *testing.T) {
+	for _, extra := range []string{"27.0", "26.5", "26.4 (a)"} {
+		train := &sofaOSVersion{
+			Latest: sofaRelease{ProductVersion: "26.4"},
+			SecurityReleases: []sofaSecurityRelease{
+				{ProductVersion: "26.4", CVEs: map[string]any{"CVE-2026-1010": true}},
+				{ProductVersion: extra, ActivelyExploitedCVEs: []string{"CVE-2026-1234"}, SecurityInfo: "https://support.apple.com/en-us/123456"},
+			},
+		}
+		got, incomplete := matchSOFATrain(train, "26.3")
+		if !incomplete || got == nil || got.UniqueCVECount != 1 || len(got.ActivelyExploitedCVEs) != 0 || got.AdvisoryURL != "" {
+			t.Errorf("release %q outside (26.3, 26.4] altered advisory: %+v, incomplete=%v", extra, got, incomplete)
+		}
+	}
+}
+
+func TestSOFAUsesCacheOnUnindexedTrain(t *testing.T) {
+	var hits atomic.Int32
+	client := feedTestClient(t, defaultSOFAFeedURL, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, sampleSOFAv2JSON)
+	})
+
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	tmp := t.TempDir()
+	feeds := runner.NewFeedClient(runner.FeedClientOptions{
+		StateDir:   tmp,
+		HTTPClient: client,
+		Now:        func() time.Time { return now },
+	})
+
+	// EOL macOS 14 and beta macOS 27 are not indexed in sampleSOFAv2JSON, yet the
+	// valid feed must still cache for 4h so repeat runs do not hammer the endpoint.
+	for _, ver := range []string{"14.1", "14.1", "27.0"} {
+		adv, unavailable := checkMacOSSecurityAdvisory(t.Context(), feeds, ver, false)
+		if adv != nil || !unavailable {
+			t.Fatalf("version %s: got adv=%+v unavailable=%v, want nil, true", ver, adv, unavailable)
+		}
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("expected 1 HTTP fetch across unindexed train calls within 4h TTL, got %d", got)
+	}
+
+	// Empty OSVersions payload must still fail validation and avoid caching.
+	var emptyHits atomic.Int32
+	emptyClient := feedTestClient(t, defaultSOFAFeedURL, func(w http.ResponseWriter, r *http.Request) {
+		emptyHits.Add(1)
+		_, _ = io.WriteString(w, `{"OSVersions":[]}`)
+	})
+	emptyFeeds := runner.NewFeedClient(runner.FeedClientOptions{
+		StateDir:   t.TempDir(),
+		HTTPClient: emptyClient,
+		Now:        func() time.Time { return now },
+	})
+	for range 2 {
+		if adv, unavailable := checkMacOSSecurityAdvisory(t.Context(), emptyFeeds, "14.1", false); adv != nil || !unavailable {
+			t.Fatalf("empty feed: got adv=%+v unavailable=%v", adv, unavailable)
+		}
+	}
+	if got := emptyHits.Load(); got != 2 {
+		t.Fatalf("empty OSVersions feed should not cache, got %d HTTP fetches", got)
 	}
 }

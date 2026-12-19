@@ -64,7 +64,7 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 	}
 
 	// Band 2: Bento Row A — What changed (58%) | Health (42%), or stacked when narrow.
-	chgMeta := "nothing to update"
+	chgMeta := "0 applied"
 	if d.TotalChanges > 0 {
 		chgMeta = pluralStr(d.TotalChanges, "update", "updates")
 	} else if rec.DryRun {
@@ -146,7 +146,7 @@ func renderMarkdown(rec *state.RunRecord, rules *state.RuleSet) string {
 
 	o = append(o, fmt.Sprintf("## What changed (%d)", d.TotalChanges), "")
 	if d.TotalChanges == 0 {
-		o = append(o, "Nothing needed an update.")
+		o = append(o, emptyChangesText(rec.DryRun))
 	}
 	for _, g := range d.Groups {
 		var items []string

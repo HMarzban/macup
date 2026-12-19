@@ -31,7 +31,6 @@ const (
 	notifyActionFile        = "notify-action.json"
 	notifyPayloadPrefix     = "notify-"
 	notifyPayloadSuffix     = ".txt"
-	notifyLauncherFile      = "open-action.command"
 	notifierLockFile        = "notifier.lock"
 	notifierBuildTimeout    = 20 * time.Second
 	notifierDeliverTimeout  = 6 * time.Second
@@ -86,6 +85,7 @@ var deepLinkRoutes = map[string]deepLinkRouteSpec{
 	"autopilot": {canonical: "autopilot", args: []string{"autopilot"}, interactive: true},
 	"rollback":  {canonical: "rollback", args: []string{"rollback"}, interactive: false},
 	"doctor":    {canonical: "doctor", args: []string{"doctor"}, interactive: false},
+	"plan":      {canonical: "plan", args: []string{"plan"}, interactive: false},
 	"status":    {canonical: "status", args: []string{"status"}, interactive: false},
 	"settings":  {canonical: "settings", args: []string{"settings"}, interactive: true},
 	"run":       {canonical: "run", args: []string{"run"}, interactive: true},
@@ -304,7 +304,8 @@ func LaunchDeepLink(ctx context.Context, r runner.Runner, stateDir, macupBin, ra
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return "", err
 	}
-	scriptPath := filepath.Join(stateDir, notifyLauncherFile)
+	// Terminal may read the script after the next click. Keep one per allowlisted route.
+	scriptPath := filepath.Join(stateDir, "open-"+route+".command")
 	script := BuildLaunchCommandScript(macupBin, route, args)
 	if err := state.WriteAtomic(scriptPath, []byte(script), 0o700); err != nil {
 		return "", err
@@ -592,7 +593,10 @@ func buildNotifierAppleScript(appDir, macupBin string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf(`property appDir : "%s"
+	// Declare the system dictionary explicitly. In a background session osacompile
+	// may otherwise fail to resolve "path to", "display notification" and "open location".
+	return fmt.Sprintf(`using terms from application "/System/Library/ScriptingAdditions/StandardAdditions.osax"
+property appDir : "%s"
 property defaultBin : "%s"
 
 on resolveMacupBin()
@@ -670,6 +674,7 @@ on open location theURL
 		do shell script "export PATH=\"$HOME/.local/bin:/opt/workbrew/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH\"; export LANG=\"${LANG:-en_US.UTF-8}\"; " & (quoted form of binPath) & " open -- " & quoted form of (theURL as text) & " >/dev/null 2>&1 &"
 	end try
 end open location
+end using terms from
 `, escDir, escBin, notifyPayloadPrefix, notifyPayloadSuffix), nil
 }
 

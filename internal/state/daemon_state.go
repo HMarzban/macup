@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -190,34 +191,45 @@ func (s *Store) DaemonStatePath() string {
 	return filepath.Join(s.StateDir, "daemon-state.json")
 }
 
-// UpdateDaemonState atomically loads, mutates, and persists daemon-state.json under an in-process mutex,
-// preventing concurrent step or hook goroutines from clobbering each other's updates.
+// UpdateDaemonState serializes short read-modify-write operations across CLI processes.
+// The callback must not call another daemon state writer.
 func (s *Store) UpdateDaemonState(fn func(ds *DaemonState)) error {
 	if s == nil || fn == nil {
 		return nil
 	}
-	s.dsMu.Lock()
-	defer s.dsMu.Unlock()
-	ds, err := s.LoadDaemonState()
-	if err != nil || ds == nil {
-		ds = NewDaemonState()
-	}
-	fn(ds)
-	return s.SaveDaemonState(ds)
+	return WithLockFile(s.StateDir, "daemon-state.lock", func() error {
+		ds, err := s.LoadDaemonState()
+		if err != nil {
+			return err
+		}
+		fn(ds)
+		return s.SaveDaemonState(ds)
+	})
+}
+
+// SaveTickState checkpoints a tick under the run lock. Shell greetings, terminal
+// preferences and custom steps can change independently while the scan runs.
+func (s *Store) SaveTickState(tick *DaemonState) error {
+	return s.UpdateDaemonState(func(current *DaemonState) {
+		next := *tick
+		next.LastGreetingAt, next.LastGreetingHash = current.LastGreetingAt, current.LastGreetingHash
+		next.PreferredTerminal = current.PreferredTerminal
+		next.CustomStepLastRun = current.CustomStepLastRun
+		*current = next
+	})
 }
 
 // LoadDaemonState loads daemon-state.json, returning a fresh DaemonState if absent.
 func (s *Store) LoadDaemonState() (*DaemonState, error) {
-	data, err := os.ReadFile(s.DaemonStatePath())
-	if err != nil {
+	d := NewDaemonState()
+	if err := readStateObject(s.DaemonStatePath(), d); err != nil {
 		if os.IsNotExist(err) {
 			return NewDaemonState(), nil
 		}
 		return NewDaemonState(), err
 	}
-	d := NewDaemonState()
-	if err := json.Unmarshal(data, d); err != nil {
-		return NewDaemonState(), err
+	if d.SchemaVersion < 0 || d.SchemaVersion > 1 {
+		return NewDaemonState(), fmt.Errorf("unsupported daemon state version %d", d.SchemaVersion)
 	}
 	if d.SchemaVersion == 0 {
 		d.SchemaVersion = 1
@@ -274,6 +286,29 @@ type RollbackRecord struct {
 	filePath       string    // actual on-disk manifest filename (for exact deletion in PruneExpiredRollbacks)
 }
 
+// CanRestore excludes completed history from manual recovery and keg protection.
+func (rec *RollbackRecord) CanRestore() bool {
+	return rec != nil && (rec.Status == "active" || rec.Status == "intent" || rec.Status == "failed")
+}
+
+// IsCurrentRollback checks the snapshot selected in an open report. The
+// caller holds the run lock through this check and the subsequent restore.
+func (s *Store) IsCurrentRollback(selected *RollbackRecord) bool {
+	if !selected.CanRestore() || selected.ID == "" {
+		return false
+	}
+	current := RollbackRecord{filePath: s.RollbackPath(selected.ID)}
+	if err := readStateObject(current.filePath, &current); err != nil {
+		return false
+	}
+	// Equal instants can decode with distinct time zone pointers or monotonic clocks.
+	want := *selected
+	want.filePath = current.filePath
+	current.Timestamp, current.ExpiresAt = current.Timestamp.UTC().Round(0), current.ExpiresAt.UTC().Round(0)
+	want.Timestamp, want.ExpiresAt = want.Timestamp.UTC().Round(0), want.ExpiresAt.UTC().Round(0)
+	return current == want
+}
+
 // RollbacksDir returns ~/.local/share/macup/rollbacks.
 func (s *Store) RollbacksDir() string {
 	return filepath.Join(s.StateDir, "rollbacks")
@@ -312,26 +347,50 @@ func (s *Store) SaveRollback(rec *RollbackRecord) error {
 	return WriteAtomic(s.RollbackPath(rec.ID), data, 0o600)
 }
 
-// ListRollbacks returns all stored RollbackRecords sorted newest-first.
+// ListRollbacks keeps readable records available for manual recovery even
+// when a separate manifest is damaged.
 func (s *Store) ListRollbacks() []*RollbackRecord {
-	entries, err := os.ReadDir(s.RollbacksDir())
+	records, _ := s.LoadRollbacks()
+	return records
+}
+
+// LoadRollbacks returns readable records newest first. A non-nil error means
+// the inventory cannot be used to identify the latest snapshot or prune data.
+func (s *Store) LoadRollbacks() ([]*RollbackRecord, error) {
+	root, err := openVerifiedRoot(s.RollbacksDir(), false)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return nil, err
 	}
 	var out []*RollbackRecord
+	var manifestErr error
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasPrefix(e.Name(), "rollback-") || !strings.HasSuffix(e.Name(), ".json") {
+		if !strings.HasPrefix(e.Name(), "rollback-") || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
 		fullPath := filepath.Join(s.RollbacksDir(), e.Name())
-		data, err := os.ReadFile(fullPath)
-		if err != nil {
+		var rec RollbackRecord
+		if err := readStateObject(fullPath, &rec); err != nil {
+			manifestErr = err
 			continue
 		}
-		var rec RollbackRecord
-		if json.Unmarshal(data, &rec) == nil && rec.Name != "" {
+		if strings.TrimSpace(rec.Name) == "" || (rec.Kind != "cask" && rec.Kind != "formula") {
+			manifestErr = fmt.Errorf("invalid rollback package in %q", e.Name())
+			continue
+		}
+		switch rec.Status {
+		case "intent", "active", "failed", "rolled_back", "pruned":
 			rec.filePath = fullPath
 			out = append(out, &rec)
+		default:
+			manifestErr = fmt.Errorf("invalid rollback status in %q", e.Name())
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -340,22 +399,32 @@ func (s *Store) ListRollbacks() []*RollbackRecord {
 		}
 		return out[i].ID > out[j].ID
 	})
-	return out
+	return out, manifestErr
 }
 
-// ProtectedRollbackFormulae returns the set of formula names (both full and tap-stripped)
-// with active, unexpired rollback records so interactive `brew-cleanup` never deletes their
-// prior Cellar kegs.
+// ProtectedRollbackFormulae protects both full and tap-stripped names while a
+// rollback is retained, including failed restores past their normal expiry.
+// For cleanup decisions use LoadProtectedRollbackFormulae to check for errors.
 func (s *Store) ProtectedRollbackFormulae(now time.Time) map[string]bool {
+	protected, _ := s.LoadProtectedRollbackFormulae(now)
+	return protected
+}
+
+// LoadProtectedRollbackFormulae requires a complete inventory before cleanup.
+func (s *Store) LoadProtectedRollbackFormulae(now time.Time) (map[string]bool, error) {
+	records, err := s.LoadRollbacks()
+	if err != nil {
+		return nil, err
+	}
 	out := make(map[string]bool)
-	for _, rec := range s.ListRollbacks() {
+	for _, rec := range records {
 		if rec.Kind != "formula" {
 			continue
 		}
-		if rec.Status != "active" && rec.Status != "intent" && rec.Status != "failed" {
+		if !rec.CanRestore() {
 			continue
 		}
-		if !rec.ExpiresAt.IsZero() && now.After(rec.ExpiresAt) {
+		if s.canPruneRollback(rec, now) {
 			continue
 		}
 		low := strings.ToLower(strings.TrimSpace(rec.Name))
@@ -367,42 +436,67 @@ func (s *Store) ProtectedRollbackFormulae(now time.Time) map[string]bool {
 			out[low[idx+1:]] = true
 		}
 	}
-	return out
+	return out, nil
+}
+
+// canPruneRollback is shared by preview, pruning and Homebrew cleanup. A failed
+// formula restore needs its prior Cellar keg until recovery succeeds.
+func (s *Store) canPruneRollback(rec *RollbackRecord, now time.Time) bool {
+	if rec.Status == "pruned" {
+		return true
+	}
+	if rec.ExpiresAt.IsZero() || !now.After(rec.ExpiresAt) {
+		return false
+	}
+	if rec.Status != "failed" {
+		return true
+	}
+	if rec.Kind == "formula" {
+		return false
+	}
+	if !isPathInsideDir(rec.BackupPath, s.RollbacksDir()) {
+		return true
+	}
+	if !filepath.IsLocal(rec.AppName) || filepath.Base(rec.AppName) != rec.AppName {
+		return false
+	}
+	info, err := os.Lstat(filepath.Join(rec.BackupPath, rec.AppName))
+	return os.IsNotExist(err) || (err == nil && !info.IsDir())
 }
 
 // PruneExpiredRollbacks removes expired or pruned rollback manifests, their CoW backup directories,
 // and aged quarantined kegs (>14 days) safely without following symlinks.
 // Intact "failed" rollbacks are preserved until manually resolved so recovery backups are never lost.
 func (s *Store) PruneExpiredRollbacks(now time.Time) int {
+	pruned, _ := s.PruneRollbacks(now, false)
+	return pruned
+}
+
+// PruneRollbacks counts eligible snapshots without writing in preview mode.
+func (s *Store) PruneRollbacks(now time.Time, preview bool) (int, error) {
+	records, err := s.LoadRollbacks()
+	if err != nil {
+		return 0, err
+	}
 	pruned := 0
-	for _, rec := range s.ListRollbacks() {
-		expired := !rec.ExpiresAt.IsZero() && now.After(rec.ExpiresAt)
-		if !expired && rec.Status != "pruned" {
+	for _, rec := range records {
+		if !s.canPruneRollback(rec, now) {
 			continue
 		}
-		if rec.Status == "failed" {
-			if rec.Kind == "formula" {
-				continue
-			}
+		if !preview {
 			if rec.BackupPath != "" && isPathInsideDir(rec.BackupPath, s.RollbacksDir()) {
-				if rec.AppName == "" {
-					continue
-				}
-				if info, err := os.Lstat(filepath.Join(rec.BackupPath, rec.AppName)); err == nil && info.IsDir() {
-					continue
+				if err := os.RemoveAll(rec.BackupPath); err != nil {
+					return pruned, err
 				}
 			}
+			if err := os.Remove(rec.filePath); err != nil {
+				return pruned, err
+			}
 		}
-		if rec.BackupPath != "" && isPathInsideDir(rec.BackupPath, s.RollbacksDir()) {
-			_ = os.RemoveAll(rec.BackupPath)
-		}
-		manifestPath := rec.filePath
-		if manifestPath == "" {
-			manifestPath = s.RollbackPath(rec.ID)
-		}
-		if os.Remove(manifestPath) == nil {
-			pruned++
-		}
+		pruned++
+	}
+	if preview {
+		return pruned, nil
 	}
 	// Prune aged quarantined kegs (>14 days) inside rollbacks/quarantined-kegs.
 	qRoot := filepath.Join(s.RollbacksDir(), "quarantined-kegs")
@@ -433,7 +527,7 @@ func (s *Store) PruneExpiredRollbacks(now time.Time) int {
 			}
 		}
 	}
-	return pruned
+	return pruned, nil
 }
 
 func isPathInsideDir(target, baseDir string) bool {

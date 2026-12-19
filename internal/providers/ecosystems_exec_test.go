@@ -124,6 +124,8 @@ func TestSDKManExecutionSafeModeAndPositionalArgs(t *testing.T) {
 
 func TestFNMSafeModeMajorDeferralAndOfflineHTTP(t *testing.T) {
 	home := isolateEcosystemEnv(t)
+	t.Setenv("NVM_NODEJS_ORG_MIRROR", "")
+	t.Setenv("FNM_NODE_DIST_MIRROR", "")
 	fnmBin := filepath.Join(home, ".local", "share", "fnm", "fnm")
 	mkExec(t, fnmBin)
 	mkDir(t, filepath.Join(home, ".local", "share", "fnm", "node-versions", "v20.18.1"))
@@ -142,11 +144,51 @@ func TestFNMSafeModeMajorDeferralAndOfflineHTTP(t *testing.T) {
 	cfg := testIsolatedConfig(t)
 	cfg.NodeChannel = "lts"
 	cfg.Schedule.AutoApplyMajor = false
+	defer nodeFeeds.CloseIdleConnections()
+
+	current := runner.Result{Output: "* v22.13.0 default", Stdout: "* v22.13.0 default"}
+	failed := runner.Result{ExitCode: 1, Output: "v22.13.0", Stdout: "v22.13.0"}
+	for _, tc := range []struct {
+		name          string
+		current, list runner.Result
+		partial       bool
+		pending       int
+	}{
+		{"current fails but list works", failed, current, false, 0},
+		{"failed version ignored", failed, runner.Result{Output: "* v22.12.0 default", Stdout: "* v22.12.0 default"}, false, 1},
+		{"both probes fail", runner.Result{ExitCode: 1}, runner.Result{ExitCode: 1}, true, 0},
+		{"failed probes emit versions", failed, failed, true, 0},
+		{"timeout and stall", runner.Result{TimedOut: true, Stdout: "v22.13.0"}, runner.Result{Stalled: true, Stdout: "* v22.13.0 default"}, true, 0},
+		{"diagnostics only", runner.Result{Output: "system", Stdout: "system"}, runner.Result{Output: "warning v22.13.0", Stderr: "warning v22.13.0"}, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := fnRunner("fnm", fnmBin, func(spec runner.CmdSpec) runner.Result {
+				if !spec.SeparateStreams {
+					t.Error("fnm version probes must separate stdout from diagnostics")
+				}
+				switch strings.Join(spec.Args, " ") {
+				case "current":
+					return tc.current
+				case "list":
+					return tc.list
+				}
+				t.Errorf("unexpected command %v", spec.Args)
+				return runner.Result{ExitCode: 1}
+			})
+			rec := engine.Execute(t.Context(), engine.Options{
+				Steps: []*engine.Step{fnmStep()}, Runner: r, Feeds: nodeFeeds, Config: cfg, DryRun: true,
+			})
+			assertCheckCoverage(t, rec, tc.partial, tc.pending)
+			if r.callCount() != 2 || (!tc.partial && rec.Steps[0].Status != state.StatusOK) {
+				t.Errorf("expected list fallback, got %d commands and %s", r.callCount(), rec.Steps[0].Status)
+			}
+		})
+	}
 
 	installCalled := false
 	r1 := fnRunner("fnm", fnmBin, func(spec runner.CmdSpec) runner.Result {
 		if len(spec.Args) > 0 && spec.Args[0] == "current" {
-			return runner.Result{Output: "v20.18.1\n"}
+			return runner.Result{Output: "v20.18.1\n", Stdout: "v20.18.1\n"}
 		}
 		if len(spec.Args) > 0 && spec.Args[0] == "install" {
 			installCalled = true
@@ -170,7 +212,7 @@ func TestFNMSafeModeMajorDeferralAndOfflineHTTP(t *testing.T) {
 	// 1b. SafeMode fails closed when fnm current returns "none" / "system" and list has no version.
 	rNone := fnRunner("fnm", fnmBin, func(spec runner.CmdSpec) runner.Result {
 		if len(spec.Args) > 0 && spec.Args[0] == "current" {
-			return runner.Result{Output: "system\n"}
+			return runner.Result{Output: "system\n", Stdout: "system\n"}
 		}
 		return runner.Result{}
 	})
@@ -197,9 +239,9 @@ func TestFNMSafeModeMajorDeferralAndOfflineHTTP(t *testing.T) {
 		switch spec.Args[0] {
 		case "current":
 			if upgraded {
-				return runner.Result{Output: "v22.13.1\n"}
+				return runner.Result{Output: "v22.13.1\n", Stdout: "v22.13.1\n"}
 			}
-			return runner.Result{Output: "v22.13.0\n"}
+			return runner.Result{Output: "v22.13.0\n", Stdout: "v22.13.0\n"}
 		case "install":
 			upgraded = true
 			return runner.Result{Output: "Installing Node v22.13.1\n"}

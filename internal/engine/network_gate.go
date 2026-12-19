@@ -346,12 +346,12 @@ func (g *NetworkGate) runRecoveryLoop(sess *recoverySession, loopCtx context.Con
 			if exhausted {
 				g.totalWaited, g.offlineExhaustedAt, g.outageFailed = g.cfg.MaxWait, now, true
 				g.status, g.session, sess.outcome = NetworkOffline, nil, GateStillOffline
-				close(sess.done)
 			}
 			st := g.snapshotLocked(now)
 			g.mu.Unlock()
 			g.notifyState(st)
 			if exhausted {
+				close(sess.done)
 				return
 			}
 			continue
@@ -396,15 +396,14 @@ func (g *NetworkGate) finishSession(sess *recoverySession, now time.Time, outcom
 	mutate()
 	g.session, sess.outcome = nil, outcome
 	st := g.snapshotLocked(now)
-	if beforeClose == nil {
-		close(sess.done)
-	}
 	g.mu.Unlock()
+	// Publish the transition before workers can emit their next step events.
+	// Callbacks may query the gate, so never run them under g.mu.
 	if beforeClose != nil {
 		beforeClose()
-		close(sess.done)
 	}
 	g.notifyState(st)
+	close(sess.done)
 }
 
 func (g *NetworkGate) setCaptiveLocked(det string) {

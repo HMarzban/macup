@@ -16,6 +16,11 @@ var (
 	reBrewToken   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@._+/-]*$`)
 )
 
+// A probe can emit a valid-looking result before it fails or times out.
+func probeSucceeded(res runner.Result) bool {
+	return res.ExitCode == 0 && res.Err == nil && !res.TimedOut && !res.Stalled
+}
+
 // IsValidNodeVersion validates a Node.js version tag (e.g. "v22.13.1") before passing to nvm.
 func IsValidNodeVersion(v string) bool {
 	return reNodeVersion.MatchString(strings.TrimSpace(v))

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/HMarzban/macup/internal/state"
@@ -13,14 +14,17 @@ func normalizeFormulaKey(name string) string {
 	return triage.NormalizeFormulaKey(name)
 }
 
-func hasNonCLTMacOSUpdate(updates []state.MacOSUpdate) bool {
-	for _, u := range updates {
-		isCLT := u.IsCLT || strings.Contains(strings.ToLower(u.Name+" "+u.Label), "command line tools")
-		if !isCLT {
-			return true
+func hasStandaloneKEV(st state.StepRecord) bool {
+	if !st.MacOSAdvisory.HasKEV() {
+		return false
+	}
+	for _, u := range st.MacOSUpdates {
+		kind, _ := triage.SystemUpdateIdentity(u)
+		if st.MacOSAdvisory.MatchesUpdate(u.Version, kind == triage.KindCLT) {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 func safeFormulaAdvisoryURL(fv state.FormulaVuln) string {
@@ -32,7 +36,7 @@ func safeFormulaAdvisoryURL(fv state.FormulaVuln) string {
 
 func stepHasActionableSecurity(st state.StepRecord) bool {
 	for _, fv := range st.FormulaVulns {
-		if !fv.ResolvedInRun && fv.HasHighOrCriticalFix() {
+		if fv.HasHighOrCriticalFix() {
 			return true
 		}
 	}
@@ -77,7 +81,7 @@ func mergeSecurityAttention(
 			advStep = st
 		}
 		for _, fv := range st.FormulaVulns {
-			if fv.ResolvedInRun || !fv.HasHighOrCriticalFix() {
+			if !fv.HasHighOrCriticalFix() {
 				continue
 			}
 			key := normalizeFormulaKey(fv.Formula)
@@ -100,6 +104,7 @@ func mergeSecurityAttention(
 					}
 					if fv.Pinned {
 						it.Pinned = true
+						it.FixCommands = nil
 					}
 					it.Severity = state.StatusFail
 				}
@@ -126,7 +131,7 @@ func mergeSecurityAttention(
 			if fv.Pinned {
 				title = fmt.Sprintf("Pinned vulnerable: %s %s -> %s", fv.Formula, fv.InstalledVer, fv.FixedInVersion)
 				det = fmt.Sprintf("Pinned formula has a %s fix (%s) — unpin to apply %s", sevLbl, cveSummary, fallbackStr(fv.FixedInVersion, "latest"))
-				fixCmds = []string{fmt.Sprintf("macup unpin %s && brew upgrade %s", fv.Formula, fv.Formula)}
+				fixCmds = nil
 			}
 			secFormulaItems = append(secFormulaItems, AttentionItem{
 				ID:               nextID("sec"),
@@ -153,12 +158,12 @@ func mergeSecurityAttention(
 	}
 
 	if latestAdv != nil {
-		matchedNonCLT := false
+		matched := false
 		for i := range outMacOS {
-			if outMacOS[i].IsCLT {
+			if !latestAdv.MatchesUpdate(outMacOS[i].NewVer, outMacOS[i].IsCLT) {
 				continue
 			}
-			matchedNonCLT = true
+			matched = true
 			if outMacOS[i].CVECount == 0 {
 				outMacOS[i].CVECount = latestAdv.UniqueCVECount
 			}
@@ -180,7 +185,7 @@ func mergeSecurityAttention(
 			}
 		}
 		// MDM deferral / hidden update with active KEVs: emit snoozable advisory-only AttnMacOS row.
-		if !matchedNonCLT && latestAdv.HasKEV() {
+		if !matched && latestAdv.HasKEV() {
 			kevs := append([]string(nil), latestAdv.ActivelyExploitedCVEs...)
 			ver := fallbackStr(latestAdv.LatestVersion, "latest")
 			det := fmt.Sprintf("Apple SOFA reports %s and %s in macOS %s (not shown by softwareupdate; may be deferred by MDM)",
@@ -244,6 +249,10 @@ func partitionSecurityItems(
 		}
 	}
 
+	// A critical fix on a deferred package outranks a standalone high finding.
+	sort.SliceStable(cveItems, func(i, j int) bool {
+		return cveItems[i].SecuritySeverity.Rank() > cveItems[j].SecuritySeverity.Rank()
+	})
 	total := len(secFails) + len(kevItems) + len(fails) + len(cveItems) + len(reboots) + len(warns) + len(normDeferreds) + len(normMacOS) + len(sparkles)
 	out := make([]AttentionItem, 0, total)
 	out = append(out, secFails...)
@@ -378,30 +387,35 @@ func renderDetailSecuritySection(it AttentionItem, rInner, viewH int, theme Them
 	return lines
 }
 
-// formatStaticSecurityLines formats unresolved HIGH/CRITICAL formula vulns and MDM-hidden
-// macOS KEV advisories for static/ASCII Needs Attention cards.
-func formatStaticSecurityLines(st state.StepRecord, iw int, theme Theme) []string {
-	ascii := theme.IsASCII()
-	var lines []string
-
+// standaloneFormulaFixes excludes advisories already shown on deferred rows.
+func standaloneFormulaFixes(st state.StepRecord) []state.FormulaVuln {
 	deferredFormulas := make(map[string]bool)
 	for _, dc := range st.DeferredCasks {
 		if dc.EffectiveKind() == "formula" {
 			deferredFormulas[normalizeFormulaKey(dc.Cask)] = true
 		}
 	}
+	var fixes []state.FormulaVuln
 	for _, fv := range st.FormulaVulns {
-		if fv.ResolvedInRun || !fv.HasHighOrCriticalFix() {
-			continue
+		if fv.HasHighOrCriticalFix() && !deferredFormulas[normalizeFormulaKey(fv.Formula)] {
+			fixes = append(fixes, fv)
 		}
-		if deferredFormulas[normalizeFormulaKey(fv.Formula)] {
-			continue
-		}
+	}
+	return fixes
+}
+
+// formatStaticSecurityLines formats unresolved HIGH/CRITICAL formula vulns and MDM-hidden
+// macOS KEV advisories for static/ASCII Needs Attention cards.
+func formatStaticSecurityLines(st state.StepRecord, iw int, theme Theme) []string {
+	ascii := theme.IsASCII()
+	var lines []string
+	for _, fv := range standaloneFormulaFixes(st) {
 		tag := "[CVE]"
 		if theme.Mode == ModeColor {
 			tag = theme.RenderPill("CVE", theme.PillSoftDanger)
 		}
-		cves := strings.Join(fv.CVEs()[:minInt(2, len(fv.CVEs()))], ", ")
+		ids := fv.CVEs()
+		cves := strings.Join(ids[:minInt(2, len(ids))], ", ")
 		ver := fmt.Sprintf("%s -> %s", fv.InstalledVer, fv.FixedInVersion)
 		if fv.InstalledVer == "" || fv.FixedInVersion == "" {
 			ver = ""
@@ -416,7 +430,7 @@ func formatStaticSecurityLines(st state.StepRecord, iw int, theme Theme) []strin
 		lines = append(lines, "  "+tag+" "+theme.RedBold.Render(ClipRunes(SanitizeText(msg, ascii), maxInt(12, iw-10), ascii)))
 	}
 
-	if st.MacOSAdvisory != nil && st.MacOSAdvisory.HasKEV() && !hasNonCLTMacOSUpdate(st.MacOSUpdates) {
+	if hasStandaloneKEV(st) {
 		tag := "[KEV]"
 		if theme.Mode == ModeColor {
 			tag = theme.RenderPill("KEV", theme.PillSoftDanger)
@@ -433,16 +447,7 @@ func formatStaticSecurityLines(st state.StepRecord, iw int, theme Theme) []strin
 // formatMarkdownSecurityLines formats unresolved security findings for Markdown export.
 func formatMarkdownSecurityLines(st state.StepRecord) []string {
 	var out []string
-	deferredFormulas := make(map[string]bool)
-	for _, dc := range st.DeferredCasks {
-		if dc.EffectiveKind() == "formula" {
-			deferredFormulas[normalizeFormulaKey(dc.Cask)] = true
-		}
-	}
-	for _, fv := range st.FormulaVulns {
-		if fv.ResolvedInRun || !fv.HasHighOrCriticalFix() || deferredFormulas[normalizeFormulaKey(fv.Formula)] {
-			continue
-		}
+	for _, fv := range standaloneFormulaFixes(st) {
 		cves := strings.Join(fv.CVEs(), ", ")
 		pinTxt := ""
 		if fv.Pinned {
@@ -453,7 +458,7 @@ func formatMarkdownSecurityLines(st state.StepRecord) []string {
 			EscapeMarkdown(fv.InstalledVer), EscapeMarkdown(fv.FixedInVersion),
 			EscapeMarkdown(fallbackStr(cves, string(fv.MaxSeverity)))))
 	}
-	if st.MacOSAdvisory != nil && st.MacOSAdvisory.HasKEV() && !hasNonCLTMacOSUpdate(st.MacOSUpdates) {
+	if hasStandaloneKEV(st) {
 		kevs := strings.Join(st.MacOSAdvisory.ActivelyExploitedCVEs, ", ")
 		out = append(out, fmt.Sprintf("  - `KEV` **macOS %s security advisory**: %s (%s)",
 			EscapeMarkdown(fallbackStr(st.MacOSAdvisory.LatestVersion, "latest")),

@@ -411,7 +411,7 @@ func TestDirectHTTPShortCircuitWhenNetworkAborted(t *testing.T) {
 		mkExec(t, fnmBin)
 		r := fnRunner("fnm", fnmBin, func(spec runner.CmdSpec) runner.Result {
 			if len(spec.Args) == 1 && spec.Args[0] == "current" {
-				return runner.Result{Output: "v22.14.0\n"}
+				return runner.Result{Output: "v22.14.0\n", Stdout: "v22.14.0\n"}
 			}
 			t.Errorf("fnm must not run remote command when NetworkAborted, got %+v", spec)
 			return runner.Result{ExitCode: 1}
@@ -432,7 +432,7 @@ func TestDirectHTTPShortCircuitWhenNetworkAborted(t *testing.T) {
 		brew := &BrewEnv{Prefix: brewPrefix, NPM: brewNPM}
 		r := fnRunner("npm", brewNPM, func(spec runner.CmdSpec) runner.Result {
 			if len(spec.Args) == 1 && spec.Args[0] == "-v" {
-				return runner.Result{Output: "11.1.0\n"}
+				return runner.Result{Output: "11.1.0\n", Stdout: "11.1.0\n"}
 			}
 			t.Errorf("brew-npm must not invoke npm view/install when NetworkAborted, got %+v", spec)
 			return runner.Result{ExitCode: 1}
@@ -456,7 +456,7 @@ func TestDirectHTTPShortCircuitWhenNetworkAborted(t *testing.T) {
 
 		rOK := fnRunner("claude", brewClaude, func(spec runner.CmdSpec) runner.Result {
 			if len(spec.Args) == 1 && spec.Args[0] == "--version" {
-				return runner.Result{Output: "2.1.50 (Claude Code)\n"}
+				return runner.Result{Output: "2.1.50 (Claude Code)\n", Stdout: "2.1.50 (Claude Code)\n"}
 			}
 			t.Errorf("claude-code npm path must not run npm view/install when NetworkAborted, got %+v", spec)
 			return runner.Result{ExitCode: 1}

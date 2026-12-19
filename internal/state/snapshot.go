@@ -509,12 +509,8 @@ func (s *Store) LoadSnapshot(n int) (*MachineSnapshot, error) {
 }
 
 func loadSnapshotFile(path string) (*MachineSnapshot, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
 	var snap MachineSnapshot
-	if err := json.Unmarshal(data, &snap); err != nil {
+	if err := readStateObject(path, &snap); err != nil {
 		return nil, err
 	}
 	return &snap, nil

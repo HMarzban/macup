@@ -183,11 +183,14 @@ type BrewOutdatedCask struct {
 func ParseBrewOutdatedJSON(raw string) (*BrewOutdatedJSON, error) {
 	start := strings.IndexByte(raw, '{')
 	if start < 0 {
-		return &BrewOutdatedJSON{}, nil
+		return nil, fmt.Errorf("missing Homebrew inventory")
 	}
 	var out BrewOutdatedJSON
 	if err := json.Unmarshal([]byte(raw[start:]), &out); err != nil {
 		return nil, err
+	}
+	if out.Formulae == nil && out.Casks == nil {
+		return nil, fmt.Errorf("missing Homebrew formulae and casks")
 	}
 	return &out, nil
 }
@@ -250,7 +253,7 @@ func queryBrewOutdated(ctx context.Context, r runner.Runner, brewBin, greedyMode
 		Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
 		Timeout: 45 * time.Second,
 	})
-	if res.ExitCode != 0 && strings.TrimSpace(res.Output) == "" {
+	if res.ExitCode != 0 || res.TimedOut || res.Stalled {
 		return nil, fmt.Errorf("brew outdated failed (exit %d)", res.ExitCode)
 	}
 	return ParseBrewOutdatedJSON(res.Output)
@@ -341,9 +344,10 @@ func brewUpdateStep(brew *BrewEnv) *engine.Step {
 				parts = append(parts, "already up to date")
 			}
 
-			if res.ExitCode == 0 {
+			if res.ExitCode == 0 && !res.TimedOut && !res.Stalled {
 				sc.OK("Homebrew and taps updated")
 			} else {
+				sc.MarkIncomplete()
 				sc.Warn("brew update reported errors: " + firstErrorLine(res.Output, res.ExitCode))
 				sc.AddFix("brew update")
 			}
@@ -394,8 +398,78 @@ func brewCleanupStep(brew *BrewEnv) *engine.Step {
 		LocalOnly: true,
 		Autonomy:  engine.AutonomyInteractiveOnly,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
+			retentionDays := 7
+			if sc.Config != nil && sc.Config.Schedule.RollbackRetentionDays > 0 {
+				retentionDays = sc.Config.Schedule.RollbackRetentionDays
+			}
+
+			protected := make(map[string]bool)
+			protect := func(name string) {
+				if name = strings.ToLower(strings.TrimSpace(name)); name != "" {
+					protected[name] = true
+					protected[normalizeBrewFormulaName(name)] = true
+				}
+			}
+			if sc.Store != nil {
+				var err error
+				protected, err = sc.Store.LoadProtectedRollbackFormulae(time.Now())
+				if err != nil {
+					sc.Warn("Skipped cleanup because rollback records could not be read")
+					return
+				}
+				ds, err := sc.Store.LoadDaemonState()
+				if err != nil {
+					sc.Warn("Skipped cleanup because staged updates could not be read")
+					return
+				}
+				for key, staged := range ds.StagedCasks {
+					protect(key)
+					protect(staged.Token)
+				}
+			}
+			for _, name := range sc.Shared.DeferredPackages() {
+				protect(name)
+			}
+
+			// Never run `--prune=all` if deferred/staged packages exist or rollback retention is active!
+			// Also note: `brew cleanup` without package args ALWAYS deletes old Cellar kegs regardless of `--prune=N`,
+			// so when active rollback formulae or staged casks exist, pass only unprotected targets explicitly.
+			pruneArg := fmt.Sprintf("--prune=%d", retentionDays)
+			restricted := len(protected) > 0
+			if !restricted && (sc.Config == nil || sc.Config.Schedule.RollbackRetentionDays <= 0) {
+				pruneArg = "--prune=all"
+			}
+
+			args := []string{"cleanup", pruneArg}
+			timeout := 180 * time.Second
 			if sc.DryRun {
-				res := sc.RunCmd(ctx, runner.CmdSpec{Name: brew.Bin, Args: []string{"cleanup", "-n"}, Timeout: 60 * time.Second})
+				args = append(args, "-n")
+				timeout = 60 * time.Second
+			}
+			if restricted {
+				unprotected := listUnprotectedCleanupTargets(brew.Prefix, protected)
+				if len(unprotected) == 0 {
+					sc.OK("No unprotected packages to clean")
+					sc.SetHeadline("no unprotected packages")
+					return
+				}
+				args = append(args, "--")
+				args = append(args, unprotected...)
+				sc.Note("Excluded packages with rollback backups or deferred updates")
+			}
+
+			res := sc.RunCmd(ctx, runner.CmdSpec{
+				Name:    brew.Bin,
+				Args:    args,
+				Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
+				Timeout: timeout,
+			})
+			if res.ExitCode != 0 {
+				sc.Warn("brew cleanup reported errors: " + firstErrorLine(res.Output, res.ExitCode))
+				if !restricted && !sc.DryRun {
+					sc.AddFix("brew cleanup " + pruneArg)
+				}
+			} else if sc.DryRun {
 				if m := reBrewFreed.FindStringSubmatch(res.Output); len(m) == 2 {
 					freed := normalizeSizeSpace(m[1])
 					sc.OK("Would free " + freed)
@@ -404,58 +478,7 @@ func brewCleanupStep(brew *BrewEnv) *engine.Step {
 					sc.OK("Nothing old to remove")
 					sc.SetHeadline("nothing old to remove")
 				}
-				return
-			}
-
-			retentionDays := 7
-			if sc.Config != nil && sc.Config.Schedule.RollbackRetentionDays > 0 {
-				retentionDays = sc.Config.Schedule.RollbackRetentionDays
-			}
-
-			var protected map[string]bool
-			hasStagedCasks := false
-			if sc.Store != nil {
-				protected = sc.Store.ProtectedRollbackFormulae(time.Now())
-				if ds, derr := sc.Store.LoadDaemonState(); derr == nil && ds != nil && len(ds.StagedCasks) > 0 {
-					hasStagedCasks = true
-				}
-			}
-
-			// Never run `--prune=all` if deferred/staged packages exist or rollback retention is active!
-			// Also note: `brew cleanup` without package args ALWAYS deletes old Cellar kegs regardless of `--prune=N`,
-			// so when active rollback formulae or staged casks exist, pass only unprotected targets explicitly.
-			pruneArg := fmt.Sprintf("--prune=%d", retentionDays)
-			if len(protected) == 0 && !hasStagedCasks && sc.Shared.DeferredCount() == 0 && (sc.Config == nil || sc.Config.Schedule.RollbackRetentionDays <= 0) {
-				pruneArg = "--prune=all"
-			}
-
-			args := []string{"cleanup", pruneArg}
-			if len(protected) > 0 || hasStagedCasks {
-				unprotected := listUnprotectedCleanupTargets(brew.Prefix, protected, sc)
-				if len(unprotected) == 0 {
-					if len(protected) > 0 {
-						sc.OK(fmt.Sprintf("Kept rollback kegs for %d protected formulae", len(protected)))
-						sc.SetHeadline(fmt.Sprintf("kept %d rollback kegs", len(protected)))
-					} else {
-						sc.OK("Kept pre-fetched caches for staged casks")
-						sc.SetHeadline("kept staged cask caches")
-					}
-					return
-				}
-				args = append(args, "--")
-				args = append(args, unprotected...)
-				if len(protected) > 0 {
-					sc.Note(fmt.Sprintf("Preserved rollback kegs for %d active formulae", len(protected)))
-				}
-			}
-
-			res := sc.RunCmd(ctx, runner.CmdSpec{
-				Name:    brew.Bin,
-				Args:    args,
-				Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
-				Timeout: 180 * time.Second,
-			})
-			if res.ExitCode == 0 {
+			} else {
 				sc.OK("Old versions and caches removed")
 				if m := reBrewFreed.FindStringSubmatch(res.Output); len(m) == 2 {
 					freed := normalizeSizeSpace(m[1])
@@ -464,15 +487,12 @@ func brewCleanupStep(brew *BrewEnv) *engine.Step {
 				} else {
 					sc.SetHeadline("nothing old to remove")
 				}
-			} else {
-				sc.Warn("brew cleanup reported errors: " + firstErrorLine(res.Output, res.ExitCode))
-				sc.AddFix("brew cleanup " + pruneArg)
 			}
 		},
 	}
 }
 
-func listUnprotectedCleanupTargets(brewPrefix string, protected map[string]bool, sc *engine.StepContext) []string {
+func listUnprotectedCleanupTargets(brewPrefix string, protected map[string]bool) []string {
 	cat := LoadBrew7Catalog()
 	formulae := listUnprotectedCellarFormulae(brewPrefix, protected, cat)
 	seen := make(map[string]bool, len(formulae))
@@ -488,19 +508,6 @@ func listUnprotectedCleanupTargets(brewPrefix string, protected map[string]bool,
 	if err != nil || len(entries) == 0 {
 		return targets
 	}
-	staged := make(map[string]bool)
-	if sc != nil && sc.Store != nil {
-		if ds, derr := sc.Store.LoadDaemonState(); derr == nil && ds != nil {
-			for k, v := range ds.StagedCasks {
-				if k != "" {
-					staged[strings.ToLower(k)] = true
-				}
-				if v.Token != "" {
-					staged[strings.ToLower(v.Token)] = true
-				}
-			}
-		}
-	}
 	hasCatCasks := cat != nil && len(cat.Casks) > 0
 	for _, e := range entries {
 		tok := e.Name()
@@ -508,10 +515,7 @@ func listUnprotectedCleanupTargets(brewPrefix string, protected map[string]bool,
 			continue
 		}
 		low := strings.ToLower(tok)
-		if seen[low] || protected[low] || staged[low] {
-			continue
-		}
-		if sc != nil && sc.Shared != nil && sc.Shared.IsDeferred("cask", tok) {
+		if seen[low] || protected[low] {
 			continue
 		}
 		if hasCatCasks {
@@ -551,6 +555,29 @@ func listUnprotectedCellarFormulae(brewPrefix string, protected map[string]bool,
 	return names
 }
 
+// npm can print warnings on stderr even when its stdout is valid.
+func npmVersion(res runner.Result) string {
+	v := strings.TrimSpace(res.Stdout)
+	if !probeSucceeded(res) || !IsValidNodeVersion("v"+v) {
+		return ""
+	}
+	return v
+}
+
+func latestNPMVersion(ctx context.Context, sc *engine.StepContext, npm, pkg string) string {
+	if latest, ok := FetchLatestNPMPackageVersion(ctx, sc.Feeds, pkg); ok && IsValidNodeVersion("v"+latest) {
+		return latest
+	}
+	res := sc.Runner.Run(ctx, runner.CmdSpec{
+		Name: npm, Args: []string{"view", pkg, "version"}, Timeout: 20 * time.Second, SeparateStreams: true,
+	})
+	latest := npmVersion(res)
+	if latest == "" {
+		sc.MarkIncomplete()
+	}
+	return latest
+}
+
 func brewNPMStep(brew *BrewEnv) *engine.Step {
 	return &engine.Step{
 		ID:        "brew-npm",
@@ -565,21 +592,26 @@ func brewNPMStep(brew *BrewEnv) *engine.Step {
 				sc.SetHeadline("not installed")
 				return
 			}
-			cur := firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: brew.NPM, Args: []string{"-v"}, Timeout: 10 * time.Second}).Output)
+			versionCmd := runner.CmdSpec{Name: brew.NPM, Args: []string{"-v"}, Timeout: 10 * time.Second, SeparateStreams: true}
+			cur := npmVersion(sc.Runner.Run(ctx, versionCmd))
 			if aborted, captive := sc.NetworkAborted(); aborted {
 				reason := offlineReason(captive)
+				sc.MarkIncomplete()
 				sc.MarkNetworkError()
 				sc.Warn(fmt.Sprintf("Skipped npm registry check (%s); npm left at %s", reason, fallbackStr(cur, "unknown")))
 				sc.SetHeadline(reason + ", on " + fallbackStr(cur, "?"))
 				return
 			}
-			latest, ok := FetchLatestNPMVersion(ctx, sc.Feeds)
-			if !ok || latest == "" {
-				latest = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: brew.NPM, Args: []string{"view", "npm", "version"}, Timeout: 20 * time.Second}).Output)
+			if cur == "" {
+				sc.MarkIncomplete()
+				sc.Warn("Could not read the installed npm version")
+				sc.SetHeadline("installed version unknown")
+				return
 			}
+			latest := latestNPMVersion(ctx, sc, brew.NPM, "npm")
 			if latest == "" {
-				sc.Warn("npm registry unreachable; npm left at " + fallbackStr(cur, "unknown"))
-				sc.SetHeadline("registry unreachable, on " + fallbackStr(cur, "?"))
+				sc.Warn("npm registry unreachable; npm left at " + cur)
+				sc.SetHeadline("registry unreachable, on " + cur)
 				return
 			}
 			if cur == latest {
@@ -595,15 +627,19 @@ func brewNPMStep(brew *BrewEnv) *engine.Step {
 				return
 			}
 			res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: brew.NPM, Args: []string{"install", "-g", "npm@latest"}, Timeout: 120 * time.Second})
-			after := firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: brew.NPM, Args: []string{"-v"}, Timeout: 10 * time.Second}).Output)
-			if res.ExitCode == 0 && after != "" && after != cur {
+			after := npmVersion(sc.Runner.Run(ctx, versionCmd))
+			if after == "" {
+				sc.MarkIncomplete()
+				sc.Warn("Could not verify the npm version after installation")
+				sc.SetHeadline("installed version unknown")
+			} else if probeSucceeded(res) && after != cur {
 				sc.OK(fmt.Sprintf("npm %s -> %s", cur, after))
 				sc.AddChange(state.Change{Group: "npm (brew)", Old: cur, New: after})
 				sc.SetHeadline(fmt.Sprintf("%s -> %s", cur, after))
 			} else {
-				sc.Warn("npm update failed (still on " + fallbackStr(cur, "unknown") + ")")
+				sc.Warn("npm update failed (on " + after + ")")
 				sc.AddFix(brew.NPM + " install -g npm@latest")
-				sc.SetHeadline("update failed, on " + fallbackStr(cur, "?"))
+				sc.SetHeadline("update failed, on " + after)
 			}
 		},
 	}
@@ -618,11 +654,11 @@ func parseClaudeVersion(raw string) string {
 }
 
 func claudeVersion(ctx context.Context, r runner.Runner, claudeBin string) string {
-	res := r.Run(ctx, runner.CmdSpec{Name: claudeBin, Args: []string{"--version"}, Timeout: 10 * time.Second})
-	if res.ExitCode != 0 {
+	res := r.Run(ctx, runner.CmdSpec{Name: claudeBin, Args: []string{"--version"}, Timeout: 10 * time.Second, SeparateStreams: true})
+	if !probeSucceeded(res) {
 		return ""
 	}
-	return parseClaudeVersion(res.Output)
+	return parseClaudeVersion(res.Stdout)
 }
 
 func isBrewNPMClaude(brew *BrewEnv) bool {
@@ -728,6 +764,7 @@ func claudeStep(brew *BrewEnv) *engine.Step {
 				cur := claudeVersion(ctx, sc.Runner, brew.Claude)
 				if aborted, captive := sc.NetworkAborted(); aborted {
 					reason := offlineReason(captive)
+					sc.MarkIncomplete()
 					sc.MarkNetworkError()
 					if cur != "" {
 						sc.Warn(fmt.Sprintf("Skipped Claude Code update check (%s); stays on %s", reason, cur))
@@ -738,10 +775,13 @@ func claudeStep(brew *BrewEnv) *engine.Step {
 					}
 					return
 				}
-				latest, ok := FetchLatestNPMPackageVersion(ctx, sc.Feeds, claudePkg)
-				if !ok || latest == "" {
-					latest = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: brew.NPM, Args: []string{"view", claudePkg, "version"}, Timeout: 20 * time.Second}).Output)
+				if cur == "" && sc.DryRun {
+					sc.MarkIncomplete()
+					sc.Warn("Could not read the installed Claude Code version")
+					sc.SetHeadline("installed version unknown")
+					return
 				}
+				latest := latestNPMVersion(ctx, sc, brew.NPM, claudePkg)
 				if latest == "" {
 					if cur != "" {
 						sc.Warn("npm registry unreachable; Claude Code stays on " + cur)

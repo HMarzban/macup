@@ -541,17 +541,16 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 	}
 
 	if len(fl.subArgs) > 0 && fl.subArgs[0] == "diff" {
-		nNew, nOld := 1, 2
-		if len(fl.subArgs) >= 2 {
-			if v, err := strconv.Atoi(fl.subArgs[1]); err == nil && v >= 1 {
-				nNew = v
+		indices := [2]int{1, 2}
+		for i, arg := range fl.subArgs[1:] {
+			n, err := strconv.Atoi(arg)
+			if err != nil || n < 1 || i >= len(indices) {
+				fmt.Fprintln(os.Stderr, "macup snapshot diff: expected one or two positive snapshot numbers")
+				return 2
 			}
+			indices[i] = n
 		}
-		if len(fl.subArgs) >= 3 {
-			if v, err := strconv.Atoi(fl.subArgs[2]); err == nil && v >= 1 {
-				nOld = v
-			}
-		}
+		nNew, nOld := indices[0], indices[1]
 		if nNew > nOld {
 			nNew, nOld = nOld, nNew
 		}

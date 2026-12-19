@@ -49,22 +49,8 @@ func TestRollbackRecordIDSameMillisecondUniqueness(t *testing.T) {
 	tmp := t.TempDir()
 	store := state.NewStore(filepath.Join(tmp, "state"), filepath.Join(tmp, "logs"), 10, 10)
 	appDir := filepath.Join(tmp, "Applications")
-	appPath := filepath.Join(appDir, "Foo.app")
-	if err := os.MkdirAll(filepath.Join(appPath, "Contents", "MacOS"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(appPath, "Contents", "MacOS", "Foo"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	mr := &mockRunner{handler: func(spec runner.CmdSpec) runner.Result {
-		if spec.Name == "/bin/cp" {
-			dst := spec.Args[len(spec.Args)-1]
-			_ = os.MkdirAll(filepath.Join(dst, "Contents"), 0o755)
-			return runner.Result{ExitCode: 0}
-		}
-		return runner.Result{ExitCode: 0}
-	}}
+	appPath := makeTestAppBundle(t, appDir, "Foo.app", "1.0")
+	mr := realCopyRunner(nil)
 
 	fixedNow := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	r1, err := BackupCaskCoW(context.Background(), mr, store, filepath.Join(tmp, "brew"), "foo", appPath, "1.0", "2.0", 7, fixedNow)
@@ -226,5 +212,366 @@ func TestThreePhaseENOSPCFaultInjectionAndRecovery(t *testing.T) {
 	}
 	if !strings.HasPrefix(rbs[0].ID, "20261210-123100.000-focus-") {
 		t.Fatalf("Phase 3 expected random-suffixed RollbackRecord.ID, got %q", rbs[0].ID)
+	}
+}
+
+func newFaultCaskTx(t *testing.T) (*TxManager, string) {
+	t.Helper()
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	appDir := filepath.Join(tmp, "Applications")
+	appPath := filepath.Join(appDir, "Demo.app")
+	writeTxTestApp(t, appPath, "Demo", "com.example.demo", "1.0")
+	t.Setenv("HOMEBREW_CASK_OPTS", "--appdir="+appDir)
+	return &TxManager{
+		Store:       state.NewStore(filepath.Join(tmp, "state"), tmp, 10, 10),
+		BrewPrefix:  filepath.Join(tmp, "brew"),
+		DaemonState: state.NewDaemonState(),
+		Runner:      realCopyRunner(nil),
+	}, appPath
+}
+
+func TestStagedCaskProcessProbeFailureDefers(t *testing.T) {
+	for _, ps := range []runner.Result{{ExitCode: 1}, {TimedOut: true}, {Err: syscall.EIO}} {
+		tx, app := newFaultCaskTx(t)
+		tx.DaemonState.StagedCasks["demo"] = state.StagedCask{Token: "demo", ClosedSince: time.Now()}
+		tx.Runner = &txMockRunner{runFn: func(_ context.Context, spec runner.CmdSpec) runner.Result {
+			if spec.Name != "/bin/ps" {
+				t.Fatalf("unexpected command %s after failed process check", spec.Name)
+			}
+			return ps
+		}}
+		res := tx.UpgradeCask(context.Background(), CaskUpgradeReq{
+			Token: "demo", AppName: "Demo.app", AppDir: filepath.Dir(app), OldVer: "1.0", NewVer: "2.0",
+			CheckRunningBeforeUpgrade: true, RequireCoWBackup: true, EvictStaged: true,
+		})
+		staged, ok := tx.DaemonState.StagedCasks["demo"]
+		if !res.Deferred || res.Err == nil || !ok || !staged.ClosedSince.IsZero() || len(tx.DaemonState.Quarantine) != 0 {
+			t.Fatalf("expected deferral with fresh grace period for %+v, got %+v and staged=%+v", ps, res, staged)
+		}
+	}
+}
+
+func TestCaskCancellationDuringBackup(t *testing.T) {
+	tx, app := newFaultCaskTx(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tx.Runner = realCopyRunner(func(_ context.Context, spec runner.CmdSpec) (runner.Result, bool) {
+		if spec.Name == "/bin/cp" {
+			cancel()
+			return runner.Result{ExitCode: 130, Output: "interrupted"}, true
+		}
+		return runner.Result{}, false
+	})
+	res := tx.UpgradeCask(ctx, CaskUpgradeReq{
+		Token: "demo", AppName: "Demo.app", AppDir: filepath.Dir(app), RequireCoWBackup: true,
+		BrewExec: func(context.Context, []string, []string) (string, int, bool) {
+			t.Fatal("brew ran after canceled backup")
+			return "", 0, false
+		},
+	})
+	if !errors.Is(res.Err, context.Canceled) || len(tx.DaemonState.Quarantine) != 0 || len(tx.Store.ListRollbacks()) != 0 || !IsAppBundleIntact(app) {
+		t.Fatalf("canceled backup changed app or state: %+v, quarantine=%v", res, tx.DaemonState.Quarantine)
+	}
+}
+
+func TestInterruptedCaskDoesNotStrikeOrReusePlan(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		exit             int
+		timedOut, broken bool
+		want             error
+	}{
+		{"interrupted", 130, false, false, context.Canceled},
+		{"killed by signal", -1, false, false, context.Canceled},
+		{"interrupted after removal", 130, false, true, context.Canceled},
+		{"timeout after removal", 0, true, true, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, app := newFaultCaskTx(t)
+			if err := tx.Store.SavePlan(&state.PrefetchPlan{GeneratedAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			got := tx.UpgradeCask(t.Context(), CaskUpgradeReq{
+				Token: "demo", AppName: "Demo.app", AppDir: filepath.Dir(app), OldVer: "1.0", NewVer: "2.0", RequireCoWBackup: true,
+				BrewExec: func(context.Context, []string, []string) (string, int, bool) {
+					if _, err := tx.Store.LoadPlan(); !os.IsNotExist(err) {
+						t.Errorf("cached plan still valid during mutation: %v", err)
+					}
+					if tc.broken {
+						if err := os.Remove(filepath.Join(app, "Contents", "Info.plist")); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						writeTxTestApp(t, app, "Demo", "com.example.demo", "2.0")
+					}
+					return "interrupted", tc.exit, tc.timedOut
+				},
+			})
+			if !errors.Is(got.Err, tc.want) || got.Upgraded || got.RolledBack != tc.broken || len(tx.DaemonState.Quarantine) > 0 || !IsAppBundleIntact(app) {
+				t.Fatalf("interrupted mutation: %+v, quarantine=%v", got, tx.DaemonState.Quarantine)
+			}
+			if !tc.broken {
+				records := tx.Store.ListRollbacks()
+				if len(records) != 1 || records[0].Status != "intent" || records[0].Error == "" {
+					t.Fatalf("expected intact interrupted backup kept as intent with error, got %+v", records)
+				}
+			}
+		})
+	}
+}
+
+func TestInterruptedCaskRestoreFailureIsRetryable(t *testing.T) {
+	tx, app := newFaultCaskTx(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tx.Runner = realCopyRunner(func(restoreCtx context.Context, spec runner.CmdSpec) (runner.Result, bool) {
+		if spec.Name == "/bin/cp" && ctx.Err() != nil {
+			if restoreCtx.Err() != nil {
+				t.Fatal("restore inherited canceled context")
+			}
+			return runner.Result{ExitCode: 1, Output: "No space left on device"}, true
+		}
+		return runner.Result{}, false
+	})
+	res := tx.UpgradeCask(ctx, CaskUpgradeReq{
+		Token: "demo", AppName: "Demo.app", AppDir: filepath.Dir(app), RequireCoWBackup: true,
+		OldVer: "1.0", NewVer: "2.0",
+		BrewExec: func(context.Context, []string, []string) (string, int, bool) {
+			if err := os.Remove(filepath.Join(app, "Contents", "Info.plist")); err != nil {
+				t.Fatal(err)
+			}
+			cancel()
+			return "interrupted", 130, false
+		},
+	})
+	if !errors.Is(res.Err, context.Canceled) || res.RolledBack || !strings.Contains(res.RollbackNote, "No space left") || len(tx.DaemonState.Quarantine) != 0 {
+		t.Fatalf("expected cancellation and explicit failed restore without strikes, got %+v", res)
+	}
+	records := tx.Store.ListRollbacks()
+	if len(records) != 1 || records[0].Status != "failed" || IsAppBundleIntact(app) {
+		t.Fatalf("expected one retryable backup, got %+v", records)
+	}
+	if err := os.WriteFile(tx.Store.RulesPath(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tx.Runner = realCopyRunner(nil)
+	retry := tx.Rollback(ctx, RollbackReq{Record: records[0], SnoozeCask: true})
+	if retry.Err != nil || !IsAppBundleIntact(app) || retry.SnoozedCask {
+		t.Fatalf("retry failed or replaced unreadable rules: %+v", retry)
+	}
+	if data, err := os.ReadFile(tx.Store.RulesPath()); err != nil || string(data) != "{" {
+		t.Fatalf("retry clobbered existing rules: %q, %v", data, err)
+	}
+}
+
+func TestForcedAdoptionMissingBundleRestoresBackup(t *testing.T) {
+	tx, app := newFaultCaskTx(t)
+	tx.AppSys = &MacAppSystem{Runner: tx.Runner, AppRoots: []string{filepath.Dir(app)}}
+	res := tx.AdoptCask(context.Background(), AdoptReq{
+		Token: "demo", AppName: "Demo.app", AppPath: app, Force: true,
+		BrewExec: func(context.Context, []string, []string) (string, int, bool) {
+			if err := os.RemoveAll(app); err != nil {
+				t.Fatal(err)
+			}
+			return "", 0, false
+		},
+	})
+	if res.Status != "failed" || !res.RolledBack || !IsAppBundleIntact(app) {
+		t.Fatalf("expected missing bundle to trigger recovery: %+v", res)
+	}
+}
+
+func TestCaskroomFailuresKeepAppAndMetadataTogether(t *testing.T) {
+	ctx := context.Background()
+	for _, fault := range []string{"backup", "restore", "rename", "rename-without-runner"} {
+		t.Run(fault, func(t *testing.T) {
+			tx, app := newFaultCaskTx(t)
+			cr := filepath.Join(tx.BrewPrefix, "Caskroom", "demo")
+			if err := os.MkdirAll(cr, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(cr, "version")
+			writeMarker := func(value string) {
+				if err := os.WriteFile(marker, []byte(value), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeMarker("1.0")
+			copier := realCopyRunner(func(_ context.Context, spec runner.CmdSpec) (runner.Result, bool) {
+				if spec.Name == "/bin/cp" && strings.Contains(spec.Args[2], "/Caskroom/") {
+					if err := os.MkdirAll(spec.Args[3], 0o700); err != nil {
+						t.Fatal(err)
+					}
+					return runner.Result{ExitCode: 1, Output: "No space left on device"}, true
+				}
+				return runner.Result{}, false
+			})
+			if fault == "backup" {
+				tx.Runner = copier
+			}
+			rec, err := BackupCaskCoW(ctx, tx.Runner, tx.Store, tx.BrewPrefix, "demo", app, "1.0", "2.0", 7, time.Now())
+			if fault == "backup" {
+				if err == nil || rec != nil || len(mustReadDir(t, tx.Store.RollbacksDir())) != 0 {
+					t.Fatalf("incomplete backup published: %+v, %v", rec, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeTxTestApp(t, app, "Demo", "com.example.demo", "2.0")
+			writeMarker("2.0")
+			orig := renameFn
+			var restoreRunner runner.Runner = copier
+			if fault != "restore" {
+				restoreRunner = tx.Runner
+				if fault == "rename-without-runner" {
+					restoreRunner = nil
+				}
+				t.Cleanup(func() { renameFn = orig })
+				renameFn = func(from, to string) error {
+					if to == cr && strings.Contains(filepath.Base(from), ".macup-restore-") {
+						return syscall.EIO
+					}
+					return orig(from, to)
+				}
+			}
+			checkVersions := func(want string) {
+				t.Helper()
+				if data, err := os.ReadFile(marker); err != nil || string(data) != want {
+					t.Fatalf("expected Caskroom %s, got %q (%v)", want, data, err)
+				}
+				if data, err := os.ReadFile(filepath.Join(app, "Contents", "Info.plist")); err != nil || !strings.Contains(string(data), "<string>"+want+"</string>") {
+					t.Fatalf("expected app %s, got %q (%v)", want, data, err)
+				}
+			}
+			if err := RollbackCask(ctx, restoreRunner, tx.Store, tx.BrewPrefix, "", rec, true); err == nil || rec.Status != "failed" {
+				t.Fatalf("expected retryable failure, got %v status=%s", err, rec.Status)
+			}
+			checkVersions("2.0")
+			for _, dir := range []string{filepath.Dir(app), filepath.Dir(cr)} {
+				for _, entry := range mustReadDir(t, dir) {
+					if strings.Contains(entry.Name(), ".macup-") {
+						t.Fatalf("orphan stage %s", entry.Name())
+					}
+				}
+			}
+			renameFn = orig
+			if err := RollbackCask(ctx, tx.Runner, tx.Store, tx.BrewPrefix, "", rec, true); err != nil {
+				t.Fatalf("retry failed: %v", err)
+			}
+			checkVersions("1.0")
+		})
+	}
+}
+
+func TestBundleIntegrityRequiresRunnableFile(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mode    os.FileMode
+		content string
+	}{
+		{"empty", 0o755, ""},
+		{"missing execute bit", 0o644, "Demo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, app := newFaultCaskTx(t)
+			exe := filepath.Join(app, "Contents", "MacOS", "Demo")
+			if err := os.WriteFile(exe, []byte(tc.content), tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(exe, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			if IsAppBundleIntact(app) {
+				t.Fatal("unusable executable treated as intact")
+			}
+		})
+	}
+}
+
+func TestBundleIntegrityRequiresExecutableInsideBundle(t *testing.T) {
+	_, app := newFaultCaskTx(t)
+	exe := filepath.Join(app, "Contents", "MacOS", "Demo")
+	outside := filepath.Join(filepath.Dir(app), "outside")
+	if err := os.Rename(exe, outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, exe); err != nil {
+		t.Fatal(err)
+	}
+	if IsAppBundleIntact(app) {
+		t.Fatal("external executable treated as intact")
+	}
+	plist := []byte("<plist><dict><key>CFBundleIdentifier</key><string>com.example.demo</string></dict></plist>")
+	if err := os.WriteFile(filepath.Join(app, "Contents", "Info.plist"), plist, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if IsAppBundleIntact(app) {
+		t.Fatal("missing executable declaration treated as intact")
+	}
+}
+
+func TestUpgradeCaskTransientFailureWithCorruptBundleRestoresWithoutQuarantine(t *testing.T) {
+	cases := []struct {
+		name           string
+		output         string
+		netAborted     bool
+		wantQuarantine bool
+	}{
+		{
+			name:           "transient network output",
+			output:         "curl: (56) Recv failure: Connection reset by peer",
+			wantQuarantine: false,
+		},
+		{
+			name:           "network aborted callback",
+			output:         "Error: download interrupted",
+			netAborted:     true,
+			wantQuarantine: false,
+		},
+		{
+			name:           "non-transient checksum failure",
+			output:         "Error: SHA256 mismatch",
+			wantQuarantine: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, app := newFaultCaskTx(t)
+			tx.DaemonState.StagedCasks["demo"] = state.StagedCask{Token: "demo", AppName: "Demo.app", OldVer: "1.0", NewVer: "2.0"}
+			res := tx.UpgradeCask(t.Context(), CaskUpgradeReq{
+				Token:            "demo",
+				AppName:          "Demo.app",
+				AppDir:           filepath.Dir(app),
+				OldVer:           "1.0",
+				NewVer:           "2.0",
+				RequireCoWBackup: true,
+				EvictStaged:      true,
+				IsNetworkAborted: func() bool { return tc.netAborted },
+				BrewExec: func(context.Context, []string, []string) (string, int, bool) {
+					if err := os.Remove(filepath.Join(app, "Contents", "Info.plist")); err != nil {
+						t.Fatal(err)
+					}
+					return tc.output, 1, false
+				},
+			})
+			if !res.RolledBack || res.Err == nil || !IsAppBundleIntact(app) {
+				t.Fatalf("expected bundle restored via CoW, got %+v intact=%v", res, IsAppBundleIntact(app))
+			}
+			if _, stillStaged := tx.DaemonState.StagedCasks["demo"]; stillStaged {
+				t.Fatal("expected staged cask evicted after failed apply")
+			}
+			gotQuarantined := tx.DaemonState.IsQuarantined(state.RuleKey("cask", "demo"), "2.0")
+			if gotQuarantined != tc.wantQuarantine {
+				t.Fatalf("quarantined=%v, want %v (state=%+v)", gotQuarantined, tc.wantQuarantine, tx.DaemonState.Quarantine)
+			}
+			if !tc.wantQuarantine && len(tx.DaemonState.Quarantine) != 0 {
+				t.Fatalf("transient failure must record zero strikes, got %+v", tx.DaemonState.Quarantine)
+			}
+		})
 	}
 }

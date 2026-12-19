@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -104,6 +105,9 @@ func CheckCoWPathReadiness(appDir, rollbacksDir string) (bool, string) {
 	if appDir == "" || appDir == "." {
 		appDir = "/Applications"
 	}
+	if protectedUserPath(appDir) {
+		return false, "application directory is in a protected folder"
+	}
 	info, err := os.Stat(appDir)
 	if err != nil {
 		return false, fmt.Sprintf("%s is missing or unmounted", appDir)
@@ -158,7 +162,8 @@ func isPathInsideDir(path, baseDir string) bool {
 // CaptureFormulaIntent records a formula's pre-upgrade Cellar version and link state into an
 // atomic intent manifest BEFORE running `brew upgrade --formula` (with HOMEBREW_NO_INSTALL_CLEANUP=1).
 func CaptureFormulaIntent(store *state.Store, brewPrefix, name, newVer string, retentionDays int, now time.Time) (*state.RollbackRecord, error) {
-	if store == nil || brewPrefix == "" || !isSafePathComponent(name) || (newVer != "" && !isSafePathComponent(newVer)) {
+	token := RollbackFormulaToken(name)
+	if store == nil || brewPrefix == "" || token == "" || (newVer != "" && !isSafePathComponent(newVer)) {
 		return nil, fmt.Errorf("invalid formula intent arguments")
 	}
 	if now.IsZero() {
@@ -168,11 +173,11 @@ func CaptureFormulaIntent(store *state.Store, brewPrefix, name, newVer string, r
 		retentionDays = 7
 	}
 
-	oldVer := DetectCurrentFormulaVersion(brewPrefix, name)
+	oldVer := DetectCurrentFormulaVersion(brewPrefix, token)
 	if !isSafePathComponent(oldVer) {
 		return nil, fmt.Errorf("could not detect valid installed Cellar version for %s", name)
 	}
-	wasLinked := isFormulaLinked(brewPrefix, name)
+	wasLinked := isFormulaLinked(brewPrefix, token)
 	rec := &state.RollbackRecord{
 		Timestamp: now,
 		Kind:      "formula",
@@ -238,15 +243,40 @@ func MarkRollbackActive(store *state.Store, rec *state.RollbackRecord) error {
 	return store.SaveRollback(rec)
 }
 
-// RollbackFormula performs a 100% offline Homebrew 7 Cellar rollback.
-// Because Homebrew 7 removed `brew switch` and `brew link <formula>` ALWAYS selects `latest_kegs`,
-// this procedure:
-//  1. Verifies Cellar/<name>/<oldVer> still exists on disk
-//  2. Runs `brew unlink <name>`
-//  3. Moves broken Cellar/<name>/<newVer> into rollbacks/quarantined-kegs/<name>/<newVer>
-//  4. If originally linked: runs `brew link --overwrite <name>` (links oldVer offline)
-//     If keg-only: atomically relinks <brewPrefix>/opt/<name> -> ../Cellar/<name>/<oldVer>
-//  5. Optionally runs `brew pin <name>` so subsequent upgrades don't reinstall the broken version
+var rollbackFormulaName = regexp.MustCompile(`^(?:[a-zA-Z0-9][a-zA-Z0-9_.-]*/[a-zA-Z0-9][a-zA-Z0-9_.-]*/)?[a-zA-Z0-9][a-zA-Z0-9_.@+-]*$`)
+
+// RollbackFormulaToken validates the complete manifest name before resolving
+// legacy owner/tap/formula names to their single Cellar directory.
+func RollbackFormulaToken(name string) string {
+	if strings.Contains(name, "..") || !rollbackFormulaName.MatchString(name) {
+		return ""
+	}
+	return BrewShortToken(name)
+}
+
+func prepareKegQuarantine(store *state.Store, token, version string) (string, error) {
+	dir := store.RollbacksDir()
+	for _, segment := range []string{"", "quarantined-kegs", token} {
+		dir = filepath.Join(dir, segment)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", err
+		}
+		if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
+			return "", fmt.Errorf("unsafe quarantine directory %s", dir)
+		}
+	}
+	dst := filepath.Join(dir, version)
+	if _, err := os.Lstat(dst); err == nil {
+		// Never delete a previous recovery copy to make room for another attempt.
+		dst += fmt.Sprintf("-%d", time.Now().UnixNano())
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	return dst, nil
+}
+
+// RollbackFormula moves the new keg out of the Cellar so Homebrew links the
+// prior version. Restore the displaced keg and links if the operation fails.
 func RollbackFormula(ctx context.Context, r runner.Runner, store *state.Store, brewPrefix, brewBin string, rec *state.RollbackRecord, pinAfter bool) error {
 	if store == nil || rec == nil {
 		return fmt.Errorf("rollback record is nil")
@@ -254,87 +284,119 @@ func RollbackFormula(ctx context.Context, r runner.Runner, store *state.Store, b
 	if rec.Kind != "formula" {
 		return fmt.Errorf("expected formula rollback record, got %q", rec.Kind)
 	}
-	if !isSafePathComponent(rec.Name) || !isSafePathComponent(rec.OldVer) || (rec.NewVer != "" && !isSafePathComponent(rec.NewVer)) {
+	token := RollbackFormulaToken(rec.Name)
+	if token == "" || !isSafePathComponent(rec.OldVer) || (rec.NewVer != "" && !isSafePathComponent(rec.NewVer)) {
 		return fmt.Errorf("invalid rollback path component in manifest (%q, %q -> %q)", rec.Name, rec.OldVer, rec.NewVer)
 	}
-	oldKeg := filepath.Join(brewPrefix, "Cellar", rec.Name, rec.OldVer)
-	if info, err := os.Lstat(oldKeg); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+	rack := filepath.Join(brewPrefix, "Cellar", token)
+	if st, err := os.Lstat(rack); err != nil || !st.IsDir() {
+		return fmt.Errorf("missing or invalid formula directory %s", rack)
+	}
+	oldKeg := filepath.Join(rack, rec.OldVer)
+	old, err := os.Lstat(oldKeg)
+	if err != nil || !old.IsDir() {
 		return fmt.Errorf("prior keg %s no longer exists in Cellar (may have been pruned)", oldKeg)
 	}
-
-	if r != nil && brewBin != "" && rec.WasLinked && !rec.KegOnly {
-		_ = r.Run(ctx, runner.CmdSpec{
-			Name:    brewBin,
-			Args:    []string{"unlink", "--", rec.Name},
-			Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
-			Timeout: 30 * time.Second,
-		})
+	fail := func(cause error) error {
+		rec.Status, rec.Error = "failed", cause.Error()
+		if err := store.SaveRollback(rec); err != nil {
+			return errors.Join(cause, fmt.Errorf("save rollback failure: %w", err))
+		}
+		return cause
 	}
-
-	// Move broken new keg out of Cellar so oldVer becomes the sole/latest keg for `brew link`.
-	var movedNewKegSrc, movedNewKegDst string
+	linked := rec.WasLinked && !rec.KegOnly
+	if linked && (r == nil || brewBin == "") {
+		return fail(fmt.Errorf("Homebrew runner required to relink %s", rec.Name))
+	}
+	var newKeg, quarantine string
 	if rec.NewVer != "" && rec.NewVer != rec.OldVer {
-		newKeg := filepath.Join(brewPrefix, "Cellar", rec.Name, rec.NewVer)
-		if info, err := os.Lstat(newKeg); err == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
-			qDst := filepath.Join(store.RollbacksDir(), "quarantined-kegs", rec.Name, rec.NewVer)
-			if err := os.MkdirAll(filepath.Dir(qDst), 0o700); err != nil {
-				return fmt.Errorf("prepare quarantine keg dir: %w", err)
+		newKeg = filepath.Join(rack, rec.NewVer)
+		if st, err := os.Lstat(newKeg); err == nil {
+			if !st.IsDir() {
+				return fail(fmt.Errorf("invalid replacement keg %s", newKeg))
 			}
-			_ = os.RemoveAll(qDst)
-			if err := moveDirCrossFS(ctx, r, newKeg, qDst); err != nil {
-				return fmt.Errorf("quarantine broken keg %s: %w", newKeg, err)
+			quarantine, err = prepareKegQuarantine(store, token, rec.NewVer)
+			if err != nil {
+				return fail(fmt.Errorf("prepare quarantine keg dir: %w", err))
 			}
-			movedNewKegSrc = newKeg
-			movedNewKegDst = qDst
+		} else if !os.IsNotExist(err) {
+			return fail(err)
 		}
 	}
 
-	if rec.WasLinked && !rec.KegOnly {
-		if r == nil || brewBin == "" {
-			if movedNewKegDst != "" {
-				_ = moveDirCrossFS(ctx, r, movedNewKegDst, movedNewKegSrc)
-			}
-			return fmt.Errorf("Homebrew runner required to relink %s", rec.Name)
-		}
-		res := r.Run(ctx, runner.CmdSpec{
+	runBrew := func(c context.Context, args ...string) error {
+		res := r.Run(c, runner.CmdSpec{
 			Name:    brewBin,
-			Args:    []string{"link", "--overwrite", "--", rec.Name},
+			Args:    append(args, "--", rec.Name),
 			Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
 			Timeout: 30 * time.Second,
 		})
-		if res.ExitCode != 0 {
-			if movedNewKegDst != "" {
-				_ = moveDirCrossFS(ctx, r, movedNewKegDst, movedNewKegSrc)
-			}
-			rec.Status = "failed"
-			rec.Error = firstLineShort(res.Output)
-			_ = store.SaveRollback(rec)
-			return fmt.Errorf("brew link --overwrite %s failed: %s", rec.Name, firstLineShort(res.Output))
+		if res.TimedOut || res.Stalled {
+			return fmt.Errorf("brew %s %s timed out", args[0], rec.Name)
 		}
-	} else {
-		// Keg-only formula: atomically update <brewPrefix>/opt/<name> -> ../Cellar/<name>/<oldVer>.
-		if err := atomicRelinkOpt(brewPrefix, rec.Name, rec.OldVer); err != nil {
-			if movedNewKegDst != "" {
-				_ = moveDirCrossFS(ctx, r, movedNewKegDst, movedNewKegSrc)
-			}
-			rec.Status = "failed"
-			rec.Error = err.Error()
-			_ = store.SaveRollback(rec)
-			return err
+		if res.ExitCode != 0 || res.Err != nil {
+			return fmt.Errorf("brew %s %s failed (exit %d): %s", args[0], rec.Name, res.ExitCode, firstLineShort(res.Output))
 		}
+		return nil
+	}
+	opt := filepath.Join(brewPrefix, "opt", token)
+	previousOpt, err := os.Readlink(opt)
+	if err != nil && !os.IsNotExist(err) {
+		return fail(fmt.Errorf("inspect opt link for %s: %w", rec.Name, err))
+	}
+	hadLink := linked && isFormulaLinked(brewPrefix, token)
+	moved := false
+	restore := func(cause error) error {
+		recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+		defer cancel()
+		if moved {
+			if err := moveDirCrossFS(recovery, r, quarantine, newKeg); err != nil {
+				return fail(errors.Join(cause, fmt.Errorf("restore keg from %s: %w", quarantine, err)))
+			}
+		}
+		currentOpt, _ := os.Readlink(opt)
+		if hadLink && (!isFormulaLinked(brewPrefix, token) || currentOpt != previousOpt) {
+			if err := runBrew(recovery, "link", "--overwrite"); err != nil {
+				cause = errors.Join(cause, fmt.Errorf("restore previous links: %w", err))
+			}
+		}
+		return fail(cause)
 	}
 
-	if pinAfter && r != nil && brewBin != "" {
-		_ = r.Run(ctx, runner.CmdSpec{
-			Name:    brewBin,
-			Args:    []string{"pin", "--", rec.Name},
-			Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
-			Timeout: 15 * time.Second,
-		})
+	// Even an unsuccessful unlink can change the active installation.
+	if err := store.InvalidatePlan(); err != nil {
+		return fail(fmt.Errorf("invalidate cached Homebrew plan: %w", err))
+	}
+	if hadLink {
+		if err := runBrew(ctx, "unlink"); err != nil {
+			return restore(err)
+		}
+	}
+	if quarantine != "" {
+		if err := moveDirCrossFS(ctx, r, newKeg, quarantine); err != nil {
+			return restore(fmt.Errorf("quarantine broken keg %s: %w", newKeg, err))
+		}
+		moved = true
+	}
+	if linked {
+		if err := runBrew(ctx, "link", "--overwrite"); err != nil {
+			return restore(err)
+		}
+		for _, path := range []string{opt, filepath.Join(brewPrefix, "var", "homebrew", "linked", token)} {
+			if selected, err := os.Stat(path); err != nil || !os.SameFile(selected, old) {
+				return restore(fmt.Errorf("brew link did not select %s %s", rec.Name, rec.OldVer))
+			}
+		}
+	} else if err := atomicRelinkOpt(brewPrefix, token, rec.OldVer); err != nil {
+		return restore(err)
 	}
 
 	rec.Status = "rolled_back"
 	rec.Error = ""
+	// A failed pin must not undo a completed restore or invite a second one.
+	if pinAfter && (r == nil || brewBin == "" || runBrew(ctx, "pin") != nil) {
+		rec.Error = "Homebrew could not pin the restored version. A later upgrade may replace it."
+	}
 	return store.SaveRollback(rec)
 }
 
@@ -364,6 +426,9 @@ func IsCaskSafeForCoWBackup(appPath, rollbacksDir string) (bool, string) {
 	appPath = filepath.Clean(strings.TrimSpace(appPath))
 	if !strings.HasSuffix(strings.ToLower(appPath), ".app") {
 		return false, "not an .app bundle"
+	}
+	if protectedUserPath(filepath.Dir(appPath)) {
+		return false, "application directory is in a protected folder"
 	}
 	info, err := os.Lstat(appPath)
 	if err != nil {
@@ -416,65 +481,89 @@ func BackupCaskCoW(ctx context.Context, r runner.Runner, store *state.Store, bre
 
 	appBase := filepath.Base(appPath)
 	appDst := filepath.Join(backupDir, appBase)
+	bundleID := InspectAppSignature(ctx, nil, appPath).BundleID
 	res := r.Run(ctx, runner.CmdSpec{
 		Name:    "/bin/cp",
 		Args:    []string{"-cRp", "--", appPath, appDst},
 		Timeout: 30 * time.Second,
 	})
-	if res.ExitCode != 0 {
+	if err := checkDirectoryCopy(res, appDst); err != nil {
 		_ = os.RemoveAll(backupDir)
-		msg := firstLineShort(res.Output)
-		if msg == "" {
-			if res.TimedOut {
-				msg = "timed out"
-			} else {
-				msg = fmt.Sprintf("exit %d", res.ExitCode)
-			}
+		if res.ExitCode != 0 && !res.TimedOut && !res.Stalled && ctx.Err() == nil && isCloneUnsupportedOutput(res.Output) {
+			return nil, fmt.Errorf("APFS CoW clone of %s %w: %v", appBase, ErrCoWUnavailable, err)
 		}
-		if isCloneUnsupportedOutput(res.Output) {
-			return nil, fmt.Errorf("APFS CoW clone of %s %w: %s", appBase, ErrCoWUnavailable, msg)
-		}
-		return nil, fmt.Errorf("APFS CoW clone of %s failed: %s", appBase, msg)
+		return nil, fmt.Errorf("APFS CoW clone of %s failed: %w", appBase, err)
+	}
+	if err := checkCaskCopy(ctx, appDst, bundleID); err != nil {
+		_ = os.RemoveAll(backupDir)
+		return nil, fmt.Errorf("back up %s: %w", appBase, err)
 	}
 
-	// Clone or copy Caskroom/<token> alongside the .app so Homebrew metadata stays consistent on restore.
-	caskroomSrc := filepath.Join(brewPrefix, "Caskroom", token)
-	if info, err := os.Lstat(caskroomSrc); err == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
-		crParent := filepath.Join(backupDir, "Caskroom")
-		if err := os.MkdirAll(crParent, 0o700); err == nil {
-			cpFlag := "-cRp"
-			if ok, _ := CheckCoWVolumes(caskroomSrc, crParent); !ok {
-				cpFlag = "-Rp"
-			}
-			crRes := r.Run(ctx, runner.CmdSpec{
-				Name:    "/bin/cp",
-				Args:    []string{cpFlag, "--", caskroomSrc, filepath.Join(crParent, token)},
-				Timeout: 15 * time.Second,
-			})
-			if crRes.ExitCode != 0 {
-				_ = os.RemoveAll(crParent)
-			}
+	// An unmanaged app may have no Caskroom entry. If present, it must be backed up too.
+	if brewPrefix != "" {
+		if err := backupCaskroom(ctx, r, brewPrefix, token, backupDir); err != nil {
+			_ = os.RemoveAll(backupDir)
+			return nil, fmt.Errorf("back up Caskroom/%s: %w", token, err)
 		}
 	}
 
 	rec := &state.RollbackRecord{
-		ID:         id,
-		Timestamp:  now,
-		Kind:       "cask",
-		Name:       token,
-		AppName:    appBase,
-		AppDir:     filepath.Dir(appPath),
-		OldVer:     oldVer,
-		NewVer:     newVer,
-		BackupPath: backupDir,
-		Status:     "intent",
-		ExpiresAt:  now.Add(time.Duration(retentionDays) * 24 * time.Hour),
+		ID:             id,
+		Timestamp:      now,
+		Kind:           "cask",
+		Name:           token,
+		AppName:        appBase,
+		AppDir:         filepath.Dir(appPath),
+		OldVer:         oldVer,
+		NewVer:         newVer,
+		BackupPath:     backupDir,
+		BundleIDBefore: bundleID,
+		Status:         "intent",
+		ExpiresAt:      now.Add(time.Duration(retentionDays) * 24 * time.Hour),
 	}
 	if err := store.SaveRollback(rec); err != nil {
 		_ = os.RemoveAll(backupDir)
 		return nil, err
 	}
 	return rec, nil
+}
+
+func backupCaskroom(ctx context.Context, r runner.Runner, brewPrefix, token, backupDir string) error {
+	src := filepath.Join(brewPrefix, "Caskroom", token)
+	info, err := os.Lstat(src)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errors.New("expected a non-symlink directory")
+	}
+	parent := filepath.Join(backupDir, "Caskroom")
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		return err
+	}
+	flag := "-cRp"
+	if ok, _ := CheckCoWVolumes(src, parent); !ok {
+		flag = "-Rp"
+	}
+	dst := filepath.Join(parent, token)
+	res := r.Run(ctx, runner.CmdSpec{
+		Name: "/bin/cp", Args: []string{flag, "--", src, dst},
+		Timeout: 15 * time.Second,
+	})
+	return checkDirectoryCopy(res, dst)
+}
+
+func checkCaskCopy(ctx context.Context, path, bundleID string) error {
+	if !IsAppBundleIntact(path) {
+		return errors.New("incomplete app bundle")
+	}
+	if bundleID != "" && InspectAppSignature(ctx, nil, path).BundleID != bundleID {
+		return errors.New("app bundle identifier changed")
+	}
+	return nil
 }
 
 // RollbackCask atomically restores a pure-.app bundle and its Caskroom metadata from an APFS
@@ -498,11 +587,18 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 		return fmt.Errorf("CoW backup missing or invalid: %s", backupApp)
 	}
 
-	if !forceIfRunning && r != nil {
-		ps := r.Run(ctx, runner.CmdSpec{Name: "/bin/ps", Args: []string{"-axo", "comm="}, Timeout: 3 * time.Second})
-		if ParseRunningApps(ps.Output).IsRunning(rec.AppName) {
+	checkClosed := func() error {
+		if forceIfRunning || r == nil {
+			return nil
+		}
+		running, err := checkCaskRunning(ctx, r, rec.AppName)
+		if running {
 			return fmt.Errorf("%s is currently running; quit it before rolling back", rec.AppName)
 		}
+		return err
+	}
+	if err := checkClosed(); err != nil {
+		return err
 	}
 
 	if appDir == "" {
@@ -516,101 +612,15 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 	if err != nil {
 		return err
 	}
+	if protectedUserPath(absAppDir) {
+		return errors.New("cannot restore an app in a protected folder")
+	}
 	targetApp := filepath.Join(absAppDir, rec.AppName)
-	stamp := time.Now().UnixNano()
-	stageRestore := filepath.Join(absAppDir, fmt.Sprintf(".%s.macup-restore-%d", rec.AppName, stamp))
-	stageBroken := filepath.Join(absAppDir, fmt.Sprintf(".%s.macup-broken-%d", rec.AppName, stamp))
-
-	// Materialize the restored bundle into a hidden sibling FIRST so any copy failure
-	// leaves targetApp untouched (prevents ENOTEMPTY partial-directory recovery bugs).
-	var restoreErr error
-	if r != nil {
-		restoreErr = copyDirForRestore(ctx, r, backupApp, stageRestore, absAppDir)
-	} else {
-		restoreErr = os.Rename(backupApp, stageRestore)
-	}
-	if restoreErr != nil {
-		_ = os.RemoveAll(stageRestore)
-		rec.Status = "failed"
-		rec.Error = restoreErr.Error()
-		_ = store.SaveRollback(rec)
-		return fmt.Errorf("restore %s: %w", rec.AppName, restoreErr)
-	}
-
-	hadExisting := false
-	if _, err := os.Lstat(targetApp); err == nil {
-		if err := renameFn(targetApp, stageBroken); err != nil {
-			if r == nil {
-				_ = renameFn(stageRestore, backupApp)
-			} else {
-				_ = os.RemoveAll(stageRestore)
-			}
-			return fmt.Errorf("stage existing %s: %w", targetApp, err)
-		}
-		hadExisting = true
-	}
-	if err := renameFn(stageRestore, targetApp); err != nil {
-		if hadExisting {
-			_ = renameFn(stageBroken, targetApp)
-		}
-		if r == nil {
-			_ = renameFn(stageRestore, backupApp)
-		} else {
-			_ = os.RemoveAll(stageRestore)
-		}
+	if err := restoreCaskFiles(ctx, r, brewPrefix, rec, targetApp, checkClosed); err != nil {
 		rec.Status = "failed"
 		rec.Error = err.Error()
 		_ = store.SaveRollback(rec)
-		return fmt.Errorf("swap restored %s: %w", rec.AppName, err)
-	}
-	if hadExisting {
-		_ = os.RemoveAll(stageBroken)
-	}
-
-	// Restore Caskroom/<token> metadata if captured (stage-first to avoid partial overwrites).
-	backupCR := filepath.Join(rec.BackupPath, "Caskroom", rec.Name)
-	if info, err := os.Lstat(backupCR); err == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() && brewPrefix != "" {
-		crBase := filepath.Join(brewPrefix, "Caskroom")
-		dstCR := filepath.Join(crBase, rec.Name)
-		stageCRRestore := filepath.Join(crBase, fmt.Sprintf(".%s.macup-restore-%d", rec.Name, stamp))
-		stageCRBroken := filepath.Join(crBase, fmt.Sprintf(".%s.macup-broken-%d", rec.Name, stamp))
-		var crErr error
-		if r != nil {
-			crErr = copyDirForRestore(ctx, r, backupCR, stageCRRestore, crBase)
-		} else {
-			crErr = os.Rename(backupCR, stageCRRestore)
-		}
-		if crErr != nil {
-			_ = os.RemoveAll(stageCRRestore)
-		} else {
-			hadCR := false
-			canSwap := true
-			if _, err := os.Lstat(dstCR); err == nil {
-				if os.Rename(dstCR, stageCRBroken) == nil {
-					hadCR = true
-				} else {
-					canSwap = false
-				}
-			}
-			if !canSwap {
-				if r == nil {
-					_ = os.Rename(stageCRRestore, backupCR)
-				} else {
-					_ = os.RemoveAll(stageCRRestore)
-				}
-			} else if err := os.Rename(stageCRRestore, dstCR); err != nil {
-				if hadCR {
-					_ = os.Rename(stageCRBroken, dstCR)
-				}
-				if r == nil {
-					_ = os.Rename(stageCRRestore, backupCR)
-				} else {
-					_ = os.RemoveAll(stageCRRestore)
-				}
-			} else if hadCR {
-				_ = os.RemoveAll(stageCRBroken)
-			}
-		}
+		return err
 	}
 
 	// Best-effort LaunchServices registration refresh so Finder/Spotlight sees restored version cleanly.
@@ -619,6 +629,109 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 	rec.Status = "rolled_back"
 	rec.Error = ""
 	return store.SaveRollback(rec)
+}
+
+// Stage every replacement before moving either live directory. Keep the displaced
+// originals until both swaps commit so a failed second swap can undo the first.
+func restoreCaskFiles(ctx context.Context, r runner.Runner, brewPrefix string, rec *state.RollbackRecord, targetApp string, checkClosed func() error) (err error) {
+	type replacement struct {
+		source, target, staged, previous string
+		displaced, installed             bool
+	}
+	paths := []*replacement{{source: filepath.Join(rec.BackupPath, rec.AppName), target: targetApp}}
+	metadata := filepath.Join(rec.BackupPath, "Caskroom", rec.Name)
+	if parent, statErr := os.Lstat(filepath.Dir(metadata)); statErr == nil {
+		if brewPrefix == "" || !parent.IsDir() {
+			return fmt.Errorf("invalid Caskroom restore paths for %s", rec.Name)
+		}
+		if info, err := os.Lstat(metadata); err != nil || !info.IsDir() {
+			return fmt.Errorf("missing or invalid Caskroom backup for %s", rec.Name)
+		}
+		paths = append(paths, &replacement{source: metadata, target: filepath.Join(brewPrefix, "Caskroom", rec.Name)})
+	} else if !os.IsNotExist(statErr) {
+		return fmt.Errorf("inspect Caskroom backup: %w", statErr)
+	}
+
+	stamp := time.Now().UnixNano()
+	for _, p := range paths {
+		dir, name := filepath.Split(p.target)
+		p.staged = filepath.Join(dir, fmt.Sprintf(".%s.macup-restore-%d", name, stamp))
+		p.previous = filepath.Join(dir, fmt.Sprintf(".%s.macup-broken-%d", name, stamp))
+		if r == nil {
+			err = os.Rename(p.source, p.staged)
+		} else {
+			err = copyDirForRestore(ctx, r, p.source, p.staged, dir)
+		}
+		if err != nil {
+			return fmt.Errorf("restore %s: %w", name, err)
+		}
+		// Defers unwind in reverse order. With no runner, the staged directory
+		// is the original backup, so move it back instead of discarding it.
+		defer func() {
+			if err == nil {
+				if p.displaced {
+					_ = os.RemoveAll(p.previous)
+				}
+				return
+			}
+			if p.installed {
+				if moveErr := renameFn(p.target, p.staged); moveErr != nil {
+					err = errors.Join(err, fmt.Errorf("undo restore of %s: %w", p.target, moveErr))
+					return
+				}
+			}
+			if p.displaced {
+				err = errors.Join(err, renameFn(p.previous, p.target))
+			}
+			if r == nil {
+				err = errors.Join(err, os.Rename(p.staged, p.source))
+			} else {
+				err = errors.Join(err, os.RemoveAll(p.staged))
+			}
+		}()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := checkCaskCopy(ctx, paths[0].staged, rec.BundleIDBefore); err != nil {
+		return fmt.Errorf("restore %s: %w", rec.AppName, err)
+	}
+	if err := checkClosed(); err != nil {
+		return err
+	}
+	// An old snapshot can outlive the original installation. Check the live
+	// identity after staging, even when --force bypasses the running-app check.
+	// A missing or damaged app still needs to be recoverable.
+	if info, statErr := os.Lstat(targetApp); statErr == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("refusing to replace a non-directory at %s", rec.AppName)
+		}
+		expected := rec.BundleIDBefore
+		if expected == "" {
+			expected = InspectAppSignature(ctx, nil, paths[0].staged).BundleID
+		}
+		current := InspectAppSignature(ctx, nil, targetApp).BundleID
+		if expected != "" && current != "" && !strings.EqualFold(current, expected) && !strings.EqualFold(current, rec.BundleIDAfter) {
+			return fmt.Errorf("a different application now occupies %s", rec.AppName)
+		}
+	} else if !os.IsNotExist(statErr) {
+		return statErr
+	}
+	for _, p := range paths {
+		if _, statErr := os.Lstat(p.target); statErr == nil {
+			if err := renameFn(p.target, p.previous); err != nil {
+				return fmt.Errorf("stage existing %s: %w", p.target, err)
+			}
+			p.displaced = true
+		} else if !os.IsNotExist(statErr) {
+			return statErr
+		}
+		if err := renameFn(p.staged, p.target); err != nil {
+			return fmt.Errorf("swap restored %s: %w", p.target, err)
+		}
+		p.installed = true
+	}
+	return nil
 }
 
 func isCloneUnsupportedOutput(out string) bool {
@@ -646,17 +759,27 @@ func isCloneUnsupportedOutput(out string) bool {
 		strings.Contains(low, "exdev")
 }
 
-func formatCPFailure(res runner.Result) error {
-	if msg := firstLineShort(res.Output); msg != "" {
-		return errors.New(msg)
-	}
+// A child can exit successfully after receiving a timeout or stall signal.
+func checkDirectoryCopy(res runner.Result, dst string) error {
 	if res.TimedOut {
 		return errors.New("cp timed out")
 	}
-	if res.Err != nil {
-		return res.Err
+	if res.Stalled {
+		return errors.New("cp stalled")
 	}
-	return fmt.Errorf("cp exited %d", res.ExitCode)
+	if res.ExitCode != 0 || res.Err != nil {
+		if msg := firstLineShort(res.Output); msg != "" {
+			return errors.New(msg)
+		}
+		if res.Err != nil {
+			return res.Err
+		}
+		return fmt.Errorf("cp exited %d", res.ExitCode)
+	}
+	if info, err := os.Lstat(dst); err != nil || !info.IsDir() {
+		return errors.New("cp did not create a directory")
+	}
+	return nil
 }
 
 func copyDirForRestore(ctx context.Context, r runner.Runner, src, dst, dstParent string) error {
@@ -666,12 +789,15 @@ func copyDirForRestore(ctx context.Context, r runner.Runner, src, dst, dstParent
 			Args:    []string{"-cRp", "--", src, dst},
 			Timeout: 30 * time.Second,
 		})
-		if res.ExitCode == 0 {
+		err := checkDirectoryCopy(res, dst)
+		if err == nil {
 			return nil
 		}
-		_ = os.RemoveAll(dst)
+		if cleanupErr := os.RemoveAll(dst); cleanupErr != nil {
+			return errors.Join(err, cleanupErr)
+		}
 		if ctx.Err() != nil || strings.Contains(strings.ToLower(res.Output), "no space left on device") {
-			return formatCPFailure(res)
+			return err
 		}
 	}
 	res := r.Run(ctx, runner.CmdSpec{
@@ -679,9 +805,8 @@ func copyDirForRestore(ctx context.Context, r runner.Runner, src, dst, dstParent
 		Args:    []string{"-Rp", "--", src, dst},
 		Timeout: 120 * time.Second,
 	})
-	if res.ExitCode != 0 {
-		_ = os.RemoveAll(dst)
-		return formatCPFailure(res)
+	if err := checkDirectoryCopy(res, dst); err != nil {
+		return errors.Join(err, os.RemoveAll(dst))
 	}
 	return nil
 }
@@ -703,9 +828,9 @@ func moveDirCrossFS(ctx context.Context, r runner.Runner, src, dst string) error
 		Args:    []string{"-Rp", "--", src, tmpDst},
 		Timeout: 120 * time.Second,
 	})
-	if res.ExitCode != 0 {
+	if err := checkDirectoryCopy(res, tmpDst); err != nil {
 		_ = os.RemoveAll(tmpDst)
-		return fmt.Errorf("cp fallback failed: %s", firstLineShort(res.Output))
+		return fmt.Errorf("cp fallback failed: %w", err)
 	}
 	if err := renameFn(tmpDst, dst); err != nil {
 		_ = os.RemoveAll(tmpDst)

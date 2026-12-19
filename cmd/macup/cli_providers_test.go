@@ -311,6 +311,27 @@ func TestCmdProvidersFullCatalogSortDisableFlagsJSONMDAndPlainASCII(t *testing.T
 	assertPure7BitASCII(t, "providers --help --plain", helpOut)
 }
 
+// Keep config.Load and runMain confined to the fixture's paths and settings.
+func isolatedCLIHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("MACUP_LAUNCHAGENTS_DIR", filepath.Join(home, "Library", "LaunchAgents"))
+	for _, key := range []string{
+		"MACUP_CONFIG", "MACUP_STATE_DIR", "MACUP_LOG_DIR", "MACUP_BREW",
+		"MACUP_THEME", "MACUP_ICONS", "MACUP_DENSITY", "MACUP_SCHEDULE_MODE",
+		"MACUP_BRAND_ICON", "MACUP_MAX_WIDTH", "MACUP_JOBS",
+		"MACUP_CHECK_SECURITY", "REPORT_MACOS",
+	} {
+		t.Setenv(key, "")
+	}
+	return home
+}
+
+func hasPendingDryRunUpdates(rec *state.RunRecord) bool {
+	return hasPendingDryRunUpdatesWithRules(rec, nil, false)
+}
+
 func TestCheckExitCodeUnitAndEndToEnd(t *testing.T) {
 	t.Run("apps-audit-adoptable-details-stay-exit-0", func(t *testing.T) {
 		rec := &state.RunRecord{
@@ -353,10 +374,10 @@ func TestCheckExitCodeUnitAndEndToEnd(t *testing.T) {
 	t.Run("end-to-end-runMain-check-exit-codes-0-10-and-1", func(t *testing.T) {
 		setupIsolatedCLI := func(t *testing.T, brewOutdatedJSON, extraTOML string) (fakeBin, home string) {
 			t.Helper()
-			home = t.TempDir()
-			t.Setenv("HOME", home)
+			home = isolatedCLIHome(t)
 			for _, k := range []string{
-				"MACUP_VERBOSE", "MACUP_PARALLEL", "MACUP_ICONS",
+				"MACUP_VERBOSE", "MACUP_PARALLEL", "MACUP_NOTIFY", "UPDATE_MAS",
+				"MACUP_SKIP_DOCKER", "CONTAINER_FILTER", "EXPECTED_CONTAINERS",
 				"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG",
 				"RBENV_VERSION", "RBENV_ROOT", "GEM_HOME",
 				"HOMEBREW_FORCE_BREW_WRAPPER", "NO_COLOR",
@@ -408,6 +429,23 @@ auto_snapshot = false
 				t.Fatalf("expected exit 0 on clean brew check, got %d:\n%s", code, out)
 			}
 			assertPure7BitASCII(t, "check --exit-code --plain (exit 0)", out)
+		})
+
+		t.Run("exit-1-invalid-brew-inventory", func(t *testing.T) {
+			setupIsolatedCLI(t, `{}`, "auto_discover_ecosystems = false\nskip_docker = true\n")
+			code, out := captureStdout(t, func() int {
+				return runMain([]string{"check", "--exit-code", "--json", "--only", "brew-upgrade"})
+			})
+			var rec state.RunRecord
+			if err := json.Unmarshal([]byte(out), &rec); err != nil || code != 1 {
+				t.Fatalf("invalid inventory: exit %d, %v, %s", code, err, out)
+			}
+			for _, step := range rec.Steps {
+				if step.ID == "brew-upgrade" && step.Incomplete && step.Status == state.StatusWarn && strings.Contains(step.Summary, "missing Homebrew formulae and casks") {
+					return
+				}
+			}
+			t.Fatalf("missing incomplete inventory warning: %s", out)
 		})
 
 		t.Run("exit-10-brew-pending", func(t *testing.T) {

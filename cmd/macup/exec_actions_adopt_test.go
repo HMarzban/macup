@@ -106,6 +106,7 @@ func readFileText(path string) string {
 }
 
 func TestAdoptSingleAndBatchScenarios(t *testing.T) {
+	isolatedCLIHome(t)
 	t.Run("open outdated app with quitOpen=false skips without calling brew", func(t *testing.T) {
 		brewBin, callsLog := writeFakeBrew(t, "exit 0")
 		sys := newStubAppSystem(t, func(ops *stubAppOpts) {
@@ -275,7 +276,7 @@ func TestAdoptSingleAndBatchScenarios(t *testing.T) {
 	t.Run("disabled cask returns AdoptStatusDisabled without --force retry and reopens intact app", func(t *testing.T) {
 		tmp := evalTempDir(t)
 		appPath := filepath.Join(tmp, "Muse.app")
-		_ = os.MkdirAll(appPath, 0o755)
+		writeMinimalTestBundle(t, appPath, "Muse", "com.example.muse", "1.0")
 		brewBin, callsLog := writeFakeBrew(t, `
 echo "Error: Cask 'muse' has been disabled because it is discontinued upstream! It was disabled on 2026-10-01. bundle short version" >&2
 exit 1
@@ -323,6 +324,8 @@ exit 1
 		// Also verify pre-install disabled failure after verified quit reopens the untouched bundle.
 		outcome2 := adoptSingleCask(adoptCaskParams{
 			brew:        &providers.BrewEnv{Bin: brewBin},
+			store:       state.NewStore(tmp, tmp, 5, 5),
+			execRunner:  runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
 			appSys:      sys,
 			target:      ui.AdoptTarget{AppName: "Muse", Cask: "muse", Path: appPath, Outdated: true},
 			quitOpen:    true,
@@ -414,11 +417,16 @@ case "$*" in
 esac
 `)
 		// Closed app retries with --force and succeeds.
+		tmp := evalTempDir(t)
+		appPath := filepath.Join(tmp, "Tool.app")
+		writeMinimalTestBundle(t, appPath, "Tool", "com.example.tool", "1.0")
 		var mismatch bool
 		o1 := adoptSingleCask(adoptCaskParams{
 			brew:            &providers.BrewEnv{Bin: brewBin},
+			store:           state.NewStore(tmp, tmp, 5, 5),
+			execRunner:      runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
 			appSys:          newStubAppSystem(t, nil),
-			target:          ui.AdoptTarget{AppName: "Tool", Cask: "tool"},
+			target:          ui.AdoptTarget{AppName: "Tool", Cask: "tool", Path: appPath},
 			runningApps:     automate.RunningSet{},
 			neutralDir:      t.TempDir(),
 			out:             &bytes.Buffer{},
@@ -519,7 +527,9 @@ exit 1
 	t.Run("safe reopen policy reopens on pre-install 403 but NOT on mid-install failure", func(t *testing.T) {
 		tmp := evalTempDir(t)
 		appPath := filepath.Join(tmp, "VendorApp.app")
-		_ = os.MkdirAll(appPath, 0o755)
+		writeMinimalTestBundle(t, appPath, "VendorApp", "com.example.vendor", "1.0")
+		store := state.NewStore(tmp, tmp, 5, 5)
+		execRunner := runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"})
 
 		brew403, _ := writeFakeBrew(t, `echo "curl: (22) The requested URL returned error: 403" >&2; exit 1`)
 		brewUnknown, _ := writeFakeBrew(t, `echo "Error: Permission denied moving app bundle" >&2; exit 1`)
@@ -542,6 +552,8 @@ exit 1
 
 		o1 := adoptSingleCask(adoptCaskParams{
 			brew:        &providers.BrewEnv{Bin: brew403},
+			store:       store,
+			execRunner:  execRunner,
 			appSys:      sys,
 			target:      ui.AdoptTarget{AppName: "VendorApp", Cask: "vendor-app", Path: appPath, Outdated: true},
 			quitOpen:    true,
@@ -561,6 +573,8 @@ exit 1
 		reopened = nil
 		o2 := adoptSingleCask(adoptCaskParams{
 			brew:        &providers.BrewEnv{Bin: brewUnknown},
+			store:       store,
+			execRunner:  execRunner,
 			appSys:      sys,
 			target:      ui.AdoptTarget{AppName: "VendorApp", Cask: "vendor-app", Path: appPath, Outdated: true},
 			quitOpen:    true,
@@ -578,6 +592,7 @@ exit 1
 }
 
 func TestDeferredBatchCachedAndCmdAdoptParity(t *testing.T) {
+	isolatedCLIHome(t)
 	// 1. buildReportActions wires DetectRunningApps.
 	actions := buildReportActions(config.Default(), nil, nil, nil, nil, nil, nil)
 	if actions.DetectRunningApps == nil {

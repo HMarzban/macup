@@ -506,6 +506,8 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 	// Build final RunRecord cleanly in step order.
 	end := time.Now()
 	runRec := &state.RunRecord{
+		SecurityChecksEnabled: opts.Config.SecurityChecksEnabled(),
+
 		Version:       config.Version,
 		Start:         opts.RunStart,
 		End:           end,

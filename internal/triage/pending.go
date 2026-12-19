@@ -2,8 +2,7 @@ package triage
 
 import (
 	"fmt"
-	"sort"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,19 +27,24 @@ func FromPending(p *state.PendingStatus, rules *state.RuleSet, now time.Time) *P
 	if p == nil {
 		return pr
 	}
+	pr.Incomplete = p.Incomplete
+	pr.SecurityChecksEnabled = p.SecurityChecksEnabled
 	pr.PrefetchedCount = p.PrefetchedCount
 	pr.DeprecatedCount = p.DeprecatedCount
 
 	if len(p.Entries) > 0 {
 		for _, e := range p.Entries {
 			ruleTarget := e.Name
-			if e.Kind == KindMacOS && e.Version != "" {
+			if (e.Kind == KindMacOS || e.Kind == KindCLT) && strings.TrimSpace(e.Version) != "" {
 				ruleTarget = e.Version
 			}
 			keys := CanonicalRuleKeys(e.Kind, ruleTarget, e.AltCask)
 			snoozed, note, pol := CheckRule(rules, keys, e.Version, now)
 			disp := DispActionable
-			if snoozed {
+			blocked, isMDM, mismatch := brewRestrictions(e.RiskTags)
+			if blocked {
+				disp = DispBlocked
+			} else if snoozed {
 				disp = DispSnoozed
 			}
 			var kevIDs []string
@@ -49,7 +53,7 @@ func FromPending(p *state.PendingStatus, rules *state.RuleSet, now time.Time) *P
 			}
 			pr.Items = append(pr.Items, Item{
 				Disposition:           disp,
-				Kind:                  e.Kind,
+				Kind:                  state.ToASCIIPlain(e.Kind),
 				Name:                  state.ToASCIIPlain(e.Name),
 				AltCask:               state.ToASCIIPlain(e.AltCask),
 				OldVer:                state.ToASCIIPlain(e.OldVer),
@@ -61,15 +65,23 @@ func FromPending(p *state.PendingStatus, rules *state.RuleSet, now time.Time) *P
 				SnoozedByRule:         snoozed,
 				Policy:                pol,
 				Critical:              e.Critical,
-				Installable:           e.Installable,
+				Installable:           e.Installable && !blocked && !e.Pinned && !e.AdvisoryOnly,
+				MDMManaged:            isMDM,
+				BundleIDMismatch:      mismatch,
 				AdvisoryOnly:          e.AdvisoryOnly,
 				Pinned:                e.Pinned,
 				Cached:                e.Cached,
 				Major:                 e.Major,
 				Running:               e.Running,
+				RiskTier:              e.RiskTier,
+				RiskTags:              slices.Clone(e.RiskTags),
+				DependentsCount:       e.DependentsCount,
+				Restart:               e.Restart,
+				NeedsSudo:             e.NeedsSudo,
 				HasHighCVE:            e.HighCVE,
 				HasKEV:                e.HasKEV,
 				KEVCount:              e.KEVCount,
+				cachedKEVDigest:       state.ToASCIIPlain(e.KEVDigest),
 				CVECount:              e.CVECount,
 				ActivelyExploitedCVEs: kevIDs,
 				IsCLT:                 e.Kind == KindCLT,
@@ -78,6 +90,15 @@ func FromPending(p *state.PendingStatus, rules *state.RuleSet, now time.Time) *P
 		return pr
 	}
 
+	// Legacy counts synthesize rows. Reject implausible counts before doing
+	// arithmetic or allocating, even when the cache itself is only a few bytes.
+	const maxLegacyCount = 10000
+	for _, count := range []int{p.TotalPending, p.SparkleUpdates, p.MASUpdates, p.MacOSUpdates, p.CLTUpdates, p.DeprecatedCount} {
+		if count < 0 || count > maxLegacyCount {
+			pr.Incomplete = true
+			return pr
+		}
+	}
 	// Legacy v0/v1 PendingStatus fallback (zero Entries slice).
 	majorSet := make(map[string]bool, len(p.MajorBumps))
 	for _, m := range p.MajorBumps {
@@ -200,12 +221,10 @@ func FromPending(p *state.PendingStatus, rules *state.RuleSet, now time.Time) *P
 				reason = fmt.Sprintf("macOS security update (%d CVEs)", cveN)
 			}
 		}
-		verStr := strconv.Itoa(p.MacOSUpdates)
 		pr.Items = append(pr.Items, Item{
 			Disposition:           DispActionable,
 			Kind:                  KindMacOS,
 			Name:                  "macOS",
-			NewVer:                verStr,
 			Reason:                reason,
 			Critical:              true,
 			Installable:           true,
@@ -252,7 +271,6 @@ func FromPending(p *state.PendingStatus, rules *state.RuleSet, now time.Time) *P
 			Disposition: DispActionable,
 			Kind:        KindCLT,
 			Name:        "Command Line Tools",
-			NewVer:      strconv.Itoa(p.CLTUpdates),
 			Reason:      "CLT update available",
 			Installable: true,
 			IsCLT:       true,
@@ -274,7 +292,6 @@ func FromPending(p *state.PendingStatus, rules *state.RuleSet, now time.Time) *P
 			Disposition: DispActionable,
 			Kind:        KindDeprecated,
 			Name:        "homebrew",
-			NewVer:      strconv.Itoa(p.DeprecatedCount),
 			Reason:      "deprecated package",
 			Installable: false,
 		})
@@ -297,6 +314,33 @@ func FromPending(p *state.PendingStatus, rules *state.RuleSet, now time.Time) *P
 	}
 
 	return pr
+}
+
+// RemoveAppliedCasks removes installed targets from a cached projection. Keep
+// other versions and packages of a different kind, even with the same name.
+func (p *Projection) RemoveAppliedCasks(applied []state.Change) bool {
+	if len(applied) == 0 {
+		return false
+	}
+	targets := make(map[string]string, len(applied))
+	for _, change := range applied {
+		if change.Name != "" {
+			targets[strings.ToLower(change.Name)] = change.New
+		}
+	}
+	before := len(p.Items)
+	p.Items = slices.DeleteFunc(p.Items, func(it Item) bool {
+		version, found := targets[strings.ToLower(it.Name)]
+		if it.Kind != KindCask || !found || (it.NewVer != "" && it.NewVer != version) {
+			return false
+		}
+		// Legacy cask lists carry neither versions nor per-item cache flags.
+		if (it.Cached || it.NewVer == "") && p.PrefetchedCount > 0 {
+			p.PrefetchedCount--
+		}
+		return true
+	})
+	return len(p.Items) != before
 }
 
 // ToPendingStatus serializes a Projection into a backward-compatible PendingStatus
@@ -328,20 +372,13 @@ func (p *Projection) ToPendingStatus(opts PendingOpts) *state.PendingStatus {
 		return out
 	}
 
+	out.Incomplete = p.Incomplete
+	out.SecurityChecksEnabled = p.SecurityChecksEnabled
 	seenF := make(map[string]bool)
 	seenC := make(map[string]bool)
 	seenMaj := make(map[string]bool)
 	seenRun := make(map[string]bool)
 	extraPending := 0
-
-	// Also build Security from BOTH Actionable and SnoozedByRule items so un-snoozing
-	// in rules.json restores CVE/KEV IDs cleanly in <1ms without re-scanning.
-	secHighSeen := make(map[string]bool)
-	var secHigh []string
-	var secMacLatest string
-	secMacCVEs := 0
-	var secMacKEVs []string
-	secMacKEVSeen := make(map[string]bool)
 
 	for _, it := range p.Items {
 		if it.Disposition == DispBlocked || it.Disposition == DispDiagnostic {
@@ -355,47 +392,34 @@ func (p *Projection) ToPendingStatus(opts PendingOpts) *state.PendingStatus {
 		}
 
 		// Record structured v2 entry for Actionable and rule-snoozed items.
+		if it.Kind == KindOther && it.Name == "" {
+			it.Name = it.StepName
+		}
 		out.Entries = append(out.Entries, state.PendingEntry{
-			Kind:         it.Kind,
-			Name:         it.Name,
-			AltCask:      it.AltCask,
-			OldVer:       it.OldVer,
-			Version:      it.NewVer,
-			Reason:       it.Reason,
-			Critical:     it.Critical,
-			AdvisoryOnly: it.AdvisoryOnly,
-			Pinned:       it.Pinned,
-			Cached:       it.Cached,
-			Major:        it.Major,
-			Running:      it.Running,
-			Installable:  it.Installable,
-			HighCVE:      it.HasHighCVE,
-			HasKEV:       it.HasKEV,
-			KEVCount:     it.KEVCount,
-			CVECount:     it.CVECount,
+			Kind:            it.Kind,
+			Name:            it.Name,
+			AltCask:         it.AltCask,
+			OldVer:          it.OldVer,
+			Version:         it.NewVer,
+			Reason:          it.Reason,
+			Critical:        it.Critical,
+			AdvisoryOnly:    it.AdvisoryOnly,
+			Pinned:          it.Pinned,
+			Cached:          it.Cached,
+			Major:           it.Major,
+			Running:         it.Running,
+			RiskTier:        it.RiskTier,
+			RiskTags:        slices.Clone(it.RiskTags),
+			DependentsCount: it.DependentsCount,
+			Restart:         it.Restart,
+			NeedsSudo:       it.NeedsSudo,
+			Installable:     it.Installable,
+			HighCVE:         it.HasHighCVE,
+			HasKEV:          it.HasKEV,
+			KEVCount:        it.KEVCount,
+			KEVDigest:       it.kevDigest(),
+			CVECount:        it.CVECount,
 		})
-
-		if it.Kind == KindFormula && it.HasHighCVE && it.Name != "" {
-			k := NormalizeFormulaKey(it.Name)
-			if !secHighSeen[k] {
-				secHighSeen[k] = true
-				secHigh = append(secHigh, it.Name)
-			}
-		}
-		if it.Kind == KindMacOS && (it.HasKEV || it.CVECount > 0) {
-			if it.NewVer != "" && secMacLatest == "" {
-				secMacLatest = it.NewVer
-			}
-			if it.CVECount > secMacCVEs {
-				secMacCVEs = it.CVECount
-			}
-			for _, id := range it.ActivelyExploitedCVEs {
-				if id != "" && !secMacKEVSeen[id] {
-					secMacKEVSeen[id] = true
-					secMacKEVs = append(secMacKEVs, id)
-				}
-			}
-		}
 
 		if it.Disposition != DispActionable {
 			continue
@@ -459,22 +483,8 @@ func (p *Projection) ToPendingStatus(opts PendingOpts) *state.PendingStatus {
 		out.DeprecatedCount = p.DeprecatedCount
 	}
 
-	sort.Strings(secHigh)
-	if len(secHigh) > 20 {
-		secHigh = secHigh[:20]
-	}
-	if len(secMacKEVs) > 20 {
-		secMacKEVs = secMacKEVs[:20]
-	}
-	if len(secHigh) > 0 || len(secMacKEVs) > 0 || secMacCVEs > 0 {
-		out.Security = &state.PendingSecurity{
-			HighFormulae:  secHigh,
-			MacOSLatest:   secMacLatest,
-			MacOSCVECount: secMacCVEs,
-			MacOSKEVs:     secMacKEVs,
-		}
-	}
-
+	// Preserve snoozed advisories for live rule changes and fleet counts.
+	out.Security = p.pendingSecurity(true)
 	out.TotalPending = len(p.Actionable())
 	out.EstApplySec = len(out.OutdatedCasks)*5 + len(out.OutdatedFormulae)*3 + extraPending*5
 	if out.TotalPending > 0 && out.EstApplySec == 0 {

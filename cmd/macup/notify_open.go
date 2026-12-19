@@ -63,15 +63,15 @@ func recordPreferredTerminal(store *state.Store) {
 // stay consistent with Attention, status, and background daemon notifications.
 func buildRunNotification(rec *state.RunRecord, rules *state.RuleSet) automate.Notification {
 	if rec == nil {
-		return automate.Notification{Title: "macup", Subtitle: "Run complete", Body: "Click to view report", DeepLink: "macup://report"}
+		return automate.Notification{Title: "macup", Subtitle: "Run complete", Body: "See the run report", DeepLink: "macup://report"}
 	}
 	proj := triage.FromRun(rec, rules, time.Now())
 	act := proj.Actionable()
 	secHigh, macosKEV, _, highFormulae, _, _ := proj.SecurityCounts()
 
 	dur := ui.FormatDur(rec.DurationSec)
-	subtitle := "All packages up to date · " + dur
-	body := "Click to view report"
+	subtitle := "Run complete · " + dur
+	body := "See the run report"
 	deepLink := "macup://report"
 
 	reviewCount := len(act)
@@ -95,9 +95,9 @@ func buildRunNotification(rec *state.RunRecord, rules *state.RuleSet) automate.N
 		}
 		first := strings.TrimSpace(rec.Failures[0])
 		if first != "" {
-			body = first + " · Click to inspect"
+			body = first
 		} else {
-			body = "Click to inspect failed steps"
+			body = "See failed steps in Attention"
 		}
 		deepLink = "macup://attention"
 	case macosKEV > 0:
@@ -106,7 +106,7 @@ func buildRunNotification(rec *state.RunRecord, rules *state.RuleSet) automate.N
 			lbl = "KEV alert"
 		}
 		subtitle = fmt.Sprintf("%d macOS %s · %s", macosKEV, lbl, dur)
-		body = "Actively exploited macOS CVE(s) · Click to open Attention tab"
+		body = "Actively exploited macOS vulnerabilities"
 		deepLink = "macup://attention"
 	case secHigh > 0:
 		lbl := "security fixes"
@@ -119,9 +119,9 @@ func buildRunNotification(rec *state.RunRecord, rules *state.RuleSet) automate.N
 			if len(shown) > 3 {
 				shown = shown[:3]
 			}
-			body = strings.Join(shown, ", ") + " · Click to open Attention tab"
+			body = strings.Join(shown, ", ")
 		} else {
-			body = "Click to open Attention tab"
+			body = "See the Attention tab"
 		}
 		deepLink = "macup://attention"
 	case reviewCount > 0:
@@ -132,11 +132,20 @@ func buildRunNotification(rec *state.RunRecord, rules *state.RuleSet) automate.N
 		} else {
 			subtitle = fmt.Sprintf("%d items need review · %s", reviewCount, dur)
 		}
-		body = "Click to open Attention tab"
+		body = "See the Attention tab"
 		deepLink = "macup://attention"
+	case proj.Incomplete:
+		subtitle = "Run incomplete · " + dur
+		if rec.Result == "interrupted" {
+			subtitle = "Run interrupted · " + dur
+		} else if !triage.CheckIncomplete(rec) {
+			subtitle = "Selected steps complete · " + dur
+		}
+		if rec.TotalChanges > 0 {
+			body = fmt.Sprintf("%d updated · See the run report", rec.TotalChanges)
+		}
 	case rec.TotalChanges > 0:
 		subtitle = fmt.Sprintf("%d updated · %s", rec.TotalChanges, dur)
-		body = "All packages up to date · Click to view report"
 	}
 
 	return automate.Notification{
@@ -216,7 +225,7 @@ func cmdNotify(ctx context.Context, cfg *config.Config, store *state.Store, r ru
 		n := automate.Notification{
 			Title:    "macup",
 			Subtitle: "Notifications ready",
-			Body:     "Test banner from macup — click to open your report",
+			Body:     "Test banner from macup",
 			DeepLink: "macup://report",
 		}
 		usedApp, err := automate.SendRichNotification(ctx, r, n, ncfg)
@@ -224,7 +233,7 @@ func cmdNotify(ctx context.Context, cfg *config.Config, store *state.Store, r ru
 			fmt.Fprintf(os.Stderr, "macup notify --test: %v\n", err)
 			return 1
 		}
-		summary := "sent test banner via macup.app (click to open report)"
+		summary := "Sent test banner via macup.app. Banners open the latest alert."
 		delivery := "macup.app"
 		warn := false
 		if !usedApp {
@@ -290,11 +299,12 @@ func printNotifyResult(cfg *config.Config, fl cliFlags, res notifyResult) int {
 	shortApp := ui.SanitizeText(state.ShortPath(res.appPath), ascii)
 	safeSummary := ui.SanitizeText(res.summary, ascii)
 	safeTerm := ui.SanitizeText(termName, ascii)
+	routes := []string{"macup://attention", "macup://report", "macup://rollback", "macup://autopilot", "macup://plan", "macup://check"}
 	if ascii {
 		fmt.Printf("%s: %s\n", ui.SanitizeText(res.title, true), safeSummary)
 		fmt.Printf("  App bundle : %s\n", shortApp)
 		fmt.Printf("  Terminal   : %s\n", safeTerm)
-		fmt.Printf("  Deeplinks  : macup://attention, macup://report, macup://rollback, macup://autopilot\n")
+		fmt.Printf("  Deeplinks  : %s\n", strings.Join(routes, ", "))
 		return 0
 	}
 	cols := termWidth()
@@ -312,7 +322,8 @@ func printNotifyResult(cfg *config.Config, fl cliFlags, res notifyResult) int {
 		gs.Render(g) + " " + theme.Bold.Render(safeSummary),
 		theme.Dim.Render("App bundle  ") + theme.Cyan.Render(shortApp),
 		theme.Dim.Render("Terminal    ") + safeTerm,
-		theme.Dim.Render("Deeplinks   ") + theme.Cyan.Render(strings.Join([]string{"macup://attention", "macup://report", "macup://rollback"}, sep)),
+		theme.Dim.Render("Deeplinks   ") + theme.Cyan.Render(strings.Join(routes[:3], sep)),
+		"            " + theme.Cyan.Render(strings.Join(routes[3:], sep)),
 	}
 	if !res.isTest {
 		lines = append(lines, "", theme.Dim.Render("Send a test alert: ")+theme.Cyan.Render("macup notify --test"))

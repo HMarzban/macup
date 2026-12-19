@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
@@ -190,6 +191,7 @@ func TestClaudeStepDoesNotFalsePositiveOnFailedNpmInstall(t *testing.T) {
 	_ = os.WriteFile(claudeBin, []byte("#!/bin/sh\n"), 0o755)
 
 	brew := &BrewEnv{Bin: "/fake/brew", Prefix: tmp, NPM: npmBin, Node: "/fake/node", Claude: claudeBin}
+	installAttempted := false
 	r := &ecoMockRunner{allFound: true, runFn: func(spec runner.CmdSpec) runner.Result {
 		cmd := spec.Name + " " + strings.Join(spec.Args, " ")
 		switch {
@@ -197,10 +199,11 @@ func TestClaudeStepDoesNotFalsePositiveOnFailedNpmInstall(t *testing.T) {
 			return runner.Result{ExitCode: 1}
 		case strings.Contains(cmd, "--version"):
 			// Old working binary stays on 2.1.331 even after npm install fails!
-			return runner.Result{Output: "2.1.331 (Claude Code)\n", ExitCode: 0}
+			return runner.Result{Output: "2.1.331 (Claude Code)\n", Stdout: "2.1.331 (Claude Code)\n", ExitCode: 0}
 		case strings.Contains(cmd, "view @anthropic-ai/claude-code version"):
-			return runner.Result{Output: "2.1.332\n", ExitCode: 0}
+			return runner.Result{Output: "2.1.332\n", Stdout: "2.1.332\n", ExitCode: 0}
 		case strings.Contains(cmd, "install -g"):
+			installAttempted = true
 			return runner.Result{Output: "npm ERR! EACCES\n", ExitCode: 1}
 		default:
 			return runner.Result{ExitCode: 0}
@@ -214,6 +217,9 @@ func TestClaudeStepDoesNotFalsePositiveOnFailedNpmInstall(t *testing.T) {
 		Feeds:  offlineFeeds,
 		Config: testIsolatedConfig(t),
 	})
+	if !installAttempted {
+		t.Fatal("expected to exercise the failed npm install")
+	}
 	if rec.Steps[0].Status != state.StatusWarn {
 		t.Fatalf("expected warn on failed claude npm install (not false-positive ok), got %s (%q)", rec.Steps[0].Status, rec.Steps[0].Summary)
 	}
@@ -245,5 +251,73 @@ func TestCustomTOMLStep(t *testing.T) {
 	}
 	if len(rec.Steps[0].Changes) != 1 || rec.Steps[0].Changes[0].Display != "1.0.0 -> 2.0.0" {
 		t.Fatalf("expected custom step change 1.0.0 -> 2.0.0, got %+v", rec.Steps[0].Changes)
+	}
+}
+
+func TestCurrentPlanFingerprintSkipsSymlinkedProtectedAppDirs(t *testing.T) {
+	base := t.TempDir()
+	realHome := filepath.Join(base, "real-home")
+	linkHome := filepath.Join(base, "link-home")
+	desktop := filepath.Join(realHome, "Desktop")
+	docs := filepath.Join(realHome, "Documents")
+	for _, d := range []string{desktop, docs} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	future := time.Now().Add(24 * time.Hour).Truncate(time.Second)
+	for _, d := range []string{desktop, docs} {
+		if err := os.Chtimes(d, future, future); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+	symDesktop := filepath.Join(base, "sym-appdir")
+	if err := os.Symlink(filepath.Join(linkHome, "Desktop"), symDesktop); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(realHome, "Documents"), filepath.Join(realHome, "Applications")); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", linkHome)
+	t.Setenv("HOMEBREW_CASK_OPTS", "--appdir="+symDesktop)
+	fp := CurrentPlanFingerprint(config.Default(), nil)
+	if fp.AppsMtimeUnix == future.UnixNano() {
+		t.Fatalf("CurrentPlanFingerprint followed symlinked appdir into Desktop: %+v", fp)
+	}
+	if fp.UserAppsMtimeUnix != 0 {
+		t.Fatalf("CurrentPlanFingerprint followed symlinked ~/Applications into Documents: %+v", fp)
+	}
+}
+
+func TestMacOSStepDoesNotReportUpToDateOnTimedOutOrStalledOutput(t *testing.T) {
+	for _, mode := range []string{"timeout", "stall"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := testIsolatedConfig(t)
+			cfg.ReportMacOS = true
+			cfg.CheckSecurityAdvisories = false
+			r := &mockStepRunner{fn: func(spec runner.CmdSpec) runner.Result {
+				if spec.Name == "/usr/sbin/softwareupdate" {
+					return runner.Result{
+						Output:   "Software Update Tool\nNo new software available.\n",
+						TimedOut: mode == "timeout",
+						Stalled:  mode == "stall",
+					}
+				}
+				return runner.Result{}
+			}}
+			rec := engine.Execute(t.Context(), engine.Options{
+				Steps:  []*engine.Step{macOSStep(cfg, true)},
+				Runner: r,
+				Config: cfg,
+			})
+			step := rec.Steps[0]
+			if !step.Incomplete || step.Status != state.StatusWarn || step.Summary != "couldn't check" {
+				t.Fatalf("mode=%s reported false up-to-date: status=%s incomplete=%v summary=%q", mode, step.Status, step.Incomplete, step.Summary)
+			}
+		})
 	}
 }

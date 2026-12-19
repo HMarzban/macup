@@ -106,8 +106,34 @@ func TestBuildRunNotificationUXAndDeepLinks(t *testing.T) {
 	rules := state.NewRuleSet()
 	rules.SetSnooze(state.SnoozeRule{Key: state.RuleKey("macos", "26.4.1"), IgnoreVersion: "26.4.1"})
 	nSnoozed := buildRunNotification(secRec, rules)
-	if nSnoozed.DeepLink != "macup://report" {
+	if nSnoozed.DeepLink != "macup://report" || !strings.Contains(nSnoozed.Subtitle, "Run complete") {
 		t.Errorf("expected snoozed KEV to suppress attention notification, got %+v", nSnoozed)
+	}
+}
+
+func TestRunNotificationCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rec  state.RunRecord
+		want string
+	}{
+		{"interrupted", state.RunRecord{Result: "interrupted"}, "Run interrupted"},
+		{"filtered", state.RunRecord{SelectedSteps: 1, TotalSteps: 3}, "Selected steps complete"},
+		{"incomplete advisory", state.RunRecord{Steps: []state.StepRecord{{ID: "macos-updates", Incomplete: true}}}, "Run incomplete"},
+		{"filtered missing results", state.RunRecord{SelectedSteps: 1, TotalSteps: 3, Steps: []state.StepRecord{{Incomplete: true}}}, "Run incomplete"},
+		{"incomplete after changes", state.RunRecord{TotalChanges: 3, Steps: []state.StepRecord{{Incomplete: true}}}, "Run incomplete"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.rec.DurationSec = 22
+			n := buildRunNotification(&tc.rec, nil)
+			wantBody := "See the run report"
+			if tc.rec.TotalChanges > 0 {
+				wantBody = "3 updated · " + wantBody
+			}
+			if !strings.Contains(n.Subtitle, tc.want) || n.DeepLink != "macup://report" || n.Body != wantBody {
+				t.Errorf("unexpected notification for partial coverage: %+v", n)
+			}
+		})
 	}
 }
 

@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -453,7 +454,24 @@ func TestMacOSUpdatesSafeModeSudo(t *testing.T) {
 	if builtSafe.NeedsSudo {
 		t.Fatal("BuildStepsForMode(safeMode=true) must produce macos-updates with NeedsSudo=false")
 	}
+	// Match the mock's "up to date" result without consulting the live advisory feed.
+	version := fallbackStr(currentMacOSFullVersion(), "26.0")
+	body, err := json.Marshal(sofaV2Feed{OSVersions: []sofaOSVersion{{
+		Latest:           sofaRelease{ProductVersion: version},
+		SecurityReleases: []sofaSecurityRelease{{ProductVersion: version}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := feedTestClient(t, defaultSOFAFeedURL, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(body)
+	})
+	feeds := runner.NewFeedClient(runner.FeedClientOptions{HTTPClient: client, ReadOnly: true})
+	defer feeds.CloseIdleConnections()
 	r := fnRunner("", "", func(spec runner.CmdSpec) runner.Result {
+		if spec.Name == "/usr/bin/sw_vers" {
+			return runner.Result{Output: version}
+		}
 		if spec.Name == "/usr/sbin/softwareupdate" {
 			return runner.Result{Output: "Software Update Tool\nNo new software available.\n"}
 		}
@@ -462,12 +480,20 @@ func TestMacOSUpdatesSafeModeSudo(t *testing.T) {
 	rec := engine.Execute(context.Background(), engine.Options{
 		Steps:       []*engine.Step{builtSafe},
 		Runner:      r,
+		Feeds:       feeds,
 		Config:      cfg,
 		SafeMode:    true,
 		MinAutonomy: engine.AutonomySafe,
 	})
-	if rec.Steps[0].Status != state.StatusOK {
+	if rec.Steps[0].Status != state.StatusOK || rec.Steps[0].Incomplete {
 		t.Fatalf("macos-updates in SafeMode with InstallMacOSCLT=true must run read-only check, got status=%s summary=%q", rec.Steps[0].Status, rec.Steps[0].Summary)
+	}
+	calls := r.recordedSpecs()
+	if len(calls) == 2 && calls[1].Name == "/usr/bin/sw_vers" && slices.Equal(calls[1].Args, []string{"-productVersion"}) {
+		calls = calls[:1]
+	}
+	if len(calls) != 1 || calls[0].Name != "/usr/sbin/softwareupdate" || !slices.Equal(calls[0].Args, []string{"-l"}) {
+		t.Fatalf("expected only softwareupdate -l and optional version lookup, got %+v", calls)
 	}
 
 	activeInt, _ := BuildStepsForMode(context.Background(), cfg, &ecoMockRunner{}, nil, false)
@@ -583,7 +609,7 @@ func TestClaudeCodeThreeWayPrecedence(t *testing.T) {
 		st := findStepByID(t, active, "claude-code")
 
 		dryR := fnRunner("claude", nativeBin, func(spec runner.CmdSpec) runner.Result {
-			return runner.Result{Output: "2.0.1 (Claude Code)\n"}
+			return runner.Result{Output: "2.0.1 (Claude Code)\n", Stdout: "2.0.1 (Claude Code)\n"}
 		})
 		drySR := execStep(t, st, dryR, true)
 		if drySR.Status != state.StatusOK || !strings.Contains(drySR.Summary, "2.0.1 (dry-run)") {
@@ -597,9 +623,9 @@ func TestClaudeCodeThreeWayPrecedence(t *testing.T) {
 				return runner.Result{Output: "Updated to 2.0.2\n"}
 			}
 			if updated {
-				return runner.Result{Output: "2.0.2 (Claude Code)\n"}
+				return runner.Result{Output: "2.0.2 (Claude Code)\n", Stdout: "2.0.2 (Claude Code)\n"}
 			}
-			return runner.Result{Output: "2.0.1 (Claude Code)\n"}
+			return runner.Result{Output: "2.0.1 (Claude Code)\n", Stdout: "2.0.1 (Claude Code)\n"}
 		})
 		liveSR := execStep(t, st, liveR, false)
 		if liveSR.Status != state.StatusOK || len(liveSR.Changes) != 1 || liveSR.Changes[0].Display != "2.0.1 -> 2.0.2" {
@@ -627,7 +653,7 @@ func TestClaudeCodeThreeWayPrecedence(t *testing.T) {
 		// 1. All 3 present -> Brew Cask wins!
 		caskR := fnRunner("claude", nativeBin, func(spec runner.CmdSpec) runner.Result {
 			if spec.Name == brewClaude && reflect.DeepEqual(spec.Args, []string{"--version"}) {
-				return runner.Result{Output: "2.1.0 (Claude Code)\n"}
+				return runner.Result{Output: "2.1.0 (Claude Code)\n", Stdout: "2.1.0 (Claude Code)\n"}
 			}
 			t.Errorf("Brew Cask precedence must not invoke %s %v", spec.Name, spec.Args)
 			return runner.Result{ExitCode: 1}
@@ -649,11 +675,14 @@ func TestClaudeCodeThreeWayPrecedence(t *testing.T) {
 			switch {
 			case spec.Name == brewClaude && reflect.DeepEqual(spec.Args, []string{"--version"}):
 				if npmInstalled {
-					return runner.Result{Output: "2.2.0 (Claude Code)\n"}
+					return runner.Result{Output: "2.2.0 (Claude Code)\n", Stdout: "2.2.0 (Claude Code)\n"}
 				}
-				return runner.Result{Output: "2.1.0 (Claude Code)\n"}
+				return runner.Result{Output: "2.1.0 (Claude Code)\n", Stdout: "2.1.0 (Claude Code)\n"}
 			case spec.Name == brewNPM && len(spec.Args) >= 1 && spec.Args[0] == "view":
-				return runner.Result{Output: "2.2.0\n"}
+				if !spec.SeparateStreams {
+					t.Error("npm view must separate version output from diagnostics")
+				}
+				return runner.Result{Output: "2.2.0\n", Stdout: "2.2.0\n"}
 			case spec.Name == brewNPM && len(spec.Args) >= 1 && spec.Args[0] == "install":
 				npmInstalled = true
 				return runner.Result{}
@@ -678,9 +707,9 @@ func TestClaudeCodeThreeWayPrecedence(t *testing.T) {
 			}
 			if spec.Name == nativeBin && reflect.DeepEqual(spec.Args, []string{"--version"}) {
 				if nativeRan {
-					return runner.Result{Output: "2.3.0 (Claude Code)\n"}
+					return runner.Result{Output: "2.3.0 (Claude Code)\n", Stdout: "2.3.0 (Claude Code)\n"}
 				}
-				return runner.Result{Output: "2.2.0 (Claude Code)\n"}
+				return runner.Result{Output: "2.2.0 (Claude Code)\n", Stdout: "2.2.0 (Claude Code)\n"}
 			}
 			t.Errorf("Native fallback must not invoke %s %v", spec.Name, spec.Args)
 			return runner.Result{ExitCode: 1}

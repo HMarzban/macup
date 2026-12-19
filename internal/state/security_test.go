@@ -79,3 +79,25 @@ func TestPruneExpiredRollbacksRejectsSymlinkEscape(t *testing.T) {
 		t.Fatalf("PruneExpiredRollbacks followed symlink and deleted outside file: %v", err)
 	}
 }
+
+func TestNumericDowngradesRequireReview(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"0.1.8", "0.1.2"}, {"1.2.5", "1.2.4"}, {"1.2.5.9", "1.2.5"},
+		{"2026.10", "2026.9"}, {"20261201.2", "20251101.3"},
+	} {
+		if got := ClassifyVersionBump(pair[0], pair[1]); got != BumpUnknown {
+			t.Errorf("%s -> %s: got %s for downgrade", pair[0], pair[1], got)
+		}
+		for _, kind := range []string{"formula", "cask"} {
+			for _, policy := range []AutoPolicy{PolicyDefault, PolicyAlwaysAuto} {
+				r := AssessRisk(RiskInput{
+					Name: "tool", Kind: kind, OldVer: pair[0], NewVer: pair[1],
+					PolicyOverride: policy, SafeCask: true, AutoApplyMajor: true,
+				})
+				if r.SafeForAuto || r.Tier == RiskLow {
+					t.Errorf("%s %s %s -> %s: unsafe risk decision %+v", kind, policy, pair[0], pair[1], r)
+				}
+			}
+		}
+	}
+}

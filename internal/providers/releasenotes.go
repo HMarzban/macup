@@ -18,17 +18,16 @@ import (
 )
 
 const (
-	notesCacheTTL             = 24 * time.Hour
-	notesCachePruneAge        = 7 * 24 * time.Hour
-	notesCacheMaxItems        = 100
-	notesCacheMaxBytes        = 2 * 1024 * 1024
-	notesMaxEntries           = 5
-	notesAtomMaxWire          = 512 * 1024
-	notesAtomMaxDec           = 1 * 1024 * 1024
-	notesHTMLMaxWire          = 256 * 1024
-	notesHTMLMaxDec           = 256 * 1024
-	notesHTTPTimeout          = 8 * time.Second
-	defaultNotesGitHubBaseURL = "https://github.com"
+	notesCacheTTL      = 24 * time.Hour
+	notesCachePruneAge = 7 * 24 * time.Hour
+	notesCacheMaxItems = 100
+	notesCacheMaxBytes = 2 * 1024 * 1024
+	notesMaxEntries    = 5
+	notesAtomMaxWire   = 512 * 1024
+	notesAtomMaxDec    = 1 * 1024 * 1024
+	notesHTMLMaxWire   = 256 * 1024
+	notesHTMLMaxDec    = 256 * 1024
+	notesHTTPTimeout   = 8 * time.Second
 )
 
 var githubReservedOwners = map[string]bool{
@@ -203,13 +202,12 @@ func FetchReleaseNotes(ctx context.Context, cfg *config.Config, req state.Releas
 		Timeout:   notesHTTPTimeout,
 	})
 	defer feeds.CloseIdleConnections()
-	return fetchReleaseNotesWithClient(ctx, feeds, defaultNotesGitHubBaseURL, req)
+	return fetchReleaseNotesWithClient(ctx, feeds, req)
 }
 
 func fetchReleaseNotesWithClient(
 	ctx context.Context,
 	feeds *runner.FeedClient,
-	githubBaseURL string,
 	req state.ReleaseNoteRequest,
 ) state.ReleaseNoteResult {
 	if err := ctx.Err(); err != nil {
@@ -223,12 +221,6 @@ func fetchReleaseNotesWithClient(
 		})
 		defer feeds.CloseIdleConnections()
 	}
-	if githubBaseURL == "" {
-		githubBaseURL = defaultNotesGitHubBaseURL
-	}
-
-	cat := LoadBrew7Catalog()
-
 	// Source A: Sparkle release notes link or on-demand appcast inline description.
 	sparkleOffline := false
 	if req.ReleaseNotesURL != "" || req.FeedURL != "" {
@@ -246,32 +238,22 @@ func fetchReleaseNotesWithClient(
 	}
 
 	// Source B: GitHub releases.atom (zero 60 req/hr REST API rate limit).
-	owner, repo, homepage := resolveReleaseGitHubRepo(req, cat)
+	owner, repo, homepage := resolveReleaseGitHubRepo(req, LoadBrew7Catalog())
+	releasesURL := ""
 	if owner != "" && repo != "" {
-		res := fetchGitHubAtomReleaseNotes(ctx, feeds, githubBaseURL, owner, repo, req, homepage)
+		res := fetchGitHubAtomReleaseNotes(ctx, feeds, owner, repo, req, homepage)
 		if res.Status == state.NotesStatusOK || res.Status == state.NotesStatusOffline {
 			return res
 		}
 		if ctx.Err() != nil {
 			return state.ReleaseNoteResult{Status: state.NotesStatusError, Err: ctx.Err().Error()}
 		}
-		if homepage == "" {
-			homepage = fmt.Sprintf("https://github.com/%s/%s/releases", owner, repo)
-		}
+		releasesURL = fmt.Sprintf("https://github.com/%s/%s/releases", owner, repo)
+		homepage = fallbackStr(homepage, releasesURL)
 	}
 
-	// Source D: Graceful fallback link.
 	changelogURL := ""
-	for _, cand := range []string{
-		func() string {
-			if owner != "" && repo != "" {
-				return fmt.Sprintf("https://github.com/%s/%s/releases", owner, repo)
-			}
-			return ""
-		}(),
-		req.ReleaseNotesURL,
-		homepage,
-	} {
+	for _, cand := range []string{releasesURL, req.ReleaseNotesURL, homepage} {
 		if safe, ok := state.ValidatePublicHTTPSURL(cand); ok {
 			changelogURL = safe
 			break
@@ -348,12 +330,15 @@ func fetchSparkleReleaseNotes(ctx context.Context, feeds *runner.FeedClient, req
 	items := parseSparkleItemsBounded(resp.Body)
 	var entries []state.ReleaseEntry
 	var fallbackLink string
+	total := 0
+	truncated := false
+	versionless := req.NewVersion == "" || strings.EqualFold(req.NewVersion, "latest")
+	allowPre := isPrereleaseVersion(req.NewVersion)
 	for _, it := range items {
-		ver := it.resolvedVersion()
-		if ver == "" || (!isPrereleaseVersion(req.NewVersion) && isPrereleaseVersion(ver)) {
+		ver := state.SanitizeSingleLine(it.resolvedVersion())
+		if ver == "" || (!allowPre && isPrereleaseVersion(ver)) {
 			continue
 		}
-		versionless := req.NewVersion == "" || strings.EqualFold(req.NewVersion, "latest")
 		if !versionless {
 			if req.OldVersion != "" {
 				if CompareSemver(ver, req.OldVersion) <= 0 || CompareSemver(ver, req.NewVersion) > 0 {
@@ -363,26 +348,25 @@ func fetchSparkleReleaseNotes(ctx context.Context, feeds *runner.FeedClient, req
 				continue
 			}
 		}
+		link, _ := state.ValidatePublicHTTPSURL(pickPreferredSparkleText(it.NotesLinks))
 		if fallbackLink == "" {
-			if link := pickPreferredSparkleText(it.NotesLinks); link != "" {
-				if safe, ok := state.ValidatePublicHTTPSURL(link); ok {
-					fallbackLink = safe
-				}
-			}
+			fallbackLink = link
 		}
 		if desc := pickPreferredSparkleText(it.Descriptions); desc != "" {
-			plain, _ := HTMLToPlainText(desc, false)
+			plain, cut := HTMLToPlainText(desc, false)
 			if plain != "" {
+				total++
+				if total > notesMaxEntries {
+					continue
+				}
+				truncated = truncated || cut
 				entries = append(entries, state.ReleaseEntry{
 					Tag:   ver,
 					Title: fallbackStr(state.SanitizeSingleLine(it.Title), ver),
-					URL:   fallbackLink,
+					URL:   link,
 					Body:  plain,
 				})
 			}
-		}
-		if len(entries) >= notesMaxEntries {
-			break
 		}
 	}
 	if len(entries) > 0 {
@@ -391,7 +375,8 @@ func fetchSparkleReleaseNotes(ctx context.Context, feeds *runner.FeedClient, req
 			Source:       state.NotesSourceSparkleInline,
 			SourceLabel:  "Sparkle Appcast",
 			Entries:      entries,
-			TotalMatched: len(entries),
+			TotalMatched: total,
+			Truncated:    truncated || total > notesMaxEntries,
 			ChangelogURL: fallbackStr(fallbackLink, safeFeed),
 		}, true
 	}
@@ -402,13 +387,15 @@ func fetchSparkleReleaseNotes(ctx context.Context, feeds *runner.FeedClient, req
 }
 
 func fetchSparkleNotesLink(ctx context.Context, feeds *runner.FeedClient, safeURL string, req state.ReleaseNoteRequest) (state.ReleaseNoteResult, bool) {
-	sum := sha256.Sum256([]byte(safeURL))
+	// Apps often reuse one URL for successive versions. A cached entry
+	// carries the requested app's title and version, not just the body.
+	sum := sha256.Sum256([]byte(safeURL + "\x00" + req.Name + "\x00" + req.NewVersion))
 	cacheKey := "sparkle:" + hex.EncodeToString(sum[:8])
 	now := feeds.Now()
 	stateDir := feeds.StateDir()
 
-	cached, hasCached := loadNotesCacheEntry(stateDir, cacheKey)
-	if hasCached && now.Sub(cached.FetchedAt) < notesCacheTTL && len(cached.Entries) > 0 {
+	cached, hasCached := loadNotesCacheEntry(stateDir, cacheKey, now)
+	cachedResult := func(stale bool) state.ReleaseNoteResult {
 		return state.ReleaseNoteResult{
 			Status:       state.NotesStatusOK,
 			Source:       state.NotesSourceSparkleLink,
@@ -417,7 +404,12 @@ func fetchSparkleNotesLink(ctx context.Context, feeds *runner.FeedClient, safeUR
 			TotalMatched: len(cached.Entries),
 			ChangelogURL: safeURL,
 			FromCache:    true,
-		}, true
+			Truncated:    cached.Truncated,
+			StaleOffline: stale,
+		}
+	}
+	if hasCached && now.Sub(cached.FetchedAt) < notesCacheTTL {
+		return cachedResult(false), true
 	}
 
 	getReq := runner.BoundedGetRequest{
@@ -433,46 +425,26 @@ func fetchSparkleNotesLink(ctx context.Context, feeds *runner.FeedClient, safeUR
 			return nil
 		},
 	}
-	if hasCached && cached.ETag != "" && len(cached.Entries) > 0 {
+	if hasCached && cached.ETag != "" {
 		getReq.IfNoneMatch = cached.ETag
 	}
 
 	resp, err := feeds.GetBounded(ctx, getReq)
 	if err != nil {
-		if resp.StatusCode == 0 {
-			if hasCached && len(cached.Entries) > 0 {
-				return state.ReleaseNoteResult{
-					Status:       state.NotesStatusOK,
-					Source:       state.NotesSourceSparkleLink,
-					SourceLabel:  "Sparkle Release Notes",
-					Entries:      cached.Entries,
-					TotalMatched: len(cached.Entries),
-					ChangelogURL: safeURL,
-					FromCache:    true,
-					StaleOffline: true,
-				}, true
+		if ctx.Err() == nil && (resp.StatusCode == 0 || resp.StatusCode >= 500) {
+			if hasCached {
+				return cachedResult(true), true
 			}
-			if ctx.Err() == nil {
-				return state.ReleaseNoteResult{Status: state.NotesStatusOffline}, true
-			}
+			return state.ReleaseNoteResult{Status: state.NotesStatusOffline}, true
 		}
 		return state.ReleaseNoteResult{}, false
 	}
-
-	if resp.NotModified && hasCached && len(cached.Entries) > 0 {
+	if resp.NotModified && getReq.IfNoneMatch != "" {
 		cached.FetchedAt = now
 		if ctx.Err() == nil && !feeds.ReadOnly() {
 			saveNotesCacheEntry(stateDir, cacheKey, cached, now)
 		}
-		return state.ReleaseNoteResult{
-			Status:       state.NotesStatusOK,
-			Source:       state.NotesSourceSparkleLink,
-			SourceLabel:  "Sparkle Release Notes",
-			Entries:      cached.Entries,
-			TotalMatched: len(cached.Entries),
-			ChangelogURL: safeURL,
-			FromCache:    true,
-		}, true
+		return cachedResult(false), true
 	}
 	if len(resp.Body) == 0 {
 		return state.ReleaseNoteResult{}, false
@@ -494,6 +466,7 @@ func fetchSparkleNotesLink(ctx context.Context, feeds *runner.FeedClient, safeUR
 			ETag:      resp.ETag,
 			FetchedAt: now,
 			Entries:   entries,
+			Truncated: resp.Truncated || textTrunc,
 		}, now)
 	}
 	return state.ReleaseNoteResult{
@@ -510,18 +483,18 @@ func fetchSparkleNotesLink(ctx context.Context, feeds *runner.FeedClient, safeUR
 func fetchGitHubAtomReleaseNotes(
 	ctx context.Context,
 	feeds *runner.FeedClient,
-	githubBaseURL, owner, repo string,
+	owner, repo string,
 	req state.ReleaseNoteRequest,
 	homepage string,
 ) state.ReleaseNoteResult {
-	atomURL := fmt.Sprintf("%s/%s/%s/releases.atom", strings.TrimRight(githubBaseURL, "/"), owner, repo)
 	relPage := fmt.Sprintf("https://github.com/%s/%s/releases", owner, repo)
+	atomURL := relPage + ".atom"
 	cacheKey := "atom:" + strings.ToLower(owner+"/"+repo)
 	now := feeds.Now()
 	stateDir := feeds.StateDir()
 
-	cached, hasCached := loadNotesCacheEntry(stateDir, cacheKey)
-	if hasCached && now.Sub(cached.FetchedAt) < notesCacheTTL && len(cached.Entries) > 0 {
+	cached, hasCached := loadNotesCacheEntry(stateDir, cacheKey, now)
+	if hasCached && now.Sub(cached.FetchedAt) < notesCacheTTL {
 		return buildAtomResult(owner, repo, cached.Entries, req, homepage, relPage, true, false)
 	}
 
@@ -530,17 +503,17 @@ func fetchGitHubAtomReleaseNotes(
 		MaxWireBytes:    notesAtomMaxWire,
 		MaxDecodedBytes: notesAtomMaxDec,
 	}
-	if hasCached && cached.ETag != "" && len(cached.Entries) > 0 {
+	if hasCached && cached.ETag != "" {
 		getReq.IfNoneMatch = cached.ETag
 	}
 
 	resp, err := feeds.GetBounded(ctx, getReq)
 	if err != nil {
-		if hasCached && len(cached.Entries) > 0 {
-			return buildAtomResult(owner, repo, cached.Entries, req, homepage, relPage, true, true)
-		}
 		if ctx.Err() != nil {
 			return state.ReleaseNoteResult{Status: state.NotesStatusError, Err: ctx.Err().Error()}
+		}
+		if hasCached && (resp.StatusCode == 0 || resp.StatusCode >= 500) {
+			return buildAtomResult(owner, repo, cached.Entries, req, homepage, relPage, true, true)
 		}
 		if resp.StatusCode == 0 {
 			return state.ReleaseNoteResult{
@@ -556,7 +529,7 @@ func fetchGitHubAtomReleaseNotes(
 		return state.ReleaseNoteResult{Status: state.NotesStatusFallback}
 	}
 
-	if resp.NotModified && hasCached && len(cached.Entries) > 0 {
+	if resp.NotModified && getReq.IfNoneMatch != "" {
 		cached.FetchedAt = now
 		if ctx.Err() == nil && !feeds.ReadOnly() {
 			saveNotesCacheEntry(stateDir, cacheKey, cached, now)

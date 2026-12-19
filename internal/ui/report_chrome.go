@@ -373,8 +373,8 @@ func (m ReportModel) renderBottomBar(w int) string {
 			hints = append(hints, kh("↑/↓", "scroll"))
 		}
 		hints = append(hints, kha("Enter", "inspect"))
-		if m.digest.CachedReadyCount >= 2 {
-			hints = append(hints, kha("U", fmt.Sprintf("apply %d", m.digest.CachedReadyCount)))
+		if n := m.batchReadyCount(); n >= 2 {
+			hints = append(hints, kha("U", fmt.Sprintf("apply %d", n)))
 		}
 		for _, it := range m.visibleAttentionItems() {
 			if it.canDirectUpgrade() && !it.Snoozed {
@@ -458,8 +458,8 @@ func (m ReportModel) renderBottomBar(w int) string {
 						return
 					}
 					batchInserted = true
-					if m.digest.CachedReadyCount >= 2 {
-						hints = append(hints, kha("U", fmt.Sprintf("apply %d", m.digest.CachedReadyCount)))
+					if n := m.batchReadyCount(); n >= 2 {
+						hints = append(hints, kha("U", fmt.Sprintf("apply %d", n)))
 					}
 					if primary, _, netOnly := m.retryTargets(); len(primary) > 0 && m.actions.BuildRetryExec != nil {
 						soleFocused := len(primary) == 1 && !it.Resolved &&

@@ -268,10 +268,9 @@ func TestBrewFetchMidPass1OfflinePausesAndAbortsCleanly(t *testing.T) {
 	})
 
 	t.Run("MidPass1RecoveryPausesConcurrentWorkerThenResumes", func(t *testing.T) {
-		var online, bDone, startedWhileOffline atomic.Bool
+		var online, startedWhileOffline atomic.Bool
 		online.Store(true)
 		offlineEntered := make(chan struct{})
-		releaseOnline := make(chan struct{})
 		var enteredOnce sync.Once
 
 		spy := newBrewFetchSpy(func(pkg string, attempt int) runner.Result {
@@ -283,9 +282,12 @@ func TestBrewFetchMidPass1OfflinePausesAndAbortsCleanly(t *testing.T) {
 				}
 				return runner.Result{ExitCode: 0}
 			case "pkg-b":
-				// Hold until worker 1 enters offline recovery so worker 2 must pause before pkg-c.
-				<-offlineEntered
-				bDone.Store(true)
+				// The second fetch can start either side of the gate closing.
+				select {
+				case <-offlineEntered:
+				case <-time.After(5 * time.Second):
+					t.Error("network gate never entered recovery")
+				}
 				return runner.Result{ExitCode: 0}
 			default:
 				if !online.Load() {
@@ -299,31 +301,21 @@ func TestBrewFetchMidPass1OfflinePausesAndAbortsCleanly(t *testing.T) {
 				if online.Load() {
 					return true, "online"
 				}
-				enteredOnce.Do(func() { close(offlineEntered) })
 				return false, "no active network route"
 			},
 			PollInterval:     10 * time.Millisecond,
 			MaxWait:          5 * time.Second,
 			ProbeFreshWindow: -1,
-			Sleep: func(ctx context.Context, _ time.Duration) error {
-				select {
-				case <-releaseOnline:
-					return nil
-				case <-ctx.Done():
-					return ctx.Err()
+			OnStateChange: func(st engine.NetworkState) {
+				if st.Status == engine.NetworkReconnecting {
+					enteredOnce.Do(func() { close(offlineEntered) })
+					// Recover only after both workers have joined the gate.
+					if st.WaitingCount == 2 {
+						online.Store(true)
+					}
 				}
 			},
 		})
-
-		go func() {
-			<-offlineEntered
-			for !bDone.Load() {
-				time.Sleep(time.Millisecond)
-			}
-			time.Sleep(15 * time.Millisecond)
-			online.Store(true)
-			close(releaseOnline)
-		}()
 
 		timedOut, failed, _, _ := runFetchPoolHarness(t, testFetchCfg(t, 2), false, gate, spy.runner, formulaPkgs("pkg-a", "pkg-b", "pkg-c", "pkg-d"))
 		if startedWhileOffline.Load() {

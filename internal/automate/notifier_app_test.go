@@ -31,6 +31,8 @@ func TestParseDeepLinkAllowlistAndSecurity(t *testing.T) {
 		{"", "report", "report"},
 		{"macup://report", "report", "report"},
 		{"macup://overview", "report", "report"},
+		{"macup://plan", "plan", "plan"},
+		{"macup://check", "check", "check"},
 		{"macup://attention", "attention", "report --tab attention"},
 		{"macup://report/attention", "attention", "report --tab attention"},
 		{"macup://changes", "changes", "report --tab changes"},
@@ -129,7 +131,7 @@ func TestDecideNotificationMatureCopyAndDeepLink(t *testing.T) {
 	if strings.Contains(d.Subtitle, " - ") || strings.Contains(d.Body, " - ") {
 		t.Errorf("notification must not use ambiguous ' - ' dash separator: sub=%q body=%q", d.Subtitle, d.Body)
 	}
-	if !strings.Contains(d.Body, "node (major)") || !strings.Contains(d.Body, "+ 1 more") || !strings.Contains(d.Body, "Click to review") {
+	if d.Body != "node (major), AppCleaner, Slack + 1 more" {
 		t.Errorf("unexpected Body = %q", d.Body)
 	}
 	if d.DeepLink != "macup://attention" {
@@ -155,7 +157,7 @@ func TestDecideNotificationMatureCopyAndDeepLink(t *testing.T) {
 		Now:              t14,
 		AutoAppliedCount: 5,
 	})
-	if !dWeek.Send || dWeek.DeepLink != "macup://report" || !strings.Contains(dWeek.Subtitle, "5 auto-updated") {
+	if !dWeek.Send || dWeek.DeepLink != "macup://report" || !strings.Contains(dWeek.Subtitle, "5 auto-updated") || dWeek.Body != "See updated packages in Changes" {
 		t.Errorf("unexpected weekly decision: %+v", dWeek)
 	}
 }
@@ -186,25 +188,72 @@ func TestSaveLoadNotifyActionAndLaunchDeepLink(t *testing.T) {
 		t.Errorf("invalid URL should clamp to macup://report, got %q", act2.URL)
 	}
 
-	// LaunchDeepLink writes 0700 script and calls /usr/bin/open cleanly.
-	mr := &mockRunner{}
+	// A terminal might not read its script until after a second menu click.
+	var paths []string
+	mr := &mockRunner{handler: func(spec runner.CmdSpec) runner.Result {
+		if spec.Name != "/usr/bin/open" || len(spec.Args) == 0 {
+			t.Fatalf("unexpected launch: %+v", spec)
+		}
+		paths = append(paths, spec.Args[len(spec.Args)-1])
+		return runner.Result{}
+	}}
 	route, err := LaunchDeepLink(context.Background(), mr, dir, "/opt/homebrew/bin/macup", "macup://attention", "Terminal")
 	if err != nil || route != "attention" {
 		t.Fatalf("LaunchDeepLink = (%q, %v)", route, err)
 	}
-	scriptPath := filepath.Join(dir, notifyLauncherFile)
+	if _, err := LaunchDeepLink(t.Context(), mr, dir, "/opt/homebrew/bin/macup", "macup://check", "Terminal"); err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 2 {
+		t.Fatalf("expected two terminal launches, got %v", paths)
+	}
+	scriptPath := paths[0]
 	sst, err := os.Stat(scriptPath)
-	if err != nil || sst.Mode().Perm() != 0o700 {
-		t.Fatalf("launcher script perms = %o, err = %v", sst.Mode().Perm(), err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sst.Mode().Perm() != 0o700 {
+		t.Fatalf("launcher script perms = %o", sst.Mode().Perm())
 	}
 	rawScript, _ := os.ReadFile(scriptPath)
 	if !strings.Contains(string(rawScript), "'/opt/homebrew/bin/macup' 'report' '--tab' 'attention'") {
 		t.Errorf("unexpected launcher script:\n%s", string(rawScript))
 	}
+	if script, err := os.ReadFile(paths[1]); err != nil || !strings.Contains(string(script), "'/opt/homebrew/bin/macup' 'check'") {
+		t.Errorf("unexpected second launcher: %s (%v)", script, err)
+	}
 
 	// Malicious deeplink is rejected without invoking /usr/bin/open.
 	if _, err := LaunchDeepLink(context.Background(), mr, dir, "/opt/homebrew/bin/macup", "macup://evil;id", "Terminal"); err == nil {
 		t.Fatalf("expected LaunchDeepLink to reject malicious URL")
+	}
+	if len(paths) != 2 {
+		t.Fatalf("malicious URL triggered a launch: %v", paths)
+	}
+}
+
+// Compile and sign the real bundle without registering a temporary URL handler
+// in the user's LaunchServices database.
+type notifierBuildRunner struct {
+	*runner.ExecRunner
+	t             *testing.T
+	registrations [][]string
+}
+
+func (r *notifierBuildRunner) Run(ctx context.Context, spec runner.CmdSpec) runner.Result {
+	switch spec.Name {
+	case lsRegisterBin:
+		r.registrations = append(r.registrations, spec.Args)
+		return runner.Result{}
+	case "/usr/bin/osacompile", "/usr/bin/codesign":
+		res := r.ExecRunner.Run(ctx, spec)
+		if res.ExitCode != 0 {
+			r.t.Logf("%s: %s", spec.Name, res.Output)
+		}
+		return res
+	default:
+		r.t.Fatalf("unexpected notifier build command: %s", spec.Name)
+		return runner.Result{ExitCode: 1}
 	}
 }
 
@@ -212,12 +261,13 @@ func TestEnsureNotifierAppBuildVerifyAndCache(t *testing.T) {
 	if _, err := os.Stat("/usr/bin/osacompile"); err != nil {
 		t.Skip("osacompile not available")
 	}
+	t.Setenv("HOME", t.TempDir())
 	appDir := filepath.Join(t.TempDir(), "app-support")
 	stateDir := filepath.Join(t.TempDir(), "state")
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	execR := runner.NewExecRunner(nil)
+	execR := &notifierBuildRunner{ExecRunner: runner.NewExecRunner(nil), t: t}
 	cfg := NotifierConfig{
 		AppDir:   appDir,
 		StateDir: stateDir,
@@ -280,6 +330,10 @@ func TestEnsureNotifierAppBuildVerifyAndCache(t *testing.T) {
 	if ver2.ExitCode != 0 {
 		t.Fatalf("codesign --verify after atomic swap failed (exit %d): %s", ver2.ExitCode, ver2.Output)
 	}
+	want := []string{"-f", appPath}
+	if len(execR.registrations) != 2 || !slices.Equal(execR.registrations[0], want) || !slices.Equal(execR.registrations[1], want) {
+		t.Fatalf("expected registration after each build only: %v", execR.registrations)
+	}
 
 	// Refuse symlinked appDir (AppSec guard).
 	linkDir := filepath.Join(t.TempDir(), "sym-app")
@@ -298,7 +352,7 @@ func TestSendRichNotificationFallbackToOsascriptWithSubtitle(t *testing.T) {
 	usedApp, err := SendRichNotification(context.Background(), mr, Notification{
 		Title:    "macup",
 		Subtitle: "1 auto-updated · 3 ready for review",
-		Body:     "node (major), Slack · Click to review",
+		Body:     "node (major), Slack",
 		DeepLink: "macup://attention",
 	}, NotifierConfig{})
 	if err != nil {
@@ -373,7 +427,7 @@ func TestSendRichNotificationTokenDeliveryAndStaleCleanup(t *testing.T) {
 	usedApp, err := SendRichNotification(context.Background(), mr, Notification{
 		Title:    "macup",
 		Subtitle: "2 updated · 1 ready",
-		Body:     "node (major) · Click to review",
+		Body:     "node (major)",
 		DeepLink: "macup://attention",
 	}, NotifierConfig{
 		AppDir:   appDir,
@@ -394,8 +448,28 @@ func TestSendRichNotificationTokenDeliveryAndStaleCleanup(t *testing.T) {
 	if capturedPerm != 0o600 {
 		t.Errorf("notify payload perms = %o, want 0600", capturedPerm)
 	}
-	if !strings.Contains(capturedPayload, "2 updated · 1 ready\n") {
-		t.Errorf("UTF-8 payload not preserved in notify-<token>.txt: %q", capturedPayload)
+	if capturedPayload != "macup\n2 updated · 1 ready\nnode (major) · Opens the latest alert\n" {
+		t.Errorf("unexpected native banner payload: %q", capturedPayload)
+	}
+	// The applet gets no banner ID on click. A failed delivery must not redirect
+	// an existing security banner to a rollback that only reached the fallback.
+	mr.handler = func(spec runner.CmdSpec) runner.Result {
+		if spec.Name == "/usr/bin/open" {
+			return runner.Result{ExitCode: 1}
+		}
+		if spec.Name != "/usr/bin/osascript" || spec.Args[len(spec.Args)-1] != "Restored example" {
+			t.Errorf("unexpected fallback command: %s %v", spec.Name, spec.Args)
+		}
+		return runner.Result{}
+	}
+	usedApp, err = SendRichNotification(t.Context(), mr,
+		Notification{Body: "Restored example", DeepLink: "macup://rollback"},
+		NotifierConfig{AppDir: appDir, StateDir: stateDir, MacupBin: macupBin, Terminal: "Terminal"})
+	if err != nil || usedApp {
+		t.Fatalf("expected successful fallback, usedApp=%v err=%v", usedApp, err)
+	}
+	if action, err := LoadNotifyAction(stateDir); err != nil || action.URL != "macup://attention" || action.Terminal != "Warp" {
+		t.Fatalf("failed delivery replaced previous action: %+v, %v", action, err)
 	}
 	if _, err := os.Stat(stalePath); !os.IsNotExist(err) {
 		t.Errorf("expected stale notify payload to be cleaned up, stat err=%v", err)

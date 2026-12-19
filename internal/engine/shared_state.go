@@ -77,6 +77,21 @@ func (s *SharedState) DeferredCount() int {
 	return len(s.DeferredCasks) + len(s.DeferredFormulae)
 }
 
+// DeferredPackages snapshots both kinds for Homebrew cleanup, whose operands
+// can match a formula and a cask with the same name.
+func (s *SharedState) DeferredPackages() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	names := make([]string, 0, len(s.DeferredCasks)+len(s.DeferredFormulae))
+	for name := range s.DeferredCasks {
+		names = append(names, name)
+	}
+	for name := range s.DeferredFormulae {
+		names = append(names, name)
+	}
+	return names
+}
+
 func (s *SharedState) RecordRolledBack(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

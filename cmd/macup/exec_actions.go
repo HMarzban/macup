@@ -94,7 +94,9 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 		PersistRun: func(rec *state.RunRecord) {
 			persistRunRecord(store, rec, true)
 			if store != nil && rec != nil && !rec.DryRun {
-				automate.SyncPendingFromRun(store, rec, nil, "", true, time.Now())
+				if _, _, err := automate.SyncPendingFromRun(store, rec, nil, "", true, time.Now()); err != nil {
+					fmt.Fprintln(os.Stderr, "macup: could not refresh cached status and plan")
+				}
 			}
 		},
 		HasReleaseNotesTarget: providers.HasReleaseNotesTarget,
@@ -177,24 +179,6 @@ func runBrewCaptured(brewBin, neutralDir string, env []string, stdin io.Reader, 
 	}
 	err := cmd.Run()
 	return buf.String(), err
-}
-
-func brewCapturedErr(pkgName, kind, outStr string, err error) (providers.BrewErrorTriage, string) {
-	exitCode := exitCodeFromErr(err)
-	scrubbed := runner.RedactSecrets(outStr)
-	triage := providers.ClassifyBrewError(pkgName, kind, scrubbed, exitCode)
-	var reason string
-	if triage.Tag != "" && strings.TrimSpace(triage.Summary) != "" {
-		reason = sanitizeAdoptReason(triage.Summary)
-	} else if strings.TrimSpace(scrubbed) != "" {
-		reason = sanitizeAdoptReason(firstErrSummary(scrubbed, exitCode))
-	} else {
-		reason = sanitizeAdoptReason(err.Error())
-	}
-	if reason == "" {
-		reason = fmt.Sprintf("exit %d", exitCode)
-	}
-	return triage, reason
 }
 
 type brewUpgradeParams struct {
