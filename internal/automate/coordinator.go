@@ -409,8 +409,11 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 		pending.Incomplete = true
 	}
 
-	// 3. Weekly idle hygiene (prune expired rollbacks & snoozes once per 7d when idle).
+	// 3. Weekly idle hygiene (prune expired rollbacks & snoozes once per 7d when idle),
+	// plus expired rollback pruning on every completed scan tick so retention stays timely.
+	triedPruneRollbacks := false
 	if !interrupted && ShouldRunWeeklyHygiene(now, ds, guard.IsIdleWindow) {
+		triedPruneRollbacks = true
 		_, err := deps.Store.PruneRollbacks(now, false)
 		if err == nil && rules != nil && rules.PruneExpired(now) > 0 {
 			err = deps.Store.SaveRules(rules)
@@ -421,6 +424,11 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 		} else {
 			ds.LastHygieneAt = now
 			res.RanHygiene = true
+		}
+	}
+	if !interrupted && !triedPruneRollbacks && (res.RanPrefetch || res.RanSmartApply) {
+		if _, err := deps.Store.PruneRollbacks(now, false); err != nil {
+			fmt.Fprintln(logW, "macup daemon: expired rollback cleanup incomplete, will retry on next scan")
 		}
 	}
 

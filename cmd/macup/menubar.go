@@ -117,8 +117,9 @@ func cmdMenuBar(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", menuScript, "--", exe)
-	cmd.Stderr = os.Stderr
+	// Leave cmd.Stderr unset so cmd.Output() captures any AppKit/WindowServer stderr
+	// internally instead of leaking raw macOS abort output on headless/SSH sessions.
+	cmd := menuBarCommand(ctx, exe)
 	// Without a graphical session, AppKit can exit successfully before it creates the item.
 	ready, err := cmd.Output()
 	if ctx.Err() != nil {
@@ -129,4 +130,8 @@ func cmdMenuBar(cfg *config.Config, store *state.Store, fl cliFlags) int {
 		return 1
 	}
 	return 0
+}
+
+func menuBarCommand(ctx context.Context, exe string) *exec.Cmd {
+	return exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", menuScript, "--", exe)
 }

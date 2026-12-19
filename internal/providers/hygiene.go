@@ -518,7 +518,7 @@ func FindBrokenDockApps(homeDir string) []BrokenCaskLink {
 		if !filepath.IsAbs(target) || !strings.HasSuffix(strings.ToLower(target), ".app") {
 			continue
 		}
-		if strings.HasPrefix(target, "/System/") || strings.HasPrefix(target, "/Volumes/") || automate.IsTCCProtectedPath(target, homeDir) {
+		if strings.HasPrefix(target, "/System/") || strings.HasPrefix(target, "/Volumes/") || automate.IsProtectedUserPath(target, homeDir) {
 			continue
 		}
 		if _, serr := os.Stat(target); os.IsNotExist(serr) {

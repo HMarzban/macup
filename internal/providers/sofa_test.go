@@ -360,3 +360,48 @@ func TestSOFAUsesCacheOnUnindexedTrain(t *testing.T) {
 		t.Fatalf("empty OSVersions feed should not cache, got %d HTTP fetches", got)
 	}
 }
+
+func TestSOFAWireCapAllowsBetweenOneAndTwoMiB(t *testing.T) {
+	if sofaMaxWireBytes != 2*1024*1024 || sofaMaxWireBytes > sofaMaxDecodedBytes {
+		t.Fatalf("unexpected SOFA byte caps: wire=%d decoded=%d", sofaMaxWireBytes, sofaMaxDecodedBytes)
+	}
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+
+	// 1. Uncompressed 1.2 MiB valid SOFA JSON succeeds and caches cleanly within the 2 MiB wire cap.
+	pad12 := strings.Repeat(" ", 1200*1024)
+	body12 := sampleSOFAv2JSON + pad12
+	var hits atomic.Int32
+	client := feedTestClient(t, defaultSOFAFeedURL, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, body12)
+	})
+	feeds := runner.NewFeedClient(runner.FeedClientOptions{
+		StateDir:   t.TempDir(),
+		HTTPClient: client,
+		Now:        func() time.Time { return now },
+	})
+	adv, unavailable := checkMacOSSecurityAdvisory(t.Context(), feeds, "26.3.1", false)
+	if unavailable || adv == nil || adv.UniqueCVECount != 3 {
+		t.Fatalf("expected 1.2 MiB uncompressed SOFA feed to succeed, got adv=%+v unavailable=%v", adv, unavailable)
+	}
+	adv2, unavailable2 := checkMacOSSecurityAdvisory(t.Context(), feeds, "26.3.1", false)
+	if unavailable2 || adv2 == nil || hits.Load() != 1 {
+		t.Fatalf("expected cached read on 1.2 MiB SOFA feed, hits=%d adv=%+v unavailable=%v", hits.Load(), adv2, unavailable2)
+	}
+
+	// 2. Uncompressed >2 MiB payload must still be rejected by sofaMaxWireBytes.
+	overBody := sampleSOFAv2JSON + strings.Repeat(" ", sofaMaxWireBytes+1024)
+	overClient := feedTestClient(t, defaultSOFAFeedURL, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, overBody)
+	})
+	overFeeds := runner.NewFeedClient(runner.FeedClientOptions{
+		StateDir:   t.TempDir(),
+		HTTPClient: overClient,
+		Now:        func() time.Time { return now },
+	})
+	if advOver, unavailOver := checkMacOSSecurityAdvisory(t.Context(), overFeeds, "26.3.1", false); advOver != nil || !unavailOver {
+		t.Fatalf("expected >2 MiB uncompressed SOFA feed rejected, got adv=%+v unavailable=%v", advOver, unavailOver)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -258,5 +259,95 @@ func TestCoordinatorResetsBackoffWithoutPendingStatus(t *testing.T) {
 	}
 	if after.BackoffLevel != 0 || !after.NextEligibleAt.IsZero() || after.LastGuardReason != "" {
 		t.Fatalf("expected backoff cleared when tick succeeded without pending.json, got %+v", after)
+	}
+}
+
+func TestCoordinatorPrunesExpiredRollbacksOnScanTickNotNoOp(t *testing.T) {
+	for _, mode := range []string{"prefetch", "smart-apply"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			cfg := config.Default()
+			cfg.LogDir = ""
+			cfg.Schedule.Mode = mode
+			cfg.Schedule.IntervalHours = 6
+			cfg.Schedule.NotifyPolicy = "off"
+			store := state.NewStore(t.TempDir(), t.TempDir(), 10, 10)
+			now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+
+			// Recent scan & recent weekly hygiene -> scan not due, weekly hygiene not due for ~7d.
+			ds := state.NewDaemonState()
+			ds.LastScanAt = now.Add(-1 * time.Hour)
+			ds.LastHygieneAt = now.Add(-1 * time.Hour)
+			if err := store.SaveDaemonState(ds); err != nil {
+				t.Fatal(err)
+			}
+
+			expiredDir := filepath.Join(store.RollbacksDir(), "cow-expired-active")
+			if err := os.MkdirAll(filepath.Join(expiredDir, "Old.app"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			failedDir := filepath.Join(store.RollbacksDir(), "cow-expired-failed")
+			if err := os.MkdirAll(filepath.Join(failedDir, "Keep.app"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for _, rec := range []*state.RollbackRecord{
+				{ID: "expired-active", Kind: "cask", Name: "old", AppName: "Old.app", BackupPath: expiredDir, Status: "active", ExpiresAt: now.Add(-2 * time.Hour)},
+				{ID: "expired-failed", Kind: "cask", Name: "keep", AppName: "Keep.app", BackupPath: failedDir, Status: "failed", ExpiresAt: now.Add(-2 * time.Hour)},
+				{ID: "fresh-active", Kind: "formula", Name: "jq", Status: "active", ExpiresAt: now.Add(48 * time.Hour)},
+			} {
+				if err := store.SaveRollback(rec); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			curNow := now
+			deps := TickDeps{
+				Config: cfg,
+				Store:  store,
+				Now:    func() time.Time { return curNow },
+				EvalGuards: func(context.Context, runner.Runner, config.ScheduleConfig) GuardResult {
+					return GuardResult{Allowed: true, Online: true, ApplyAllowed: true, IsIdleWindow: false}
+				},
+				RunPrefetch: func(context.Context, *state.RuleSet) TickPrefetchResult {
+					return TickPrefetchResult{
+						Pending: &state.PendingStatus{CheckedAt: curNow},
+						Plan:    &state.PrefetchPlan{GeneratedAt: curNow},
+					}
+				},
+				RunSmartApply: func(context.Context, *state.RuleSet, *state.DaemonState, GuardResult, map[string]bool, time.Time) TickSmartApplyResult {
+					return TickSmartApplyResult{
+						Record:  &state.RunRecord{Result: "ok"},
+						Pending: &state.PendingStatus{CheckedAt: curNow},
+					}
+				},
+			}
+
+			// 1. Fast no-op tick must NOT prune rollbacks.
+			noOp := RunTick(t.Context(), deps)
+			if noOp.RanPrefetch || noOp.RanSmartApply || noOp.RanHygiene || len(store.ListRollbacks()) != 3 {
+				t.Fatalf("no-op tick touched rollbacks: res=%+v count=%d", noOp, len(store.ListRollbacks()))
+			}
+			if _, err := os.Stat(expiredDir); err != nil {
+				t.Fatalf("no-op tick removed expired backup dir: %v", err)
+			}
+
+			// 2. Next scan tick (+7h, still ~6.7d before weekly hygiene) prunes expired active backup
+			// while preserving intact "failed" and unexpired rollbacks.
+			curNow = now.Add(7 * time.Hour)
+			scan := RunTick(t.Context(), deps)
+			if scan.ExitCode != 0 || scan.RanHygiene || (!scan.RanPrefetch && !scan.RanSmartApply) {
+				t.Fatalf("scan tick unexpected result: %+v", scan)
+			}
+			if _, err := os.Stat(expiredDir); !os.IsNotExist(err) {
+				t.Fatalf("expected expired active backup dir pruned on scan tick, stat err=%v", err)
+			}
+			if _, err := os.Stat(filepath.Join(failedDir, "Keep.app")); err != nil {
+				t.Fatalf("intact failed backup must be preserved on scan tick: %v", err)
+			}
+			rem := store.ListRollbacks()
+			if len(rem) != 2 {
+				t.Fatalf("expected 2 remaining rollbacks (failed + fresh), got %d: %+v", len(rem), rem)
+			}
+		})
 	}
 }

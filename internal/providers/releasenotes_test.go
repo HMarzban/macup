@@ -605,3 +605,52 @@ func TestSparkleInlineEntriesKeepTheirOwnLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractRepoFromAppBundleSkipsSymlinkedTCCPaths(t *testing.T) {
+	base := t.TempDir()
+	realHome := filepath.Join(base, "real-home")
+	linkHome := filepath.Join(base, "link-home")
+	secretApp := filepath.Join(realHome, "Documents", "Secret.app")
+	safeApp := filepath.Join(base, "Apps", "Safe.app")
+	for _, app := range []struct {
+		dir  string
+		repo string
+	}{
+		{secretApp, "secret"},
+		{safeApp, "safe"},
+	} {
+		resDir := filepath.Join(app.dir, "Contents", "Resources")
+		if err := os.MkdirAll(resDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		yml := "provider: github\nowner: acme\nrepo: " + app.repo + "\n"
+		if err := os.WriteFile(filepath.Join(resDir, "app-update.yml"), []byte(yml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+	symDocs := filepath.Join(base, "sym-docs")
+	if err := os.Symlink(filepath.Join(realHome, "Documents"), symDocs); err != nil {
+		t.Fatal(err)
+	}
+	symApp := filepath.Join(base, "Apps", "LinkedSecret.app")
+	if err := os.Symlink(secretApp, symApp); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", linkHome)
+	for _, blocked := range []string{
+		filepath.Join(symDocs, "Secret.app"),
+		filepath.Join(linkHome, "Documents", "Secret.app"),
+		symApp,
+	} {
+		if owner, repo, ok := extractRepoFromAppBundle(blocked); ok || owner != "" || repo != "" {
+			t.Errorf("extractRepoFromAppBundle(%q) = (%q, %q, %v); want blocked", blocked, owner, repo, ok)
+		}
+	}
+	if owner, repo, ok := extractRepoFromAppBundle(safeApp); !ok || owner != "acme" || repo != "safe" {
+		t.Fatalf("extractRepoFromAppBundle(%q) = (%q, %q, %v); want (acme, safe, true)", safeApp, owner, repo, ok)
+	}
+}

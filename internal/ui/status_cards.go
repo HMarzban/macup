@@ -110,7 +110,7 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 
 	// Optional active guard pause line
 	if in.AgentPaused {
-		lines = append(lines, theme.YellowB.Render(IconPrefix(ic.StatusDeferred, "Autopilot paused"))+theme.Dim.Render(" — run 'macup autopilot' to resume"))
+		lines = append(lines, theme.YellowB.Render(IconPrefix(ic.StatusDeferred, "Autopilot paused"))+theme.Dim.Render(SanitizeText(" — run 'macup autopilot' to resume", ascii)))
 	} else if p.SkippedReason != "" {
 		ageNote := ""
 		if !p.LastGuardAt.IsZero() {

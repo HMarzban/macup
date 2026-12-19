@@ -361,3 +361,33 @@ func TestCheckRuleResolvesPolicyAndSnoozeAcrossAliases(t *testing.T) {
 		t.Fatal("nil rule set changed the default policy")
 	}
 }
+
+func TestRemoveAppliedCasksNilAndTapQualified(t *testing.T) {
+	var nilProj *Projection
+	if nilProj.RemoveAppliedCasks([]state.Change{{Name: "raycast", New: "1.81"}}) {
+		t.Fatal("nil projection should return false")
+	}
+	pr := &Projection{
+		PrefetchedCount: 2,
+		Items: []Item{
+			{Kind: KindCask, Name: "homebrew/cask/raycast", NewVer: "1.81", Cached: true},
+			{Kind: KindCask, Name: "slack", NewVer: "4.41", Cached: true},
+			{Kind: KindFormula, Name: "raycast", NewVer: "1.81"},
+			{Kind: KindCask, Name: "homebrew/cask/cursor", NewVer: "2.0"},
+		},
+	}
+	changed := pr.RemoveAppliedCasks([]state.Change{
+		{Name: "raycast", New: "1.81"},
+		{Name: "homebrew/cask/slack", New: "4.41"},
+		{Name: "cursor", New: "1.9"}, // version mismatch must stay
+	})
+	if !changed {
+		t.Fatal("expected tap-qualified casks to be removed")
+	}
+	if pr.PrefetchedCount != 0 || len(pr.Items) != 2 {
+		t.Fatalf("unexpected remaining items=%+v prefetched=%d", pr.Items, pr.PrefetchedCount)
+	}
+	if pr.Items[0].Kind != KindFormula || pr.Items[1].Name != "homebrew/cask/cursor" {
+		t.Fatalf("removed wrong items: %+v", pr.Items)
+	}
+}

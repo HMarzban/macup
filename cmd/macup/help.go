@@ -132,9 +132,12 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 			"Run macup check to refresh. No packages are changed."}
 	case "menubar":
 		title = "macup menubar"
-		usage = "macup menubar [--plain|--json]"
-		rows = []string{"Show a macOS menu bar item until you quit. Reads local status every minute.",
-			"--plain / --json        Print one snapshot without opening the menu"}
+		usage = "macup menubar [-n|--dry-run] [--plain|--json]"
+		rows = []string{
+			"Show a macOS menu bar item until you quit. Reads local status every minute.",
+			"-n, --dry-run           Print one snapshot without opening the menu",
+			"--plain / --json        Print one snapshot as 7-bit ASCII or JSON",
+		}
 	case "fleet":
 		title = "macup fleet"
 		usage = "macup fleet report <alias> | macup fleet summary [--json] [--exit-code]"

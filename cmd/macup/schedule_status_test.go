@@ -11,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/triage"
+	"github.com/HMarzban/macup/internal/ui"
 )
 
 func captureStdout(t *testing.T, fn func() int) (int, string) {
@@ -282,4 +284,46 @@ func TestPersistScheduleConfigAndApplyModeIsolated(t *testing.T) {
 	if len(p.OutdatedCasks) != 1 || p.OutdatedCasks[0] != "slack" {
 		t.Errorf("expected cask slack in OutdatedCasks, got %v", p.OutdatedCasks)
 	}
+}
+
+func TestScheduleStalePlistAndPausedStatusCardPlainASCII(t *testing.T) {
+	tmp := isolatedCLIHome(t)
+	cfg := config.Default()
+	cfg.ConfigPath = filepath.Join(tmp, "config.toml")
+	cfg.StateDir = filepath.Join(tmp, "state")
+	cfg.LogDir = filepath.Join(tmp, "logs")
+	store := state.NewStore(cfg.StateDir, cfg.LogDir, 10, 10)
+
+	// Write a stale Cellar LaunchAgent plist in isolated $HOME so cmdSchedule status hits the StalePath warning.
+	plistPath := automate.PlistPath()
+	if err := os.MkdirAll(filepath.Dir(plistPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stalePlist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>dev.macup.agent</string>
+<key>ProgramArguments</key><array><string>/opt/homebrew/Cellar/macup/6.2.0/bin/macup</string><string>daemon</string></array>
+</dict></plist>`
+	if err := os.WriteFile(plistPath, []byte(stalePlist), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := captureStdout(t, func() int {
+		return cmdSchedule(context.Background(), cfg, store, nil, cliFlags{subcmd: "schedule", plain: true})
+	})
+	if code != 0 || !strings.Contains(out, "Homebrew Cellar") {
+		t.Fatalf("schedule status --plain failed (code=%d):\n%s", code, out)
+	}
+	assertPure7BitASCII(t, "schedule status --plain (stale plist)", out)
+
+	// RenderStatusCard with AgentPaused=true in ModeASCII must stay pure 7-bit ASCII.
+	card := ui.RenderStatusCard(ui.StatusCardInput{
+		Pending:     &state.PendingStatus{CheckedAt: time.Now().Add(-5 * time.Minute), Mode: "prefetch"},
+		Mode:        "prefetch",
+		AgentPaused: true,
+		Now:         time.Now(),
+	}, ui.NewTheme(ui.ModeASCII), 96)
+	if !strings.Contains(card, "Autopilot paused") {
+		t.Fatalf("expected Autopilot paused in status card:\n%s", card)
+	}
+	assertPure7BitASCII(t, "RenderStatusCard paused ModeASCII", card)
 }

@@ -75,11 +75,20 @@ func TestMenuController(t *testing.T) {
 	script := "const install = (function() {\n" + menuScript + "\nreturn installMenu })()\n" + `
 function run() {
     const status = {button: {}}
-    let quit = false, busy = false, stopped = false
+    let quit = false, busy = false, stopped = false, openStatus = 0, throwOpen = false, asyncOpen = false
     const calls = []
     let result = '{"badge":"↑2!","headline":"2 pending","security":1,"security_checks_enabled":true,"snoozed":3,"mode":"off","checked":"Jan 2"}'
     function launch(args, output) {
         calls.push(args.join(" "))
+        if (args[0] === "open") {
+            if (throwOpen) throw new Error("spawn failed")
+            if (asyncOpen) {
+                const job = {running: true, terminationStatus: openStatus, get terminate() { stopped = true }}
+                $.NSTimer.scheduledTimerWithTimeIntervalRepeatsBlock(0.05, false, function() { job.running = false })
+                return job
+            }
+            return {running: false, terminationStatus: openStatus, get terminate() { stopped = true }}
+        }
         if (output) {
             output.fileHandleForWriting.writeData($(result).dataUsingEncoding($.NSUTF8StringEncoding))
             output.fileHandleForWriting.closeFile
@@ -115,6 +124,23 @@ function run() {
     finish("macup")
     check(menu.itemAtIndex(1).title.js.includes("checks unconfirmed"), "old cache")
     for (let i = 4; i < 9; i++) click(i)
+    openStatus = 1
+    click(4)
+    check(menu.itemAtIndex(2).title.js === "Unable to open macup", "sync open failure")
+    menu.itemAtIndex(2).title = "ok"
+    asyncOpen = true
+    click(4)
+    const openEnd = $.NSDate.dateWithTimeIntervalSinceNow(2)
+    while (menu.itemAtIndex(2).title.js !== "Unable to open macup" && openEnd.timeIntervalSinceNow > 0)
+        $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.02))
+    check(menu.itemAtIndex(2).title.js === "Unable to open macup", "async open failure")
+    menu.itemAtIndex(2).title = "ok"
+    asyncOpen = false
+    openStatus = 0
+    throwOpen = true
+    click(4)
+    check(menu.itemAtIndex(2).title.js === "Unable to open macup", "thrown open failure")
+    throwOpen = false
     menu.itemAtIndex(4).tag = -1
     click(4)
     busy = true
@@ -134,6 +160,9 @@ open -- macup://check
 open -- macup://attention
 open -- macup://autopilot
 open -- macup://rollback
+open -- macup://plan
+open -- macup://plan
+open -- macup://plan
 menubar --json`
 	if err != nil || strings.TrimSpace(string(out)) != want {
 		t.Fatalf("menu actions: %v\n%s", err, out)
@@ -206,5 +235,11 @@ func TestResolveMenuBarBinary(t *testing.T) {
 	// 5. Real production resolvers succeed without launching a GUI.
 	if got, err = resolveMenuBarBinary(automate.ResolveStableBinaryPath, os.Executable); err != nil || !filepath.IsAbs(got) {
 		t.Fatalf("production resolver failed: got=%q err=%v", got, err)
+	}
+
+	// 6. osascript command leaves Stderr nil so cmd.Output() captures headless AppKit noise cleanly.
+	cmd := menuBarCommand(context.Background(), "/opt/homebrew/bin/macup")
+	if cmd.Stderr != nil || cmd.Path != "/usr/bin/osascript" || cmd.Args[len(cmd.Args)-1] != "/opt/homebrew/bin/macup" {
+		t.Fatalf("unexpected menuBarCommand config: path=%q args=%v stderr=%v", cmd.Path, cmd.Args, cmd.Stderr)
 	}
 }

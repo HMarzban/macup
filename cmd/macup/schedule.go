@@ -102,10 +102,10 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 		cadence := automate.FormatScheduleCadence(sc)
 		lines := []string{
 			okMark + " Installed LaunchAgent " + theme.Cyan.Render(automate.AgentLabel),
-			theme.Dim.Render("Mode      ") + theme.Bold.Render(sc.Mode) + theme.Dim.Render(" ("+cadence+" · 15m fast-tick)"),
+			theme.Dim.Render("Mode      ") + theme.Bold.Render(sc.Mode) + theme.Dim.Render(ui.SanitizeText(" ("+cadence+" · 15m fast-tick)", ascii)),
 			theme.Dim.Render("Binary    ") + theme.Cyan.Render(state.ShortPath(stableBin)),
-			theme.Dim.Render("Guards    ") + fmt.Sprintf("AC or >= %d%% · skip Low Power · disk >= %dGB · metered=%v · calls=%v",
-				sc.MinBatteryPct, sc.MinFreeDiskGB, sc.SkipOnMetered, sc.SkipDuringCalls),
+			theme.Dim.Render("Guards    ") + ui.SanitizeText(fmt.Sprintf("AC or >= %d%% · skip Low Power · disk >= %dGB · metered=%v · calls=%v",
+				sc.MinBatteryPct, sc.MinFreeDiskGB, sc.SkipOnMetered, sc.SkipDuringCalls), ascii),
 			theme.Dim.Render("Plist     ") + theme.Cyan.Render(state.ShortPath(automate.PlistPath())),
 			theme.Dim.Render("Logs      ") + theme.Cyan.Render(state.ShortPath(filepath.Join(cfg.LogDir, "daemon.log"))),
 		}
@@ -156,8 +156,12 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 		return 0
 
 	default:
-		info := automate.InspectAgent(ctx, execRunner, cfg.LogDir, cfg.Schedule)
-		guard := automate.EvaluateGuards(ctx, execRunner, cfg.Schedule)
+		var r runner.Runner
+		if execRunner != nil {
+			r = execRunner
+		}
+		info := automate.InspectAgent(ctx, r, cfg.LogDir, cfg.Schedule)
+		guard := automate.EvaluateGuards(ctx, r, cfg.Schedule)
 		pending, _ := store.LoadPending()
 		ds, _ := store.LoadDaemonState()
 		nextRun := automate.NextScheduledRun(time.Now(), cfg.Schedule, ds)
@@ -191,7 +195,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 			theme.Dim.Render("Log       ") + theme.Dim.Render(state.ShortPath(info.LogPath)),
 		}
 		if info.StalePath {
-			lines = append(lines, theme.YellowB.Render("Warning   ")+"Plist points inside Homebrew Cellar — run 'macup schedule install' to refresh")
+			lines = append(lines, theme.YellowB.Render("Warning   ")+ui.SanitizeText("Plist points inside Homebrew Cellar — run 'macup schedule install' to refresh", ascii))
 		}
 		if !nextRun.IsZero() && info.Loaded && !info.Paused {
 			lines = append(lines, theme.Dim.Render("Next run  ")+nextRun.Format("15:04"))

@@ -201,28 +201,53 @@ func NormalizeTerminalApp(raw string) string {
 // DetectInstalledTerminal returns preferred (if valid and installed) or the best
 // available macOS terminal app, falling back to "Terminal".
 func DetectInstalledTerminal(preferred string) string {
-	if norm := NormalizeTerminalApp(preferred); norm != "" && isTerminalAppInstalled(norm) {
+	home, _ := os.UserHomeDir()
+	realHome := canonicalHomeDir(home)
+	dirs := terminalAppSearchDirs(home, realHome)
+	if norm := NormalizeTerminalApp(preferred); norm != "" && isTerminalAppInstalledInDirs(norm, dirs, home, realHome) {
 		return norm
 	}
 	for _, cand := range []string{"Ghostty", "iTerm", "Warp", "WezTerm", "kitty", "Alacritty", "Terminal"} {
-		if isTerminalAppInstalled(cand) {
+		if isTerminalAppInstalledInDirs(cand, dirs, home, realHome) {
 			return cand
 		}
 	}
 	return "Terminal"
 }
 
+func terminalAppSearchDirs(home, realHome string) []string {
+	dirs := []string{"/Applications"}
+	if home != "" {
+		userApps := filepath.Join(home, "Applications")
+		if _, ok := unprotectedPathWithRealHome(userApps, home, realHome); ok {
+			dirs = append(dirs, userApps)
+		}
+	}
+	return dirs
+}
+
 func isTerminalAppInstalled(appName string) bool {
+	home, _ := os.UserHomeDir()
+	realHome := canonicalHomeDir(home)
+	return isTerminalAppInstalledInDirs(appName, terminalAppSearchDirs(home, realHome), home, realHome)
+}
+
+func isTerminalAppInstalledInDirs(appName string, dirs []string, home, realHome string) bool {
 	if appName == "Terminal" {
 		return true
 	}
 	bundle := appName + ".app"
-	home, _ := os.UserHomeDir()
-	for _, dir := range []string{"/Applications", filepath.Join(home, "Applications")} {
+	for _, dir := range dirs {
 		if dir == "" {
 			continue
 		}
-		if st, err := os.Stat(filepath.Join(dir, bundle)); err == nil && st.IsDir() {
+		cand := filepath.Join(dir, bundle)
+		if home != "" {
+			if _, ok := unprotectedPathWithRealHome(cand, home, realHome); !ok {
+				continue
+			}
+		}
+		if st, err := os.Stat(cand); err == nil && st.IsDir() {
 			return true
 		}
 	}
@@ -253,7 +278,7 @@ func LoadNotifyAction(stateDir string) (NotifyAction, error) {
 	if strings.TrimSpace(stateDir) == "" {
 		return NotifyAction{}, fmt.Errorf("empty stateDir")
 	}
-	data, err := os.ReadFile(filepath.Join(stateDir, notifyActionFile))
+	data, err := state.ReadSafeFile(stateDir, notifyActionFile, 64*1024)
 	if err != nil {
 		return NotifyAction{}, err
 	}
@@ -327,13 +352,13 @@ func LaunchDeepLink(ctx context.Context, r runner.Runner, stateDir, macupBin, ra
 func terminalOpenArgs(termApp, scriptPath string) []string {
 	switch termApp {
 	case "Ghostty":
-		return []string{"-a", "Ghostty", "--args", "-e", "/bin/sh", scriptPath}
+		return []string{"-n", "-a", "Ghostty", "--args", "-e", "/bin/sh", scriptPath}
 	case "Alacritty":
-		return []string{"-a", "Alacritty", "--args", "-e", "/bin/sh", scriptPath}
+		return []string{"-n", "-a", "Alacritty", "--args", "-e", "/bin/sh", scriptPath}
 	case "WezTerm":
-		return []string{"-a", "WezTerm", "--args", "start", "--", "/bin/sh", scriptPath}
+		return []string{"-n", "-a", "WezTerm", "--args", "start", "--", "/bin/sh", scriptPath}
 	case "kitty":
-		return []string{"-a", "kitty", "--args", "/bin/sh", scriptPath}
+		return []string{"-n", "-a", "kitty", "--args", "/bin/sh", scriptPath}
 	case "Warp":
 		return []string{"-a", "Warp", "--", scriptPath}
 	case "iTerm":
@@ -681,7 +706,10 @@ end using terms from
 func buildNotifierInfoPlist(version string) string {
 	ver := strings.TrimSpace(stripXMLControlBytes(version))
 	if ver == "" {
-		ver = "6.2.0"
+		ver = strings.TrimSpace(stripXMLControlBytes(config.Version))
+	}
+	if ver == "" {
+		ver = "6.3.0"
 	}
 	escVer := xmlEscape(ver)
 	escID := xmlEscape(NotifierBundleID)

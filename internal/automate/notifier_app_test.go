@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/runner"
 )
 
@@ -555,14 +556,20 @@ func TestNotifierAppleScriptTokenDeliverOnlyAndLauncherPaths(t *testing.T) {
 		}
 	}
 
-	// Terminal open args: Warp explicitly targeted, and Ghostty/Alacritty/WezTerm/kitty omit -n.
-	if got := terminalOpenArgs("Warp", "/tmp/a.command"); !slices.Equal(got, []string{"-a", "Warp", "--", "/tmp/a.command"}) {
-		t.Errorf("terminalOpenArgs(Warp) = %v", got)
-	}
-	for _, termApp := range []string{"Ghostty", "Alacritty", "WezTerm", "kitty"} {
-		args := terminalOpenArgs(termApp, "/tmp/a.command")
-		if len(args) == 0 || args[0] != "-a" || args[1] != termApp {
-			t.Errorf("terminalOpenArgs(%s) = %v; want leading [-a %s ...]", termApp, args, termApp)
+	// Terminal open args: Warp/iTerm/Terminal stay unchanged; Ghostty/Alacritty/WezTerm/kitty pass -n
+	// so macOS open(1) delivers --args even when an instance is already running.
+	for termApp, want := range map[string][]string{
+		"Warp":      {"-a", "Warp", "--", "/tmp/a.command"},
+		"iTerm":     {"-a", "iTerm", "--", "/tmp/a.command"},
+		"Terminal":  {"-a", "Terminal", "--", "/tmp/a.command"},
+		"Ghostty":   {"-n", "-a", "Ghostty", "--args", "-e", "/bin/sh", "/tmp/a.command"},
+		"Alacritty": {"-n", "-a", "Alacritty", "--args", "-e", "/bin/sh", "/tmp/a.command"},
+		"WezTerm":   {"-n", "-a", "WezTerm", "--args", "start", "--", "/bin/sh", "/tmp/a.command"},
+		"kitty":     {"-n", "-a", "kitty", "--args", "/bin/sh", "/tmp/a.command"},
+		"Unknown":   {"--", "/tmp/a.command"},
+	} {
+		if got := terminalOpenArgs(termApp, "/tmp/a.command"); !slices.Equal(got, want) {
+			t.Errorf("terminalOpenArgs(%s) = %v; want %v", termApp, got, want)
 		}
 	}
 }
@@ -598,5 +605,80 @@ func TestBuildNotifierInfoPlistXMLEscapeAndSwapRollback(t *testing.T) {
 	got, err := os.ReadFile(marker)
 	if err != nil || string(got) != "original" {
 		t.Fatalf("expected original macup.app restored after failed swap, got (%q, %v)", string(got), err)
+	}
+}
+
+func TestNotifierTerminalSearchSkipsSymlinkedTCCAndSafeActionLoad(t *testing.T) {
+	base := t.TempDir()
+	realHome := filepath.Join(base, "real-home")
+	linkHome := filepath.Join(base, "link-home")
+	docs := filepath.Join(realHome, "Documents")
+	desktop := filepath.Join(realHome, "Desktop")
+	for _, d := range []string{
+		filepath.Join(docs, "Ghostty.app"),
+		filepath.Join(desktop, "Alacritty.app"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+	// Symlinked ~/Applications -> ~/Documents must be excluded before any stat.
+	if err := os.Symlink(docs, filepath.Join(realHome, "Applications")); err != nil {
+		t.Fatal(err)
+	}
+	realHomeCanon := canonicalHomeDir(linkHome)
+	if got := terminalAppSearchDirs(linkHome, realHomeCanon); !slices.Equal(got, []string{"/Applications"}) {
+		t.Fatalf("terminalAppSearchDirs followed symlinked ~/Applications into Documents: %v", got)
+	}
+
+	// Real app dir containing a symlinked .app -> ~/Desktop must be ignored while real apps work.
+	safeApps := filepath.Join(base, "safe-apps")
+	if err := os.MkdirAll(filepath.Join(safeApps, "Warp.app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(desktop, "Alacritty.app"), filepath.Join(safeApps, "Alacritty.app")); err != nil {
+		t.Fatal(err)
+	}
+	if isTerminalAppInstalledInDirs("Alacritty", []string{safeApps}, linkHome, realHomeCanon) {
+		t.Fatal("expected symlinked Alacritty.app -> ~/Desktop to be ignored")
+	}
+	if !isTerminalAppInstalledInDirs("Warp", []string{safeApps}, linkHome, realHomeCanon) {
+		t.Fatal("expected real unprotected Warp.app to be detected")
+	}
+
+	// LoadNotifyAction uses ReadSafeFile: refuses symlinked notify-action.json, reads normal file.
+	stateDir := filepath.Join(base, "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "outside.json")
+	if err := os.WriteFile(outside, []byte(`{"url":"macup://plan","terminal":"Ghostty"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symAction := filepath.Join(stateDir, notifyActionFile)
+	if err := os.Symlink(outside, symAction); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadNotifyAction(stateDir); err == nil {
+		t.Fatal("expected LoadNotifyAction to refuse symlinked notify-action.json")
+	}
+	if err := os.Remove(symAction); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveNotifyAction(stateDir, NotifyAction{URL: "macup://plan", Terminal: "Ghostty"}); err != nil {
+		t.Fatalf("SaveNotifyAction: %v", err)
+	}
+	act, err := LoadNotifyAction(stateDir)
+	if err != nil || act.URL != "macup://plan" || act.Terminal != "Ghostty" {
+		t.Fatalf("LoadNotifyAction = (%+v, %v)", act, err)
+	}
+
+	// Empty version fallback uses current config.Version (not stale 6.2.0).
+	fallbackPlist := buildNotifierInfoPlist("")
+	if !strings.Contains(fallbackPlist, "<string>"+config.Version+"</string>") {
+		t.Errorf("buildNotifierInfoPlist(\"\") missing config.Version %q:\n%s", config.Version, fallbackPlist)
 	}
 }

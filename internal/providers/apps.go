@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/plist"
@@ -31,7 +32,12 @@ func isIgnoredAppName(cfg *config.Config, base string) bool {
 // scanAppBundlesDepth2 walks dirs up to depth 2 (descending strictly 1 level into non-symlink,
 // non-.app subdirectories such as /Applications/Setapp/ or /Applications/Utilities/).
 func scanAppBundlesDepth2(dirs []string, fn func(full, base string)) {
+	home := userHomeDir()
+	hasHome := filepath.IsAbs(home)
 	for _, d := range dirs {
+		if hasHome && automate.IsProtectedUserPath(d, home) {
+			continue
+		}
 		entries, err := os.ReadDir(d)
 		if err != nil {
 			continue
@@ -43,6 +49,9 @@ func scanAppBundlesDepth2(dirs []string, fn func(full, base string)) {
 			}
 			full := filepath.Join(d, name)
 			if strings.HasSuffix(name, ".app") {
+				if e.Type()&os.ModeSymlink != 0 && hasHome && automate.IsProtectedUserPath(full, home) {
+					continue
+				}
 				fn(full, name)
 				continue
 			}
@@ -57,7 +66,11 @@ func scanAppBundlesDepth2(dirs []string, fn func(full, base string)) {
 				if strings.HasPrefix(se.Name(), ".") || !strings.HasSuffix(se.Name(), ".app") {
 					continue
 				}
-				fn(filepath.Join(full, se.Name()), se.Name())
+				subFull := filepath.Join(full, se.Name())
+				if se.Type()&os.ModeSymlink != 0 && hasHome && automate.IsProtectedUserPath(subFull, home) {
+					continue
+				}
+				fn(subFull, se.Name())
 			}
 		}
 	}
@@ -79,7 +92,10 @@ func scanUnmanagedAppsWithFeeds(ctx context.Context, r runner.Runner, cfg *confi
 	dirs := []string{"/Applications"}
 	home := userHomeDir()
 	if filepath.IsAbs(home) {
-		dirs = append(dirs, filepath.Join(home, "Applications"))
+		userApps := filepath.Join(home, "Applications")
+		if !automate.IsProtectedUserPath(userApps, home) {
+			dirs = append(dirs, userApps)
+		}
 	} else {
 		home = ""
 	}

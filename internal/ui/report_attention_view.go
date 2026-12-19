@@ -11,33 +11,61 @@ import (
 
 // Keep suggestions separate from the keys allowed by PlanAttentionActions.
 func (it AttentionItem) recommendationLines() []string {
+	return it.recommendationLinesWithState(nil)
+}
+
+func (it AttentionItem) recommendationLinesWithState(ds *state.DaemonState) []string {
 	if it.Resolved || it.Snoozed || it.TeamIDMismatch || it.AutoRolledBack || it.upgradeRestriction() != "" {
 		return nil
 	}
 	kind := it.PackageKind
+	var ruleKeys []string
 	switch it.Kind {
 	case AttnMacOS:
 		kind = triage.KindMacOS
 		if it.IsCLT {
 			kind = triage.KindCLT
 		}
+		ruleKeys = triage.CanonicalRuleKeys(kind, it.PackageName, "")
 	case AttnSparkle:
 		kind = triage.KindApp
+		ruleKeys = triage.CanonicalRuleKeys(triage.KindApp, it.AppName, it.HomebrewCask)
 	case AttnDeferred, AttnSecurity:
 		if kind == "" {
 			return nil
 		}
+		ruleKeys = triage.CanonicalRuleKeys(kind, it.PackageName, it.HomebrewCask)
 	default:
 		return nil
 	}
 	r := triage.Recommend(triage.Item{
 		Kind: kind, Name: it.PackageName, OldVer: it.OldVer, NewVer: it.NewVer,
+		RuleKeys:    ruleKeys,
 		Installable: it.canDirectUpgrade(),
 		HasKEV:      it.HasKEV, HasHighCVE: it.HasHighCVE, Pinned: it.Pinned, AdvisoryOnly: it.AdvisoryOnly,
 		RiskTier: it.RiskTier, RiskTags: it.RiskTags, Policy: it.Policy, DependentsCount: it.DependentsCount,
 		NeedsSudo: it.NeedsSudo, Restart: it.Restart, Running: strings.Contains(strings.ToLower(it.Detail), "running"),
-	}, nil)
+	}, ds)
 	return []string{r.Advice, r.Rollback}
+}
+
+func (m ReportModel) quarantineState() *state.DaemonState {
+	var entries []state.QuarantineEntry
+	if m.autopilotSnap != nil && len(m.autopilotSnap.Quarantined) > 0 {
+		entries = m.autopilotSnap.Quarantined
+	} else if len(m.rollbackQuar) > 0 {
+		entries = m.rollbackQuar
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	ds := &state.DaemonState{Quarantine: make(map[string]state.QuarantineEntry, len(entries))}
+	for _, q := range entries {
+		if k := strings.ToLower(strings.TrimSpace(q.Key)); k != "" {
+			ds.Quarantine[k] = q
+		}
+	}
+	return ds
 }
 
 func attentionItemGlyphFor(theme Theme, it AttentionItem) (string, lipgloss.Style) {
@@ -131,6 +159,7 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 	if cur >= len(items) && len(items) > 0 {
 		cur = len(items) - 1
 	}
+	qState := m.quarantineState()
 	for i, it := range items {
 		sel := i == cur
 		if sel {
@@ -169,7 +198,7 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 				lines = append(lines, "    "+m.theme.RedBold.Render(ClipRunes(SanitizeText(IconPrefix(ic.Shield, cveLbl), ascii), iw-6, ascii)))
 				lineToItem = append(lineToItem, i)
 			}
-			for _, hint := range it.recommendationLines() {
+			for _, hint := range it.recommendationLinesWithState(qState) {
 				lines = append(lines, "    "+m.theme.Cyan.Render(ClipRunes(hint, iw-6, ascii)))
 				lineToItem = append(lineToItem, i)
 			}
@@ -456,7 +485,7 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 		}
 		rightLines = append(rightLines, secLines...)
 		if room >= 2 {
-			for _, hint := range selItem.recommendationLines() {
+			for _, hint := range selItem.recommendationLinesWithState(m.quarantineState()) {
 				rightLines = append(rightLines, m.theme.Cyan.Render(ClipRunes(hint, rInner, ascii)))
 				room--
 			}

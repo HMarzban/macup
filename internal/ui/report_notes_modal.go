@@ -251,11 +251,7 @@ func (m ReportModel) handleNotesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if safeURL := m.notesBestURL(); safeURL != "" {
 				lbl := SanitizeText(fallbackStr(m.notes.req.DisplayName, m.notes.req.Name), true)
 				return m, func() tea.Msg {
-					cmd := exec.Command("/usr/bin/open", "--", safeURL)
-					if cmd.Start() == nil {
-						go func() { _ = cmd.Wait() }()
-					}
-					return toastMsg{text: "Opened release notes for " + lbl}
+					return openNotesToast(safeURL, lbl, startOpenURL)
 				}
 			}
 		}
@@ -278,6 +274,22 @@ func (m ReportModel) handleNotesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		scrollOffset(&m.notes.scroll, maxOff, 8, key)
 	}
 	return m, nil
+}
+
+func startOpenURL(safeURL string) error {
+	cmd := exec.Command("/usr/bin/open", "--", safeURL)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+func openNotesToast(safeURL, lbl string, openFn func(string) error) toastMsg {
+	if err := openFn(safeURL); err != nil {
+		return toastMsg{text: "Failed to open release notes for " + lbl + ": " + SanitizeText(err.Error(), true), warn: true}
+	}
+	return toastMsg{text: "Opened release notes for " + lbl}
 }
 
 func (m ReportModel) handleNotesMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
@@ -357,9 +369,13 @@ func (m ReportModel) buildNotesBodyLines(iw int) []string {
 		}
 		sp := frames[m.notes.spinFrame%len(frames)]
 		target := fallbackStr(m.notes.req.DisplayName, m.notes.req.Name)
+		ellipsis := "…"
+		if ascii || m.theme.IconMode == IconASCII {
+			ellipsis = "..."
+		}
 		lines = append(lines,
 			"",
-			"  "+m.theme.CyanBold.Render(sp)+"  "+m.theme.Bold.Render("Fetching release notes for "+ClipRunes(SanitizeText(target, ascii), maxInt(10, iw-32), ascii)+"…"),
+			"  "+m.theme.CyanBold.Render(sp)+"  "+m.theme.Bold.Render("Fetching release notes for "+ClipRunes(SanitizeText(target, ascii), maxInt(10, iw-32), ascii)+ellipsis),
 			"",
 			"  "+m.theme.Dim.Render("Checking Sparkle appcast / GitHub releases feed (press Esc to cancel)."),
 		)
@@ -514,7 +530,11 @@ func (m ReportModel) renderNotesOverlay(shellW, bodyH int) string {
 	vis := slicePlain(lines, scroll, viewH)
 
 	target := fallbackStr(m.notes.req.DisplayName, m.notes.req.Name)
-	title := IconPrefix(ic.TabLogs, "Release Notes — "+ClipRunes(SanitizeText(target, ascii), maxInt(12, mw/2), ascii))
+	dash := " — "
+	if ascii || m.theme.IconMode == IconASCII {
+		dash = " - "
+	}
+	title := IconPrefix(ic.TabLogs, "Release Notes"+dash+ClipRunes(SanitizeText(target, ascii), maxInt(12, mw/2), ascii))
 
 	verMeta := ""
 	if m.notes.req.OldVersion != "" && m.notes.req.NewVersion != "" && m.notes.req.OldVersion != m.notes.req.NewVersion {

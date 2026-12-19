@@ -12,7 +12,7 @@ function run(argv) {
         proc.arguments = args
         proc.standardInput = $.NSFileHandle.fileHandleWithNullDevice
         proc.standardOutput = output || $.NSFileHandle.fileHandleWithNullDevice
-        if (output) proc.standardError = $.NSFileHandle.fileHandleWithNullDevice
+        proc.standardError = $.NSFileHandle.fileHandleWithNullDevice
         if (!proc.launchAndReturnError(null)) throw new Error("cannot launch macup")
         return proc
     })
@@ -31,6 +31,8 @@ function installMenu(app, status, launch) {
     const menu = $.NSMenu.alloc.initWithTitle("macup")
     menu.autoenablesItems = false
     let pending = null
+    let openProcs = []
+    let openTimer = null
 
     function display(badge, headline, summary, info) {
         status.button.title = badge ? "macup " + badge : "macup"
@@ -96,13 +98,43 @@ function installMenu(app, status, launch) {
                 const route = routes[sender.tag]
                 if (!route) return
                 try {
-                    launch(["open", "--", "macup://" + route[0]])
+                    const proc = launch(["open", "--", "macup://" + route[0]])
+                    if (!proc) return
+                    if (!proc.running) {
+                        if (proc.terminationStatus !== 0) detail.title = "Unable to open macup"
+                        return
+                    }
+                    openProcs.push({proc: proc, deadline: $.NSProcessInfo.processInfo.systemUptime + 6})
+                    if (!openTimer) openTimer = $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(0.1, controller, "checkOpen:", null, true)
                 } catch (err) {
                     detail.title = "Unable to open macup"
                 }
             }),
+            "checkOpen:": method(function(timer) {
+                const now = $.NSProcessInfo.processInfo.systemUptime
+                openProcs = openProcs.filter(function(job) {
+                    if (job.proc.running && now < job.deadline) return true
+                    if (job.proc.running) {
+                        job.proc.terminate
+                        detail.title = "Unable to open macup"
+                    } else if (job.proc.terminationStatus !== 0) {
+                        detail.title = "Unable to open macup"
+                    }
+                    return false
+                })
+                if (openProcs.length === 0) {
+                    timer.invalidate
+                    openTimer = null
+                }
+            }),
             "quit:": method(function() {
                 if (pending && pending.proc.running) pending.proc.terminate
+                if (openTimer) {
+                    openTimer.invalidate
+                    openTimer = null
+                }
+                openProcs.forEach(function(job) { if (job.proc.running) job.proc.terminate })
+                openProcs = []
                 app.terminate(null)
             })
         }

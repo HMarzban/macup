@@ -177,7 +177,7 @@ func resolveReleaseGitHubRepo(req state.ReleaseNoteRequest, cat *Brew7Catalog) (
 func extractRepoFromAppBundle(appPath string) (string, string, bool) {
 	p := strings.TrimSpace(appPath)
 	home, _ := os.UserHomeDir()
-	if p == "" || !filepath.IsAbs(p) || !strings.HasSuffix(strings.ToLower(p), ".app") || automate.IsTCCProtectedPath(p, home) {
+	if p == "" || !filepath.IsAbs(p) || !strings.HasSuffix(strings.ToLower(p), ".app") || (home != "" && automate.IsProtectedUserPath(p, home)) {
 		return "", "", false
 	}
 	if st, err := os.Lstat(p); err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {

@@ -195,7 +195,7 @@ func TestDetectRebootNoticeRedactsBeforeRuneSafeTruncate(t *testing.T) {
 
 func TestSubcmdUsageAndRollbackEmptyScopeHint(t *testing.T) {
 	asciiTheme := ui.NewTheme(ui.ModeASCII)
-	for _, sub := range []string{"providers", "check", "snapshot", "doctor", "config", "init", "rollback", "audit"} {
+	for _, sub := range []string{"providers", "check", "snapshot", "doctor", "config", "init", "rollback", "audit", "menubar"} {
 		code, out := captureStdout(t, func() int {
 			if printSubcmdUsage(sub, asciiTheme) {
 				return 0
@@ -204,6 +204,9 @@ func TestSubcmdUsageAndRollbackEmptyScopeHint(t *testing.T) {
 		})
 		if code != 0 || !strings.Contains(out, "macup "+sub) {
 			t.Fatalf("printSubcmdUsage(%q) failed: code=%d out=%q", sub, code, out)
+		}
+		if sub == "menubar" && (!strings.Contains(out, "--dry-run") || !strings.Contains(out, "-n")) {
+			t.Fatalf("printSubcmdUsage(menubar) missing -n/--dry-run:\n%s", out)
 		}
 		assertPure7BitASCII(t, "help "+sub, out)
 	}

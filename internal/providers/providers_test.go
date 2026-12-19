@@ -321,3 +321,62 @@ func TestMacOSStepDoesNotReportUpToDateOnTimedOutOrStalledOutput(t *testing.T) {
 		})
 	}
 }
+
+func TestFindBrokenDockAppsAndAppScanSkipSymlinkedTCCPaths(t *testing.T) {
+	base := t.TempDir()
+	realHome := filepath.Join(base, "real-home")
+	linkHome := filepath.Join(base, "link-home")
+	desktop := filepath.Join(realHome, "Desktop")
+	docs := filepath.Join(realHome, "Documents")
+	prefsDir := filepath.Join(realHome, "Library", "Preferences")
+	safeApps := filepath.Join(base, "Apps")
+	for _, d := range []string{
+		filepath.Join(desktop, "DeskSecret.app"),
+		filepath.Join(docs, "DocSecret.app"),
+		prefsDir,
+		filepath.Join(safeApps, "Normal.app"),
+		filepath.Join(safeApps, "Sub"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+	symDesktop := filepath.Join(base, "sym-desktop")
+	if err := os.Symlink(desktop, symDesktop); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(docs, "DocSecret.app"), filepath.Join(safeApps, "Sneaky.app")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(desktop, "DeskSecret.app"), filepath.Join(safeApps, "Sub", "SneakySub.app")); err != nil {
+		t.Fatal(err)
+	}
+
+	dockPlist := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>persistent-apps</key><array>
+  <dict><key>tile-data</key><dict><key>file-label</key><string>ViaSymDesktop</string><key>file-data</key><dict><key>_CFURLString</key><string>file://` + filepath.Join(symDesktop, "MissingDesktop.app") + `</string></dict></dict></dict>
+  <dict><key>tile-data</key><dict><key>file-label</key><string>ViaLinkHomeDocs</string><key>file-data</key><dict><key>_CFURLString</key><string>file://` + filepath.Join(linkHome, "Documents", "MissingDocs.app") + `</string></dict></dict></dict>
+  <dict><key>tile-data</key><dict><key>file-label</key><string>ActuallyMissing</string><key>file-data</key><dict><key>_CFURLString</key><string>file://` + filepath.Join(safeApps, "ActuallyMissing.app") + `</string></dict></dict></dict>
+</array></dict></plist>`
+	if err := os.WriteFile(filepath.Join(prefsDir, "com.apple.dock.plist"), []byte(dockPlist), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	broken := FindBrokenDockApps(linkHome)
+	if len(broken) != 1 || broken[0].Name != "ActuallyMissing" {
+		t.Fatalf("FindBrokenDockApps(%q) = %+v; want only [ActuallyMissing]", linkHome, broken)
+	}
+
+	t.Setenv("HOME", linkHome)
+	var seen []string
+	scanAppBundlesDepth2([]string{symDesktop, safeApps}, func(_, baseName string) {
+		seen = append(seen, baseName)
+	})
+	if len(seen) != 1 || seen[0] != "Normal.app" {
+		t.Fatalf("scanAppBundlesDepth2 followed symlinked TCC path: seen=%v, want [Normal.app]", seen)
+	}
+}

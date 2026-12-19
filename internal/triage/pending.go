@@ -319,18 +319,18 @@ func FromPending(p *state.PendingStatus, rules *state.RuleSet, now time.Time) *P
 // RemoveAppliedCasks removes installed targets from a cached projection. Keep
 // other versions and packages of a different kind, even with the same name.
 func (p *Projection) RemoveAppliedCasks(applied []state.Change) bool {
-	if len(applied) == 0 {
+	if p == nil || len(applied) == 0 {
 		return false
 	}
 	targets := make(map[string]string, len(applied))
 	for _, change := range applied {
-		if change.Name != "" {
-			targets[strings.ToLower(change.Name)] = change.New
+		if key := NormalizeFormulaKey(change.Name); key != "" {
+			targets[key] = change.New
 		}
 	}
 	before := len(p.Items)
 	p.Items = slices.DeleteFunc(p.Items, func(it Item) bool {
-		version, found := targets[strings.ToLower(it.Name)]
+		version, found := targets[NormalizeFormulaKey(it.Name)]
 		if it.Kind != KindCask || !found || (it.NewVer != "" && it.NewVer != version) {
 			return false
 		}

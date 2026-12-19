@@ -20,7 +20,7 @@ const (
 	sofaFreshTTL        = 4 * time.Hour
 	sofaStaleFallback   = 7 * 24 * time.Hour
 	sofaHTTPTimeout     = 6 * time.Second
-	sofaMaxWireBytes    = 1 * 1024 * 1024
+	sofaMaxWireBytes    = 2 * 1024 * 1024
 	sofaMaxDecodedBytes = 4 * 1024 * 1024
 )
 

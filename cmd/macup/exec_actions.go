@@ -21,6 +21,7 @@ import (
 	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 	"github.com/HMarzban/macup/internal/ui"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -92,11 +93,8 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 			return runDoctorReport(context.Background(), cfg, store, execRunner, brew)
 		},
 		PersistRun: func(rec *state.RunRecord) {
-			persistRunRecord(store, rec, true)
-			if store != nil && rec != nil && !rec.DryRun {
-				if _, _, err := automate.SyncPendingFromRun(store, rec, nil, "", true, time.Now()); err != nil {
-					fmt.Fprintln(os.Stderr, "macup: could not refresh cached status and plan")
-				}
+			if err := persistRunAndSyncPending(store, rec, time.Now()); err != nil {
+				fmt.Fprintln(os.Stderr, "macup: could not refresh cached status and plan")
 			}
 		},
 		HasReleaseNotesTarget: providers.HasReleaseNotesTarget,
@@ -112,6 +110,80 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 	}
 	wireAutopilotReportActions(&actions, cfg, store, execRunner, brew, sudoMgr)
 	return actions
+}
+
+func runScanTimestamp(rec *state.RunRecord) time.Time {
+	if rec == nil {
+		return time.Time{}
+	}
+	if !rec.End.IsZero() {
+		return rec.End
+	}
+	return rec.Start
+}
+
+// persistRunAndSyncPending persists post-action updates from the interactive report without
+// advancing pending.CheckedAt past the scan's real timestamp or overwriting a newer scan.
+func persistRunAndSyncPending(store *state.Store, rec *state.RunRecord, now time.Time) error {
+	if store == nil || rec == nil {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if !rec.DryRun {
+		if latest, lerr := store.LoadRun(1); lerr != nil || latest == nil || rec.Start.IsZero() || !latest.Start.After(rec.Start) {
+			persistRunRecord(store, rec, true)
+		}
+	}
+	if rec.SelectedSteps > 0 && rec.TotalSteps > 0 && rec.SelectedSteps < rec.TotalSteps {
+		return nil
+	}
+	prev, err := store.LoadPending()
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	recMode := "manual"
+	if rec.DryRun {
+		recMode = "check"
+	} else if rec.Trigger == "daemon" || rec.Trigger == "autopilot" {
+		recMode = "smart-apply"
+	}
+	mode := recMode
+	if !rec.DryRun && prev != nil && prev.Mode != "" {
+		mode = prev.Mode
+	}
+	scanAt := runScanTimestamp(rec)
+	if !scanAt.IsZero() && scanAt.After(now) {
+		scanAt = now
+	}
+	if prev != nil && !prev.CheckedAt.IsZero() && !scanAt.IsZero() && prev.CheckedAt.After(scanAt) {
+		// Allow only the small post-run snapshot gap from the same live run; never overwrite a newer scan.
+		sameRun := (prev.Mode == recMode || (!rec.DryRun && prev.Mode != "check")) && prev.CheckedAt.Sub(scanAt) <= 30*time.Second
+		if !sameRun {
+			return nil
+		}
+	}
+	checkedAt := scanAt
+	if checkedAt.IsZero() {
+		if prev != nil && !prev.CheckedAt.IsZero() {
+			checkedAt = prev.CheckedAt
+		} else {
+			checkedAt = now
+		}
+	}
+	rules, err := store.LoadRules()
+	if err != nil {
+		return err
+	}
+	proj := triage.FromRun(rec, rules, now)
+	fresh := proj.ToPendingStatus(triage.PendingOpts{
+		Mode:               mode,
+		CheckedAt:          checkedAt,
+		Prev:               prev,
+		PreserveAutonomous: true,
+	})
+	return store.SavePending(fresh)
 }
 
 type execStreams struct {

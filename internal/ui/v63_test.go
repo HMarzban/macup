@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"strings"
 	"testing"
@@ -716,4 +717,73 @@ func TestV63AttentionUnsnoozeClearsAliasKeys(t *testing.T) {
 			t.Fatalf("Tab 6 failed to unsnooze app:iterm alias: confirm=%v disk=%+v", m.confirm.kind, disk.Snoozes)
 		}
 	})
+}
+
+func TestV63AttentionQuarantineRecommendationAndNotesModalPolish(t *testing.T) {
+	// 1. Tab 3 recommendation reflects quarantined DaemonState from PreloadedAutopilot.
+	rec := &state.RunRecord{
+		Version: "6.3.0",
+		Steps: []state.StepRecord{{
+			ID:        "brew-upgrade",
+			ShortName: "Homebrew",
+			Status:    state.StatusWarn,
+			DeferredCasks: []state.DeferredCask{{
+				Cask:   "raycast",
+				Kind:   "cask",
+				Old:    "1.80.0",
+				New:    "1.81.0",
+				Reason: "running",
+			}},
+		}},
+	}
+	ap := &AutopilotSnapshot{
+		Quarantined: []state.QuarantineEntry{{
+			Key:         state.RuleKey("cask", "raycast"),
+			BadVersion:  "1.81.0",
+			FailCount:   3,
+			Quarantined: true,
+		}},
+	}
+	m := NewReportModel(rec, NewTheme(ModeASCII), 110, 30, ReportActions{PreloadedAutopilot: ap})
+	m.activeTab = tabAttention
+	wideView := m.View()
+	if !strings.Contains(wideView, "Review the failed version before retrying") {
+		t.Fatalf("wide Tab 3 view did not reflect quarantined state in recommendation:\n%s", wideView)
+	}
+	mNarrow := NewReportModel(rec, NewTheme(ModeASCII), 80, 26, ReportActions{PreloadedAutopilot: ap})
+	mNarrow.activeTab = tabAttention
+	if narrowView := mNarrow.View(); !strings.Contains(narrowView, "Review the failed version before retrying") {
+		t.Fatalf("narrow Tab 3 view did not reflect quarantined state in recommendation:\n%s", narrowView)
+	}
+
+	// 2. openNotesToast surfaces errors instead of claiming success when /usr/bin/open fails.
+	okMsg := openNotesToast("https://example.com/notes", "curl", func(string) error { return nil })
+	if okMsg.warn || !strings.Contains(okMsg.text, "Opened release notes for curl") {
+		t.Fatalf("unexpected success toast: %+v", okMsg)
+	}
+	errMsg := openNotesToast("https://example.com/notes", "curl", func(string) error { return errors.New("no display") })
+	if !errMsg.warn || !strings.Contains(errMsg.text, "Failed to open release notes for curl") {
+		t.Fatalf("unexpected error toast: %+v", errMsg)
+	}
+
+	// 3. Notes modal in ModeASCII / IconASCII uses pure 7-bit ASCII dash & ellipsis.
+	mASCII := NewReportModel(buildV63SecurityRecord(), NewThemeWithIcons(ModeASCII, IconASCII), 100, 24, ReportActions{
+		FetchReleaseNotes: func(ctx context.Context, req state.ReleaseNoteRequest) state.ReleaseNoteResult {
+			return state.ReleaseNoteResult{Status: state.NotesStatusOK}
+		},
+	})
+	mASCII.activeTab = tabChanges
+	mASCII.chgCursor = 1
+	next, _ := mASCII.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	mASCII = next.(ReportModel)
+	t.Cleanup(mASCII.closeNotesModal)
+	loadingView := mASCII.renderNotesOverlay(96, 20)
+	if !strings.Contains(loadingView, "Release Notes - openssl@3") || !strings.Contains(loadingView, "...") {
+		t.Fatalf("ASCII notes modal missing ASCII dash/ellipsis:\n%s", loadingView)
+	}
+	for i := 0; i < len(loadingView); i++ {
+		if b := loadingView[i]; b == 0x1b || b >= 0x80 {
+			t.Fatalf("ASCII notes modal leaked byte 0x%02x at offset %d:\n%s", b, i, loadingView)
+		}
+	}
 }
