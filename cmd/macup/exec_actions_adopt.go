@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/HMarzban/macup/internal/automate"
@@ -136,56 +135,19 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 	}
 }
 
-type adoptSession struct {
-	neutralDir  string
-	getBrewEnv  func() []string
-	releaseLock func()
-	cleanup     func()
-}
-
-func openAdoptSession(cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, sudoMgr *runner.SudoManager, out io.Writer) (*adoptSession, error) {
-	releaseLock, err := acquireExecLock(store)
-	if err != nil {
-		return nil, err
-	}
-	neutralDir, cleanupDir := runner.PrepareNeutralWorkDir(stateDirOf(cfg))
-	var brewEnv []string
-	var envOnce sync.Once
-	return &adoptSession{
-		neutralDir:  neutralDir,
-		releaseLock: releaseLock,
-		cleanup: func() {
-			cleanupDir()
-			releaseLock()
-		},
-		getBrewEnv: func() []string {
-			envOnce.Do(func() {
-				brewEnv = buildBrewActionEnv(cfg, execRunner, sudoMgr, out)
-			})
-			return brewEnv
-		},
-	}, nil
-}
-
 type batchAdoptExecCmd struct {
-	execStreams
-	cfg        *config.Config
-	store      *state.Store
-	execRunner *runner.ExecRunner
-	appSys     *automate.MacAppSystem
-	brew       *providers.BrewEnv
-	sudoMgr    *runner.SudoManager
-	targets    []ui.AdoptTarget
-	forceAll   bool
-	quitOpen   bool
-	res        *ui.BatchAdoptExecResult
+	execActionBase
+	targets  []ui.AdoptTarget
+	forceAll bool
+	quitOpen bool
+	res      *ui.BatchAdoptExecResult
 }
 
 func (b *batchAdoptExecCmd) Run() error {
 	if b.res == nil {
 		b.res = &ui.BatchAdoptExecResult{}
 	}
-	appSys := resolveAppSys(b.appSys, b.execRunner)
+	appSys := b.resolvedAppSys()
 	defer func() { b.res.RunningApps = appSys.DetectRunningApps(context.Background()).RawKeys() }()
 
 	out := b.outWriter()
@@ -193,7 +155,7 @@ func (b *batchAdoptExecCmd) Run() error {
 		b.res.Err = errors.New("Homebrew not found")
 		return b.res.Err
 	}
-	sess, err := openAdoptSession(b.cfg, b.store, b.execRunner, b.sudoMgr, out)
+	sess, err := b.openSession(out)
 	if err != nil {
 		b.res.Err = err
 		return nil
@@ -223,7 +185,7 @@ func (b *batchAdoptExecCmd) Run() error {
 			neutralDir:  sess.neutralDir,
 			stdin:       b.stdin,
 			out:         out,
-			getBrewEnv:  sess.getBrewEnv,
+			getBrewEnv:  sess.brewEnv,
 		})
 		b.res.Outcomes = append(b.res.Outcomes, outcome)
 		if outcome.Status == ui.AdoptStatusAdopted {
@@ -240,26 +202,20 @@ func (b *batchAdoptExecCmd) Run() error {
 }
 
 type adoptExecCmd struct {
-	execStreams
-	cfg        *config.Config
-	store      *state.Store
-	execRunner *runner.ExecRunner
-	appSys     *automate.MacAppSystem
-	brew       *providers.BrewEnv
-	sudoMgr    *runner.SudoManager
-	appName    string
-	cask       string
-	appPath    string
-	force      bool
-	quitOpen   bool
-	res        *ui.AdoptExecResult
+	execActionBase
+	appName  string
+	cask     string
+	appPath  string
+	force    bool
+	quitOpen bool
+	res      *ui.AdoptExecResult
 }
 
 func (a *adoptExecCmd) Run() error {
 	if a.res == nil {
 		a.res = &ui.AdoptExecResult{AppName: a.appName, Cask: a.cask}
 	}
-	appSys := resolveAppSys(a.appSys, a.execRunner)
+	appSys := a.resolvedAppSys()
 	defer func() { a.res.RunningApps = appSys.DetectRunningApps(context.Background()).RawKeys() }()
 
 	out := a.outWriter()
@@ -268,7 +224,7 @@ func (a *adoptExecCmd) Run() error {
 		a.res.Outcome = ui.AdoptOutcome{Cask: a.cask, AppName: a.appName, Status: ui.AdoptStatusFailed, Reason: "Homebrew not found"}
 		return a.res.Err
 	}
-	sess, err := openAdoptSession(a.cfg, a.store, a.execRunner, a.sudoMgr, out)
+	sess, err := a.openSession(out)
 	if err != nil {
 		a.res.Err = err
 		a.res.Outcome = ui.AdoptOutcome{Cask: a.cask, AppName: a.appName, Status: ui.AdoptStatusFailed, Reason: sanitizeAdoptReason(err.Error())}
@@ -290,7 +246,7 @@ func (a *adoptExecCmd) Run() error {
 		neutralDir:      sess.neutralDir,
 		stdin:           a.stdin,
 		out:             out,
-		getBrewEnv:      sess.getBrewEnv,
+		getBrewEnv:      sess.brewEnv,
 		versionMismatch: &versionMismatch,
 	})
 	a.res.Outcome = outcome
@@ -372,6 +328,8 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 		actions.PreloadedAutopilot = &snap
 	}
 
+	base := execActionBase{cfg: cfg, store: store, execRunner: execRunner, brew: brew, sudoMgr: sudoMgr}
+
 	actions.BuildDeferredItemUpgradeExec = func(appName, pkg, kind string) (tea.ExecCommand, *ui.DeferredUpgradeExecResult) {
 		k := strings.ToLower(strings.TrimSpace(kind))
 		if k == "" {
@@ -379,8 +337,8 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 		}
 		res := &ui.DeferredUpgradeExecResult{AppName: appName, Cask: pkg, Kind: k}
 		cmd := &deferredUpgradeExecCmd{
-			cfg: cfg, store: store, execRunner: execRunner, brew: brew, sudoMgr: sudoMgr,
-			appName: appName, cask: pkg, pkgKind: k, res: res,
+			execActionBase: base,
+			appName:        appName, cask: pkg, pkgKind: k, res: res,
 		}
 		return cmd, res
 	}
@@ -388,8 +346,8 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 	actions.BuildBatchCachedExec = func(targets []ui.CachedUpgradeTarget) (tea.ExecCommand, *ui.BatchCachedExecResult) {
 		res := &ui.BatchCachedExecResult{}
 		cmd := &batchCachedExecCmd{
-			cfg: cfg, store: store, execRunner: execRunner, brew: brew, sudoMgr: sudoMgr,
-			targets: append([]ui.CachedUpgradeTarget(nil), targets...), res: res,
+			execActionBase: base,
+			targets:        append([]ui.CachedUpgradeTarget(nil), targets...), res: res,
 		}
 		return cmd, res
 	}
@@ -401,8 +359,8 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 		}
 		res := &ui.MigrateExecResult{OldPkg: oldPkg, Replacement: replacement, Kind: k}
 		cmd := &migrateExecCmd{
-			cfg: cfg, store: store, execRunner: execRunner, brew: brew, sudoMgr: sudoMgr,
-			oldPkg: oldPkg, replacement: replacement, pkgKind: k, res: res,
+			execActionBase: base,
+			oldPkg:         oldPkg, replacement: replacement, pkgKind: k, res: res,
 		}
 		return cmd, res
 	}
@@ -457,8 +415,8 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 	actions.BuildRollbackExec = func(rec *state.RollbackRecord) (tea.ExecCommand, *ui.RollbackExecResult) {
 		res := &ui.RollbackExecResult{Record: rec}
 		cmd := &rollbackExecCmd{
-			cfg: cfg, store: store, execRunner: execRunner, brew: brew,
-			rec: rec, res: res,
+			execActionBase: base,
+			rec:            rec, res: res,
 		}
 		return cmd, res
 	}
@@ -473,15 +431,9 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 }
 
 type batchCachedExecCmd struct {
-	execStreams
-	cfg        *config.Config
-	store      *state.Store
-	execRunner *runner.ExecRunner
-	appSys     *automate.MacAppSystem
-	brew       *providers.BrewEnv
-	sudoMgr    *runner.SudoManager
-	targets    []ui.CachedUpgradeTarget
-	res        *ui.BatchCachedExecResult
+	execActionBase
+	targets []ui.CachedUpgradeTarget
+	res     *ui.BatchCachedExecResult
 }
 
 func (b *batchCachedExecCmd) Run() error {
@@ -493,28 +445,15 @@ func (b *batchCachedExecCmd) Run() error {
 		b.res.Err = errors.New("Homebrew not found")
 		return b.res.Err
 	}
-	releaseLock, err := acquireExecLock(b.store)
+	sess, err := b.openSession(out)
 	if err != nil {
 		b.res.Err = err
 		return nil
 	}
-	defer releaseLock()
-
-	neutralDir, cleanupNeutralDir := runner.PrepareNeutralWorkDir(stateDirOf(b.cfg))
-	defer cleanupNeutralDir()
+	defer sess.cleanup()
 
 	_, _ = fmt.Fprintf(out, "\n==> Applying %d pre-fetched cached updates…\n\n", len(b.targets))
-	p := brewUpgradeParams{
-		cfg:        b.cfg,
-		store:      b.store,
-		execRunner: b.execRunner,
-		appSys:     b.appSys,
-		brew:       b.brew,
-		neutralDir: neutralDir,
-		env:        buildBrewActionEnv(b.cfg, b.execRunner, b.sudoMgr, out),
-		stdin:      b.stdin,
-		out:        out,
-	}
+	p := sess.upgradeParams()
 
 	for _, t := range b.targets {
 		if !providers.IsValidBrewToken(t.Name) {
@@ -539,7 +478,7 @@ func (b *batchCachedExecCmd) Run() error {
 	if len(b.res.Upgraded) > 0 && b.store != nil {
 		_ = b.store.InvalidatePlan()
 	}
-	releaseLock()
+	sess.releaseLock()
 	if len(b.res.Failed) > 0 {
 		b.waitEnter(out, fmt.Sprintf("Finished (%d applied, %d failed). Press Enter to return to macup…", len(b.res.Upgraded), len(b.res.Failed)))
 	}
@@ -547,13 +486,7 @@ func (b *batchCachedExecCmd) Run() error {
 }
 
 type migrateExecCmd struct {
-	execStreams
-	cfg         *config.Config
-	store       *state.Store
-	execRunner  *runner.ExecRunner
-	appSys      *automate.MacAppSystem
-	brew        *providers.BrewEnv
-	sudoMgr     *runner.SudoManager
+	execActionBase
 	oldPkg      string
 	replacement string
 	pkgKind     string
@@ -573,28 +506,24 @@ func (m *migrateExecCmd) Run() error {
 		m.res.Err = fmt.Errorf("invalid migration package token (%q -> %q)", m.oldPkg, m.replacement)
 		return m.res.Err
 	}
-	releaseLock, err := acquireExecLock(m.store)
+	sess, err := m.openSession(out)
 	if err != nil {
 		m.res.Err = err
 		return nil
 	}
-	defer releaseLock()
+	defer sess.cleanup()
 
-	neutralDir, cleanupNeutralDir := runner.PrepareNeutralWorkDir(stateDirOf(m.cfg))
-	defer cleanupNeutralDir()
-
-	env := buildBrewActionEnv(m.cfg, m.execRunner, m.sudoMgr, out)
-	tx := newCLITxManager(m.cfg, m.store, m.execRunner, m.appSys, m.brew, nil, false)
+	tx := m.txManager(nil, false)
 	res := tx.Migrate(context.Background(), automate.MigrateReq{
 		OldPkg:      m.oldPkg,
 		Replacement: m.replacement,
 		Kind:        m.pkgKind,
-		BrewExec:    capturedBrewExecFn(m.brew.Bin, neutralDir, env, m.stdin, out),
+		BrewExec:    sess.brewExec(),
 		Out:         out,
 	})
 	if res.Err != nil {
 		m.res.Err = res.Err
-		releaseLock()
+		sess.releaseLock()
 		m.waitEnter(out, fmt.Sprintf("\n✘ %v\nPress Enter to return to macup report…", m.res.Err))
 		return nil
 	}
@@ -603,13 +532,9 @@ func (m *migrateExecCmd) Run() error {
 }
 
 type rollbackExecCmd struct {
-	execStreams
-	cfg        *config.Config
-	store      *state.Store
-	execRunner *runner.ExecRunner
-	brew       *providers.BrewEnv
-	rec        *state.RollbackRecord
-	res        *ui.RollbackExecResult
+	execActionBase
+	rec *state.RollbackRecord
+	res *ui.RollbackExecResult
 }
 
 func (rb *rollbackExecCmd) Run() error {
@@ -637,7 +562,7 @@ func (rb *rollbackExecCmd) Run() error {
 	}
 	name := state.SanitizeSingleLine(rb.rec.Name)
 	_, _ = fmt.Fprintf(out, "\n==> Restoring %s %s (%s -> %s) offline…\n\n", rb.rec.Kind, name, state.SanitizeSingleLine(rb.rec.NewVer), state.SanitizeSingleLine(rb.rec.OldVer))
-	tx := newCLITxManager(rb.cfg, rb.store, rb.execRunner, nil, rb.brew, nil, false)
+	tx := rb.txManager(nil, false)
 	res := tx.Rollback(context.Background(), automate.RollbackReq{
 		Record:         rb.rec,
 		ForceIfRunning: false,

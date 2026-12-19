@@ -229,7 +229,7 @@ func TestManualRollbackLocksAndAutoSnoozesCask(t *testing.T) {
 		t.Fatalf("expected cmdRollback to fail while macup.lock is held")
 	}
 	rbRes := &ui.RollbackExecResult{Record: rec}
-	rbCmd := &rollbackExecCmd{cfg: cfg, store: store, execRunner: execR, brew: brew, rec: rec, res: rbRes}
+	rbCmd := &rollbackExecCmd{execActionBase: execActionBase{cfg: cfg, store: store, execRunner: execR, brew: brew}, rec: rec, res: rbRes}
 	rbCmd.SetStdout(&bytes.Buffer{})
 	_ = rbCmd.Run()
 	if rbRes.Err == nil {
@@ -285,11 +285,13 @@ exit 1
 
 	res := &ui.MigrateExecResult{OldPkg: "old-shared", Replacement: "new-shared", Kind: "cask"}
 	cmd := &migrateExecCmd{
-		cfg:         cfg,
-		store:       store,
-		execRunner:  runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
-		appSys:      sys,
-		brew:        &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix},
+		execActionBase: execActionBase{
+			cfg:        cfg,
+			store:      store,
+			execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
+			appSys:     sys,
+			brew:       &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix},
+		},
 		oldPkg:      "old-shared",
 		replacement: "new-shared",
 		pkgKind:     "cask",
@@ -515,11 +517,13 @@ func TestMigrateSameAppRestoresOnPartialUninstallFailure(t *testing.T) {
 
 	res := &ui.MigrateExecResult{OldPkg: "old-partial", Replacement: "new-partial", Kind: "cask"}
 	cmd := &migrateExecCmd{
-		cfg:         cfg,
-		store:       store,
-		execRunner:  runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
-		appSys:      sys,
-		brew:        &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix},
+		execActionBase: execActionBase{
+			cfg:        cfg,
+			store:      store,
+			execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
+			appSys:     sys,
+			brew:       &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix},
+		},
 		oldPkg:      "old-partial",
 		replacement: "new-partial",
 		pkgKind:     "cask",

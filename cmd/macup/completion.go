@@ -605,38 +605,41 @@ func installShellCompletion(targetShell string) (destPath string, rcNote string,
 		if err := state.WriteAtomic(destPath, []byte(zshCompletionScript), 0o644); err != nil {
 			return "", "", err
 		}
-		zshrcPath := filepath.Join(home, ".zshrc")
-		rcNote = "fpath already configured in ~/.zshrc"
-		writeTarget := zshrcPath
-		if resolved, rerr := filepath.EvalSymlinks(zshrcPath); rerr == nil && resolved != "" {
-			writeTarget = resolved
-		}
-		if data, rerr := os.ReadFile(writeTarget); rerr == nil {
-			perm := os.FileMode(0o600)
-			if st, serr := os.Stat(writeTarget); serr == nil {
-				perm = st.Mode().Perm()
-			}
-			txt := string(data)
-			if !strings.Contains(txt, ".zsh/completions") {
-				snippet := "\n# macup zsh completions\nfpath=(~/.zsh/completions $fpath)\n"
-				if idx := strings.Index(txt, "source $ZSH/oh-my-zsh.sh"); idx >= 0 {
-					txt = txt[:idx] + snippet + "\n" + txt[idx:]
-				} else if idx := strings.Index(txt, "compinit"); idx >= 0 {
-					lineStart := strings.LastIndex(txt[:idx], "\n")
-					if lineStart < 0 {
-						lineStart = 0
-					}
-					txt = txt[:lineStart] + snippet + txt[lineStart:]
-				} else {
-					txt = strings.TrimRight(txt, "\n") + snippet + "autoload -Uz compinit && compinit\n"
-				}
-				if werr := state.WriteAtomic(writeTarget, []byte(txt), perm); werr == nil {
-					rcNote = "Added ~/.zsh/completions to fpath in ~/.zshrc"
-				}
-			}
-		}
-		return destPath, rcNote, nil
+		return destPath, ensureZshCompletionFpath(filepath.Join(home, ".zshrc")), nil
 	}
+}
+
+func ensureZshCompletionFpath(zshrcPath string) string {
+	rcNote := "fpath already configured in ~/.zshrc"
+	writeTarget := zshrcPath
+	if resolved, rerr := filepath.EvalSymlinks(zshrcPath); rerr == nil && resolved != "" {
+		writeTarget = resolved
+	}
+	data, rerr := os.ReadFile(writeTarget)
+	if rerr != nil {
+		return rcNote
+	}
+	txt := string(data)
+	if strings.Contains(txt, ".zsh/completions") {
+		return rcNote
+	}
+	perm := os.FileMode(0o600)
+	if st, serr := os.Stat(writeTarget); serr == nil {
+		perm = st.Mode().Perm()
+	}
+	snippet := "\n# macup zsh completions\nfpath=(~/.zsh/completions $fpath)\n"
+	if idx := strings.Index(txt, "source $ZSH/oh-my-zsh.sh"); idx >= 0 {
+		txt = txt[:idx] + snippet + "\n" + txt[idx:]
+	} else if idx := strings.Index(txt, "compinit"); idx >= 0 {
+		lineStart := max(strings.LastIndex(txt[:idx], "\n"), 0)
+		txt = txt[:lineStart] + snippet + txt[lineStart:]
+	} else {
+		txt = strings.TrimRight(txt, "\n") + snippet + "autoload -Uz compinit && compinit\n"
+	}
+	if werr := state.WriteAtomic(writeTarget, []byte(txt), perm); werr == nil {
+		return "Added ~/.zsh/completions to fpath in ~/.zshrc"
+	}
+	return rcNote
 }
 
 func cmdCompletion(fl cliFlags) int {

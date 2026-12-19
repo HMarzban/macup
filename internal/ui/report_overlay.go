@@ -388,25 +388,26 @@ func (m ReportModel) handleOverlayMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd, b
 			}
 		}
 		firstItemY := bodyTopY + topPad + CardHeaderRows(m.theme) + 2
-		if relX >= padLeft && relX < padLeft+mw && msg.Y >= firstItemY {
-			rowOff := msg.Y - firstItemY
-			visIdx := 0
-			for i := scroll; i < minInt(len(cmds), scroll+maxRows); i++ {
-				if unfiltered && i == 7 && i > scroll {
-					if rowOff == visIdx {
-						return m, nil, true
-					}
-					visIdx++
-				}
+		if relX < padLeft || relX >= padLeft+mw || msg.Y < firstItemY {
+			return m, nil, true
+		}
+		rowOff := msg.Y - firstItemY
+		visIdx := 0
+		for i := scroll; i < minInt(len(cmds), scroll+maxRows); i++ {
+			if unfiltered && i == 7 && i > scroll {
 				if rowOff == visIdx {
-					m.paletteCur = i
-					m.closeOverlay()
-					m.paletteIn.SetValue("")
-					model, cmd := m.executePaletteCmd(cmds[i].id)
-					return model, cmd, true
+					return m, nil, true
 				}
 				visIdx++
 			}
+			if rowOff == visIdx {
+				m.paletteCur = i
+				m.closeOverlay()
+				m.paletteIn.SetValue("")
+				model, cmd := m.executePaletteCmd(cmds[i].id)
+				return model, cmd, true
+			}
+			visIdx++
 		}
 		return m, nil, true
 	case overlayDoctor, overlayHelp:

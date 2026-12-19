@@ -209,7 +209,7 @@ func TestRollbackRejectsAmbiguousOrStaleSelection(t *testing.T) {
 	if err := store.SaveRollback(rec); err != nil {
 		t.Fatal(err)
 	}
-	cmd := &rollbackExecCmd{cfg: cfg, store: store, brew: brew, rec: selected}
+	cmd := &rollbackExecCmd{execActionBase: execActionBase{cfg: cfg, store: store, brew: brew}, rec: selected}
 	cmd.SetStdin(strings.NewReader("\n"))
 	cmd.SetStdout(&strings.Builder{})
 	if err := cmd.Run(); err != nil || cmd.res.Err == nil {
@@ -234,7 +234,7 @@ func TestRollbackSelectionSurvivesTimezoneChange(t *testing.T) {
 	if err := store.SaveRollback(rec); err != nil {
 		t.Fatal(err)
 	}
-	cmd := &rollbackExecCmd{cfg: cfg, store: store, brew: brew, rec: store.ListRollbacks()[0]}
+	cmd := &rollbackExecCmd{execActionBase: execActionBase{cfg: cfg, store: store, brew: brew}, rec: store.ListRollbacks()[0]}
 	cmd.SetStdin(strings.NewReader("\n"))
 	var out strings.Builder
 	cmd.SetStdout(&out)

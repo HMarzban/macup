@@ -23,7 +23,6 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 	sc := cfg.Schedule
 	modeSet, everySet, atSet := false, false, false
 
-	// Parse & validate schedule subcommand and options (--mode, --every, --at).
 	for i := 0; i < len(fl.subArgs); i++ {
 		a := fl.subArgs[i]
 		switch {

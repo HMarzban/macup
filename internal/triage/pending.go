@@ -33,73 +33,69 @@ func FromPending(p *state.PendingStatus, rules *state.RuleSet, now time.Time) *P
 	pr.DeprecatedCount = p.DeprecatedCount
 
 	if len(p.Entries) > 0 {
-		for _, e := range p.Entries {
-			ruleTarget := e.Name
-			if (e.Kind == KindMacOS || e.Kind == KindCLT) && strings.TrimSpace(e.Version) != "" {
-				ruleTarget = e.Version
-			}
-			keys := CanonicalRuleKeys(e.Kind, ruleTarget, e.AltCask)
-			snoozed, note, pol := CheckRule(rules, keys, e.Version, now)
-			disp := DispActionable
-			blocked, isMDM, mismatch := brewRestrictions(e.RiskTags)
-			if blocked {
-				disp = DispBlocked
-			} else if snoozed {
-				disp = DispSnoozed
-			}
-			var kevIDs []string
-			if e.Kind == KindMacOS && e.HasKEV && p.Security != nil && len(p.Security.MacOSKEVs) > 0 {
-				kevIDs = sanitizeSlice(p.Security.MacOSKEVs)
-			}
-			pr.Items = append(pr.Items, Item{
-				Disposition:           disp,
-				Kind:                  state.ToASCIIPlain(e.Kind),
-				Name:                  state.ToASCIIPlain(e.Name),
-				AltCask:               state.ToASCIIPlain(e.AltCask),
-				OldVer:                state.ToASCIIPlain(e.OldVer),
-				NewVer:                state.ToASCIIPlain(e.Version),
-				Reason:                state.ToASCIIPlain(e.Reason),
-				RuleKey:               firstKey(keys),
-				RuleKeys:              keys,
-				SnoozeNote:            note,
-				SnoozedByRule:         snoozed,
-				Policy:                pol,
-				Critical:              e.Critical,
-				Installable:           e.Installable && !blocked && !e.Pinned && !e.AdvisoryOnly,
-				MDMManaged:            isMDM,
-				BundleIDMismatch:      mismatch,
-				AdvisoryOnly:          e.AdvisoryOnly,
-				Pinned:                e.Pinned,
-				Cached:                e.Cached,
-				Major:                 e.Major,
-				Running:               e.Running,
-				RiskTier:              e.RiskTier,
-				RiskTags:              slices.Clone(e.RiskTags),
-				DependentsCount:       e.DependentsCount,
-				Restart:               e.Restart,
-				NeedsSudo:             e.NeedsSudo,
-				HasHighCVE:            e.HighCVE,
-				HasKEV:                e.HasKEV,
-				KEVCount:              e.KEVCount,
-				cachedKEVDigest:       state.ToASCIIPlain(e.KEVDigest),
-				CVECount:              e.CVECount,
-				ActivelyExploitedCVEs: kevIDs,
-				IsCLT:                 e.Kind == KindCLT,
-			})
-		}
+		fromPendingEntries(pr, p, rules, now)
 		return pr
 	}
+	fromPendingLegacy(pr, p, rules, now)
+	return pr
+}
 
+func fromPendingEntries(pr *Projection, p *state.PendingStatus, rules *state.RuleSet, now time.Time) {
+	for _, e := range p.Entries {
+		ruleTarget := e.Name
+		if (e.Kind == KindMacOS || e.Kind == KindCLT) && strings.TrimSpace(e.Version) != "" {
+			ruleTarget = e.Version
+		}
+		blocked, isMDM, mismatch := brewRestrictions(e.RiskTags)
+		var kevIDs []string
+		if e.Kind == KindMacOS && e.HasKEV && p.Security != nil && len(p.Security.MacOSKEVs) > 0 {
+			kevIDs = sanitizeSlice(p.Security.MacOSKEVs)
+		}
+		it := Item{
+			Kind:                  state.ToASCIIPlain(e.Kind),
+			Name:                  state.ToASCIIPlain(e.Name),
+			AltCask:               state.ToASCIIPlain(e.AltCask),
+			OldVer:                state.ToASCIIPlain(e.OldVer),
+			NewVer:                state.ToASCIIPlain(e.Version),
+			Reason:                state.ToASCIIPlain(e.Reason),
+			Critical:              e.Critical,
+			Installable:           e.Installable && !blocked && !e.Pinned && !e.AdvisoryOnly,
+			MDMManaged:            isMDM,
+			BundleIDMismatch:      mismatch,
+			AdvisoryOnly:          e.AdvisoryOnly,
+			Pinned:                e.Pinned,
+			Cached:                e.Cached,
+			Major:                 e.Major,
+			Running:               e.Running,
+			RiskTier:              e.RiskTier,
+			RiskTags:              slices.Clone(e.RiskTags),
+			DependentsCount:       e.DependentsCount,
+			Restart:               e.Restart,
+			NeedsSudo:             e.NeedsSudo,
+			HasHighCVE:            e.HighCVE,
+			HasKEV:                e.HasKEV,
+			KEVCount:              e.KEVCount,
+			cachedKEVDigest:       state.ToASCIIPlain(e.KEVDigest),
+			CVECount:              e.CVECount,
+			ActivelyExploitedCVEs: kevIDs,
+			IsCLT:                 e.Kind == KindCLT,
+		}
+		applyRule(&it, rules, now, e.Kind, ruleTarget, e.AltCask, e.Version, blocked, false)
+		pr.Items = append(pr.Items, it)
+	}
+}
+
+func fromPendingLegacy(pr *Projection, p *state.PendingStatus, rules *state.RuleSet, now time.Time) {
 	// Legacy counts synthesize rows. Reject implausible counts before doing
 	// arithmetic or allocating, even when the cache itself is only a few bytes.
 	const maxLegacyCount = 10000
 	for _, count := range []int{p.TotalPending, p.SparkleUpdates, p.MASUpdates, p.MacOSUpdates, p.CLTUpdates, p.DeprecatedCount} {
 		if count < 0 || count > maxLegacyCount {
 			pr.Incomplete = true
-			return pr
+			return
 		}
 	}
-	// Legacy v0/v1 PendingStatus fallback (zero Entries slice).
+
 	majorSet := make(map[string]bool, len(p.MajorBumps))
 	for _, m := range p.MajorBumps {
 		majorSet[strings.ToLower(m)] = true
@@ -123,12 +119,6 @@ func FromPending(p *state.PendingStatus, rules *state.RuleSet, now time.Time) *P
 			if kind == KindFormula {
 				seenFormula[low] = true
 			}
-			keys := CanonicalRuleKeys(kind, name, "")
-			snoozed, note, pol := CheckRule(rules, keys, "", now)
-			disp := DispActionable
-			if snoozed {
-				disp = DispSnoozed
-			}
 			isSec := kind == KindFormula && secFormulaSet[low]
 			isMaj := majorSet[strings.ToLower(name)] || majorSet[low]
 			isRun := runSet[strings.ToLower(name)] || runSet[low]
@@ -138,22 +128,18 @@ func FromPending(p *state.PendingStatus, rules *state.RuleSet, now time.Time) *P
 			} else if isMaj {
 				reason = "major bump"
 			}
-			pr.Items = append(pr.Items, Item{
-				Disposition:   disp,
-				Kind:          kind,
-				Name:          name,
-				Reason:        reason,
-				RuleKey:       firstKey(keys),
-				RuleKeys:      keys,
-				SnoozeNote:    note,
-				SnoozedByRule: snoozed,
-				Policy:        pol,
-				Critical:      isSec || isMaj,
-				Installable:   true,
-				HasHighCVE:    isSec,
-				Major:         isMaj,
-				Running:       isRun,
-			})
+			it := Item{
+				Kind:        kind,
+				Name:        name,
+				Reason:      reason,
+				Critical:    isSec || isMaj,
+				Installable: true,
+				HasHighCVE:  isSec,
+				Major:       isMaj,
+				Running:     isRun,
+			}
+			applyRule(&it, rules, now, kind, name, "", "", false, false)
+			pr.Items = append(pr.Items, it)
 		}
 	}
 
@@ -163,32 +149,21 @@ func FromPending(p *state.PendingStatus, rules *state.RuleSet, now time.Time) *P
 	if p.Security != nil {
 		for _, rawName := range p.Security.HighFormulae {
 			name := state.ToASCIIPlain(rawName)
-			low := NormalizeFormulaKey(name)
-			if seenFormula[low] {
+			if seenFormula[NormalizeFormulaKey(name)] {
 				continue
 			}
 			pinnedSecCount++
-			keys := CanonicalRuleKeys(KindFormula, name, "")
-			snoozed, note, pol := CheckRule(rules, keys, "", now)
-			disp := DispActionable
-			if snoozed {
-				disp = DispSnoozed
+			it := Item{
+				Kind:        KindFormula,
+				Name:        name,
+				Reason:      "HIGH/CRITICAL security fix",
+				Critical:    true,
+				Installable: false,
+				Pinned:      true,
+				HasHighCVE:  true,
 			}
-			pr.Items = append(pr.Items, Item{
-				Disposition:   disp,
-				Kind:          KindFormula,
-				Name:          name,
-				Reason:        "HIGH/CRITICAL security fix",
-				RuleKey:       firstKey(keys),
-				RuleKeys:      keys,
-				SnoozeNote:    note,
-				SnoozedByRule: snoozed,
-				Policy:        pol,
-				Critical:      true,
-				Installable:   false,
-				Pinned:        true,
-				HasHighCVE:    true,
-			})
+			applyRule(&it, rules, now, KindFormula, name, "", "", false, false)
+			pr.Items = append(pr.Items, it)
 		}
 	}
 
@@ -199,14 +174,57 @@ func FromPending(p *state.PendingStatus, rules *state.RuleSet, now time.Time) *P
 		pr.Items = append(pr.Items, Item{
 			Disposition: DispActionable,
 			Kind:        KindApp,
-			Name:        "",
 			Reason:      "unmanaged app update",
 			Installable: true,
 		})
 	}
 
+	mdmKEVCount := appendLegacyMacOS(pr, p, rules, now)
+
+	if p.CLTUpdates > 0 {
+		pr.Items = append(pr.Items, Item{
+			Disposition: DispActionable,
+			Kind:        KindCLT,
+			Name:        "Command Line Tools",
+			Reason:      "CLT update available",
+			Installable: true,
+			IsCLT:       true,
+		})
+	}
+	for i := 0; i < p.MASUpdates; i++ {
+		pr.Items = append(pr.Items, Item{
+			Disposition: DispActionable,
+			Kind:        KindMAS,
+			Reason:      "App Store update",
+			Installable: true,
+		})
+	}
+	if p.DeprecatedCount > 0 {
+		pr.Items = append(pr.Items, Item{
+			Disposition: DispActionable,
+			Kind:        KindDeprecated,
+			Name:        "homebrew",
+			Reason:      "deprecated package",
+			Installable: false,
+		})
+	}
+
+	// Preserve legacy v0/v1 residual App Store / other count (e.g. TotalPending: 2 with empty slices).
+	if p.TotalPending > 0 {
+		known := len(p.OutdatedFormulae) + len(p.OutdatedCasks) + p.SparkleUpdates + p.MacOSUpdates + p.CLTUpdates + p.MASUpdates + pinnedSecCount + mdmKEVCount
+		for i := 0; i < p.TotalPending-known; i++ {
+			pr.Items = append(pr.Items, Item{
+				Disposition: DispActionable,
+				Kind:        KindOther,
+				Reason:      "App Store/other update",
+				Installable: true,
+			})
+		}
+	}
+}
+
+func appendLegacyMacOS(pr *Projection, p *state.PendingStatus, rules *state.RuleSet, now time.Time) int {
 	hasMacOSKEV := p.Security != nil && len(p.Security.MacOSKEVs) > 0
-	mdmKEVCount := 0
 	if p.MacOSUpdates > 0 {
 		reason := "macOS update available"
 		var kevs []string
@@ -234,86 +252,30 @@ func FromPending(p *state.PendingStatus, rules *state.RuleSet, now time.Time) *P
 			CVECount:              cveN,
 			ActivelyExploitedCVEs: kevs,
 		})
-	} else if hasMacOSKEV {
-		mdmKEVCount = 1
-		ver := state.ToASCIIPlain(p.Security.MacOSLatest)
-		kevs := sanitizeSlice(p.Security.MacOSKEVs)
-		keys := CanonicalRuleKeys(KindMacOS, ver, "")
-		snoozed, note, pol := CheckRule(rules, keys, ver, now)
-		disp := DispActionable
-		if snoozed {
-			disp = DispSnoozed
-		}
-		pr.Items = append(pr.Items, Item{
-			Disposition:           disp,
-			Kind:                  KindMacOS,
-			Name:                  "macOS",
-			NewVer:                ver,
-			Reason:                fmt.Sprintf("%d actively exploited macOS CVE(s) (KEV)", len(kevs)),
-			RuleKey:               firstKey(keys),
-			RuleKeys:              keys,
-			SnoozeNote:            note,
-			SnoozedByRule:         snoozed,
-			Policy:                pol,
-			Critical:              true,
-			Installable:           false,
-			AdvisoryOnly:          true,
-			HasKEV:                true,
-			HasHighCVE:            p.Security.MacOSCVECount > 0,
-			KEVCount:              len(kevs),
-			CVECount:              p.Security.MacOSCVECount,
-			ActivelyExploitedCVEs: kevs,
-		})
+		return 0
 	}
-
-	if p.CLTUpdates > 0 {
-		pr.Items = append(pr.Items, Item{
-			Disposition: DispActionable,
-			Kind:        KindCLT,
-			Name:        "Command Line Tools",
-			Reason:      "CLT update available",
-			Installable: true,
-			IsCLT:       true,
-		})
+	if !hasMacOSKEV {
+		return 0
 	}
-
-	for i := 0; i < p.MASUpdates; i++ {
-		pr.Items = append(pr.Items, Item{
-			Disposition: DispActionable,
-			Kind:        KindMAS,
-			Name:        "",
-			Reason:      "App Store update",
-			Installable: true,
-		})
+	ver := state.ToASCIIPlain(p.Security.MacOSLatest)
+	kevs := sanitizeSlice(p.Security.MacOSKEVs)
+	it := Item{
+		Kind:                  KindMacOS,
+		Name:                  "macOS",
+		NewVer:                ver,
+		Reason:                fmt.Sprintf("%d actively exploited macOS CVE(s) (KEV)", len(kevs)),
+		Critical:              true,
+		Installable:           false,
+		AdvisoryOnly:          true,
+		HasKEV:                true,
+		HasHighCVE:            p.Security.MacOSCVECount > 0,
+		KEVCount:              len(kevs),
+		CVECount:              p.Security.MacOSCVECount,
+		ActivelyExploitedCVEs: kevs,
 	}
-
-	if p.DeprecatedCount > 0 {
-		pr.Items = append(pr.Items, Item{
-			Disposition: DispActionable,
-			Kind:        KindDeprecated,
-			Name:        "homebrew",
-			Reason:      "deprecated package",
-			Installable: false,
-		})
-	}
-
-	// Preserve legacy v0/v1 residual App Store / other count (e.g. TotalPending: 2 with empty slices).
-	if p.TotalPending > 0 {
-		known := len(p.OutdatedFormulae) + len(p.OutdatedCasks) + p.SparkleUpdates + p.MacOSUpdates + p.CLTUpdates + p.MASUpdates + pinnedSecCount + mdmKEVCount
-		if extra := p.TotalPending - known; extra > 0 {
-			for i := 0; i < extra; i++ {
-				pr.Items = append(pr.Items, Item{
-					Disposition: DispActionable,
-					Kind:        KindOther,
-					Name:        "",
-					Reason:      "App Store/other update",
-					Installable: true,
-				})
-			}
-		}
-	}
-
-	return pr
+	applyRule(&it, rules, now, KindMacOS, ver, "", ver, false, false)
+	pr.Items = append(pr.Items, it)
+	return 1
 }
 
 // RemoveAppliedCasks removes installed targets from a cached projection. Keep

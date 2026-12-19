@@ -44,6 +44,43 @@ func DeferredWithImpact(dc state.DeferredCask, impacts map[string]state.BrewImpa
 	return dc
 }
 
+type runProjector struct {
+	rec         *state.RunRecord
+	rules       *state.RuleSet
+	now         time.Time
+	pr          *Projection
+	formulaIdx  map[string][]int
+	seenCask    map[string]bool
+	latestAdv   *state.MacOSSecurityAdvisory
+	advStepID   string
+	advStepName string
+}
+
+func applyRule(it *Item, rules *state.RuleSet, now time.Time, kind, target, altCask, version string, blocked, extraSnoozed bool) {
+	keys := CanonicalRuleKeys(kind, target, altCask)
+	snoozed, note, pol := CheckRule(rules, keys, version, now)
+	it.RuleKey = firstKey(keys)
+	it.RuleKeys = keys
+	it.SnoozeNote = note
+	it.SnoozedByRule = snoozed
+	it.Policy = pol
+	switch {
+	case blocked:
+		it.Disposition = DispBlocked
+	case snoozed || extraSnoozed:
+		it.Disposition = DispSnoozed
+	default:
+		it.Disposition = DispActionable
+	}
+}
+
+func (p *runProjector) appendWithRule(it Item, kind, target, altCask, version string, blocked, extraSnoozed bool) int {
+	applyRule(&it, p.rules, p.now, kind, target, altCask, version, blocked, extraSnoozed)
+	idx := len(p.pr.Items)
+	p.pr.Items = append(p.pr.Items, it)
+	return idx
+}
+
 // FromRun constructs a unified Projection from a completed RunRecord and active Smart Rules.
 func FromRun(rec *state.RunRecord, rules *state.RuleSet, now time.Time) *Projection {
 	if now.IsZero() {
@@ -66,346 +103,316 @@ func FromRun(rec *state.RunRecord, rules *state.RuleSet, now time.Time) *Project
 		})
 	}
 
-	formulaIdx := make(map[string][]int)
-	seenCask := make(map[string]bool)
-	var latestAdv *state.MacOSSecurityAdvisory
-	var advStepID, advStepName string
-
+	p := &runProjector{
+		rec:        rec,
+		rules:      rules,
+		now:        now,
+		pr:         pr,
+		formulaIdx: make(map[string][]int),
+		seenCask:   make(map[string]bool),
+	}
 	for _, st := range rec.Steps {
-		emittedForStep := 0
-		stepName := state.ToASCIIPlain(st.ShortName)
+		p.collectStep(st)
+	}
+	p.collectFormulaVulns()
+	p.collectAdvisoryOnlyMacOS()
+	return pr
+}
 
-		if st.MacOSAdvisory != nil && (st.MacOSAdvisory.HasKEV() || st.MacOSAdvisory.UniqueCVECount > 0) {
-			advCopy := *st.MacOSAdvisory
-			latestAdv = &advCopy
-			advStepID = st.ID
-			advStepName = stepName
-		}
-
-		// 1. Structured macOS & CLT updates.
-		for _, u := range st.MacOSUpdates {
-			kind, ruleTarget := SystemUpdateIdentity(u)
-			isCLT := kind == KindCLT
-			name := "macOS"
-			reason := "macOS update available"
-			critical := true
-			if isCLT {
-				name = "Command Line Tools"
-				reason = "CLT update available"
-				critical = false
-			}
-			if len(u.ActivelyExploitedCVEs) > 0 {
-				reason = fmt.Sprintf("%d actively exploited macOS CVE(s) (KEV)", len(u.ActivelyExploitedCVEs))
-				critical = true
-			} else if u.CVECount > 0 && !isCLT {
-				reason = fmt.Sprintf("macOS security update (%d CVEs)", u.CVECount)
-			}
-			if strings.TrimSpace(u.Version) == "" && ruleTarget != "" {
-				name = state.ToASCIIPlain(ruleTarget)
-			}
-			keys := CanonicalRuleKeys(kind, ruleTarget, "")
-			snoozed, note, pol := CheckRule(rules, keys, u.Version, now)
-			disp := DispActionable
-			if snoozed {
-				disp = DispSnoozed
-			}
-			pr.Items = append(pr.Items, Item{
-				Disposition:           disp,
-				Kind:                  kind,
-				Name:                  name,
-				StepID:                st.ID,
-				StepName:              stepName,
-				NewVer:                state.ToASCIIPlain(u.Version),
-				Reason:                state.ToASCIIPlain(reason),
-				RuleKey:               firstKey(keys),
-				RuleKeys:              keys,
-				SnoozeNote:            note,
-				SnoozedByRule:         snoozed,
-				Policy:                pol,
-				Critical:              critical,
-				Installable:           true,
-				HasKEV:                len(u.ActivelyExploitedCVEs) > 0,
-				HasHighCVE:            u.CVECount > 0,
-				KEVCount:              len(u.ActivelyExploitedCVEs),
-				CVECount:              u.CVECount,
-				ActivelyExploitedCVEs: sanitizeSlice(u.ActivelyExploitedCVEs),
-				AdvisoryURL:           safeAdvisoryURL(u.AdvisoryURL),
-				ReleaseDate:           state.ToASCIIPlain(u.ReleaseDate),
-				SizeKiB:               u.SizeKiB,
-				Restart:               u.Restart,
-				IsBSI:                 u.IsBSI,
-				IsCLT:                 isCLT,
-				Label:                 state.ToASCIIPlain(u.Label),
-				AppName:               state.ToASCIIPlain(u.Name),
-			})
-			emittedForStep++
-		}
-
-		// 2. Structured unmanaged Sparkle updates.
-		for _, sp := range st.SparkleUpdates {
-			keys := CanonicalRuleKeys(KindApp, sp.AppName, sp.HomebrewCask)
-			snoozed, note, pol := CheckRule(rules, keys, sp.Latest, now)
-			disp := DispActionable
-			if snoozed {
-				disp = DispSnoozed
-			}
-			pr.Items = append(pr.Items, Item{
-				Disposition:     disp,
-				Kind:            KindApp,
-				Name:            state.ToASCIIPlain(sp.AppName),
-				AltCask:         state.ToASCIIPlain(sp.HomebrewCask),
-				StepID:          st.ID,
-				StepName:        stepName,
-				OldVer:          state.ToASCIIPlain(sp.Current),
-				NewVer:          state.ToASCIIPlain(sp.Latest),
-				Reason:          "unmanaged app update",
-				RuleKey:         firstKey(keys),
-				RuleKeys:        keys,
-				SnoozeNote:      note,
-				SnoozedByRule:   snoozed,
-				Policy:          pol,
-				Installable:     true,
-				AppName:         state.ToASCIIPlain(sp.AppName),
-				AppPath:         state.ToASCIIPlain(sp.AppPath),
-				FeedURL:         safeAdvisoryURL(sp.FeedURL),
-				ReleaseNotesURL: safeAdvisoryURL(sp.ReleaseNotesURL),
-				DownloadURL:     safeAdvisoryURL(sp.DownloadURL),
-			})
-			emittedForStep++
-		}
-
-		// 3. Deferred Brew formulae & casks.
-		for _, dc := range st.DeferredCasks {
-			dc = DeferredWithImpact(dc, st.BrewImpact)
-			pkgKind := dc.EffectiveKind()
-			blocked, isMDM, isBundleMismatch := IsBlockedDeferred(dc)
-			keys := CanonicalRuleKeys(pkgKind, dc.Cask, "")
-			snoozedByRule, note, pol := CheckRule(rules, keys, dc.New, now)
-			snoozedByReason := strings.Contains(strings.ToLower(dc.Reason), "snoozed")
-			hasHighCVE := dc.SecuritySeverity == state.SeverityHigh || dc.SecuritySeverity == state.SeverityCritical
-			major := state.IsMajorBump(dc.Old, dc.New)
-			running := slices.Contains(dc.RiskTags, state.TagRunningApp) || strings.Contains(strings.ToLower(dc.Reason), "running")
-
-			disp := DispActionable
-			installable := true
-			switch {
-			case blocked:
-				disp = DispBlocked
-				installable = false
-			case snoozedByRule || snoozedByReason:
-				disp = DispSnoozed
-			}
-
-			reason := state.ToASCIIPlain(dc.Reason)
-			if reason == "" {
-				if pkgKind == KindFormula {
-					reason = "outdated formula"
-				} else {
-					reason = "outdated cask"
-				}
-			}
-			idx := len(pr.Items)
-			pr.Items = append(pr.Items, Item{
-				Disposition:      disp,
-				Kind:             pkgKind,
-				Name:             state.ToASCIIPlain(dc.Cask),
-				AltCask:          state.ToASCIIPlain(dc.Cask),
-				StepID:           st.ID,
-				StepName:         stepName,
-				OldVer:           state.ToASCIIPlain(dc.Old),
-				NewVer:           state.ToASCIIPlain(dc.New),
-				Reason:           reason,
-				RuleKey:          firstKey(keys),
-				RuleKeys:         keys,
-				SnoozeNote:       note,
-				SnoozedByRule:    snoozedByRule,
-				Policy:           pol,
-				Critical:         hasHighCVE || major,
-				Installable:      installable,
-				Cached:           dc.Cached && !blocked,
-				Major:            major,
-				Running:          running,
-				NeedsSudo:        dc.NeedsSudo,
-				MinMacOS:         state.ToASCIIPlain(dc.MinMacOS),
-				MDMManaged:       isMDM,
-				BundleIDMismatch: isBundleMismatch,
-				HasHighCVE:       hasHighCVE,
-				SecuritySeverity: dc.SecuritySeverity,
-				SecurityCVEs:     sanitizeSlice(dc.SecurityCVEs),
-				AdvisoryURL:      safeAdvisoryURL(dc.AdvisoryURL),
-				Replacement:      state.ToASCIIPlain(dc.Replacement),
-				AppName:          state.ToASCIIPlain(dc.AppName),
-				RiskTier:         dc.RiskTier,
-				RiskTags:         append([]state.RiskTag(nil), dc.RiskTags...),
-				DependentsCount:  dc.DependentsCount,
-			})
-			normKey := NormalizeFormulaKey(dc.Cask)
-			if pkgKind == KindFormula {
-				formulaIdx[normKey] = append(formulaIdx[normKey], idx)
-			} else {
-				seenCask[normKey] = true
-			}
-			if disp == DispActionable && dc.Cached && !blocked {
-				pr.PrefetchedCount++
-			}
-			if !blocked {
-				emittedForStep++
-			}
-		}
-
-		// 4. Dry-run `macup check` brew-upgrade Details lines ("formula X: old -> new", "cask Y: old -> new").
-		if rec.DryRun && st.ID == "brew-upgrade" {
-			for _, det := range st.Details {
-				kind, rest, ok := cutBrewDetailPrefix(det)
-				if !ok {
-					continue
-				}
-				namePart, verPart, hasColon := strings.Cut(rest, ":")
-				if !hasColon {
-					continue
-				}
-				name := state.ToASCIIPlain(namePart)
-				if name == "" {
-					continue
-				}
-				normKey := NormalizeFormulaKey(name)
-				if kind == KindFormula && len(formulaIdx[normKey]) > 0 {
-					continue
-				}
-				if kind == KindCask && seenCask[normKey] {
-					continue
-				}
-				oldV, newV := parseVersionArrow(verPart)
-				keys := CanonicalRuleKeys(kind, name, "")
-				snoozed, note, pol := CheckRule(rules, keys, newV, now)
-				disp := DispActionable
-				if snoozed {
-					disp = DispSnoozed
-				}
-				major := state.IsMajorBump(oldV, newV)
-				reason := "outdated formula"
-				if kind == KindCask {
-					reason = "outdated cask"
-				}
-				if major {
-					reason = "major bump"
-				}
-				impact := st.BrewImpact[state.RuleKey(kind, name)]
-				blocked, isMDM, mismatch := brewRestrictions(impact.RiskTags)
-				if blocked {
-					disp = DispBlocked
-				}
-				idx := len(pr.Items)
-				pr.Items = append(pr.Items, Item{
-					RiskTier:         impact.RiskTier,
-					RiskTags:         slices.Clone(impact.RiskTags),
-					MDMManaged:       isMDM,
-					BundleIDMismatch: mismatch,
-					DependentsCount:  impact.DependentsCount,
-					Running:          slices.Contains(impact.RiskTags, state.TagRunningApp),
-					NeedsSudo:        slices.Contains(impact.RiskTags, state.TagNeedsSudo),
-					Disposition:      disp,
-					Kind:             kind,
-					Name:             name,
-					StepID:           st.ID,
-					StepName:         stepName,
-					OldVer:           oldV,
-					NewVer:           newV,
-					Reason:           reason,
-					RuleKey:          firstKey(keys),
-					RuleKeys:         keys,
-					SnoozeNote:       note,
-					SnoozedByRule:    snoozed,
-					Policy:           pol,
-					Critical:         major,
-					Installable:      !blocked,
-					Major:            major,
-				})
-				if kind == KindFormula {
-					formulaIdx[normKey] = append(formulaIdx[normKey], idx)
-				} else {
-					seenCask[normKey] = true
-				}
-				emittedForStep++
-			}
-		}
-
-		// 5. Mac App Store updates.
-		if st.ID == "mas" {
-			masN := st.PendingUpdates
-			if masN <= 0 {
-				masN = len(st.Details)
-			}
-			for i := 0; i < masN; i++ {
-				nm := ""
-				if i < len(st.Details) {
-					nm = state.ToASCIIPlain(st.Details[i])
-				}
-				pr.Items = append(pr.Items, Item{
-					Disposition: DispActionable,
-					Kind:        KindMAS,
-					Name:        nm,
-					StepID:      st.ID,
-					StepName:    stepName,
-					Reason:      "App Store update",
-					Installable: true,
-				})
-				emittedForStep++
-			}
-		}
-
-		// 6. Dry-run generic changes or PendingUpdates not already accounted for by structured slices.
-		if rec.DryRun && len(st.Changes) > 0 && emittedForStep == 0 {
-			for _, ch := range st.Changes {
-				pr.Items = append(pr.Items, Item{
-					Disposition: DispActionable,
-					Kind:        KindOther,
-					Name:        state.ToASCIIPlain(ch.Name),
-					StepID:      st.ID,
-					StepName:    stepName,
-					OldVer:      state.ToASCIIPlain(ch.Old),
-					NewVer:      state.ToASCIIPlain(ch.New),
-					Reason:      "pending update",
-					Installable: true,
-				})
-				emittedForStep++
-			}
-		}
-		if st.PendingUpdates > emittedForStep {
-			for i := emittedForStep; i < st.PendingUpdates; i++ {
-				pr.Items = append(pr.Items, Item{
-					Disposition: DispActionable,
-					Kind:        KindOther,
-					StepID:      st.ID,
-					StepName:    stepName,
-					Reason:      "pending update",
-					Installable: true,
-				})
-			}
-		}
-
-		// 7. Diagnostic problems (failures / warnings).
-		for _, p := range st.Problems {
-			teamMismatch, rolledBack, errTag := ClassifyProblem(p)
-			pr.Items = append(pr.Items, Item{
-				Disposition:     DispDiagnostic,
-				Kind:            KindProblem,
-				StepID:          st.ID,
-				StepName:        stepName,
-				Reason:          state.ToASCIIPlain(p.Message),
-				ProblemSeverity: p.Severity,
-				ProblemCategory: state.ToASCIIPlain(p.Category),
-				TeamIDMismatch:  teamMismatch,
-				AutoRolledBack:  rolledBack,
-				ErrorTag:        errTag,
-				FixHints:        sanitizeSlice(st.FixHints),
-			})
-		}
+func (p *runProjector) collectStep(st state.StepRecord) {
+	stepName := state.ToASCIIPlain(st.ShortName)
+	if st.MacOSAdvisory != nil && (st.MacOSAdvisory.HasKEV() || st.MacOSAdvisory.UniqueCVECount > 0) {
+		advCopy := *st.MacOSAdvisory
+		p.latestAdv = &advCopy
+		p.advStepID = st.ID
+		p.advStepName = stepName
 	}
 
-	// 8. Merge unresolved HIGH/CRITICAL formula vulnerabilities (in-place enrichment or new item).
+	emitted := 0
+	emitted += p.collectMacOS(st, stepName)
+	emitted += p.collectSparkle(st, stepName)
+	emitted += p.collectDeferred(st, stepName)
+	if p.rec.DryRun && st.ID == "brew-upgrade" {
+		emitted += p.collectDryRunBrewDetails(st, stepName)
+	}
+	emitted += p.collectMAS(st, stepName)
+	p.collectPendingFallback(st, stepName, emitted)
+	p.collectStepDiagnostics(st, stepName)
+}
+
+func (p *runProjector) collectMacOS(st state.StepRecord, stepName string) int {
+	for _, u := range st.MacOSUpdates {
+		kind, ruleTarget := SystemUpdateIdentity(u)
+		isCLT := kind == KindCLT
+		name := "macOS"
+		reason := "macOS update available"
+		critical := true
+		if isCLT {
+			name = "Command Line Tools"
+			reason = "CLT update available"
+			critical = false
+		}
+		if len(u.ActivelyExploitedCVEs) > 0 {
+			reason = fmt.Sprintf("%d actively exploited macOS CVE(s) (KEV)", len(u.ActivelyExploitedCVEs))
+			critical = true
+		} else if u.CVECount > 0 && !isCLT {
+			reason = fmt.Sprintf("macOS security update (%d CVEs)", u.CVECount)
+		}
+		if strings.TrimSpace(u.Version) == "" && ruleTarget != "" {
+			name = state.ToASCIIPlain(ruleTarget)
+		}
+		p.appendWithRule(Item{
+			Kind:                  kind,
+			Name:                  name,
+			StepID:                st.ID,
+			StepName:              stepName,
+			NewVer:                state.ToASCIIPlain(u.Version),
+			Reason:                state.ToASCIIPlain(reason),
+			Critical:              critical,
+			Installable:           true,
+			HasKEV:                len(u.ActivelyExploitedCVEs) > 0,
+			HasHighCVE:            u.CVECount > 0,
+			KEVCount:              len(u.ActivelyExploitedCVEs),
+			CVECount:              u.CVECount,
+			ActivelyExploitedCVEs: sanitizeSlice(u.ActivelyExploitedCVEs),
+			AdvisoryURL:           safeAdvisoryURL(u.AdvisoryURL),
+			ReleaseDate:           state.ToASCIIPlain(u.ReleaseDate),
+			SizeKiB:               u.SizeKiB,
+			Restart:               u.Restart,
+			IsBSI:                 u.IsBSI,
+			IsCLT:                 isCLT,
+			Label:                 state.ToASCIIPlain(u.Label),
+			AppName:               state.ToASCIIPlain(u.Name),
+		}, kind, ruleTarget, "", u.Version, false, false)
+	}
+	return len(st.MacOSUpdates)
+}
+
+func (p *runProjector) collectSparkle(st state.StepRecord, stepName string) int {
+	for _, sp := range st.SparkleUpdates {
+		p.appendWithRule(Item{
+			Kind:            KindApp,
+			Name:            state.ToASCIIPlain(sp.AppName),
+			AltCask:         state.ToASCIIPlain(sp.HomebrewCask),
+			StepID:          st.ID,
+			StepName:        stepName,
+			OldVer:          state.ToASCIIPlain(sp.Current),
+			NewVer:          state.ToASCIIPlain(sp.Latest),
+			Reason:          "unmanaged app update",
+			Installable:     true,
+			AppName:         state.ToASCIIPlain(sp.AppName),
+			AppPath:         state.ToASCIIPlain(sp.AppPath),
+			FeedURL:         safeAdvisoryURL(sp.FeedURL),
+			ReleaseNotesURL: safeAdvisoryURL(sp.ReleaseNotesURL),
+			DownloadURL:     safeAdvisoryURL(sp.DownloadURL),
+		}, KindApp, sp.AppName, sp.HomebrewCask, sp.Latest, false, false)
+	}
+	return len(st.SparkleUpdates)
+}
+
+func (p *runProjector) collectDeferred(st state.StepRecord, stepName string) int {
+	emitted := 0
+	for _, dc := range st.DeferredCasks {
+		dc = DeferredWithImpact(dc, st.BrewImpact)
+		pkgKind := dc.EffectiveKind()
+		blocked, isMDM, isBundleMismatch := IsBlockedDeferred(dc)
+		snoozedByReason := strings.Contains(strings.ToLower(dc.Reason), "snoozed")
+		hasHighCVE := dc.SecuritySeverity == state.SeverityHigh || dc.SecuritySeverity == state.SeverityCritical
+		major := state.IsMajorBump(dc.Old, dc.New)
+		running := slices.Contains(dc.RiskTags, state.TagRunningApp) || strings.Contains(strings.ToLower(dc.Reason), "running")
+
+		reason := state.ToASCIIPlain(dc.Reason)
+		if reason == "" {
+			if pkgKind == KindFormula {
+				reason = "outdated formula"
+			} else {
+				reason = "outdated cask"
+			}
+		}
+		idx := p.appendWithRule(Item{
+			Kind:             pkgKind,
+			Name:             state.ToASCIIPlain(dc.Cask),
+			AltCask:          state.ToASCIIPlain(dc.Cask),
+			StepID:           st.ID,
+			StepName:         stepName,
+			OldVer:           state.ToASCIIPlain(dc.Old),
+			NewVer:           state.ToASCIIPlain(dc.New),
+			Reason:           reason,
+			Critical:         hasHighCVE || major,
+			Installable:      !blocked,
+			Cached:           dc.Cached && !blocked,
+			Major:            major,
+			Running:          running,
+			NeedsSudo:        dc.NeedsSudo,
+			MinMacOS:         state.ToASCIIPlain(dc.MinMacOS),
+			MDMManaged:       isMDM,
+			BundleIDMismatch: isBundleMismatch,
+			HasHighCVE:       hasHighCVE,
+			SecuritySeverity: dc.SecuritySeverity,
+			SecurityCVEs:     sanitizeSlice(dc.SecurityCVEs),
+			AdvisoryURL:      safeAdvisoryURL(dc.AdvisoryURL),
+			Replacement:      state.ToASCIIPlain(dc.Replacement),
+			AppName:          state.ToASCIIPlain(dc.AppName),
+			RiskTier:         dc.RiskTier,
+			RiskTags:         append([]state.RiskTag(nil), dc.RiskTags...),
+			DependentsCount:  dc.DependentsCount,
+		}, pkgKind, dc.Cask, "", dc.New, blocked, snoozedByReason)
+
+		normKey := NormalizeFormulaKey(dc.Cask)
+		if pkgKind == KindFormula {
+			p.formulaIdx[normKey] = append(p.formulaIdx[normKey], idx)
+		} else {
+			p.seenCask[normKey] = true
+		}
+		if p.pr.Items[idx].Disposition == DispActionable && dc.Cached && !blocked {
+			p.pr.PrefetchedCount++
+		}
+		if !blocked {
+			emitted++
+		}
+	}
+	return emitted
+}
+
+func (p *runProjector) collectDryRunBrewDetails(st state.StepRecord, stepName string) int {
+	emitted := 0
+	for _, det := range st.Details {
+		kind, rest, ok := cutBrewDetailPrefix(det)
+		if !ok {
+			continue
+		}
+		namePart, verPart, hasColon := strings.Cut(rest, ":")
+		if !hasColon {
+			continue
+		}
+		name := state.ToASCIIPlain(namePart)
+		if name == "" {
+			continue
+		}
+		normKey := NormalizeFormulaKey(name)
+		if kind == KindFormula && len(p.formulaIdx[normKey]) > 0 {
+			continue
+		}
+		if kind == KindCask && p.seenCask[normKey] {
+			continue
+		}
+		oldV, newV := parseVersionArrow(verPart)
+		major := state.IsMajorBump(oldV, newV)
+		reason := "outdated formula"
+		if kind == KindCask {
+			reason = "outdated cask"
+		}
+		if major {
+			reason = "major bump"
+		}
+		impact := st.BrewImpact[state.RuleKey(kind, name)]
+		blocked, isMDM, mismatch := brewRestrictions(impact.RiskTags)
+		idx := p.appendWithRule(Item{
+			RiskTier:         impact.RiskTier,
+			RiskTags:         slices.Clone(impact.RiskTags),
+			MDMManaged:       isMDM,
+			BundleIDMismatch: mismatch,
+			DependentsCount:  impact.DependentsCount,
+			Running:          slices.Contains(impact.RiskTags, state.TagRunningApp),
+			NeedsSudo:        slices.Contains(impact.RiskTags, state.TagNeedsSudo),
+			Kind:             kind,
+			Name:             name,
+			StepID:           st.ID,
+			StepName:         stepName,
+			OldVer:           oldV,
+			NewVer:           newV,
+			Reason:           reason,
+			Critical:         major,
+			Installable:      !blocked,
+			Major:            major,
+		}, kind, name, "", newV, blocked, false)
+		if kind == KindFormula {
+			p.formulaIdx[normKey] = append(p.formulaIdx[normKey], idx)
+		} else {
+			p.seenCask[normKey] = true
+		}
+		emitted++
+	}
+	return emitted
+}
+
+func (p *runProjector) collectMAS(st state.StepRecord, stepName string) int {
+	if st.ID != "mas" {
+		return 0
+	}
+	masN := st.PendingUpdates
+	if masN <= 0 {
+		masN = len(st.Details)
+	}
+	for i := 0; i < masN; i++ {
+		nm := ""
+		if i < len(st.Details) {
+			nm = state.ToASCIIPlain(st.Details[i])
+		}
+		p.pr.Items = append(p.pr.Items, Item{
+			Disposition: DispActionable,
+			Kind:        KindMAS,
+			Name:        nm,
+			StepID:      st.ID,
+			StepName:    stepName,
+			Reason:      "App Store update",
+			Installable: true,
+		})
+	}
+	return masN
+}
+
+func (p *runProjector) collectPendingFallback(st state.StepRecord, stepName string, emitted int) {
+	if p.rec.DryRun && len(st.Changes) > 0 && emitted == 0 {
+		for _, ch := range st.Changes {
+			p.pr.Items = append(p.pr.Items, Item{
+				Disposition: DispActionable,
+				Kind:        KindOther,
+				Name:        state.ToASCIIPlain(ch.Name),
+				StepID:      st.ID,
+				StepName:    stepName,
+				OldVer:      state.ToASCIIPlain(ch.Old),
+				NewVer:      state.ToASCIIPlain(ch.New),
+				Reason:      "pending update",
+				Installable: true,
+			})
+			emitted++
+		}
+	}
+	for i := emitted; i < st.PendingUpdates; i++ {
+		p.pr.Items = append(p.pr.Items, Item{
+			Disposition: DispActionable,
+			Kind:        KindOther,
+			StepID:      st.ID,
+			StepName:    stepName,
+			Reason:      "pending update",
+			Installable: true,
+		})
+	}
+}
+
+func (p *runProjector) collectStepDiagnostics(st state.StepRecord, stepName string) {
+	for _, prob := range st.Problems {
+		teamMismatch, rolledBack, errTag := ClassifyProblem(prob)
+		p.pr.Items = append(p.pr.Items, Item{
+			Disposition:     DispDiagnostic,
+			Kind:            KindProblem,
+			StepID:          st.ID,
+			StepName:        stepName,
+			Reason:          state.ToASCIIPlain(prob.Message),
+			ProblemSeverity: prob.Severity,
+			ProblemCategory: state.ToASCIIPlain(prob.Category),
+			TeamIDMismatch:  teamMismatch,
+			AutoRolledBack:  rolledBack,
+			ErrorTag:        errTag,
+			FixHints:        sanitizeSlice(st.FixHints),
+		})
+	}
+}
+
+func (p *runProjector) collectFormulaVulns() {
 	seenVuln := make(map[string]bool)
-	for _, st := range rec.Steps {
+	for _, st := range p.rec.Steps {
 		stepName := state.ToASCIIPlain(st.ShortName)
 		for _, fv := range st.FormulaVulns {
 			if !fv.HasHighOrCriticalFix() {
@@ -419,37 +426,18 @@ func FromRun(rec *state.RunRecord, rules *state.RuleSet, now time.Time) *Project
 			cves := sanitizeSlice(fv.CVEs())
 			advURL := safeAdvisoryURL(fv.AdvisoryURL)
 
-			if idxs := formulaIdx[key]; len(idxs) > 0 {
+			if idxs := p.formulaIdx[key]; len(idxs) > 0 {
 				for _, idx := range idxs {
-					it := &pr.Items[idx]
-					it.HasHighCVE = true
-					it.Critical = true
-					it.SecuritySeverity = fv.MaxSeverity
-					it.SecurityCVEs = append([]string(nil), cves...)
-					it.SecurityVulns = append([]state.VulnEntry(nil), fv.Vulnerabilities...)
-					if it.AdvisoryURL == "" {
-						it.AdvisoryURL = advURL
-					}
-					if fv.Pinned {
-						it.Pinned = true
-						it.Installable = false
-					}
+					enrichFormulaItem(&p.pr.Items[idx], fv, cves, advURL)
 				}
 				continue
 			}
 
-			keys := CanonicalRuleKeys(KindFormula, fv.Formula, "")
-			snoozed, note, pol := CheckRule(rules, keys, fv.FixedInVersion, now)
-			disp := DispActionable
-			if snoozed {
-				disp = DispSnoozed
-			}
 			reason := "HIGH/CRITICAL security fix"
 			if fv.Pinned {
 				reason = "pinned formula has HIGH/CRITICAL security fix"
 			}
-			pr.Items = append(pr.Items, Item{
-				Disposition:      disp,
+			p.appendWithRule(Item{
 				Kind:             KindFormula,
 				Name:             state.ToASCIIPlain(fv.Formula),
 				StepID:           st.ID,
@@ -457,11 +445,6 @@ func FromRun(rec *state.RunRecord, rules *state.RuleSet, now time.Time) *Project
 				OldVer:           state.ToASCIIPlain(fv.InstalledVer),
 				NewVer:           state.ToASCIIPlain(fv.FixedInVersion),
 				Reason:           reason,
-				RuleKey:          firstKey(keys),
-				RuleKeys:         keys,
-				SnoozeNote:       note,
-				SnoozedByRule:    snoozed,
-				Policy:           pol,
 				Critical:         true,
 				Installable:      !fv.Pinned,
 				Pinned:           fv.Pinned,
@@ -470,81 +453,87 @@ func FromRun(rec *state.RunRecord, rules *state.RuleSet, now time.Time) *Project
 				SecurityCVEs:     cves,
 				SecurityVulns:    append([]state.VulnEntry(nil), fv.Vulnerabilities...),
 				AdvisoryURL:      advURL,
-			})
+			}, KindFormula, fv.Formula, "", fv.FixedInVersion, false, false)
 		}
 	}
+}
 
-	// 9. Keep a KEV advisory separate if softwareupdate does not offer its release.
-	if latestAdv != nil {
-		matched := false
-		for i := range pr.Items {
-			it := &pr.Items[i]
-			if it.Kind != KindMacOS || !latestAdv.MatchesUpdate(it.NewVer, it.IsCLT) {
-				continue
-			}
-			matched = true
-			if it.CVECount == 0 {
-				it.CVECount = latestAdv.UniqueCVECount
-			}
-			it.HasHighCVE = it.CVECount > 0
-			if len(it.ActivelyExploitedCVEs) == 0 && len(latestAdv.ActivelyExploitedCVEs) > 0 {
-				it.ActivelyExploitedCVEs = sanitizeSlice(latestAdv.ActivelyExploitedCVEs)
-			}
-			if it.AdvisoryURL == "" {
-				it.AdvisoryURL = safeAdvisoryURL(latestAdv.AdvisoryURL)
-			}
-			if it.ReleaseDate == "" {
-				it.ReleaseDate = state.ToASCIIPlain(latestAdv.ReleaseDate)
-			}
-			if len(it.ActivelyExploitedCVEs) > 0 {
-				it.HasKEV = true
-				it.KEVCount = len(it.ActivelyExploitedCVEs)
-				it.Critical = true
-				it.Reason = fmt.Sprintf("%d actively exploited macOS CVE(s) (KEV)", it.KEVCount)
-			} else if it.CVECount > 0 {
-				it.Reason = fmt.Sprintf("macOS security update (%d CVEs)", it.CVECount)
-			}
+func enrichFormulaItem(it *Item, fv state.FormulaVuln, cves []string, advURL string) {
+	it.HasHighCVE = true
+	it.Critical = true
+	it.SecuritySeverity = fv.MaxSeverity
+	it.SecurityCVEs = append([]string(nil), cves...)
+	it.SecurityVulns = append([]state.VulnEntry(nil), fv.Vulnerabilities...)
+	if it.AdvisoryURL == "" {
+		it.AdvisoryURL = advURL
+	}
+	if fv.Pinned {
+		it.Pinned = true
+		it.Installable = false
+	}
+}
+
+// collectAdvisoryOnlyMacOS enriches matching macOS items with SOFA advisory details
+// and preserves a KEV advisory separately when softwareupdate does not offer its release.
+func (p *runProjector) collectAdvisoryOnlyMacOS() {
+	if p.latestAdv == nil {
+		return
+	}
+	matched := false
+	for i := range p.pr.Items {
+		it := &p.pr.Items[i]
+		if it.Kind != KindMacOS || !p.latestAdv.MatchesUpdate(it.NewVer, it.IsCLT) {
+			continue
 		}
-		if !matched && latestAdv.HasKEV() {
-			ver := state.ToASCIIPlain(latestAdv.LatestVersion)
-			if ver == "" {
-				ver = "latest"
-			}
-			kevs := sanitizeSlice(latestAdv.ActivelyExploitedCVEs)
-			keys := CanonicalRuleKeys(KindMacOS, ver, "")
-			snoozed, note, pol := CheckRule(rules, keys, ver, now)
-			disp := DispActionable
-			if snoozed {
-				disp = DispSnoozed
-			}
-			pr.Items = append(pr.Items, Item{
-				Disposition:           disp,
-				Kind:                  KindMacOS,
-				Name:                  "macOS",
-				StepID:                advStepID,
-				StepName:              fallback(advStepName, "macOS"),
-				NewVer:                ver,
-				Reason:                fmt.Sprintf("%d actively exploited macOS CVE(s) (KEV)", len(kevs)),
-				RuleKey:               firstKey(keys),
-				RuleKeys:              keys,
-				SnoozeNote:            note,
-				SnoozedByRule:         snoozed,
-				Policy:                pol,
-				Critical:              true,
-				Installable:           false, // MDM-hidden advisory never triggers check --exit-code 10
-				AdvisoryOnly:          true,
-				HasKEV:                true,
-				HasHighCVE:            latestAdv.UniqueCVECount > 0,
-				KEVCount:              len(kevs),
-				CVECount:              latestAdv.UniqueCVECount,
-				ActivelyExploitedCVEs: kevs,
-				AdvisoryURL:           safeAdvisoryURL(latestAdv.AdvisoryURL),
-				ReleaseDate:           state.ToASCIIPlain(latestAdv.ReleaseDate),
-			})
+		matched = true
+		if it.CVECount == 0 {
+			it.CVECount = p.latestAdv.UniqueCVECount
+		}
+		it.HasHighCVE = it.CVECount > 0
+		if len(it.ActivelyExploitedCVEs) == 0 && len(p.latestAdv.ActivelyExploitedCVEs) > 0 {
+			it.ActivelyExploitedCVEs = sanitizeSlice(p.latestAdv.ActivelyExploitedCVEs)
+		}
+		if it.AdvisoryURL == "" {
+			it.AdvisoryURL = safeAdvisoryURL(p.latestAdv.AdvisoryURL)
+		}
+		if it.ReleaseDate == "" {
+			it.ReleaseDate = state.ToASCIIPlain(p.latestAdv.ReleaseDate)
+		}
+		if len(it.ActivelyExploitedCVEs) > 0 {
+			it.HasKEV = true
+			it.KEVCount = len(it.ActivelyExploitedCVEs)
+			it.Critical = true
+			it.Reason = fmt.Sprintf("%d actively exploited macOS CVE(s) (KEV)", it.KEVCount)
+		} else if it.CVECount > 0 {
+			it.Reason = fmt.Sprintf("macOS security update (%d CVEs)", it.CVECount)
 		}
 	}
-
-	return pr
+	if matched || !p.latestAdv.HasKEV() {
+		return
+	}
+	ver := state.ToASCIIPlain(p.latestAdv.LatestVersion)
+	if ver == "" {
+		ver = "latest"
+	}
+	kevs := sanitizeSlice(p.latestAdv.ActivelyExploitedCVEs)
+	p.appendWithRule(Item{
+		Kind:                  KindMacOS,
+		Name:                  "macOS",
+		StepID:                p.advStepID,
+		StepName:              fallback(p.advStepName, "macOS"),
+		NewVer:                ver,
+		Reason:                fmt.Sprintf("%d actively exploited macOS CVE(s) (KEV)", len(kevs)),
+		Critical:              true,
+		Installable:           false, // MDM-hidden advisory never triggers check --exit-code 10
+		AdvisoryOnly:          true,
+		HasKEV:                true,
+		HasHighCVE:            p.latestAdv.UniqueCVECount > 0,
+		KEVCount:              len(kevs),
+		CVECount:              p.latestAdv.UniqueCVECount,
+		ActivelyExploitedCVEs: kevs,
+		AdvisoryURL:           safeAdvisoryURL(p.latestAdv.AdvisoryURL),
+		ReleaseDate:           state.ToASCIIPlain(p.latestAdv.ReleaseDate),
+	}, KindMacOS, ver, "", ver, false, false)
 }
 
 func cutBrewDetailPrefix(det string) (kind, rest string, ok bool) {

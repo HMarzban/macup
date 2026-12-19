@@ -22,63 +22,99 @@ type Recommendation struct {
 	Rollback string `json:"rollback"`
 }
 
-// Recommend keeps security urgency independent of upgrade risk and recovery coverage.
-func Recommend(it Item, ds *state.DaemonState) Recommendation {
-	r := Recommendation{
-		Kind: state.ToASCIIPlain(it.Kind), Name: state.ToASCIIPlain(it.Name),
-		From: state.ToASCIIPlain(it.OldVer), To: state.ToASCIIPlain(it.NewVer),
-		Priority: "routine", Risk: "unknown", Advice: "Review the update",
-		Rollback: "No macup rollback",
-	}
-	if r.Name == "" {
-		r.Name = state.ToASCIIPlain(it.StepName)
-	}
-	if r.Name == "" {
-		r.Name = "Pending update"
-	}
-	tags := it.RiskTags
-	has := func(tag state.RiskTag) bool { return slices.Contains(tags, tag) }
-	quarantined := has(state.TagQuarantined)
+type recSignals struct {
+	bump        state.VersionBumpKind
+	major       bool
+	downgrade   bool
+	running     bool
+	admin       bool
+	blocked     bool
+	quarantined bool
+	tags        []state.RiskTag
+}
+
+func (s recSignals) has(tag state.RiskTag) bool {
+	return slices.Contains(s.tags, tag)
+}
+
+func extractRecSignals(it Item, ds *state.DaemonState) recSignals {
+	sig := recSignals{tags: it.RiskTags}
+	sig.quarantined = sig.has(state.TagQuarantined)
 	for _, key := range it.RuleKeys {
 		if ds.IsQuarantined(key, it.NewVer) {
-			quarantined = true
+			sig.quarantined = true
+			break
 		}
 	}
-	bump := state.ClassifyVersionBump(it.OldVer, it.NewVer)
-	major := it.Major || bump == state.BumpMajor
-	downgrade := bump == state.BumpUnknown && state.IsVersionDowngrade(it.OldVer, it.NewVer)
-	running := it.Running || has(state.TagRunningApp)
-	admin := it.NeedsSudo || has(state.TagNeedsSudo)
-	blocked, _, _ := brewRestrictions(tags)
-	blocked = blocked || it.Disposition == DispBlocked || it.BundleIDMismatch || it.MDMManaged || it.MinMacOS != ""
+	sig.bump = state.ClassifyVersionBump(it.OldVer, it.NewVer)
+	sig.major = it.Major || sig.bump == state.BumpMajor
+	sig.downgrade = sig.bump == state.BumpUnknown && state.IsVersionDowngrade(it.OldVer, it.NewVer)
+	sig.running = it.Running || sig.has(state.TagRunningApp)
+	sig.admin = it.NeedsSudo || sig.has(state.TagNeedsSudo)
+	blocked, _, _ := brewRestrictions(it.RiskTags)
+	sig.blocked = blocked || it.Disposition == DispBlocked || it.BundleIDMismatch || it.MDMManaged || it.MinMacOS != ""
+	return sig
+}
+
+// Recommend keeps security urgency independent of upgrade risk and recovery coverage.
+func Recommend(it Item, ds *state.DaemonState) Recommendation {
+	name := state.ToASCIIPlain(it.Name)
+	if name == "" {
+		name = state.ToASCIIPlain(it.StepName)
+	}
+	if name == "" {
+		name = "Pending update"
+	}
+	sig := extractRecSignals(it, ds)
+	rollback := "No macup rollback"
 	switch it.Kind {
 	case KindFormula:
-		r.Rollback = "Requires the previous Homebrew version on disk"
+		rollback = "Requires the previous Homebrew version on disk"
 	case KindCask:
-		if !admin {
-			r.Rollback = "Requires an eligible app and an APFS backup"
+		if !sig.admin {
+			rollback = "Requires an eligible app and an APFS backup"
 		}
 	}
+	risk := assessRecRisk(it, sig)
+	return Recommendation{
+		Kind:     state.ToASCIIPlain(it.Kind),
+		Name:     name,
+		From:     state.ToASCIIPlain(it.OldVer),
+		To:       state.ToASCIIPlain(it.NewVer),
+		Priority: chooseRecPriority(it, sig, risk),
+		Advice:   chooseRecAdvice(it, sig, risk),
+		Risk:     risk,
+		Impact:   buildRecImpact(it, sig),
+		Rollback: rollback,
+	}
+}
+
+func assessRecRisk(it Item, sig recSignals) string {
+	risk := "unknown"
 	if it.Kind == KindFormula || it.Kind == KindCask {
 		switch it.RiskTier {
 		case state.RiskHigh, state.RiskMedium, state.RiskLow:
-			r.Risk = string(it.RiskTier)
+			risk = string(it.RiskTier)
 		default:
-			if bump != state.BumpUnknown || running || admin || it.DependentsCount > 0 {
+			if sig.bump != state.BumpUnknown || sig.running || sig.admin || it.DependentsCount > 0 {
 				assessment := state.AssessRisk(state.RiskInput{
 					Name: NormalizeFormulaKey(it.Name), Kind: it.Kind, OldVer: it.OldVer, NewVer: it.NewVer,
-					NeedsSudo: admin, RunningApp: running, DependentsCount: it.DependentsCount,
+					NeedsSudo: sig.admin, RunningApp: sig.running, DependentsCount: it.DependentsCount,
 				})
-				r.Risk = string(assessment.Tier)
+				risk = string(assessment.Tier)
 			}
 		}
 	}
-	if downgrade && r.Risk != "high" {
-		r.Risk = "medium"
+	if sig.downgrade && risk != "high" {
+		risk = "medium"
 	}
-	if major || admin || quarantined || blocked {
-		r.Risk = "high"
+	if sig.major || sig.admin || sig.quarantined || sig.blocked {
+		risk = "high"
 	}
+	return risk
+}
+
+func buildRecImpact(it Item, sig recSignals) string {
 	var impact []string
 	if it.HasKEV {
 		impact = append(impact, "actively exploited macOS issue")
@@ -87,12 +123,12 @@ func Recommend(it Item, ds *state.DaemonState) Recommendation {
 	} else if it.CVECount > 0 {
 		impact = append(impact, "security fixes")
 	}
-	if downgrade {
+	if sig.downgrade {
 		impact = append(impact, "version downgrade")
-	} else if major {
+	} else if sig.major {
 		impact = append(impact, "major version change")
 	} else {
-		switch bump {
+		switch sig.bump {
 		case state.BumpPatch:
 			impact = append(impact, "patch release")
 		case state.BumpMinor:
@@ -103,16 +139,16 @@ func Recommend(it Item, ds *state.DaemonState) Recommendation {
 			impact = append(impact, "calendar version change")
 		}
 	}
-	if has(state.TagCriticalRuntime) || it.Kind == KindFormula && state.IsCriticalRuntime(NormalizeFormulaKey(it.Name)) {
+	if sig.has(state.TagCriticalRuntime) || it.Kind == KindFormula && state.IsCriticalRuntime(NormalizeFormulaKey(it.Name)) {
 		impact = append(impact, "core developer tool")
 	}
 	if it.DependentsCount > 0 {
 		impact = append(impact, fmt.Sprintf("dependent packages: %d", it.DependentsCount))
 	}
-	if running {
+	if sig.running {
 		impact = append(impact, "app in use")
 	}
-	if admin {
+	if sig.admin {
 		impact = append(impact, "admin approval needed")
 	}
 	if it.Restart {
@@ -124,7 +160,7 @@ func Recommend(it Item, ds *state.DaemonState) Recommendation {
 	if it.Cached {
 		impact = append(impact, "download cached")
 	}
-	if quarantined {
+	if sig.quarantined {
 		impact = append(impact, "version quarantined")
 	}
 	if len(impact) == 0 {
@@ -134,52 +170,61 @@ func Recommend(it Item, ds *state.DaemonState) Recommendation {
 			impact = append(impact, "unknown")
 		}
 	}
-	r.Impact = strings.Join(impact, ", ")
+	return strings.Join(impact, ", ")
+}
+
+func chooseRecPriority(it Item, sig recSignals, risk string) string {
 	switch {
 	case it.HasKEV || it.HasHighCVE && it.Kind == KindFormula:
-		r.Priority = "security"
-	case r.Risk == "high" || r.Risk == "medium" || running || it.Restart || it.DependentsCount > 0 ||
+		return "security"
+	case risk == "high" || risk == "medium" || sig.running || it.Restart || it.DependentsCount > 0 ||
 		it.Policy == state.PolicyManualOnly || it.AdvisoryOnly || it.Kind == KindDeprecated:
-		r.Priority = "review"
+		return "review"
+	default:
+		return "routine"
 	}
+}
+
+func chooseRecAdvice(it Item, sig recSignals, risk string) string {
 	switch {
 	case it.Disposition == DispSnoozed:
-		r.Advice = "Keep snoozed"
-	case blocked:
-		r.Advice = "Leave blocked and review the restriction"
-	case quarantined:
-		r.Advice = "Review the failed version before retrying"
+		return "Keep snoozed"
+	case sig.blocked:
+		return "Leave blocked and review the restriction"
+	case sig.quarantined:
+		return "Review the failed version before retrying"
 	case it.Pinned:
-		r.Advice = "Review the pin with the package owner"
+		return "Review the pin with the package owner"
 	case it.AdvisoryOnly:
-		r.Advice = "Check with your Mac administrator"
-	case downgrade:
-		r.Advice = "Verify the lower target version before continuing"
+		return "Check with your Mac administrator"
+	case sig.downgrade:
+		return "Verify the lower target version before continuing"
 	case it.Kind == KindMacOS || it.Kind == KindCLT:
-		r.Advice = "Review in Software Update"
 		if it.Restart {
-			r.Advice = "Save work and schedule a restart"
+			return "Save work and schedule a restart"
 		}
+		return "Review in Software Update"
 	case it.Kind == KindApp:
-		r.Advice = "Check the app's own updater"
+		return "Check the app's own updater"
 	case it.Kind == KindMAS:
-		r.Advice = "Review in the App Store"
-	case running:
-		r.Advice = "Save work and quit the app before updating"
-	case has(state.TagDeprecated) || it.Kind == KindDeprecated:
-		r.Advice = "Check the replacement before migrating"
-	case admin || it.Policy == state.PolicyManualOnly:
-		r.Advice = "Review manually before updating"
+		return "Review in the App Store"
+	case sig.running:
+		return "Save work and quit the app before updating"
+	case sig.has(state.TagDeprecated) || it.Kind == KindDeprecated:
+		return "Check the replacement before migrating"
+	case sig.admin || it.Policy == state.PolicyManualOnly:
+		return "Review manually before updating"
 	case it.Kind == KindFormula && it.Installable && it.HasHighCVE:
-		r.Advice = "Prioritize this fix and verify dependent tools"
-	case major || r.Risk == "high" || it.DependentsCount > 0:
-		r.Advice = "Check compatibility before updating"
+		return "Prioritize this fix and verify dependent tools"
+	case sig.major || risk == "high" || it.DependentsCount > 0:
+		return "Check compatibility before updating"
 	case it.Kind == KindCask:
-		r.Advice = "Review the release notes and backup eligibility"
-	case it.Kind == KindFormula && it.Installable && r.Risk == "low" && bump != state.BumpUnknown:
-		r.Advice = "Include in the next update"
+		return "Review the release notes and backup eligibility"
+	case it.Kind == KindFormula && it.Installable && risk == "low" && sig.bump != state.BumpUnknown:
+		return "Include in the next update"
+	default:
+		return "Review the update"
 	}
-	return r
 }
 
 func (p *Projection) Recommendations(ds *state.DaemonState) []Recommendation {

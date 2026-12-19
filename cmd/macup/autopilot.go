@@ -180,8 +180,8 @@ func buildAutopilotActions(ctx context.Context, cfg *config.Config, store *state
 			}
 			res := &ui.BatchCachedExecResult{}
 			cmd := &batchCachedExecCmd{
-				cfg: cfg, store: store, execRunner: r, brew: brew, sudoMgr: sudoMgr,
-				targets: targets, res: res,
+				execActionBase: execActionBase{cfg: cfg, store: store, execRunner: r, brew: brew, sudoMgr: sudoMgr},
+				targets:        targets, res: res,
 			}
 			return cmd, res
 		},

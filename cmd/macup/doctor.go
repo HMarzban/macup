@@ -653,10 +653,7 @@ func isPathShadowPair(first, second, arch string) bool {
 	if arch == "arm64" && strings.HasPrefix(first, "/usr/local/") && strings.HasPrefix(second, "/opt/homebrew/") {
 		return true
 	}
-	if strings.HasPrefix(first, "/usr/bin/") && (strings.HasPrefix(second, "/opt/homebrew/") || strings.HasPrefix(second, "/usr/local/")) {
-		return true
-	}
-	return false
+	return strings.HasPrefix(first, "/usr/bin/") && (strings.HasPrefix(second, "/opt/homebrew/") || strings.HasPrefix(second, "/usr/local/"))
 }
 
 type corpNetAgentSpec struct {

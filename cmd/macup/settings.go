@@ -191,6 +191,47 @@ func saveAppSettingsAndSync(ctx context.Context, r runner.Runner, cfg *config.Co
 	return fmt.Sprintf("✔ Saved config.toml & synced LaunchAgent (%s · %s)", newMode, automate.FormatScheduleCadence(cfg.Schedule)), nil
 }
 
+func printThemeList(cfg *config.Config, colorMode bool, theme ui.Theme, w, cols int) {
+	bg := ui.DetectTerminalBgRGB(nil)
+	var lines []string
+	for _, name := range ui.ThemeNames {
+		mark := "  "
+		if name == cfg.Theme {
+			mark = "* "
+			if colorMode {
+				mark = theme.GreenBold.Render("● ")
+			}
+		}
+		dots := ""
+		if colorMode {
+			sw := ui.ThemeSwatches(name, bg)
+			dots = "  " +
+				lipgloss.NewStyle().Foreground(sw[0]).Render("●") + " " +
+				lipgloss.NewStyle().Foreground(sw[1]).Render("●") + " " +
+				lipgloss.NewStyle().Foreground(sw[2]).Render("●") + " " +
+				lipgloss.NewStyle().Foreground(sw[3]).Render("●")
+		}
+		lines = append(lines, ui.SanitizeText(fmt.Sprintf("%s%-12s%s  %s", mark, name, dots, ui.ThemeDescription(name)), theme.IsASCII()))
+	}
+	fmt.Println()
+	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Brand, "Available Themes"), "macup settings theme <name>", lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
+}
+
+func printBrandIconList(cfg *config.Config, theme ui.Theme, w, cols int) {
+	var lines []string
+	for _, name := range ui.BrandIconNames {
+		mark := "  "
+		if name == cfg.BrandIcon {
+			mark = "* "
+		}
+		g := ui.BrandGlyphFor(name, theme.IconMode)
+		lines = append(lines, ui.SanitizeText(fmt.Sprintf("%s%-10s  %s", mark, name, g), theme.IsASCII()))
+	}
+	lines = append(lines, "", ui.SanitizeText("Tip: click the top-left brand icon 5 times in 'macup report' for a hidden surprise!", theme.IsASCII()))
+	fmt.Println()
+	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Brand, "Custom Brand Icons"), "macup settings brand <name>", lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
+}
+
 func cmdSettings(cfg *config.Config, fl cliFlags) int {
 	mode, _, theme := resolveUI(cfg, fl)
 	cur := ui.AppSettingsFromConfig(cfg)
@@ -214,29 +255,7 @@ func cmdSettings(cfg *config.Config, fl cliFlags) int {
 			return 0
 		case "theme":
 			if val == "" {
-				bg := ui.DetectTerminalBgRGB(nil)
-				var lines []string
-				for _, name := range ui.ThemeNames {
-					mark := "  "
-					if name == cfg.Theme {
-						mark = "* "
-						if mode == ui.ModeColor {
-							mark = theme.GreenBold.Render("● ")
-						}
-					}
-					dots := ""
-					if mode == ui.ModeColor {
-						sw := ui.ThemeSwatches(name, bg)
-						dots = "  " +
-							lipgloss.NewStyle().Foreground(sw[0]).Render("●") + " " +
-							lipgloss.NewStyle().Foreground(sw[1]).Render("●") + " " +
-							lipgloss.NewStyle().Foreground(sw[2]).Render("●") + " " +
-							lipgloss.NewStyle().Foreground(sw[3]).Render("●")
-					}
-					lines = append(lines, ui.SanitizeText(fmt.Sprintf("%s%-12s%s  %s", mark, name, dots, ui.ThemeDescription(name)), theme.IsASCII()))
-				}
-				fmt.Println()
-				fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Brand, "Available Themes"), "macup settings theme <name>", lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
+				printThemeList(cfg, mode == ui.ModeColor, theme, w, cols)
 				return 0
 			}
 			if !slices.Contains(ui.ThemeNames, val) {
@@ -251,18 +270,7 @@ func cmdSettings(cfg *config.Config, fl cliFlags) int {
 			return 0
 		case "brand", "icon", "emblem":
 			if val == "" {
-				var lines []string
-				for _, name := range ui.BrandIconNames {
-					mark := "  "
-					if name == cfg.BrandIcon {
-						mark = "* "
-					}
-					g := ui.BrandGlyphFor(name, theme.IconMode)
-					lines = append(lines, ui.SanitizeText(fmt.Sprintf("%s%-10s  %s", mark, name, g), theme.IsASCII()))
-				}
-				lines = append(lines, "", ui.SanitizeText("Tip: click the top-left brand icon 5 times in 'macup report' for a hidden surprise!", theme.IsASCII()))
-				fmt.Println()
-				fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Brand, "Custom Brand Icons"), "macup settings brand <name>", lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
+				printBrandIconList(cfg, theme, w, cols)
 				return 0
 			}
 			if !slices.Contains(ui.BrandIconNames, val) {

@@ -10,10 +10,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-func normalizeFormulaKey(name string) string {
-	return triage.NormalizeFormulaKey(name)
-}
-
 func hasStandaloneKEV(st state.StepRecord) bool {
 	if !st.MacOSAdvisory.HasKEV() {
 		return false
@@ -40,10 +36,7 @@ func stepHasActionableSecurity(st state.StepRecord) bool {
 			return true
 		}
 	}
-	if st.MacOSAdvisory != nil && (st.MacOSAdvisory.HasKEV() || st.MacOSAdvisory.UniqueCVECount > 0) {
-		return true
-	}
-	return false
+	return st.MacOSAdvisory != nil && (st.MacOSAdvisory.HasKEV() || st.MacOSAdvisory.UniqueCVECount > 0)
 }
 
 // mergeSecurityAttention enriches existing deferred/macOS AttentionItems with CVE/KEV metadata
@@ -59,14 +52,13 @@ func mergeSecurityAttention(
 		return outDeferreds, outMacOS, nil
 	}
 
-	// Index existing deferred formula items by normalized formula token for in-place enrichment.
 	defIdxByFormula := make(map[string][]int)
 	for i, it := range outDeferreds {
-		if it.PackageKind == "formula" {
-			key := normalizeFormulaKey(fallbackStr(it.PackageName, it.HomebrewCask))
-			if key != "" {
-				defIdxByFormula[key] = append(defIdxByFormula[key], i)
-			}
+		if it.PackageKind != "formula" {
+			continue
+		}
+		if key := triage.NormalizeFormulaKey(fallbackStr(it.PackageName, it.HomebrewCask)); key != "" {
+			defIdxByFormula[key] = append(defIdxByFormula[key], i)
 		}
 	}
 
@@ -84,7 +76,7 @@ func mergeSecurityAttention(
 			if !fv.HasHighOrCriticalFix() {
 				continue
 			}
-			key := normalizeFormulaKey(fv.Formula)
+			key := triage.NormalizeFormulaKey(fv.Formula)
 			if key == "" || seenFormula[key] {
 				continue
 			}
@@ -94,19 +86,7 @@ func mergeSecurityAttention(
 			advURL := safeFormulaAdvisoryURL(fv)
 			if idxs := defIdxByFormula[key]; len(idxs) > 0 {
 				for _, idx := range idxs {
-					it := &outDeferreds[idx]
-					it.HasHighCVE = true
-					it.SecuritySeverity = fv.MaxSeverity
-					it.SecurityCVEs = append([]string(nil), cves...)
-					it.SecurityVulns = append([]state.VulnEntry(nil), fv.Vulnerabilities...)
-					if it.AdvisoryURL == "" {
-						it.AdvisoryURL = advURL
-					}
-					if fv.Pinned {
-						it.Pinned = true
-						it.FixCommands = nil
-					}
-					it.Severity = state.StatusFail
+					enrichDeferredFormulaItem(&outDeferreds[idx], fv, cves, advURL)
 				}
 				continue
 			}
@@ -217,6 +197,21 @@ func mergeSecurityAttention(
 	}
 
 	return outDeferreds, outMacOS, secFormulaItems
+}
+
+func enrichDeferredFormulaItem(it *AttentionItem, fv state.FormulaVuln, cves []string, advURL string) {
+	it.HasHighCVE = true
+	it.SecuritySeverity = fv.MaxSeverity
+	it.SecurityCVEs = append([]string(nil), cves...)
+	it.SecurityVulns = append([]state.VulnEntry(nil), fv.Vulnerabilities...)
+	if it.AdvisoryURL == "" {
+		it.AdvisoryURL = advURL
+	}
+	if fv.Pinned {
+		it.Pinned = true
+		it.FixCommands = nil
+	}
+	it.Severity = state.StatusFail
 }
 
 // partitionSecurityItems promotes KEV items right below signing failures and CVE items right below fails.
@@ -392,12 +387,12 @@ func standaloneFormulaFixes(st state.StepRecord) []state.FormulaVuln {
 	deferredFormulas := make(map[string]bool)
 	for _, dc := range st.DeferredCasks {
 		if dc.EffectiveKind() == "formula" {
-			deferredFormulas[normalizeFormulaKey(dc.Cask)] = true
+			deferredFormulas[triage.NormalizeFormulaKey(dc.Cask)] = true
 		}
 	}
 	var fixes []state.FormulaVuln
 	for _, fv := range st.FormulaVulns {
-		if fv.HasHighOrCriticalFix() && !deferredFormulas[normalizeFormulaKey(fv.Formula)] {
+		if fv.HasHighOrCriticalFix() && !deferredFormulas[triage.NormalizeFormulaKey(fv.Formula)] {
 			fixes = append(fixes, fv)
 		}
 	}

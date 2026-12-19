@@ -361,7 +361,7 @@ func TestReportNetworkRecoveryTabsRetryAndExports(t *testing.T) {
 			{
 				Index: 3, ID: "uv", ShortName: "uv", Lane: state.LaneToolchains,
 				Status: state.StatusFail, Summary: "failed (DNS)", DurationSec: 8,
-				// Empty Category tests historical fallback via engine.IsNetworkError!
+				// Empty Category tests historical fallback via state.IsNetworkError.
 				Problems: []state.Problem{
 					{Severity: state.StatusFail, Message: "could not resolve host: pypi.org"},
 				},

@@ -46,21 +46,22 @@ docs/                    GitHub Pages 3-page site: landing page (index.html, sty
                          pages.yml, codeql.yml, scorecard.yml, dependabot.yml, issue/PR templates
 internal/                (9 flat packages — DAG: triage->state; ui has ZERO providers/runner/automate)
   automate/              MacAppSystem/RunningSet (macapp.go, process.go — FUS & case-insensitive TCC),
-                         TxManager (tx.go, tx_cask.go, brew_errors.go — 5 atomic ops, WithoutCancel 3m),
-                         RunTick coordinator (coordinator.go, daemon.go), SyncPending (pending_sync.go),
-                         TCC-free guards, proxy/PAC, launchd agent, RiskTier policy, macup.app notifier,
-                         Mach-O LC_RPATH + codesign + spctl health gates, stage-first rollback/quarantine
+                         TxManager (tx.go, tx_cask.go, tx_adopt_migrate.go, brew_errors.go — 5 atomic
+                         ops, WithoutCancel 3m), RunTick coordinator (coordinator.go, daemon.go),
+                         SyncPending (pending_sync.go), TCC-free guards, proxy/PAC, launchd agent,
+                         RiskTier policy, macup.app notifier, Mach-O/codesign/spctl health gates,
+                         stage-first rollback/quarantine (rollback.go, rollback_formula.go)
   config/                TOML config loader, defaults (update_macports=false, CustomStep.Dir), env
                          overrides, section-aware atomic TOML writers, [team] policy (team.go)
   engine/                EWMA + Critical-Path DAG scheduler, dynamic WaitForFormulae/WaitForCask,
                          Tarjan cycle detection, Step.Timeout, fail-closed Step.Autonomy,
-                         Feeds/DaemonState/TrustTeamID, ANSI-first redaction, thin retry.go aliases &
-                         single-flight NetworkGate
+                         Feeds/DaemonState/TrustTeamID, ANSI-first redaction, retry.go & single-flight
+                         NetworkGate
   plist/                 Pure-Go binary (bplist00) + XML plist parser with DAG-bomb/recursion caps
-  providers/             65 update providers + single Brew classifier (brew_classify.go), brew_cask_identity.go,
-                         brew_vulns.go, sofa.go, htmltext.go, releasenotes*.go, fast_versions.go,
-                         toolchains*.go, shell_editors.go, system.go, apps*.go, housekeeping.go,
-                         hygiene.go, prefetch.go, final.go
+  providers/             65 update providers + single Brew classifier (brew_classify.go), brew_cli_tools.go,
+                         brew_cask_identity.go, brew_vulns.go, sofa.go, htmltext.go, releasenotes*.go,
+                         fast_versions.go, toolchains*.go, shell_editors.go, system.go, containers.go,
+                         apps*.go, housekeeping.go, hygiene.go, prefetch.go, final.go (uses automate errors)
   runner/                Subprocess runner (absolute-PATH LookPath, 0700 neutral CWD, ShellQuote,
                          Setpgid kill, SeparateStreams cappedResetWriter, 4 MiB caps), netroute.go,
                          FeedClient (httpcache.go), corporate CA + proxy-aware SSRF HTTP client (tls.go),

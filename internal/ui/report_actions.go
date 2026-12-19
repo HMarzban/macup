@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -163,7 +164,7 @@ func (m *ReportModel) markPackageResolved(kind, pkg, replacement string) {
 			return true
 		}
 		return kind == "formula" && (!strings.Contains(name, "/") || !strings.Contains(pkg, "/")) &&
-			normalizeFormulaKey(name) == normalizeFormulaKey(pkg)
+			triage.NormalizeFormulaKey(name) == triage.NormalizeFormulaKey(pkg)
 	}
 	for i := range m.digest.AttentionItems {
 		it := &m.digest.AttentionItems[i]

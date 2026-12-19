@@ -82,36 +82,39 @@ func (m *ReportModel) applySnoozeRule(key, label string, until time.Time, ignore
 }
 
 func (m ReportModel) snoozeKeys(kind, name string) []string {
-	if m.activeTab == tabAttention {
+	switch m.activeTab {
+	case tabAttention:
 		vis := m.visibleAttentionItems()
-		if m.attnCursor >= 0 && m.attnCursor < len(vis) {
-			it := vis[m.attnCursor]
-			itPkg := fallbackStr(it.PackageName, fallbackStr(it.HomebrewCask, it.AppName))
-			itKind := fallbackStr(it.PackageKind, "pkg")
-			if itKind == kind && itPkg == name {
-				if it.Kind == AttnSparkle {
-					return triage.CanonicalRuleKeys(triage.KindApp, it.AppName, it.HomebrewCask)
-				}
-				if it.PackageKind != "" && it.PackageName != "" {
-					return triage.CanonicalRuleKeys(it.PackageKind, it.PackageName, it.HomebrewCask)
-				}
-				if it.RuleKey != "" {
-					return []string{it.RuleKey}
-				}
-			}
+		if m.attnCursor < 0 || m.attnCursor >= len(vis) {
+			break
 		}
-	}
-	if m.activeTab == tabApps {
+		it := vis[m.attnCursor]
+		itPkg := fallbackStr(it.PackageName, fallbackStr(it.HomebrewCask, it.AppName))
+		itKind := fallbackStr(it.PackageKind, "pkg")
+		if itKind != kind || itPkg != name {
+			break
+		}
+		if it.Kind == AttnSparkle {
+			return triage.CanonicalRuleKeys(triage.KindApp, it.AppName, it.HomebrewCask)
+		}
+		if it.PackageKind != "" && it.PackageName != "" {
+			return triage.CanonicalRuleKeys(it.PackageKind, it.PackageName, it.HomebrewCask)
+		}
+		if it.RuleKey != "" {
+			return []string{it.RuleKey}
+		}
+	case tabApps:
 		apps := m.filteredApps()
-		if m.appsCursor >= 0 && m.appsCursor < len(apps) {
-			a := apps[m.appsCursor]
-			aKind, aName := "app", a.Name
-			if a.HomebrewCask != "" {
-				aKind, aName = "cask", a.HomebrewCask
-			}
-			if aKind == kind && aName == name {
-				return triage.CanonicalRuleKeys(triage.KindApp, a.Name, a.HomebrewCask)
-			}
+		if m.appsCursor < 0 || m.appsCursor >= len(apps) {
+			break
+		}
+		a := apps[m.appsCursor]
+		aKind, aName := "app", a.Name
+		if a.HomebrewCask != "" {
+			aKind, aName = "cask", a.HomebrewCask
+		}
+		if aKind == kind && aName == name {
+			return triage.CanonicalRuleKeys(triage.KindApp, a.Name, a.HomebrewCask)
 		}
 	}
 	return triage.CanonicalRuleKeys(kind, name, "")
@@ -200,11 +203,11 @@ func (m ReportModel) collectCachedTargets() []CachedUpgradeTarget {
 	// Reserve blocked keys first so stale staged entries cannot re-add them.
 	for _, it := range m.digest.AttentionItems {
 		if it.Kind == AttnDeferred && (it.Snoozed || !it.canDirectUpgrade()) {
-			seen[state.RuleKey(it.PackageKind, normalizeFormulaKey(it.PackageName))] = true
+			seen[state.RuleKey(it.PackageKind, triage.NormalizeFormulaKey(it.PackageName))] = true
 		}
 	}
 	add := func(kind, name, app string) {
-		key := state.RuleKey(kind, normalizeFormulaKey(name))
+		key := state.RuleKey(kind, triage.NormalizeFormulaKey(name))
 		if seen[key] || strings.TrimSpace(name) == "" {
 			return
 		}

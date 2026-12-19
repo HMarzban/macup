@@ -47,7 +47,7 @@ func TestV61StatusJSONSchemaV2AndExitCodeCheck(t *testing.T) {
 		t.Fatalf("expected cmdStatus exit 0, got %d", code)
 	}
 
-	var payload map[string]interface{}
+	var payload map[string]any
 	if err := json.Unmarshal([]byte(out), &payload); err != nil {
 		t.Fatalf("cmdStatus --json produced invalid JSON: %v\n%s", err, out)
 	}
@@ -131,9 +131,8 @@ func TestV61StatusJSONSchemaV2AndExitCodeCheck(t *testing.T) {
 		t.Fatalf("expected empty status --json to emit `\"items\": []`, got:\n%s", emptyOut)
 	}
 
-	// Advisory regression #3: brewShortToken handles tapped formulae cleanly!
-	if got := brewShortToken("supabase/tap/supabase"); got != "supabase" {
-		t.Fatalf("expected brewShortToken -> supabase, got %q", got)
+	if got := automate.BrewShortToken("supabase/tap/supabase"); got != "supabase" {
+		t.Fatalf("expected BrewShortToken -> supabase, got %q", got)
 	}
 }
 

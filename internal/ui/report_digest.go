@@ -202,9 +202,36 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 		return d
 	}
 
-	var gSeen []string
-	var hSeen []string
+	hSeen := summarizeStepRecords(&d, rec)
 
+	// Build unified prioritized AttentionItems queue and apply active Smart Rules via internal/triage.
+	d.AttentionItems = buildAttentionItems(rec)
+	for i := range d.AttentionItems {
+		it := &d.AttentionItems[i]
+		if rules != nil && it.RuleKey != "" {
+			keys := []string{it.RuleKey}
+			if it.Kind == AttnSparkle {
+				keys = triage.CanonicalRuleKeys(triage.KindApp, it.AppName, it.HomebrewCask)
+			} else if it.PackageKind != "" && it.PackageName != "" {
+				keys = triage.CanonicalRuleKeys(it.PackageKind, it.PackageName, it.HomebrewCask)
+			}
+			snoozed, note, pol := triage.CheckRule(rules, keys, it.NewVer, now)
+			it.Policy = pol
+			if snoozed {
+				it.Snoozed = true
+				it.SnoozeNote = note
+			}
+		}
+	}
+	d.UnresolvedAttn, d.SnoozedAttn, d.CachedReadyCount, d.NetFailCount, d.NetFailStepIDs, d.KEVCount, d.HighCVECount, d.SecurityAttn = computeAttentionRollups(d.AttentionItems)
+
+	computeRunVerdict(&d, rec)
+	buildDigestHealthRows(&d, rec, hSeen)
+	return d
+}
+
+func summarizeStepRecords(d *RunDigest, rec *state.RunRecord) (hSeen []string) {
+	var gSeen []string
 	for _, st := range rec.Steps {
 		switch st.Status {
 		case state.StatusOK:
@@ -248,7 +275,6 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 	if rec.DurationSec > 0 && d.StepSumSec > rec.DurationSec+5 {
 		d.SpeedupRatio = float64(d.StepSumSec) / float64(rec.DurationSec)
 	}
-
 	sort.Slice(d.RanByDur, func(i, j int) bool {
 		if d.RanByDur[i].DurationSec != d.RanByDur[j].DurationSec {
 			return d.RanByDur[i].DurationSec > d.RanByDur[j].DurationSec
@@ -268,29 +294,10 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 			d.Groups = append(d.Groups, g)
 		}
 	}
+	return hSeen
+}
 
-	// Build unified prioritized AttentionItems queue and apply active Smart Rules via internal/triage.
-	d.AttentionItems = buildAttentionItems(rec)
-	for i := range d.AttentionItems {
-		it := &d.AttentionItems[i]
-		if rules != nil && it.RuleKey != "" {
-			keys := []string{it.RuleKey}
-			if it.Kind == AttnSparkle {
-				keys = triage.CanonicalRuleKeys(triage.KindApp, it.AppName, it.HomebrewCask)
-			} else if it.PackageKind != "" && it.PackageName != "" {
-				keys = triage.CanonicalRuleKeys(it.PackageKind, it.PackageName, it.HomebrewCask)
-			}
-			snoozed, note, pol := triage.CheckRule(rules, keys, it.NewVer, now)
-			it.Policy = pol
-			if snoozed {
-				it.Snoozed = true
-				it.SnoozeNote = note
-			}
-		}
-	}
-	d.UnresolvedAttn, d.SnoozedAttn, d.CachedReadyCount, d.NetFailCount, d.NetFailStepIDs, d.KEVCount, d.HighCVECount, d.SecurityAttn = computeAttentionRollups(d.AttentionItems)
-
-	// Verdict
+func computeRunVerdict(d *RunDigest, rec *state.RunRecord) {
 	switch {
 	case rec.Result == "interrupted":
 		d.VerdictStatus = state.StatusFail
@@ -333,14 +340,10 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 		}
 	}
 
-	// Step counts line
 	partial := rec.SelectedSteps > 0 && rec.TotalSteps > 0 && rec.SelectedSteps < rec.TotalSteps
 	nns := 0
 	if partial {
-		nns = rec.TotalSteps - rec.SelectedSteps
-		if nns > d.SkipCount {
-			nns = d.SkipCount
-		}
+		nns = minInt(rec.TotalSteps-rec.SelectedSteps, d.SkipCount)
 	}
 	headCnt := fmt.Sprintf("%d steps:", len(rec.Steps))
 	if partial {
@@ -375,8 +378,9 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 		}
 		d.PWText += "brew may have asked again for " + strings.Join(rec.PasswordMaybe, ", ")
 	}
+}
 
-	// Health rows
+func buildDigestHealthRows(d *RunDigest, rec *state.RunRecord, hSeen []string) {
 	if rec.DiskAfterKiB > 0 {
 		t := formatGB(rec.DiskAfterKiB) + " free"
 		if rec.DiskBeforeKiB > 0 {
@@ -464,7 +468,6 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 		}
 		d.HealthRows = append(d.HealthRows, HealthRow{Label: "Network", Val: netVal, Kind: "y"})
 	}
-	return d
 }
 
 func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
@@ -487,251 +490,257 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 	}
 
 	for _, st := range rec.Steps {
-		fixes := collectFixes(st)
-
-		// Dedicated structured macOS updates.
-		if len(st.MacOSUpdates) > 0 {
-			for _, u := range st.MacOSUpdates {
-				nm := u.Name
-				if u.Version != "" && !strings.Contains(nm, u.Version) {
-					nm += " " + u.Version
-				}
-				sz := ""
-				if u.SizeKiB > 0 {
-					sz = formatGB(u.SizeKiB)
-				}
-				kind, target := triage.SystemUpdateIdentity(u)
-				isCLT := kind == triage.KindCLT
-				var ruleKey string
-				if target != "" {
-					ruleKey = state.RuleKey(kind, target)
-				}
-				det := "macOS system update available"
-				if u.IsBSI {
-					det = "Background Security Improvement (BSI) available"
-				} else if isCLT {
-					det = "Command Line Tools update available (rebootless)"
-				}
-				if sz != "" {
-					det += " · " + sz
-				}
-				if u.Restart {
-					det += " · restart required"
-				}
-				if len(u.ActivelyExploitedCVEs) > 0 {
-					det += fmt.Sprintf(" · %s", pluralStr(len(u.ActivelyExploitedCVEs), "KEV", "KEVs"))
-				} else if u.CVECount > 0 {
-					det += fmt.Sprintf(" · %s", pluralStr(u.CVECount, "CVE", "CVEs"))
-				}
-				sev := state.StatusWarn
-				if len(u.ActivelyExploitedCVEs) > 0 {
-					sev = state.StatusFail
-				}
-				fixCmds := []string{"System Settings -> General -> Software Update"}
-				if lbl := strings.TrimSpace(u.Label); lbl != "" && !strings.HasPrefix(lbl, "-") {
-					fixCmds = []string{fmt.Sprintf("sudo softwareupdate -i %q", lbl), "System Settings -> General -> Software Update"}
-				}
-				macos = append(macos, AttentionItem{
-					ID:                    nextID("macos"),
-					Kind:                  AttnMacOS,
-					Severity:              sev,
-					StepID:                st.ID,
-					StepName:              st.ShortName,
-					Title:                 nm,
-					Detail:                det,
-					PackageKind:           kind,
-					PackageName:           target,
-					RuleKey:               ruleKey,
-					NewVer:                u.Version,
-					SizeText:              sz,
-					Restart:               u.Restart,
-					IsBSI:                 u.IsBSI,
-					IsCLT:                 isCLT,
-					CVECount:              u.CVECount,
-					ActivelyExploitedCVEs: append([]string(nil), u.ActivelyExploitedCVEs...),
-					HasKEV:                len(u.ActivelyExploitedCVEs) > 0,
-					HasHighCVE:            u.CVECount > 0,
-					AdvisoryURL:           u.AdvisoryURL,
-					ReleaseDate:           u.ReleaseDate,
-					FixCommands:           fixCmds,
-				})
-			}
-		}
-
-		// Dedicated structured Sparkle unmanaged app updates.
+		macos = appendMacOSAttention(macos, st, nextID)
 		if len(st.SparkleUpdates) > 0 {
-			for _, sp := range st.SparkleUpdates {
-				var spFixes []string
-				if sp.HomebrewCask != "" {
-					spFixes = append(spFixes, "macup adopt --force "+sp.HomebrewCask)
-				} else {
-					spFixes = append(spFixes, "Update inside "+sp.AppName)
-				}
-				ruleKind, ruleName := "app", sp.AppName
-				if sp.HomebrewCask != "" {
-					ruleKind, ruleName = "cask", sp.HomebrewCask
-				}
-				sparkles = append(sparkles, AttentionItem{
-					ID:              nextID("sparkle"),
-					Kind:            AttnSparkle,
-					Severity:        state.StatusWarn,
-					StepID:          st.ID,
-					StepName:        st.ShortName,
-					PackageKind:     ruleKind,
-					PackageName:     ruleName,
-					RuleKey:         state.RuleKey(ruleKind, ruleName),
-					OldVer:          sp.Current,
-					NewVer:          sp.Latest,
-					AppName:         sp.AppName,
-					AppPath:         sp.AppPath,
-					FeedURL:         sp.FeedURL,
-					ReleaseNotesURL: sp.ReleaseNotesURL,
-					HomebrewCask:    sp.HomebrewCask,
-					DownloadURL:     sp.DownloadURL,
-					Title:           fmt.Sprintf("%s %s -> %s", sp.AppName, sp.Current, sp.Latest),
-					Detail: func() string {
-						if sp.HomebrewCask != "" {
-							return fmt.Sprintf("Outside Brew/MAS — adopt into Homebrew cask '%s' to auto-update going forward", sp.HomebrewCask)
-						}
-						return "Outside Brew/MAS — update in-app via Sparkle"
-					}(),
-					FixCommands: spFixes,
-				})
-			}
+			sparkles = appendSparkleAttention(sparkles, st, nextID)
 			continue
 		}
-
-		// Safely deferred casks or formulae (e.g. open GUI app, major bump, deprecated, OS req, MDM, or manual rule).
-		for _, dc := range st.DeferredCasks {
-			dc = triage.DeferredWithImpact(dc, st.BrewImpact)
-			pkgKind := dc.EffectiveKind()
-			label := dc.Cask
-			if dc.AppName != "" && !strings.EqualFold(dc.AppName, dc.Cask) {
-				label = dc.AppName + " (" + dc.Cask + ")"
-			}
-			blocked, isMDM, isBundleMismatch := triage.IsBlockedDeferred(dc)
-			var title string
-			switch {
-			case isBundleMismatch:
-				title = "Blocked: " + label + " (app mismatch)"
-			case dc.Replacement != "" && (dc.Old == dc.New || dc.New == ""):
-				title = "Deprecated: " + label + " -> " + dc.Replacement
-			case dc.Old != "" && dc.New != "" && dc.Old != dc.New:
-				title = fmt.Sprintf("Deferred: %s %s -> %s", label, dc.Old, dc.New)
-			case dc.Old != "":
-				title = "Deferred: " + label + " " + dc.Old
-			default:
-				title = "Deferred: " + label
-			}
-			det := dc.Reason
-			if dc.Cached && !blocked {
-				det += " — update is already downloaded in Homebrew cache"
-			}
-			var fixList []string
-			if isBundleMismatch && !isMDM {
-				fixList = []string{"brew uninstall --cask " + dc.Cask}
-			} else if !blocked {
-				cmdFix := "brew upgrade --cask " + dc.Cask
-				if pkgKind == "formula" {
-					cmdFix = "brew upgrade " + dc.Cask
-				}
-				fixList = []string{cmdFix}
-				if dc.Replacement != "" {
-					if pkgKind == "cask" {
-						fixList = append([]string{fmt.Sprintf("brew install --cask %s && brew uninstall --cask %s", dc.Replacement, dc.Cask)}, fixList...)
-					} else {
-						fixList = append([]string{fmt.Sprintf("brew install %s && brew uninstall %s", dc.Replacement, dc.Cask)}, fixList...)
-					}
-				}
-			}
-			sev := state.StatusWarn
-			hasHighCVE := dc.SecuritySeverity == state.SeverityHigh || dc.SecuritySeverity == state.SeverityCritical
-			if hasHighCVE {
-				sev = state.StatusFail
-			}
-			deferreds = append(deferreds, AttentionItem{
-				ID:               nextID("deferred"),
-				Kind:             AttnDeferred,
-				Severity:         sev,
-				StepID:           st.ID,
-				StepName:         st.ShortName,
-				PackageKind:      pkgKind,
-				PackageName:      dc.Cask,
-				RuleKey:          state.RuleKey(pkgKind, dc.Cask),
-				OldVer:           dc.Old,
-				NewVer:           dc.New,
-				Blocked:          blocked,
-				Cached:           dc.Cached && !blocked,
-				NeedsSudo:        dc.NeedsSudo,
-				RiskTier:         dc.RiskTier,
-				RiskTags:         dc.RiskTags,
-				DependentsCount:  dc.DependentsCount,
-				Replacement:      dc.Replacement,
-				MinMacOS:         formatMinMacOSTag(dc.MinMacOS),
-				MDMManaged:       isMDM,
-				BundleIDMismatch: isBundleMismatch,
-				SecuritySeverity: dc.SecuritySeverity,
-				SecurityCVEs:     append([]string(nil), dc.SecurityCVEs...),
-				AdvisoryURL:      dc.AdvisoryURL,
-				HasHighCVE:       hasHighCVE,
-				AppName:          dc.AppName,
-				HomebrewCask:     dc.Cask,
-				Title:            title,
-				Detail:           det,
-				FixCommands:      fixList,
-			})
-		}
-
-		// Standard step failures & warnings (skip redundant summary warnings already represented by structured entries).
-		for _, p := range st.Problems {
-			low := strings.ToLower(p.Message)
-			if p.Severity == state.StatusWarn && len(st.DeferredCasks) > 0 && strings.Contains(low, "deferred") {
-				continue
-			}
-			if p.Severity == state.StatusWarn && len(st.MacOSUpdates) > 0 && (strings.Contains(low, "macos update") || strings.Contains(low, "xcode clt update")) && strings.Contains(low, "available") {
-				continue
-			}
-			teamMismatch, rolledBack, errTag := triage.ClassifyProblem(p)
-			pkgName := ""
-			if teamMismatch || rolledBack {
-				pkgName = extractProblemPackageToken(p.Message)
-			}
-			cleanMsg := strings.TrimSpace(p.Message)
-			for _, pfx := range []string{"sha256! ", "http 403 ", "team-id! ", "net: "} {
-				if strings.HasPrefix(strings.ToLower(cleanMsg), pfx) {
-					cleanMsg = strings.TrimSpace(cleanMsg[len(pfx):])
-				}
-			}
-			item := AttentionItem{
-				ID:             nextID(string(p.Severity)),
-				Severity:       p.Severity,
-				StepID:         st.ID,
-				StepName:       st.ShortName,
-				Title:          st.ShortName + ": " + cleanMsg,
-				Detail:         cleanMsg,
-				PackageName:    pkgName,
-				TeamIDMismatch: teamMismatch,
-				AutoRolledBack: rolledBack,
-				ErrorTag:       errTag,
-				FixCommands:    fixes,
-			}
-			if teamMismatch {
-				item.Kind = AttnFail
-				item.Severity = state.StatusFail
-				secFails = append(secFails, item)
-			} else if p.Severity == state.StatusFail {
-				item.Kind = AttnFail
-				fails = append(fails, item)
-			} else {
-				item.Kind = AttnWarn
-				warns = append(warns, item)
-			}
-		}
+		deferreds = appendDeferredAttention(deferreds, st, nextID)
+		secFails, fails, warns = appendStepDiagnosticAttention(secFails, fails, warns, st, nextID)
 	}
 
 	var secFormula []AttentionItem
 	deferreds, macos, secFormula = mergeSecurityAttention(rec, deferreds, macos, nextID)
 	return partitionSecurityItems(secFails, fails, reboots, warns, deferreds, macos, sparkles, secFormula)
+}
+
+func appendMacOSAttention(dst []AttentionItem, st state.StepRecord, nextID func(string) string) []AttentionItem {
+	for _, u := range st.MacOSUpdates {
+		nm := u.Name
+		if u.Version != "" && !strings.Contains(nm, u.Version) {
+			nm += " " + u.Version
+		}
+		sz := ""
+		if u.SizeKiB > 0 {
+			sz = formatGB(u.SizeKiB)
+		}
+		kind, target := triage.SystemUpdateIdentity(u)
+		isCLT := kind == triage.KindCLT
+		var ruleKey string
+		if target != "" {
+			ruleKey = state.RuleKey(kind, target)
+		}
+		det := "macOS system update available"
+		if u.IsBSI {
+			det = "Background Security Improvement (BSI) available"
+		} else if isCLT {
+			det = "Command Line Tools update available (rebootless)"
+		}
+		if sz != "" {
+			det += " · " + sz
+		}
+		if u.Restart {
+			det += " · restart required"
+		}
+		if len(u.ActivelyExploitedCVEs) > 0 {
+			det += fmt.Sprintf(" · %s", pluralStr(len(u.ActivelyExploitedCVEs), "KEV", "KEVs"))
+		} else if u.CVECount > 0 {
+			det += fmt.Sprintf(" · %s", pluralStr(u.CVECount, "CVE", "CVEs"))
+		}
+		sev := state.StatusWarn
+		if len(u.ActivelyExploitedCVEs) > 0 {
+			sev = state.StatusFail
+		}
+		fixCmds := []string{"System Settings -> General -> Software Update"}
+		if lbl := strings.TrimSpace(u.Label); lbl != "" && !strings.HasPrefix(lbl, "-") {
+			fixCmds = []string{fmt.Sprintf("sudo softwareupdate -i %q", lbl), "System Settings -> General -> Software Update"}
+		}
+		dst = append(dst, AttentionItem{
+			ID:                    nextID("macos"),
+			Kind:                  AttnMacOS,
+			Severity:              sev,
+			StepID:                st.ID,
+			StepName:              st.ShortName,
+			Title:                 nm,
+			Detail:                det,
+			PackageKind:           kind,
+			PackageName:           target,
+			RuleKey:               ruleKey,
+			NewVer:                u.Version,
+			SizeText:              sz,
+			Restart:               u.Restart,
+			IsBSI:                 u.IsBSI,
+			IsCLT:                 isCLT,
+			CVECount:              u.CVECount,
+			ActivelyExploitedCVEs: append([]string(nil), u.ActivelyExploitedCVEs...),
+			HasKEV:                len(u.ActivelyExploitedCVEs) > 0,
+			HasHighCVE:            u.CVECount > 0,
+			AdvisoryURL:           u.AdvisoryURL,
+			ReleaseDate:           u.ReleaseDate,
+			FixCommands:           fixCmds,
+		})
+	}
+	return dst
+}
+
+func appendSparkleAttention(dst []AttentionItem, st state.StepRecord, nextID func(string) string) []AttentionItem {
+	for _, sp := range st.SparkleUpdates {
+		ruleKind, ruleName := "app", sp.AppName
+		spFixes := []string{"Update inside " + sp.AppName}
+		detail := "Outside Brew/MAS — update in-app via Sparkle"
+		if sp.HomebrewCask != "" {
+			ruleKind, ruleName = "cask", sp.HomebrewCask
+			spFixes = []string{"macup adopt --force " + sp.HomebrewCask}
+			detail = fmt.Sprintf("Outside Brew/MAS — adopt into Homebrew cask '%s' to auto-update going forward", sp.HomebrewCask)
+		}
+		dst = append(dst, AttentionItem{
+			ID:              nextID("sparkle"),
+			Kind:            AttnSparkle,
+			Severity:        state.StatusWarn,
+			StepID:          st.ID,
+			StepName:        st.ShortName,
+			PackageKind:     ruleKind,
+			PackageName:     ruleName,
+			RuleKey:         state.RuleKey(ruleKind, ruleName),
+			OldVer:          sp.Current,
+			NewVer:          sp.Latest,
+			AppName:         sp.AppName,
+			AppPath:         sp.AppPath,
+			FeedURL:         sp.FeedURL,
+			ReleaseNotesURL: sp.ReleaseNotesURL,
+			HomebrewCask:    sp.HomebrewCask,
+			DownloadURL:     sp.DownloadURL,
+			Title:           fmt.Sprintf("%s %s -> %s", sp.AppName, sp.Current, sp.Latest),
+			Detail:          detail,
+			FixCommands:     spFixes,
+		})
+	}
+	return dst
+}
+
+func appendDeferredAttention(dst []AttentionItem, st state.StepRecord, nextID func(string) string) []AttentionItem {
+	for _, dc := range st.DeferredCasks {
+		dc = triage.DeferredWithImpact(dc, st.BrewImpact)
+		pkgKind := dc.EffectiveKind()
+		label := dc.Cask
+		if dc.AppName != "" && !strings.EqualFold(dc.AppName, dc.Cask) {
+			label = dc.AppName + " (" + dc.Cask + ")"
+		}
+		blocked, isMDM, isBundleMismatch := triage.IsBlockedDeferred(dc)
+		var title string
+		switch {
+		case isBundleMismatch:
+			title = "Blocked: " + label + " (app mismatch)"
+		case dc.Replacement != "" && (dc.Old == dc.New || dc.New == ""):
+			title = "Deprecated: " + label + " -> " + dc.Replacement
+		case dc.Old != "" && dc.New != "" && dc.Old != dc.New:
+			title = fmt.Sprintf("Deferred: %s %s -> %s", label, dc.Old, dc.New)
+		case dc.Old != "":
+			title = "Deferred: " + label + " " + dc.Old
+		default:
+			title = "Deferred: " + label
+		}
+		det := dc.Reason
+		if dc.Cached && !blocked {
+			det += " — update is already downloaded in Homebrew cache"
+		}
+		var fixList []string
+		if isBundleMismatch && !isMDM {
+			fixList = []string{"brew uninstall --cask " + dc.Cask}
+		} else if !blocked {
+			cmdFix := "brew upgrade --cask " + dc.Cask
+			if pkgKind == "formula" {
+				cmdFix = "brew upgrade " + dc.Cask
+			}
+			fixList = []string{cmdFix}
+			if dc.Replacement != "" {
+				if pkgKind == "cask" {
+					fixList = append([]string{fmt.Sprintf("brew install --cask %s && brew uninstall --cask %s", dc.Replacement, dc.Cask)}, fixList...)
+				} else {
+					fixList = append([]string{fmt.Sprintf("brew install %s && brew uninstall %s", dc.Replacement, dc.Cask)}, fixList...)
+				}
+			}
+		}
+		sev := state.StatusWarn
+		hasHighCVE := dc.SecuritySeverity == state.SeverityHigh || dc.SecuritySeverity == state.SeverityCritical
+		if hasHighCVE {
+			sev = state.StatusFail
+		}
+		dst = append(dst, AttentionItem{
+			ID:               nextID("deferred"),
+			Kind:             AttnDeferred,
+			Severity:         sev,
+			StepID:           st.ID,
+			StepName:         st.ShortName,
+			PackageKind:      pkgKind,
+			PackageName:      dc.Cask,
+			RuleKey:          state.RuleKey(pkgKind, dc.Cask),
+			OldVer:           dc.Old,
+			NewVer:           dc.New,
+			Blocked:          blocked,
+			Cached:           dc.Cached && !blocked,
+			NeedsSudo:        dc.NeedsSudo,
+			RiskTier:         dc.RiskTier,
+			RiskTags:         dc.RiskTags,
+			DependentsCount:  dc.DependentsCount,
+			Replacement:      dc.Replacement,
+			MinMacOS:         formatMinMacOSTag(dc.MinMacOS),
+			MDMManaged:       isMDM,
+			BundleIDMismatch: isBundleMismatch,
+			SecuritySeverity: dc.SecuritySeverity,
+			SecurityCVEs:     append([]string(nil), dc.SecurityCVEs...),
+			AdvisoryURL:      dc.AdvisoryURL,
+			HasHighCVE:       hasHighCVE,
+			AppName:          dc.AppName,
+			HomebrewCask:     dc.Cask,
+			Title:            title,
+			Detail:           det,
+			FixCommands:      fixList,
+		})
+	}
+	return dst
+}
+
+func appendStepDiagnosticAttention(secFails, fails, warns []AttentionItem, st state.StepRecord, nextID func(string) string) ([]AttentionItem, []AttentionItem, []AttentionItem) {
+	if len(st.Problems) == 0 {
+		return secFails, fails, warns
+	}
+	fixes := collectFixes(st)
+	for _, p := range st.Problems {
+		low := strings.ToLower(p.Message)
+		if p.Severity == state.StatusWarn && len(st.DeferredCasks) > 0 && strings.Contains(low, "deferred") {
+			continue
+		}
+		if p.Severity == state.StatusWarn && len(st.MacOSUpdates) > 0 && (strings.Contains(low, "macos update") || strings.Contains(low, "xcode clt update")) && strings.Contains(low, "available") {
+			continue
+		}
+		teamMismatch, rolledBack, errTag := triage.ClassifyProblem(p)
+		pkgName := ""
+		if teamMismatch || rolledBack {
+			pkgName = extractProblemPackageToken(p.Message)
+		}
+		cleanMsg := strings.TrimSpace(p.Message)
+		for _, pfx := range []string{"sha256! ", "http 403 ", "team-id! ", "net: "} {
+			if strings.HasPrefix(strings.ToLower(cleanMsg), pfx) {
+				cleanMsg = strings.TrimSpace(cleanMsg[len(pfx):])
+			}
+		}
+		item := AttentionItem{
+			ID:             nextID(string(p.Severity)),
+			Severity:       p.Severity,
+			StepID:         st.ID,
+			StepName:       st.ShortName,
+			Title:          st.ShortName + ": " + cleanMsg,
+			Detail:         cleanMsg,
+			PackageName:    pkgName,
+			TeamIDMismatch: teamMismatch,
+			AutoRolledBack: rolledBack,
+			ErrorTag:       errTag,
+			FixCommands:    fixes,
+		}
+		if teamMismatch {
+			item.Kind = AttnFail
+			item.Severity = state.StatusFail
+			secFails = append(secFails, item)
+		} else if p.Severity == state.StatusFail {
+			item.Kind = AttnFail
+			fails = append(fails, item)
+		} else {
+			item.Kind = AttnWarn
+			warns = append(warns, item)
+		}
+	}
+	return secFails, fails, warns
 }
 
 func isNetworkProblem(p state.Problem) bool {

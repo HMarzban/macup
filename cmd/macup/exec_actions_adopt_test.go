@@ -118,10 +118,12 @@ func TestAdoptSingleAndBatchScenarios(t *testing.T) {
 		cfg := config.Default()
 		cfg.StateDir = t.TempDir()
 		cmd := &batchAdoptExecCmd{
-			cfg:      cfg,
-			store:    state.NewStore(cfg.StateDir, cfg.StateDir, 5, 5),
-			appSys:   sys,
-			brew:     &providers.BrewEnv{Bin: brewBin},
+			execActionBase: execActionBase{
+				cfg:    cfg,
+				store:  state.NewStore(cfg.StateDir, cfg.StateDir, 5, 5),
+				appSys: sys,
+				brew:   &providers.BrewEnv{Bin: brewBin},
+			},
 			targets:  []ui.AdoptTarget{{AppName: "Google Chrome", Cask: "google-chrome", Outdated: true}},
 			quitOpen: false,
 			res:      res,
@@ -197,17 +199,19 @@ func TestAdoptSingleAndBatchScenarios(t *testing.T) {
 		cfg.Schedule.RollbackRetentionDays = 7
 		res := &ui.AdoptExecResult{AppName: "Stats", Cask: "stats"}
 		cmd := &adoptExecCmd{
-			cfg:        cfg,
-			store:      state.NewStore(cfg.StateDir, cfg.StateDir, 5, 5),
-			execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin", "MACUP_TEST_ENV=1"}),
-			appSys:     sys,
-			brew:       &providers.BrewEnv{Bin: brewBin},
-			appName:    "Stats",
-			cask:       "stats",
-			appPath:    appPath,
-			force:      true,
-			quitOpen:   true,
-			res:        res,
+			execActionBase: execActionBase{
+				cfg:        cfg,
+				store:      state.NewStore(cfg.StateDir, cfg.StateDir, 5, 5),
+				execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin", "MACUP_TEST_ENV=1"}),
+				appSys:     sys,
+				brew:       &providers.BrewEnv{Bin: brewBin},
+			},
+			appName:  "Stats",
+			cask:     "stats",
+			appPath:  appPath,
+			force:    true,
+			quitOpen: true,
+			res:      res,
 		}
 		cmd.SetStdin(strings.NewReader("\n"))
 		cmd.SetStdout(&bytes.Buffer{})
@@ -253,14 +257,12 @@ func TestAdoptSingleAndBatchScenarios(t *testing.T) {
 		cfg.StateDir = t.TempDir()
 		res := &ui.AdoptExecResult{AppName: "Stubborn", Cask: "stubborn"}
 		cmd := &adoptExecCmd{
-			cfg:      cfg,
-			appSys:   sys,
-			brew:     &providers.BrewEnv{Bin: brewBin},
-			appName:  "Stubborn",
-			cask:     "stubborn",
-			force:    true,
-			quitOpen: true,
-			res:      res,
+			execActionBase: execActionBase{cfg: cfg, appSys: sys, brew: &providers.BrewEnv{Bin: brewBin}},
+			appName:        "Stubborn",
+			cask:           "stubborn",
+			force:          true,
+			quitOpen:       true,
+			res:            res,
 		}
 		cmd.SetStdin(strings.NewReader("\n"))
 		cmd.SetStdout(&bytes.Buffer{})
@@ -477,8 +479,9 @@ exit 1
 		cfg.StateDir = tmp
 		brewEnv := &providers.BrewEnv{Bin: brewBin}
 
+		base := execActionBase{cfg: cfg, store: store, appSys: sys, brew: brewEnv}
 		aRes := &ui.AdoptExecResult{AppName: "Stats", Cask: "stats"}
-		aCmd := &adoptExecCmd{cfg: cfg, store: store, appSys: sys, brew: brewEnv, appName: "Stats", cask: "stats", res: aRes}
+		aCmd := &adoptExecCmd{execActionBase: base, appName: "Stats", cask: "stats", res: aRes}
 		aCmd.SetStdout(&bytes.Buffer{})
 		_ = aCmd.Run()
 		if aRes.Err == nil || !strings.Contains(aRes.Err.Error(), "already running") {
@@ -486,7 +489,7 @@ exit 1
 		}
 
 		dRes := &ui.DeferredUpgradeExecResult{AppName: "Stats", Cask: "stats", Kind: "cask"}
-		dCmd := &deferredUpgradeExecCmd{cfg: cfg, store: store, appSys: sys, brew: brewEnv, appName: "Stats", cask: "stats", pkgKind: "cask", res: dRes}
+		dCmd := &deferredUpgradeExecCmd{execActionBase: base, appName: "Stats", cask: "stats", pkgKind: "cask", res: dRes}
 		dCmd.SetStdout(&bytes.Buffer{})
 		_ = dCmd.Run()
 		if dRes.Err == nil || !strings.Contains(dRes.Err.Error(), "already running") {
@@ -494,7 +497,7 @@ exit 1
 		}
 
 		bRes := &ui.BatchCachedExecResult{}
-		bCmd := &batchCachedExecCmd{cfg: cfg, store: store, appSys: sys, brew: brewEnv, targets: []ui.CachedUpgradeTarget{{Name: "jq", Kind: "formula"}}, res: bRes}
+		bCmd := &batchCachedExecCmd{execActionBase: base, targets: []ui.CachedUpgradeTarget{{Name: "jq", Kind: "formula"}}, res: bRes}
 		bCmd.SetStdout(&bytes.Buffer{})
 		_ = bCmd.Run()
 		if bRes.Err == nil || !strings.Contains(bRes.Err.Error(), "already running") {
@@ -502,7 +505,7 @@ exit 1
 		}
 
 		mRes := &ui.MigrateExecResult{OldPkg: "oldpkg", Replacement: "newpkg", Kind: "formula"}
-		mCmd := &migrateExecCmd{cfg: cfg, store: store, appSys: sys, brew: brewEnv, oldPkg: "oldpkg", replacement: "newpkg", pkgKind: "formula", res: mRes}
+		mCmd := &migrateExecCmd{execActionBase: base, oldPkg: "oldpkg", replacement: "newpkg", pkgKind: "formula", res: mRes}
 		mCmd.SetStdout(&bytes.Buffer{})
 		_ = mCmd.Run()
 		if mRes.Err == nil || !strings.Contains(mRes.Err.Error(), "already running") {
@@ -611,8 +614,9 @@ func TestDeferredBatchCachedAndCmdAdoptParity(t *testing.T) {
 	cfg := config.Default()
 	cfg.StateDir = t.TempDir()
 
+	busyBase := execActionBase{cfg: cfg, appSys: busySys, brew: &providers.BrewEnv{Bin: brewBin}}
 	dRes := &ui.DeferredUpgradeExecResult{AppName: "BusyApp", Cask: "busy-app", Kind: "cask"}
-	dCmd := &deferredUpgradeExecCmd{cfg: cfg, appSys: busySys, brew: &providers.BrewEnv{Bin: brewBin}, appName: "BusyApp", cask: "busy-app", pkgKind: "cask", res: dRes}
+	dCmd := &deferredUpgradeExecCmd{execActionBase: busyBase, appName: "BusyApp", cask: "busy-app", pkgKind: "cask", res: dRes}
 	dCmd.SetStdin(strings.NewReader("\n"))
 	dCmd.SetStdout(&bytes.Buffer{})
 	_ = dCmd.Run()
@@ -621,7 +625,7 @@ func TestDeferredBatchCachedAndCmdAdoptParity(t *testing.T) {
 	}
 
 	bRes := &ui.BatchCachedExecResult{}
-	bCmd := &batchCachedExecCmd{cfg: cfg, appSys: busySys, brew: &providers.BrewEnv{Bin: brewBin}, targets: []ui.CachedUpgradeTarget{{AppName: "BusyApp", Name: "busy-app", Kind: "cask"}}, res: bRes}
+	bCmd := &batchCachedExecCmd{execActionBase: busyBase, targets: []ui.CachedUpgradeTarget{{AppName: "BusyApp", Name: "busy-app", Kind: "cask"}}, res: bRes}
 	bCmd.SetStdin(strings.NewReader("\n"))
 	bCmd.SetStdout(&bytes.Buffer{})
 	_ = bCmd.Run()
@@ -635,7 +639,7 @@ func TestDeferredBatchCachedAndCmdAdoptParity(t *testing.T) {
 	// Triaged 403 error replaces raw "exit status 1" on deferredUpgradeExecCmd.
 	brew403, _ := writeFakeBrew(t, `echo "curl: (22) The requested URL returned error: 403" >&2; exit 1`)
 	d403 := &ui.DeferredUpgradeExecResult{AppName: "ClosedApp", Cask: "closed-app", Kind: "cask"}
-	dCmd403 := &deferredUpgradeExecCmd{cfg: cfg, appSys: newStubAppSystem(t, nil), brew: &providers.BrewEnv{Bin: brew403}, appName: "ClosedApp", cask: "closed-app", pkgKind: "cask", res: d403}
+	dCmd403 := &deferredUpgradeExecCmd{execActionBase: execActionBase{cfg: cfg, appSys: newStubAppSystem(t, nil), brew: &providers.BrewEnv{Bin: brew403}}, appName: "ClosedApp", cask: "closed-app", pkgKind: "cask", res: d403}
 	dCmd403.SetStdin(strings.NewReader("\n"))
 	var d403Out bytes.Buffer
 	dCmd403.SetStdout(&d403Out)

@@ -26,8 +26,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-var brewShortToken = automate.BrewShortToken
-
 // buildReportActions wires interactive TUI report actions without coupling ui to providers/runner.
 func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, allSteps []*engine.Step, sudoMgr *runner.SudoManager, shared *engine.SharedState, themeOpt ...ui.Theme) ui.ReportActions {
 	theme := ui.NewTheme(ui.ModeASCII)
@@ -47,6 +45,7 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 			schedHint = fmt.Sprintf("background %s · %s", info.Mode, info.Schedule)
 		}
 	}
+	base := execActionBase{cfg: cfg, store: store, execRunner: execRunner, brew: brew, sudoMgr: sudoMgr}
 	actions := ui.ReportActions{
 		PreloadedApps: preloaded,
 		ScheduleHint:  schedHint,
@@ -54,16 +53,16 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 		BuildAdoptExec: func(appName, cask, appPath string, force, quitOpen bool) (tea.ExecCommand, *ui.AdoptExecResult) {
 			res := &ui.AdoptExecResult{AppName: appName, Cask: cask}
 			cmd := &adoptExecCmd{
-				cfg: cfg, store: store, execRunner: execRunner, brew: brew, sudoMgr: sudoMgr,
-				appName: appName, cask: cask, appPath: appPath, force: force, quitOpen: quitOpen, res: res,
+				execActionBase: base,
+				appName:        appName, cask: cask, appPath: appPath, force: force, quitOpen: quitOpen, res: res,
 			}
 			return cmd, res
 		},
 		BuildBatchAdoptExec: func(targets []ui.AdoptTarget, forceAll, quitOpen bool) (tea.ExecCommand, *ui.BatchAdoptExecResult) {
 			res := &ui.BatchAdoptExecResult{}
 			cmd := &batchAdoptExecCmd{
-				cfg: cfg, store: store, execRunner: execRunner, brew: brew, sudoMgr: sudoMgr,
-				targets: append([]ui.AdoptTarget(nil), targets...), forceAll: forceAll, quitOpen: quitOpen, res: res,
+				execActionBase: base,
+				targets:        append([]ui.AdoptTarget(nil), targets...), forceAll: forceAll, quitOpen: quitOpen, res: res,
 			}
 			return cmd, res
 		},
@@ -423,6 +422,79 @@ func stateDirOf(cfg *config.Config) string {
 	return ""
 }
 
+type execActionBase struct {
+	execStreams
+	cfg        *config.Config
+	store      *state.Store
+	execRunner *runner.ExecRunner
+	appSys     *automate.MacAppSystem
+	brew       *providers.BrewEnv
+	sudoMgr    *runner.SudoManager
+}
+
+func (b *execActionBase) resolvedAppSys() *automate.MacAppSystem {
+	return resolveAppSys(b.appSys, b.execRunner)
+}
+
+func (b *execActionBase) txManager(cat *providers.Brew7Catalog, trustTeamID bool) *automate.TxManager {
+	return newCLITxManager(b.cfg, b.store, b.execRunner, b.appSys, b.brew, cat, trustTeamID)
+}
+
+type execActionSession struct {
+	base        *execActionBase
+	out         io.Writer
+	neutralDir  string
+	releaseLock func()
+	cleanupDir  func()
+	envOnce     sync.Once
+	env         []string
+}
+
+func (b *execActionBase) openSession(out io.Writer) (*execActionSession, error) {
+	releaseLock, err := acquireExecLock(b.store)
+	if err != nil {
+		return nil, err
+	}
+	neutralDir, cleanupDir := runner.PrepareNeutralWorkDir(stateDirOf(b.cfg))
+	return &execActionSession{
+		base:        b,
+		out:         out,
+		neutralDir:  neutralDir,
+		releaseLock: releaseLock,
+		cleanupDir:  cleanupDir,
+	}, nil
+}
+
+func (s *execActionSession) cleanup() {
+	s.cleanupDir()
+	s.releaseLock()
+}
+
+func (s *execActionSession) brewEnv() []string {
+	s.envOnce.Do(func() {
+		s.env = buildBrewActionEnv(s.base.cfg, s.base.execRunner, s.base.sudoMgr, s.out)
+	})
+	return s.env
+}
+
+func (s *execActionSession) brewExec() automate.BrewExecFunc {
+	return capturedBrewExecFn(s.base.brew.Bin, s.neutralDir, s.brewEnv(), s.base.stdin, s.out)
+}
+
+func (s *execActionSession) upgradeParams() brewUpgradeParams {
+	return brewUpgradeParams{
+		cfg:        s.base.cfg,
+		store:      s.base.store,
+		execRunner: s.base.execRunner,
+		appSys:     s.base.appSys,
+		brew:       s.base.brew,
+		neutralDir: s.neutralDir,
+		env:        s.brewEnv(),
+		stdin:      s.base.stdin,
+		out:        s.out,
+	}
+}
+
 type retryExecCmd struct {
 	execStreams
 	cfg           *config.Config
@@ -648,17 +720,11 @@ func (r *retryExecCmd) Run() error {
 }
 
 type deferredUpgradeExecCmd struct {
-	execStreams
-	cfg        *config.Config
-	store      *state.Store
-	execRunner *runner.ExecRunner
-	appSys     *automate.MacAppSystem
-	brew       *providers.BrewEnv
-	sudoMgr    *runner.SudoManager
-	appName    string
-	cask       string
-	pkgKind    string // "cask" | "formula"
-	res        *ui.DeferredUpgradeExecResult
+	execActionBase
+	appName string
+	cask    string
+	pkgKind string // "cask" | "formula"
+	res     *ui.DeferredUpgradeExecResult
 }
 
 func (d *deferredUpgradeExecCmd) Run() error {
@@ -674,28 +740,14 @@ func (d *deferredUpgradeExecCmd) Run() error {
 		d.res.Err = fmt.Errorf("invalid package token %q", d.cask)
 		return d.res.Err
 	}
-	releaseLock, err := acquireExecLock(d.store)
+	sess, err := d.openSession(out)
 	if err != nil {
 		d.res.Err = err
 		return nil
 	}
-	defer releaseLock()
+	defer sess.cleanup()
 
-	neutralDir, cleanupNeutralDir := runner.PrepareNeutralWorkDir(stateDirOf(d.cfg))
-	defer cleanupNeutralDir()
-
-	p := brewUpgradeParams{
-		cfg:        d.cfg,
-		store:      d.store,
-		execRunner: d.execRunner,
-		appSys:     d.appSys,
-		brew:       d.brew,
-		neutralDir: neutralDir,
-		env:        buildBrewActionEnv(d.cfg, d.execRunner, d.sudoMgr, out),
-		stdin:      d.stdin,
-		out:        out,
-	}
-
+	p := sess.upgradeParams()
 	_, _ = fmt.Fprintln(out)
 	// Deferred formulae MUST use `brew upgrade --formula` and never attempt quit/reopen on a CLI formula.
 	if strings.EqualFold(d.pkgKind, "formula") {
@@ -705,7 +757,7 @@ func (d *deferredUpgradeExecCmd) Run() error {
 	}
 	if err != nil {
 		d.res.Err = err
-		releaseLock()
+		sess.releaseLock()
 		d.waitEnter(out, fmt.Sprintf("\n✘ Upgrade failed (%v). Press Enter to return to macup report…", err))
 		return nil
 	}

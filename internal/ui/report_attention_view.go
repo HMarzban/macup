@@ -280,34 +280,12 @@ func (m ReportModel) appendAttentionNetDock(vis []string, listH, innerW int, nar
 }
 
 func (m ReportModel) renderAttentionTab(w, bodyH int) string {
-	ascii := m.theme.IsASCII()
 	ic := m.theme.Icons
 	items := m.visibleAttentionItems()
 	viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
 
 	if len(items) == 0 {
-		g, gs := m.theme.StatusGlyph(state.StatusOK)
-		var body []string
-		if m.digest.SnoozedAttn > 0 && !m.showSnoozed {
-			body = []string{
-				"",
-				"  " + gs.Render(g) + " " + m.theme.GreenBold.Render("No active issues — all remaining items are snoozed."),
-				"",
-				"  " + m.theme.Dim.Render(fmt.Sprintf("%d snoozed %s hidden. Press [Z] to show snoozed items.", m.digest.SnoozedAttn, pluralWord(m.digest.SnoozedAttn, "item", "items"))),
-			}
-		} else {
-			body = []string{
-				"",
-				"  " + gs.Render(g) + " " + m.theme.GreenBold.Render("Nothing needs attention — your Mac is spotless."),
-				"",
-				"  " + m.theme.Dim.Render("Run 'macup audit' anytime to check for unmanaged /Applications apps."),
-			}
-		}
-		meta := "0 issues"
-		if m.digest.SnoozedAttn > 0 {
-			meta = fmt.Sprintf("0 active · %d snoozed ([Z] show)", m.digest.SnoozedAttn)
-		}
-		return padToHeight(RenderTitledCard(IconPrefix(ic.TabAttention, "Attention queue"), meta, body, w, viewH, m.theme.Border, m.theme.BorderFg, m.theme), bodyH)
+		return m.renderEmptyAttentionCard(w, viewH, bodyH)
 	}
 
 	cur := m.attnCursor
@@ -319,228 +297,11 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 	if w >= BPStandard {
 		leftW := (w - BentoGap) * 55 / 100
 		rightW := w - BentoGap - leftW
-		lInner := CardInnerWidth(leftW, m.theme)
-		rInner := CardInnerWidth(rightW, m.theme)
-
-		var leftLines []string
-		for i, it := range items {
-			sel := i == cur
-			glyph, gSty := m.attentionItemGlyph(it)
-
-			// At most 1 soft inline tag per row (strict priority hierarchy — zero badge spam).
-			rowTag := m.attentionRowTag(it)
-			tagW := lipgloss.Width(rowTag)
-			maxTitle := lInner - 6 - tagW
-			if tagW > 0 {
-				maxTitle -= 2
-			}
-			if maxTitle < 12 {
-				rowTag = ""
-				maxTitle = lInner - 6
-			}
-
-			title := ClipRunes(SanitizeText(it.Title, ascii), maxTitle, ascii)
-			tSty := lipgloss.NewStyle()
-			if it.Resolved || it.Snoozed {
-				tSty = m.theme.Dim
-			} else if it.Kind == AttnSparkle || it.Kind == AttnDeferred || it.Kind == AttnSecurity {
-				title = ColorizeArrows(title, m.theme, m.theme.Bold)
-			}
-			var core string
-			if (it.Kind == AttnSparkle || it.Kind == AttnDeferred || it.Kind == AttnSecurity) && !it.Resolved && !it.Snoozed {
-				core = gSty.Render(glyph) + "  " + title
-			} else {
-				core = gSty.Render(glyph) + "  " + tSty.Render(title)
-			}
-			if rowTag != "" {
-				core = FitLineLeftRight(core, rowTag, maxInt(16, lInner-2))
-			}
-			if sel {
-				leftLines = append(leftLines, m.theme.RenderHighlightRow(lInner, true, core))
-			} else {
-				leftLines = append(leftLines, "  "+core)
-			}
-		}
-
-		// Right Decision Detail Pane for selected item
-		selItem := items[cur]
-		var rightLines []string
-		if selItem.Resolved {
-			g, gs := m.theme.StatusGlyph(state.StatusOK)
-			rightLines = append(rightLines, gs.Render(g)+" "+m.theme.GreenBold.Render("RESOLVED"))
-			if selItem.ResolvedNote != "" {
-				rightLines = append(rightLines, m.theme.Dim.Render(selItem.ResolvedNote))
-			}
-			rightLines = append(rightLines, "")
-		} else if selItem.TeamIDMismatch {
-			rightLines = append(rightLines, m.theme.RedBold.Render(IconPrefix(ic.StatusFail, "SECURITY ROLLBACK — Signing identity changed")))
-			rightLines = append(rightLines, m.theme.Dim.Render(ClipRunes("Previous signed bundle restored automatically; TCC grants preserved.", rInner, ascii)))
-			rightLines = append(rightLines, "")
-		} else if selItem.BundleIDMismatch {
-			rightLines = append(rightLines, m.theme.RedBold.Render(IconPrefix(ic.Blocked, "UPGRADE BLOCKED — App Bundle ID mismatch")))
-			rightLines = append(rightLines, m.theme.Dim.Render(ClipRunes("Skipped before download so a different app is not overwritten.", rInner, ascii)))
-			rightLines = append(rightLines, "")
-		} else if selItem.Snoozed {
-			rightLines = append(rightLines, m.theme.Dim.Render(IconPrefix(ic.Snooze, fallbackStr(selItem.SnoozeNote, "SNOOZED"))))
-			rightLines = append(rightLines, "")
-		}
-		rightLines = append(rightLines, m.theme.CardTitle.Render(ClipRunes(SanitizeText(selItem.Title, ascii), rInner, ascii)))
-
-		stepLine := m.theme.Dim.Render("Step: " + SanitizeText(fallbackStr(selItem.StepName, "system"), ascii))
-		if selItem.PackageKind != "" {
-			stepLine += m.theme.Subtle.Render(SanitizeText("  ·  ", ascii)) + m.theme.Dim.Render(selItem.PackageKind)
-		}
-		if selItem.cachedReady() {
-			stepLine += m.theme.Subtle.Render(SanitizeText("  ·  ", ascii)) + m.theme.Green.Render("cached")
-		}
-		rightLines = append(rightLines, TruncateStyled(stepLine, rInner, ascii))
-
-		// Quiet metadata line below Step: strictly <= 2 soft tags + optional plain dependents count.
-		var metaTags []string
-		addMetaTag := func(lbl string, sty lipgloss.Style) {
-			if len(metaTags) < 2 {
-				metaTags = append(metaTags, m.theme.RenderPill(lbl, sty))
-			}
-		}
-		if selItem.TeamIDMismatch {
-			addMetaTag("team-id!", m.theme.PillSoftDanger)
-		}
-		if selItem.BundleIDMismatch {
-			addMetaTag("bundle-id!", m.theme.PillSoftDanger)
-		}
-		if selItem.AutoRolledBack {
-			addMetaTag("rolled-back", m.theme.PillSoftWarn)
-		}
-		if selItem.ErrorTag == "sha256!" {
-			addMetaTag("sha256!", m.theme.PillSoftDanger)
-		} else if selItem.ErrorTag != "" {
-			addMetaTag(selItem.ErrorTag, m.theme.PillSoftWarn)
-		}
-		if selItem.IsBSI {
-			addMetaTag("BSI", m.theme.PillSoftDanger)
-		} else if selItem.HasKEV {
-			addMetaTag("KEV", m.theme.PillSoftDanger)
-		} else if selItem.HasHighCVE && selItem.Kind != AttnMacOS {
-			addMetaTag("CVE", m.theme.PillSoftDanger)
-		} else if selItem.IsCLT {
-			addMetaTag("CLT", m.theme.PillInfo)
-		}
-		if selItem.MinMacOS != "" {
-			addMetaTag(selItem.MinMacOS, m.theme.PillTag)
-		}
-		if selItem.MDMManaged {
-			addMetaTag("mdm", m.theme.PillTag)
-		}
-		if selItem.RiskTier != "" {
-			rSty := m.theme.PillTag
-			if selItem.RiskTier == state.RiskHigh {
-				rSty = m.theme.PillSoftDanger
-			} else if selItem.RiskTier == state.RiskMedium {
-				rSty = m.theme.PillSoftWarn
-			}
-			addMetaTag("risk:"+string(selItem.RiskTier), rSty)
-		}
-		if selItem.Policy != "" && selItem.Policy != state.PolicyDefault {
-			pSty := m.theme.PillInfo
-			if selItem.Policy == state.PolicyManualOnly {
-				pSty = m.theme.PillSoftWarn
-			}
-			addMetaTag("Policy: "+string(selItem.Policy), pSty)
-		}
-		var metaLine string
-		if len(metaTags) > 0 {
-			metaLine = strings.Join(metaTags, " ")
-		}
-		if selItem.DependentsCount > 0 {
-			depTxt := m.theme.Dim.Render(pluralStr(selItem.DependentsCount, "dep", "deps"))
-			if metaLine != "" {
-				metaLine += m.theme.Subtle.Render(SanitizeText("  ·  ", ascii)) + depTxt
-			} else {
-				metaLine = depTxt
-			}
-		}
-		if metaLine != "" {
-			rightLines = append(rightLines, TruncateStyled(metaLine, rInner, ascii))
-		}
-
-		// Budget for the actual actions first. Optional details must not push
-		// the keys or the first security finding off a short screen.
-		actions := m.attentionActionLines(selItem)
-		secLines := renderDetailSecuritySection(selItem, rInner, viewH, m.theme)
-		room := viewH - len(rightLines) - len(actions)
-		if len(secLines) > 0 && room <= len(secLines) {
-			secLines = secLines[1:] // remove the leading blank row
-			secLines = secLines[:minInt(len(secLines), maxInt(2, room))]
-		}
-		room -= len(secLines)
-		if room > 2 {
-			rightLines = append(rightLines, "")
-			room--
-		}
-		if room > 0 && selItem.Detail != "" {
-			detail := wrapText(selItem.Detail, rInner, ascii)
-			n := minInt(len(detail), minInt(room, 4))
-			rightLines = append(rightLines, detail[:n]...)
-			room -= n
-		}
-		rightLines = append(rightLines, secLines...)
-		if room >= 2 {
-			for _, hint := range selItem.recommendationLinesWithState(m.quarantineState()) {
-				rightLines = append(rightLines, m.theme.Cyan.Render(ClipRunes(hint, rInner, ascii)))
-				room--
-			}
-		}
-		if room >= 3 && len(selItem.FixCommands) > 0 {
-			fix := wrapText(selItem.FixCommands[0], rInner-4, ascii)
-			if len(fix)+2 <= room {
-				rightLines = append(rightLines, "", m.theme.Subtle.Render("FIX COMMAND"))
-				for _, line := range fix {
-					rightLines = append(rightLines, "  "+m.theme.Cyan.Render("$ "+line))
-				}
-				room -= len(fix) + 2
-			}
-		}
-		if room > 0 {
-			rightLines = append(rightLines, "")
-		}
-		rightLines = append(rightLines, actions...)
-
-		rBdrSty, rBdrCol := m.theme.Border, m.theme.BorderFg
-		if !selItem.Resolved && !selItem.Snoozed {
-			if selItem.Severity == state.StatusFail || selItem.HasKEV || (selItem.HasHighCVE && selItem.Kind != AttnMacOS) {
-				rBdrSty, rBdrCol = m.theme.BorderDanger, m.theme.BorderDangC
-			} else {
-				rBdrSty, rBdrCol = m.theme.BorderWarn, m.theme.BorderWarnC
-			}
-		}
-		listH, showNetDock := m.attentionListHeight(viewH)
-		scroll := keepCursorVisible(cur, m.attnScroll, maxInt(1, listH-1))
-		leftVis := slicePlain(leftLines, scroll, listH)
-		if showNetDock {
-			leftVis = m.appendAttentionNetDock(leftVis, listH, lInner, false)
-		}
-		qMeta := fmt.Sprintf("%d open", m.digest.UnresolvedAttn)
-		if m.theme.Mode == ModeColor && m.digest.UnresolvedAttn > 0 {
-			qPill := m.theme.PillSoftWarn
-			if m.digest.SecurityAttn > 0 || len(m.rec.Failures) > 0 {
-				qPill = m.theme.PillSoftDanger
-			}
-			qMeta = m.theme.RenderPill(qMeta, qPill)
-		}
-		if m.digest.SnoozedAttn > 0 {
-			snzCue := fmt.Sprintf("%d snoozed", m.digest.SnoozedAttn)
-			if m.showSnoozed {
-				snzCue = "showing " + snzCue
-			}
-			qMeta += "  " + m.theme.Subtle.Render(snzCue)
-		}
-		qMeta = prependScrollRange(qMeta, scroll, listH, len(leftLines), m.theme)
-		lCard := RenderTitledCard(IconPrefix(ic.TabAttention, "Attention queue"), qMeta, leftVis, leftW, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
-		rCard := RenderTitledCard("Details & Actions", selItem.StepID, slicePlain(rightLines, 0, viewH), rightW, viewH, rBdrSty, rBdrCol, m.theme)
+		lCard := m.renderAttentionListPane(items, cur, leftW, viewH)
+		rCard := m.renderAttentionDetailPane(items[cur], rightW, viewH)
 		return padToHeight(lipgloss.JoinHorizontal(lipgloss.Top, lCard, strings.Repeat(" ", BentoGap), rCard), bodyH)
 	}
 
-	// Narrow single-column accordion with cursor-tracked scrolling + exact lineToItem click map!
 	listH, showNetDock := m.attentionListHeight(viewH)
 	lines, _, scroll := m.narrowAttentionViewport(items, w, listH)
 	visLines := slicePlain(lines, scroll, listH)
@@ -550,6 +311,257 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 	meta := prependScrollRange(fmt.Sprintf("%d open", m.digest.UnresolvedAttn), scroll, listH, len(lines), m.theme)
 	card := RenderTitledCard(IconPrefix(ic.TabAttention, "Attention"), meta, visLines, w, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 	return padToHeight(card, bodyH)
+}
+
+func (m ReportModel) renderEmptyAttentionCard(w, viewH, bodyH int) string {
+	g, gs := m.theme.StatusGlyph(state.StatusOK)
+	var body []string
+	if m.digest.SnoozedAttn > 0 && !m.showSnoozed {
+		body = []string{
+			"",
+			"  " + gs.Render(g) + " " + m.theme.GreenBold.Render("No active issues — all remaining items are snoozed."),
+			"",
+			"  " + m.theme.Dim.Render(fmt.Sprintf("%d snoozed %s hidden. Press [Z] to show snoozed items.", m.digest.SnoozedAttn, pluralWord(m.digest.SnoozedAttn, "item", "items"))),
+		}
+	} else {
+		body = []string{
+			"",
+			"  " + gs.Render(g) + " " + m.theme.GreenBold.Render("Nothing needs attention — your Mac is spotless."),
+			"",
+			"  " + m.theme.Dim.Render("Run 'macup audit' anytime to check for unmanaged /Applications apps."),
+		}
+	}
+	meta := "0 issues"
+	if m.digest.SnoozedAttn > 0 {
+		meta = fmt.Sprintf("0 active · %d snoozed ([Z] show)", m.digest.SnoozedAttn)
+	}
+	return padToHeight(RenderTitledCard(IconPrefix(m.theme.Icons.TabAttention, "Attention queue"), meta, body, w, viewH, m.theme.Border, m.theme.BorderFg, m.theme), bodyH)
+}
+
+func (m ReportModel) renderAttentionListPane(items []AttentionItem, cur, leftW, viewH int) string {
+	ascii := m.theme.IsASCII()
+	lInner := CardInnerWidth(leftW, m.theme)
+	leftLines := make([]string, 0, len(items))
+	for i, it := range items {
+		glyph, gSty := m.attentionItemGlyph(it)
+
+		// At most 1 soft inline tag per row (strict priority hierarchy — zero badge spam).
+		rowTag := m.attentionRowTag(it)
+		tagW := lipgloss.Width(rowTag)
+		maxTitle := lInner - 6 - tagW
+		if tagW > 0 {
+			maxTitle -= 2
+		}
+		if maxTitle < 12 {
+			rowTag = ""
+			maxTitle = lInner - 6
+		}
+
+		title := ClipRunes(SanitizeText(it.Title, ascii), maxTitle, ascii)
+		switch {
+		case it.Resolved || it.Snoozed:
+			title = m.theme.Dim.Render(title)
+		case it.Kind == AttnSparkle || it.Kind == AttnDeferred || it.Kind == AttnSecurity:
+			title = ColorizeArrows(title, m.theme, m.theme.Bold)
+		}
+		core := gSty.Render(glyph) + "  " + title
+		if rowTag != "" {
+			core = FitLineLeftRight(core, rowTag, maxInt(16, lInner-2))
+		}
+		if i == cur {
+			leftLines = append(leftLines, m.theme.RenderHighlightRow(lInner, true, core))
+		} else {
+			leftLines = append(leftLines, "  "+core)
+		}
+	}
+
+	listH, showNetDock := m.attentionListHeight(viewH)
+	scroll := keepCursorVisible(cur, m.attnScroll, maxInt(1, listH-1))
+	leftVis := slicePlain(leftLines, scroll, listH)
+	if showNetDock {
+		leftVis = m.appendAttentionNetDock(leftVis, listH, lInner, false)
+	}
+	qMeta := fmt.Sprintf("%d open", m.digest.UnresolvedAttn)
+	if m.theme.Mode == ModeColor && m.digest.UnresolvedAttn > 0 {
+		qPill := m.theme.PillSoftWarn
+		if m.digest.SecurityAttn > 0 || len(m.rec.Failures) > 0 {
+			qPill = m.theme.PillSoftDanger
+		}
+		qMeta = m.theme.RenderPill(qMeta, qPill)
+	}
+	if m.digest.SnoozedAttn > 0 {
+		snzCue := fmt.Sprintf("%d snoozed", m.digest.SnoozedAttn)
+		if m.showSnoozed {
+			snzCue = "showing " + snzCue
+		}
+		qMeta += "  " + m.theme.Subtle.Render(snzCue)
+	}
+	qMeta = prependScrollRange(qMeta, scroll, listH, len(leftLines), m.theme)
+	return RenderTitledCard(IconPrefix(m.theme.Icons.TabAttention, "Attention queue"), qMeta, leftVis, leftW, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
+}
+
+func (m ReportModel) renderAttentionDetailPane(selItem AttentionItem, rightW, viewH int) string {
+	ascii := m.theme.IsASCII()
+	ic := m.theme.Icons
+	rInner := CardInnerWidth(rightW, m.theme)
+	var rightLines []string
+	switch {
+	case selItem.Resolved:
+		g, gs := m.theme.StatusGlyph(state.StatusOK)
+		rightLines = append(rightLines, gs.Render(g)+" "+m.theme.GreenBold.Render("RESOLVED"))
+		if selItem.ResolvedNote != "" {
+			rightLines = append(rightLines, m.theme.Dim.Render(selItem.ResolvedNote))
+		}
+		rightLines = append(rightLines, "")
+	case selItem.TeamIDMismatch:
+		rightLines = append(rightLines,
+			m.theme.RedBold.Render(IconPrefix(ic.StatusFail, "SECURITY ROLLBACK — Signing identity changed")),
+			m.theme.Dim.Render(ClipRunes("Previous signed bundle restored automatically; TCC grants preserved.", rInner, ascii)),
+			"",
+		)
+	case selItem.BundleIDMismatch:
+		rightLines = append(rightLines,
+			m.theme.RedBold.Render(IconPrefix(ic.Blocked, "UPGRADE BLOCKED — App Bundle ID mismatch")),
+			m.theme.Dim.Render(ClipRunes("Skipped before download so a different app is not overwritten.", rInner, ascii)),
+			"",
+		)
+	case selItem.Snoozed:
+		rightLines = append(rightLines, m.theme.Dim.Render(IconPrefix(ic.Snooze, fallbackStr(selItem.SnoozeNote, "SNOOZED"))), "")
+	}
+	rightLines = append(rightLines, m.theme.CardTitle.Render(ClipRunes(SanitizeText(selItem.Title, ascii), rInner, ascii)))
+
+	stepLine := m.theme.Dim.Render("Step: " + SanitizeText(fallbackStr(selItem.StepName, "system"), ascii))
+	if selItem.PackageKind != "" {
+		stepLine += m.theme.Subtle.Render(SanitizeText("  ·  ", ascii)) + m.theme.Dim.Render(selItem.PackageKind)
+	}
+	if selItem.cachedReady() {
+		stepLine += m.theme.Subtle.Render(SanitizeText("  ·  ", ascii)) + m.theme.Green.Render("cached")
+	}
+	rightLines = append(rightLines, TruncateStyled(stepLine, rInner, ascii))
+	if metaLine := m.attentionDetailMetaLine(selItem, rInner); metaLine != "" {
+		rightLines = append(rightLines, metaLine)
+	}
+
+	// Budget for the actual actions first. Optional details must not push
+	// the keys or the first security finding off a short screen.
+	actions := m.attentionActionLines(selItem)
+	secLines := renderDetailSecuritySection(selItem, rInner, viewH, m.theme)
+	room := viewH - len(rightLines) - len(actions)
+	if len(secLines) > 0 && room <= len(secLines) {
+		secLines = secLines[1:] // remove the leading blank row
+		secLines = secLines[:minInt(len(secLines), maxInt(2, room))]
+	}
+	room -= len(secLines)
+	if room > 2 {
+		rightLines = append(rightLines, "")
+		room--
+	}
+	if room > 0 && selItem.Detail != "" {
+		detail := wrapText(selItem.Detail, rInner, ascii)
+		n := minInt(len(detail), minInt(room, 4))
+		rightLines = append(rightLines, detail[:n]...)
+		room -= n
+	}
+	rightLines = append(rightLines, secLines...)
+	if room >= 2 {
+		for _, hint := range selItem.recommendationLinesWithState(m.quarantineState()) {
+			rightLines = append(rightLines, m.theme.Cyan.Render(ClipRunes(hint, rInner, ascii)))
+			room--
+		}
+	}
+	if room >= 3 && len(selItem.FixCommands) > 0 {
+		fix := wrapText(selItem.FixCommands[0], rInner-4, ascii)
+		if len(fix)+2 <= room {
+			rightLines = append(rightLines, "", m.theme.Subtle.Render("FIX COMMAND"))
+			for _, line := range fix {
+				rightLines = append(rightLines, "  "+m.theme.Cyan.Render("$ "+line))
+			}
+			room -= len(fix) + 2
+		}
+	}
+	if room > 0 {
+		rightLines = append(rightLines, "")
+	}
+	rightLines = append(rightLines, actions...)
+
+	rBdrSty, rBdrCol := m.theme.Border, m.theme.BorderFg
+	if !selItem.Resolved && !selItem.Snoozed {
+		if selItem.Severity == state.StatusFail || selItem.HasKEV || (selItem.HasHighCVE && selItem.Kind != AttnMacOS) {
+			rBdrSty, rBdrCol = m.theme.BorderDanger, m.theme.BorderDangC
+		} else {
+			rBdrSty, rBdrCol = m.theme.BorderWarn, m.theme.BorderWarnC
+		}
+	}
+	return RenderTitledCard("Details & Actions", selItem.StepID, slicePlain(rightLines, 0, viewH), rightW, viewH, rBdrSty, rBdrCol, m.theme)
+}
+
+// attentionDetailMetaLine formats the quiet metadata row below Step: strictly <= 2 soft tags + optional plain dependents count.
+func (m ReportModel) attentionDetailMetaLine(selItem AttentionItem, rInner int) string {
+	ascii := m.theme.IsASCII()
+	var metaTags []string
+	addMetaTag := func(lbl string, sty lipgloss.Style) {
+		if len(metaTags) < 2 {
+			metaTags = append(metaTags, m.theme.RenderPill(lbl, sty))
+		}
+	}
+	if selItem.TeamIDMismatch {
+		addMetaTag("team-id!", m.theme.PillSoftDanger)
+	}
+	if selItem.BundleIDMismatch {
+		addMetaTag("bundle-id!", m.theme.PillSoftDanger)
+	}
+	if selItem.AutoRolledBack {
+		addMetaTag("rolled-back", m.theme.PillSoftWarn)
+	}
+	if selItem.ErrorTag == "sha256!" {
+		addMetaTag("sha256!", m.theme.PillSoftDanger)
+	} else if selItem.ErrorTag != "" {
+		addMetaTag(selItem.ErrorTag, m.theme.PillSoftWarn)
+	}
+	if selItem.IsBSI {
+		addMetaTag("BSI", m.theme.PillSoftDanger)
+	} else if selItem.HasKEV {
+		addMetaTag("KEV", m.theme.PillSoftDanger)
+	} else if selItem.HasHighCVE && selItem.Kind != AttnMacOS {
+		addMetaTag("CVE", m.theme.PillSoftDanger)
+	} else if selItem.IsCLT {
+		addMetaTag("CLT", m.theme.PillInfo)
+	}
+	if selItem.MinMacOS != "" {
+		addMetaTag(selItem.MinMacOS, m.theme.PillTag)
+	}
+	if selItem.MDMManaged {
+		addMetaTag("mdm", m.theme.PillTag)
+	}
+	if selItem.RiskTier != "" {
+		rSty := m.theme.PillTag
+		if selItem.RiskTier == state.RiskHigh {
+			rSty = m.theme.PillSoftDanger
+		} else if selItem.RiskTier == state.RiskMedium {
+			rSty = m.theme.PillSoftWarn
+		}
+		addMetaTag("risk:"+string(selItem.RiskTier), rSty)
+	}
+	if selItem.Policy != "" && selItem.Policy != state.PolicyDefault {
+		pSty := m.theme.PillInfo
+		if selItem.Policy == state.PolicyManualOnly {
+			pSty = m.theme.PillSoftWarn
+		}
+		addMetaTag("Policy: "+string(selItem.Policy), pSty)
+	}
+	metaLine := strings.Join(metaTags, " ")
+	if selItem.DependentsCount > 0 {
+		depTxt := m.theme.Dim.Render(pluralStr(selItem.DependentsCount, "dep", "deps"))
+		if metaLine != "" {
+			metaLine += m.theme.Subtle.Render(SanitizeText("  ·  ", ascii)) + depTxt
+		} else {
+			metaLine = depTxt
+		}
+	}
+	if metaLine == "" {
+		return ""
+	}
+	return TruncateStyled(metaLine, rInner, ascii)
 }
 
 func (m ReportModel) attentionActionLines(selItem AttentionItem) []string {

@@ -221,23 +221,24 @@ func (m ReportModel) handleOverviewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter", " ":
 		if m.digest.UnresolvedAttn > 0 {
 			return m, m.switchTab(tabAttention)
-		} else if m.digest.TotalChanges > 0 {
-			return m, m.switchTab(tabChanges)
-		} else {
-			return m, m.switchTab(tabSteps)
 		}
+		if m.digest.TotalChanges > 0 {
+			return m, m.switchTab(tabChanges)
+		}
+		return m, m.switchTab(tabSteps)
 	case "u":
 		for i, it := range m.visibleAttentionItems() {
-			if it.canDirectUpgrade() && !it.Snoozed {
-				m.attnCursor = i
-				if m.actions.BuildDeferredItemUpgradeExec == nil {
-					return m, m.switchTab(tabAttention)
-				}
-				if cs, ok := m.buildDeferredConfirm(it); ok {
-					m.confirm = cs
-				}
-				return m, nil
+			if !it.canDirectUpgrade() || it.Snoozed {
+				continue
 			}
+			m.attnCursor = i
+			if m.actions.BuildDeferredItemUpgradeExec == nil {
+				return m, m.switchTab(tabAttention)
+			}
+			if cs, ok := m.buildDeferredConfirm(it); ok {
+				m.confirm = cs
+			}
+			return m, nil
 		}
 	case "U":
 		return m, m.triggerBatchCachedConfirm()

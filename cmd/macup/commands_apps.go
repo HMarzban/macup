@@ -93,44 +93,7 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 			fmt.Printf("| %s | %s | %s | %s | %s |\n", ui.EscapeMarkdownCell(a.Name), ui.EscapeMarkdownCell(a.Version), ui.EscapeMarkdownCell(src), ui.EscapeMarkdownCell(upd), cask)
 		}
 		if deep {
-			fmt.Printf("\n## Deep Hygiene (%d findings)\n\n", hygiene.TotalFindings())
-			if len(hygiene.DeprecatedFormulae) > 0 || len(hygiene.DeprecatedCasks) > 0 {
-				fmt.Println("### Deprecated / Disabled Homebrew")
-				for _, d := range append(hygiene.DeprecatedFormulae, hygiene.DeprecatedCasks...) {
-					fmt.Printf("- `%s` (%s, %s: %s)\n", ui.EscapeMarkdown(d.Name), ui.EscapeMarkdown(d.Kind), ui.EscapeMarkdown(d.Status), ui.EscapeMarkdown(d.Reason))
-				}
-			}
-			if len(hygiene.RosettaApps) > 0 {
-				fmt.Println("\n### Rosetta (x86_64-only) Apps")
-				for _, ra := range hygiene.RosettaApps {
-					if ra.AdoptHint != "" {
-						fmt.Printf("- %s (`%s`) — native ARM64 cask: `%s`\n", ui.EscapeMarkdown(ra.Name), ui.EscapeMarkdown(ra.Path), ui.EscapeMarkdown(ra.AdoptHint))
-					} else {
-						fmt.Printf("- %s (`%s`)\n", ui.EscapeMarkdown(ra.Name), ui.EscapeMarkdown(ra.Path))
-					}
-				}
-			}
-			if len(hygiene.RosettaGoTools) > 0 {
-				fmt.Printf("\n### Rosetta (x86_64/amd64) Go Tools ($GOBIN)\n- %s (rebuild native arm64 via `go install <pkg>@latest`)\n", ui.EscapeMarkdown(strings.Join(hygiene.RosettaGoTools, ", ")))
-			}
-			if hygiene.IntelBrewDetected {
-				fmt.Println("\n### Intel Homebrew Coexistence\n- `/usr/local` Intel Homebrew coexists alongside `/opt/homebrew` on Apple Silicon; migrate formulae and remove `/usr/local/bin/brew`.")
-			}
-			if len(hygiene.OrphanedLeaves) > 0 {
-				fmt.Printf("\n### Orphaned Homebrew Leaves (%d)\n%s\n", len(hygiene.OrphanedLeaves), ui.EscapeMarkdown(strings.Join(hygiene.OrphanedLeaves, ", ")))
-			}
-			if len(hygiene.BrokenCaskLinks) > 0 {
-				fmt.Println("\n### Broken Caskroom / CLI Links")
-				for _, b := range hygiene.BrokenCaskLinks {
-					fmt.Printf("- `%s` (%s) -> missing `%s`\n", ui.EscapeMarkdown(b.Name), ui.EscapeMarkdown(b.Kind), ui.EscapeMarkdown(b.Target))
-				}
-			}
-			if len(hygiene.BrokenDockApps) > 0 {
-				fmt.Println("\n### Stale Dock App Icons")
-				for _, b := range hygiene.BrokenDockApps {
-					fmt.Printf("- %s -> missing `%s` (remove the '?' Dock icon and re-add from /Applications)\n", ui.EscapeMarkdown(b.Name), ui.EscapeMarkdown(b.Target))
-				}
-			}
+			printAuditDeepHygieneMarkdown(hygiene)
 		}
 		return 0
 	}
@@ -444,30 +407,7 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 		fmt.Printf(" Adopting %s (%s)... ", theme.Bold.Render(safeName), a.HomebrewCask)
 		var lastRawOut string
 		brewExec := func(cctx context.Context, args, extraEnv []string) (string, int, bool) {
-			spec := runner.CmdSpec{
-				Name:    brew.Bin,
-				Args:    args,
-				Dir:     neutralDir,
-				Env:     append([]string(nil), extraEnv...),
-				Timeout: timeoutD,
-			}
-			var ttyFile *os.File
-			if sudoMgr != nil {
-				if sudoMgr.Valid() && !cfg.BrewSudoReset {
-					spec.Env = append(spec.Env, "HOMEBREW_SUDO_CHECKED=1")
-				} else if sudoMgr.IsTTY() {
-					if f, err := os.Open("/dev/tty"); err == nil {
-						ttyFile = f
-						spec.Stdin = f
-						spec.AttachTTY = true
-						spec.RemoveEnv = []string{"SUDO_ASKPASS"}
-					}
-				}
-			}
-			res := r.Run(cctx, spec)
-			if ttyFile != nil {
-				_ = ttyFile.Close()
-			}
+			res := runAdoptBrew(cctx, r, brew.Bin, neutralDir, timeoutD, cfg, sudoMgr, args, extraEnv)
 			lastRawOut = res.Output
 			return res.Output, res.ExitCode, res.TimedOut
 		}
@@ -513,6 +453,75 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 		_ = store.InvalidatePlan()
 	}
 	return adopted, skipped, failed
+}
+
+func runAdoptBrew(ctx context.Context, r runner.Runner, brewBin, neutralDir string, timeout time.Duration, cfg *config.Config, sudoMgr *runner.SudoManager, args, extraEnv []string) runner.Result {
+	spec := runner.CmdSpec{
+		Name:    brewBin,
+		Args:    args,
+		Dir:     neutralDir,
+		Env:     append([]string(nil), extraEnv...),
+		Timeout: timeout,
+	}
+	var ttyFile *os.File
+	switch {
+	case sudoMgr == nil:
+	case sudoMgr.Valid() && !cfg.BrewSudoReset:
+		spec.Env = append(spec.Env, "HOMEBREW_SUDO_CHECKED=1")
+	case sudoMgr.IsTTY():
+		if f, err := os.Open("/dev/tty"); err == nil {
+			ttyFile = f
+			spec.Stdin = f
+			spec.AttachTTY = true
+			spec.RemoveEnv = []string{"SUDO_ASKPASS"}
+		}
+	}
+	res := r.Run(ctx, spec)
+	if ttyFile != nil {
+		_ = ttyFile.Close()
+	}
+	return res
+}
+
+func printAuditDeepHygieneMarkdown(hygiene providers.HygieneReport) {
+	fmt.Printf("\n## Deep Hygiene (%d findings)\n\n", hygiene.TotalFindings())
+	if len(hygiene.DeprecatedFormulae) > 0 || len(hygiene.DeprecatedCasks) > 0 {
+		fmt.Println("### Deprecated / Disabled Homebrew")
+		for _, d := range append(hygiene.DeprecatedFormulae, hygiene.DeprecatedCasks...) {
+			fmt.Printf("- `%s` (%s, %s: %s)\n", ui.EscapeMarkdown(d.Name), ui.EscapeMarkdown(d.Kind), ui.EscapeMarkdown(d.Status), ui.EscapeMarkdown(d.Reason))
+		}
+	}
+	if len(hygiene.RosettaApps) > 0 {
+		fmt.Println("\n### Rosetta (x86_64-only) Apps")
+		for _, ra := range hygiene.RosettaApps {
+			if ra.AdoptHint != "" {
+				fmt.Printf("- %s (`%s`) — native ARM64 cask: `%s`\n", ui.EscapeMarkdown(ra.Name), ui.EscapeMarkdown(ra.Path), ui.EscapeMarkdown(ra.AdoptHint))
+			} else {
+				fmt.Printf("- %s (`%s`)\n", ui.EscapeMarkdown(ra.Name), ui.EscapeMarkdown(ra.Path))
+			}
+		}
+	}
+	if len(hygiene.RosettaGoTools) > 0 {
+		fmt.Printf("\n### Rosetta (x86_64/amd64) Go Tools ($GOBIN)\n- %s (rebuild native arm64 via `go install <pkg>@latest`)\n", ui.EscapeMarkdown(strings.Join(hygiene.RosettaGoTools, ", ")))
+	}
+	if hygiene.IntelBrewDetected {
+		fmt.Println("\n### Intel Homebrew Coexistence\n- `/usr/local` Intel Homebrew coexists alongside `/opt/homebrew` on Apple Silicon; migrate formulae and remove `/usr/local/bin/brew`.")
+	}
+	if len(hygiene.OrphanedLeaves) > 0 {
+		fmt.Printf("\n### Orphaned Homebrew Leaves (%d)\n%s\n", len(hygiene.OrphanedLeaves), ui.EscapeMarkdown(strings.Join(hygiene.OrphanedLeaves, ", ")))
+	}
+	if len(hygiene.BrokenCaskLinks) > 0 {
+		fmt.Println("\n### Broken Caskroom / CLI Links")
+		for _, b := range hygiene.BrokenCaskLinks {
+			fmt.Printf("- `%s` (%s) -> missing `%s`\n", ui.EscapeMarkdown(b.Name), ui.EscapeMarkdown(b.Kind), ui.EscapeMarkdown(b.Target))
+		}
+	}
+	if len(hygiene.BrokenDockApps) > 0 {
+		fmt.Println("\n### Stale Dock App Icons")
+		for _, b := range hygiene.BrokenDockApps {
+			fmt.Printf("- %s -> missing `%s` (remove the '?' Dock icon and re-add from /Applications)\n", ui.EscapeMarkdown(b.Name), ui.EscapeMarkdown(b.Target))
+		}
+	}
 }
 
 func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, brew *providers.BrewEnv, r runner.Runner, fl cliFlags) int {

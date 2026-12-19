@@ -13,6 +13,70 @@ import (
 	"github.com/HMarzban/macup/internal/ui"
 )
 
+type statusSnapshot struct {
+	now          time.Time
+	mode         string
+	p            *state.PendingStatus
+	pView        state.PendingStatus
+	proj         *triage.Projection
+	ds           *state.DaemonState
+	ageReason    string
+	refresh      bool
+	unsnoozed    []automate.ActionableItem
+	snoozedCount int
+	bd           triage.PendingBreakdown
+	secHigh      int
+	macosKEV     int
+	macosCVEs    int
+	unsnoozedSec *state.PendingSecurity
+	nextRun      time.Time
+	nextStr      string
+}
+
+func buildStatusSnapshot(cfg *config.Config, p *state.PendingStatus, proj *triage.Projection, ds *state.DaemonState, mode string, now time.Time) statusSnapshot {
+	ageReason := cfg.Team.CheckAgeReason(p.CheckedAt, now)
+	refresh := proj.Incomplete || ageReason != ""
+	unsnoozed, snoozedCount := automate.ActionableFromProjection(proj)
+	secHigh, macosKEV, macosCVEs, _, _, _ := proj.SecurityCounts()
+	unsnoozedSec := proj.UnsnoozedSecurity()
+
+	pView := *p
+	pView.Incomplete = proj.Incomplete
+	pView.SnoozedCount = snoozedCount
+	pView.TotalPending = len(unsnoozed)
+	pView.Security = unsnoozedSec
+
+	nextRun := automate.NextScheduledRun(now, cfg.Schedule, ds)
+	nextStr := ""
+	if !nextRun.IsZero() && mode != "off" {
+		if nextRun.After(now) {
+			nextStr = nextRun.Format("15:04")
+		} else {
+			nextStr = "due now"
+		}
+	}
+
+	return statusSnapshot{
+		now:          now,
+		mode:         mode,
+		p:            p,
+		pView:        pView,
+		proj:         proj,
+		ds:           ds,
+		ageReason:    ageReason,
+		refresh:      refresh,
+		unsnoozed:    unsnoozed,
+		snoozedCount: snoozedCount,
+		bd:           proj.Breakdown(),
+		secHigh:      secHigh,
+		macosKEV:     macosKEV,
+		macosCVEs:    macosCVEs,
+		unsnoozedSec: unsnoozedSec,
+		nextRun:      nextRun,
+		nextStr:      nextStr,
+	}
+}
+
 // cmdStatus reads ~/.local/share/macup/pending.json, rules.json, and daemon-state.json
 // without a network request or subprocess.
 func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
@@ -29,25 +93,10 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 		p.Mode = mode
 	}
 	proj := triage.FromPending(p, rules, now)
-	ageReason := cfg.Team.CheckAgeReason(p.CheckedAt, now)
-	refresh := proj.Incomplete || ageReason != ""
-	unsnoozed, snoozedCount := automate.ActionableFromProjection(proj)
-	bd := proj.Breakdown()
-	secHigh, macosKEV, macosCVEs, _, _, _ := proj.SecurityCounts()
-	unsnoozedSec := proj.UnsnoozedSecurity()
-
-	pView := *p
-	pView.Incomplete = proj.Incomplete
-	pView.SnoozedCount = snoozedCount
-	pView.TotalPending = len(unsnoozed)
-	pView.Security = unsnoozedSec
 
 	// Ambient shell prompt badge: ↑N / ↑N! (^N / ^N! in --plain), excluding snoozed items.
 	if fl.prompt {
-		if badge := proj.PromptBadge(p.LastRollbackNote, fl.plain); badge != "" {
-			fmt.Print(badge)
-		}
-		return 0
+		return printStatusPrompt(proj, p.LastRollbackNote, fl.plain)
 	}
 
 	ds, err := store.LoadDaemonState()
@@ -60,208 +109,221 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 
 	// Opt-in 1-line deduplicated shell greeting (<= 90 chars, 0 bytes if spotless or unchanged).
 	if fl.greeting {
-		line, hash := automate.BuildGreetingLine(p, rules, ds, now, fl.plain)
-		if line == "" {
-			return 0
-		}
-		if hash != "" && !fl.dryRun {
-			show := false
-			err := store.UpdateDaemonState(func(current *state.DaemonState) {
-				if current.LastGreetingHash != hash {
-					current.LastGreetingHash = hash
-					current.LastGreetingAt = now
-					show = true
-				}
-			})
-			if err != nil {
-				return 1
-			}
-			if !show {
-				return 0
-			}
-		}
-		fmt.Println(line)
+		return printStatusGreeting(store, p, rules, ds, now, fl)
+	}
+
+	snap := buildStatusSnapshot(cfg, p, proj, ds, mode, now)
+	switch {
+	case fl.jsonOut:
+		return printStatusJSON(&snap, fl.plain)
+	case fl.md:
+		return printStatusMarkdown(&snap)
+	default:
+		return printStatusCard(cfg, fl, &snap)
+	}
+}
+
+func printStatusPrompt(proj *triage.Projection, lastRollbackNote string, plain bool) int {
+	if badge := proj.PromptBadge(lastRollbackNote, plain); badge != "" {
+		fmt.Print(badge)
+	}
+	return 0
+}
+
+func printStatusGreeting(store *state.Store, p *state.PendingStatus, rules *state.RuleSet, ds *state.DaemonState, now time.Time, fl cliFlags) int {
+	line, hash := automate.BuildGreetingLine(p, rules, ds, now, fl.plain)
+	if line == "" {
 		return 0
 	}
-
-	nextRun := automate.NextScheduledRun(now, cfg.Schedule, ds)
-	nextStr := ""
-	if !nextRun.IsZero() && mode != "off" {
-		if nextRun.After(now) {
-			nextStr = nextRun.Format("15:04")
-		} else {
-			nextStr = "due now"
+	if hash != "" && !fl.dryRun {
+		show := false
+		err := store.UpdateDaemonState(func(current *state.DaemonState) {
+			if current.LastGreetingHash != hash {
+				current.LastGreetingHash = hash
+				current.LastGreetingAt = now
+				show = true
+			}
+		})
+		if err != nil {
+			return 1
 		}
-	}
-
-	if fl.jsonOut {
-		criticalCount := proj.CriticalCount()
-		if p.LastRollbackNote != "" {
-			criticalCount++
-		}
-		severity := "ok"
-		switch {
-		case criticalCount > 0:
-			severity = "critical"
-		case len(unsnoozed) > 0 || refresh:
-			severity = "warn"
-		case p.HasAutonomousActivity():
-			severity = "info"
-		}
-		badge := proj.PromptBadge(p.LastRollbackNote, fl.plain)
-		headline := "Up to date"
-		updWord := "updates"
-		if len(unsnoozed) == 1 {
-			updWord = "update"
-		}
-		switch {
-		case p.CheckedAt.IsZero() && !p.HasAutonomousActivity():
-			headline = "Not checked yet"
-		case p.LastRollbackNote != "":
-			headline = "Auto-rollback: " + p.LastRollbackNote
-		case macosKEV > 0:
-			headline = fmt.Sprintf("%d actively exploited macOS CVE(s) + %d %s", macosKEV, len(unsnoozed), updWord)
-		case secHigh > 0:
-			headline = fmt.Sprintf("%d security fix(es) + %d %s", secHigh, len(unsnoozed), updWord)
-		case len(unsnoozed) > 0 && p.PrefetchedCount > 0:
-			headline = fmt.Sprintf("%d %s available (%d cached)", len(unsnoozed), updWord, p.PrefetchedCount)
-		case len(unsnoozed) > 0:
-			headline = fmt.Sprintf("%d %s available", len(unsnoozed), updWord)
-		case proj.Incomplete:
-			headline = "Partial results. Run macup check."
-		case refresh:
-			headline = "Run macup check to refresh."
-		case len(p.AutoAppliedRecent) > 0:
-			headline = fmt.Sprintf("%d silently updated", len(p.AutoAppliedRecent))
-		}
-		payload := map[string]any{
-			"schema_version":  2,
-			"pending":         &pView,
-			"pending_count":   len(unsnoozed),
-			"unsnoozed_count": len(unsnoozed),
-			"critical_count":  criticalCount,
-			"snoozed_count":   snoozedCount,
-			"severity":        severity,
-			"prompt_badge":    badge,
-			"headline":        headline,
-			"mode":            mode,
-			"last_checked":    p.CheckedAt,
-			"age_warning":     ageReason,
-			"next_run":        nextRun,
-			"rollback_note":   p.LastRollbackNote,
-			"counts": map[string]int{
-				"formulae":      bd.Formulae,
-				"casks":         bd.Casks,
-				"apps":          bd.Apps,
-				"macos":         bd.MacOS,
-				"clt":           bd.CLT,
-				"mas":           bd.MAS,
-				"deprecated":    bd.Deprecated,
-				"snoozed":       snoozedCount,
-				"prefetched":    p.PrefetchedCount,
-				"staged":        len(p.StagedReady),
-				"auto_applied":  len(p.AutoAppliedRecent),
-				"security_high": secHigh,
-				"macos_kev":     macosKEV,
-				"macos_cves":    macosCVEs,
-			},
-			"items":           unsnoozed,
-			"recommendations": proj.Recommendations(ds),
-		}
-		if unsnoozedSec != nil && !unsnoozedSec.IsEmpty() {
-			payload["security"] = unsnoozedSec
-		}
-		return printJSON(payload)
-	}
-
-	if fl.md {
-		fmt.Printf("# macup status (%d pending)\n\n", len(unsnoozed))
-		if p.CheckedAt.IsZero() && !p.HasAutonomousActivity() {
-			fmt.Println("No cached status yet. Run `macup check` or `macup autopilot`.")
+		if !show {
 			return 0
 		}
-		if !p.CheckedAt.IsZero() {
-			fmt.Printf("- **Checked:** %s (%s ago, mode `%s`)\n", p.CheckedAt.Format("2006-01-02 15:04"), ui.HumanAge(now.Sub(p.CheckedAt)), mode)
-		}
-		if refresh {
-			fmt.Println("- Results need a refresh. Run `macup check`.")
-		}
-		if p.SkippedReason != "" {
-			fmt.Printf("- **Guard deferred:** %s\n", ui.EscapeMarkdown(p.SkippedReason))
-		}
-		if p.HasAutonomousActivity() || p.PrefetchedCount > 0 {
-			fmt.Println("\n## While You Worked")
-			if len(p.AutoAppliedRecent) > 0 {
-				var names []string
-				for _, ch := range p.AutoAppliedRecent {
-					if ch.Name != "" {
-						names = append(names, ui.EscapeMarkdown(ch.Name))
-					} else {
-						names = append(names, ui.EscapeMarkdown(ch.Display))
-					}
-				}
-				fmt.Printf("- **Silently updated:** %d (%s)\n", len(p.AutoAppliedRecent), strings.Join(names, ", "))
-			}
-			if len(p.StagedReady) > 0 {
-				fmt.Printf("- **Staged for app quit:** %s\n", ui.EscapeMarkdown(strings.Join(p.StagedReady, ", ")))
-			}
-			if p.PrefetchedCount > 0 {
-				fmt.Printf("- **Pre-warmed in cache:** %d (~%ds to apply)\n", p.PrefetchedCount, p.EstApplySec)
-			}
-			if p.LastRollbackNote != "" {
-				fmt.Printf("- **Auto-rollback:** %s\n", ui.EscapeMarkdown(p.LastRollbackNote))
-			}
-		}
-		fmt.Println("\n## Needs Your Call")
-		if len(unsnoozed) == 0 {
-			if !refresh {
-				fmt.Println("- Up to date (0 unsnoozed actions pending)")
-			} else {
-				fmt.Println("- No pending actions in the cached results.")
-			}
-		} else {
-			fmt.Printf("- **Pending:** %d (%d formulae, %d casks, %d apps, %d macOS, %d CLT)\n",
-				len(unsnoozed), bd.Formulae, bd.Casks, bd.Apps, bd.MacOS, bd.CLT)
-			if len(bd.MajorBumps) > 0 {
-				fmt.Printf("- **Major bumps:** %s\n", ui.EscapeMarkdown(strings.Join(bd.MajorBumps, ", ")))
-			}
-			if len(bd.RunningApps) > 0 {
-				fmt.Printf("- **Running apps:** %s\n", ui.EscapeMarkdown(strings.Join(bd.RunningApps, ", ")))
-			}
-			if unsnoozedSec != nil && !unsnoozedSec.IsEmpty() {
-				sample := func(items []string, total int) string {
-					label := ui.EscapeMarkdown(strings.Join(items, ", "))
-					if total > len(items) {
-						label += fmt.Sprintf(" and %d more", total-len(items))
-					}
-					return label
-				}
-				if len(unsnoozedSec.MacOSKEVs) > 0 {
-					fmt.Printf("- **macOS KEV alert:** macOS %s patches %d actively exploited CVE(s) (%s)\n",
-						ui.EscapeMarkdown(unsnoozedSec.MacOSLatest), macosKEV, sample(unsnoozedSec.MacOSKEVs, macosKEV))
-				}
-				if len(unsnoozedSec.HighFormulae) > 0 {
-					fmt.Printf("- **Security fixes (HIGH/CRITICAL):** %s\n", sample(unsnoozedSec.HighFormulae, secHigh))
-				}
-			}
-		}
-		if snoozedCount > 0 {
-			fmt.Printf("- **Snoozed:** %d\n", snoozedCount)
-		}
+	}
+	fmt.Println(line)
+	return 0
+}
+
+func printStatusJSON(s *statusSnapshot, plain bool) int {
+	criticalCount := s.proj.CriticalCount()
+	if s.p.LastRollbackNote != "" {
+		criticalCount++
+	}
+	severity := "ok"
+	switch {
+	case criticalCount > 0:
+		severity = "critical"
+	case len(s.unsnoozed) > 0 || s.refresh:
+		severity = "warn"
+	case s.p.HasAutonomousActivity():
+		severity = "info"
+	}
+	badge := s.proj.PromptBadge(s.p.LastRollbackNote, plain)
+	headline := "Up to date"
+	updWord := "updates"
+	if len(s.unsnoozed) == 1 {
+		updWord = "update"
+	}
+	switch {
+	case s.p.CheckedAt.IsZero() && !s.p.HasAutonomousActivity():
+		headline = "Not checked yet"
+	case s.p.LastRollbackNote != "":
+		headline = "Auto-rollback: " + s.p.LastRollbackNote
+	case s.macosKEV > 0:
+		headline = fmt.Sprintf("%d actively exploited macOS CVE(s) + %d %s", s.macosKEV, len(s.unsnoozed), updWord)
+	case s.secHigh > 0:
+		headline = fmt.Sprintf("%d security fix(es) + %d %s", s.secHigh, len(s.unsnoozed), updWord)
+	case len(s.unsnoozed) > 0 && s.p.PrefetchedCount > 0:
+		headline = fmt.Sprintf("%d %s available (%d cached)", len(s.unsnoozed), updWord, s.p.PrefetchedCount)
+	case len(s.unsnoozed) > 0:
+		headline = fmt.Sprintf("%d %s available", len(s.unsnoozed), updWord)
+	case s.proj.Incomplete:
+		headline = "Partial results. Run macup check."
+	case s.refresh:
+		headline = "Run macup check to refresh."
+	case len(s.p.AutoAppliedRecent) > 0:
+		headline = fmt.Sprintf("%d silently updated", len(s.p.AutoAppliedRecent))
+	}
+	payload := map[string]any{
+		"schema_version":  2,
+		"pending":         &s.pView,
+		"pending_count":   len(s.unsnoozed),
+		"unsnoozed_count": len(s.unsnoozed),
+		"critical_count":  criticalCount,
+		"snoozed_count":   s.snoozedCount,
+		"severity":        severity,
+		"prompt_badge":    badge,
+		"headline":        headline,
+		"mode":            s.mode,
+		"last_checked":    s.p.CheckedAt,
+		"age_warning":     s.ageReason,
+		"next_run":        s.nextRun,
+		"rollback_note":   s.p.LastRollbackNote,
+		"counts": map[string]int{
+			"formulae":      s.bd.Formulae,
+			"casks":         s.bd.Casks,
+			"apps":          s.bd.Apps,
+			"macos":         s.bd.MacOS,
+			"clt":           s.bd.CLT,
+			"mas":           s.bd.MAS,
+			"deprecated":    s.bd.Deprecated,
+			"snoozed":       s.snoozedCount,
+			"prefetched":    s.p.PrefetchedCount,
+			"staged":        len(s.p.StagedReady),
+			"auto_applied":  len(s.p.AutoAppliedRecent),
+			"security_high": s.secHigh,
+			"macos_kev":     s.macosKEV,
+			"macos_cves":    s.macosCVEs,
+		},
+		"items":           s.unsnoozed,
+		"recommendations": s.proj.Recommendations(s.ds),
+	}
+	if s.unsnoozedSec != nil && !s.unsnoozedSec.IsEmpty() {
+		payload["security"] = s.unsnoozedSec
+	}
+	return printJSON(payload)
+}
+
+func printStatusMarkdown(s *statusSnapshot) int {
+	fmt.Printf("# macup status (%d pending)\n\n", len(s.unsnoozed))
+	if s.p.CheckedAt.IsZero() && !s.p.HasAutonomousActivity() {
+		fmt.Println("No cached status yet. Run `macup check` or `macup autopilot`.")
 		return 0
 	}
+	if !s.p.CheckedAt.IsZero() {
+		fmt.Printf("- **Checked:** %s (%s ago, mode `%s`)\n", s.p.CheckedAt.Format("2006-01-02 15:04"), ui.HumanAge(s.now.Sub(s.p.CheckedAt)), s.mode)
+	}
+	if s.refresh {
+		fmt.Println("- Results need a refresh. Run `macup check`.")
+	}
+	if s.p.SkippedReason != "" {
+		fmt.Printf("- **Guard deferred:** %s\n", ui.EscapeMarkdown(s.p.SkippedReason))
+	}
+	if s.p.HasAutonomousActivity() || s.p.PrefetchedCount > 0 {
+		fmt.Println("\n## While You Worked")
+		if len(s.p.AutoAppliedRecent) > 0 {
+			var names []string
+			for _, ch := range s.p.AutoAppliedRecent {
+				if ch.Name != "" {
+					names = append(names, ui.EscapeMarkdown(ch.Name))
+				} else {
+					names = append(names, ui.EscapeMarkdown(ch.Display))
+				}
+			}
+			fmt.Printf("- **Silently updated:** %d (%s)\n", len(s.p.AutoAppliedRecent), strings.Join(names, ", "))
+		}
+		if len(s.p.StagedReady) > 0 {
+			fmt.Printf("- **Staged for app quit:** %s\n", ui.EscapeMarkdown(strings.Join(s.p.StagedReady, ", ")))
+		}
+		if s.p.PrefetchedCount > 0 {
+			fmt.Printf("- **Pre-warmed in cache:** %d (~%ds to apply)\n", s.p.PrefetchedCount, s.p.EstApplySec)
+		}
+		if s.p.LastRollbackNote != "" {
+			fmt.Printf("- **Auto-rollback:** %s\n", ui.EscapeMarkdown(s.p.LastRollbackNote))
+		}
+	}
+	fmt.Println("\n## Needs Your Call")
+	if len(s.unsnoozed) == 0 {
+		if !s.refresh {
+			fmt.Println("- Up to date (0 unsnoozed actions pending)")
+		} else {
+			fmt.Println("- No pending actions in the cached results.")
+		}
+	} else {
+		fmt.Printf("- **Pending:** %d (%d formulae, %d casks, %d apps, %d macOS, %d CLT)\n",
+			len(s.unsnoozed), s.bd.Formulae, s.bd.Casks, s.bd.Apps, s.bd.MacOS, s.bd.CLT)
+		if len(s.bd.MajorBumps) > 0 {
+			fmt.Printf("- **Major bumps:** %s\n", ui.EscapeMarkdown(strings.Join(s.bd.MajorBumps, ", ")))
+		}
+		if len(s.bd.RunningApps) > 0 {
+			fmt.Printf("- **Running apps:** %s\n", ui.EscapeMarkdown(strings.Join(s.bd.RunningApps, ", ")))
+		}
+		if s.unsnoozedSec != nil && !s.unsnoozedSec.IsEmpty() {
+			sample := func(items []string, total int) string {
+				label := ui.EscapeMarkdown(strings.Join(items, ", "))
+				if total > len(items) {
+					label += fmt.Sprintf(" and %d more", total-len(items))
+				}
+				return label
+			}
+			if len(s.unsnoozedSec.MacOSKEVs) > 0 {
+				fmt.Printf("- **macOS KEV alert:** macOS %s patches %d actively exploited CVE(s) (%s)\n",
+					ui.EscapeMarkdown(s.unsnoozedSec.MacOSLatest), s.macosKEV, sample(s.unsnoozedSec.MacOSKEVs, s.macosKEV))
+			}
+			if len(s.unsnoozedSec.HighFormulae) > 0 {
+				fmt.Printf("- **Security fixes (HIGH/CRITICAL):** %s\n", sample(s.unsnoozedSec.HighFormulae, s.secHigh))
+			}
+		}
+	}
+	if s.snoozedCount > 0 {
+		fmt.Printf("- **Snoozed:** %d\n", s.snoozedCount)
+	}
+	return 0
+}
 
+func printStatusCard(cfg *config.Config, fl cliFlags, s *statusSnapshot) int {
 	_, _, theme := resolveUI(cfg, fl)
 	cols := termWidth()
 	w := ui.StaticWidth(cols)
 	card := ui.RenderStatusCard(ui.StatusCardInput{
-		Pending:     &pView,
-		Projection:  proj,
-		Refresh:     refresh,
-		Mode:        mode,
-		AgentActive: mode != "off",
-		NextRun:     nextStr,
-		Now:         now,
+		Pending:     &s.pView,
+		Projection:  s.proj,
+		Refresh:     s.refresh,
+		Mode:        s.mode,
+		AgentActive: s.mode != "off",
+		NextRun:     s.nextStr,
+		Now:         s.now,
 	}, theme, w)
 	fmt.Println()
 	fmt.Println(ui.ShellMargin(card, cols))
