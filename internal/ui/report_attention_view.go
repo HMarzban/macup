@@ -5,8 +5,40 @@ import (
 	"strings"
 
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 	"github.com/charmbracelet/lipgloss"
 )
+
+// Keep suggestions separate from the keys allowed by PlanAttentionActions.
+func (it AttentionItem) recommendationLines() []string {
+	if it.Resolved || it.Snoozed || it.TeamIDMismatch || it.AutoRolledBack || it.upgradeRestriction() != "" {
+		return nil
+	}
+	kind := it.PackageKind
+	switch it.Kind {
+	case AttnMacOS:
+		kind = triage.KindMacOS
+		if it.IsCLT {
+			kind = triage.KindCLT
+		}
+	case AttnSparkle:
+		kind = triage.KindApp
+	case AttnDeferred, AttnSecurity:
+		if kind == "" {
+			return nil
+		}
+	default:
+		return nil
+	}
+	r := triage.Recommend(triage.Item{
+		Kind: kind, Name: it.PackageName, OldVer: it.OldVer, NewVer: it.NewVer,
+		Installable: it.canDirectUpgrade(),
+		HasKEV:      it.HasKEV, HasHighCVE: it.HasHighCVE, Pinned: it.Pinned, AdvisoryOnly: it.AdvisoryOnly,
+		RiskTier: it.RiskTier, RiskTags: it.RiskTags, Policy: it.Policy, DependentsCount: it.DependentsCount,
+		NeedsSudo: it.NeedsSudo, Restart: it.Restart, Running: strings.Contains(strings.ToLower(it.Detail), "running"),
+	}, nil)
+	return []string{r.Advice, r.Rollback}
+}
 
 func attentionItemGlyphFor(theme Theme, it AttentionItem) (string, lipgloss.Style) {
 	ic := theme.Icons
@@ -70,14 +102,16 @@ func (m ReportModel) attentionRowTag(it AttentionItem) string {
 		return m.theme.RenderPill("rolled-back", m.theme.PillSoftWarn)
 	case it.ErrorTag == "net":
 		return m.theme.RenderPill("net", m.theme.PillSoftWarn)
-	case it.Replacement != "":
-		return m.theme.RenderPill("deprecated", m.theme.PillSoftWarn)
-	case it.RiskTier == state.RiskHigh && it.Kind == AttnDeferred && state.IsMajorBump(it.OldVer, it.NewVer):
-		return m.theme.RenderPill("MAJOR", m.theme.PillSoftDanger)
 	case it.MDMManaged:
 		return m.theme.RenderPill("mdm", m.theme.PillTag)
 	case it.MinMacOS != "":
 		return m.theme.RenderPill(it.MinMacOS, m.theme.PillTag)
+	case it.Blocked:
+		return m.theme.RenderPill("blocked", m.theme.PillTag)
+	case it.Replacement != "":
+		return m.theme.RenderPill("deprecated", m.theme.PillSoftWarn)
+	case it.RiskTier == state.RiskHigh && it.Kind == AttnDeferred && state.IsMajorBump(it.OldVer, it.NewVer):
+		return m.theme.RenderPill("MAJOR", m.theme.PillSoftDanger)
 	case it.IsCLT:
 		return m.theme.RenderPill("CLT", m.theme.PillInfo)
 	case it.Kind == AttnDeferred && it.Cached:
@@ -128,11 +162,15 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 				lineToItem = append(lineToItem, i)
 			} else if it.HasKEV && !it.Resolved {
 				kevLbl := fmt.Sprintf("KEV ALERT — %s actively exploited", strings.Join(it.ActivelyExploitedCVEs[:minInt(2, len(it.ActivelyExploitedCVEs))], ", "))
-				lines = append(lines, "    "+m.theme.RedBold.Render(ClipRunes(IconPrefix(ic.Shield, kevLbl), iw-6, ascii)))
+				lines = append(lines, "    "+m.theme.RedBold.Render(ClipRunes(SanitizeText(IconPrefix(ic.Shield, kevLbl), ascii), iw-6, ascii)))
 				lineToItem = append(lineToItem, i)
 			} else if it.HasHighCVE && it.Kind != AttnMacOS && !it.Resolved {
 				cveLbl := fmt.Sprintf("SECURITY FIX — %s", strings.Join(it.SecurityCVEs[:minInt(2, len(it.SecurityCVEs))], ", "))
-				lines = append(lines, "    "+m.theme.RedBold.Render(ClipRunes(IconPrefix(ic.Shield, cveLbl), iw-6, ascii)))
+				lines = append(lines, "    "+m.theme.RedBold.Render(ClipRunes(SanitizeText(IconPrefix(ic.Shield, cveLbl), ascii), iw-6, ascii)))
+				lineToItem = append(lineToItem, i)
+			}
+			for _, hint := range it.recommendationLines() {
+				lines = append(lines, "    "+m.theme.Cyan.Render(ClipRunes(hint, iw-6, ascii)))
 				lineToItem = append(lineToItem, i)
 			}
 			detLines := wrapText(it.Detail, iw-6, ascii)
@@ -158,7 +196,7 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 				hintBits = append(hintBits, fmt.Sprintf("[%s] %s", act.Key, act.FooterLabel))
 			}
 			if len(hintBits) > 0 {
-				lines = append(lines, "    "+m.theme.Subtle.Render(SanitizeText(strings.Join(hintBits, " · "), ascii)))
+				lines = append(lines, "    "+m.theme.Subtle.Render(FitKeyHints(hintBits, iw-4, ascii)))
 				lineToItem = append(lineToItem, i)
 			}
 		} else {
@@ -167,6 +205,15 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 		}
 	}
 	return lines, curLineIdx, lineToItem
+}
+
+// Scroll the entire expanded selection into view. Rendering and hit testing
+// must use the same offset when guidance or security lines change its height.
+func (m ReportModel) narrowAttentionViewport(items []AttentionItem, w, listH int) (lines []string, lineToItem []int, scroll int) {
+	lines, start, lineToItem := m.buildNarrowAttentionLines(items, w)
+	extra := len(lines) - len(items)
+	scroll = keepCursorVisible(start, m.attnScroll, maxInt(1, listH-extra))
+	return lines, lineToItem, scroll
 }
 
 func (m ReportModel) attentionListHeight(viewH int) (listH int, showNetDock bool) {
@@ -310,11 +357,11 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 		}
 		rightLines = append(rightLines, m.theme.CardTitle.Render(ClipRunes(SanitizeText(selItem.Title, ascii), rInner, ascii)))
 
-		stepLine := m.theme.Dim.Render("Step: " + fallbackStr(selItem.StepName, "system"))
+		stepLine := m.theme.Dim.Render("Step: " + SanitizeText(fallbackStr(selItem.StepName, "system"), ascii))
 		if selItem.PackageKind != "" {
 			stepLine += m.theme.Subtle.Render(SanitizeText("  ·  ", ascii)) + m.theme.Dim.Render(selItem.PackageKind)
 		}
-		if selItem.Kind == AttnDeferred && selItem.Cached && selItem.MinMacOS == "" && !selItem.MDMManaged {
+		if selItem.cachedReady() {
 			stepLine += m.theme.Subtle.Render(SanitizeText("  ·  ", ascii)) + m.theme.Green.Render("cached")
 		}
 		rightLines = append(rightLines, TruncateStyled(stepLine, rInner, ascii))
@@ -387,80 +434,47 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 			rightLines = append(rightLines, TruncateStyled(metaLine, rInner, ascii))
 		}
 
-		// Cap wrapped detail text dynamically so Quick Actions are NEVER clipped on 24-28 row screens!
+		// Budget for the actual actions first. Optional details must not push
+		// the keys or the first security finding off a short screen.
+		actions := m.attentionActionLines(selItem)
 		secLines := renderDetailSecuritySection(selItem, rInner, viewH, m.theme)
-		rightLines = append(rightLines, "")
-		maxDetLines := 4
-		if viewH <= 16 && len(secLines) > 0 {
-			maxDetLines = 1
-		} else if viewH <= 18 {
-			maxDetLines = 2
-		} else if viewH <= 21 {
-			maxDetLines = 3
+		room := viewH - len(rightLines) - len(actions)
+		if len(secLines) > 0 && room <= len(secLines) {
+			secLines = secLines[1:] // remove the leading blank row
+			secLines = secLines[:minInt(len(secLines), maxInt(2, room))]
 		}
-		detWrapped := wrapText(selItem.Detail, rInner, ascii)
-		if len(detWrapped) > maxDetLines {
-			detWrapped = detWrapped[:maxDetLines]
-			detWrapped[maxDetLines-1] = ClipRunes(detWrapped[maxDetLines-1], maxInt(8, rInner-3), ascii)
+		room -= len(secLines)
+		if room > 2 {
+			rightLines = append(rightLines, "")
+			room--
 		}
-		rightLines = append(rightLines, detWrapped...)
-
-		if len(secLines) > 0 {
-			rightLines = append(rightLines, secLines...)
+		if room > 0 && selItem.Detail != "" {
+			detail := wrapText(selItem.Detail, rInner, ascii)
+			n := minInt(len(detail), minInt(room, 4))
+			rightLines = append(rightLines, detail[:n]...)
+			room -= n
 		}
-
-		// Keep FIX COMMAND when vertical budget leaves >=4 lines for Quick Actions.
-		if len(selItem.FixCommands) > 0 && (len(secLines) == 0 || viewH-len(rightLines) >= 8) {
-			rightLines = append(rightLines, "", m.theme.Subtle.Render("FIX COMMAND"))
-			fixWrapped := wrapText(selItem.FixCommands[0], rInner-4, ascii)
-			if viewH <= 18 && len(fixWrapped) > 2 {
-				fixWrapped = fixWrapped[:2]
-			}
-			for _, fln := range fixWrapped {
-				rightLines = append(rightLines, "  "+m.theme.Cyan.Render("$ "+fln))
+		rightLines = append(rightLines, secLines...)
+		if room >= 2 {
+			for _, hint := range selItem.recommendationLines() {
+				rightLines = append(rightLines, m.theme.Cyan.Render(ClipRunes(hint, rInner, ascii)))
+				room--
 			}
 		}
-
-		rightLines = append(rightLines, "", m.theme.Subtle.Render("QUICK ACTIONS  ")+m.theme.Dim.Render("(Enter runs primary)"))
-		plan := m.planForAttentionItem(selItem)
-		var ruleRow, utilRow []string
-		batchInserted := false
-		appendBatchActions := func() {
-			if batchInserted {
-				return
-			}
-			batchInserted = true
-			if m.digest.CachedReadyCount >= 2 {
-				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("U", fmt.Sprintf("Apply all %d cached updates", m.digest.CachedReadyCount), false))
-			}
-			if len(m.digest.NetFailStepIDs) >= 2 && m.actions.BuildRetryExec != nil {
-				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint("R", fmt.Sprintf("Retry all %d network-dropped steps", len(m.digest.NetFailStepIDs)), false))
-			}
-		}
-		for _, act := range plan.Enabled() {
-			switch act.Key {
-			case "z", "t", "p":
-				ruleRow = append(ruleRow, m.theme.RenderKeyHint(act.Key, act.DetailLabel, act.Primary))
-			case "y", "l":
-				lbl := act.DetailLabel
-				if act.Key == "l" && len(selItem.FixCommands) == 0 {
-					lbl = "Inspect step logs"
+		if room >= 3 && len(selItem.FixCommands) > 0 {
+			fix := wrapText(selItem.FixCommands[0], rInner-4, ascii)
+			if len(fix)+2 <= room {
+				rightLines = append(rightLines, "", m.theme.Subtle.Render("FIX COMMAND"))
+				for _, line := range fix {
+					rightLines = append(rightLines, "  "+m.theme.Cyan.Render("$ "+line))
 				}
-				utilRow = append(utilRow, m.theme.RenderKeyHint(act.Key, lbl, act.Primary))
-			default:
-				if act.Key == "o" || act.Key == "n" {
-					appendBatchActions()
-				}
-				rightLines = append(rightLines, "  "+m.theme.RenderKeyHint(act.Key, act.DetailLabel, act.Primary))
+				room -= len(fix) + 2
 			}
 		}
-		appendBatchActions()
-		if len(ruleRow) > 0 {
-			rightLines = append(rightLines, "  "+strings.Join(ruleRow, "  "))
+		if room > 0 {
+			rightLines = append(rightLines, "")
 		}
-		if len(utilRow) > 0 {
-			rightLines = append(rightLines, "  "+strings.Join(utilRow, "  "))
-		}
+		rightLines = append(rightLines, actions...)
 
 		rBdrSty, rBdrCol := m.theme.Border, m.theme.BorderFg
 		if !selItem.Resolved && !selItem.Snoozed {
@@ -499,8 +513,7 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 
 	// Narrow single-column accordion with cursor-tracked scrolling + exact lineToItem click map!
 	listH, showNetDock := m.attentionListHeight(viewH)
-	lines, curLineIdx, _ := m.buildNarrowAttentionLines(items, w)
-	scroll := keepCursorVisible(curLineIdx, m.attnScroll, maxInt(1, listH-2))
+	lines, _, scroll := m.narrowAttentionViewport(items, w, listH)
 	visLines := slicePlain(lines, scroll, listH)
 	if showNetDock {
 		visLines = m.appendAttentionNetDock(visLines, listH, CardInnerWidth(w, m.theme), true)
@@ -508,4 +521,56 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 	meta := prependScrollRange(fmt.Sprintf("%d open", m.digest.UnresolvedAttn), scroll, listH, len(lines), m.theme)
 	card := RenderTitledCard(IconPrefix(ic.TabAttention, "Attention"), meta, visLines, w, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 	return padToHeight(card, bodyH)
+}
+
+func (m ReportModel) attentionActionLines(selItem AttentionItem) []string {
+	plan := m.planForAttentionItem(selItem)
+	header := m.theme.Subtle.Render("QUICK ACTIONS")
+	if _, ok := plan.Primary(); ok {
+		header += m.theme.Dim.Render("  (Enter runs primary)")
+	}
+	lines := []string{header}
+	var ruleRow, utilRow []string
+	batchInserted := false
+	appendBatchActions := func() {
+		if batchInserted {
+			return
+		}
+		batchInserted = true
+		if n := m.batchReadyCount(); n >= 2 {
+			lines = append(lines, "  "+m.theme.RenderKeyHint("U", fmt.Sprintf("Apply all %d cached updates", n), false))
+		}
+		if len(m.digest.NetFailStepIDs) >= 2 && m.actions.BuildRetryExec != nil {
+			lines = append(lines, "  "+m.theme.RenderKeyHint("R", fmt.Sprintf("Retry all %d network-dropped steps", len(m.digest.NetFailStepIDs)), false))
+		}
+	}
+	for _, act := range plan.Enabled() {
+		switch act.Key {
+		case "z", "t", "p":
+			ruleRow = append(ruleRow, m.theme.RenderKeyHint(act.Key, act.DetailLabel, act.Primary))
+		case "y", "l":
+			lbl := act.DetailLabel
+			if act.Key == "l" && len(selItem.FixCommands) == 0 {
+				lbl = "Inspect step logs"
+			}
+			utilRow = append(utilRow, m.theme.RenderKeyHint(act.Key, lbl, act.Primary))
+		default:
+			if act.Key == "o" || act.Key == "n" {
+				appendBatchActions()
+			}
+			lines = append(lines, "  "+m.theme.RenderKeyHint(act.Key, act.DetailLabel, act.Primary))
+		}
+	}
+	appendBatchActions()
+	if len(ruleRow) > 0 {
+		lines = append(lines, "  "+strings.Join(ruleRow, "  "))
+	}
+	if len(utilRow) > 0 {
+		lines = append(lines, "  "+strings.Join(utilRow, "  "))
+	}
+
+	if len(lines) == 1 {
+		return nil
+	}
+	return lines
 }

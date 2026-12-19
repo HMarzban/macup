@@ -485,6 +485,12 @@ quiet_start = "22:00"              # quiet hours start (24h HH:MM)
 quiet_end = "08:00"                # quiet hours end (24h HH:MM)
 notify_on_updates = true           # kept in sync with notify_policy
 
+# ---- Team policy (macup fleet) ----
+[team]
+prefetch_only = false             # restrict background runs to off or prefetch
+max_check_age_hours = 24          # report older scans for review
+max_security_findings = 0         # high-risk formula fixes plus exploited macOS issues, including snoozes
+
 # ---- Lifecycle Hooks (optional) ----
 [hooks]
 pre_run = ""                       # shell command executed before DAG run

@@ -100,12 +100,20 @@ func TestCmdStatusPromptGreetingAndPlainASCII(t *testing.T) {
 		t.Fatalf("status --prompt --plain = (code=%d, %q), want (0, \"^2!\")", code, out)
 	}
 
+	// A preview must not consume the next real greeting.
+	code, preview := captureStdout(t, func() int {
+		return cmdStatus(cfg, store, cliFlags{subcmd: "status", greeting: true, plain: true, dryRun: true})
+	})
+	if code != 0 || preview == "" {
+		t.Fatalf("greeting preview: code=%d out=%q", code, preview)
+	}
+
 	// --greeting emits 1 line <= 90 chars and suppresses identical second call via LastGreetingHash.
 	code, g1 := captureStdout(t, func() int {
 		return cmdStatus(cfg, store, cliFlags{subcmd: "status", greeting: true, plain: true})
 	})
 	g1Trim := strings.TrimSpace(g1)
-	if code != 0 || g1Trim == "" || len(g1Trim) > 90 {
+	if code != 0 || g1 != preview || len(g1Trim) > 90 {
 		t.Fatalf("unexpected --greeting: code=%d len=%d out=%q", code, len(g1Trim), g1Trim)
 	}
 	assertPure7BitASCII(t, "status --greeting --plain", g1)
@@ -179,6 +187,30 @@ func TestCmdRollbackListPruneUnquarantineAndPlainASCII(t *testing.T) {
 		t.Fatalf("expected pruned=1, got %q err=%v", out, err)
 	}
 
+	// A preview and a concurrent tick both leave the active quarantine intact.
+	before, err := os.ReadFile(store.DaemonStatePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, preview := range []bool{true, false} {
+		want := 0
+		var lock *state.Lock
+		if !preview {
+			lock, err = store.AcquireLock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want = 1
+		}
+		code, _ = captureStdout(t, func() int {
+			return cmdRollback(t.Context(), cfg, store, nil, nil, cliFlags{unquarantine: "ripgrep", dryRun: preview})
+		})
+		lock.Release()
+		if got, err := os.ReadFile(store.DaemonStatePath()); code != want || err != nil || !bytes.Equal(got, before) {
+			t.Fatalf("preview=%t code=%d state=%q err=%v", preview, code, got, err)
+		}
+	}
+
 	// --unquarantine clears ripgrep.
 	code, _ = captureStdout(t, func() int {
 		return cmdRollback(context.Background(), cfg, store, nil, nil, cliFlags{subcmd: "rollback", unquarantine: "ripgrep"})
@@ -201,8 +233,7 @@ func TestCmdRollbackListPruneUnquarantineAndPlainASCII(t *testing.T) {
 }
 
 func TestPersistScheduleConfigAndApplyModeIsolated(t *testing.T) {
-	tmp := t.TempDir()
-	t.Setenv("MACUP_LAUNCHAGENTS_DIR", filepath.Join(tmp, "LaunchAgents"))
+	tmp := isolatedCLIHome(t)
 
 	cfg := config.Default()
 	cfg.ConfigPath = filepath.Join(tmp, "config.toml")

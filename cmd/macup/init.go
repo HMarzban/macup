@@ -16,6 +16,36 @@ import (
 	"golang.org/x/term"
 )
 
+// quickSetup bypasses discovery, shell commands, and optional system integrations.
+func quickSetup(cfg *config.Config, fl cliFlags) int {
+	info, err := os.Lstat(cfg.ConfigPath)
+	status := "kept"
+	switch {
+	case os.IsNotExist(err):
+		status = "would create"
+		if !fl.dryRun {
+			err = state.CreateSafeAtomic(cfg.ConfigPath, []byte(config.DefaultTOML()))
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "macup init: cannot create the starter config")
+				return 1
+			}
+			status = "created"
+		}
+	case err != nil || !info.Mode().IsRegular():
+		fmt.Fprintln(os.Stderr, "macup init: expected a regular config file")
+		return 1
+	}
+	if fl.jsonOut {
+		return printJSON(map[string]any{"config": status, "dry_run": fl.dryRun, "next": []string{"macup check", "macup plan", "macup -i"}})
+	}
+	fmt.Printf("Starter config: %s %s\n", status, state.ToASCIIPlain(state.ShortPath(cfg.ConfigPath)))
+	fmt.Println("No changes to shell setup, Touch ID or scheduling.")
+	fmt.Println("1. macup check   Find available updates.")
+	fmt.Println("2. macup plan    Review risks and rollback options.")
+	fmt.Println("3. macup -i      Choose which steps to run.")
+	return 0
+}
+
 // cmdInit runs a concise, zero-bloat first-run setup wizard:
 // detects the Mac's tools, initializes config.toml if absent, and offers opt-in setup
 // for Nerd Font icons, native shell completions, Touch ID sudo (macOS 14+), and background prefetch.
@@ -76,7 +106,7 @@ func cmdInit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pro
 
 	// Config file (~/.config/macup/config.toml) — never overwrites existing config.
 	if _, err := os.Stat(cfg.ConfigPath); os.IsNotExist(err) {
-		if err := state.WriteAtomic(cfg.ConfigPath, []byte(config.DefaultTOML()), 0o600); err != nil {
+		if err := state.CreateSafeAtomic(cfg.ConfigPath, []byte(config.DefaultTOML())); err != nil {
 			fmt.Fprintf(os.Stderr, "macup init: couldn't create %s: %v\n", cfg.ConfigPath, err)
 			return 1
 		}

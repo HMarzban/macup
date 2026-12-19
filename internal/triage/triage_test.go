@@ -253,7 +253,7 @@ func TestSparkleCanonicalKeyUnifiesAppAndCaskRules(t *testing.T) {
 	}
 }
 
-func TestCLTAndMDMHiddenMacOSKEVCoexistWithoutDroppingKEV(t *testing.T) {
+func TestSOFAMatchesOnlyOfferedMacOSRelease(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 
@@ -261,7 +261,9 @@ func TestCLTAndMDMHiddenMacOSKEVCoexistWithoutDroppingKEV(t *testing.T) {
 		Steps: []state.StepRecord{{
 			ID: "macos-updates",
 			MacOSUpdates: []state.MacOSUpdate{
-				{Label: "Command Line Tools for Xcode-16.3", Name: "Command Line Tools", IsCLT: true},
+				{Name: "Command Line Tools", Version: "26.4.1", IsCLT: true},
+				{Name: "macOS", Version: "26.4.1 (a)"},
+				{Name: "macOS", Version: "27.0"},
 			},
 			MacOSAdvisory: &state.MacOSSecurityAdvisory{
 				CurrentVersion:        "26.4",
@@ -271,13 +273,25 @@ func TestCLTAndMDMHiddenMacOSKEVCoexistWithoutDroppingKEV(t *testing.T) {
 			},
 		}},
 	}
-	pr := FromRun(rec, nil, now)
-	if len(pr.Actionable()) != 2 {
-		t.Fatalf("expected both CLT and MDM-hidden KEV advisory, got %d: %+v", len(pr.Actionable()), pr.Items)
-	}
-	_, macosKEV, macosCVEs, _, _, latest := pr.SecurityCounts()
-	if macosKEV != 1 || macosCVEs != 14 || latest != "26.4.1" {
-		t.Fatalf("unexpected SecurityCounts with CLT+KEV: kev=%d cves=%d latest=%q", macosKEV, macosCVEs, latest)
+	for _, offered := range []bool{false, true} {
+		if offered {
+			rec.Steps[0].MacOSUpdates = append(rec.Steps[0].MacOSUpdates, state.MacOSUpdate{Name: "macOS", Version: "26.4.1"})
+		}
+		pr := FromRun(rec, nil, now)
+		cached := FromPending(pr.ToPendingStatus(PendingOpts{CheckedAt: now}), nil, now)
+		for _, projection := range []*Projection{pr, cached} {
+			_, kev, cves, _, _, latest := projection.SecurityCounts()
+			if len(projection.Actionable()) != 4 || kev != 1 || cves != 14 || latest != "26.4.1" {
+				t.Fatalf("offered=%v: count=%d kev=%d cves=%d latest=%q", offered, len(projection.Actionable()), kev, cves, latest)
+			}
+			for _, it := range projection.Items {
+				match := it.Kind == KindMacOS && it.NewVer == latest
+				if it.HasKEV != match || it.HasHighCVE != match || (it.CVECount > 0) != match ||
+					it.AdvisoryOnly != (match && !offered) || it.Installable == it.AdvisoryOnly {
+					t.Fatalf("offered=%v: incorrect advisory attribution: %+v", offered, it)
+				}
+			}
+		}
 	}
 }
 
@@ -313,5 +327,37 @@ func TestProjectionEnforcesPure7BitASCIIInvariant(t *testing.T) {
 		if i == 0 && it.Reason == "" {
 			t.Errorf("expected sanitized RebootNotice to remain non-empty")
 		}
+	}
+}
+
+func TestCheckRuleResolvesPolicyAndSnoozeAcrossAliases(t *testing.T) {
+	now := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	rec := &state.RunRecord{Steps: []state.StepRecord{{
+		ID: "apps-audit", SparkleUpdates: []state.SparkleUpdate{{AppName: "Editor", HomebrewCask: "editor", Current: "1.9", Latest: "2.0"}},
+	}}}
+	for _, tc := range []struct {
+		name     string
+		policies map[string]state.AutoPolicy
+		want     state.AutoPolicy
+	}{
+		{"no overrides", nil, state.PolicyDefault},
+		{"unrelated override", map[string]state.AutoPolicy{"formula:editor": state.PolicyAlwaysAuto}, state.PolicyDefault},
+		{"fallback app", map[string]state.AutoPolicy{"app:editor": state.PolicyAlwaysAuto}, state.PolicyAlwaysAuto},
+		{"primary cask", map[string]state.AutoPolicy{"cask:editor": state.PolicyManualOnly, "app:editor": state.PolicyAlwaysAuto}, state.PolicyManualOnly},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rules := state.NewRuleSet()
+			rules.Policies = tc.policies
+			rules.Snoozes["app:editor"] = state.SnoozeRule{IgnoreVersion: "2.0"}
+			live := FromRun(rec, rules, now)
+			for _, p := range []*Projection{live, throughCache(t, live, rules)} {
+				if len(p.Items) != 1 || p.Items[0].Policy != tc.want || p.Items[0].Disposition != DispSnoozed || p.Items[0].SnoozeNote == "" {
+					t.Fatalf("expected snoozed with policy %q, got %+v", tc.want, p.Items)
+				}
+			}
+		})
+	}
+	if p := FromRun(rec, nil, now); len(p.Items) != 1 || p.Items[0].Disposition != DispActionable || p.Items[0].Policy != state.PolicyDefault {
+		t.Fatal("nil rule set changed the default policy")
 	}
 }

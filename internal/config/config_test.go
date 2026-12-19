@@ -164,6 +164,9 @@ func TestSetTOMLStringAndBoolRootTable(t *testing.T) {
 }
 
 func TestAppearancePrefsAndSetTOMLInt(t *testing.T) {
+	for _, key := range []string{"MACUP_THEME", "MACUP_DENSITY", "MACUP_BRAND_ICON", "MACUP_MAX_WIDTH"} {
+		t.Setenv(key, "")
+	}
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.toml")
 
@@ -214,6 +217,8 @@ func TestAppearancePrefsAndSetTOMLInt(t *testing.T) {
 }
 
 func TestScheduleConfigCompatibilityAndSectionTOML(t *testing.T) {
+	t.Setenv("MACUP_THEME", "")
+	t.Setenv("MACUP_SCHEDULE_MODE", "")
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.toml")
 

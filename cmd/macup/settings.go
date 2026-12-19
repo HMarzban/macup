@@ -24,6 +24,11 @@ func saveAppSettings(cfg *config.Config, s ui.AppSettings) error {
 	if cfg == nil {
 		return fmt.Errorf("config unavailable")
 	}
+	if s.ScheduleMode != "" {
+		if err := cfg.Team.CheckMode(s.ScheduleMode); err != nil {
+			return err
+		}
+	}
 	p := cfg.ConfigPath
 	type strEdit struct {
 		key string

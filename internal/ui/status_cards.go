@@ -65,6 +65,8 @@ func RenderAutopilotCard(snap AutopilotSnapshot, theme Theme, w int) string {
 
 // StatusCardInput bundles the fast <1ms data for RenderStatusCard (shared by cmd/macup/status.go).
 type StatusCardInput struct {
+	Projection  *triage.Projection
+	Refresh     bool
 	Pending     *state.PendingStatus
 	Rules       *state.RuleSet
 	Mode        string
@@ -148,7 +150,14 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 		}
 	}
 
-	proj := triage.FromPending(p, in.Rules, now)
+	proj := in.Projection
+	if proj == nil {
+		proj = triage.FromPending(p, in.Rules, now)
+	}
+	refresh := in.Refresh || proj.Incomplete
+	if refresh {
+		lines = append(lines, theme.Yellow.Render("Refresh results with macup check."))
+	}
 	bd := proj.Breakdown()
 	snoozedN := len(proj.Snoozed())
 	secHigh, macosKEV, _, highFormulae, _, _ := proj.SecurityCounts()
@@ -219,16 +228,19 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 		if snoozedN > 0 {
 			lines = append(lines, "  "+theme.Subtle.Render(SanitizeText(fmt.Sprintf("· %d snoozed", snoozedN), ascii)))
 		}
-	} else {
+	} else if !refresh {
 		if len(lines) > 0 {
 			lines = append(lines, RenderHairline(theme, iw))
 		}
 		g, gs := theme.StatusGlyph(state.StatusOK)
-		lines = append(lines, "  "+gs.Render(g)+" "+theme.GreenBold.Render("Up to date — nothing needs your call"))
+		lines = append(lines, "  "+gs.Render(g)+" "+theme.GreenBold.Render("Up to date"))
 	}
 
 	// 1-line cached-scope note & CLI footer
-	scopeNote := "Cached: Brew, apps, macOS/CLT & mas — run 'macup check' for all tools."
+	scopeNote := "Cached: Brew, apps, macOS/CLT & mas. Run 'macup check' for all tools."
+	if refresh {
+		scopeNote = "Cached: Brew, apps, macOS/CLT & mas."
+	}
 	lines = append(lines, "  "+theme.Subtle.Render(ClipRunes(SanitizeText(scopeNote, ascii), maxInt(16, iw-2), ascii)))
 	lines = append(lines, RenderHairline(theme, iw))
 	sep := theme.Subtle.Render(SanitizeText("  ·  ", ascii))
@@ -241,7 +253,7 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 	bdr, col := theme.Border, theme.BorderFg
 	if macosKEV > 0 || secHigh > 0 {
 		bdr, col = theme.BorderDanger, theme.BorderDangC
-	} else if p.LastRollbackNote != "" || bd.Total > 0 {
+	} else if refresh || p.LastRollbackNote != "" || bd.Total > 0 {
 		bdr, col = theme.BorderWarn, theme.BorderWarnC
 	} else if !p.CheckedAt.IsZero() {
 		bdr, col = theme.BorderOK, theme.BorderOKC

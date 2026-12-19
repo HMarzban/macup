@@ -2,8 +2,8 @@ package ui
 
 import (
 	"context"
+	"maps"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,6 +104,27 @@ func buildV63SecurityRecord() *state.RunRecord {
 	}
 }
 
+func TestV63SOFASeparateFromUnrelatedUpdate(t *testing.T) {
+	rec := buildV63SecurityRecord()
+	st := &rec.Steps[1]
+	st.MacOSUpdates = []state.MacOSUpdate{{Name: "macOS", Version: "27.0"}}
+	var found bool
+	for _, it := range DigestRun(rec).AttentionItems {
+		if it.Kind != AttnMacOS {
+			continue
+		}
+		if it.HasKEV {
+			if found || !it.AdvisoryOnly || it.NewVer != "26.4.1" {
+				t.Fatalf("unexpected SOFA row: %+v", it)
+			}
+			found = true
+		}
+	}
+	if !found || len(formatStaticSecurityLines(*st, 100, NewTheme(ModeASCII))) != 1 || len(formatMarkdownSecurityLines(*st)) != 1 {
+		t.Fatal("missing standalone KEV advisory for 26.4.1")
+	}
+}
+
 func TestV63SecurityMergeQueueOrderingAndUnifiedSeverityLadder(t *testing.T) {
 	rec := buildV63SecurityRecord()
 	// Also add a signing failure + normal step failure so we verify exact bucket order!
@@ -149,7 +170,7 @@ func TestV63SecurityMergeQueueOrderingAndUnifiedSeverityLadder(t *testing.T) {
 	}
 
 	// Verify exact priority ordering:
-	// [0] team-id! (secFails) -> [1] macOS KEV (kevItems) -> [2] ordinary fail -> [3..4] jq/curl CVEs -> [5] raycast deferred
+	// [0] team-id! (secFails) -> [1] macOS KEV (kevItems) -> [2] ordinary fail -> [3..4] curl/jq CVEs -> [5] raycast deferred
 	if len(d.AttentionItems) != 6 {
 		t.Fatalf("expected 6 attention items, got %d: %+v", len(d.AttentionItems), d.AttentionItems)
 	}
@@ -162,8 +183,8 @@ func TestV63SecurityMergeQueueOrderingAndUnifiedSeverityLadder(t *testing.T) {
 	if d.AttentionItems[2].Kind != AttnFail || d.AttentionItems[2].TeamIDMismatch {
 		t.Fatalf("item[2] should be ordinary fail, got %+v", d.AttentionItems[2])
 	}
-	if !d.AttentionItems[3].HasHighCVE || !d.AttentionItems[4].HasHighCVE {
-		t.Fatalf("items[3..4] should be CVE items, got %+v / %+v", d.AttentionItems[3], d.AttentionItems[4])
+	if d.AttentionItems[3].PackageName != "curl" || d.AttentionItems[4].PackageName != "jq" {
+		t.Fatalf("critical curl fix should precede high jq fix, got %+v / %+v", d.AttentionItems[3], d.AttentionItems[4])
 	}
 	if d.AttentionItems[5].PackageName != "raycast" {
 		t.Fatalf("item[5] should be normal deferred raycast, got %+v", d.AttentionItems[5])
@@ -304,15 +325,13 @@ func TestV63DetailPaneSecurityOSC8AndNarrow80x24(t *testing.T) {
 
 func TestV63ReleaseNotesModalLifecycleCancelStaleGuardAndScroll(t *testing.T) {
 	rec := buildV63SecurityRecord()
-	var fetchCalls atomic.Int32
-	canceledCh := make(chan struct{}, 2)
-
+	started := make(chan context.Context, 1)
 	actions := ReportActions{
 		FetchReleaseNotes: func(ctx context.Context, req state.ReleaseNoteRequest) state.ReleaseNoteResult {
-			fetchCalls.Add(1)
+			started <- ctx
 			<-ctx.Done()
-			canceledCh <- struct{}{}
-			return state.ReleaseNoteResult{Status: state.NotesStatusError, Err: ctx.Err().Error()}
+			// Simulate a provider returning a late success despite cancellation.
+			return state.ReleaseNoteResult{Status: state.NotesStatusOK, SourceLabel: "STALE"}
 		},
 	}
 
@@ -334,31 +353,43 @@ func TestV63ReleaseNotesModalLifecycleCancelStaleGuardAndScroll(t *testing.T) {
 		t.Fatal("expected non-nil batch cmd on opening modal")
 	}
 
-	// Run the returned tea.Batch in background to execute FetchReleaseNotes, then cancel via Esc!
-	done := make(chan struct{})
+	t.Cleanup(m.notes.cancel)
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok {
+		t.Fatal("expected a batch of fetch and spinner commands")
+	}
+	completed := make(chan notesLoadedMsg, 1)
 	go func() {
-		defer close(done)
-		if bmsg, ok := cmd().(tea.BatchMsg); ok {
-			for _, sub := range bmsg {
-				if sub != nil {
-					_ = sub()
-				}
+		for _, sub := range batch {
+			if msg, ok := sub().(notesLoadedMsg); ok {
+				completed <- msg
+				return
 			}
 		}
 	}()
-	// Wait briefly so FetchReleaseNotes starts, then press Esc -> must cancel ctx immediately!
-	time.Sleep(15 * time.Millisecond)
+	var fetchCtx context.Context
+	select {
+	case fetchCtx = <-started:
+		if err := fetchCtx.Err(); err != nil {
+			t.Fatalf("fetch already canceled before Esc: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("release notes fetch did not start")
+	}
 	next2, _ := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m = next2.(ReportModel)
 	if m.overlay == overlayNotes {
 		t.Fatal("expected Esc to close notes modal")
 	}
+	var stale notesLoadedMsg
 	select {
-	case <-canceledCh:
-	case <-time.After(1 * time.Second):
+	case stale = <-completed:
+		if fetchCtx.Err() != context.Canceled || stale.reqID != 1 {
+			t.Fatalf("expected cancellation of request 1, got %v for request %d", fetchCtx.Err(), stale.reqID)
+		}
+	case <-time.After(2 * time.Second):
 		t.Fatal("expected Esc to cancel in-flight FetchReleaseNotes context")
 	}
-	<-done
 
 	// Stale guard: delivering a response for old reqID=1 after modal reopened with reqID=2 must be dropped!
 	m.actions.FetchReleaseNotes = func(ctx context.Context, req state.ReleaseNoteRequest) state.ReleaseNoteResult {
@@ -369,10 +400,9 @@ func TestV63ReleaseNotesModalLifecycleCancelStaleGuardAndScroll(t *testing.T) {
 	if m.notes.reqID != 2 || !m.notes.loading {
 		t.Fatalf("expected reqID=2 loading, got reqID=%d loading=%v", m.notes.reqID, m.notes.loading)
 	}
-	// Stale reqID=1 ignored:
-	next4, _ := m.Update(notesLoadedMsg{reqID: 1, result: state.ReleaseNoteResult{Status: state.NotesStatusOK, SourceLabel: "STALE"}})
+	next4, _ := m.Update(stale)
 	m = next4.(ReportModel)
-	if !m.notes.loading {
+	if !m.notes.loading || m.notes.result.SourceLabel != "" || m.notes.reqID != 2 {
 		t.Fatal("stale reqID response must be ignored while loading reqID=2")
 	}
 
@@ -409,6 +439,11 @@ func TestV63ReleaseNotesModalLifecycleCancelStaleGuardAndScroll(t *testing.T) {
 	m = next6.(ReportModel)
 	if m.notes.scroll != 3 {
 		t.Fatalf("expected mouse wheel down to scroll 3 lines, got %d", m.notes.scroll)
+	}
+	late, _ := m.Update(stale)
+	m = late.(ReportModel)
+	if m.notes.reqID != 2 || m.notes.loading || m.notes.scroll != 3 || m.notes.result.SourceLabel != "GitHub Releases (openssl/openssl)" {
+		t.Fatal("late completion overwrote the loaded notes or scroll position")
 	}
 	next7, _ := m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: 5, Y: 1})
 	m = next7.(ReportModel)
@@ -544,4 +579,141 @@ func TestV63PlainASCIIPurityAndMarkdownEscaping(t *testing.T) {
 	if strings.Contains(md, "\x1b") || strings.Contains(md, "\u202e") {
 		t.Fatalf("ModeMD leaked raw control or bidi sequence")
 	}
+}
+
+func TestV63AttentionUnsnoozeClearsAliasKeys(t *testing.T) {
+	now := time.Now()
+	newActions := func(disk *state.RuleSet, apps []state.UnmanagedApp) ReportActions {
+		return ReportActions{
+			PreloadedApps: apps,
+			LoadRules: func() *state.RuleSet {
+				cp := state.NewRuleSet()
+				maps.Copy(cp.Snoozes, disk.Snoozes)
+				maps.Copy(cp.Policies, disk.Policies)
+				return cp
+			},
+			UpdateRules: func(edit func(*state.RuleSet) error) error { return edit(disk) },
+		}
+	}
+
+	// 1. AttnSparkle with AppName + HomebrewCask snoozed via app:<name> alias (plus an unrelated snooze).
+	t.Run("sparkle-app-alias-and-both-keys", func(t *testing.T) {
+		disk := state.NewRuleSet()
+		disk.SetSnooze(state.SnoozeRule{Key: state.RuleKey("app", "iTerm"), Until: now.Add(7 * 24 * time.Hour)})
+		disk.SetSnooze(state.SnoozeRule{Key: state.RuleKey("cask", "iterm2"), IgnoreVersion: "3.7.9"})
+		disk.SetSnooze(state.SnoozeRule{Key: state.RuleKey("formula", "unrelated"), Until: now.Add(7 * 24 * time.Hour)})
+
+		rec := &state.RunRecord{
+			Version: "6.3.0",
+			Steps: []state.StepRecord{{
+				ID:        "apps-audit",
+				ShortName: "Apps audit",
+				Status:    state.StatusWarn,
+				SparkleUpdates: []state.SparkleUpdate{{
+					AppName:      "iTerm",
+					Current:      "3.7.7",
+					Latest:       "3.7.9",
+					HomebrewCask: "iterm2",
+				}},
+			}},
+		}
+		m := NewReportModel(rec, NewTheme(ModeASCII), 110, 30, newActions(disk, nil))
+		if m.digest.SnoozedAttn != 1 || m.digest.UnresolvedAttn != 0 {
+			t.Fatalf("expected 1 snoozed Sparkle item, got snoozed=%d unresolved=%d", m.digest.SnoozedAttn, m.digest.UnresolvedAttn)
+		}
+
+		m.activeTab = tabAttention
+		next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'Z'}})
+		m = next.(ReportModel)
+		if len(m.visibleAttentionItems()) != 1 || !m.visibleAttentionItems()[0].Snoozed {
+			t.Fatalf("expected revealed snoozed Sparkle item")
+		}
+
+		next2, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}})
+		m = next2.(ReportModel)
+		if m.confirm.kind != confirmNone {
+			t.Fatalf("pressing [z] on alias-snoozed Sparkle item opened snooze confirm instead of unsnoozing: %+v", m.confirm)
+		}
+		if m.digest.SnoozedAttn != 0 || m.digest.UnresolvedAttn != 1 {
+			t.Fatalf("expected item unsnoozed, got snoozed=%d unresolved=%d", m.digest.SnoozedAttn, m.digest.UnresolvedAttn)
+		}
+		if disk.IsSnoozed(state.RuleKey("app", "iTerm"), "3.7.9", now) || disk.IsSnoozed(state.RuleKey("cask", "iterm2"), "3.7.9", now) {
+			t.Fatalf("expected both app:iterm and cask:iterm2 cleared, remaining=%+v", disk.Snoozes)
+		}
+		if !disk.IsSnoozed(state.RuleKey("formula", "unrelated"), "", now) {
+			t.Fatalf("unrelated snooze was unexpectedly cleared")
+		}
+	})
+
+	// 2. AttnSparkle snoozed ONLY via app:<name> alias (primary cask:<cask> not set).
+	t.Run("sparkle-app-alias-only", func(t *testing.T) {
+		disk := state.NewRuleSet()
+		disk.SetSnooze(state.SnoozeRule{Key: state.RuleKey("app", "iTerm"), IgnoreVersion: "3.7.9"})
+
+		rec := &state.RunRecord{
+			Version: "6.3.0",
+			Steps: []state.StepRecord{{
+				ID:        "apps-audit",
+				ShortName: "Apps audit",
+				Status:    state.StatusWarn,
+				SparkleUpdates: []state.SparkleUpdate{{
+					AppName:      "iTerm",
+					Current:      "3.7.7",
+					Latest:       "3.7.9",
+					HomebrewCask: "iterm2",
+				}},
+			}},
+		}
+		m := NewReportModel(rec, NewTheme(ModeASCII), 110, 30, newActions(disk, nil))
+		m.activeTab = tabAttention
+		next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'Z'}})
+		m = next.(ReportModel)
+		next2, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}})
+		m = next2.(ReportModel)
+		if m.confirm.kind != confirmNone || m.digest.SnoozedAttn != 0 || disk.IsSnoozed(state.RuleKey("app", "iTerm"), "3.7.9", now) {
+			t.Fatalf("failed to unsnooze app:iterm alias: confirm=%v snoozed=%d disk=%+v", m.confirm.kind, m.digest.SnoozedAttn, disk.Snoozes)
+		}
+	})
+
+	// 3. Tap-qualified formula snoozed via short formula:<name> alias.
+	t.Run("tap-qualified-formula-alias", func(t *testing.T) {
+		disk := state.NewRuleSet()
+		disk.SetSnooze(state.SnoozeRule{Key: state.RuleKey("formula", "curl"), IgnoreVersion: "8.12.1"})
+
+		rec := &state.RunRecord{
+			Version: "6.3.0",
+			Steps: []state.StepRecord{{
+				ID:        "brew-upgrade",
+				ShortName: "Homebrew",
+				Status:    state.StatusWarn,
+				DeferredCasks: []state.DeferredCask{{
+					Cask: "homebrew/core/curl", Kind: "formula", Old: "8.11.0", New: "8.12.1", Reason: "manual-only",
+				}},
+			}},
+		}
+		m := NewReportModel(rec, NewTheme(ModeASCII), 110, 30, newActions(disk, nil))
+		m.activeTab = tabAttention
+		next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'Z'}})
+		m = next.(ReportModel)
+		next2, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}})
+		m = next2.(ReportModel)
+		if m.confirm.kind != confirmNone || m.digest.SnoozedAttn != 0 || disk.IsSnoozed(state.RuleKey("formula", "curl"), "8.12.1", now) {
+			t.Fatalf("failed to unsnooze short formula alias: confirm=%v snoozed=%d disk=%+v", m.confirm.kind, m.digest.SnoozedAttn, disk.Snoozes)
+		}
+	})
+
+	// 4. Tab 6 (Apps) pressing [z] on an adoptable app snoozed via app:<name> also clears it.
+	t.Run("apps-tab-app-alias", func(t *testing.T) {
+		disk := state.NewRuleSet()
+		disk.SetSnooze(state.SnoozeRule{Key: state.RuleKey("app", "iTerm"), Until: now.Add(7 * 24 * time.Hour)})
+		apps := []state.UnmanagedApp{{Name: "iTerm", Version: "3.7.7", Latest: "3.7.9", Outdated: true, HomebrewCask: "iterm2"}}
+		m := NewReportModel(&state.RunRecord{Version: "6.3.0"}, NewTheme(ModeASCII), 110, 30, newActions(disk, apps))
+		m.activeTab = tabApps
+		m.appsCursor = 0
+		next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}})
+		m = next.(ReportModel)
+		if m.confirm.kind != confirmNone || disk.IsSnoozed(state.RuleKey("app", "iTerm"), "3.7.9", now) {
+			t.Fatalf("Tab 6 failed to unsnooze app:iterm alias: confirm=%v disk=%+v", m.confirm.kind, disk.Snoozes)
+		}
+	})
 }

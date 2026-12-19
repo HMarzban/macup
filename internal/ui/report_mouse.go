@@ -125,8 +125,7 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				}
 			} else {
 				// Narrow accordion (< 94 cols): map displayed line back to exact item via shared lineToItem builder!
-				_, curLineIdx, lineToItem := m.buildNarrowAttentionLines(items, w)
-				scroll := keepCursorVisible(curLineIdx, m.attnScroll, maxInt(1, listH-2))
+				_, lineToItem, scroll := m.narrowAttentionViewport(items, w, listH)
 				lineIdx := scroll + contentY
 				if lineIdx >= 0 && lineIdx < len(lineToItem) {
 					m.attnCursor = lineToItem[lineIdx]

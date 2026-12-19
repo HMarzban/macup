@@ -84,10 +84,25 @@ func runMain(args []string) int {
 
 	store := state.NewStore(cfg.StateDir, cfg.LogDir, cfg.RunsKeep, cfg.LogsKeep)
 	store.SnapshotsKeep = cfg.SnapshotsKeep
-	recordPreferredTerminal(store)
+	// These local views and the quick setup path never remember terminal preferences.
 	switch fl.subcmd {
 	case "status":
 		return cmdStatus(cfg, store, fl)
+	case "plan":
+		return cmdPlan(cfg, store, fl)
+	case "fleet":
+		return cmdFleet(cfg, store, fl, os.Stdin)
+	case "menubar":
+		return cmdMenuBar(cfg, store, fl)
+	case "init":
+		if fl.quick || fl.dryRun || fl.jsonOut {
+			return quickSetup(cfg, fl)
+		}
+	}
+	if !fl.dryRun && fl.subcmd != "doctor" && fl.subcmd != "check" {
+		recordPreferredTerminal(store)
+	}
+	switch fl.subcmd {
 	case "history":
 		return cmdHistory(cfg, store, fl)
 	case "diff":

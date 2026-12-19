@@ -35,8 +35,8 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 				fmt.Fprintln(os.Stderr, "macup schedule: --mode requires 'off', 'prefetch', or 'smart-apply'")
 				return 2
 			}
-			if !config.IsValidScheduleMode(val) {
-				fmt.Fprintf(os.Stderr, "macup schedule: invalid --mode %q (supported: off, prefetch, smart-apply)\n", val)
+			if err := cfg.Team.CheckMode(val); err != nil {
+				fmt.Fprintln(os.Stderr, "macup schedule:", err)
 				return 2
 			}
 			sc.Mode = config.NormalizeScheduleMode(val)
@@ -202,8 +202,10 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 		}
 		if !info.Installed {
 			lines = append(lines, "",
-				theme.Dim.Render("Enable pre-warm (zero disruption):  ")+theme.Cyan.Render("macup schedule install --mode prefetch --every 6h"),
-				theme.Dim.Render("Enable smart autopilot:             ")+theme.Cyan.Render("macup schedule install --mode smart-apply --every 6h"))
+				theme.Dim.Render("Enable prefetch:     ")+theme.Cyan.Render("macup schedule install --mode prefetch --every 6h"))
+			if !cfg.Team.PrefetchOnly {
+				lines = append(lines, theme.Dim.Render("Enable smart apply:  ")+theme.Cyan.Render("macup schedule install --mode smart-apply --every 6h"))
+			}
 		} else {
 			toggleAction := "pause"
 			if info.Paused {
@@ -235,8 +237,8 @@ func persistScheduleConfig(cfgPath string, sc config.ScheduleConfig) error {
 
 // applyScheduleMode atomically updates [schedule].mode in config.toml and synchronizes LaunchAgent state.
 func applyScheduleMode(ctx context.Context, cfg *config.Config, r *runner.ExecRunner, mode string) error {
-	if !config.IsValidScheduleMode(mode) {
-		return fmt.Errorf("invalid autopilot mode %q (supported: off, prefetch, smart-apply)", mode)
+	if err := cfg.Team.CheckMode(mode); err != nil {
+		return err
 	}
 	norm := config.NormalizeScheduleMode(mode)
 	if err := config.SetTOMLSectionString(cfg.ConfigPath, "schedule", "mode", norm); err != nil {

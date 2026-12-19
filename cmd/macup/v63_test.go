@@ -151,3 +151,22 @@ func TestV63DryRunExitCodeIgnoresPinnedAndMDMHiddenAdvisories(t *testing.T) {
 		t.Fatal("check --exit-code must NOT exit 10 for pinned-only or MDM-hidden advisories without installable updates")
 	}
 }
+
+func TestStatusMarkdownUsesFullSecurityCounts(t *testing.T) {
+	dir := isolatedCLIHome(t)
+	store := state.NewStore(dir, dir, 5, 5)
+	p := &state.PendingStatus{
+		CheckedAt: time.Now(),
+		Entries:   []state.PendingEntry{{Kind: "macos", Version: "26.1", HasKEV: true, KEVCount: 24}},
+		Security:  &state.PendingSecurity{MacOSKEVs: []string{"CVE-2026-1000"}},
+	}
+	if err := store.SavePending(p); err != nil {
+		t.Fatal(err)
+	}
+	code, md := captureStdout(t, func() int {
+		return cmdStatus(config.Default(), store, cliFlags{md: true})
+	})
+	if code != 0 || !strings.Contains(md, "24 actively exploited") || !strings.Contains(md, "23 more") {
+		t.Fatalf("Markdown used the ID sample as the total: %q", md)
+	}
+}
