@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - `macup init --quick` creates a missing starter configuration without prompts. Add `--dry-run` to preview the change.
 - `macup plan` ranks cached updates and explains their risk, impact, and rollback requirements. The Attention tab shows guidance for individual updates. `macup status --json` includes recommendations.
-- `macup menubar` shows the cached update count and opens the plan, a new check, the latest report, Autopilot, or rollback history.
+- `macup menubar` shows the cached update count and opens the plan, a new check, the latest report, Autopilot, or rollback history. The SwiftBar menu-bar script also adds an Open Plan shortcut.
 - A shared `[team]` configuration can limit Autopilot to prefetch or off. `macup fleet report` and `macup fleet summary` check local policy and combine reports offline.
 - Attention highlights actively exploited macOS issues and high or critical Homebrew formula fixes. The same counts appear in `macup status --json`. Set `check_security_advisories = false` to disable advisory lookups.
 - Press `n` in Changes, Attention, or Apps to load release notes from Sparkle or GitHub. Notes are fetched on demand and cached for 24 hours.
@@ -38,6 +38,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A dry run cannot enable scheduled updates. Autopilot respects disabled schedules and stops if rules or quarantine records are unreadable. Ordinary runs pause if free space is zero or unknown.
 - Menus and notifications flag incomplete checks. Opening two menu actions in quick succession preserves both commands. Older fleet reports need a new check to confirm security coverage.
 - Updating a cask preserves warnings for a formula with the same name. Cleanup skips staged packages and protects failed rollbacks past their normal expiry.
+- Notification clicks and menu-bar actions now open cleanly when Ghostty, Alacritty, WezTerm, or kitty is already running. Resolving an item in an older or dry-run report preserves the original scan time and updates cached status cleanly.
+- Expired rollback snapshots now prune during regular Autopilot scans instead of waiting for weekly maintenance.
 
 ---
 

@@ -26,7 +26,7 @@ Use a disposable macOS account with its own test packages. Keep a copy of the v6
 4. Observe the test schedule for 48–72 hours. Include sleep and wake, an offline interval, a restricted prefetch window and a disabled schedule. Check history for duplicate work, lost snoozes, unexpected installs or repeated notifications. Remove the test schedule when finished.
 5. On disposable packages only, interrupt an upgrade and retry an offline restore. Check both the installed version and Homebrew records. Confirm that cleanup leaves failed recovery data available.
 6. Compare a representative full check and an idle scheduled run with v6.2 on the same machine. Record elapsed time, peak memory, CPU use and disk space retained by backups.
-7. Inspect the hosted CodeQL extraction log for Go type errors. Confirm the macOS packages were analyzed before approving the release.
+7. Push a temporary pull-request branch (for example, `git push origin main:ci-v630`) to verify Go `1.26.x` CI and inspect the hosted CodeQL extraction log for Go type errors without triggering GitHub Pages (which deploys on pushes to `main`). Confirm the macOS packages were analyzed before pushing `main` and tagging the release.
 
 The accelerated schedule test covers state transitions. Real scheduling, application launch and notification delivery require the desktop checks above.
 

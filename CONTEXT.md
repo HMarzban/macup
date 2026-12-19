@@ -26,3 +26,7 @@ Canonical business terms for `macup`. Every design, CLI message, report, and cod
     - *Boundary:* Every user-facing surface renders from the same projection so counts and badges never diverge.
 12. **Autopilot Tick, System Guard & Idle Window** — An **Autopilot Tick** is one scheduled background daemon invocation. **System Guards** evaluate battery, network, presentation, and disk readiness before work starts, and an **Idle Window** verifies an application has stayed closed long enough for safe silent replacement.
     - *Boundary:* Guard checks are strictly read-only and never trigger macOS privacy prompts.
+13. **Update Plan & Recommendation** — A ranked, read-only view of actionable cached findings (`security`, `review`, `routine`) annotated with upgrade risk, impact, and rollback requirements.
+    - *Boundary:* Advisory only; reads cached results without mutating packages or authorizing unattended installs.
+14. **Team Policy & Offline Fleet Report** — A local `[team]` policy (`prefetch_only`, scan-age limit, security-finding threshold) and sanitized per-device JSON summary aggregated offline via standard input.
+    - *Boundary:* Omits hostnames, paths, and package names, never uploads automatically, and counts snoozed security findings toward policy thresholds.
