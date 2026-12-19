@@ -91,14 +91,14 @@ copyCodeBtns.forEach((btn) => {
 
 /* 3b. Real-Terminal Syntax Highlighting (Zero dependencies, pure DOM nodes) */
 const SHELL_BINS = new Set([
-  'macup', 'brew', 'go', 'git', 'cd', 'make', 'echo', 'local', 'test', 'sudo', 'chmod',
+  'macup', 'brew', 'aqua', 'mise', 'cat', 'go', 'git', 'cd', 'make', 'echo', 'local', 'test', 'sudo', 'chmod',
 ]);
 const SHELL_SUBS = new Set([
   'install', 'upgrade', 'check', 'autopilot', 'schedule', 'daemon', 'rollback',
   'audit', 'adopt', 'pin', 'unpin', 'diff', 'snapshot', 'report', 'status',
   'settings', 'icons', 'doctor', 'config', 'touchid', 'completion', 'init',
   'clone', 'test', 'run', 'pause', 'resume', 'run-now', 'uninstall', 'edit',
-  'show', 'list', 'preview', 'setup', 'history', 'providers',
+  'show', 'list', 'preview', 'setup', 'history', 'providers', 'g', 'use', 'plan', 'menubar', 'fleet', 'summary',
 ]);
 
 function makeTok(cls, text) {
@@ -757,7 +757,7 @@ function revealHashTarget(hash, smooth = false) {
 
   const enclosingSec = target.closest('.doc-section');
   if (enclosingSec?.id) {
-    setActiveNav(enclosingSec.id, target.classList.contains('doc-tabpanel') ? `#${id}` : '');
+    setActiveNav(enclosingSec.id);
   }
   const scrollTarget = target.classList.contains('doc-tabpanel') && enclosingSec ? enclosingSec : target;
   requestAnimationFrame(() => {

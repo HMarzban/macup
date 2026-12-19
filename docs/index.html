@@ -34,26 +34,26 @@
   <meta property="og:locale" content="en_US">
   <meta property="og:title" content="macup — Parallel macOS &amp; Homebrew Update Orchestrator">
   <meta property="og:description" content="65 providers for Homebrew, toolchains, editors, and apps — with network recovery, Autopilot, and offline rollback.">
-  <meta property="og:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.2.0">
-  <meta property="og:image:secure_url" content="https://hmarzban.github.io/macup/og-image.png?v=6.2.0">
+  <meta property="og:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.3.0">
+  <meta property="og:image:secure_url" content="https://hmarzban.github.io/macup/og-image.png?v=6.3.0">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="macup v6.2.0 — parallel macOS and Homebrew update orchestrator with scheduled Autopilot and offline rollback">
+  <meta property="og:image:alt" content="macup supports 65 providers. 12 can run in the background, 29 require idle time, and 24 are manual.">
 
   <!-- Twitter / X Card -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:url" content="https://hmarzban.github.io/macup/">
   <meta name="twitter:title" content="macup — Parallel macOS &amp; Homebrew Update Orchestrator">
   <meta name="twitter:description" content="65 providers for Homebrew, toolchains, editors, and apps — with network recovery, Autopilot, and offline rollback.">
-  <meta name="twitter:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.2.0">
-  <meta name="twitter:image:alt" content="macup v6.2.0 — parallel macOS and Homebrew update orchestrator">
+  <meta name="twitter:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.3.0">
+  <meta name="twitter:image:alt" content="macup supports 65 providers. 12 can run in the background, 29 require idle time, and 24 are manual.">
 
   <!-- Typography -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap">
-  <link rel="stylesheet" href="./styles.css?v=6.2.0-3">
+  <link rel="stylesheet" href="./styles.css?v=6.3.0">
 
   <!-- Pre-paint theme & seen-release detection (zero flash) -->
   <script>
@@ -65,7 +65,7 @@
         } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
           document.documentElement.dataset.mode = 'light';
         }
-        if (localStorage.getItem('macup.seenRelease') === '6.2.0') {
+        if (localStorage.getItem('macup.seenRelease') === '6.3.0') {
           document.documentElement.dataset.releaseSeen = 'true';
         }
       } catch (_) {}
@@ -99,9 +99,9 @@
         "url": "https://hmarzban.github.io/macup/",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "macOS 14+ (Apple Silicon arm64 & Intel x86_64)",
-        "softwareVersion": "6.2.0",
+        "softwareVersion": "6.3.0",
         "datePublished": "2026-11-28",
-        "dateModified": "2026-12-06",
+        "dateModified": "2026-12-19",
         "programmingLanguage": "Go",
         "license": "https://github.com/HMarzban/macup/blob/main/LICENSE",
         "isAccessibleForFree": true,
@@ -120,7 +120,7 @@
         "codeRepository": "https://github.com/HMarzban/macup",
         "downloadUrl": "https://github.com/HMarzban/macup/releases/latest",
         "installUrl": "https://github.com/HMarzban/homebrew-tap",
-        "releaseNotes": "https://hmarzban.github.io/macup/changelog/",
+        "releaseNotes": "https://hmarzban.github.io/macup/changelog/#v6.3.0",
         "screenshot": {
           "@type": "ImageObject",
           "url": "https://hmarzban.github.io/macup/og-image.png",
@@ -150,8 +150,8 @@
           id="btn-release-nav"
           data-open-release
           aria-haspopup="dialog"
-          title="What’s new in v6.2.0"
-        >v6.2</button>
+          title="What’s new in v6.3.0"
+        >v6.3</button>
       </div>
 
       <nav class="topnav" aria-label="Primary links">
@@ -183,10 +183,10 @@
           aria-haspopup="dialog"
         >
           <span class="release-trigger__dot" aria-hidden="true"></span>
-          <span class="release-trigger__ver">v6.2.0</span>
+          <span class="release-trigger__ver">v6.3.0</span>
           <span class="release-trigger__sep" aria-hidden="true"></span>
           <span class="release-trigger__label">
-            <span class="release-trigger__full">65 providers, retries, alerts &amp; work Macs</span>
+            <span class="release-trigger__full">Security triage, plans, notes &amp; menu bar</span>
             <span class="release-trigger__short">What’s new</span>
           </span>
           <svg class="release-trigger__arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
@@ -204,9 +204,11 @@
         <div class="cta-group reveal" style="--d:4">
           <div class="install-methods" role="group" aria-label="Installation method">
             <button type="button" class="method-pill" data-method="brew" aria-pressed="true">Homebrew</button>
+            <button type="button" class="method-pill" data-method="aqua" aria-pressed="false">aqua</button>
+            <button type="button" class="method-pill" data-method="mise" aria-pressed="false">mise</button>
             <button type="button" class="method-pill" data-method="go" aria-pressed="false">Go 1.26+</button>
             <button type="button" class="method-pill" data-method="source" aria-pressed="false">Source</button>
-            <span class="install-methods__note" id="install-note">macOS 14+ universal binary + completions</span>
+            <span class="install-methods__note" id="install-note">Includes completions</span>
           </div>
 
           <div class="install-pill" id="install-pill">
@@ -233,12 +235,12 @@
           <img
             id="preview-img"
             class="preview-img"
-            src="./preview.png?v=6.2.0"
+            src="./preview.png?v=6.3.0"
             width="1932"
             height="2272"
             decoding="async"
             fetchpriority="high"
-            alt="macup v6.2.0 overview report showing parallel macOS updates, system health, and 5-lane timeline"
+            alt="macup overview report showing parallel macOS updates, system health, and 5-lane timeline"
           >
           <span class="preview-zoom-hint" aria-hidden="true">Expand ↗</span>
         </div>
@@ -272,6 +274,7 @@
             <button type="button" class="switcher__btn" role="tab" aria-selected="false" data-view="dag">Live DAG</button>
             <button type="button" class="switcher__btn" role="tab" aria-selected="false" data-view="autopilot">Autopilot</button>
             <button type="button" class="switcher__btn" role="tab" aria-selected="false" data-view="settings">Themes</button>
+            <button type="button" class="switcher__btn" role="tab" aria-selected="false" data-view="plan" data-width="1476" data-height="1016">Plan</button>
           </div>
           <p class="stage-caption" id="stage-caption">7-tab report · 5 parallel lanes, triage &amp; system health</p>
         </div>
@@ -326,11 +329,11 @@
 
   <!-- Minimal Full-Screen Lightbox with Prev/Next Navigation -->
   <div class="lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="Expanded macup preview">
-    <span class="lightbox__counter" id="lightbox-counter" aria-live="polite">1 / 4</span>
+    <span class="lightbox__counter" id="lightbox-counter" aria-live="polite">1 / 5</span>
     <button type="button" class="lightbox__close" id="lightbox-close" aria-label="Close preview">✕</button>
     <button type="button" class="lightbox__nav lightbox__nav--prev" id="lightbox-prev" aria-label="Previous preview">‹</button>
     <figure class="lightbox__figure">
-      <img class="lightbox__img" id="lightbox-img" src="./preview.png?v=6.2.0" alt="Expanded macup screenshot">
+      <img class="lightbox__img" id="lightbox-img" src="./preview.png?v=6.3.0" alt="Expanded macup screenshot">
       <figcaption class="lightbox__caption" id="lightbox-caption"></figcaption>
     </figure>
     <button type="button" class="lightbox__nav lightbox__nav--next" id="lightbox-next" aria-label="Next preview">›</button>
@@ -344,10 +347,10 @@
       <header class="rel-head" id="rel-head">
         <div class="rel-head__copy">
           <div class="rel-head__meta">
-            <span class="rel-ver-badge">v6.2.0</span>
-            <span class="rel-head__date">Latest Release · Dec 6, 2026</span>
+            <span class="rel-ver-badge">v6.3.0</span>
+            <span class="rel-head__date">Latest Release · Dec 19, 2026</span>
           </div>
-          <h1 class="rel-head__title" id="release-dialog-title">What’s new in macup 6.2</h1>
+          <h1 class="rel-head__title" id="release-dialog-title">What’s new in macup 6.3</h1>
         </div>
         <button type="button" class="rel-close" id="release-close" aria-label="Close release summary" autofocus>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
@@ -355,74 +358,74 @@
       </header>
 
       <div class="rel-body">
-        <dl class="rel-stats" aria-label="v6.2.0 highlights">
+        <dl class="rel-stats" aria-label="v6.3.0 highlights">
           <div class="rel-stat">
-            <dt class="rel-stat__val">65 providers</dt>
-            <dd class="rel-stat__label">22 core + 43 auto-detected</dd>
+            <dt class="rel-stat__val">Security triage</dt>
+            <dd class="rel-stat__label">Homebrew CVEs &amp; macOS KEVs</dd>
           </div>
           <div class="rel-stat">
-            <dt class="rel-stat__val">0 MB · 0 popups</dt>
-            <dd class="rel-stat__label">idle RAM &amp; macOS privacy prompts</dd>
+            <dt class="rel-stat__val">Ranked plans</dt>
+            <dd class="rel-stat__label">risk, impact &amp; rollback notes</dd>
           </div>
           <div class="rel-stat">
-            <dt class="rel-stat__val">Up to 3 tries</dt>
-            <dd class="rel-stat__label">auto-retry + shared offline wait</dd>
+            <dt class="rel-stat__val">Offline fleet</dt>
+            <dd class="rel-stat__label">team policy &amp; menu bar view</dd>
           </div>
         </dl>
 
         <div class="rel-tabs" role="tablist" aria-label="Release productivity pillars" id="rel-tabs">
           <span class="rel-tabs__thumb" id="rel-tabs-thumb" aria-hidden="true"></span>
-          <button type="button" class="rel-tab" role="tab" id="rel-tab-providers" aria-selected="true" data-pillar="providers">
-            <svg class="rel-tab__icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
-            <span>65 Providers</span>
-          </button>
-          <button type="button" class="rel-tab" role="tab" id="rel-tab-net" aria-selected="false" data-pillar="net" tabindex="-1">
-            <svg class="rel-tab__icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1" fill="currentColor"/></svg>
-            <span>Net Recovery</span>
-          </button>
-          <button type="button" class="rel-tab" role="tab" id="rel-tab-corp" aria-selected="false" data-pillar="corp" tabindex="-1">
+          <button type="button" class="rel-tab" role="tab" id="rel-tab-security" aria-selected="true" data-pillar="security">
             <svg class="rel-tab__icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>
-            <span>Work Macs</span>
+            <span>Security</span>
           </button>
-          <button type="button" class="rel-tab" role="tab" id="rel-tab-tui" aria-selected="false" data-pillar="tui" tabindex="-1">
+          <button type="button" class="rel-tab" role="tab" id="rel-tab-plan" aria-selected="false" data-pillar="plan" tabindex="-1">
             <svg class="rel-tab__icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
-            <span>TUI &amp; CLI</span>
+            <span>Update Plan</span>
+          </button>
+          <button type="button" class="rel-tab" role="tab" id="rel-tab-fleet" aria-selected="false" data-pillar="fleet" tabindex="-1">
+            <svg class="rel-tab__icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+            <span>Menu &amp; Fleet</span>
+          </button>
+          <button type="button" class="rel-tab" role="tab" id="rel-tab-reliability" aria-selected="false" data-pillar="reliability" tabindex="-1">
+            <svg class="rel-tab__icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+            <span>Reliability</span>
           </button>
         </div>
 
-        <div class="rel-panel" id="rel-panel" role="tabpanel" aria-labelledby="rel-tab-providers">
-          <p class="rel-summary" id="rel-summary">22 core providers and 43 auto-detected ecosystems. Optional tools activate only when installed.</p>
+        <div class="rel-panel" id="rel-panel" role="tabpanel" aria-labelledby="rel-tab-security">
+          <p class="rel-summary" id="rel-summary">Highlights urgent security fixes in Attention and loads Sparkle or GitHub release notes on demand.</p>
 
           <div class="rel-compare">
             <div class="rel-compare__col rel-compare__col--before">
               <span class="rel-compare__tag">Before</span>
-              <p class="rel-compare__text" id="rel-before">Running separate commands for Python, Node, JVM, Ruby, Kubernetes, and editor tools.</p>
+              <p class="rel-compare__text" id="rel-before">Security fixes looked the same as routine updates, and reading changelogs meant leaving the terminal.</p>
             </div>
             <span class="rel-compare__arrow" aria-hidden="true">→</span>
             <div class="rel-compare__col rel-compare__col--now">
-              <span class="rel-compare__tag">Now in v6.2</span>
-              <p class="rel-compare__text" id="rel-now">One run auto-detects 43 extra ecosystems via fast file checks, grouped into safe-anytime, idle-only, and manual-only tiers.</p>
+              <span class="rel-compare__tag">Now in v6.3</span>
+              <p class="rel-compare__text" id="rel-now">Attention surfaces macOS KEVs and high/critical Homebrew CVEs, and pressing n fetches release notes on demand.</p>
             </div>
           </div>
 
           <ul class="rel-list" id="rel-list">
-            <li class="rel-item"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>New ecosystems:</strong> JS/Node, Python, JVM, Ruby, .NET, Elixir, Haskell, Julia, OCaml, Lean, Zig, Cloud/K8s, Kiro, Positron &amp; Claude Code without Homebrew.</span></li>
-            <li class="rel-item"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Autopilot tiers:</strong> <code>12 safe-anytime</code>, <code>29 idle-only</code>, and <code>24 manual-only</code> steps, with a 15-minute step timeout in Autopilot.</span></li>
-            <li class="rel-item"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Provider list:</strong> Run <code>macup providers</code> to list all tools and tiers, or <code>--active</code> for installed tools only.</span></li>
+            <li class="rel-item"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Security priority triage:</strong> Flags actively exploited macOS issues (Apple SOFA v2) and high or critical Homebrew formula fixes across Attention and <code>status --json</code>.</span></li>
+            <li class="rel-item"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>On-demand release notes:</strong> Press <code>n</code> in Changes, Attention, or Apps to read Sparkle or GitHub release notes cached for 24 hours (zero overhead on normal runs).</span></li>
+            <li class="rel-item"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Full control:</strong> Set <code>check_security_advisories = false</code> to disable advisory lookups; a known update still exits <code>10</code> if a feed is unreachable.</span></li>
           </ul>
 
           <div class="rel-action-row">
             <button type="button" class="rel-try-chip" id="rel-try-chip" aria-label="Copy example command">
               <span class="rel-try-chip__badge">Try</span>
               <span class="rel-try-chip__prompt" aria-hidden="true">$</span>
-              <code class="rel-try-chip__cmd" id="rel-try-cmd">macup providers --active</code>
+              <code class="rel-try-chip__cmd" id="rel-try-cmd">macup check &amp;&amp; macup plan</code>
               <span class="rel-try-chip__state" aria-hidden="true">
                 <svg class="rel-try-chip__icon--idle" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                 <svg class="rel-try-chip__icon--done" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
               </span>
             </button>
-            <a class="rel-docs-link" id="rel-docs-link" href="./docs/#ecosystems">
-              <span>View all 65 providers</span><span class="rel-docs-link__arrow" aria-hidden="true">→</span>
+            <a class="rel-docs-link" id="rel-docs-link" href="./docs/#advisories">
+              <span>Read advisory guide</span><span class="rel-docs-link__arrow" aria-hidden="true">→</span>
             </a>
           </div>
         </div>
@@ -443,7 +446,7 @@
           </button>
         </div>
 
-        <a class="rel-changelog-link" href="./changelog/#v6.2.0">
+        <a class="rel-changelog-link" href="./changelog/#v6.3.0">
           <span>Full changelog</span><span class="rel-changelog-link__arrow" aria-hidden="true">→</span>
         </a>
       </footer>
@@ -452,7 +455,7 @@
     </div>
   </dialog>
 
-  <script type="module" src="./app.js?v=6.2.0-3"></script>
+  <script type="module" src="./app.js?v=6.3.0"></script>
   <script data-goatcounter="https://macup.goatcounter.com/count" async src="https://gc.zgo.at/count.v5.js" crossorigin="anonymous" integrity="sha384-atnOLvQb9t+jTSipvd75X2yginT4PjVbqDdlJAmxMm+wYElFmeR6EmLP5bYeoRVQ"></script>
 </body>
 </html>

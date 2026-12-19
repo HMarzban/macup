@@ -4,26 +4,24 @@ Canonical project memory for engineers and AI agents working on `macup` (`github
 
 ---
 
-## 1. Current State & Release Status (as of 2026-12-10)
+## 1. Current State & Release Status (as of 2026-12-19)
 
 - **Language / Toolchain:** Go `1.26.0` minimum in `go.mod` (`module github.com/HMarzban/macup`); CI/Release compile on latest patched Go `1.26.x` with `GOTOOLCHAIN: local`, macOS (`arm64` & `amd64`), `CGO_ENABLED=0`.
-- **Latest Public Release:** `v6.2.0` (`2026-12-06`) at `https://github.com/HMarzban/macup` and `https://hmarzban.github.io/macup/`.
-  - **Shipped in `v6.2.0`:** 65 providers (`22 core + 43 auto-detected`) locked to `12 Safe / 29 IdleOnly / 24 InteractiveOnly` (`autonomy_matrix_test.go`); Tarjan cycle detection, dynamic `WaitForFormulae`/`WaitForAnyOutdatedCask`, `15m` SafeMode `Step.Timeout`, `--only` group aliases, `macup providers [--active]`; flaky-network resilience (`scutil --nwi`, captive portal, single-flight `NetworkGate`, two-pass `runBrewFetchPool`, `0700` `PrepareNeutralWorkDir`, Darwin `SSL_CERT_FILE` CA trust, proxy-aware SSRF client, live `scutil --proxy` + PAC in `doctor` Check #13, `0600` zero-secret LaunchAgent + `CaptureLaunchdEnv` allowlist, redact-before-truncate); native ad-hoc signed `macup.app` (`AppIcon.icns`, `macup://` deeplinks, `macup notify`/`open`/`report --tab`, `lsregister -f` without `--`); Bundle-ID-first app-to-cask matching (`brew_cask_identity.go`), `--appdir` preservation, APFS CoW verification (`CheckCoWVolumes`/`CheckCoWPathReadiness`) + stage-first hidden-sibling swaps, `IsOnDiskAtOrNewer` self-updater guard, timeout-safe `codesign --verify` + regression-only `spctl --assess`, core-catalog `brew cleanup` filtering, `audit --deep` & `doctor` Check #9 hygiene, Zsh `$funcstack[1]` autoload guard, symmetric Dark/Light site previews, `jq`/JXA menu-bar scripts (`docs/integrations/*.sh`), and `make loc-check` (`< 1,000` LOC).
-- **Distribution Channels & Upstream PRs (as of 2026-12-10):**
-  - **Live:** Homebrew Cask (`brew install HMarzban/tap/macup`), **`aqua` & `mise`** (`aquaproj/aqua-registry#65432` merged `2026-12-08`: `aqua g -i HMarzban/macup` / `mise use -g aqua:HMarzban/macup`), `go install github.com/HMarzban/macup/cmd/macup@latest`, GitHub Releases (SLSA L3), and GitHub Pages (`/` · `/docs/` · `/changelog/`).
-  - **Open Upstream PRs:** MacPorts (`macports/macports-ports#37622`, `sysutils/macup/Portfile`) and `toolleeo/awesome-cli-apps-in-a-csv#742`. Merged curated lists: `jaywcjlove/awesome-mac#5217`, `serhii-londar/open-source-mac-os-apps#2694`.
-- **Implemented Locally on `main` for `v6.3.0` (Not Tagged/Pushed Yet — commits `682d8dc..f9b7a78`):**
-  1. **Security Priority Triage (`682d8dc`):** `brew_vulns.go` (`brew vulns --fix-available --json` with isolated stdout/stderr `cappedResetWriter`), `sofa.go` (Apple SOFA v2 4h ETag/7d stale cache + RSR `compareMacOSVersion`), `check_security_advisories` / `MACUP_CHECK_SECURITY`, `status --json` v2 additive security counts/object, Tab 3 `report_security.go` Unified Severity Ladder + `ResolvedInRun` & `pending.json` sync.
-  2. **On-Demand Release Notes `n` Modal (`682d8dc`):** `htmltext.go`, `releasenotes.go`, `releasenotes_atom.go`, `report_notes_modal.go`, Brew 7 `firstJSONString` `url_args`, Sparkle multi-locale + GitHub `releases.atom` `(old, new]` matcher, 24h `flock` cache, 0ms normal-run overhead, 3 fuzzers.
-  3. **Waves 0–6 Source-of-Truth Engine Consolidation (`b1b82b5..f9b7a78`, 9 flat `internal/*` packages, zero new `go.mod` deps, 22 verified defects/vulnerabilities closed):**
-     - **W0 (`b1b82b5`):** Added `CONTEXT.md` domain glossary + Bucket A CoW fixes (`isCloneUnsupportedOutput` ENOSPC safety, random-suffix cask/formula `RollbackRecord.ID`, clean-apply strike reset) + 3-phase `ENOSPC` fault-injection suite (`internal/automate/tx_fault_test.go`).
-     - **W1 (`26e29a7` — C4):** Unified macOS app/process substrate in `automate/{macapp,process}.go` (`MacAppSystem`, typed `RunningSet`, Fast User Switching `OtherUserPIDs` fail-closed, case-insensitive `IsTCCProtectedPath` incl. `Calendars`/`Mail`/`Messages`/`Reminders`/`Safari`, Squirrel alternate-path post-SIGTERM recheck); deleted global `execAppOps` & 12+ duplicates.
-     - **W2 (`1a1d8bf` — C3):** Go 1.26 `os.Root` safe I/O (`state/safefile.go`: `O_NOFOLLOW|O_NONBLOCK` + `IsRegular`, `O_EXCL` + `fchmod 0o600`, fail-closed `WithLockFile`), strict unified `state.ValidateExternalURL`/`IsPublicIP` (blocks `inet_aton` numeric/octal/hex/shorthand IPv4, non-ASCII/fullwidth, dotless, IPv6 zones, NAT64/6to4/TEST-NETs + `FuzzValidateExternalURL`), 2-method `runner.FeedClient` (`httpcache.go`, two-layer wire/decoded caps, strict `ReadOnly` enforcement, `CloseIdleConnections` wired on `StepContext.Feeds` + `NetworkGate.OnRecovered`; keeps `probeBrewHTTPS` RFC1918 mirror-safe); deleted `feed_cache.go` & 7 test globals.
-     - **W3 (`7b169e4` — C2):** Pure `state/neterr.go`; added the **ONLY new package `internal/triage`** (pure zero-I/O 7-bit-ASCII `FromRun`/`FromPending` -> `Projection`, 11-row `check --exit-code` truth table, legacy v0/v1 compat + `status --json` `schema_version: 2`, additive `PendingEntry`/`MASUpdates`); unified all 6 `pending.json` sync sites via `automate/pending_sync.go`; fixed MDM-hidden macOS KEV drop in Static/MD & closed CWE-150 Bidi/ANSI leaks (`ui/sanitize_test.go`).
-     - **W4 (`cccbdee` — C1):** 5-method `automate.TxManager` (`UpgradeFormulae`, `UpgradeCask`, `AdoptCask`, `Migrate`, `Rollback`) + `automate/brew_errors.go`, `engine.Options.{DaemonState,TrustTeamID}`, `Ctrl+C` verify 0-strike guard, `WithoutCancel` 3m rollbacks everywhere, `AdoptCask` CoW backup + sig verify, `Migrate` `IsAppBundleIntact` partial-uninstall restore, tap-stripped `ProtectedRollbackFormulae`, protected intact `"failed"` snapshots; deleted `cmd/macup/rollback_hooks.go` (343 LOC) & `engine` pkg hooks.
-     - **W5 (`dee47dd` — C6):** Single `providers.ClassifyBrewOutdated` (`brew_classify.go`) aligning `--explain`, `prefetch` (closing `BundleIDMismatch`/MDM/on-disk gap), and `brew-upgrade`; extracted `automate.RunTick` coordinator (`coordinator.go`) with `evictedThisTick` same-tick anti-restage guard; gutted `cmd/macup/daemon.go`.
-     - **W6 (`f9b7a78` — C5):** 5-site `PlanAttentionActions` (`ui/attention_plan.go`, blocking `[u]`/`[U]`/`[m]`/`[t]` on `BundleIDMismatch`/`MinMacOS` & `[p]`/`[t]` on `AdvisoryOnly`/`macos`/`clt`), closed mutually-exclusive `activeOverlay` (`ui/report_overlay.go`), shrunk `ReportActions` (deleted 5 legacy callbacks while preserving `AutopilotActions.FlushCached` for standalone `macup autopilot`), unified `SaveSettings`, `reconcilePostExec` (fixing `rollbackDoneMsg` snooze clobber), strict `pinItemAction` allowlist (`formula`|`cask`|`app`), collapsed `exec_actions_autopilot.go` into `exec_actions_adopt.go`.
-- **Queued / Pending (Not Shipped Yet — Never Claim as Live):** Dependabot PR `#2` (3 Go dep updates), optional Bucket B hardening (`FreeDiskKiB == 0` guard in `guard.go`/`store.go`, cross-process `daemon-state.json` flock), stashed `aqua`/`mise` site doc edits in `git stash@{0}` (`docs/docs/index.html`, `docs/llms.txt`), and tagging/releasing `v6.3.0` when ready.
+- **Latest Public Release:** `v6.2.0` (`2026-12-06`) at `https://github.com/HMarzban/macup` and `https://hmarzban.github.io/macup/` (see Section 4 & `CHANGELOG.md` for shipped history).
+- **Distribution Channels & Upstream PRs (as of 2026-12-19):**
+  - **Live:** Homebrew Cask (`brew install HMarzban/tap/macup`), **`aqua` & `mise`** (`aquaproj/aqua-registry#65432`: `aqua g -i HMarzban/macup` / `mise use -g aqua:HMarzban/macup`), `go install github.com/HMarzban/macup/cmd/macup@latest`, GitHub Releases (SLSA L3), and GitHub Pages (`/` · `/docs/` · `/changelog/`).
+  - **Open Upstream PRs:** MacPorts (`macports/macports-ports#37622`, `sysutils/macup/Portfile`), `toolleeo/awesome-cli-apps-in-a-csv#742`, and Dependabot PR `#3` on `HMarzban/macup` (kept separate). Merged curated lists: `jaywcjlove/awesome-mac#5217`, `serhii-londar/open-source-mac-os-apps#2694`.
+- **`v6.3.0` Local-Ready on `main` (Version bumped to `6.3.0`, Pages/docs/previews synced, NOT tagged/pushed yet):**
+  1. **Security Priority Triage & On-Demand Release Notes (`682d8dc`):** `brew_vulns.go` (`brew vulns --fix-available --json` with isolated stdout/stderr `cappedResetWriter`, multi-branch CVE matching excluding fixes requiring later releases than target), `sofa.go` (Apple SOFA v2 4h ETag/7d stale cache validating JSON structure before host-train selection so EOL/beta macOS still caches 4h, RSR `compareMacOSVersion`), `check_security_advisories` / `MACUP_CHECK_SECURITY`, `status --json` v2 additive security fields, Tab 3 `report_security.go`, plus `n` release-notes modal (`htmltext.go`, `releasenotes*.go`, `report_notes_modal.go`, Sparkle + GitHub `releases.atom`, 24h `flock` cache, 0ms normal-run overhead, 3 fuzzers).
+  2. **Waves 0–6 Engine Consolidation (`b1b82b5..f9b7a78`, 9 flat `internal/*` packages, zero new `go.mod` deps):**
+     - `MacAppSystem`/`RunningSet` (`automate/{macapp,process}.go`: FUS fail-closed, case-insensitive + symlink-canonicalized `$HOME` TCC protection across bundle resolution, `RefreshLaunchServices`, and `prefetch`).
+     - Go 1.26 `os.Root` safe I/O (`state/safefile.go`: `O_NOFOLLOW|O_NONBLOCK` + `IsRegular`, `O_EXCL` + `0600`, fail-closed `WithLockFile`), strict `state.ValidateExternalURL`/`IsPublicIP` (`FuzzValidateExternalURL`), and 2-method `runner.FeedClient` (`httpcache.go`, two-layer caps, `ReadOnly` enforcement, `CloseIdleConnections`; keeps `probeBrewHTTPS` RFC1918 mirror-safe).
+     - Pure zero-I/O `internal/triage` (`FromRun`/`FromPending` -> `Projection`, `Recommend`, 11-row `check --exit-code` table, `status --json` `schema_version: 2`, unified `automate/pending_sync.go`, CWE-150 sanitization).
+     - 5-method `automate.TxManager` (`UpgradeFormulae`, `UpgradeCask`, `AdoptCask`, `Migrate`, `Rollback` + `brew_errors.go`): staged app+Caskroom rollback with `WithoutCancel` 3m timeout, tap-qualified `CaptureFormulaIntent`/`settleFailedFormula`, forced `AdoptCask` versions & backup requirement, transient network `UpgradeCask` restore without false quarantine, intact `"failed"` rollback status/retention, `IsCurrentRollback` normalization, and cross-process `daemon-state.lock`.
+     - Single `providers.ClassifyBrewOutdated` (`brew_classify.go`) aligning `--explain`, `prefetch`, and `brew-upgrade`; `automate.RunTick` (`coordinator.go`) with `evictedThisTick`, unconditional non-interrupted `ResetBackoff()`, and zero/unknown free-disk guard; `system.go` timeout/stall gating; 5-site `PlanAttentionActions` (`ui/attention_plan.go`), closed `activeOverlay` (`ui/report_overlay.go`), and Tab 3/6 `[z]` multi-key alias unsnooze (`ui/report_rules.go`).
+  3. **Product & Team Capabilities (`v6.3.0`):** `init --quick [--dry-run]`, `plan [--json|--plain]` and additive `status --json` recommendations via `triage.Recommend` (high-CVE priority ordered above dependents/major-bump check, nil-safe), opt-in foreground `menubar` (embedded AppKit JXA `menubar.js`, cached status only, stable binary path via `ResolveStableBinaryPath`, no login item), and offline `fleet report <alias> --json` / `fleet summary` via stdin with `[team]` (`prefetch_only`, `max_check_age_hours`, `max_security_findings`; `SecurityChecksEnabled()` requires `check_security_advisories`, `report_macos`, and neither `macos-updates` nor `brew-upgrade` disabled; security counts include snoozes). Completions cover `fleet` `--exit-code` and `menubar --dry-run`.
+  4. **Local Recovery & Soak Coverage:** `TestUpgradeFromV620` exercises legacy v6.2 state; `TestAutopilot72HourSoak` simulates 288 ticks with a fake clock and no live installs; CI/Release hardened for Darwin CodeQL extraction and repeatable GoReleaser archives.
+- **Pending User/Remote Release Steps:** Rebase/merge Dependabot PR `#3` separately; complete graphical macOS desktop verification and 48–72h test schedule (see `CONTRIBUTING.md`); push `main` and verify CI + CodeQL + Pages green before pushing signed tag `v6.3.0`.
 - **Local-Only Folder (`Note/`):** Strictly gitignored (`.gitignore`). Holds local marketing logs (`Note/README.md`), launch/HN copy, X threads, packaging recipes, and preview archives. **Never `git add Note/`.**
 
 ---
@@ -32,13 +30,12 @@ Canonical project memory for engineers and AI agents working on `macup` (`github
 
 ```text
 cmd/macup/               Thin CLI & TUI host adapters:
-                         main, cli, help, autopilot, rollback, settings, status, schedule, daemon,
-                         doctor, diff, commands_apps (audit/adopt/pin/snapshot), commands_info
-                         (list/providers/history/report/config/touchid), init, icons, notify_open,
-                         completion, exec_actions, exec_actions_adopt (+ preflight_test,
-                         cli_providers_test, ecosystems_catalog_test, notify_open_test,
-                         exec_actions_adopt_test, cask_reliability_test, pin_safety_test,
-                         v61_test, v63_test)
+                         main, cli, help, init, plan, menubar, menubar.js, fleet, autopilot,
+                         rollback, settings, status, schedule, daemon, doctor, diff, commands_apps
+                         (audit/adopt/pin/snapshot), commands_info (list/providers/history/report/
+                         config/touchid), icons, notify_open, completion, exec_actions,
+                         exec_actions_adopt (+ preflight/cli/ecosystems/notify/adopt/cask/pin/
+                         menubar/fleet/integrations/upgrade_compat/v61/v63 tests)
 docs/                    GitHub Pages 3-page site: landing page (index.html, styles.css, app.js),
                          interactive Docs (docs/index.html, docs.css, docs.js), editorial Changelog
                          (changelog/index.html, changelog.css, changelog.js), app icons, og-image.png,
@@ -54,7 +51,7 @@ internal/                (9 flat packages — DAG: triage->state; ui has ZERO pr
                          TCC-free guards, proxy/PAC, launchd agent, RiskTier policy, macup.app notifier,
                          Mach-O LC_RPATH + codesign + spctl health gates, stage-first rollback/quarantine
   config/                TOML config loader, defaults (update_macports=false, CustomStep.Dir), env
-                         overrides, section-aware atomic TOML writers
+                         overrides, section-aware atomic TOML writers, [team] policy (team.go)
   engine/                EWMA + Critical-Path DAG scheduler, dynamic WaitForFormulae/WaitForCask,
                          Tarjan cycle detection, Step.Timeout, fail-closed Step.Autonomy,
                          Feeds/DaemonState/TrustTeamID, ANSI-first redaction, thin retry.go aliases &
@@ -71,8 +68,9 @@ internal/                (9 flat packages — DAG: triage->state; ui has ZERO pr
   state/                 os.Root safe I/O (safefile.go: O_NOFOLLOW/O_NONBLOCK/flock/0600), strict
                          ValidateExternalURL/IsPublicIP, pure neterr.go, CalVer-safe risk & on-disk version
                          comparison, security.go, releasenotes.go, rules/daemon-state/plan/rollbacks/history
-  triage/                Pure zero-I/O 7-bit-ASCII projection engine (triage.go, from_run.go, pending.go)
-                         driving Tab 3, Static/MD, pending.json, all 5 status modes, exit-code 10/0 & notify
+  triage/                Pure zero-I/O 7-bit-ASCII projection & recommendation engine (triage.go,
+                         from_run.go, pending.go, recommend.go) driving Tab 3, plan, Static/MD,
+                         pending.json, all 5 status modes, exit-code 10/0 & notify
   ui/                    Unified Bubble Tea shell: Step Picker (-i), Live DAG, 7-Tab Report with closed
                          activeOverlay (report_overlay.go) & 5-site PlanAttentionActions (attention_plan.go),
                          Autopilot (P), Rollback (b), Settings (S), Doctor (D), 6 adaptive themes, CWE-150 guards
@@ -104,7 +102,7 @@ internal/                (9 flat packages — DAG: triage->state; ui has ZERO pr
 - **v4.0.0 – v5.0.0:** Go rewrite, 5-lane DAG, Bubble Tea Step Picker (`-i`), 7-Tab Report, Fuzzy Palette (`:`), Touch ID `sudo_local`, Brew 7 JWS, Sparkle audit/adopt, `doctor`, `diff`, `pin`/`unpin`, `launchd` schedule, `snapshot`, webhooks.
 - **v6.0.0 – v6.1.1:** Full Autopilot Engine, pure-Go `internal/plist`, `CellarGraph`, `PrefetchPlan`, APFS CoW + Cellar rollback & 3-strike quarantine, Control Plane (`P`), Rollback Inspector (`b`), Smart Rules, Theme Studio (`S`), `LC_RPATH` + `TeamID`/`BundleID` guard, `depends_on :macos`, 13-check `doctor` (`D`), `check --exit-code`, `status --json` v2, `touchid --disable`, Go `1.26.x` CI/Release + SLSA L3 + CodeQL + Scorecard + fuzzing + 3-page Pages portal.
 - **v6.2.0 (`2026-12-06`):** 65 providers + 3-tier Autonomy matrix, flaky-network `NetworkGate`, corporate CA/proxy/PAC/neutral-CWD, native `macup.app` + `macup://` deeplinks, verified quit/reopen adoption, Bundle-ID-first cask identity matching, APFS CoW stage-first swaps, and 4-expert pre-release red-team hardening.
-- **v6.3.0 (Local on `main`, Unreleased):** Security Priority Triage (`brew vulns` + Apple SOFA v2), On-Demand Release Notes (`n` modal), and Waves 0–6 Source-of-Truth Engine Consolidation (`internal/triage`, `MacAppSystem`, `os.Root` `safefile`, `FeedClient`, `TxManager`, `ClassifyBrewOutdated`, `RunTick` coordinator, `PlanAttentionActions`, `activeOverlay`).
+- **v6.3.0 (`2026-12-19`, Local-Ready):** Security Priority Triage (`brew vulns` + Apple SOFA v2), On-Demand Release Notes (`n` modal), Waves 0–6 Source-of-Truth Engine Consolidation (`internal/triage`, `MacAppSystem`, `os.Root` `safefile`, `FeedClient`, `TxManager`, `ClassifyBrewOutdated`, `RunTick`, `PlanAttentionActions`, `activeOverlay`), plus `init --quick`, `plan` (`triage.Recommend`), foreground `menubar`, offline `fleet`/`[team]` policy, and `aqua`/`mise` support.
 
 ---
 

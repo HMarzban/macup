@@ -89,6 +89,9 @@ func TestEffectiveContainerFilterAndNormalize(t *testing.T) {
 }
 
 func TestBuildVersionString(t *testing.T) {
+	if Version != "6.3.0" {
+		t.Fatalf("default Version = %q, want 6.3.0", Version)
+	}
 	origV, origC, origD := Version, Commit, BuildDate
 	t.Cleanup(func() { Version, Commit, BuildDate = origV, origC, origD })
 

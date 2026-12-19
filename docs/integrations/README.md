@@ -1,6 +1,6 @@
 # `macup` Menu Bar & Launcher Integrations
 
-`macup status --json` and `macup status --prompt` read `~/.local/share/macup/pending.json` directly in `<10 ms` with **zero network calls, zero subprocesses, and no resident daemon**.
+`macup status --json` and `macup status --prompt` use cached results. Neither command scans for updates or needs a background process.
 
 Use these lightweight scripts to add `macup` to your macOS menu bar or launcher without running an always-on Electron/Swift daemon. All scripts resolve Homebrew, Workbrew, and Go `PATH` locations automatically, prefer `jq` when installed, and fall back to built-in macOS JXA (`/usr/bin/osascript -l JavaScript`) so they never trigger an Xcode Command Line Tools popup.
 
@@ -12,7 +12,9 @@ Use these lightweight scripts to add `macup` to your macOS menu bar or launcher 
 | **SketchyBar** | [`sketchybar_macup.sh`](sketchybar_macup.sh) | Wire to a SketchyBar item with `update_freq=300` |
 | **Raycast** | [`raycast-macup-status.sh`](raycast-macup-status.sh) | Add to Raycast Script Commands (`chmod +x`) |
 
-## Frozen `macup status --json` Schema (`schema_version: 2`)
+## Reading `macup status --json` (schema version 2)
+
+SwiftBar and SketchyBar display `?` for a warning without a count and `!` when status is unavailable. Raycast shows the headline or an error. The following example shows selected fields.
 
 ```json
 {
@@ -33,6 +35,7 @@ Use these lightweight scripts to add `macup` to your macOS menu bar or launcher 
     "apps": 0,
     "macos": 0,
     "clt": 0,
+    "mas": 0,
     "deprecated": 0,
     "snoozed": 1,
     "prefetched": 2,
@@ -41,9 +44,8 @@ Use these lightweight scripts to add `macup` to your macOS menu bar or launcher 
     "security_high": 0,
     "macos_kev": 0,
     "macos_cves": 0
-  },
-  "items": []
+  }
 }
 ```
 
-> Security count fields (`security_high`, `macos_kev`, `macos_cves`) and an optional `"security"` summary object (omitted when clean) are additive extensions on `schema_version: 2` and remain 100% backward-compatible with existing menu-bar scripts.
+Version 6.3 adds security counts, an optional `security` summary, `age_warning`, and `recommendations`. Scripts can ignore unfamiliar fields. A warning with an empty badge can indicate a missing, partial, or stale check. Run `macup check` to refresh the cache.

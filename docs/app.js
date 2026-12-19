@@ -3,113 +3,129 @@
  * Zero dependencies · Instant image preload · Keyboard-aware Lightbox
  */
 
-const LATEST_RELEASE = '6.2.0';
-const VIEW_ORDER = ['overview', 'dag', 'autopilot', 'settings'];
+const LATEST_RELEASE = '6.3.0';
+const VIEW_ORDER = ['overview', 'dag', 'autopilot', 'settings', 'plan'];
 
 const VIEWS = {
+  plan: {
+    dark: './preview-plan.png?v=6.3.0',
+    light: './preview-plan-light.png?v=6.3.0',
+    w: 1476,
+    h: 1016,
+    caption: 'Update plan · Ranked security fixes, review items & rollback notes',
+    alt: 'macup v6.3.0 plan output showing a security fix, a major app update to review, and a routine patch',
+  },
   overview: {
-    dark: './preview.png?v=6.2.0',
-    light: './preview-light.png?v=6.2.0',
+    dark: './preview.png?v=6.3.0',
+    light: './preview-light.png?v=6.3.0',
     w: 1932,
     h: 2272,
     caption: '7-tab report · 5 parallel lanes, triage & system health',
-    alt: 'macup v6.2.0 overview report showing parallel macOS updates, system health, and 5-lane timeline',
+    alt: 'macup overview report showing parallel macOS updates, system health, and 5-lane timeline',
   },
   dag: {
-    dark: './preview-dag.png?v=6.2.0',
-    light: './preview-dag-light.png?v=6.2.0',
+    dark: './preview-dag.png?v=6.3.0',
+    light: './preview-dag-light.png?v=6.3.0',
     w: 2276,
     h: 1588,
     caption: 'Live parallel DAG · 5 lanes with split-pane step logs',
-    alt: 'macup v6.2.0 live 5-lane parallel DAG execution and step log inspector',
+    alt: 'macup live 5-lane parallel DAG execution and step log inspector',
   },
   autopilot: {
-    dark: './preview-autopilot.png?v=6.2.0',
-    light: './preview-autopilot-light.png?v=6.2.0',
+    dark: './preview-autopilot.png?v=6.3.0',
+    light: './preview-autopilot-light.png?v=6.3.0',
     w: 1932,
     h: 1152,
     caption: 'Autopilot Control Plane · 6 macOS guards & clickable macup.app alerts',
-    alt: 'macup v6.2.0 Autopilot control plane with privacy-prompt-free macOS guards',
+    alt: 'macup Autopilot control plane with privacy-prompt-free macOS guards',
   },
   settings: {
-    dark: './preview-settings.png?v=6.2.0',
-    light: './preview-settings-light.png?v=6.2.0',
+    dark: './preview-settings.png?v=6.3.0',
+    light: './preview-settings-light.png?v=6.3.0',
     w: 1932,
     h: 1404,
     caption: 'Preferences Studio · 6 WCAG themes auto-calibrated to terminal RGB',
-    alt: 'macup v6.2.0 Preferences and Theme Studio with 6 adaptive themes',
+    alt: 'macup Preferences and Theme Studio with 6 adaptive themes',
   },
 };
 
 const INSTALL_METHODS = {
   brew: {
     cmd: 'brew install HMarzban/tap/macup',
-    note: 'macOS 14+ universal binary + completions',
+    note: 'Includes completions',
+  },
+  aqua: {
+    cmd: 'aqua g -i HMarzban/macup',
+    note: 'aqua registry',
+  },
+  mise: {
+    cmd: 'mise use -g aqua:HMarzban/macup',
+    note: 'Via aqua',
   },
   go: {
     cmd: 'go install github.com/HMarzban/macup/cmd/macup@latest',
-    note: 'Requires Go 1.26+',
+    note: 'Go 1.26+ · Unpinned source build',
   },
   source: {
-    cmd: 'git clone https://github.com/HMarzban/macup.git && cd macup && make install',
-    note: 'Atomic install to ~/.local/bin',
+    cmd: 'git clone --depth 1 --branch v6.3.0 https://github.com/HMarzban/macup.git && cd macup && make install',
+    note: 'Installs to ~/.local/bin',
   },
 };
 
-const PILLAR_ORDER = ['providers', 'net', 'corp', 'tui'];
+const PILLAR_ORDER = ['security', 'plan', 'fleet', 'reliability'];
 
 const RELEASE_PILLARS = {
-  providers: {
-    summary: '22 core providers and 43 auto-detected ecosystems. Optional tools activate only when installed.',
-    before: 'Running separate commands for Python, Node, JVM, Ruby, Kubernetes, and editor tools.',
-    now: 'One run auto-detects 43 extra ecosystems via fast file checks, grouped into safe-anytime, idle-only, and manual-only tiers.',
+  security: {
+    summary: 'Highlights urgent security fixes in Attention and loads Sparkle or GitHub release notes on demand.',
+    before: 'Security fixes looked the same as routine updates, and reading changelogs meant leaving the terminal.',
+    now: 'Attention surfaces macOS KEVs and high/critical Homebrew CVEs, and pressing n fetches release notes on demand.',
     bullets: [
-      { lead: 'New ecosystems:', parts: [' JS/Node, Python, JVM, Ruby, .NET, Elixir, Haskell, Julia, OCaml, Lean, Zig, Cloud/K8s, Kiro, Positron & Claude Code without Homebrew.'] },
-      { lead: 'Autopilot tiers:', parts: [' ', { code: '12 safe-anytime' }, ', ', { code: '29 idle-only' }, ', and ', { code: '24 manual-only' }, ' steps, with a 15-minute step timeout in Autopilot.'] },
-      { lead: 'Provider list:', parts: [' Run ', { code: 'macup providers' }, ' to list all tools and tiers, or ', { code: '--active' }, ' for installed tools only.'] },
+      { lead: 'Security priority triage:', parts: [' Flags actively exploited macOS issues (Apple SOFA v2) and high or critical Homebrew formula fixes across Attention and ', { code: 'status --json' }, '.'] },
+      { lead: 'On-demand release notes:', parts: [' Press ', { code: 'n' }, ' in Changes, Attention, or Apps to read Sparkle or GitHub release notes cached for 24 hours (zero overhead on normal runs).'] },
+      { lead: 'Full control:', parts: [' Set ', { code: 'check_security_advisories = false' }, ' to disable advisory lookups; a known update still exits ', { code: '10' }, ' if a feed is unreachable.'] },
     ],
-    tryCmd: 'macup providers --active',
-    docsHref: './docs/#ecosystems',
-    docsLabel: 'View all 65 providers',
+    tryCmd: 'macup check && macup plan',
+    docsHref: './docs/#advisories',
+    docsLabel: 'Read advisory guide',
   },
-  net: {
-    summary: 'Handles Wi-Fi drops, Personal Hotspot switches, VPN changes, and captive portals during a run.',
-    before: 'Connection drops aborted parallel downloads, timed out each lane separately, and could quarantine healthy packages.',
-    now: 'A shared monitor pauses and resumes lanes together, retries temporary network errors, and retries dropped steps with R.',
+  plan: {
+    summary: 'Ranks cached updates by urgency and adds non-interactive starter configuration setup.',
+    before: 'Picking what to update first meant scanning each tab manually, and first-run setup always prompted interactively.',
+    now: 'macup plan orders security fixes, review items, and routine patches with risk, impact, and rollback notes.',
     bullets: [
-      { lead: 'Fast offline check:', parts: [' Detects offline routes in ~2ms with zero privacy prompts and pauses lanes together (45s interactive, 15s Autopilot).'] },
-      { lead: 'Selective retries:', parts: [' Retries temporary Brew and toolchain network drops; never retries auth, 403/404, captive-portal, checksum, or TLS errors.'] },
-      { lead: 'Report recovery:', parts: [' Tags dropped steps with ', { code: 'net' }, ' and retries them with ', { code: 'R' }, ' (skipping security rollbacks and open apps).'] },
+      { lead: 'Ranked update plan:', parts: [' Run ', { code: 'macup plan' }, ' (or ', { code: '--json' }, ' / ', { code: '--plain' }, ') to inspect priority, risk, impact, and rollback requirements before upgrading.'] },
+      { lead: 'Quick setup:', parts: [' Run ', { code: 'macup init --quick' }, ' (or ', { code: '--dry-run' }, ') to create a missing starter config without touching existing settings or schedules.'] },
+      { lead: 'Status recommendations:', parts: [' ', { code: 'macup status --json' }, ' keeps schema version 2 and adds ', { code: 'recommendations' }, ', ', { code: 'age_warning' }, ', and security counts.'] },
     ],
-    tryCmd: 'macup check --exit-code',
-    docsHref: './docs/#tui',
-    docsLabel: 'View recovery shortcuts',
+    tryCmd: 'macup init --quick --dry-run',
+    docsHref: './docs/#plan',
+    docsLabel: 'Quick setup & plan',
   },
-  corp: {
-    summary: 'Supports corporate TLS proxies, Proxy Auto-Config (PAC) scripts, MDM-managed apps, and isolated working folders.',
-    before: 'Corporate proxies broke TLS checks, saving settings cleared corporate LaunchAgent variables, and repo shims could shadow tools.',
-    now: 'Trusts SSL_CERT_FILE alongside macOS certificates, reads live system proxies and PAC URLs in doctor, and runs updaters in a private folder.',
+  fleet: {
+    summary: 'Adds an opt-in foreground menu bar view, shared [team] limits, and offline fleet policy reports.',
+    before: 'Checking cached status from the menu bar required external bar scripts, and teams had no offline policy summary.',
+    now: 'macup menubar shows cached counts with Terminal actions, and macup fleet evaluates local reports offline.',
     bullets: [
-      { lead: 'Corporate TLS & safe requests:', parts: [' Trusts your ', { code: 'SSL_CERT_FILE' }, ' certificate bundle and blocks redirects to local or private network addresses.'] },
-      { lead: 'Owner-only LaunchAgent:', parts: [' Keeps corporate environment variables across saves, stores no tokens or temporary proxy URLs, and reads live macOS proxies.'] },
-      { lead: 'Isolated folder & redaction:', parts: [' Built-in updaters and retries run in a private empty folder (never your repo) and redact secrets before trimming output.'] },
+      { lead: 'Foreground menu bar:', parts: [' Run ', { code: 'macup menubar' }, ' in a desktop session to read cached status every minute without installing a login item (', { code: '--plain' }, ' / ', { code: '--json' }, ' for one snapshot).'] },
+      { lead: 'Shared [team] policy:', parts: [' Set ', { code: 'prefetch_only = true' }, ', ', { code: 'max_check_age_hours' }, ', and ', { code: 'max_security_findings' }, ' in ', { code: 'config.toml' }, ' to cap scheduled work.'] },
+      { lead: 'Offline fleet summary:', parts: [' Collect ', { code: 'macup fleet report <alias> --json' }, ' files and pipe them into ', { code: 'macup fleet summary --exit-code' }, ' (zero uploads, omits hostnames and package names).'] },
     ],
-    tryCmd: 'macup doctor',
-    docsHref: './docs/#corporate',
-    docsLabel: 'Work Macs & 13 checks',
+    tryCmd: 'macup menubar --plain',
+    docsHref: './docs/#fleet',
+    docsLabel: 'Menu bar & fleet docs',
   },
-  tui: {
-    summary: 'Group aliases, live step filtering, clickable macOS notifications, and smarter open-app adoption.',
-    before: 'Alerts showed a generic script icon with no click action, disabled casks stayed selectable, and open apps looped on Tab 6 adopt.',
-    now: 'macup.app alerts open your terminal on click, disabled casks are filtered out, and Tab 6/3 offer verified quit, update & reopen.',
+  reliability: {
+    summary: 'Hardens rollback recovery, shared Homebrew eligibility rules, cache safety, and aqua/mise installation.',
+    before: 'Interrupted restores and edge-case Homebrew states could diverge between interactive checks and Autopilot.',
+    now: 'Interactive checks, background downloads, and rollbacks share unified eligibility, staged recovery, and strict file checks.',
     bullets: [
-      { lead: 'Group aliases & filter:', parts: [' Target ', { code: 'python' }, ', ', { code: 'go' }, ', ', { code: 'node' }, ', ', { code: 'k8s' }, ', ', { code: 'jvm' }, ', ', { code: 'ruby' }, ', or ', { code: 'editors' }, ' with ', { code: '--only' }, ', plus live ', { code: '/' }, ' filtering in ', { code: 'macup -i' }, '.'] },
-      { lead: 'Native macOS alerts:', parts: [' Shows the ', { code: 'macup' }, ' icon, 3-line package summary, and clicks straight to ', { code: 'macup://attention' }, ' or ', { code: 'macup://rollback' }, ' (', { code: 'macup notify --test' }, ').'] },
-      { lead: 'App adoption & dry-run retries:', parts: [' Verifies Bundle ID and target name upfront, excludes disabled and ', { code: '.pkg' }, '-only casks, shows per-app outcomes with zero-popup quit & reopen (', { code: 'u' }, '/', { code: 'y' }, '), and keeps dry-run ', { code: 'r' }, '/', { code: 'R' }, ' retries read-only.'] },
+      { lead: 'Staged rollback safety:', parts: [' Restores stage app and Homebrew metadata together, check the saved target path, report pin failures, and keep failed backups for retry.'] },
+      { lead: 'Unified eligibility & caches:', parts: [' Feed downloads validate destinations with compressed/expanded size caps, cached files reject links, and downgrades require manual review.'] },
+      { lead: 'More install options:', parts: [' Install directly via ', { code: 'aqua g -i HMarzban/macup' }, ' or ', { code: 'mise use -g aqua:HMarzban/macup' }, ' alongside Homebrew.'] },
     ],
-    tryCmd: 'macup notify --test',
-    docsHref: './docs/#tui',
-    docsLabel: 'Explore TUI & CLI',
+    tryCmd: 'macup rollback --list',
+    docsHref: './docs/#rollback',
+    docsLabel: 'Rollback & safety guide',
   },
 };
 
@@ -458,7 +474,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === 'ArrowLeft') stepView(-1);
 });
 
-/* 6b. Interactive v6.2.0 Release Spotlight & Productivity Impact Dialog */
+/* 6b. Interactive v6.3.0 Release Spotlight & Productivity Impact Dialog */
 const releaseDialog = document.getElementById('release-dialog');
 const releaseClose = document.getElementById('release-close');
 const releaseTriggers = Array.from(document.querySelectorAll('[data-open-release]'));
@@ -478,7 +494,7 @@ const relLive = document.getElementById('rel-live');
 const relGrab = document.getElementById('rel-grab');
 const relHead = document.getElementById('rel-head');
 
-let activePillar = 'providers';
+let activePillar = 'security';
 let pillarSwapTimer = 0;
 let relTryTimer = 0;
 let relUpgradeTimer = 0;
@@ -551,7 +567,7 @@ function createCheckIcon() {
 }
 
 function renderPillarContent(pillarKey) {
-  const spec = RELEASE_PILLARS[pillarKey] || RELEASE_PILLARS.providers;
+  const spec = RELEASE_PILLARS[pillarKey] || RELEASE_PILLARS.security;
   if (relSummary) relSummary.textContent = spec.summary;
   if (relBefore) relBefore.textContent = spec.before;
   if (relNow) relNow.textContent = spec.now;

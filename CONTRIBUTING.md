@@ -16,6 +16,24 @@ make test
 make build
 ```
 
+## Release checks on a test Mac
+
+Use a disposable macOS account with its own test packages. Keep a copy of the v6.2 configuration and state for comparison. Record the build, macOS version, architecture, times and observed results.
+
+1. Build on the latest Go 1.26 patch. Run the checks in [AGENTS.md](AGENTS.md), including the race suite with loopback networking and the vulnerability scan with an online database.
+2. Start from a v6.2 configuration that includes a snooze, a quarantine and a disabled notification preference. Confirm `macup init --quick` leaves them intact. Compare `macup status --json`, `macup plan` and the report before and after a full check.
+3. In a logged-in desktop session, launch `macup menubar`. Exercise refresh, plan, check, report, Autopilot, rollback history and quit. Confirm each Terminal action opens only the selected command. Use `macup notify --test` to verify delivery and the click destination.
+4. Observe the test schedule for 48–72 hours. Include sleep and wake, an offline interval, a restricted prefetch window and a disabled schedule. Check history for duplicate work, lost snoozes, unexpected installs or repeated notifications. Remove the test schedule when finished.
+5. On disposable packages only, interrupt an upgrade and retry an offline restore. Check both the installed version and Homebrew records. Confirm that cleanup leaves failed recovery data available.
+6. Compare a representative full check and an idle scheduled run with v6.2 on the same machine. Record elapsed time, peak memory, CPU use and disk space retained by backups.
+7. Inspect the hosted CodeQL extraction log for Go type errors. Confirm the macOS packages were analyzed before approving the release.
+
+The accelerated schedule test covers state transitions. Real scheduling, application launch and notification delivery require the desktop checks above.
+
+### Repeatable packaging
+
+Use the Go and GoReleaser versions pinned in the release workflow. In a disposable checkout, generate the three completion files as the workflow does. Run `goreleaser release --snapshot --skip=publish --parallelism 1` twice in separate clean output directories and compare the archive hashes. Serial builds keep the universal binary's architecture order stable. The archive uses the commit time for the binary, documentation and completions. Compare the same revision, build settings and toolchain on both runs.
+
 ## Guidelines
 
 See [AGENTS.md](AGENTS.md) for the complete architecture map, non-negotiable engineering invariants, and Section 6 recurring review lenses, [CONTEXT.md](CONTEXT.md) for the canonical domain glossary, and [SECURITY.md](SECURITY.md) for our OWASP hardening, TCC-free guard, rollback, and redaction policy.
@@ -29,9 +47,10 @@ See [AGENTS.md](AGENTS.md) for the complete architecture map, non-negotiable eng
 
 ## Key Package Layout
 
-- `cmd/macup/`: Thin CLI & TUI host adapters — `main.go`, `cli.go`, `exec_actions.go`, `exec_actions_adopt.go`, `daemon.go`, `autopilot.go`, `rollback.go`, `doctor.go`, `status.go`, `settings.go`, `commands_apps.go`, `commands_info.go`, `notify_open.go`, `help.go` (+ `preflight_test.go`, `cli_providers_test.go`, `ecosystems_catalog_test.go`, `cask_reliability_test.go`, `pin_safety_test.go`, `v61_test.go`, `v63_test.go`)
-- `internal/state/`: Go 1.26 `os.Root` safe I/O (`safefile.go`), strict URL/IP validation (`security.go`), pure transient/network error classifier (`neterr.go`), `store.go`, `types.go`, `pending.go`, `snapshot.go`, `rules.go`, `daemon_state.go`, `releasenotes.go`, `risk.go`, `semver.go` (+ `safefile_test.go`, `url_test.go`, `neterr_test.go`)
-- `internal/triage/`: Pure zero-I/O 7-bit-ASCII triage & projection engine (`triage.go`, `from_run.go`, `pending.go`, `triage_test.go`, `pending_compat_test.go`) — imports ONLY `internal/state` + stdlib
+- `cmd/macup/`: Thin CLI & TUI host adapters — `main.go`, `cli.go`, `init.go`, `plan.go`, `menubar.go`, `menubar.js`, `fleet.go`, `exec_actions.go`, `exec_actions_adopt.go`, `daemon.go`, `autopilot.go`, `rollback.go`, `doctor.go`, `status.go`, `settings.go`, `commands_apps.go`, `commands_info.go`, `notify_open.go`, `help.go` (+ `preflight_test.go`, `cli_providers_test.go`, `ecosystems_catalog_test.go`, `cask_reliability_test.go`, `pin_safety_test.go`, `menubar_test.go`, `fleet_test.go`, `integrations_test.go`, `upgrade_compat_test.go`, `v61_test.go`, `v63_test.go`)
+- `internal/config/`: TOML config loader, defaults, env overrides, section-aware atomic TOML writers, and `[team]` policy (`config.go`, `team.go`, `toml_edit.go` + `config_test.go`, `team_test.go`)
+- `internal/state/`: Go 1.26 `os.Root` safe I/O (`safefile.go`), strict URL/IP validation (`security.go`), pure transient/network error classifier (`neterr.go`), `store.go`, `types.go`, `pending.go`, `snapshot.go`, `rules.go`, `daemon_state.go`, `releasenotes.go`, `risk.go`, `semver.go` (+ `safefile_test.go`, `url_test.go`, `neterr_test.go`, `operational_test.go`)
+- `internal/triage/`: Pure zero-I/O 7-bit-ASCII triage & projection engine (`triage.go`, `from_run.go`, `pending.go`, `recommend.go`, `triage_test.go`, `pending_compat_test.go`, `recommend_test.go`) — imports ONLY `internal/state` + stdlib
 - `internal/plist/`: Pure-Go binary (`bplist00`) + XML plist parser with recursion/DAG caps (+ `fuzz_test.go`)
 - `internal/runner/`: Subprocess runner (`runner.go`), `FeedClient` HTTP+ETag cache (`httpcache.go`), `netroute.go`, corporate CA + proxy-aware SSRF client (`tls.go`), `redact.go`, `hooks.go`, `sudo.go` (+ `httpcache_test.go`, `security_test.go`, `tls_test.go`, `netroute_test.go`)
 - `internal/engine/`: `dag.go`, `shared_state.go`, `step_context.go`, `schedule.go`, `retry.go`, `network_gate.go` (+ `wait_formulae_test.go`, `step_context_test.go`, `retry_test.go`, `network_gate_test.go`)

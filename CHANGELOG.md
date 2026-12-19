@@ -4,26 +4,40 @@ All notable changes to `macup` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [6.3.0] - 2026-12-19
 
 ### Added
 
-- **Security Priority Triage (`brew vulns` + Apple SOFA v2):** Scans outdated core Homebrew formulae with `brew vulns --fix-available --json` and checks the local macOS release train against the ETag-cached Apple SOFA v2 security feed (4-hour cache with 7-day offline fallback; disable via `check_security_advisories = false` or `MACUP_CHECK_SECURITY=0`). Floats actively exploited macOS KEVs and actionable `HIGH`/`CRITICAL` formula CVEs to the top of Tab 3 (`Attention`), escalates Masthead/KPI/Tab badges, marks patched formula CVEs with a `CVE fix` badge in Tab 2 (`Changes`), escalates critical alerts and prompt badges (`↑N!`), adds additive `counts.security_high`, `counts.macos_kev`, `counts.macos_cves`, and conditional `security` fields to `macup status --json` (`schema_version: 2`), respects `[z]` snooze rules (including per-version snoozing for MDM-hidden macOS KEV advisories), and clears patched CVEs immediately from saved state when upgraded via `[u]`.
-- **On-Demand Pre-Update Release Notes (`n` Modal):** Press `n` on Tab 2 (`Changes`), Tab 3 (`Attention`), or Tab 6 (`Apps`) to fetch and read sanitized release notes in a read-only overlay modal (`0 ms` overhead during normal `macup` and `macup check` runs). Resolves Sparkle release-notes links and appcasts, GitHub `releases.atom` feeds (no 60 req/hr REST API rate limit, matching the exact `(old, new]` version range), and clean browser fallback links (`[o]` open, `[y]` copy URL, `[r]` retry) with a 24-hour ETag disk cache, cancellable fetches on `Esc`, and full mouse-wheel/keyboard scrolling.
-- **Official `aqua` & `mise` Registry Distribution:** Added `HMarzban/macup` to `aquaproj/aqua-registry` (`#65432`), enabling universal macOS installs via `aqua g -i HMarzban/macup` and `mise use -g aqua:HMarzban/macup` with checksum verification alongside Homebrew and `go install`, and updated `README.md`, `/docs/`, `docs/llms.txt`, and `AGENTS.md`.
-- **Domain Glossary & Expanded Fault-Injection Tests:** Added `CONTEXT.md` documenting canonical terminology and behavioral boundaries across CLI, TUI, and background Autopilot, plus deterministic 3-phase disk-full (`ENOSPC`) fault-injection, package transaction, classifier parity, Autopilot tick coordinator, and TUI overlay/action-plan test suites.
+- `macup init --quick` creates a missing starter configuration without prompts. Add `--dry-run` to preview the change.
+- `macup plan` ranks cached updates and explains their risk, impact, and rollback requirements. The Attention tab shows guidance for individual updates. `macup status --json` includes recommendations.
+- `macup menubar` shows the cached update count and opens the plan, a new check, the latest report, Autopilot, or rollback history.
+- A shared `[team]` configuration can limit Autopilot to prefetch or off. `macup fleet report` and `macup fleet summary` check local policy and combine reports offline.
+- Attention highlights actively exploited macOS issues and high or critical Homebrew formula fixes. The same counts appear in `macup status --json`. Set `check_security_advisories = false` to disable advisory lookups.
+- Press `n` in Changes, Attention, or Apps to load release notes from Sparkle or GitHub. Notes are fetched on demand and cached for 24 hours.
+- Install through aqua or mise with `aqua g -i HMarzban/macup` or `mise use -g aqua:HMarzban/macup`.
 
 ### Changed
 
-- **Unified Core Engine Architecture:** Consolidated macOS app/process lifecycle management, HTTP feed caching and safe file persistence, pending-update and security triage (keeping interactive reports, static/Markdown exports, `macup status`, `check --exit-code`, and macOS notifications in sync from one projection), Homebrew package transactions, outdated-package classification, background Autopilot tick coordination, and interactive report overlays and action planning into single authoritative engines across CLI, TUI, and background daemon paths with zero new third-party dependencies.
+- Interactive checks, background downloads, and upgrades use the same Homebrew eligibility rules. A version downgrade requires manual review.
+- The report, status, notifications, and scripted checks share pending update and snooze rules. A known update still returns exit code 10 if an advisory lookup fails.
+- Plans respect saved update preferences. Editing a rule in an older report preserves newer policies and snoozes. Shell greetings preserve quarantine records.
 
 ### Security
 
-- **Hardened Feed, Stream, Filesystem & Sanitization Guards:** Added isolated stdout/stderr streaming caps for `brew vulns`; unified strict external URL and public-IP validation (blocking numeric/octal/hex/shorthand IPv4, non-ASCII/fullwidth hosts, dotless hosts, IPv6 zone IDs, and special-use/NAT64/documentation prefixes); enforced two-layer compressed/uncompressed HTTP response size limits; upgraded local cache and state persistence to root-pinned atomic writes (`0600`, `O_NOFOLLOW`, `O_NONBLOCK` regular-file checks, and fail-closed file locking); enforced strict read-only cache mode for `macup check --exit-code`; added Fast User Switching detection so another logged-in macOS user's running app is never overwritten; expanded case-insensitive macOS privacy-folder exclusions (`Downloads`, `Desktop`, `Documents`, `CloudStorage`, `Calendars`, `Mail`, `Messages`, `Reminders`, `Safari`); closed remaining terminal/Markdown control-sequence and Bidi sanitization leaks; hardened TUI pin actions with a strict package/app kind allowlist; and added Go native fuzz targets for HTML, Atom XML, GitHub URLs, and external URL validation.
+- Feed downloads validate destinations and limit both compressed and expanded data. Cached files reject links and non-regular files.
+- Forced adoption and same-app migrations stop if macup cannot check running processes or back up the app. Both verify the replacement before accepting it.
+- Reports filter terminal control sequences and escape Markdown. Blocked or advisory-only items no longer offer invalid actions.
 
 ### Fixed
 
-- Fixed `Ctrl+C` during Homebrew upgrades, verification, manual rollbacks, or same-app cask migrations risking false quarantines or aborted restores; added APFS Copy-on-Write backup and post-install signature verification to `macup adopt --force`; fixed same-app migrations partially uninstalling bundles without restoring backups; protected tap-qualified formulae and intact failed rollback snapshots from premature cleanup; ensured `daemon --explain`, background prefetch, and upgrades enforce identical macOS-version, Bundle ID, MDM, and self-update guards; prevented evicted staged casks from re-staging on the same Autopilot tick; fixed version-specific snoozes sticking in `macup status` and notifications, MDM-hidden macOS KEV advisories being omitted from plain/Markdown reports, Bundle ID mismatches leaking into pending counts, TUI rollbacks losing auto-snoozes on subsequent rule edits, and dead/invalid key actions on blocked or advisory-only Attention items.
+- Rollback checks that the selected snapshot is still available and refuses to replace a different app at the saved path. If a restore succeeds but Homebrew cannot pin the version, macup reports the pin failure.
+- Autopilot checks quiet hours when sending a notification. Cancelled scans preserve previous findings. Failed cache writes trigger a retry without marking the scan complete.
+- Security reports exclude fixes that require a later release than the offered update. Cached results respect Command Line Tools snoozes.
+- Rollback stages the app and its Homebrew metadata together. If a restore fails after an interruption, macup reports the failure and keeps the backup for retry.
+- A failed or interrupted Homebrew upgrade keeps its backup when the result is uncertain. Cancelling verification does not count toward quarantine.
+- A dry run cannot enable scheduled updates. Autopilot respects disabled schedules and stops if rules or quarantine records are unreadable. Ordinary runs pause if free space is zero or unknown.
+- Menus and notifications flag incomplete checks. Opening two menu actions in quick succession preserves both commands. Older fleet reports need a new check to confirm security coverage.
+- Updating a cask preserves warnings for a formula with the same name. Cleanup skips staged packages and protects failed rollbacks past their normal expiry.
 
 ---
 
