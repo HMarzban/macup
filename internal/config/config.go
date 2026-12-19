@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	Version   = "6.2.0"
+	Version   = "6.3.0"
 	Commit    = "dev"
 	BuildDate = ""
 )
@@ -77,28 +77,29 @@ type CustomStep struct {
 // Config holds all macup settings, loaded from TOML with env-var overrides.
 type Config struct {
 	// Policies
-	NodeChannel            string `toml:"node_channel"`  // lts | current
-	NvmPruneOld            bool   `toml:"nvm_prune_old"` // prune superseded patch versions within kept majors
-	GreedyCasks            string `toml:"greedy_casks"`  // auto-updates | all | none
-	UpdateRust             bool   `toml:"update_rust"`
-	UpdateUVTools          bool   `toml:"update_uv_tools"`
-	UpdatePipx             bool   `toml:"update_pipx"`
-	UpdateBun              bool   `toml:"update_bun"`
-	UpdateGoTools          bool   `toml:"update_go_tools"`
-	UpdateOMZ              bool   `toml:"update_omz"`
-	UpdateEditorExtensions bool   `toml:"update_editor_extensions"`
-	UpdateMAS              bool   `toml:"update_mas"`
-	UpdateMASXcode         bool   `toml:"update_mas_xcode"`
-	UpdateMacPorts         bool   `toml:"update_macports"` // opt-in: MacPorts (/opt/local/bin/port, interactive sudo only)
-	ReportMacOS            bool   `toml:"report_macos"`
-	InstallMacOSCLT        bool   `toml:"install_macos_clt"` // opt-in rebootless Xcode CLT install (interactive only)
-	AuditUnmanagedApps     bool   `toml:"audit_unmanaged_apps"`
-	CheckSparkleUpdates    bool   `toml:"check_sparkle_updates"`
-	AutoDiscoverEcosystems bool   `toml:"auto_discover_ecosystems"`
-	SkipDocker             bool   `toml:"skip_docker"`
-	ContainerFilter        string `toml:"container_filter"` // optional Docker container name filter to verify running
-	SupabaseFilter         string `toml:"supabase_filter"`  // legacy alias for container_filter
-	ExpectedContainers     int    `toml:"expected_containers"`
+	NodeChannel             string `toml:"node_channel"`  // lts | current
+	NvmPruneOld             bool   `toml:"nvm_prune_old"` // prune superseded patch versions within kept majors
+	GreedyCasks             string `toml:"greedy_casks"`  // auto-updates | all | none
+	UpdateRust              bool   `toml:"update_rust"`
+	UpdateUVTools           bool   `toml:"update_uv_tools"`
+	UpdatePipx              bool   `toml:"update_pipx"`
+	UpdateBun               bool   `toml:"update_bun"`
+	UpdateGoTools           bool   `toml:"update_go_tools"`
+	UpdateOMZ               bool   `toml:"update_omz"`
+	UpdateEditorExtensions  bool   `toml:"update_editor_extensions"`
+	UpdateMAS               bool   `toml:"update_mas"`
+	UpdateMASXcode          bool   `toml:"update_mas_xcode"`
+	UpdateMacPorts          bool   `toml:"update_macports"` // opt-in: MacPorts (/opt/local/bin/port, interactive sudo only)
+	ReportMacOS             bool   `toml:"report_macos"`
+	InstallMacOSCLT         bool   `toml:"install_macos_clt"` // opt-in rebootless Xcode CLT install (interactive only)
+	AuditUnmanagedApps      bool   `toml:"audit_unmanaged_apps"`
+	CheckSparkleUpdates     bool   `toml:"check_sparkle_updates"`
+	CheckSecurityAdvisories bool   `toml:"check_security_advisories"`
+	AutoDiscoverEcosystems  bool   `toml:"auto_discover_ecosystems"`
+	SkipDocker              bool   `toml:"skip_docker"`
+	ContainerFilter         string `toml:"container_filter"` // optional Docker container name filter to verify running
+	SupabaseFilter          string `toml:"supabase_filter"`  // legacy alias for container_filter
+	ExpectedContainers      int    `toml:"expected_containers"`
 
 	// Performance & Concurrency
 	FetchJobs         int  `toml:"fetch_jobs"`          // concurrent brew fetch workers (sliding window)
@@ -129,6 +130,7 @@ type Config struct {
 	SnapshotsKeep      int            `toml:"snapshots_keep"`
 	BackupsKeep        int            `toml:"backups_keep"`
 	SparkleTimeoutS    int            `toml:"sparkle_timeout_sec"`
+	Team               TeamPolicy     `toml:"team"`
 	Schedule           ScheduleConfig `toml:"schedule"`
 	Hooks              HooksConfig    `toml:"hooks"`
 
@@ -154,27 +156,28 @@ type Config struct {
 func Default() *Config {
 	home, _ := os.UserHomeDir()
 	return &Config{
-		NodeChannel:            "lts",
-		NvmPruneOld:            false,
-		GreedyCasks:            "auto-updates",
-		UpdateRust:             true,
-		UpdateUVTools:          true,
-		UpdatePipx:             true,
-		UpdateBun:              true,
-		UpdateGoTools:          true,
-		UpdateOMZ:              true,
-		UpdateEditorExtensions: true,
-		UpdateMAS:              true,
-		UpdateMASXcode:         false,
-		UpdateMacPorts:         false,
-		ReportMacOS:            true,
-		AuditUnmanagedApps:     true,
-		CheckSparkleUpdates:    true,
-		AutoDiscoverEcosystems: true,
-		SkipDocker:             false,
-		ContainerFilter:        "",
-		SupabaseFilter:         "",
-		ExpectedContainers:     0,
+		NodeChannel:             "lts",
+		NvmPruneOld:             false,
+		GreedyCasks:             "auto-updates",
+		UpdateRust:              true,
+		UpdateUVTools:           true,
+		UpdatePipx:              true,
+		UpdateBun:               true,
+		UpdateGoTools:           true,
+		UpdateOMZ:               true,
+		UpdateEditorExtensions:  true,
+		UpdateMAS:               true,
+		UpdateMASXcode:          false,
+		UpdateMacPorts:          false,
+		ReportMacOS:             true,
+		AuditUnmanagedApps:      true,
+		CheckSparkleUpdates:     true,
+		CheckSecurityAdvisories: true,
+		AutoDiscoverEcosystems:  true,
+		SkipDocker:              false,
+		ContainerFilter:         "",
+		SupabaseFilter:          "",
+		ExpectedContainers:      0,
 
 		FetchJobs:         6,
 		FetchTimeoutSec:   300,
@@ -202,6 +205,7 @@ func Default() *Config {
 		SnapshotsKeep:      15,
 		BackupsKeep:        5,
 		SparkleTimeoutS:    6,
+		Team:               TeamPolicy{MaxCheckAgeHours: 24},
 		Schedule: ScheduleConfig{
 			Mode:                  "prefetch",
 			IntervalHours:         6,
@@ -231,25 +235,57 @@ func Default() *Config {
 	}
 }
 
-// Load reads defaults, overlays ~/.config/macup/config.toml (if present),
-// and applies backwards-compatible environment variable overrides.
-func Load() (*Config, error) {
+// DefaultWithPath resolves MACUP_CONFIG without parsing the selected file.
+// This keeps config path and edit usable when that file needs repair.
+func DefaultWithPath() *Config {
 	cfg := Default()
 	if p := os.Getenv("MACUP_CONFIG"); p != "" {
 		cfg.ConfigPath = expandHome(p)
 	}
-	if _, err := os.Stat(cfg.ConfigPath); err == nil {
+	return cfg
+}
+
+// Load reads defaults, overlays the selected file, and applies env overrides.
+func Load() (*Config, error) {
+	cfg := DefaultWithPath()
+	if info, err := os.Stat(cfg.ConfigPath); err == nil {
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("expected a regular config file")
+		}
 		md, err := toml.DecodeFile(cfg.ConfigPath, cfg)
 		if err != nil {
 			return nil, fmt.Errorf("parse %s: %w", cfg.ConfigPath, err)
+		}
+		for _, key := range md.Undecoded() {
+			if len(key) > 0 && strings.EqualFold(key[0], "team") {
+				return nil, fmt.Errorf("unknown [team] setting %q", key.String())
+			}
+		}
+		// TOML keys are case-sensitive, but the decoder matches struct fields
+		// case-insensitively. Two spellings would make the winning value random.
+		teamKeys := make(map[string]bool)
+		for _, key := range md.Keys() {
+			if len(key) == 0 || !strings.EqualFold(key[0], "team") {
+				continue
+			}
+			name := strings.ToUpper(strings.Join(key, "."))
+			if teamKeys[name] {
+				return nil, fmt.Errorf("ambiguous [team] setting %q", key.String())
+			}
+			teamKeys[name] = true
 		}
 		// Backwards compatibility: honor legacy `notify_on_updates = false` when
 		// `notify_policy` was not explicitly configured in [schedule].
 		if md.IsDefined("schedule", "notify_on_updates") && !md.IsDefined("schedule", "notify_policy") && !cfg.Schedule.NotifyOnUpdates {
 			cfg.Schedule.NotifyPolicy = "off"
 		}
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("cannot read config: %w", err)
 	}
 	cfg.applyEnv()
+	if cfg.Team.MaxCheckAgeHours < 1 || cfg.Team.MaxCheckAgeHours > 8760 || cfg.Team.MaxSecurityFindings < 0 {
+		return nil, fmt.Errorf("invalid [team] policy: max_check_age_hours must be 1-8760 and max_security_findings must be nonnegative")
+	}
 	cfg.normalize()
 	return cfg, nil
 }
@@ -292,6 +328,7 @@ func (c *Config) applyEnv() {
 	envBool("UPDATE_MACPORTS", &c.UpdateMacPorts)
 	envBool("MACUP_UPDATE_MACPORTS", &c.UpdateMacPorts)
 	envBool("REPORT_MACOS", &c.ReportMacOS)
+	envBool("MACUP_CHECK_SECURITY", &c.CheckSecurityAdvisories)
 	envBool("MACUP_INSTALL_CLT", &c.InstallMacOSCLT)
 	envBool("MACUP_DEFER_MAJOR_CASKS", &c.DeferMajorCasks)
 	envBool("MACUP_SKIP_DOCKER", &c.SkipDocker)
@@ -407,7 +444,7 @@ func (c *Config) normalize() {
 		c.SnapshotsKeep = 15
 	}
 
-	c.Schedule.Mode = NormalizeScheduleMode(c.Schedule.Mode)
+	c.Schedule.Mode = c.Team.EffectiveMode(c.Schedule.Mode)
 	if c.Schedule.IntervalHours < 1 {
 		c.Schedule.IntervalHours = 6
 	}

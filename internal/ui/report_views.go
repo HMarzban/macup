@@ -20,20 +20,8 @@ func (m ReportModel) View() string {
 
 	bodyH := m.bodyHeight()
 
-	if m.showArcade {
-		b.WriteString(m.arcade.Render(w, bodyH, m.theme))
-	} else if m.showSettings {
-		b.WriteString(m.settingsMod.RenderOverlay(w, bodyH))
-	} else if m.showAutopilot {
-		b.WriteString(m.autopilotMod.RenderOverlay(w, bodyH))
-	} else if m.showRollback {
-		b.WriteString(m.renderRollbackOverlay(w, bodyH))
-	} else if m.showPalette {
-		b.WriteString(m.renderPaletteOverlay(w, bodyH))
-	} else if m.showDoctor {
-		b.WriteString(m.renderDoctorOverlay(w, bodyH))
-	} else if m.showHelp {
-		b.WriteString(m.renderHelpOverlay(w, bodyH))
+	if ovBody, ok := m.renderActiveOverlay(w, bodyH); ok {
+		b.WriteString(ovBody)
 	} else {
 		var body string
 		switch m.activeTab {
@@ -78,11 +66,13 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 	var blocks []string
 	blocks = append(blocks, RenderKPIStripOnly(m.rec, m.digest, w, m.theme))
 
-	allClean := m.digest.TotalChanges == 0 && m.digest.UnresolvedAttn == 0 && len(m.rec.Failures) == 0 && !m.rec.DryRun
+	allClean := !m.rec.DryRun && m.rec.SelectedSteps == m.rec.TotalSteps &&
+		m.digest.VerdictStatus == state.StatusOK && m.digest.TotalChanges == 0 && m.digest.SnoozedAttn == 0 &&
+		(len(m.digest.AllCurrent) > 0 || m.digest.HealthMap["Homebrew"] == "0 outdated")
 
 	// Compact 3-row Overview Autopilot Pulse (0 rows when off & manual; merged into All-Clean banner when spotless!).
 	if !allClean {
-		if pulse := RenderAutopilotPulseStrip(m.rec, m.autopilotSnap, m.digest.CachedReadyCount, w, m.theme); pulse != "" {
+		if pulse := RenderAutopilotPulseStrip(m.rec, m.autopilotSnap, m.batchReadyCount(), w, m.theme); pulse != "" {
 			blocks = append(blocks, pulse)
 		}
 	}
@@ -94,8 +84,6 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 		var metaBits []string
 		if hb := m.digest.HealthMap["Homebrew"]; hb != "" {
 			metaBits = append(metaBits, hb)
-		} else {
-			metaBits = append(metaBits, "0 outdated")
 		}
 		if m.rec.DiskAfterKiB > 0 {
 			metaBits = append(metaBits, formatGB(m.rec.DiskAfterKiB)+" free")
@@ -131,7 +119,7 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 		blocks = append(blocks, RenderTitledCard("", "", []string{line}, w, 1, m.theme.BorderOK, m.theme.BorderOKC, m.theme))
 	}
 
-	chgMeta := "nothing to update"
+	chgMeta := "0 applied"
 	if m.digest.TotalChanges > 0 {
 		if m.theme.Mode == ModeColor {
 			chgMeta = m.theme.Dim.Render(pluralStr(m.digest.TotalChanges, "update", "updates")) + "  " + m.theme.Cyan.Render("[2]")
@@ -209,10 +197,7 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 	viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
 
 	if m.digest.TotalChanges == 0 {
-		var lines []string
-		g, gs := m.theme.StatusGlyph(state.StatusOK)
-		lines = append(lines, gs.Render(g)+" "+m.theme.Green.Render("Every checked tool was already on its latest version."))
-		lines = append(lines, "")
+		lines := []string{m.theme.Dim.Render(emptyChangesText(m.rec.DryRun)), ""}
 		if len(m.digest.AllCurrent) > 0 {
 			lines = append(lines, m.theme.LaneHdr.Render(IconPrefix(ic.Shield, "VERIFIED CURRENT VERSIONS")))
 			cols := 1
@@ -260,9 +245,15 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 			if r.stepID != "" {
 				tag = m.theme.Subtle.Render(r.stepID)
 			}
-			// Max 1 soft inline tag per row: MAJOR takes priority, else explicit auto/manual policy.
+			// Max 1 soft inline tag per row: SecurityFix > MAJOR > explicit auto/manual policy.
 			rowTag := ""
-			if r.change.MajorBump {
+			if r.change.SecurityFix {
+				if ascii {
+					rowTag = " [CVE fix]"
+				} else {
+					rowTag = " " + m.theme.RenderPill("CVE fix", m.theme.PillSoftOK)
+				}
+			} else if r.change.MajorBump {
 				if ascii {
 					rowTag = " [MAJOR]"
 				} else {
@@ -441,7 +432,7 @@ func (m ReportModel) renderStepsTab(w, bodyH int) string {
 		core := fmt.Sprintf("%s %s %s %s%s %s",
 			gs.Render(g),
 			prefixCol,
-			m.theme.Bold.Render(PadRightRunes(s.ShortName, 19, ascii)),
+			m.theme.Bold.Render(PadRightRunes(SanitizeText(s.ShortName, ascii), 19, ascii)),
 			ColorizeArrows(PadRightRunes(SanitizeText(s.Summary, ascii), sumW, ascii), m.theme, sumSty),
 			miniWF,
 			m.theme.Dim.Render(fmt.Sprintf("%6s", durTxt)),

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,11 +89,35 @@ func TestBrewCleanupPreservesRollbackKegsAndSafeModeSkips(t *testing.T) {
 
 func TestSafeModeFormulaKindCalVerAndRollbackHook(t *testing.T) {
 	tmp := t.TempDir()
-	brew := &BrewEnv{Bin: "/fake/brew", Prefix: filepath.Join(tmp, "brew")}
+	brewPrefix := filepath.Join(tmp, "brew")
+	brew := &BrewEnv{Bin: "/fake/brew", Prefix: brewPrefix}
 	cfg := testIsolatedConfig(t)
+	cfg.StateDir = filepath.Join(tmp, "state")
+	cfg.LogDir = filepath.Join(tmp, "logs")
 	cfg.BatchBrewFormulae = true
 	cfg.Schedule.AutoApplyMajor = false
 	cfg.Schedule.RollbackRetentionDays = 7
+	st := state.NewStore(cfg.StateDir, cfg.LogDir, 10, 10)
+
+	// Seed old + new Cellar kegs so TxManager captures rollback intents and runs VerifyFormula.
+	for _, dir := range []string{
+		filepath.Join(brewPrefix, "Cellar", "yt-dlp", "2026.11.18"),
+		filepath.Join(brewPrefix, "Cellar", "yt-dlp", "2027.01.05", "bin"),
+		filepath.Join(brewPrefix, "Cellar", "jq", "1.7.1"),
+		filepath.Join(brewPrefix, "Cellar", "jq", "1.7.2", "bin"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bin := range []string{
+		filepath.Join(brewPrefix, "Cellar", "yt-dlp", "2027.01.05", "bin", "yt-dlp"),
+		filepath.Join(brewPrefix, "Cellar", "jq", "1.7.2", "bin", "jq"),
+	} {
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	outdatedJSON := `{
 		"formulae": [
@@ -116,6 +139,9 @@ func TestSafeModeFormulaKindCalVerAndRollbackHook(t *testing.T) {
 			upgradeEnv = append(upgradeEnv, spec.Env...)
 		}
 		mu.Unlock()
+		if filepath.Base(spec.Name) == "jq" && len(spec.Args) == 1 && spec.Args[0] == "--version" {
+			return runner.Result{ExitCode: 134, Output: "dyld: Library not loaded: /opt/homebrew/lib/libonig.5.dylib"}
+		}
 		if len(spec.Args) >= 1 && spec.Args[0] == "outdated" {
 			return runner.Result{ExitCode: 0, Output: outdatedJSON}
 		}
@@ -123,23 +149,13 @@ func TestSafeModeFormulaKindCalVerAndRollbackHook(t *testing.T) {
 	}}
 
 	shared := engine.NewSharedState()
-	beforeSeen := make(map[string]bool)
 	rec := engine.Execute(context.Background(), engine.Options{
 		Steps:    []*engine.Step{brewUpgradeStep(brew)},
 		SafeMode: true,
 		Shared:   shared,
+		Store:    st,
 		Config:   cfg,
 		Runner:   r,
-		BeforePkgUpgrade: func(_ context.Context, kind, name, oldV, newV string) error {
-			beforeSeen[kind+":"+name] = true
-			return nil
-		},
-		AfterPkgUpgrade: func(_ context.Context, kind, name, oldV, newV string, ok bool) (bool, string) {
-			if name == "jq" {
-				return true, "dyld smoke check failed"
-			}
-			return false, ""
-		},
 	})
 
 	stRec := rec.Steps[0]
@@ -156,8 +172,9 @@ func TestSafeModeFormulaKindCalVerAndRollbackHook(t *testing.T) {
 	}
 
 	// yt-dlp (CalVer 2026.11 -> 2027.01) must NOT be deferred as major bump; it must upgrade!
-	if !beforeSeen["formula:yt-dlp"] || !beforeSeen["formula:jq"] {
-		t.Fatalf("expected BeforePkgUpgrade called for yt-dlp and jq, got %+v", beforeSeen)
+	joinedUpgrades := strings.Join(upgradedCmds, "\n")
+	if !strings.Contains(joinedUpgrades, "yt-dlp") || !strings.Contains(joinedUpgrades, "jq") {
+		t.Fatalf("expected upgrade calls for yt-dlp and jq, got %v", upgradedCmds)
 	}
 	hasNoCleanup := false
 	for _, kv := range upgradeEnv {
@@ -169,7 +186,7 @@ func TestSafeModeFormulaKindCalVerAndRollbackHook(t *testing.T) {
 	if !hasNoCleanup {
 		t.Fatalf("SafeMode brew upgrade MUST pass HOMEBREW_NO_INSTALL_CLEANUP=1; env=%v", upgradeEnv)
 	}
-	// jq rolled back via AfterPkgUpgrade -> recorded in Shared.RolledBack & RunRecord.Autonomous!
+	// jq fails dyld smoke check -> TxManager auto-rolls back into Shared.RolledBack & RunRecord.Autonomous!
 	if rec.Autonomous == nil || len(rec.Autonomous.RolledBack) != 1 || rec.Autonomous.RolledBack[0] != "jq" {
 		t.Fatalf("expected jq in Autonomous.RolledBack, got %+v", rec.Autonomous)
 	}
@@ -204,6 +221,9 @@ func TestPrefetchPlanHandoffReuseAndInvalidation(t *testing.T) {
 	var calls []string
 	r := &ecoMockRunner{allFound: true, runFn: func(spec runner.CmdSpec) runner.Result {
 		calls = append(calls, spec.Name+" "+strings.Join(spec.Args, " "))
+		if len(spec.Args) >= 1 && spec.Args[0] == "upgrade" {
+			_ = os.MkdirAll(filepath.Join(cellar, "jq", "1.7.2"), 0o755)
+		}
 		return runner.Result{ExitCode: 0}
 	}}
 
@@ -405,33 +425,37 @@ func TestSparkleMinOSVersionElectronAndFeedCache(t *testing.T) {
 
 	// FeedCache ETag 304 Not Modified round-trip.
 	hits := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	const feedURL = "https://updates.example.com/appcast.xml"
+	client := feedTestClient(t, feedURL, func(w http.ResponseWriter, r *http.Request) {
 		hits++
 		if r.Header.Get("If-None-Match") == `"v421"` {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
+		if hits > 1 {
+			t.Fatal("missing ETag validator on second feed request")
+		}
 		w.Header().Set("ETag", `"v421"`)
 		_, _ = w.Write(xmlFeed)
-	}))
-	defer srv.Close()
+	})
 
 	fcPath := filepath.Join(t.TempDir(), "feeds.json")
 	fc := LoadFeedCache(fcPath)
-	v1, dl1, ok1 := fetchSparkleLatestCached(context.Background(), srv.Client(), fc, srv.URL, "15.2")
+	feeds := runner.NewFeedClient(runner.FeedClientOptions{HTTPClient: client})
+	v1, dl1, _, ok1 := fetchSparkleLatestCached(context.Background(), feeds, fc, feedURL, "15.2")
 	if !ok1 || v1 != "4.2.1" || dl1 != "https://example.com/compat.zip" || hits != 1 {
 		t.Fatalf("first fetch = (%q, %q, %v) hits=%d", v1, dl1, ok1, hits)
 	}
 	// Fresh TTL hit -> 0 extra HTTP requests!
-	v2, _, ok2 := fetchSparkleLatestCached(context.Background(), srv.Client(), fc, srv.URL, "15.2")
+	v2, _, _, ok2 := fetchSparkleLatestCached(context.Background(), feeds, fc, feedURL, "15.2")
 	if !ok2 || v2 != "4.2.1" || hits != 1 {
 		t.Fatalf("TTL cache hit should not re-fetch; got (%q, %v) hits=%d", v2, ok2, hits)
 	}
 	// Expire CheckedAt -> sends If-None-Match -> server returns 304!
-	e, _ := fc.Get(srv.URL)
+	e, _ := fc.Get(feedURL)
 	e.CheckedAt = time.Now().Add(-2 * time.Hour)
-	fc.Put(srv.URL, e)
-	v3, _, ok3 := fetchSparkleLatestCached(context.Background(), srv.Client(), fc, srv.URL, "15.2")
+	fc.Put(feedURL, e)
+	v3, _, _, ok3 := fetchSparkleLatestCached(context.Background(), feeds, fc, feedURL, "15.2")
 	if !ok3 || v3 != "4.2.1" || hits != 2 {
 		t.Fatalf("304 ETag revalidate failed: got (%q, %v) hits=%d", v3, ok3, hits)
 	}

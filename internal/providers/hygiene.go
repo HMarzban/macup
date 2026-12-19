@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/plist"
 	"github.com/HMarzban/macup/internal/runner"
@@ -517,7 +518,7 @@ func FindBrokenDockApps(homeDir string) []BrokenCaskLink {
 		if !filepath.IsAbs(target) || !strings.HasSuffix(strings.ToLower(target), ".app") {
 			continue
 		}
-		if strings.HasPrefix(target, "/System/") || strings.HasPrefix(target, "/Volumes/") || isTCCProtectedUserPath(target, homeDir) {
+		if strings.HasPrefix(target, "/System/") || strings.HasPrefix(target, "/Volumes/") || automate.IsProtectedUserPath(target, homeDir) {
 			continue
 		}
 		if _, serr := os.Stat(target); os.IsNotExist(serr) {
@@ -535,23 +536,4 @@ func FindBrokenDockApps(homeDir string) []BrokenCaskLink {
 	}
 	sort.Slice(broken, func(i, j int) bool { return strings.ToLower(broken[i].Name) < strings.ToLower(broken[j].Name) })
 	return broken
-}
-
-func isTCCProtectedUserPath(target, homeDir string) bool {
-	if homeDir == "" {
-		return false
-	}
-	for _, rel := range []string{
-		"Desktop",
-		"Documents",
-		"Downloads",
-		filepath.Join("Library", "CloudStorage"),
-		filepath.Join("Library", "Mobile Documents"),
-	} {
-		p := filepath.Join(homeDir, rel)
-		if target == p || strings.HasPrefix(target, p+string(filepath.Separator)) {
-			return true
-		}
-	}
-	return false
 }

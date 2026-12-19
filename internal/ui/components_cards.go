@@ -199,7 +199,7 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 	}
 	ascii := theme.IsASCII()
 	iw := CardInnerWidth(outerW, theme)
-	hasFail := len(rec.Failures) > 0 || rec.Result == "failed" || rec.Result == "interrupted"
+	hasFail := len(rec.Failures) > 0 || rec.Result == "failed" || rec.Result == "interrupted" || d.SecurityAttn > 0
 	bdrStyle := theme.BorderWarn
 	bdrColor := theme.BorderWarnC
 	if hasFail {
@@ -233,6 +233,10 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 				tag = theme.RenderPill("sha256!", theme.PillSoftDanger)
 			case it.Kind == AttnMacOS && it.IsBSI:
 				tag = theme.RenderPill("BSI", theme.PillSoftDanger)
+			case it.HasKEV:
+				tag = theme.RenderPill("KEV", theme.PillSoftDanger)
+			case it.HasHighCVE && it.Kind != AttnMacOS:
+				tag = theme.RenderPill("CVE", theme.PillSoftDanger)
 			case it.ErrorTag == "http 403":
 				tag = theme.RenderPill("http 403", theme.PillSoftWarn)
 			case it.AutoRolledBack:
@@ -243,7 +247,9 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 				tag = theme.RenderPill(it.MinMacOS, theme.PillTag)
 			case it.Kind == AttnDeferred && it.MDMManaged:
 				tag = theme.RenderPill("mdm", theme.PillTag)
-			case it.Kind == AttnDeferred && it.Replacement != "":
+			case it.Blocked:
+				tag = theme.RenderPill("blocked", theme.PillTag)
+			case it.canDirectUpgrade() && it.Replacement != "":
 				tag = theme.RenderPill("m migrate", theme.PillAction)
 			case it.canDirectUpgrade():
 				tag = theme.RenderPill("u upgrade", theme.PillAction)
@@ -271,7 +277,7 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			}
 			stepTag := ""
 			if it.StepName != "" && !strings.HasPrefix(it.Title, it.StepName) {
-				stepTag = theme.Dim.Render(it.StepName) + "  "
+				stepTag = theme.Dim.Render(SanitizeText(it.StepName, ascii)) + "  "
 			}
 			head := gs.Render(g) + "  " + stepTag + ColorizeArrows(SanitizeText(it.Title, ascii), theme, theme.Bold)
 			if lipgloss.Width(head) > leftW {
@@ -362,12 +368,16 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			if u.Version != "" && !strings.Contains(nm, u.Version) {
 				nm += " " + u.Version
 			}
-			ln := "  " + theme.Bold.Render(IconPrefix(theme.Icons.Apple, nm))
+			ln := "  " + theme.Bold.Render(IconPrefix(theme.Icons.Apple, SanitizeText(nm, ascii)))
 			if u.SizeKiB > 0 {
 				ln += "  " + theme.Dim.Render(formatGB(u.SizeKiB))
 			}
 			if u.IsBSI {
 				ln += "  " + theme.RedBold.Render("BSI security")
+			} else if len(u.ActivelyExploitedCVEs) > 0 {
+				ln += "  " + theme.RedBold.Render(fmt.Sprintf("[KEV] %s", pluralStr(len(u.ActivelyExploitedCVEs), "exploited CVE", "exploited CVEs")))
+			} else if u.CVECount > 0 {
+				ln += "  " + theme.Yellow.Render(pluralStr(u.CVECount, "CVE", "CVEs"))
 			} else if u.IsCLT {
 				ln += "  " + theme.Dim.Render("Command Line Tools")
 			} else if u.Restart {
@@ -381,7 +391,7 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 				verRaw := fmt.Sprintf("%s -> %s", sp.Current, sp.Latest)
 				right := ""
 				if sp.HomebrewCask != "" {
-					right = theme.Cyan.Render("[" + sp.HomebrewCask + "]")
+					right = theme.Cyan.Render("[" + SanitizeText(sp.HomebrewCask, ascii) + "]")
 				}
 				maxName := colW - lipgloss.Width(SanitizeText(verRaw, ascii)) - lipgloss.Width(right) - 3
 				if maxName < 8 {
@@ -405,13 +415,14 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 		} else {
 			for _, sp := range st.SparkleUpdates {
 				verTxt := ColorizeArrows(fmt.Sprintf("%s -> %s", sp.Current, sp.Latest), theme, theme.Dim)
-				ln := "  " + theme.Bold.Render(sp.AppName) + "  " + verTxt
+				ln := "  " + theme.Bold.Render(SanitizeText(sp.AppName, ascii)) + "  " + verTxt
 				if sp.HomebrewCask != "" {
-					hint := fmt.Sprintf("  (adopt: macup adopt --force %s)", sp.HomebrewCask)
+					safeCask := SanitizeText(sp.HomebrewCask, ascii)
+					hint := fmt.Sprintf("  (adopt: macup adopt --force %s)", safeCask)
 					if lipgloss.Width(ln)+len(hint) <= iw {
 						ln += theme.Dim.Render(hint)
 					} else {
-						tag := theme.Cyan.Render("[" + sp.HomebrewCask + "]")
+						tag := theme.Cyan.Render("[" + safeCask + "]")
 						if lipgloss.Width(ln)+lipgloss.Width(tag)+2 <= iw {
 							ln = FitLineLeftRight(ln, tag, iw)
 						}
@@ -437,8 +448,13 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			if dc.Cached && dc.MinMacOS == "" {
 				reason += " · cached"
 			}
-			body = append(body, gs.Render(g)+" "+theme.Bold.Render("Deferred")+"  "+theme.Bold.Render(lbl)+verTxt+"  "+theme.Dim.Render("("+SanitizeText(reason, ascii)+")"))
+			secPrefix := ""
+			if dc.SecuritySeverity == state.SeverityHigh || dc.SecuritySeverity == state.SeverityCritical {
+				secPrefix = theme.RedBold.Render("[CVE] ")
+			}
+			body = append(body, gs.Render(g)+" "+secPrefix+theme.Bold.Render("Deferred")+"  "+theme.Bold.Render(SanitizeText(lbl, ascii))+verTxt+"  "+theme.Dim.Render("("+SanitizeText(reason, ascii)+")"))
 		}
+		body = append(body, formatStaticSecurityLines(st, iw, theme)...)
 		if fixes := collectFixes(st); len(fixes) > 0 {
 			var cmdStr string
 			if theme.Mode == ModeColor {
@@ -482,7 +498,7 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			retryPrefix = "macup check --only "
 			retryLabel = "  re-check   "
 		}
-		body = append(body, theme.Dim.Render(retryLabel)+theme.Cyan.Render(retryPrefix+strings.Join(retryIDs, ",")))
+		body = append(body, theme.Dim.Render(retryLabel)+theme.Cyan.Render(SanitizeText(retryPrefix+strings.Join(retryIDs, ","), ascii)))
 	}
 
 	meta := pluralStr(max1(d.UnresolvedAttn), "issue", "issues")

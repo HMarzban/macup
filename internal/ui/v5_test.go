@@ -264,8 +264,8 @@ func TestV52AllNineUXUpgrades(t *testing.T) {
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
 	mod, _ = mod.Update(tea.MouseMsg{X: 20, Y: 15, Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown})
 	rm = mod.(ReportModel)
-	if !rm.showHelp || rm.helpScroll != 1 {
-		t.Fatalf("expected mouse wheel down in Help overlay to increment helpScroll to 1, got showHelp=%v scroll=%d", rm.showHelp, rm.helpScroll)
+	if rm.overlay != overlayHelp || rm.helpScroll != 1 {
+		t.Fatalf("expected mouse wheel down in Help overlay to increment helpScroll to 1, got overlay=%v scroll=%d", rm.overlay, rm.helpScroll)
 	}
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	rm = mod.(ReportModel)
@@ -286,7 +286,7 @@ func TestV52AllNineUXUpgrades(t *testing.T) {
 	rm = mod.(ReportModel)
 
 	// Item 1: Live verdict sync when all unresolved Attention items are resolved interactively!
-	rm.markDeferredUpgraded("slack")
+	rm.markPackageResolved("cask", "slack", "")
 	rm.markCaskAdopted("iterm2")
 	if rm.digest.UnresolvedAttn != 0 || rm.digest.VerdictPillText != "ALL GOOD" || rm.digest.VerdictStatus != state.StatusOK {
 		t.Fatalf("expected live verdict sync to ALL GOOD after resolving all items, got unresolved=%d pill=%q status=%s",
@@ -503,10 +503,10 @@ func TestSettingsStudioAndFiveClickBrandArcade(t *testing.T) {
 	initial := AppSettingsFromConfig(nil)
 	rm := NewReportModel(rec, theme, 122, 38, ReportActions{
 		LoadSettings: func() AppSettings { return initial },
-		SaveSettings: func(s AppSettings) error {
+		SaveSettings: func(s AppSettings) (string, error) {
 			saveCalled = true
 			saved = s
-			return nil
+			return "", nil
 		},
 	})
 
@@ -514,7 +514,7 @@ func TestSettingsStudioAndFiveClickBrandArcade(t *testing.T) {
 	var mod tea.Model = rm
 	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'S'}})
 	rm = mod.(ReportModel)
-	if !rm.showSettings {
+	if rm.overlay != overlaySettings {
 		t.Fatal("expected 'S' to open Settings Studio overlay")
 	}
 	if !strings.Contains(stripANSI(rm.View()), "Preferences & Theme Studio") {
@@ -527,8 +527,8 @@ func TestSettingsStudioAndFiveClickBrandArcade(t *testing.T) {
 	}
 	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	rm = mod.(ReportModel)
-	if rm.showSettings || ActiveUIPrefs().Theme != "cyberwarm" {
-		t.Fatalf("expected Esc to close settings and revert theme to cyberwarm, open=%v theme=%q", rm.showSettings, ActiveUIPrefs().Theme)
+	if rm.overlay == overlaySettings || ActiveUIPrefs().Theme != "cyberwarm" {
+		t.Fatalf("expected Esc to close settings and revert theme to cyberwarm, overlay=%v theme=%q", rm.overlay, ActiveUIPrefs().Theme)
 	}
 
 	// 2. Re-open Settings, change theme + brand icon, press 's' -> invokes SaveSettings callback!
@@ -578,7 +578,7 @@ func TestSettingsStudioAndFiveClickBrandArcade(t *testing.T) {
 	for i := 1; i <= 4; i++ {
 		mod, _ = mod.Update(click)
 		rm = mod.(ReportModel)
-		if rm.showArcade {
+		if rm.overlay == overlayArcade {
 			t.Fatalf("arcade opened early on click %d", i)
 		}
 		if !strings.Contains(rm.toastText, fmt.Sprintf("(%d/5)", i)) {
@@ -588,8 +588,8 @@ func TestSettingsStudioAndFiveClickBrandArcade(t *testing.T) {
 	var tickCmd tea.Cmd
 	mod, tickCmd = mod.Update(click)
 	rm = mod.(ReportModel)
-	if !rm.showArcade || tickCmd == nil {
-		t.Fatalf("5th brand icon click must unlock NEON DAG arcade and schedule tickCmd (show=%v cmd=%v)", rm.showArcade, tickCmd != nil)
+	if rm.overlay != overlayArcade || tickCmd == nil {
+		t.Fatalf("5th brand icon click must unlock NEON DAG arcade and schedule tickCmd (overlay=%v cmd=%v)", rm.overlay, tickCmd != nil)
 	}
 	// Point arcade savePath at TempDir so test never writes ~/.local/share/macup/arcade.json.
 	rm.arcade.savePath = t.TempDir() + "/arcade.json"
@@ -607,7 +607,7 @@ func TestSettingsStudioAndFiveClickBrandArcade(t *testing.T) {
 	}
 	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	rm = mod.(ReportModel)
-	if rm.showArcade {
+	if rm.overlay == overlayArcade {
 		t.Fatal("expected Esc to exit NEON DAG arcade back to report")
 	}
 
@@ -813,7 +813,7 @@ func TestSmartContextAwareFooters(t *testing.T) {
 	}
 	rmV61 := NewReportModel(v61Rec, theme, 122, 36, ReportActions{
 		LoadRollbacks:  func() ([]*state.RollbackRecord, []state.QuarantineEntry) { return nil, nil },
-		BuildRetryExec: func(stepIDs []string, dryRun bool) (tea.ExecCommand, *RetryExecResult) { return nil, nil },
+		BuildRetryExec: func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *RetryExecResult) { return nil, nil },
 	})
 	rmV61.activeTab = tabAttention
 	rmV61.attnCursor = 0 // team-id! auto-rolled-back item pinned at index 0

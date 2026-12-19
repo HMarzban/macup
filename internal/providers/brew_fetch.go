@@ -12,8 +12,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 // fetchRetryBackoff is the base backoff before Pass-2 download retries when the
@@ -22,7 +24,7 @@ var fetchRetryBackoff = 1500 * time.Millisecond
 
 type retryFetchItem struct {
 	pkg  brewPkg
-	kind engine.TransientKind
+	kind state.TransientKind
 	res  runner.Result
 }
 
@@ -47,7 +49,7 @@ type brewFetchPoolOpts struct {
 	// onPop and onDone run serialized under the pool mutex.
 	onLine  func(p brewPkg, line string)
 	onPop   func(pass int, p brewPkg, passTotal int)
-	onDone  func(pass int, p brewPkg, res runner.Result, elapsed time.Duration, queued bool, kind engine.TransientKind)
+	onDone  func(pass int, p brewPkg, res runner.Result, elapsed time.Duration, queued bool, kind state.TransientKind)
 	onAbort func(queued []retryFetchItem, unstarted []brewPkg)
 }
 
@@ -202,19 +204,19 @@ func runBrewFetchPool(ctx context.Context, opts brewFetchPoolOpts) bool {
 					mu.Lock()
 					var (
 						queued bool
-						kind   engine.TransientKind
+						kind   state.TransientKind
 					)
 					if (res.ExitCode != 0 || res.TimedOut || res.Stalled) && ctx.Err() == nil {
 						if pass == 1 {
-							kind = engine.ClassifyTransientError(res.Output, res.TimedOut)
-							pureTO := res.TimedOut && engine.ClassifyTransientError(res.Output, false) == engine.TransientNone
-							queued = opts.autoRetry && kind != engine.TransientNone && !(opts.skipPureTO && pureTO)
+							kind = state.ClassifyTransientError(res.Output, res.TimedOut)
+							pureTO := res.TimedOut && state.ClassifyTransientError(res.Output, false) == state.TransientNone
+							queued = opts.autoRetry && kind != state.TransientNone && !(opts.skipPureTO && pureTO)
 							if queued {
 								retryQueue = append(retryQueue, retryFetchItem{pkg: p, kind: kind, res: res})
 							}
-							needDropCheck = opts.gate != nil && kind == engine.TransientNetwork && !(opts.skipPureTO && pureTO)
-						} else if engine.IsNetworkError(res.Output, res.TimedOut) {
-							kind = engine.TransientNetwork
+							needDropCheck = opts.gate != nil && kind == state.TransientNetwork && !(opts.skipPureTO && pureTO)
+						} else if state.IsNetworkError(res.Output, res.TimedOut) {
+							kind = state.TransientNetwork
 							needDropCheck = opts.gate != nil && (idx < total || opts.probeFinal)
 						}
 					}
@@ -251,7 +253,7 @@ func runBrewFetchPool(ctx context.Context, opts brewFetchPoolOpts) bool {
 
 	// Pass 2: bounded single retry pass (<=2 workers) for transient download failures.
 	gateOutcome := engine.GateRouteUp
-	if opts.gate != nil && slices.ContainsFunc(retryQueue, func(it retryFetchItem) bool { return it.kind == engine.TransientNetwork }) {
+	if opts.gate != nil && slices.ContainsFunc(retryQueue, func(it retryFetchItem) bool { return it.kind == state.TransientNetwork }) {
 		gateOutcome = waitOnDrop()
 		if isGateOffline(gateOutcome) {
 			abortedOffline.Store(true)
@@ -339,7 +341,7 @@ func fetchPool(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, pkgs 
 			sc.Logf("==> TIMEOUT downloading %s after %ds", p.Name, fetchTimeoutSec)
 		default:
 			failed = append(failed, p.Name)
-			tri := ClassifyBrewError(p.Name, p.Kind, res.Output, res.ExitCode)
+			tri := automate.ClassifyBrewError(p.Name, p.Kind, res.Output, res.ExitCode)
 			sc.Logf("==> download failed for %s (exit %d): %s", p.Name, res.ExitCode, tri.Summary)
 		}
 		if markNet {
@@ -377,7 +379,7 @@ func fetchPool(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, pkgs 
 			updateProg(2)
 			sc.Logf("==> retrying download %s (%s)", p.Name, p.Kind)
 		},
-		onDone: func(pass int, p brewPkg, res runner.Result, elapsed time.Duration, queued bool, kind engine.TransientKind) {
+		onDone: func(pass int, p brewPkg, res runner.Result, elapsed time.Duration, queued bool, kind state.TransientKind) {
 			delete(active, p.Name)
 			failedRes := res.ExitCode != 0 || res.TimedOut || res.Stalled
 			if pass == 2 {
@@ -388,7 +390,7 @@ func fetchPool(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, pkgs 
 				sc.Logf("==> transient download error for %s; queued for retry pass", p.Name)
 			case failedRes && ctx.Err() == nil:
 				done++
-				recordFailure(p, res, kind == engine.TransientNetwork)
+				recordFailure(p, res, kind == state.TransientNetwork)
 			default:
 				done++
 				if ctx.Err() == nil {

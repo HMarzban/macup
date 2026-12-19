@@ -65,28 +65,23 @@ type ReportModel struct {
 	height int
 
 	activeTab      reportTab
-	showHelp       bool
+	overlay        activeOverlay
 	helpScroll     int
-	showPalette    bool
 	paletteIn      textinput.Model
 	paletteCur     int
 	paletteScroll  int
-	showDoctor     bool
 	docScroll      int
 	doctorLoading  bool
 	doctorRep      DoctorReport
-	showSettings   bool
 	settingsMod    SettingsModel
-	showAutopilot  bool
 	autopilotMod   AutopilotModel
-	showRollback   bool
 	rollbackList   []*state.RollbackRecord
 	rollbackQuar   []state.QuarantineEntry
 	rollbackCur    int
 	rollbackScroll int
 	rollbackFilter string
-	showArcade     bool
 	arcade         ArcadeGame
+	notes          notesModalState
 	brandClicks    int
 	lastBrandTap   time.Time
 	quitting       bool
@@ -294,19 +289,16 @@ func (m *ReportModel) openSettings() {
 		cur = AppSettingsFromConfig(nil)
 	}
 	m.settingsMod = NewSettingsModel(cur, m.theme, false, m.actions.SaveSettings)
-	if m.actions.SaveSettingsWithNotice != nil {
-		m.settingsMod.SetSaveWithNotice(m.actions.SaveSettingsWithNotice)
-	}
 	m.settingsMod.width = m.width
 	m.settingsMod.height = m.height
-	m.showSettings = true
+	m.setOverlay(overlaySettings)
 }
 
 func (m *ReportModel) openDoctor() tea.Cmd {
 	if m.actions.RunDoctor == nil {
 		return m.setToast("Run 'macup doctor' from your shell for full diagnostics", false)
 	}
-	m.showDoctor = true
+	m.setOverlay(overlayDoctor)
 	m.docScroll = 0
 	m.doctorLoading = true
 	return func() tea.Msg {
@@ -319,8 +311,27 @@ func (m *ReportModel) launchArcade() tea.Cmd {
 	m.arcade = NewArcadeGame()
 	m.arcade.Resize(ShellWidth(m.width), m.bodyHeight())
 	m.arcade.seq++
-	m.showArcade = true
+	m.setOverlay(overlayArcade)
 	return m.arcade.tickCmd()
+}
+
+// reconcilePostExec reloads rules.json, refreshes Autopilot & Rollback snapshots, and
+// recomputes the digest after any external exec completes so on-disk mutations (such as
+// rollback auto-snoozes or quarantine clears) are never clobbered by stale in-memory state.
+func (m *ReportModel) reconcilePostExec() {
+	if m.actions.LoadRules != nil {
+		if rs := m.actions.LoadRules(); rs != nil {
+			m.rules = rs
+		}
+	}
+	if m.actions.Autopilot.Refresh != nil {
+		snap := m.actions.Autopilot.Refresh()
+		m.autopilotSnap = &snap
+	}
+	if m.actions.LoadRollbacks != nil && (m.overlay == overlayRollback || len(m.rollbackList) > 0) {
+		m.rollbackList, m.rollbackQuar = m.actions.LoadRollbacks()
+	}
+	m.refreshDigestPreserveResolved()
 }
 
 func (m *ReportModel) refreshDigestPreserveResolved() {
@@ -461,17 +472,25 @@ func (m *ReportModel) setToastFor(text string, warn bool, d time.Duration) tea.C
 func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
+		oldWidth := m.width
 		m.width = msg.Width
 		m.height = msg.Height
 		m.settingsMod.width = msg.Width
 		m.settingsMod.height = msg.Height
 		m.autopilotMod.width = msg.Width
 		m.autopilotMod.height = msg.Height
-		if m.showArcade {
+		if m.overlay == overlayArcade {
 			m.arcade.Resize(ShellWidth(m.width), m.bodyHeight())
+		}
+		if m.overlay == overlayNotes {
+			m.primeNotesCache()
 		}
 		if m.activeTab == tabSteps {
 			m.syncStepScroll(m.filteredSteps())
+		}
+		// Terminal can retain the previous right pane in the new margin.
+		if m.width > 0 && m.width < oldWidth {
+			return m, tea.ClearScreen
 		}
 		return m, nil
 
@@ -567,7 +586,7 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			default:
 				m.rec.Result = "ok"
 			}
-			m.refreshDigestPreserveResolved()
+			m.reconcilePostExec()
 			if m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
 				m.actions.PersistRun(m.rec)
 			}
@@ -596,7 +615,8 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.res.Err == nil {
-			m.markDeferredUpgraded(msg.res.Cask)
+			m.markPackageResolved(msg.res.Kind, msg.res.Cask, "")
+			m.reconcilePostExec()
 			if m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
 				m.actions.PersistRun(m.rec)
 			}
@@ -610,6 +630,7 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.setToast("✔ Upgraded "+kindLbl+" "+lbl, false)
 		}
+		m.reconcilePostExec()
 		return m, m.setToast("Upgrade failed for "+msg.res.Cask+": "+msg.res.Err.Error(), true)
 
 	case batchCachedDoneMsg:
@@ -617,8 +638,9 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		for _, pkg := range msg.res.Upgraded {
-			m.markDeferredUpgraded(pkg)
+			m.markPackageResolved(pkg.Kind, pkg.Name, "")
 		}
+		m.reconcilePostExec()
 		if len(msg.res.Upgraded) > 0 && m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
 			m.actions.PersistRun(m.rec)
 		}
@@ -638,18 +660,21 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.res.Err == nil {
-			m.markMigrated(msg.res.OldPkg, msg.res.Replacement)
+			m.markPackageResolved(msg.res.Kind, msg.res.OldPkg, msg.res.Replacement)
+			m.reconcilePostExec()
 			if m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
 				m.actions.PersistRun(m.rec)
 			}
 			return m, m.setToast(fmt.Sprintf("✔ Migrated %s -> %s", msg.res.OldPkg, msg.res.Replacement), false)
 		}
+		m.reconcilePostExec()
 		return m, m.setToast("Migration failed: "+msg.res.Err.Error(), true)
 
 	case rollbackDoneMsg:
 		if msg.res == nil {
 			return m, nil
 		}
+		m.reconcilePostExec()
 		if msg.res.Err == nil && msg.res.Record != nil {
 			return m, m.setToast(fmt.Sprintf("✔ Rolled back %s to %s", msg.res.Record.Name, msg.res.Record.OldVer), false)
 		}
@@ -668,125 +693,36 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case arcadeTickMsg:
-		if m.showArcade && msg.seq == m.arcade.seq {
+		if m.overlay == overlayArcade && msg.seq == m.arcade.seq {
 			m.arcade.Step()
 			return m, m.arcade.tickCmd()
 		}
 		return m, nil
 
+	case notesSpinTickMsg:
+		if m.overlay == overlayNotes && m.notes.loading && msg.reqID == m.notes.reqID {
+			m.notes.spinFrame++
+			return m, notesSpinTickCmd(msg.reqID)
+		}
+		return m, nil
+
+	case notesLoadedMsg:
+		if m.overlay != overlayNotes || msg.reqID != m.notes.reqID {
+			return m, nil
+		}
+		if m.notes.cancel != nil {
+			m.notes.cancel()
+			m.notes.cancel = nil
+		}
+		m.notes.loading = false
+		m.notes.result = msg.result
+		m.notes.scroll = 0
+		m.primeNotesCache()
+		return m, nil
+
 	case tea.KeyMsg:
-		if m.showArcade {
-			closed, quitApp := m.arcade.HandleKey(msg)
-			if quitApp {
-				m.quitting = true
-				return m, tea.Quit
-			}
-			if closed {
-				m.showArcade = false
-			}
-			return m, nil
-		}
-
-		if m.showSettings {
-			closed, savedNow := m.settingsMod.HandleKey(msg)
-			m.theme = m.settingsMod.Theme()
-			m.paletteIn = newPaletteInput(m.theme)
-			if closed {
-				m.showSettings = false
-				return m, nil
-			}
-			if savedNow {
-				if m.actions.LoadAutopilot != nil {
-					snap := m.actions.LoadAutopilot()
-					m.autopilotSnap = &snap
-				}
-				notice := m.settingsMod.StatusMsg()
-				if strings.TrimSpace(notice) == "" {
-					notice = "✔ Preferences saved to config.toml"
-				}
-				return m, m.setToast(notice, false)
-			}
-			return m, nil
-		}
-
-		if m.showAutopilot {
-			intent, status := m.autopilotMod.HandleKey(msg)
-			snap := m.autopilotMod.Snapshot()
-			m.autopilotSnap = &snap
-			switch intent {
-			case AutopilotClose:
-				m.showAutopilot = false
-				return m, nil
-			case AutopilotOpenSettings:
-				m.showAutopilot = false
-				m.openSettings()
-				return m, nil
-			case AutopilotOpenRollback:
-				m.showAutopilot = false
-				m.openRollbackInspector("")
-				return m, nil
-			case AutopilotFlushCached:
-				m.showAutopilot = false
-				return m, m.triggerBatchCachedConfirm()
-			}
-			if status != "" {
-				return m, m.setToast(status, false)
-			}
-			return m, nil
-		}
-
-		if m.showRollback {
-			return m.handleRollbackKey(msg)
-		}
-
-		if m.showPalette {
-			return m.handlePaletteKey(msg)
-		}
-
-		if m.showDoctor {
-			key := msg.String()
-			if scrollOffset(&m.docScroll, m.doctorMaxScroll(), 8, key) {
-				return m, nil
-			}
-			switch key {
-			case "esc", "q", "enter":
-				m.showDoctor = false
-				m.docScroll = 0
-			case "r":
-				if m.actions.RunDoctor != nil {
-					m.doctorLoading = true
-					m.docScroll = 0
-					return m, func() tea.Msg {
-						return doctorLoadedMsg{report: m.actions.RunDoctor()}
-					}
-				}
-			case "y":
-				for _, c := range m.doctorRep.Checks {
-					if c.Fix != "" && c.Status != state.StatusOK {
-						return m, copyToClipboardCmd(c.Fix, "✔ Copied doctor fix: "+c.Fix)
-					}
-				}
-			case "ctrl+c":
-				m.quitting = true
-				return m, tea.Quit
-			}
-			return m, nil
-		}
-
-		if m.showHelp {
-			key := msg.String()
-			if scrollOffset(&m.helpScroll, m.helpMaxScroll(), 8, key) {
-				return m, nil
-			}
-			switch key {
-			case "?", "esc", "q", "enter":
-				m.showHelp = false
-				m.helpScroll = 0
-			case "ctrl+c":
-				m.quitting = true
-				return m, tea.Quit
-			}
-			return m, nil
+		if model, cmd, handled := m.handleOverlayKey(msg); handled {
+			return model, cmd
 		}
 
 		if m.confirm.kind != confirmNone {

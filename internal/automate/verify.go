@@ -139,7 +139,7 @@ func VerifyMachOFile(path string) (missing []string, isMachO bool, err error) {
 	}()
 
 	const maxMachOBytes = 512 * 1024 * 1024
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, false, err
 	}
@@ -493,6 +493,40 @@ func CheckCodesignValid(ctx context.Context, r runner.Runner, appPath string) bo
 	return res.ExitCode == 0 || res.TimedOut
 }
 
+// IsAppBundleIntact checks for a real app directory and a declared executable inside it.
+func IsAppBundleIntact(appPath string) bool {
+	if strings.TrimSpace(appPath) == "" {
+		return false
+	}
+	info, err := os.Lstat(appPath)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return false
+	}
+	plistPath := filepath.Join(appPath, "Contents", "Info.plist")
+	dict, ok := plist.ParseFile(plistPath, "CFBundleExecutable")
+	if !ok {
+		return false
+	}
+	_, err = bundleExecutable(appPath, plist.String(dict, "CFBundleExecutable"))
+	return err == nil
+}
+
+// Backups, interrupted upgrades and newly installed bundles share this check.
+func bundleExecutable(appPath, name string) (string, error) {
+	if !isSafePathComponent(name) {
+		return "", fmt.Errorf("CFBundleExecutable invalid or missing in %s", filepath.Base(appPath))
+	}
+	path, err := filepath.EvalSymlinks(filepath.Join(appPath, "Contents", "MacOS", name))
+	if err != nil || !isPathInsideDir(path, appPath) {
+		return "", fmt.Errorf("bundle executable missing or outside bundle: %s", name)
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Mode().Perm()&0o111 == 0 {
+		return "", fmt.Errorf("bundle executable must be a nonempty executable file: %s", name)
+	}
+	return path, nil
+}
+
 // VerifyCask runs post-apply health gates on an upgraded pure-.app macOS cask.
 func VerifyCask(ctx context.Context, r runner.Runner, appPath string, hadValidSig bool) VerifyResult {
 	return VerifyCaskWithIdentity(ctx, r, appPath, AppSigInfo{Valid: hadValidSig})
@@ -518,25 +552,11 @@ func VerifyCaskWithIdentity(ctx context.Context, r runner.Runner, appPath string
 	res.AfterSig.BundleID = afterBundleID
 
 	execName := plist.String(dict, "CFBundleExecutable")
-	if !isSafePathComponent(execName) {
+	realExec, err := bundleExecutable(appPath, execName)
+	if err != nil {
 		res.Passed = false
 		res.HardFailure = true
-		res.FailureReason = fmt.Sprintf("CFBundleExecutable invalid or missing in %s", filepath.Base(appPath))
-		return res
-	}
-	execPath := filepath.Join(appPath, "Contents", "MacOS", execName)
-	realExec, err := filepath.EvalSymlinks(execPath)
-	if err != nil || !isPathInsideDir(realExec, appPath) {
-		res.Passed = false
-		res.HardFailure = true
-		res.FailureReason = fmt.Sprintf("bundle executable missing or outside bundle: %s", execName)
-		return res
-	}
-	st, err := os.Stat(realExec)
-	if err != nil || !st.Mode().IsRegular() {
-		res.Passed = false
-		res.HardFailure = true
-		res.FailureReason = fmt.Sprintf("bundle executable is not a regular file: %s", execName)
+		res.FailureReason = err.Error()
 		return res
 	}
 

@@ -317,7 +317,7 @@ func TestNotificationCriticalFailuresAndNoSyntheticAppNames(t *testing.T) {
 	if strings.Contains(dApps.Body, "app-1") || strings.Contains(dApps.Body, "app-2") {
 		t.Errorf("banner body must not contain synthetic placeholder names: %q", dApps.Body)
 	}
-	if dApps.Body != "Click to review pending updates" {
+	if dApps.Body != "See pending updates in Attention" {
 		t.Errorf("expected clean fallback body for unnamed app updates, got %q", dApps.Body)
 	}
 }
@@ -437,30 +437,30 @@ func TestDaemonScheduleHysteresisAndGreeting(t *testing.T) {
 	// App-quit 5m hysteresis + reopen reset + screen-lock immediate apply.
 	SyncStagedFromDeferred(ds, []state.DeferredCask{
 		{Cask: "cursor", Kind: "cask", AppName: "Cursor", Old: "1.0", New: "1.1", Cached: true, SafeAutoApply: true},
-	}, now)
+	}, now, nil, nil)
 	// Running -> not ready, ClosedSince zero.
-	if ready := UpdateStagedCasks(now, ds, map[string]bool{"cursor.app": true}, 5, false); len(ready) != 0 {
+	if ready := UpdateStagedCasks(now, ds, NewRunningSet("Cursor.app"), 5, false); len(ready) != 0 {
 		t.Fatalf("running app must not be ready")
 	}
 	// First closed tick -> sets ClosedSince, not ready yet.
-	if ready := UpdateStagedCasks(now.Add(time.Minute), ds, map[string]bool{}, 5, false); len(ready) != 0 {
+	if ready := UpdateStagedCasks(now.Add(time.Minute), ds, RunningSet{}, 5, false); len(ready) != 0 {
 		t.Fatalf("app closed 0m must wait for 5m grace")
 	}
 	// Reopened at +3m -> resets ClosedSince.
-	if ready := UpdateStagedCasks(now.Add(3*time.Minute), ds, map[string]bool{"cursor.app": true}, 5, false); len(ready) != 0 {
+	if ready := UpdateStagedCasks(now.Add(3*time.Minute), ds, NewRunningSet("cursor"), 5, false); len(ready) != 0 {
 		t.Fatalf("reopened app must reset timer")
 	}
 	if !ds.StagedCasks["cursor"].ClosedSince.IsZero() {
 		t.Fatalf("ClosedSince should be cleared when app reopened")
 	}
 	// Closed again at +4m -> ready at +9m (5m elapsed).
-	_ = UpdateStagedCasks(now.Add(4*time.Minute), ds, map[string]bool{}, 5, false)
-	if ready := UpdateStagedCasks(now.Add(9*time.Minute), ds, map[string]bool{}, 5, false); len(ready) != 1 {
+	_ = UpdateStagedCasks(now.Add(4*time.Minute), ds, RunningSet{}, 5, false)
+	if ready := UpdateStagedCasks(now.Add(9*time.Minute), ds, RunningSet{}, 5, false); len(ready) != 1 {
 		t.Fatalf("expected app ready after 5m closed, got %d", len(ready))
 	}
 	// Screen locked applies immediately on first closed tick.
 	ds.StagedCasks["cursor"] = state.StagedCask{Token: "cursor", AppName: "Cursor.app", SafeAuto: true}
-	if ready := UpdateStagedCasks(now.Add(10*time.Minute), ds, map[string]bool{}, 5, true); len(ready) != 1 {
+	if ready := UpdateStagedCasks(now.Add(10*time.Minute), ds, RunningSet{}, 5, true); len(ready) != 1 {
 		t.Fatalf("expected immediate ready when screen locked")
 	}
 

@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/charmbracelet/lipgloss"
@@ -13,7 +14,8 @@ type ReportOptions struct {
 	Mode     RenderMode
 	Icons    IconMode
 	Full     bool
-	CardMode string // "auto" | "compact" | "full" | "receipt"
+	CardMode string         // "auto" | "compact" | "full" | "receipt"
+	Rules    *state.RuleSet // optional: nil for canonical last-report.md, live rules for interactive/plain terminal
 }
 
 // RenderReport draws the redesigned cohesive Bento summary card (Color, Mono, ASCII, or Markdown).
@@ -22,7 +24,7 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 		rec = &state.RunRecord{}
 	}
 	if opts.Mode == ModeMD {
-		return renderMarkdown(rec)
+		return renderMarkdown(rec, opts.Rules)
 	}
 	w := opts.Width
 	if w <= 0 {
@@ -35,7 +37,7 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 		w = 60
 	}
 	theme := NewThemeWithIcons(opts.Mode, opts.Icons)
-	d := DigestRun(rec)
+	d := DigestRunWithRules(rec, opts.Rules, time.Time{})
 
 	if opts.CardMode == "receipt" {
 		return RenderScrollbackReceipt(rec, d, w, theme) + "\n"
@@ -62,7 +64,7 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 	}
 
 	// Band 2: Bento Row A — What changed (58%) | Health (42%), or stacked when narrow.
-	chgMeta := "nothing to update"
+	chgMeta := "0 applied"
 	if d.TotalChanges > 0 {
 		chgMeta = pluralStr(d.TotalChanges, "update", "updates")
 	} else if rec.DryRun {
@@ -126,11 +128,11 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 	return strings.Join(sections, "\n") + "\n"
 }
 
-func renderMarkdown(rec *state.RunRecord) string {
+func renderMarkdown(rec *state.RunRecord, rules *state.RuleSet) string {
 	if rec == nil {
 		rec = &state.RunRecord{}
 	}
-	d := DigestRun(rec)
+	d := DigestRunWithRules(rec, rules, time.Time{})
 	var o []string
 	when := rec.Start.Format("Mon 02 Jan 2006 15:04")
 	o = append(o, fmt.Sprintf("# macup %s report · %s", EscapeMarkdown(rec.Version), when), "")
@@ -144,13 +146,15 @@ func renderMarkdown(rec *state.RunRecord) string {
 
 	o = append(o, fmt.Sprintf("## What changed (%d)", d.TotalChanges), "")
 	if d.TotalChanges == 0 {
-		o = append(o, "Nothing needed an update.")
+		o = append(o, emptyChangesText(rec.DryRun))
 	}
 	for _, g := range d.Groups {
 		var items []string
 		for _, ch := range d.ByGroup[g] {
 			disp := EscapeMarkdown(strings.ReplaceAll(ch.Display, " -> ", " → "))
-			if ch.MajorBump {
+			if ch.SecurityFix {
+				disp += " `CVE fix`"
+			} else if ch.MajorBump {
 				disp += " `MAJOR`"
 			}
 			items = append(items, disp)
@@ -174,14 +178,25 @@ func renderMarkdown(rec *state.RunRecord) string {
 				o = append(o, fmt.Sprintf("- **%s (%s):**%s %s", EscapeMarkdown(st.ShortName), EscapeMarkdown(string(p.Severity)), netTag, EscapeMarkdown(p.Message)))
 			}
 			for _, u := range st.MacOSUpdates {
-				o = append(o, fmt.Sprintf("  - %s %s (%s)", EscapeMarkdown(u.Name), EscapeMarkdown(u.Version), formatGB(u.SizeKiB)))
+				extra := ""
+				if len(u.ActivelyExploitedCVEs) > 0 {
+					extra = fmt.Sprintf(" — `KEV` (%s)", EscapeMarkdown(strings.Join(u.ActivelyExploitedCVEs, ", ")))
+				} else if u.CVECount > 0 {
+					extra = fmt.Sprintf(" — %s", pluralStr(u.CVECount, "CVE", "CVEs"))
+				}
+				o = append(o, fmt.Sprintf("  - %s %s (%s)%s", EscapeMarkdown(u.Name), EscapeMarkdown(u.Version), formatGB(u.SizeKiB), extra))
 			}
 			for _, sp := range st.SparkleUpdates {
 				o = append(o, fmt.Sprintf("  - %s %s → %s", EscapeMarkdown(sp.AppName), EscapeMarkdown(sp.Current), EscapeMarkdown(sp.Latest)))
 			}
 			for _, dc := range st.DeferredCasks {
-				o = append(o, fmt.Sprintf("  - Deferred `%s` (%s → %s): %s", EscapeMarkdown(dc.Cask), EscapeMarkdown(dc.Old), EscapeMarkdown(dc.New), EscapeMarkdown(dc.Reason)))
+				cveTag := ""
+				if dc.SecuritySeverity == state.SeverityHigh || dc.SecuritySeverity == state.SeverityCritical {
+					cveTag = "`CVE` "
+				}
+				o = append(o, fmt.Sprintf("  - %sDeferred `%s` (%s → %s): %s", cveTag, EscapeMarkdown(dc.Cask), EscapeMarkdown(dc.Old), EscapeMarkdown(dc.New), EscapeMarkdown(dc.Reason)))
 			}
+			o = append(o, formatMarkdownSecurityLines(st)...)
 			if fixes := collectFixes(st); len(fixes) > 0 {
 				var q []string
 				for _, f := range fixes {

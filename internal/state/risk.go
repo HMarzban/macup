@@ -57,51 +57,23 @@ func ClassifyVersionBump(oldV, newV string) VersionBumpKind {
 	if !ok1 || !ok2 {
 		return BumpUnknown
 	}
+	if strings.TrimSpace(oldV) == strings.TrimSpace(newV) || compareVersionParts(oldParts, newParts) > 0 {
+		return BumpUnknown
+	}
 	om, nm := oldParts[0], newParts[0]
-	if isCalVerMajor(om) || isCalVerMajor(nm) {
-		if strings.TrimSpace(oldV) == strings.TrimSpace(newV) {
-			return BumpUnknown
-		}
+	switch {
+	case isCalVerMajor(om) || isCalVerMajor(nm):
 		return BumpCalVer
-	}
-	if nm < om {
-		return BumpUnknown
-	}
-	if om > 0 && nm > om {
+	case om == 0 && (nm > 0 || newParts[1] > oldParts[1]):
+		return BumpPre10Minor
+	case nm > om:
 		return BumpMajor
-	}
-	// Pre-1.0 transitions (0.x -> 0.y or 0.x -> 1.0) are tracked distinctly from breaking >=1.x major bumps.
-	if om == 0 {
-		if nm > 0 {
-			return BumpPre10Minor
-		}
-		if newParts[1] > oldParts[1] {
-			return BumpPre10Minor
-		}
-		if newParts[1] < oldParts[1] {
-			return BumpUnknown
-		}
-		if len(newParts) > 2 && len(oldParts) > 2 && newParts[2] > oldParts[2] {
-			return BumpPatch
-		}
-		if strings.TrimSpace(oldV) != strings.TrimSpace(newV) {
-			return BumpPatch
-		}
-		return BumpUnknown
-	}
-	if newParts[1] > oldParts[1] {
+	case newParts[1] > oldParts[1]:
 		return BumpMinor
-	}
-	if newParts[1] < oldParts[1] {
-		return BumpUnknown
-	}
-	if len(newParts) > 2 && len(oldParts) > 2 && newParts[2] > oldParts[2] {
+	default:
+		// Includes new Homebrew revisions with the same numeric version.
 		return BumpPatch
 	}
-	if strings.TrimSpace(oldV) != strings.TrimSpace(newV) {
-		return BumpPatch
-	}
-	return BumpUnknown
 }
 
 func isCalVerMajor(n int) bool {
@@ -172,11 +144,11 @@ func CompareNumericVersion(a, b string) (int, bool) {
 	if !ok1 || !ok2 {
 		return 0, false
 	}
-	n := len(pa)
-	if len(pb) > n {
-		n = len(pb)
-	}
-	for i := 0; i < n; i++ {
+	return compareVersionParts(pa, pb), true
+}
+
+func compareVersionParts(pa, pb []int) int {
+	for i := range max(len(pa), len(pb)) {
 		va, vb := 0, 0
 		if i < len(pa) {
 			va = pa[i]
@@ -185,13 +157,13 @@ func CompareNumericVersion(a, b string) (int, bool) {
 			vb = pb[i]
 		}
 		if va < vb {
-			return -1, true
+			return -1
 		}
 		if va > vb {
-			return 1, true
+			return 1
 		}
 	}
-	return 0, true
+	return 0
 }
 
 // IsOnDiskAtOrNewer reports whether an on-disk app bundle's Info.plist version is already
@@ -245,10 +217,15 @@ func IsCriticalRuntime(pkg string) bool {
 	if criticalRuntimeBases[low] {
 		return true
 	}
-	if base, _, ok := strings.Cut(low, "@"); ok && criticalRuntimeBases[base] {
-		return true
-	}
-	return false
+	base, _, ok := strings.Cut(low, "@")
+	return ok && criticalRuntimeBases[base]
+}
+
+// BrewImpact carries the classifier's facts alongside human-readable check details.
+type BrewImpact struct {
+	RiskTier        RiskTier  `json:"risk_tier"`
+	RiskTags        []RiskTag `json:"risk_tags,omitempty"`
+	DependentsCount int       `json:"dependents_count,omitempty"`
 }
 
 // RiskInput captures all structured signals needed to assess an update's risk and autonomy safety.
@@ -291,7 +268,7 @@ func AssessRisk(in RiskInput) RiskAssessment {
 	}
 
 	bump := ClassifyVersionBump(in.OldVer, in.NewVer)
-	downgrade := bump == BumpUnknown && isVersionDowngrade(in.OldVer, in.NewVer)
+	downgrade := bump == BumpUnknown && IsVersionDowngrade(in.OldVer, in.NewVer)
 	switch bump {
 	case BumpPatch:
 		addTag(TagSafePatch)
@@ -355,14 +332,14 @@ func AssessRisk(in RiskInput) RiskAssessment {
 		return RiskAssessment{Tier: maxRisk(tier, RiskMedium), Tags: tags, Reason: "non-pure-app cask (pre-fetched only)", SafeForAuto: false}
 	case kind == "cask" && in.RunningApp:
 		return RiskAssessment{Tier: maxRisk(tier, RiskMedium), Tags: tags, Reason: "app is running (staged until closed)", SafeForAuto: false}
+	case downgrade:
+		return RiskAssessment{Tier: maxRisk(tier, RiskMedium), Tags: tags, Reason: fmt.Sprintf("version downgrade (%s -> %s) requires review", in.OldVer, in.NewVer), SafeForAuto: false}
 	case in.PolicyOverride == PolicyAlwaysAuto:
 		return RiskAssessment{Tier: tier, Tags: tags, Reason: "always-auto rule configured", SafeForAuto: true}
 	case bump == BumpMajor && !in.AutoApplyMajor:
 		return RiskAssessment{Tier: RiskHigh, Tags: tags, Reason: fmt.Sprintf("major version bump (%s -> %s)", in.OldVer, in.NewVer), SafeForAuto: false}
 	case crit && in.DependentsCount >= 5 && (bump == BumpMinor || bump == BumpPre10Minor):
 		return RiskAssessment{Tier: RiskHigh, Tags: tags, Reason: fmt.Sprintf("minor bump on critical runtime (%d dependents)", in.DependentsCount), SafeForAuto: false}
-	case downgrade:
-		return RiskAssessment{Tier: maxRisk(tier, RiskMedium), Tags: tags, Reason: fmt.Sprintf("version downgrade (%s -> %s) requires review", in.OldVer, in.NewVer), SafeForAuto: false}
 	default:
 		reason := "safe update"
 		switch bump {
@@ -381,19 +358,10 @@ func AssessRisk(in RiskInput) RiskAssessment {
 	}
 }
 
-func isVersionDowngrade(oldV, newV string) bool {
-	op, ok1 := parseVersionParts(oldV)
-	np, ok2 := parseVersionParts(newV)
-	if !ok1 || !ok2 {
-		return false
-	}
-	if isCalVerMajor(op[0]) || isCalVerMajor(np[0]) {
-		return false
-	}
-	if np[0] != op[0] {
-		return np[0] < op[0]
-	}
-	return np[1] < op[1]
+// IsVersionDowngrade reports a decrease in any numeric component, including CalVer.
+func IsVersionDowngrade(oldV, newV string) bool {
+	cmp, ok := CompareNumericVersion(oldV, newV)
+	return ok && cmp > 0
 }
 
 func maxRisk(a, b RiskTier) RiskTier {

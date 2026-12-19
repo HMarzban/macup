@@ -2,6 +2,7 @@ package state
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,15 +78,9 @@ func (r *RuleSet) IsSnoozed(key, targetVersion string, now time.Time) bool {
 	}
 	if rule.IgnoreVersion != "" {
 		tv := strings.TrimSpace(targetVersion)
-		if tv == "" || strings.EqualFold(tv, strings.TrimSpace(rule.IgnoreVersion)) {
-			return true
-		}
-		return false
+		return tv == "" || strings.EqualFold(tv, strings.TrimSpace(rule.IgnoreVersion))
 	}
-	if !rule.Until.IsZero() {
-		return now.Before(rule.Until)
-	}
-	return false
+	return !rule.Until.IsZero() && now.Before(rule.Until)
 }
 
 // PolicyFor returns the configured AutoPolicy for key, defaulting to PolicyDefault.
@@ -200,16 +195,15 @@ func (s *Store) RulesPath() string {
 
 // LoadRules loads rules.json, returning an empty initialized RuleSet if absent.
 func (s *Store) LoadRules() (*RuleSet, error) {
-	data, err := os.ReadFile(s.RulesPath())
-	if err != nil {
+	r := NewRuleSet()
+	if err := readStateObject(s.RulesPath(), r); err != nil {
 		if os.IsNotExist(err) {
 			return NewRuleSet(), nil
 		}
 		return NewRuleSet(), err
 	}
-	r := NewRuleSet()
-	if err := json.Unmarshal(data, r); err != nil {
-		return NewRuleSet(), err
+	if r.SchemaVersion < 0 || r.SchemaVersion > 1 {
+		return NewRuleSet(), fmt.Errorf("unsupported rules version %d", r.SchemaVersion)
 	}
 	if r.SchemaVersion == 0 {
 		r.SchemaVersion = 1
@@ -236,5 +230,5 @@ func (s *Store) SaveRules(r *RuleSet) error {
 		return err
 	}
 	data = append(data, '\n')
-	return WriteAtomic(s.RulesPath(), data, 0o644)
+	return WriteAtomic(s.RulesPath(), data, 0o600)
 }

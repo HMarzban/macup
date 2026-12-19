@@ -46,6 +46,7 @@ type cliFlags struct {
 	touchID        bool
 	enable         bool
 	disable        bool
+	quick          bool
 	deep           bool
 	prompt         bool
 	greeting       bool
@@ -68,7 +69,10 @@ var errCancelled = errors.New("cancelled")
 func printJSON(v any) int {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
-	_ = enc.Encode(v)
+	if err := enc.Encode(v); err != nil {
+		fmt.Fprintln(os.Stderr, "macup: cannot write JSON output")
+		return 1
+	}
 	return 0
 }
 
@@ -363,7 +367,6 @@ func applyNetworkOptions(opts *engine.Options, r runner.Runner) {
 		_, captive, detail := automate.ProbeNetworkHealth(ctx, r)
 		return captive, detail
 	}
-	opts.OnNetworkRecovered = providers.ResetFastHTTPIdleConnections
 }
 
 type plainNetPrinter struct {
@@ -572,13 +575,13 @@ func parseFlags(args []string) (cliFlags, error) {
 		"history": true, "last": true, "list": true, "touchid": true,
 		"config": true, "completion": true,
 		"status": true, "schedule": true, "daemon": true, "autopilot": true, "rollback": true, "pin": true, "unpin": true,
-		"open": true, "notify": true,
+		"open": true, "notify": true, "plan": true, "menubar": true, "fleet": true,
 	}
 	subcmdsAcceptingArgs := map[string]bool{
 		"adopt": true, "config": true, "icons": true, "settings": true, "last": true, "report": true, "history": true,
 		"touchid": true, "diff": true, "completion": true, "schedule": true, "providers": true,
 		"daemon": true, "autopilot": true, "rollback": true, "snapshot": true, "pin": true, "unpin": true, "audit": true, "status": true,
-		"open": true, "notify": true,
+		"open": true, "notify": true, "fleet": true,
 	}
 
 	for i := 0; i < len(args); i++ {
@@ -596,6 +599,8 @@ func parseFlags(args []string) (cliFlags, error) {
 			fl.interactive = true
 		case arg == "--dry-run" || arg == "-n":
 			fl.dryRun = true
+		case strings.HasPrefix(arg, "--dry-run=") || strings.HasPrefix(arg, "-n="):
+			return fl, fmt.Errorf("--dry-run takes no value")
 		case arg == "--only" || strings.HasPrefix(arg, "--only="):
 			val, ok := consumeFlagVal(args, &i, "--only")
 			if !ok {
@@ -661,6 +666,8 @@ func parseFlags(args []string) (cliFlags, error) {
 			fl.enable = true
 		case arg == "--disable":
 			fl.disable = true
+		case arg == "--quick":
+			fl.quick = true
 		case arg == "--deep":
 			fl.deep = true
 		case arg == "--prompt":
@@ -701,6 +708,66 @@ func parseFlags(args []string) (cliFlags, error) {
 			} else {
 				return fl, fmt.Errorf("unknown option %q", arg)
 			}
+		}
+	}
+	if fl.quick && fl.subcmd != "init" {
+		return fl, fmt.Errorf("--quick is only valid with init")
+	}
+	// Never silently run a live command when the caller requested a preview.
+	if fl.dryRun || fl.subcmd == "check" {
+		if fl.touchID {
+			return fl, fmt.Errorf("--touchid cannot be combined with check or --dry-run")
+		}
+		switch fl.subcmd {
+		case "completion":
+			if len(fl.subArgs) > 0 && strings.ToLower(fl.subArgs[0]) == "install" {
+				return fl, fmt.Errorf("--dry-run cannot be combined with completion install")
+			}
+		case "autopilot":
+			if !fl.explain {
+				return fl, fmt.Errorf("use autopilot --explain to preview a run")
+			}
+		case "schedule", "pin", "unpin", "snapshot", "touchid", "config", "settings", "icons", "open", "notify":
+			return fl, fmt.Errorf("--dry-run cannot be combined with %s", fl.subcmd)
+		}
+	}
+	switch fl.subcmd {
+	case "plan", "menubar", "fleet", "init", "snapshot":
+		// Fail before creating files or opening a menu for an unsupported flag.
+		if fl.subcmd == "snapshot" {
+			// Only a bare snapshot command may capture a new inventory.
+			a := fl.subArgs
+			if len(a) > 0 && !(a[0] == "list" && len(a) == 1 || a[0] == "diff" && len(a) <= 3) {
+				return fl, fmt.Errorf("expected snapshot [list|diff [A] [B]]")
+			}
+		} else if fl.subcmd != "fleet" && len(fl.subArgs) != 0 {
+			return fl, fmt.Errorf("%s takes no arguments", fl.subcmd)
+		}
+		for _, arg := range args {
+			if arg == "--" {
+				break
+			}
+			if !strings.HasPrefix(arg, "-") {
+				continue
+			}
+			name, _, _ := strings.Cut(arg, "=")
+			switch name {
+			case "--help", "-h", "--version", "-V", "--plain", "--json", "-v", "--verbose", "--icons", "--quick":
+				continue
+			case "--dry-run", "-n":
+				if fl.subcmd != "fleet" {
+					continue
+				}
+			case "--exit-code":
+				if fl.subcmd == "fleet" {
+					continue
+				}
+			case "--md":
+				if fl.subcmd == "snapshot" {
+					continue
+				}
+			}
+			return fl, fmt.Errorf("%s cannot be combined with %s", name, fl.subcmd)
 		}
 	}
 	return fl, nil

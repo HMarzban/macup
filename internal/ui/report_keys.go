@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
 	"sort"
@@ -76,6 +75,7 @@ func scrollOffset(scroll *int, maxOff, pageStep int, key string) bool {
 func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "q", "ctrl+c":
+		m.closeNotesModal()
 		m.quitting = true
 		return m, tea.Quit
 	case "esc":
@@ -96,7 +96,7 @@ func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "?":
-		m.showHelp = true
+		m.setOverlay(overlayHelp)
 		m.helpScroll = 0
 		return m, nil
 	case "S":
@@ -108,7 +108,7 @@ func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "D":
 		return m, m.openDoctor()
 	case ":":
-		m.showPalette = true
+		m.setOverlay(overlayPalette)
 		m.paletteCur = 0
 		m.paletteScroll = 0
 		m.paletteIn.SetValue("")
@@ -147,7 +147,9 @@ func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		md := RenderReport(m.rec, ReportOptions{Mode: ModeMD, Full: true})
 		return m, copyToClipboardCmd(md, "✔ Copied Markdown report to clipboard")
 	case "o":
-		return m, m.openExternalCmd()
+		if m.activeTab != tabAttention {
+			return m, m.openExternalCmd()
+		}
 	case "e":
 		if m.rec.LogPath != "" {
 			pagerParts := strings.Fields(strings.TrimSpace(os.Getenv("PAGER")))
@@ -198,20 +200,12 @@ func (m ReportModel) buildDeferredConfirm(it AttentionItem) (confirmState, bool)
 		return confirmState{}, false
 	}
 	kind := fallbackStr(it.PackageKind, "cask")
-	var prompt string
-	if kind == "formula" {
-		prompt = fmt.Sprintf("Upgrade formula '%s' now?  [y] upgrade now  [n/Esc] cancel", pkg)
-	} else if it.AppName != "" {
-		prompt = fmt.Sprintf("Quit %s, upgrade cached cask '%s' & reopen?  [y] run now  [n/Esc] cancel", it.AppName, pkg)
-	} else {
-		prompt = fmt.Sprintf("Upgrade cached cask '%s' now?  [y] upgrade now  [n/Esc] cancel", pkg)
-	}
 	return confirmState{
 		kind:    confirmDeferredUpgrade,
 		appName: it.AppName,
 		cask:    pkg,
 		pkgKind: kind,
-		prompt:  prompt,
+		prompt:  it.upgradeLabel() + "?  [y] upgrade now  [n/Esc] cancel",
 	}, true
 }
 
@@ -227,23 +221,24 @@ func (m ReportModel) handleOverviewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter", " ":
 		if m.digest.UnresolvedAttn > 0 {
 			return m, m.switchTab(tabAttention)
-		} else if m.digest.TotalChanges > 0 {
-			return m, m.switchTab(tabChanges)
-		} else {
-			return m, m.switchTab(tabSteps)
 		}
+		if m.digest.TotalChanges > 0 {
+			return m, m.switchTab(tabChanges)
+		}
+		return m, m.switchTab(tabSteps)
 	case "u":
 		for i, it := range m.visibleAttentionItems() {
-			if it.canDirectUpgrade() && !it.Snoozed {
-				m.attnCursor = i
-				if m.actions.BuildDeferredItemUpgradeExec == nil && m.actions.BuildDeferredUpgradeExec == nil {
-					return m, m.switchTab(tabAttention)
-				}
-				if cs, ok := m.buildDeferredConfirm(it); ok {
-					m.confirm = cs
-				}
-				return m, nil
+			if !it.canDirectUpgrade() || it.Snoozed {
+				continue
 			}
+			m.attnCursor = i
+			if m.actions.BuildDeferredItemUpgradeExec == nil {
+				return m, m.switchTab(tabAttention)
+			}
+			if cs, ok := m.buildDeferredConfirm(it); ok {
+				m.confirm = cs
+			}
+			return m, nil
 		}
 	case "U":
 		return m, m.triggerBatchCachedConfirm()
@@ -338,6 +333,10 @@ func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.openRollbackInspector(filterPkg)
+	case "n":
+		if cmd := m.openSelectedReleaseNotes(); cmd != nil {
+			return m, cmd
+		}
 	case "y":
 		if m.chgCursor >= 0 && m.chgCursor < len(m.chgRows) && !m.chgRows[m.chgCursor].isGroup {
 			return m, copyToClipboardCmd(m.chgRows[m.chgCursor].change.Display, "✔ Copied change to clipboard")
@@ -375,45 +374,27 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	it := items[m.attnCursor]
+	plan := m.planForAttentionItem(it)
 
 	if key == "enter" || key == " " {
-		if !it.Resolved {
-			switch {
-			case it.TeamIDMismatch && it.AutoRolledBack && m.actions.LoadRollbacks != nil:
-				key = "b"
-			case it.Kind == AttnDeferred && it.BundleIDMismatch:
-				if len(it.FixCommands) > 0 {
-					key = "y"
-				} else {
-					key = "l"
-				}
-			case it.Kind == AttnDeferred && it.Replacement != "" && !it.MDMManaged:
-				key = "m"
-			case it.canDirectUpgrade():
-				key = "u"
-			case it.Kind == AttnSparkle && it.HomebrewCask != "":
-				key = "a"
-			case it.Kind == AttnMacOS || (it.Kind == AttnSparkle && it.DownloadURL != ""):
-				return m, m.openExternalCmd()
-			case it.AutoRolledBack && m.actions.LoadRollbacks != nil:
-				key = "b"
-			case it.StepID != "" && m.actions.BuildRetryExec != nil:
-				key = "r"
-			case it.StepID != "":
-				key = "l"
-			}
-		} else if it.StepID != "" {
-			key = "l"
+		if pri, ok := plan.Primary(); ok {
+			key = pri.Key
+		} else {
+			return m, nil
 		}
+	}
+
+	if act, ok := plan.Find(key); ok && act.DisabledMsg != "" {
+		return m, m.setToast(act.DisabledMsg, false)
 	}
 
 	switch key {
 	case "b":
-		if it.AutoRolledBack && m.actions.LoadRollbacks != nil {
+		if _, ok := plan.Find("b"); ok {
 			m.openRollbackInspector(fallbackStr(it.PackageName, it.HomebrewCask))
 		}
 	case "a":
-		if it.Kind == AttnSparkle && it.HomebrewCask != "" && !it.Resolved {
+		if _, ok := plan.Find("a"); ok {
 			if len(m.appsRunning) == 0 {
 				if running := m.detectRunningApps(); running != nil {
 					m.appsRunning = running
@@ -427,9 +408,9 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			})
 		}
 	case "u":
-		pkg := fallbackStr(it.PackageName, it.HomebrewCask)
-		if it.canDirectUpgrade() {
-			if m.actions.BuildDeferredItemUpgradeExec == nil && m.actions.BuildDeferredUpgradeExec == nil {
+		if _, ok := plan.Find("u"); ok {
+			pkg := fallbackStr(it.PackageName, it.HomebrewCask)
+			if m.actions.BuildDeferredItemUpgradeExec == nil {
 				if it.PackageKind == "formula" {
 					return m, m.setToast("Run: brew upgrade "+pkg, false)
 				}
@@ -440,13 +421,13 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case "m":
-		if it.MDMManaged {
-			return m, m.setToast("Managed by MDM/IT — migration disabled", false)
+		if _, ok := plan.Find("m"); ok {
+			return m, m.triggerMigrateConfirm(it)
 		}
-		if it.Resolved {
-			return m, nil
+	case "o":
+		if _, ok := plan.Find("o"); ok {
+			return m, m.openExternalCmd()
 		}
-		return m, m.triggerMigrateConfirm(it)
 	case "z":
 		if it.RuleKey == "" {
 			return m, m.setToast("This item cannot be snoozed", true)
@@ -455,20 +436,14 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		kind := fallbackStr(it.PackageKind, "pkg")
 		return m, m.startSnoozeAction(kind, pkg, it.NewVer, fallbackStr(it.AppName, pkg))
 	case "t":
-		if it.MDMManaged {
-			return m, m.setToast("Managed by MDM/IT — auto-policy disabled", false)
-		}
-		if it.RuleKey == "" {
-			return m, m.setToast("Auto-policy is available on packages and apps", true)
+		if _, ok := plan.Find("t"); !ok {
+			return m, m.setToast("Auto-policy is available on Homebrew formulae, casks, and apps", true)
 		}
 		pkg := fallbackStr(it.PackageName, fallbackStr(it.HomebrewCask, it.AppName))
 		kind := fallbackStr(it.PackageKind, "pkg")
 		return m, m.cyclePolicyAction(kind, pkg, fallbackStr(it.AppName, pkg))
 	case "p":
-		if it.MDMManaged {
-			return m, m.setToast("Managed by MDM/IT — already excluded from upgrades", false)
-		}
-		if it.RuleKey == "" {
+		if _, ok := plan.Find("p"); !ok {
 			return m, m.setToast("Nothing pin-able selected", true)
 		}
 		pkg := fallbackStr(it.PackageName, fallbackStr(it.HomebrewCask, it.AppName))
@@ -481,7 +456,7 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.startUnifiedPinPrompt(kind, grp, pkg)
 	case "r":
-		if it.StepID != "" && m.actions.BuildRetryExec != nil {
+		if _, ok := plan.Find("r"); ok {
 			prompt := m.formatSingleRetryPrompt(it.StepID, it.TeamIDMismatch)
 			m.confirm = confirmState{
 				kind:        confirmRetry,
@@ -489,6 +464,10 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				trustTeamID: it.TeamIDMismatch,
 				prompt:      prompt,
 			}
+		}
+	case "n":
+		if cmd := m.openSelectedReleaseNotes(); cmd != nil {
+			return m, cmd
 		}
 	case "l":
 		if it.StepID != "" {
@@ -778,7 +757,7 @@ func (m *ReportModel) triggerRetryAllConfirm(showEmptyToast bool) tea.Cmd {
 
 func (m ReportModel) openSoftwareUpdateCmd() tea.Cmd {
 	return func() tea.Msg {
-		cmd := exec.Command("/usr/bin/open", "x-apple.systempreferences:com.apple.Software-Update-Settings.extension")
+		cmd := exec.Command("/usr/bin/open", "--", "x-apple.systempreferences:com.apple.Software-Update-Settings.extension")
 		if cmd.Start() == nil {
 			go func() { _ = cmd.Wait() }()
 		}
@@ -787,26 +766,29 @@ func (m ReportModel) openSoftwareUpdateCmd() tea.Cmd {
 }
 
 func isSafeExternalHTTPSURL(raw string) (string, bool) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", false
-	}
-	for _, r := range raw {
-		if r < 0x20 || r == 0x7f || r == ' ' {
-			return "", false
-		}
-	}
-	u, err := url.Parse(raw)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil {
-		return "", false
-	}
-	return u.String(), true
+	return state.ValidatePublicHTTPSURL(raw)
 }
 
 func (m ReportModel) openExternalCmd() tea.Cmd {
 	items := m.visibleAttentionItems()
 	if m.activeTab == tabAttention && m.attnCursor >= 0 && m.attnCursor < len(items) {
 		it := items[m.attnCursor]
+		if (it.Kind == AttnDeferred || it.Kind == AttnSecurity || (it.Kind == AttnMacOS && it.AdvisoryOnly)) && it.AdvisoryURL != "" {
+			safeURL, ok := isSafeExternalHTTPSURL(it.AdvisoryURL)
+			if !ok {
+				return func() tea.Msg {
+					return toastMsg{text: "Blocked unsafe advisory URL", warn: true}
+				}
+			}
+			lbl := SanitizeText(fallbackStr(it.PackageName, it.Title), true)
+			return func() tea.Msg {
+				cmd := exec.Command("/usr/bin/open", "--", safeURL)
+				if cmd.Start() == nil {
+					go func() { _ = cmd.Wait() }()
+				}
+				return toastMsg{text: "Opened security advisory for " + lbl}
+			}
+		}
 		if it.Kind == AttnSparkle && it.DownloadURL != "" {
 			safeURL, ok := isSafeExternalHTTPSURL(it.DownloadURL)
 			if !ok {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # <xbar.title>macup Status</xbar.title>
-# <xbar.version>v6.2</xbar.version>
-# <xbar.desc>Zero-RAM menu bar badge powered by macup status --json (<10ms)</xbar.desc>
+# <xbar.version>v6.3.0</xbar.version>
+# <xbar.desc>Show cached macup status in the menu bar</xbar.desc>
 # <swiftbar.hideRunInTerminal>false</swiftbar.hideRunInTerminal>
 
 set -euo pipefail
@@ -29,13 +29,14 @@ if command -v jq >/dev/null 2>&1; then
     def clean: (if type == "string" then . else "" end)
       | gsub("\\|"; "/")
       | gsub("[\\r\\n\\t]"; " ")
-      | gsub("[\\x00-\\x1f\\x7f\u0080-\u009f]"; "")
+      | gsub("[\\x00-\\x1f\\x7f\u0080-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]"; "")
       | sub("^ +"; "") | sub(" +$"; "");
-    if length == 1 and (.[0] | type) == "object" then
+    if length == 1 and (.[0] | type) == "object" and .[0].schema_version == 2
+      and (.[0].prompt_badge | type) == "string" and (.[0].headline | clean) != ""
+      and (.[0].severity | IN("ok", "info", "warn", "critical")) then
       .[0]
       | (.prompt_badge | clean),
-        (.severity | clean | if . == "" then "ok" else . end),
-        (.headline | clean | if . == "" then "Up to date" else . end)
+        .severity, (.headline | clean)
     else
       empty
     end
@@ -45,7 +46,7 @@ else
     ObjC.import("Foundation");
     function clean(v) {
       if (typeof v !== "string") return "";
-      return v.replace(/\|/g, "/").replace(/[\r\n\t]/g, " ").replace(/[\x00-\x1f\x7f-\x9f]/g, "").replace(/^ +| +$/g, "");
+      return v.replace(/\|/g, "/").replace(/[\r\n\t]/g, " ").replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, "").replace(/^ +| +$/g, "");
     }
     var out = "";
     try {
@@ -53,8 +54,9 @@ else
       var ns = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);
       var raw = ns && !ns.isNil() ? ObjC.unwrap(ns) : "";
       var p = JSON.parse(raw);
-      if (p && typeof p === "object" && !Array.isArray(p)) {
-        out = [clean(p.prompt_badge), clean(p.severity) || "ok", clean(p.headline) || "Up to date"].join("\n");
+      if (p && p.schema_version === 2 && typeof p.prompt_badge === "string" && clean(p.headline)
+          && ["ok", "info", "warn", "critical"].indexOf(p.severity) !== -1) {
+        out = [clean(p.prompt_badge), p.severity, clean(p.headline)].join("\n");
       }
     } catch (e) {}
     out;
@@ -70,8 +72,12 @@ fi
   IFS= read -r sev || true
   IFS= read -r headline || true
 } <<< "$parsed"
-sev="${sev:-ok}"
-headline="${headline:-Up to date}"
+if [ -z "$badge" ]; then
+  case "$sev" in
+    warn) badge="?" ;;
+    critical) badge="!" ;;
+  esac
+fi
 
 if [ -z "$badge" ]; then
   echo " | sfimage=checkmark.circle"
@@ -85,6 +91,7 @@ echo "---"
 printf '%s\n' "$headline"
 echo "---"
 printf 'Run macup | shell="%s" terminal=true refresh=true\n' "$MACUP_BIN"
+printf 'Open Plan | shell="%s" param1=plan terminal=true\n' "$MACUP_BIN"
 printf 'Open Report | shell="%s" param1=report terminal=true\n' "$MACUP_BIN"
 printf 'Autopilot Control Plane | shell="%s" param1=autopilot terminal=true\n' "$MACUP_BIN"
 printf 'Refresh Check | shell="%s" param1=check terminal=false refresh=true\n' "$MACUP_BIN"

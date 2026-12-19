@@ -1,4 +1,4 @@
-package providers
+package automate
 
 import (
 	"fmt"
@@ -6,25 +6,58 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 // BrewErrorTriage classifies common Homebrew download/install errors into human-readable
-// diagnoses and concrete fixes (SHA256 mismatch, Cloudflare 403, GitHub 403, ghcr.io timeout, disabled, network drops).
+// diagnoses and concrete fixes (SHA256 mismatch, Cloudflare 403, GitHub 403, ghcr.io timeout,
+// disabled, App Management TCC block, or transient network drops).
 type BrewErrorTriage struct {
-	Tag     string // "" | "sha256!" | "http 403" | "github-403" | "ghcr-timeout" | "disabled" | "net"
+	Tag     string // "" | "sha256!" | "http 403" | "github-403" | "ghcr-timeout" | "disabled" | "app-mgmt" | "net"
 	Summary string
 	FixHint string
 }
 
-func containsAny(s string, subs ...string) bool {
+// IsPreInstallBrewTag recognizes common download and eligibility errors.
+// The tag alone cannot establish whether the app changed.
+func IsPreInstallBrewTag(tag string) bool {
+	switch tag {
+	case "disabled", "http 403", "github-403", "sha256!", "ghcr-timeout", "net":
+		return true
+	default:
+		return false
+	}
+}
+
+func containsAnySub(s string, subs ...string) bool {
 	for _, sub := range subs {
 		if strings.Contains(s, sub) {
 			return true
 		}
 	}
 	return false
+}
+
+// FirstErrorLine extracts the first clean, secret-redacted error line from command output.
+func FirstErrorLine(out string, exitCode int) string {
+	for _, l := range strings.Split(out, "\n") {
+		low := strings.ToLower(l)
+		if strings.Contains(low, "error:") || strings.Contains(low, "failed") || strings.Contains(low, "fatal:") {
+			clean := runner.CleanActivityLine(runner.RedactSecrets(l))
+			if i := strings.Index(strings.ToLower(clean), "error:"); i >= 0 {
+				clean = strings.TrimSpace(clean[i+6:])
+			}
+			clean = runner.RedactSecrets(clean)
+			if clean != "" {
+				if runes := []rune(clean); len(runes) > 120 {
+					clean = string(runes[:120])
+				}
+				return clean
+			}
+		}
+	}
+	return fmt.Sprintf("exit %d, see log", exitCode)
 }
 
 // ClassifyBrewError inspects captured brew output and returns a structured diagnosis.
@@ -37,8 +70,8 @@ func ClassifyBrewError(pkgName, kind, output string, exitCode int) BrewErrorTria
 	case "formula":
 		upgradeCmd = "brew upgrade --formula " + pkgName
 	}
-	isCloudflareChallenge := containsAny(low, "cf-mitigated", "cf-ray", "just a moment...", "attention required! | cloudflare") ||
-		(strings.Contains(low, "cloudflare") && containsAny(low, "403", "challenge", "captcha"))
+	isCloudflareChallenge := containsAnySub(low, "cf-mitigated", "cf-ray", "just a moment...", "attention required! | cloudflare") ||
+		(strings.Contains(low, "cloudflare") && containsAnySub(low, "403", "challenge", "captcha"))
 	switch {
 	case IsBrewDisabledError(output):
 		return BrewErrorTriage{
@@ -47,7 +80,7 @@ func ClassifyBrewError(pkgName, kind, output string, exitCode int) BrewErrorTria
 			FixHint: "",
 		}
 
-	case containsAny(low, "sha256 mismatch", "does not match expected sha256") ||
+	case containsAnySub(low, "sha256 mismatch", "does not match expected sha256") ||
 		(strings.Contains(low, "checksum") && strings.Contains(low, "does not match")):
 		return BrewErrorTriage{
 			Tag:     "sha256!",
@@ -62,14 +95,14 @@ func ClassifyBrewError(pkgName, kind, output string, exitCode int) BrewErrorTria
 			FixHint: "unset HOMEBREW_GITHUB_API_TOKEN && gh auth refresh",
 		}
 
-	case isCloudflareChallenge || containsAny(low, "the requested url returned error: 403", "http/2 403", "http/1.1 403", "403 forbidden"):
+	case isCloudflareChallenge || containsAnySub(low, "the requested url returned error: 403", "http/2 403", "http/1.1 403", "403 forbidden"):
 		return BrewErrorTriage{
 			Tag:     "http 403",
 			Summary: fmt.Sprintf("HTTP 403 blocked by vendor CDN/Cloudflare downloading %s — download via browser or toggle VPN", pkgName),
 			FixHint: upgradeCmd,
 		}
 
-	case strings.Contains(low, "ghcr.io") && containsAny(low, "timed out", "timeout", "connection reset", "could not resolve", "ssl", "operation too slow"):
+	case strings.Contains(low, "ghcr.io") && containsAnySub(low, "timed out", "timeout", "connection reset", "could not resolve", "ssl", "operation too slow"):
 		return BrewErrorTriage{
 			Tag:     "ghcr-timeout",
 			Summary: fmt.Sprintf("ghcr.io bottle download stalled for %s — check VPN/corporate proxy or HOMEBREW_BOTTLE_DOMAIN", pkgName),
@@ -77,14 +110,14 @@ func ClassifyBrewError(pkgName, kind, output string, exitCode int) BrewErrorTria
 		}
 
 	case (strings.Contains(low, "operation not permitted") || strings.Contains(low, "app management")) &&
-		containsAny(low, "/applications/", ".app", "app management"):
+		containsAnySub(low, "/applications/", ".app", "app management"):
 		return BrewErrorTriage{
 			Tag:     "app-mgmt",
 			Summary: fmt.Sprintf("macOS blocked updating %s — grant App Management permission in System Settings -> Privacy & Security -> App Management", pkgName),
 			FixHint: "System Settings -> Privacy & Security -> App Management (enable for your terminal), then: " + upgradeCmd,
 		}
 
-	case engine.IsNetworkError(output, false):
+	case state.IsNetworkError(output, false):
 		return BrewErrorTriage{
 			Tag:     "net",
 			Summary: fmt.Sprintf("network interrupted downloading %s — retries exhausted; check connection and retry", pkgName),
@@ -93,7 +126,7 @@ func ClassifyBrewError(pkgName, kind, output string, exitCode int) BrewErrorTria
 
 	default:
 		return BrewErrorTriage{
-			Summary: fmt.Sprintf("%s upgrade failed: %s", pkgName, firstErrorLine(output, exitCode)),
+			Summary: fmt.Sprintf("%s upgrade failed: %s", pkgName, FirstErrorLine(output, exitCode)),
 		}
 	}
 }
@@ -166,16 +199,16 @@ func ClassifyGitHubAuthError(output string) (matched bool, summary, fix string) 
 	if !isGitHubAuth403(low) {
 		return false, "", ""
 	}
-	if containsAny(low, "homebrew_github_api_token", "bad credentials") {
+	if containsAnySub(low, "homebrew_github_api_token", "bad credentials") {
 		return true, "GitHub API 403 / Bad credentials (stale token)", "unset HOMEBREW_GITHUB_API_TOKEN && gh auth refresh"
 	}
 	return true, "GitHub API 403 rate limit exceeded", "gh auth login || gh auth refresh"
 }
 
 func isGitHubAuth403(low string) bool {
-	return (strings.Contains(low, "bad credentials") && containsAny(low, "github", "401", "403")) ||
+	return (strings.Contains(low, "bad credentials") && containsAnySub(low, "github", "401", "403")) ||
 		(strings.Contains(low, "api rate limit exceeded") && strings.Contains(low, "github")) ||
-		(strings.Contains(low, "homebrew_github_api_token") && containsAny(low, "401", "403"))
+		(strings.Contains(low, "homebrew_github_api_token") && containsAnySub(low, "401", "403"))
 }
 
 // IsMDMOrRootOwnedApp reports whether an .app bundle on disk is owned by root (uid 0)

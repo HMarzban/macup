@@ -207,7 +207,9 @@ func EvaluateGuardsFromContext(sc config.ScheduleConfig, scx SystemContext) Guar
 			block(fmt.Sprintf("low disk headroom (%.1f GB free, min %d GB)", scx.FreeDiskGB, minDiskGB))
 		}
 	} else {
-		diskRow.Detail = "ok"
+		diskRow.Status = "block"
+		diskRow.Detail = "Disk full or free space unavailable"
+		block("disk full or free space unavailable")
 	}
 
 	// 6. Active local builds & CPU load (defers mutations; prefetch remains light).

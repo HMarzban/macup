@@ -160,6 +160,21 @@ func TestAutopilotPulseAndStaticCardsASCIIAndWidths(t *testing.T) {
 	}
 }
 
+func TestMigrateConfirmationOrder(t *testing.T) {
+	var m ReportModel
+	m.actions.BuildMigrateExec = func(string, string, string) (tea.ExecCommand, *MigrateExecResult) { return nil, nil }
+	for _, kind := range []string{"formula", "cask"} {
+		m.triggerMigrateConfirm(AttentionItem{PackageKind: kind, PackageName: "old", Replacement: "new"})
+		c := m.confirm
+		if c.kind != confirmMigrate || c.pkgKind != kind || !strings.Contains(c.prompt, "old -> new") {
+			t.Fatalf("unexpected %s confirmation: %+v", kind, c)
+		}
+		if kind == "cask" && (strings.Contains(c.prompt, "installs replacement first") || !strings.Contains(c.prompt, "backup")) {
+			t.Fatalf("shared app migration can remove the old cask after backup: %q", c.prompt)
+		}
+	}
+}
+
 func TestSmartRulesFormulaBug3AndAutopilotRollbackOverlays(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	rec := &state.RunRecord{
@@ -195,8 +210,8 @@ func TestSmartRulesFormulaBug3AndAutopilotRollbackOverlays(t *testing.T) {
 	snap := sampleAutopilotSnapshot()
 
 	rm := NewReportModel(rec, NewThemeWithIcons(ModeColor, IconNerd), 122, 38, ReportActions{
-		LoadRules: func() *state.RuleSet { return rules },
-		SaveRules: func(r *state.RuleSet) error { savedCount++; return nil },
+		LoadRules:   func() *state.RuleSet { return rules },
+		UpdateRules: func(edit func(*state.RuleSet) error) error { savedCount++; return edit(rules) },
 		PinItem: func(kind, name string) (string, error) {
 			gotPinKind, gotPinPkg = kind, name
 			return "Pinned " + kind + " " + name, nil
@@ -212,8 +227,8 @@ func TestSmartRulesFormulaBug3AndAutopilotRollbackOverlays(t *testing.T) {
 			return nil, &MigrateExecResult{OldPkg: oldPkg, Replacement: replacement, Kind: kind}
 		},
 		PreloadedAutopilot: &snap,
-		LoadAutopilot:      func() AutopilotSnapshot { return snap },
 		Autopilot: AutopilotActions{
+			Refresh: func() AutopilotSnapshot { return snap },
 			SetMode: func(mode string) (string, error) { gotMode = mode; snap.Mode = mode; return "Mode " + mode, nil },
 		},
 		LoadRollbacks: func() ([]*state.RollbackRecord, []state.QuarantineEntry) {
@@ -303,7 +318,7 @@ func TestSmartRulesFormulaBug3AndAutopilotRollbackOverlays(t *testing.T) {
 	// Global 'P' opens Autopilot Control Plane overlay; 'm' cycles mode; 'b' jumps to Rollback Inspector!
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'P'}})
 	rm = mod.(ReportModel)
-	if !rm.showAutopilot || !strings.Contains(stripANSI(rm.View()), "Autopilot Control Plane") {
+	if rm.overlay != overlayAutopilot || !strings.Contains(stripANSI(rm.View()), "Autopilot Control Plane") {
 		t.Fatal("expected 'P' to open Autopilot Control Plane overlay")
 	}
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
@@ -313,7 +328,7 @@ func TestSmartRulesFormulaBug3AndAutopilotRollbackOverlays(t *testing.T) {
 	}
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'b'}})
 	rm = mod.(ReportModel)
-	if !rm.showRollback || rm.showAutopilot || !strings.Contains(stripANSI(rm.View()), "Rollback & Version Inspector") {
+	if rm.overlay != overlayRollback || !strings.Contains(stripANSI(rm.View()), "Rollback & Version Inspector") {
 		t.Fatal("expected 'b' from Autopilot to open Rollback Inspector overlay")
 	}
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
@@ -323,7 +338,7 @@ func TestSmartRulesFormulaBug3AndAutopilotRollbackOverlays(t *testing.T) {
 	}
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	rm = mod.(ReportModel)
-	if rm.showRollback {
+	if rm.overlay == overlayRollback {
 		t.Fatal("expected Esc to close Rollback Inspector")
 	}
 }
@@ -536,5 +551,15 @@ func TestWave3UXPolishRegressions(t *testing.T) {
 	am.HandleMouse(startX+1, 6, 3, w, 27)
 	if am.snap.Mode != "smart-apply" {
 		t.Fatalf("expected click at exact start of smart-apply pill (x=%d) to switch mode, got %q", startX+1, am.snap.Mode)
+	}
+}
+
+func TestAutopilotCountsRetryableSnapshots(t *testing.T) {
+	snap := sampleAutopilotSnapshot()
+	snap.Rollbacks[0].Status = "failed"
+	snap.Rollbacks[1].Status = "rolled_back"
+	m := NewAutopilotModel(snap, NewThemeWithIcons(ModeASCII, IconASCII), false, AutopilotActions{})
+	if view := m.RenderOverlay(120, 46); !strings.Contains(view, "1 rollback snapshot available") {
+		t.Fatalf("retryable rollback missing: %s", view)
 	}
 }

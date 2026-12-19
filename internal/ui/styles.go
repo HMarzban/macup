@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/charmbracelet/lipgloss"
@@ -354,16 +355,19 @@ func (t Theme) StatusGlyph(st state.Status) (glyph string, style lipgloss.Style)
 	}
 }
 
-// StripTerminalControl removes ALL ANSI/CSI/OSC/DCS/APC escapes and C0/C1 control chars
-// (including ESC, BEL, BS, CR, LF, DEL, and 8-bit CSI/OSC 0x80..0x9F) to prevent CWE-150
-// terminal escape sequence injection from untrusted app names, feeds, or subprocess output.
+// StripTerminalControl removes ALL ANSI/CSI/OSC/DCS/APC escapes, C0/C1 control chars,
+// Unicode line separators (U+2028/U+2029), BOM, and Bidi overrides to prevent CWE-150
+// terminal escape sequence injection and visual spoofing from untrusted inputs.
 func StripTerminalControl(s string) string {
 	s = ansi.Strip(s)
+	s = strings.ToValidUTF8(s, "")
 	return strings.Map(func(r rune) rune {
-		if r == '\t' || r == '\r' || r == '\n' {
+		if r == '\t' || r == '\r' || r == '\n' || r == 0x2028 || r == 0x2029 {
 			return ' '
 		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
+			r == 0xfeff || r == 0x061c || r == 0x200e || r == 0x200f ||
+			(r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) {
 			return -1
 		}
 		return r
@@ -581,11 +585,11 @@ func EmitOSCProgress(w io.Writer, stateCode, pct int) {
 // Refuses any URL containing control/escape bytes or non-http/file schemes to prevent OSC 8 breakout.
 func OSCLink(rawURL, label string, mode RenderMode) string {
 	cleanLabel := StripTerminalControl(label)
-	if mode != ModeColor || rawURL == "" || !SupportsOSC() {
+	if mode != ModeColor || rawURL == "" || !SupportsOSC() || !utf8.ValidString(rawURL) {
 		return cleanLabel
 	}
 	for _, r := range rawURL {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		if r <= 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || state.IsUnsafeBidiOrLineSep(r) {
 			return cleanLabel
 		}
 	}
@@ -594,6 +598,16 @@ func OSCLink(rawURL, label string, mode RenderMode) string {
 		return cleanLabel
 	}
 	return fmt.Sprintf("\x1b]8;;%s\x1b\\%s\x1b]8;;\x1b\\", rawURL, cleanLabel)
+}
+
+// OSCHTTPSLink wraps text in an OSC 8 hyperlink ONLY when rawURL passes strict public HTTPS validation
+// (blocking file://, http://, credentials, loopback/private/NAT64 IPs, and C1/Bidi controls).
+func OSCHTTPSLink(rawURL, label string, mode RenderMode) string {
+	safe, ok := state.ValidatePublicHTTPSURL(rawURL)
+	if !ok {
+		return StripTerminalControl(label)
+	}
+	return OSCLink(safe, label, mode)
 }
 
 // ClipRunes truncates plain text cleanly to maxW display cells.

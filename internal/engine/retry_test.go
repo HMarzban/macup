@@ -101,13 +101,13 @@ func TestClassifyTransientErrorMatrix(t *testing.T) {
 
 	for _, tc := range networkCases {
 		t.Run("net_"+tc.name, func(t *testing.T) {
-			if got := ClassifyTransientError(tc.out, false); got != TransientNetwork {
+			if got := state.ClassifyTransientError(tc.out, false); got != state.TransientNetwork {
 				t.Errorf("ClassifyTransientError(%q) = %v, want TransientNetwork", tc.out, got)
 			}
-			if !IsNetworkError(tc.out, false) || IsLockError(tc.out) || !IsTransientError(tc.out, false) {
+			if !state.IsNetworkError(tc.out, false) || state.IsLockError(tc.out) || !state.IsTransientError(tc.out, false) {
 				t.Errorf("predicate mismatch for %q", tc.out)
 			}
-			if cause := ConciseNetCause(tc.out, false, false); cause != tc.cause {
+			if cause := state.ConciseNetCause(tc.out, false, false); cause != tc.cause {
 				t.Errorf("ConciseNetCause(%q) = %q, want %q", tc.out, cause, tc.cause)
 			}
 		})
@@ -120,13 +120,13 @@ func TestClassifyTransientErrorMatrix(t *testing.T) {
 		"Error: Blocking lock held by PID 1234",
 		"Error: Homebrew process is already running",
 	} {
-		if got := ClassifyTransientError(out, false); got != TransientLock {
+		if got := state.ClassifyTransientError(out, false); got != state.TransientLock {
 			t.Errorf("ClassifyTransientError(%q) = %v, want TransientLock", out, got)
 		}
-		if !IsLockError(out) || IsNetworkError(out, false) || !IsTransientError(out, false) {
+		if !state.IsLockError(out) || state.IsNetworkError(out, false) || !state.IsTransientError(out, false) {
 			t.Errorf("lock predicate mismatch for %q", out)
 		}
-		if cause := ConciseNetCause(out, false, false); cause != "brew lock" {
+		if cause := state.ConciseNetCause(out, false, false); cause != "brew lock" {
 			t.Errorf("ConciseNetCause(%q) = %q, want brew lock", out, cause)
 		}
 	}
@@ -178,11 +178,11 @@ func TestClassifyTransientErrorMatrix(t *testing.T) {
 
 	for _, tc := range hardDenyCases {
 		t.Run("deny_"+tc.name, func(t *testing.T) {
-			if got := ClassifyTransientError(tc.out, false); got != TransientNone {
+			if got := state.ClassifyTransientError(tc.out, false); got != state.TransientNone {
 				t.Errorf("ClassifyTransientError(%q, false) = %v, want TransientNone", tc.out, got)
 			}
-			if hasHardDenyError(strings.ToLower(tc.out)) {
-				if got := ClassifyTransientError(tc.out, true); got != TransientNone {
+			if state.HasHardDenyError(tc.out) {
+				if got := state.ClassifyTransientError(tc.out, true); got != state.TransientNone {
 					t.Errorf("ClassifyTransientError(%q, true) = %v, want TransientNone", tc.out, got)
 				}
 			}
@@ -206,9 +206,9 @@ func TestRunSpecWithRetryModesAndBackoff(t *testing.T) {
 		sc.emit = func(ev Event) { mu.Lock(); events = append(events, ev); mu.Unlock() }
 
 		var callbackAttempts []int
-		res := sc.RunSpecWithRetry(context.Background(), runner.CmdSpec{Name: "rustup"}, func(attempt, maxAttempts int, kind TransientKind, _ time.Duration, cause string) {
+		res := sc.RunSpecWithRetry(context.Background(), runner.CmdSpec{Name: "rustup"}, func(attempt, maxAttempts int, kind state.TransientKind, _ time.Duration, cause string) {
 			callbackAttempts = append(callbackAttempts, attempt)
-			if maxAttempts != 3 || kind != TransientNetwork || cause != "connection reset" {
+			if maxAttempts != 3 || kind != state.TransientNetwork || cause != "connection reset" {
 				t.Errorf("unexpected onRetry args: attempt=%d max=%d kind=%v cause=%q", attempt, maxAttempts, kind, cause)
 			}
 		})
@@ -387,7 +387,7 @@ func TestRunSpecGuardrailsPartialMergeAndProblemCategory(t *testing.T) {
 			{scLow, 2, 4500 * time.Millisecond},
 			{scHigh, 2, 7500 * time.Millisecond},
 		} {
-			if got := tc.sc.computeRetryWait(tc.attempt, TransientNetwork); got != tc.want {
+			if got := tc.sc.computeRetryWait(tc.attempt, state.TransientNetwork); got != tc.want {
 				t.Errorf("attempt %d wait = %v, want %v", tc.attempt, got, tc.want)
 			}
 		}

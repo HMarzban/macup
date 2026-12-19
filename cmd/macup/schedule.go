@@ -23,7 +23,6 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 	sc := cfg.Schedule
 	modeSet, everySet, atSet := false, false, false
 
-	// Parse & validate schedule subcommand and options (--mode, --every, --at).
 	for i := 0; i < len(fl.subArgs); i++ {
 		a := fl.subArgs[i]
 		switch {
@@ -35,8 +34,8 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 				fmt.Fprintln(os.Stderr, "macup schedule: --mode requires 'off', 'prefetch', or 'smart-apply'")
 				return 2
 			}
-			if !config.IsValidScheduleMode(val) {
-				fmt.Fprintf(os.Stderr, "macup schedule: invalid --mode %q (supported: off, prefetch, smart-apply)\n", val)
+			if err := cfg.Team.CheckMode(val); err != nil {
+				fmt.Fprintln(os.Stderr, "macup schedule:", err)
 				return 2
 			}
 			sc.Mode = config.NormalizeScheduleMode(val)
@@ -102,10 +101,10 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 		cadence := automate.FormatScheduleCadence(sc)
 		lines := []string{
 			okMark + " Installed LaunchAgent " + theme.Cyan.Render(automate.AgentLabel),
-			theme.Dim.Render("Mode      ") + theme.Bold.Render(sc.Mode) + theme.Dim.Render(" ("+cadence+" · 15m fast-tick)"),
+			theme.Dim.Render("Mode      ") + theme.Bold.Render(sc.Mode) + theme.Dim.Render(ui.SanitizeText(" ("+cadence+" · 15m fast-tick)", ascii)),
 			theme.Dim.Render("Binary    ") + theme.Cyan.Render(state.ShortPath(stableBin)),
-			theme.Dim.Render("Guards    ") + fmt.Sprintf("AC or >= %d%% · skip Low Power · disk >= %dGB · metered=%v · calls=%v",
-				sc.MinBatteryPct, sc.MinFreeDiskGB, sc.SkipOnMetered, sc.SkipDuringCalls),
+			theme.Dim.Render("Guards    ") + ui.SanitizeText(fmt.Sprintf("AC or >= %d%% · skip Low Power · disk >= %dGB · metered=%v · calls=%v",
+				sc.MinBatteryPct, sc.MinFreeDiskGB, sc.SkipOnMetered, sc.SkipDuringCalls), ascii),
 			theme.Dim.Render("Plist     ") + theme.Cyan.Render(state.ShortPath(automate.PlistPath())),
 			theme.Dim.Render("Logs      ") + theme.Cyan.Render(state.ShortPath(filepath.Join(cfg.LogDir, "daemon.log"))),
 		}
@@ -156,8 +155,12 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 		return 0
 
 	default:
-		info := automate.InspectAgent(ctx, execRunner, cfg.LogDir, cfg.Schedule)
-		guard := automate.EvaluateGuards(ctx, execRunner, cfg.Schedule)
+		var r runner.Runner
+		if execRunner != nil {
+			r = execRunner
+		}
+		info := automate.InspectAgent(ctx, r, cfg.LogDir, cfg.Schedule)
+		guard := automate.EvaluateGuards(ctx, r, cfg.Schedule)
 		pending, _ := store.LoadPending()
 		ds, _ := store.LoadDaemonState()
 		nextRun := automate.NextScheduledRun(time.Now(), cfg.Schedule, ds)
@@ -191,7 +194,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 			theme.Dim.Render("Log       ") + theme.Dim.Render(state.ShortPath(info.LogPath)),
 		}
 		if info.StalePath {
-			lines = append(lines, theme.YellowB.Render("Warning   ")+"Plist points inside Homebrew Cellar — run 'macup schedule install' to refresh")
+			lines = append(lines, theme.YellowB.Render("Warning   ")+ui.SanitizeText("Plist points inside Homebrew Cellar — run 'macup schedule install' to refresh", ascii))
 		}
 		if !nextRun.IsZero() && info.Loaded && !info.Paused {
 			lines = append(lines, theme.Dim.Render("Next run  ")+nextRun.Format("15:04"))
@@ -202,8 +205,10 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 		}
 		if !info.Installed {
 			lines = append(lines, "",
-				theme.Dim.Render("Enable pre-warm (zero disruption):  ")+theme.Cyan.Render("macup schedule install --mode prefetch --every 6h"),
-				theme.Dim.Render("Enable smart autopilot:             ")+theme.Cyan.Render("macup schedule install --mode smart-apply --every 6h"))
+				theme.Dim.Render("Enable prefetch:     ")+theme.Cyan.Render("macup schedule install --mode prefetch --every 6h"))
+			if !cfg.Team.PrefetchOnly {
+				lines = append(lines, theme.Dim.Render("Enable smart apply:  ")+theme.Cyan.Render("macup schedule install --mode smart-apply --every 6h"))
+			}
 		} else {
 			toggleAction := "pause"
 			if info.Paused {
@@ -235,8 +240,8 @@ func persistScheduleConfig(cfgPath string, sc config.ScheduleConfig) error {
 
 // applyScheduleMode atomically updates [schedule].mode in config.toml and synchronizes LaunchAgent state.
 func applyScheduleMode(ctx context.Context, cfg *config.Config, r *runner.ExecRunner, mode string) error {
-	if !config.IsValidScheduleMode(mode) {
-		return fmt.Errorf("invalid autopilot mode %q (supported: off, prefetch, smart-apply)", mode)
+	if err := cfg.Team.CheckMode(mode); err != nil {
+		return err
 	}
 	norm := config.NormalizeScheduleMode(mode)
 	if err := config.SetTOMLSectionString(cfg.ConfigPath, "schedule", "mode", norm); err != nil {

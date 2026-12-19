@@ -18,6 +18,7 @@ import (
 	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 	"github.com/HMarzban/macup/internal/ui"
 	tea "github.com/charmbracelet/bubbletea"
 	"golang.org/x/term"
@@ -59,8 +60,7 @@ func runMain(args []string) int {
 	cfg, err := config.Load()
 	if err != nil {
 		if fl.subcmd == "config" && len(fl.subArgs) > 0 && (fl.subArgs[0] == "edit" || fl.subArgs[0] == "path") {
-			// Allow editing or printing path even if config.toml has a syntax error!
-			cfg = config.Default()
+			cfg = config.DefaultWithPath()
 		} else {
 			fmt.Fprintf(os.Stderr, "macup: %v (run 'macup config edit' to fix)\n", err)
 			return 2
@@ -84,10 +84,25 @@ func runMain(args []string) int {
 
 	store := state.NewStore(cfg.StateDir, cfg.LogDir, cfg.RunsKeep, cfg.LogsKeep)
 	store.SnapshotsKeep = cfg.SnapshotsKeep
-	recordPreferredTerminal(store)
+	// These local views and the quick setup path never remember terminal preferences.
 	switch fl.subcmd {
 	case "status":
 		return cmdStatus(cfg, store, fl)
+	case "plan":
+		return cmdPlan(cfg, store, fl)
+	case "fleet":
+		return cmdFleet(cfg, store, fl, os.Stdin)
+	case "menubar":
+		return cmdMenuBar(cfg, store, fl)
+	case "init":
+		if fl.quick || fl.dryRun || fl.jsonOut {
+			return quickSetup(cfg, fl)
+		}
+	}
+	if !fl.dryRun && fl.subcmd != "doctor" && fl.subcmd != "check" {
+		recordPreferredTerminal(store)
+	}
+	switch fl.subcmd {
 	case "history":
 		return cmdHistory(cfg, store, fl)
 	case "diff":
@@ -233,6 +248,11 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		defer releaseLock()
 	}
 
+	rules, err := store.LoadRules()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "macup: cannot read update rules")
+		return 1, ui.RelaunchNone
+	}
 	ascii := mode == ui.ModeASCII
 	useTUI := mode != ui.ModeASCII && !fl.verbose && !fl.jsonOut && !fl.md && !fl.exitCode && isInteractiveTTY
 
@@ -294,6 +314,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 	defer cancelRun()
 
 	var runRec *state.RunRecord
+	var cacheErr error
 	engDone := make(chan struct{})
 
 	go func() {
@@ -303,11 +324,6 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 			runPreHooks(runCtx, cfg, execRunner, host)
 		}
 		plan, _ := store.LoadPlan()
-		rules, _ := store.LoadRules()
-		var rbHooks rollbackHookSet
-		if !fl.dryRun {
-			rbHooks = buildRollbackHooks(cfg, store, execRunner, brew, nil)
-		}
 		netMaxWait := time.Duration(0)
 		if fl.dryRun || fl.exitCode {
 			netMaxWait = -1
@@ -319,6 +335,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 			Parallel:         !fl.serial,
 			MaxWorkers:       cfg.MaxParallelSteps,
 			DryRun:           fl.dryRun,
+			ReadOnlyCache:    fl.exitCode,
 			Verbose:          fl.verbose,
 			KeepRollbackKegs: cfg.Schedule.RollbackRetentionDays > 0,
 			IncludeSnoozed:   fl.includeSnoozed,
@@ -326,8 +343,6 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 			Store:            store,
 			Plan:             plan,
 			Rules:            rules,
-			BeforePkgUpgrade: rbHooks.Before,
-			AfterPkgUpgrade:  rbHooks.After,
 			LogWriter:        logWriter,
 			Events:           events,
 			Shared:           shared,
@@ -377,9 +392,11 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 
 		netAborted, _ := shared.NetworkAborted()
 		summaryASCII := persistRunRecord(store, rec, !fl.dryRun)
+		nowDone := time.Now()
+		var runProj *triage.Projection
 		if !fl.dryRun {
 			if !netAborted || rec.TotalChanges > 0 {
-				_ = store.SavePending(buildPendingFromRun(rec, "manual"))
+				_, runProj, cacheErr = automate.SyncPendingFromRun(store, rec, rules, "manual", false, nowDone)
 			}
 			if rec.Result != "interrupted" {
 				runPostHooks(context.Background(), cfg, execRunner, rec)
@@ -387,16 +404,19 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		} else if !fl.exitCode && !offlineDryRun && !netAborted && rec.SelectedSteps == rec.TotalSteps {
 			// Persist read-only check findings so `macup status` works right after `macup check`!
 			// Never overwrite pending.json during scripted `macup check --exit-code`.
-			_ = store.SavePending(buildPendingFromRun(rec, "check"))
+			_, runProj, cacheErr = automate.SyncPendingFromRun(store, rec, rules, "check", false, nowDone)
+		}
+		if runProj == nil {
+			runProj = triage.FromRun(rec, rules, nowDone)
 		}
 		_, _ = fmt.Fprintf(logFile, "\n%s", summaryASCII)
 		releaseLock()
 
 		// Deliver macOS notification synchronously (25s ceiling for cold macup.app build;
 		// SendRichNotification enforces tighter per-phase budgets internally).
-		if cfg.Notify && !fl.plain && !fl.dryRun && term.IsTerminal(int(os.Stdout.Fd())) && (rec.DurationSec >= 15 || len(rec.Failures) > 0) {
+		if cfg.Notify && !fl.plain && !fl.dryRun && term.IsTerminal(int(os.Stdout.Fd())) && (rec.DurationSec >= 15 || len(rec.Failures) > 0 || runProj.CriticalCount() > 0) {
 			nctx, ncancel := context.WithTimeout(context.Background(), 25*time.Second)
-			_, _ = automate.SendRichNotification(nctx, execRunner, buildRunNotification(rec), notifierConfigFor(cfg, store))
+			_, _ = automate.SendRichNotification(nctx, execRunner, buildRunNotification(rec, rules), notifierConfigFor(cfg, store))
 			ncancel()
 		}
 
@@ -471,7 +491,9 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 	cols := termWidth()
 	switch {
 	case fl.jsonOut:
-		printJSON(runRec)
+		if printJSON(runRec) != 0 {
+			return 1, ui.RelaunchNone
+		}
 	case fl.md:
 		fmt.Print(ui.RenderReport(runRec, ui.ReportOptions{Width: 100, Mode: ui.ModeMD, Full: true}))
 	default:
@@ -485,6 +507,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 			Icons:    iconRes.Effective,
 			Full:     fl.full,
 			CardMode: cardMode,
+			Rules:    rules,
 		})
 		fmt.Print("\n" + ui.ShellMargin(card, cols))
 	}
@@ -497,6 +520,10 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 	if runRec.Result == "interrupted" {
 		return 130, ui.RelaunchNone
 	}
+	if cacheErr != nil {
+		fmt.Fprintln(os.Stderr, "macup: could not save results. Cached status and plan may be out of date.")
+		return 1, ui.RelaunchNone
+	}
 	if len(runRec.Failures) > 0 {
 		return 1, ui.RelaunchNone
 	}
@@ -504,19 +531,15 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		if aborted, _ := shared.NetworkAborted(); offlineDryRun || aborted {
 			return 1, ui.RelaunchNone
 		}
-		if hasPendingDryRunUpdates(runRec) {
+		// An incomplete advisory lookup does not erase an observed update.
+		if hasPendingDryRunUpdatesWithRules(runRec, rules, fl.includeSnoozed) {
 			return 10, ui.RelaunchNone
+		}
+		if triage.CheckIncomplete(runRec) {
+			return 1, ui.RelaunchNone
 		}
 	}
 	return 0, ui.RelaunchNone
-}
-
-func preflightNetworkCheck(ctx context.Context, r runner.Runner, selected []*engine.Step, fl cliFlags, isTTY bool, stderr io.Writer) (exitCode int, offlineDryRun bool, stop bool) {
-	theme := ui.NewTheme(ui.ModeASCII)
-	if isTTY && !fl.plain && !fl.jsonOut && !fl.md {
-		theme = ui.NewThemeWithIcons(ui.ModeColor, ui.IconUnicode)
-	}
-	return preflightNetworkCheckWithTheme(ctx, r, selected, fl, isTTY, theme, stderr)
 }
 
 func preflightNetworkCheckWithTheme(ctx context.Context, r runner.Runner, selected []*engine.Step, fl cliFlags, isTTY bool, theme ui.Theme, stderr io.Writer) (exitCode int, offlineDryRun bool, stop bool) {
@@ -696,17 +719,6 @@ func preflightNetworkCheckWithTheme(ctx context.Context, r runner.Runner, select
 	}
 }
 
-func hasPendingDryRunUpdates(rec *state.RunRecord) bool {
-	if rec == nil {
-		return false
-	}
-	if p := buildPendingFromRun(rec, "check"); p != nil && p.TotalPending > 0 {
-		return true
-	}
-	for _, st := range rec.Steps {
-		if st.PendingUpdates > 0 || len(st.Changes) > 0 {
-			return true
-		}
-	}
-	return false
+func hasPendingDryRunUpdatesWithRules(rec *state.RunRecord, rules *state.RuleSet, includeSnoozed bool) bool {
+	return triage.FromRun(rec, rules, time.Now()).HasInstallableUpdates(includeSnoozed)
 }

@@ -46,7 +46,50 @@ macup check
 macup
 ```
 
-Run `macup init` for guided first-run setup, or install from source with Go 1.26+: `go install github.com/HMarzban/macup/cmd/macup@latest`. See [Install & First Run](https://hmarzban.github.io/macup/docs/#quickstart) for source builds, completions, and Touch ID `sudo`.
+Run `macup init` for guided first-run setup. Also available via [`aqua`](https://aquaproj.github.io/) / [`mise`](https://mise.jdx.dev/) (`aqua g -i HMarzban/macup` or `mise use -g aqua:HMarzban/macup`), or from source with Go 1.26+. `go install github.com/HMarzban/macup/cmd/macup@latest` is unpinned and may include development changes. See [Install & First Run](https://hmarzban.github.io/macup/docs/#quickstart) for all install methods, completions, and Touch ID `sudo`.
+
+## Update Plan, Menu Bar & Team Reports
+
+For a non-interactive first run, create a starter configuration, refresh the local cache, and review the ranked update plan before choosing what to run:
+
+```zsh
+macup init --quick --dry-run    # Preview setup
+macup init --quick              # Create a missing config without prompts
+macup check                     # Refresh the local cache
+macup plan                      # Review the proposed updates
+macup -i                        # Choose which steps to run
+```
+
+Quick setup leaves existing settings, shell files, Touch ID, and scheduling alone. The guided wizard is still available with `macup init`.
+
+**Upgrading from v6.2.** Keep your existing configuration, schedule, snoozes, and quarantine records. Run `macup check` once to refresh older results before reviewing a plan or collecting a fleet report. Check `macup rollback --list` after an interrupted upgrade. A failed restore can remain available for retry beyond the normal retention period. If macup reports a new Homebrew receipt after restoring an app, check the named cask before retrying.
+
+**Update plan.** `macup plan` groups cached findings by security urgency, items to review, and routine updates. Each entry shows risk, impact, and what rollback would require. For example, a security fix that changes a major version still warrants a compatibility check. Run `macup rollback --list` to see actual backups. Snoozed and blocked items stay out of the plan. Use `macup plan --json` or the `recommendations` field in `macup status --json` for scripts. A full `macup check` refreshes the cache. A filtered check or `check --exit-code` leaves it alone.
+
+**Menu bar.** Run `macup menubar` in a graphical macOS session. Leave the command running or choose **Quit macup menu** to stop it. It reads the local cache every minute. **Refresh cached status** rereads the cache. **Check for updates** opens a check in Terminal. No login item is installed. Use `macup menubar --plain` or `--json` for a single snapshot.
+
+### Team policy and offline reports
+
+Share the following optional section in each Mac's `config.toml`. The example limits background work to downloads or off. The default for `prefetch_only` is `false`. Manual updates remain available.
+
+```toml
+[team]
+prefetch_only = true
+max_check_age_hours = 24
+max_security_findings = 0
+```
+
+Choose an alias for each device. Run the first two commands on each Mac, changing the alias and file name. Collect the JSON files through your own process and run the last command on the reviewing Mac.
+
+```zsh
+macup check
+macup fleet report lab-01 --json > lab-01.json
+cat lab-01.json lab-02.json | macup fleet summary --exit-code
+```
+
+The summary applies the reviewing Mac's policy. Reports contain the alias, last check time, settings, counts, and review reasons. They omit the hostname, paths, and package names. No reports are uploaded. Missing, partial, stale, or future-dated checks, disabled or unconfirmed security checks, and policy violations require review. To confirm advisory coverage, keep `report_macos` and `check_security_advisories` enabled (without disabling `macos-updates` or `brew-upgrade`) before checking. Security counts include snoozed high or critical Homebrew formula fixes and actively exploited macOS issues. Counts cover cached findings only. Local settings and reports are editable and provide no device attestation.
+
+Both fleet commands accept `--json` and `--exit-code`. With `--exit-code`, a review returns 10 and a pass returns 0. Invalid input returns 1 or 2. Summary accepts up to 10,000 uniquely labeled reports and 8 MiB total.
 
 ## Highlights
 
@@ -55,7 +98,7 @@ Run `macup init` for guided first-run setup, or install from source with Go 1.26
 - **Network drop recovery:** Handles Wi-Fi, Personal Hotspot, VPN, and captive-portal interruptions with shared offline waits, automatic retries, `net` badges, and one-key `R` retry from the report.
 - **Guarded upgrades & offline rollback:** Defers open GUI apps (with zero-popup verified quit & reopen when you approve from the report), verifies app bundle identity before adopting or upgrading, skips MDM/root-owned, disabled, and incompatible macOS casks, keeps 7-day Homebrew backups and APFS app snapshots for eligible pure-`.app` casks, and rolls back failed launch or code-signing checks automatically. — [Rollback guide →](https://hmarzban.github.io/macup/docs/#rollback)
 - **Corporate Mac support:** Uses Workbrew wrappers, trusts `SSL_CERT_FILE` corporate CAs and live macOS proxies, skips MDM-managed apps, classifies proxy/403/SHA-256 errors, and includes a 13-check `macup doctor`. — [Work Macs & Doctor →](https://hmarzban.github.io/macup/docs/#corporate)
-- **Interactive TUI, native alerts & scriptable CLI:** 7-tab terminal report with 6 adaptive themes (`macup settings`), clickable `macup.app` macOS notifications (`macup notify --test`), plus `--json`, `--md`, `--plain`, `--exit-code`, `<10ms` local-cache prompt badges, and SwiftBar/SketchyBar/Raycast scripts. — [Integrations →](https://hmarzban.github.io/macup/docs/#integrations)
+- **Interactive TUI, security triage, release notes & scriptable CLI:** 7-tab terminal report with 6 adaptive themes (`macup settings`), security priority triage for outdated Homebrew CVEs and macOS KEV advisories (Apple SOFA v2), on-demand pre-update release notes (`n` on Changes, Attention, or Apps), clickable `macup.app` macOS notifications (`macup notify --test`), plus `--json`, `--md`, `--plain`, `--exit-code`, cached prompt badges, and SwiftBar/SketchyBar/Raycast scripts. — [Integrations →](https://hmarzban.github.io/macup/docs/#integrations)
 
 ## Why `macup`?
 
@@ -107,7 +150,7 @@ macup check --exit-code           # 0 = clean, 10 = updates available, 1 = error
 macup status --json               # stable JSON schema (schema_version: 2)
 ```
 
-Browse all 24 commands, flags, and TUI shortcuts in the [CLI Reference](https://hmarzban.github.io/macup/docs/#cli) and [TUI Guide](https://hmarzban.github.io/macup/docs/#tui).
+Browse all 27 commands, flags, and TUI shortcuts in the [CLI Reference](https://hmarzban.github.io/macup/docs/#cli) and [TUI Guide](https://hmarzban.github.io/macup/docs/#tui).
 
 <details>
 <summary><strong>Screenshots (Dark/Light Report, Autopilot, Theme Studio, Live DAG, Step Picker)</strong></summary>
@@ -118,7 +161,7 @@ Browse all 24 commands, flags, and TUI shortcuts in the [CLI Reference](https://
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/preview.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/preview-light.png" />
-    <img src="docs/preview.png" alt="macup v6.2.0 interactive 7-tab terminal report showing parallel macOS updates, attention triage, system health, and a 5-lane timeline" width="100%" />
+    <img src="docs/preview.png" alt="macup interactive 7-tab terminal report showing parallel macOS updates, attention triage, system health, and a 5-lane timeline" width="100%" />
   </picture>
   <br /><sub><b>7-Tab Interactive Report (<code>macup report</code>)</b> — Adaptive Dark/Light overview, KPI strip, Autopilot status &amp; 5-lane timeline</sub>
 </p>
@@ -129,7 +172,7 @@ Browse all 24 commands, flags, and TUI shortcuts in the [CLI Reference](https://
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/preview-autopilot.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/preview-autopilot-light.png" />
-        <img src="docs/preview-autopilot.png" alt="macup v6.2.0 Autopilot Control Plane with live 2x3 macOS environment guards and staged queue" width="100%" />
+        <img src="docs/preview-autopilot.png" alt="macup Autopilot Control Plane with live 2x3 macOS environment guards and staged queue" width="100%" />
       </picture>
       <br /><sub><b>Autopilot Control Plane (<code>macup autopilot</code> / <code>P</code>)</b> — Mode toggle, live macOS guards &amp; staged queue</sub>
     </td>
@@ -137,7 +180,7 @@ Browse all 24 commands, flags, and TUI shortcuts in the [CLI Reference](https://
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/preview-settings.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/preview-settings-light.png" />
-        <img src="docs/preview-settings.png" alt="macup v6.2.0 Preferences and Theme Studio with 6 adaptive themes and live preview" width="100%" />
+        <img src="docs/preview-settings.png" alt="macup Preferences and Theme Studio with 6 adaptive themes and live preview" width="100%" />
       </picture>
       <br /><sub><b>Preferences &amp; Theme Studio (<code>macup settings</code> / <code>S</code>)</b> — 6 adaptive themes, icons &amp; live preview</sub>
     </td>
@@ -147,7 +190,7 @@ Browse all 24 commands, flags, and TUI shortcuts in the [CLI Reference](https://
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/preview-dag.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/preview-dag-light.png" />
-        <img src="docs/preview-dag.png" alt="macup v6.2.0 Live DAG execution with split-pane Step Log Inspector and live retry progress" width="100%" />
+        <img src="docs/preview-dag.png" alt="macup Live DAG execution with split-pane Step Log Inspector and live retry progress" width="100%" />
       </picture>
       <br /><sub><b>Live DAG Execution</b> — Split-pane Step Log Inspector &amp; live fetch retry progress</sub>
     </td>
@@ -155,7 +198,7 @@ Browse all 24 commands, flags, and TUI shortcuts in the [CLI Reference](https://
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/preview-picker.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/preview-picker-light.png" />
-        <img src="docs/preview-picker.png" alt="macup v6.2.0 interactive 5-lane Step Picker with live filter and autonomy badges" width="100%" />
+        <img src="docs/preview-picker.png" alt="macup interactive 5-lane Step Picker with live filter and autonomy badges" width="100%" />
       </picture>
       <br /><sub><b>Interactive Step Picker (<code>macup -i</code>)</b> — 5-lane selection, live <code>/</code> filter, autonomy &amp; sudo badges</sub>
     </td>
@@ -168,7 +211,7 @@ Browse all 24 commands, flags, and TUI shortcuts in the [CLI Reference](https://
 
 Full guides, searchable CLI tables, and `config.toml` examples live at **[hmarzban.github.io/macup/docs/](https://hmarzban.github.io/macup/docs/)**:
 
-- **[Quickstart & Installation](https://hmarzban.github.io/macup/docs/#quickstart)** — Homebrew, Go 1.26+, source builds, completions, and Touch ID `sudo`
+- **[Quickstart & Installation](https://hmarzban.github.io/macup/docs/#quickstart)** — Homebrew, aqua/mise, Go 1.26+, source builds, completions, and Touch ID `sudo`
 - **[Autopilot & Background Guards](https://hmarzban.github.io/macup/docs/#autopilot)** — `prefetch` vs `smart-apply`, quiet hours, and macOS guard thresholds
 - **[Offline Rollback & Quarantine](https://hmarzban.github.io/macup/docs/#rollback)** — Cellar kegs, APFS CoW `.app` restores, and health/signing gates
 - **[Prompts, Menu Bar & Webhooks](https://hmarzban.github.io/macup/docs/#integrations)** — Starship, Zsh, [SwiftBar / SketchyBar / Raycast](docs/integrations/), and Slack/Discord/ntfy/Pushover
@@ -181,8 +224,8 @@ Full guides, searchable CLI tables, and `config.toml` examples live at **[hmarzb
 - **No default background agent:** Installing `macup` creates no LaunchAgent. `~/Library/LaunchAgents/dev.macup.agent.plist` is created only when you enable Autopilot; its default `prefetch` mode is read-only and never runs `sudo`.
 - **Rollback scope:** Covers Homebrew formulae and eligible pure-`.app` casks only. Toolchains (`rustup`, `nvm`, `uv`, `sdkman`), `.pkg`/sudo installers, Mac App Store apps, and macOS updates do not create rollback snapshots.
 - **Autopilot tiers:** Steps default to manual-only (`safe-anytime`, `idle-only`, `manual-only`). `smart-apply` runs `safe-anytime` steps (plus `idle-only` when your Mac is idle/locked) and skips open GUI apps, `.pkg`/sudo/MDM/major-bump casks, MacPorts, and `[[custom_steps]]`.
-- **Privacy & security:** No CLI telemetry and no stored credentials. Uses an isolated owner-only working folder for subprocesses, owner-only symlink-safe state files, app developer-identity verification via `codesign`, `SSL_CERT_FILE` corporate CA trust with HTTPS clients that block local/private network redirects (`check_sparkle_updates = false` disables feeds), automatic secret redaction in logs and webhooks, and CI security checks (`govulncheck`, CodeQL, OpenSSF Scorecard). See [SECURITY.md](SECURITY.md) for details.
-- **Gatekeeper / unsigned binary:** `macup` is not notarized with an Apple Developer ID, so the Homebrew cask removes `com.apple.quarantine` on install. To build from source instead, run `go install github.com/HMarzban/macup/cmd/macup@latest`.
+- **Privacy & security:** No CLI telemetry and no stored credentials. Uses an isolated owner-only working folder for subprocesses, owner-only symlink-safe state files, app developer-identity verification via `codesign`, `SSL_CERT_FILE` corporate CA trust with HTTPS clients that block local/private network redirects (`check_sparkle_updates = false` and `check_security_advisories = false` disable optional external feeds), automatic secret redaction in logs and webhooks, and CI security checks (`govulncheck`, CodeQL, OpenSSF Scorecard). See [SECURITY.md](SECURITY.md) for details.
+- **Gatekeeper / unsigned binary:** `macup` is not notarized with an Apple Developer ID, so the Homebrew cask removes `com.apple.quarantine` on install. To build the stable release from source, check out the `v6.3.0` tag and run `make test && make install`.
 
 <details>
 <summary><strong>Verify release binaries &amp; uninstall</strong></summary>
@@ -196,7 +239,7 @@ Tagged releases are built in GitHub Actions with `CGO_ENABLED=0 -trimpath -build
 shasum -a 256 -c checksums.txt --ignore-missing
 
 # Verify SLSA Build Provenance attestation
-gh attestation verify macup-v6.2.0-darwin-all.tar.gz --repo HMarzban/macup
+gh attestation verify macup-v6.3.0-darwin-all.tar.gz --repo HMarzban/macup
 
 # Inspect every compiled-in Go module directly from the installed binary
 go version -m "$(command -v macup)"
@@ -219,5 +262,5 @@ rm -rf ~/.config/macup ~/.local/share/macup ~/Library/Logs/macup "$HOME/Library/
 
 ## Contributing & License
 
-- **Contributing & Development:** See [CONTRIBUTING.md](CONTRIBUTING.md) for `make` targets, tests, and local Apple Silicon install instructions (`make install`), plus [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) and [AGENTS.md](AGENTS.md).
+- **Contributing & Development:** See [CONTRIBUTING.md](CONTRIBUTING.md) for `make` targets, tests, and local Apple Silicon install instructions (`make install`), plus [CONTEXT.md](CONTEXT.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [AGENTS.md](AGENTS.md).
 - **License:** [MIT](LICENSE) © 2026 HMarzban

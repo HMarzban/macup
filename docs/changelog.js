@@ -183,7 +183,7 @@ function applyFilters() {
     rel.classList.remove('reveal');
     clearHighlights(rel);
 
-    const verText = (rel.querySelector('.release__ver')?.textContent || '').toLowerCase();
+    const verText = (rel.querySelector('.release__id-group')?.textContent || '').toLowerCase();
     const versionMatches = searching && terms.every((t) => verText.includes(t));
 
     const sections = Array.from(rel.querySelectorAll('.cl-section'));
@@ -293,7 +293,7 @@ function applyFilters() {
   searchStatusBars.forEach((bar) => { bar.hidden = !isFiltered; });
   if (isFiltered) {
     const eWord = visibleEntries === 1 ? 'change' : 'changes';
-    const rWord = visibleReleases === 1 ? 'release' : 'releases';
+    const rWord = visibleReleases === 1 ? 'version' : 'versions';
     const msg = `${visibleEntries} ${eWord} in ${visibleReleases} ${rWord}`;
     searchStatusTexts.forEach((el) => { el.textContent = msg; });
   }

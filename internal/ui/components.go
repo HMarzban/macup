@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/charmbracelet/lipgloss"
@@ -203,7 +204,10 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 			upVal = theme.GreenBold.Render("0 updated")
 		}
 	}
-	upSub := "all tools up to date"
+	upSub := "no updates applied"
+	if rec.DryRun {
+		upSub = "no changes made"
+	}
 	if d.TotalChanges > 0 {
 		upSub = fmt.Sprintf("%s · %d current", pluralStr(len(d.Groups), "group", "groups"), len(d.AllCurrent))
 	} else if len(d.AllCurrent) > 0 {
@@ -282,6 +286,12 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 	case len(rec.Failures) > 0 || rec.Result == "failed":
 		hlVal = theme.RedBold.Render(pluralStr(max1(len(rec.Failures)), "failure", "failures"))
 		hlSub = fallbackStr("Homebrew "+hb, "check attention")
+	case d.KEVCount > 0:
+		hlVal = theme.RedBold.Render(pluralStr(d.KEVCount, "KEV alert", "KEV alerts"))
+		hlSub = "actively exploited CVE"
+	case d.SecurityAttn > 0:
+		hlVal = theme.RedBold.Render(pluralStr(d.SecurityAttn, "security fix", "security fixes"))
+		hlSub = "high/critical CVE ready"
 	case rec.RebootNotice != "":
 		hlVal = theme.YellowB.Render("Restart needed")
 		hlSub = fallbackStr("Homebrew "+hb, "reboot required")
@@ -294,6 +304,15 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 		} else {
 			hlSub = "review items below"
 		}
+	case d.Incomplete:
+		hlVal = theme.YellowB.Render("Incomplete")
+		hlSub = "some checks failed"
+	case d.WarnCount > 0 || len(rec.Warnings) > 0:
+		hlVal = theme.YellowB.Render("Review warnings")
+		hlSub = "see step details"
+	case rec.SelectedSteps < rec.TotalSteps:
+		hlVal = theme.CyanBold.Render("Selected steps")
+		hlSub = "no issues reported"
 	case strings.HasPrefix(hb, "0 "):
 		hlVal = theme.GreenBold.Render("0 outdated")
 		if dkUp {
@@ -303,7 +322,7 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 		}
 	default:
 		hlVal = theme.GreenBold.Render("Healthy")
-		hlSub = "all checks passed"
+		hlSub = "no issues reported"
 	}
 
 	ic := theme.Icons
@@ -402,7 +421,7 @@ func RenderKPIStripOnly(rec *state.RunRecord, d RunDigest, outerW int, theme The
 	}
 	cells := buildKPICells(rec, d, theme)
 	healthBdrSty, healthBdrCol := theme.Border, theme.BorderFg
-	if len(rec.Failures) > 0 || rec.Result == "failed" {
+	if len(rec.Failures) > 0 || rec.Result == "failed" || d.SecurityAttn > 0 {
 		healthBdrSty, healthBdrCol = theme.BorderDanger, theme.BorderDangC
 	} else if d.UnresolvedAttn > 0 || rec.RebootNotice != "" {
 		healthBdrSty, healthBdrCol = theme.BorderWarn, theme.BorderWarnC
@@ -474,8 +493,17 @@ func stripNonSGRControl(s string) string {
 			i++
 			continue
 		}
-		b.WriteByte(s[i])
-		i++
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			i++
+			continue
+		}
+		if (r >= 0x80 && r <= 0x9f) || state.IsUnsafeBidiOrLineSep(r) {
+			i += size
+			continue
+		}
+		b.WriteString(s[i : i+size])
+		i += size
 	}
 	return b.String()
 }
@@ -567,6 +595,14 @@ func pluralWord(n int, s, p string) string {
 	return p
 }
 
+// An empty change list also occurs when an update was deferred or a run stopped.
+func emptyChangesText(dryRun bool) string {
+	if dryRun {
+		return "Dry run. No changes applied."
+	}
+	return "No updates recorded."
+}
+
 // BuildWhatChangedLines generates body lines for the What Changed card (static Bento).
 func BuildWhatChangedLines(rec *state.RunRecord, d RunDigest, innerW int, full bool, maxGroupItems int, theme Theme) []string {
 	return BuildWhatChangedLinesEx(rec, d, innerW, full, maxGroupItems, false, theme)
@@ -583,12 +619,7 @@ func BuildWhatChangedLinesEx(rec *state.RunRecord, d RunDigest, innerW int, full
 		lw = 13
 	}
 	if d.TotalChanges == 0 {
-		if rec.DryRun {
-			lines = append(lines, theme.Dim.Render("Dry-run complete: no changes were applied."))
-		} else {
-			g, gs := theme.StatusGlyph(state.StatusOK)
-			lines = append(lines, gs.Render(g)+" "+theme.Green.Render("Everything is already on its latest version."))
-		}
+		lines = append(lines, theme.Dim.Render(emptyChangesText(rec.DryRun)))
 	} else {
 		for _, g := range d.Groups {
 			lab := IconPrefix(theme.Icons.Group(g), g)
@@ -610,7 +641,9 @@ func BuildWhatChangedLinesEx(rec *state.RunRecord, d RunDigest, innerW int, full
 			items := make([]string, 0, len(d.ByGroup[g]))
 			for _, ch := range d.ByGroup[g] {
 				disp := ch.Display
-				if ch.MajorBump {
+				if ch.SecurityFix {
+					disp += " [CVE fix]"
+				} else if ch.MajorBump {
 					disp += " [MAJOR]"
 				}
 				items = append(items, disp)
@@ -649,6 +682,9 @@ func BuildWhatChangedLinesEx(rec *state.RunRecord, d RunDigest, innerW int, full
 					lPad = ClipRunes(lStr, lw-1, ascii) + " "
 				}
 				rendered := ColorizeArrows(ln, theme, lipgloss.NewStyle())
+				if theme.Mode == ModeColor && strings.Contains(ln, "[CVE fix]") {
+					rendered = strings.ReplaceAll(rendered, "[CVE fix]", theme.RenderPill("CVE fix", theme.PillSoftOK))
+				}
 				if theme.Mode == ModeColor && strings.Contains(ln, "[MAJOR]") {
 					rendered = strings.ReplaceAll(rendered, "[MAJOR]", theme.RenderPill("MAJOR", theme.PillSoftDanger))
 				}

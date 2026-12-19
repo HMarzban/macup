@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -12,9 +11,8 @@ import (
 // 1-click tab switching across the underline rail, Settings/Autopilot click controls,
 // and exact click-to-focus / toggle across all 7 tabs (including narrow accordion Attention).
 func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
-	if m.showArcade {
-		m.arcade.HandleMouse(msg, ShellWidth(m.width), m.bodyHeight(), ShellMarginCols(m.width))
-		return m, nil
+	if model, cmd, handled := m.handleOverlayMouse(msg); handled {
+		return model, cmd
 	}
 	if msg.Action == tea.MouseActionPress && (msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown) {
 		keyType := tea.KeyUp
@@ -22,28 +20,6 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		if msg.Button == tea.MouseButtonWheelDown {
 			keyType = tea.KeyDown
 			wheelKey = "down"
-		}
-		if m.showSettings {
-			m.settingsMod.HandleKey(tea.KeyMsg{Type: keyType})
-			m.theme = m.settingsMod.Theme()
-			return m, nil
-		}
-		if m.showAutopilot {
-			return m, nil
-		}
-		if m.showRollback {
-			return m.handleRollbackKey(tea.KeyMsg{Type: keyType})
-		}
-		if m.showPalette {
-			return m.handlePaletteKey(tea.KeyMsg{Type: keyType})
-		}
-		if m.showDoctor {
-			scrollOffset(&m.docScroll, m.doctorMaxScroll(), 8, wheelKey)
-			return m, nil
-		}
-		if m.showHelp {
-			scrollOffset(&m.helpScroll, m.helpMaxScroll(), 8, wheelKey)
-			return m, nil
 		}
 		if m.activeTab == tabLogs {
 			w := ShellWidth(m.width)
@@ -66,106 +42,7 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	bodyTopY := 4 // 3 top chrome rows + 1 breathing row
 	bodyH := m.bodyHeight()
 
-	if m.showSettings {
-		m.settingsMod.width = m.width
-		m.settingsMod.height = m.height
-		if m.settingsMod.HandleMouse(msg.X, msg.Y, bodyTopY, w, bodyH) {
-			m.theme = m.settingsMod.Theme()
-			m.paletteIn = newPaletteInput(m.theme)
-		}
-		return m, nil
-	}
-	if m.showAutopilot {
-		m.autopilotMod.width = m.width
-		m.autopilotMod.height = m.height
-		intent, status := m.autopilotMod.HandleMouse(msg.X, msg.Y, bodyTopY, w, bodyH)
-		snap := m.autopilotMod.Snapshot()
-		m.autopilotSnap = &snap
-		if intent == AutopilotClose {
-			m.showAutopilot = false
-		}
-		if status != "" {
-			return m, m.setToast(status, false)
-		}
-		return m, nil
-	}
-	if m.showRollback {
-		recs := m.filteredRollbacks()
-		mw := autopilotModalWidth(w)
-		padLeft := 0
-		if mw < w {
-			padLeft = (w - mw) / 2
-		}
-		// 2 header rows inside card (column header + hairline)
-		rowY := msg.Y - bodyTopY - CardHeaderRows(m.theme) - 2
-		viewH := maxInt(5, bodyH-CardChromeRows(m.theme)-4)
-		listRows := maxInt(3, viewH-2)
-		if relX >= padLeft && relX < padLeft+mw && rowY >= 0 && rowY < listRows && len(recs) > 0 {
-			scroll := keepCursorVisible(m.rollbackCur, m.rollbackScroll, listRows)
-			idx := scroll + rowY
-			if idx >= 0 && idx < len(recs) {
-				m.rollbackCur = idx
-				m.rollbackScroll = scroll
-			}
-		}
-		return m, nil
-	}
-
-	// Command Palette modal click-to-run
-	if m.showPalette {
-		cmds := m.filteredPaletteCmds()
-		mw := w
-		if w >= 86 {
-			mw = minInt(80, w-8)
-		}
-		padLeft := 0
-		if mw < w {
-			padLeft = (w - mw) / 2
-		}
-		chromeH := CardChromeRows(m.theme)
-		maxRows := maxInt(4, bodyH-chromeH-4)
-		scroll := keepCursorVisible(m.paletteCur, m.paletteScroll, maxRows)
-		unfiltered := strings.TrimSpace(m.paletteIn.Value()) == ""
-		itemLines := minInt(len(cmds), scroll+maxRows) - scroll
-		hasDivider := unfiltered && scroll < 7 && len(cmds) > 7
-		if hasDivider && itemLines < maxRows {
-			itemLines++
-		}
-		if len(cmds) == 0 {
-			itemLines = 1
-		}
-		cardH := chromeH + 2 + itemLines
-		topPad := 0
-		if cardH < bodyH {
-			topPad = (bodyH - cardH) / 2
-			if topPad > 4 {
-				topPad = 3
-			}
-		}
-		firstItemY := bodyTopY + topPad + CardHeaderRows(m.theme) + 2
-		if relX >= padLeft && relX < padLeft+mw && msg.Y >= firstItemY {
-			rowOff := msg.Y - firstItemY
-			visIdx := 0
-			for i := scroll; i < minInt(len(cmds), scroll+maxRows); i++ {
-				if unfiltered && i == 7 && i > scroll {
-					if rowOff == visIdx {
-						return m, nil
-					}
-					visIdx++
-				}
-				if rowOff == visIdx {
-					m.paletteCur = i
-					m.showPalette = false
-					m.paletteIn.SetValue("")
-					return m.executePaletteCmd(cmds[i].id)
-				}
-				visIdx++
-			}
-		}
-		return m, nil
-	}
-
-	if m.showDoctor || m.showHelp || m.confirm.kind != confirmNone {
+	if m.confirm.kind != confirmNone {
 		return m, nil
 	}
 
@@ -248,8 +125,7 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				}
 			} else {
 				// Narrow accordion (< 94 cols): map displayed line back to exact item via shared lineToItem builder!
-				_, curLineIdx, lineToItem := m.buildNarrowAttentionLines(items, w)
-				scroll := keepCursorVisible(curLineIdx, m.attnScroll, maxInt(1, listH-2))
+				_, lineToItem, scroll := m.narrowAttentionViewport(items, w, listH)
 				lineIdx := scroll + contentY
 				if lineIdx >= 0 && lineIdx < len(lineToItem) {
 					m.attnCursor = lineToItem[lineIdx]

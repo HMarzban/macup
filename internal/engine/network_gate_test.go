@@ -307,6 +307,64 @@ func TestNetworkGateCaptivePortalImmediateBreaker(t *testing.T) {
 	})
 }
 
+func TestNetworkGatePublishesTerminalStateBeforeReleasingWaiters(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  NetworkStatus
+		outcome GateOutcome
+	}{
+		{"recovered", NetworkOnline, GateRecovered},
+		{"captive", NetworkCaptive, GateCaptivePortal},
+		{"exhausted", NetworkOffline, GateStillOffline},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gate *NetworkGate
+			var probes, events int
+			var released <-chan struct{}
+			gate = NewNetworkGate(t.Context(), NetworkGateConfig{
+				Probe: func(context.Context) (bool, string) {
+					probes++
+					return probes > 1 && tc.status != NetworkOffline, "route"
+				},
+				CheckCaptive: func(context.Context) (bool, string) {
+					return tc.status == NetworkCaptive, "login"
+				},
+				MaxWait:          time.Second,
+				PollInterval:     time.Second,
+				ReleaseJitterMax: -1,
+				Now:              newFakeGateClock().Now,
+				Sleep: func(context.Context, time.Duration) error {
+					// Capture the release signal in the poller itself. Checking this
+					// signal avoids relying on which goroutine runs after a close.
+					gate.mu.Lock()
+					released = gate.session.done
+					gate.mu.Unlock()
+					return nil
+				},
+				OnStateChange: func(ns NetworkState) {
+					if ns.Status == NetworkReconnecting {
+						return
+					}
+					events++
+					if ns.Status != tc.status || released == nil {
+						t.Errorf("unexpected terminal state: %+v", ns)
+					}
+					select {
+					case <-released:
+						t.Error("released workers before publishing terminal state")
+					default:
+					}
+				},
+			})
+			got := gate.WaitIfOffline(t.Context())
+			gate.Close()
+			if got != tc.outcome || events != 1 {
+				t.Errorf("got outcome %v, %d terminal events, want %v, 1", got, events, tc.outcome)
+			}
+		})
+	}
+}
+
 func TestNetworkGateBudgetExhaustionCooldownAndMultiDrop(t *testing.T) {
 	t.Run("budget_exhaustion_and_cooldown", func(t *testing.T) {
 		clk := newFakeGateClock()

@@ -88,49 +88,12 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 			}
 			cask := "-"
 			if a.HomebrewCask != "" && !a.MDMManaged {
-				cask = "`" + a.HomebrewCask + "`"
+				cask = "`" + ui.EscapeMarkdownCell(a.HomebrewCask) + "`"
 			}
 			fmt.Printf("| %s | %s | %s | %s | %s |\n", ui.EscapeMarkdownCell(a.Name), ui.EscapeMarkdownCell(a.Version), ui.EscapeMarkdownCell(src), ui.EscapeMarkdownCell(upd), cask)
 		}
 		if deep {
-			fmt.Printf("\n## Deep Hygiene (%d findings)\n\n", hygiene.TotalFindings())
-			if len(hygiene.DeprecatedFormulae) > 0 || len(hygiene.DeprecatedCasks) > 0 {
-				fmt.Println("### Deprecated / Disabled Homebrew")
-				for _, d := range append(hygiene.DeprecatedFormulae, hygiene.DeprecatedCasks...) {
-					fmt.Printf("- `%s` (%s, %s: %s)\n", d.Name, d.Kind, d.Status, d.Reason)
-				}
-			}
-			if len(hygiene.RosettaApps) > 0 {
-				fmt.Println("\n### Rosetta (x86_64-only) Apps")
-				for _, ra := range hygiene.RosettaApps {
-					if ra.AdoptHint != "" {
-						fmt.Printf("- %s (`%s`) — native ARM64 cask: `%s`\n", ra.Name, ra.Path, ra.AdoptHint)
-					} else {
-						fmt.Printf("- %s (`%s`)\n", ra.Name, ra.Path)
-					}
-				}
-			}
-			if len(hygiene.RosettaGoTools) > 0 {
-				fmt.Printf("\n### Rosetta (x86_64/amd64) Go Tools ($GOBIN)\n- %s (rebuild native arm64 via `go install <pkg>@latest`)\n", strings.Join(hygiene.RosettaGoTools, ", "))
-			}
-			if hygiene.IntelBrewDetected {
-				fmt.Println("\n### Intel Homebrew Coexistence\n- `/usr/local` Intel Homebrew coexists alongside `/opt/homebrew` on Apple Silicon; migrate formulae and remove `/usr/local/bin/brew`.")
-			}
-			if len(hygiene.OrphanedLeaves) > 0 {
-				fmt.Printf("\n### Orphaned Homebrew Leaves (%d)\n%s\n", len(hygiene.OrphanedLeaves), strings.Join(hygiene.OrphanedLeaves, ", "))
-			}
-			if len(hygiene.BrokenCaskLinks) > 0 {
-				fmt.Println("\n### Broken Caskroom / CLI Links")
-				for _, b := range hygiene.BrokenCaskLinks {
-					fmt.Printf("- `%s` (%s) -> missing `%s`\n", b.Name, b.Kind, b.Target)
-				}
-			}
-			if len(hygiene.BrokenDockApps) > 0 {
-				fmt.Println("\n### Stale Dock App Icons")
-				for _, b := range hygiene.BrokenDockApps {
-					fmt.Printf("- %s -> missing `%s` (remove the '?' Dock icon and re-add from /Applications)\n", b.Name, b.Target)
-				}
-			}
+			printAuditDeepHygieneMarkdown(hygiene)
 		}
 		return 0
 	}
@@ -179,16 +142,16 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		upd := updSty.Render(ui.PadRightRunes(ui.SanitizeText(updRaw, ascii), 16, ascii))
 		cask := theme.Dim.Render("-")
 		if a.HomebrewCask != "" && !a.MDMManaged {
-			cask = theme.Cyan.Render(a.HomebrewCask)
+			cask = theme.Cyan.Render(ui.SanitizeText(a.HomebrewCask, ascii))
 		}
 		lines = append(lines, fmt.Sprintf("%-24s  %-12s  %s  %s  %s",
-			ui.PadRightRunes(a.Name, 24, ascii),
-			ui.PadRightRunes(a.Version, 12, ascii),
-			theme.Subtle.Render(ui.PadRightRunes(src, 12, ascii)),
+			ui.PadRightRunes(ui.SanitizeText(a.Name, ascii), 24, ascii),
+			ui.PadRightRunes(ui.SanitizeText(a.Version, ascii), 12, ascii),
+			theme.Subtle.Render(ui.PadRightRunes(ui.SanitizeText(src, ascii), 12, ascii)),
 			upd, cask))
 	}
 	if len(supersededNvm) > 0 {
-		lines = append(lines, "", theme.Yellow.Render("Superseded nvm Node installs: ")+strings.Join(supersededNvm, ", "))
+		lines = append(lines, "", theme.Yellow.Render("Superseded nvm Node installs: ")+ui.SanitizeText(strings.Join(supersededNvm, ", "), ascii))
 	}
 	if adoptable > 0 {
 		tip := theme.Dim.Render("Tip: adopt via ") + theme.Cyan.Render("macup adopt --dry-run")
@@ -223,8 +186,8 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 					extra += " -> " + d.Replacement
 				}
 				hLines = append(hLines, fmt.Sprintf("  %s  %s  %s",
-					theme.Bold.Render(ui.PadRightRunes(d.Name, 24, ascii)),
-					theme.Dim.Render(ui.PadRightRunes(d.Kind, 8, ascii)),
+					theme.Bold.Render(ui.PadRightRunes(ui.SanitizeText(d.Name, ascii), 24, ascii)),
+					theme.Dim.Render(ui.PadRightRunes(ui.SanitizeText(d.Kind, ascii), 8, ascii)),
 					theme.Yellow.Render(ui.SanitizeText(extra, ascii))))
 			}
 		}
@@ -237,9 +200,9 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 			hLines = append(hLines, theme.YellowB.Render(fmt.Sprintf("Rosetta x86_64-only Apps (%d)", len(hygiene.RosettaApps))))
 			for _, ra := range hygiene.RosettaApps {
 				if ra.AdoptHint != "" {
-					hLines = append(hLines, "  "+theme.Bold.Render(ra.Name)+theme.Dim.Render(ui.SanitizeText(" -> native ARM64: ", ascii))+theme.Cyan.Render(ra.AdoptHint))
+					hLines = append(hLines, "  "+theme.Bold.Render(ui.SanitizeText(ra.Name, ascii))+theme.Dim.Render(ui.SanitizeText(" -> native ARM64: ", ascii))+theme.Cyan.Render(ui.SanitizeText(ra.AdoptHint, ascii)))
 				} else {
-					hLines = append(hLines, "  "+ra.Name+theme.Dim.Render(" ("+ra.Path+")"))
+					hLines = append(hLines, "  "+ui.SanitizeText(ra.Name, ascii)+theme.Dim.Render(" ("+ui.SanitizeText(ra.Path, ascii)+")"))
 				}
 			}
 		}
@@ -247,7 +210,7 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		if len(hygiene.RosettaGoTools) > 0 {
 			hLines = append(hLines, "",
 				theme.YellowB.Render(fmt.Sprintf("Rosetta x86_64 Go Tools in $GOBIN (%d)", len(hygiene.RosettaGoTools))),
-				"  "+strings.Join(hygiene.RosettaGoTools, ", "),
+				"  "+ui.SanitizeText(strings.Join(hygiene.RosettaGoTools, ", "), ascii),
 				"  "+theme.Dim.Render("Rebuild native arm64: ")+theme.Cyan.Render("go install <module>@latest"),
 			)
 		}
@@ -265,7 +228,7 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 			hLines = append(hLines, gs.Render(g)+" "+theme.Green.Render("0 orphaned Homebrew leaf dependencies"))
 		} else {
 			hLines = append(hLines, theme.YellowB.Render(fmt.Sprintf("Orphaned Homebrew Leaves (%d)", len(hygiene.OrphanedLeaves))))
-			hLines = append(hLines, "  "+strings.Join(hygiene.OrphanedLeaves, ", "))
+			hLines = append(hLines, "  "+ui.SanitizeText(strings.Join(hygiene.OrphanedLeaves, ", "), ascii))
 			hLines = append(hLines, "  "+theme.Dim.Render("Clean: ")+theme.Cyan.Render("brew autoremove")+
 				theme.Dim.Render(ui.SanitizeText(" (or set auto_remove_orphans = true in config.toml)", ascii)))
 		}
@@ -274,8 +237,8 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 			hLines = append(hLines, "", theme.YellowB.Render(fmt.Sprintf("Broken Caskroom / CLI Links (%d)", len(hygiene.BrokenCaskLinks))))
 			for _, b := range hygiene.BrokenCaskLinks {
 				hLines = append(hLines, fmt.Sprintf("  %s  %s",
-					theme.Bold.Render(ui.PadRightRunes(b.Name, 24, ascii)),
-					theme.Dim.Render("missing "+state.ShortPath(b.Target))))
+					theme.Bold.Render(ui.PadRightRunes(ui.SanitizeText(b.Name, ascii), 24, ascii)),
+					theme.Dim.Render("missing "+ui.SanitizeText(state.ShortPath(b.Target), ascii))))
 			}
 			hLines = append(hLines, "  "+theme.Dim.Render("Repair: ")+theme.Cyan.Render("brew reinstall --cask <token>"))
 		}
@@ -284,8 +247,8 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 			hLines = append(hLines, "", theme.YellowB.Render(fmt.Sprintf("Stale Dock App Icons (%d)", len(hygiene.BrokenDockApps))))
 			for _, b := range hygiene.BrokenDockApps {
 				hLines = append(hLines, fmt.Sprintf("  %s  %s",
-					theme.Bold.Render(ui.PadRightRunes(b.Name, 24, ascii)),
-					theme.Dim.Render("points to missing "+state.ShortPath(b.Target))))
+					theme.Bold.Render(ui.PadRightRunes(ui.SanitizeText(b.Name, ascii), 24, ascii)),
+					theme.Dim.Render("points to missing "+ui.SanitizeText(state.ShortPath(b.Target), ascii))))
 			}
 			hLines = append(hLines, "  "+theme.Dim.Render("Fix: remove the '?' icon from the Dock and re-add the app from /Applications."))
 		}
@@ -362,17 +325,18 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, store *state.Store, r run
 			return printJSON(adoptable)
 		}
 		var lines []string
+		appSys := automate.DefaultMacAppSystem(r)
 		for _, a := range adoptable {
-			_, appDirFlag := resolveAdoptAppDir(a.Name, a.Path)
+			_, appDirFlag := appSys.ResolveAdoptAppDir(a.Name, a.Path)
 			cmdStr := "brew install --cask "
 			if appDirFlag != "" {
 				cmdStr += runner.ShellQuote(appDirFlag) + " "
 			}
 			cmdStr += "--adopt " + a.HomebrewCask
 			lines = append(lines, fmt.Sprintf("%s  %s  %s",
-				theme.Bold.Render(ui.PadRightRunes(a.Name, 26, ascii)),
+				theme.Bold.Render(ui.PadRightRunes(ui.SanitizeText(a.Name, ascii), 26, ascii)),
 				theme.Subtle.Render(theme.Icons.Arrow),
-				theme.Cyan.Render(cmdStr)))
+				theme.Cyan.Render(ui.SanitizeText(cmdStr, ascii))))
 		}
 		if !fl.dryRun {
 			lines = append(lines, "", theme.Dim.Render("Run 'macup adopt <cask>...' to adopt specific apps, '--all' for all, or '--force' to upgrade version-mismatched apps."))
@@ -422,6 +386,7 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 	failGlyph, failSty := theme.StatusGlyph(state.StatusFail)
 	warnGlyph, warnSty := theme.StatusGlyph(state.StatusWarn)
 	cat := providers.LoadBrew7Catalog()
+	tx := newCLITxManager(cfg, store, r, nil, brew, cat, false)
 
 	for _, a := range adoptable {
 		if ctx.Err() != nil {
@@ -432,83 +397,53 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 			continue
 		}
 		safeName := ui.SanitizeText(a.Name, ascii)
-		// Refresh running apps per cask to avoid mid-batch TOCTOU if the user opens an app.
-		runningApps := providers.DetectRunningApps(ctx, r)
-		appOpen := runningApps[strings.ToLower(a.Name+".app")]
-		if !appOpen && a.Path != "" {
-			appOpen = runningApps[strings.ToLower(filepath.Base(strings.TrimRight(a.Path, "/")))]
-		}
-		if appOpen {
+		appSys := automate.DefaultMacAppSystem(r)
+		runningApps := appSys.DetectRunningApps(ctx)
+		if runningApps.IsCaskRunning(a.HomebrewCask, a.Name, a.Path) {
 			skipped++
 			fmt.Printf(" Skipping %s (%s) -- %s\n", theme.Bold.Render(safeName), a.HomebrewCask, theme.Yellow.Render("app is currently running (quit it first, then run: macup adopt "+a.HomebrewCask+")"))
 			continue
 		}
-		modeFlag := "--adopt"
-		if wantForce {
-			modeFlag = "--force"
-		}
-		resolvedPath, appDirFlag := resolveAdoptAppDir(a.Name, a.Path)
-		if idErr := providers.ValidateAdoptCaskIdentity(cat, a.HomebrewCask, resolvedPath); idErr != nil {
-			failed++
-			fmt.Printf(" Refusing %s (%s): %s\n", theme.Bold.Render(safeName), a.HomebrewCask, failSty.Render(ui.SanitizeText(idErr.Error(), ascii)))
-			continue
-		}
-		brewArgs := []string{"install", "--cask"}
-		if appDirFlag != "" {
-			brewArgs = append(brewArgs, appDirFlag)
-		}
-		brewArgs = append(brewArgs, modeFlag, "--", a.HomebrewCask)
 		fmt.Printf(" Adopting %s (%s)... ", theme.Bold.Render(safeName), a.HomebrewCask)
-		spec := runner.CmdSpec{
-			Name:    brew.Bin,
-			Args:    brewArgs,
-			Dir:     neutralDir,
-			Timeout: timeoutD,
+		var lastRawOut string
+		brewExec := func(cctx context.Context, args, extraEnv []string) (string, int, bool) {
+			res := runAdoptBrew(cctx, r, brew.Bin, neutralDir, timeoutD, cfg, sudoMgr, args, extraEnv)
+			lastRawOut = res.Output
+			return res.Output, res.ExitCode, res.TimedOut
 		}
-		if cfg.Schedule.RollbackRetentionDays > 0 {
-			spec.Env = append(spec.Env, "HOMEBREW_NO_INSTALL_CLEANUP=1")
-		}
-		var ttyFile *os.File
-		if sudoMgr != nil {
-			if sudoMgr.Valid() && !cfg.BrewSudoReset {
-				spec.Env = append(spec.Env, "HOMEBREW_SUDO_CHECKED=1")
-			} else if sudoMgr.IsTTY() {
-				if f, err := os.Open("/dev/tty"); err == nil {
-					ttyFile = f
-					spec.Stdin = f
-					spec.AttachTTY = true
-					spec.RemoveEnv = []string{"SUDO_ASKPASS"}
-				}
-			}
-		}
-		res := r.Run(ctx, spec)
-		if ttyFile != nil {
-			_ = ttyFile.Close()
-		}
-		if res.ExitCode == 0 {
+
+		res := tx.AdoptCask(ctx, automate.AdoptReq{
+			Token:       a.HomebrewCask,
+			AppName:     a.Name,
+			AppPath:     a.Path,
+			Force:       wantForce,
+			QuitOpen:    false,
+			RunningApps: &runningApps,
+			BrewExec:    brewExec,
+		})
+		if res.Status == "adopted" {
 			adopted++
-			if wantForce {
-				automate.RefreshLaunchServices(ctx, r, resolveAppBundlePath(a.Name, resolvedPath))
-			}
 			fmt.Println(okSty.Render(okGlyph + " adopted"))
 			continue
 		}
+		if res.Status == "skipped_open" {
+			skipped++
+			fmt.Println(warnSty.Render(warnGlyph + " skipped (running)"))
+			continue
+		}
 		failed++
-		scrubbed := runner.RedactSecrets(res.Output)
-		triage := providers.ClassifyBrewError(a.HomebrewCask, "cask", scrubbed, res.ExitCode)
+		scrubbed := runner.RedactSecrets(lastRawOut)
 		sep := "— "
 		if ascii {
 			sep = "- "
 		}
 		switch {
-		case triage.Tag == "disabled":
-			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" disabled"), theme.Dim.Render(sep+ui.SanitizeText(triage.Summary, ascii)))
+		case res.Status == "disabled":
+			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" disabled"), theme.Dim.Render(sep+ui.SanitizeText(res.Reason, ascii)))
 		case !wantForce && strings.Contains(scrubbed, "bundle short version"):
 			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" version mismatch"), theme.Dim.Render("(older than Homebrew latest; run: macup adopt --force "+a.HomebrewCask+")"))
-		case triage.Tag != "" && strings.TrimSpace(triage.Summary) != "":
-			fmt.Printf("%s (%s)\n", failSty.Render(failGlyph+" failed"), theme.Dim.Render(ui.SanitizeText(triage.Summary, ascii)))
 		default:
-			fmt.Printf("%s (%s)\n", failSty.Render(failGlyph+" failed"), theme.Dim.Render(ui.SanitizeText(firstErrSummary(scrubbed, res.ExitCode), ascii)))
+			fmt.Printf("%s (%s)\n", failSty.Render(failGlyph+" failed"), theme.Dim.Render(ui.SanitizeText(res.Reason, ascii)))
 		}
 	}
 	if adopted > 0 && wantForce {
@@ -518,6 +453,75 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 		_ = store.InvalidatePlan()
 	}
 	return adopted, skipped, failed
+}
+
+func runAdoptBrew(ctx context.Context, r runner.Runner, brewBin, neutralDir string, timeout time.Duration, cfg *config.Config, sudoMgr *runner.SudoManager, args, extraEnv []string) runner.Result {
+	spec := runner.CmdSpec{
+		Name:    brewBin,
+		Args:    args,
+		Dir:     neutralDir,
+		Env:     append([]string(nil), extraEnv...),
+		Timeout: timeout,
+	}
+	var ttyFile *os.File
+	switch {
+	case sudoMgr == nil:
+	case sudoMgr.Valid() && !cfg.BrewSudoReset:
+		spec.Env = append(spec.Env, "HOMEBREW_SUDO_CHECKED=1")
+	case sudoMgr.IsTTY():
+		if f, err := os.Open("/dev/tty"); err == nil {
+			ttyFile = f
+			spec.Stdin = f
+			spec.AttachTTY = true
+			spec.RemoveEnv = []string{"SUDO_ASKPASS"}
+		}
+	}
+	res := r.Run(ctx, spec)
+	if ttyFile != nil {
+		_ = ttyFile.Close()
+	}
+	return res
+}
+
+func printAuditDeepHygieneMarkdown(hygiene providers.HygieneReport) {
+	fmt.Printf("\n## Deep Hygiene (%d findings)\n\n", hygiene.TotalFindings())
+	if len(hygiene.DeprecatedFormulae) > 0 || len(hygiene.DeprecatedCasks) > 0 {
+		fmt.Println("### Deprecated / Disabled Homebrew")
+		for _, d := range append(hygiene.DeprecatedFormulae, hygiene.DeprecatedCasks...) {
+			fmt.Printf("- `%s` (%s, %s: %s)\n", ui.EscapeMarkdown(d.Name), ui.EscapeMarkdown(d.Kind), ui.EscapeMarkdown(d.Status), ui.EscapeMarkdown(d.Reason))
+		}
+	}
+	if len(hygiene.RosettaApps) > 0 {
+		fmt.Println("\n### Rosetta (x86_64-only) Apps")
+		for _, ra := range hygiene.RosettaApps {
+			if ra.AdoptHint != "" {
+				fmt.Printf("- %s (`%s`) — native ARM64 cask: `%s`\n", ui.EscapeMarkdown(ra.Name), ui.EscapeMarkdown(ra.Path), ui.EscapeMarkdown(ra.AdoptHint))
+			} else {
+				fmt.Printf("- %s (`%s`)\n", ui.EscapeMarkdown(ra.Name), ui.EscapeMarkdown(ra.Path))
+			}
+		}
+	}
+	if len(hygiene.RosettaGoTools) > 0 {
+		fmt.Printf("\n### Rosetta (x86_64/amd64) Go Tools ($GOBIN)\n- %s (rebuild native arm64 via `go install <pkg>@latest`)\n", ui.EscapeMarkdown(strings.Join(hygiene.RosettaGoTools, ", ")))
+	}
+	if hygiene.IntelBrewDetected {
+		fmt.Println("\n### Intel Homebrew Coexistence\n- `/usr/local` Intel Homebrew coexists alongside `/opt/homebrew` on Apple Silicon; migrate formulae and remove `/usr/local/bin/brew`.")
+	}
+	if len(hygiene.OrphanedLeaves) > 0 {
+		fmt.Printf("\n### Orphaned Homebrew Leaves (%d)\n%s\n", len(hygiene.OrphanedLeaves), ui.EscapeMarkdown(strings.Join(hygiene.OrphanedLeaves, ", ")))
+	}
+	if len(hygiene.BrokenCaskLinks) > 0 {
+		fmt.Println("\n### Broken Caskroom / CLI Links")
+		for _, b := range hygiene.BrokenCaskLinks {
+			fmt.Printf("- `%s` (%s) -> missing `%s`\n", ui.EscapeMarkdown(b.Name), ui.EscapeMarkdown(b.Kind), ui.EscapeMarkdown(b.Target))
+		}
+	}
+	if len(hygiene.BrokenDockApps) > 0 {
+		fmt.Println("\n### Stale Dock App Icons")
+		for _, b := range hygiene.BrokenDockApps {
+			fmt.Printf("- %s -> missing `%s` (remove the '?' Dock icon and re-add from /Applications)\n", ui.EscapeMarkdown(b.Name), ui.EscapeMarkdown(b.Target))
+		}
+	}
 }
 
 func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, brew *providers.BrewEnv, r runner.Runner, fl cliFlags) int {
@@ -546,17 +550,16 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 	}
 
 	if len(fl.subArgs) > 0 && fl.subArgs[0] == "diff" {
-		nNew, nOld := 1, 2
-		if len(fl.subArgs) >= 2 {
-			if v, err := strconv.Atoi(fl.subArgs[1]); err == nil && v >= 1 {
-				nNew = v
+		indices := [2]int{1, 2}
+		for i, arg := range fl.subArgs[1:] {
+			n, err := strconv.Atoi(arg)
+			if err != nil || n < 1 || i >= len(indices) {
+				fmt.Fprintln(os.Stderr, "macup snapshot diff: expected one or two positive snapshot numbers")
+				return 2
 			}
+			indices[i] = n
 		}
-		if len(fl.subArgs) >= 3 {
-			if v, err := strconv.Atoi(fl.subArgs[2]); err == nil && v >= 1 {
-				nOld = v
-			}
-		}
+		nNew, nOld := indices[0], indices[1]
 		if nNew > nOld {
 			nNew, nOld = nOld, nNew
 		}
@@ -578,15 +581,15 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 			fmt.Printf("- **Window:** %s → %s\n", diff.OlderAt.Format("2006-01-02 15:04"), diff.NewerAt.Format("2006-01-02 15:04"))
 			fmt.Printf("- **Delta:** +%d added, -%d removed, ~%d changed\n\n", diff.TotalAdded, diff.TotalRemoved, diff.TotalChanged)
 			for _, sec := range diff.Sections {
-				fmt.Printf("## %s\n", sec.Category)
+				fmt.Printf("## %s\n", ui.EscapeMarkdown(sec.Category))
 				for _, a := range sec.Added {
-					fmt.Printf("- `+` %s\n", a)
+					fmt.Printf("- `+` %s\n", ui.EscapeMarkdown(a))
 				}
 				for _, rm := range sec.Removed {
-					fmt.Printf("- `-` %s\n", rm)
+					fmt.Printf("- `-` %s\n", ui.EscapeMarkdown(rm))
 				}
 				for _, ch := range sec.Changed {
-					fmt.Printf("- `~` %s\n", strings.ReplaceAll(ch, " -> ", " → "))
+					fmt.Printf("- `~` %s\n", ui.EscapeMarkdown(strings.ReplaceAll(ch, " -> ", " → ")))
 				}
 				fmt.Println()
 			}
@@ -598,12 +601,12 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 			lines = append(lines, gs.Render(g)+" "+theme.Green.Render("No machine drift between snapshot #"+strconv.Itoa(nOld)+" and #"+strconv.Itoa(nNew)+"."))
 		} else {
 			for _, sec := range diff.Sections {
-				lines = append(lines, theme.LaneHdr.Render(strings.ToUpper(sec.Category)))
+				lines = append(lines, theme.LaneHdr.Render(strings.ToUpper(ui.SanitizeText(sec.Category, ascii))))
 				for _, a := range sec.Added {
-					lines = append(lines, "  "+theme.GreenBold.Render("+")+" "+a)
+					lines = append(lines, "  "+theme.GreenBold.Render("+")+" "+ui.SanitizeText(a, ascii))
 				}
 				for _, rm := range sec.Removed {
-					lines = append(lines, "  "+theme.RedBold.Render("-")+" "+rm)
+					lines = append(lines, "  "+theme.RedBold.Render("-")+" "+ui.SanitizeText(rm, ascii))
 				}
 				for _, ch := range sec.Changed {
 					lines = append(lines, "  "+theme.Cyan.Render("~")+" "+ui.ColorizeArrows(ui.SanitizeText(ch, ascii), theme, theme.Dim))

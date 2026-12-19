@@ -12,10 +12,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 )
 
 var (
@@ -41,13 +43,15 @@ func CurrentPlanFingerprint(cfg *config.Config, brew *BrewEnv) state.PlanFingerp
 	_, fp.APICatalogMtime = brewAPICatalogPath()
 	home, _ := os.UserHomeDir()
 	fp.AppsMtimeUnix = statMtimeUnixNano("/Applications")
-	if customDir := parseBrewCaskAppDirEnv(os.Getenv("HOMEBREW_CASK_OPTS")); customDir != "" {
+	if customDir := automate.ParseHomebrewCaskAppDir(os.Getenv("HOMEBREW_CASK_OPTS")); customDir != "" && !automate.IsProtectedUserPath(customDir, home) {
 		if m := statMtimeUnixNano(customDir); m > fp.AppsMtimeUnix {
 			fp.AppsMtimeUnix = m
 		}
 	}
 	if home != "" {
-		fp.UserAppsMtimeUnix = statMtimeUnixNano(filepath.Join(home, "Applications"))
+		if userApps := filepath.Join(home, "Applications"); !automate.IsProtectedUserPath(userApps, home) {
+			fp.UserAppsMtimeUnix = statMtimeUnixNano(userApps)
+		}
 	}
 	return fp
 }
@@ -103,6 +107,9 @@ func planConfigHash(cfg *config.Config) string {
 	if cfg.ReportMacOS {
 		b.WriteString("macos=1\n")
 	}
+	if cfg.CheckSecurityAdvisories {
+		b.WriteString("sec=1\n")
+	}
 	sum := sha256.Sum256([]byte(b.String()))
 	return hex.EncodeToString(sum[:8])
 }
@@ -118,10 +125,12 @@ func RunPrefetchScan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 // and returns BOTH the <1ms PendingStatus summary AND the fingerprinted PrefetchPlan for plan.json handoff.
 func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, brew *BrewEnv, rules *state.RuleSet) (*state.PendingStatus, *state.PrefetchPlan) {
 	now := time.Now()
-	p := &state.PendingStatus{
-		CheckedAt: now,
-		Mode:      "prefetch",
-	}
+	// Each worker owns one record. Project in a fixed order after joining so
+	// checks and prefetch share exclusions, security merging, and snooze rules.
+	brewStep := state.StepRecord{ID: "brew-upgrade"}
+	appsStep := state.StepRecord{ID: "apps-audit"}
+	osStep := state.StepRecord{ID: "macos-updates"}
+	var deprecatedCount int
 	plan := &state.PrefetchPlan{
 		SchemaVersion: 1,
 		GeneratedAt:   now,
@@ -129,7 +138,12 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 	}
 
 	var wg sync.WaitGroup
-	var mu sync.Mutex
+
+	feeds := runner.NewFeedClient(runner.FeedClientOptions{
+		StateDir:  resolveStateDir(nil, cfg),
+		UserAgent: "macup/" + config.Version,
+	})
+	defer feeds.CloseIdleConnections()
 
 	// Local SafeMode NetworkGate (15s budget) scoped to this prefetch run.
 	gate := engine.NewNetworkGate(ctx, engine.NetworkGateConfig{
@@ -138,180 +152,153 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 		},
 		MaxWait:      prefetchGateMaxWait,
 		PollInterval: prefetchGatePollInterval,
-		OnRecovered:  ResetFastHTTPIdleConnections,
+		OnRecovered:  feeds.CloseIdleConnections,
 	})
 	defer gate.Close()
 
 	markAborted := func() {
-		mu.Lock()
 		plan.NetworkAborted = true
 		plan.CaptivePortal = gate.CaptivePortal()
-		mu.Unlock()
 	}
 
 	// 1. Homebrew update + outdated + parallel brew fetch pre-warm (capped at <=3 workers in background).
 	if brew != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			autoRetry := cfg == nil || cfg.AutoRetryTransient
-			if aborted, stop := prefetchBrewUpdate(ctx, r, brew.Bin, gate, autoRetry); stop {
-				if aborted {
-					markAborted()
-				}
+		wg.Go(func() {
+			updated, aborted := prefetchBrewUpdate(ctx, r, brew.Bin, gate, cfg.AutoRetryTransient)
+			brewStep.Incomplete = !updated
+			if aborted {
+				markAborted()
+				return
+			}
+			if ctx.Err() != nil {
 				return
 			}
 
 			out, err := queryBrewOutdated(ctx, r, brew.Bin, cfg.GreedyCasks)
 			if err != nil || out == nil {
+				brewStep.Incomplete = true
 				if gate.HasOutageFailure() || (err != nil && ctx.Err() == nil && isGateOffline(gate.WaitIfOffline(ctx))) {
 					markAborted()
 				}
 				return
 			}
-			rawOutdated, _ := json.Marshal(out)
+			if updated {
+				plan.BrewOutdated, _ = json.Marshal(out)
+			}
 
 			cat := LoadBrew7Catalog()
-			running := DetectRunningApps(ctx, r)
+			running := automate.DetectRunningApps(ctx, r)
 			depF, depC := CheckDeprecatedBrew(brew)
-
-			var formulae, casks, majors, runningDeferred []string
-			var targets []brewPkg
-			snoozedN := 0
-			for _, f := range out.Formulae {
-				if f.Pinned {
-					continue
-				}
-				oldV, newV, _ := FormatBrewVersionBump(f.InstalledVersions, f.CurrentVersion)
-				if rules != nil && rules.IsSnoozed(state.RuleKey("formula", f.Name), newV, now) {
-					snoozedN++
-				}
-				formulae = append(formulae, f.Name)
-				if state.IsMajorBump(oldV, newV) {
-					majors = append(majors, f.Name)
-				}
-				if IsValidBrewToken(f.Name) {
-					targets = append(targets, brewPkg{Kind: "formula", Name: f.Name})
-				}
-			}
+			deprecatedCount = len(depF) + len(depC)
 			curMacOS := currentMacOSVersion(ctx, r)
-			for _, c := range out.Casks {
-				if cfg.IsIgnored(cfg.IgnoreCasks, c.Name) {
-					continue
-				}
-				if meta, ok := caskMeta(cat, c.Name); ok && meta.MinMacOS != "" && !MacOSVersionSatisfies(curMacOS, meta.MinMacOS) {
-					continue
-				}
-				oldV, newV, _ := FormatBrewVersionBump(c.InstalledVersions, c.CurrentVersion)
-				if rules != nil && rules.IsSnoozed(state.RuleKey("cask", c.Name), newV, now) {
-					snoozedN++
-				}
-				casks = append(casks, c.Name)
-				if state.IsMajorBump(oldV, newV) {
-					majors = append(majors, c.Name)
-				}
-				if app := findRunningAppForCask(cat, brew, c.Name, running); app != "" {
-					runningDeferred = append(runningDeferred, c.Name)
-				}
-				if IsValidBrewToken(c.Name) {
-					targets = append(targets, brewPkg{Kind: "cask", Name: c.Name})
+
+			cls := ClassifyBrewOutdated(BrewClassifyInput{
+				Outdated: out,
+				Config:   cfg,
+				Brew:     brew,
+				Catalog:  cat,
+				Graph:    LoadCellarGraph(brew.Prefix),
+				Running:  running,
+				Rules:    rules,
+				CurMacOS: curMacOS,
+				Now:      now,
+			})
+
+			var targets []brewPkg
+			for _, group := range [][]ClassifiedBrewItem{cls.Formulae, cls.Casks} {
+				for _, item := range group {
+					if item.SkipReason != BrewSkipNone {
+						continue
+					}
+					dc := state.DeferredCask{
+						Kind: item.Kind, Cask: item.Name, Old: item.OldVer, New: item.NewVer,
+						RiskTier: item.Policy.Assessment.Tier, RiskTags: item.Policy.Assessment.Tags,
+						DependentsCount: item.DependentsCnt, NeedsSudo: item.CaskMeta.NeedsSudo,
+					}
+					brewStep.DeferredCasks = append(brewStep.DeferredCasks, dc)
+					if blocked, _, _ := triage.IsBlockedDeferred(dc); !blocked && IsValidBrewToken(item.Name) {
+						targets = append(targets, brewPkg{Kind: item.Kind, Name: item.Name})
+					}
 				}
 			}
 
-			fetchedMap, prefetched, aborted := prefetchBrewTargets(ctx, cfg, r, brew, gate, targets)
+			var vulnsWg sync.WaitGroup
+			var unavailable bool
+			vulnsCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			if cfg.CheckSecurityAdvisories && len(out.Formulae) > 0 {
+				vulnsWg.Go(func() {
+					brewStep.FormulaVulns, unavailable = scanBrewFormulaVulns(vulnsCtx, r, brew, out.Formulae, cat, "/")
+				})
+			}
+
+			plan.Fetched, aborted = prefetchBrewTargets(ctx, cfg, r, brew, gate, targets)
 			if aborted || gate.HasOutageFailure() {
+				cancel()
 				markAborted()
-				return
 			}
-
-			mu.Lock()
-			p.OutdatedFormulae = formulae
-			p.OutdatedCasks = casks
-			p.MajorBumps = majors
-			p.DeferredRunning = runningDeferred
-			p.PrefetchedCount = prefetched
-			p.DeprecatedCount = len(depF) + len(depC)
-			p.SnoozedCount += snoozedN
-			plan.BrewOutdated = rawOutdated
-			plan.Fetched = fetchedMap
-			mu.Unlock()
-		}()
+			vulnsWg.Wait()
+			brewStep.Incomplete = brewStep.Incomplete || unavailable
+			for i := range brewStep.DeferredCasks {
+				dc := &brewStep.DeferredCasks[i]
+				dc.Cached = plan.Fetched[dc.Kind+":"+dc.Cask]
+			}
+		})
 	}
 
 	// 2. Unmanaged /Applications 4-tier audit.
 	if cfg.AuditUnmanagedApps && cfg.CheckSparkleUpdates {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			apps := ScanUnmanagedApps(ctx, r, cfg, brew, true)
-			outdated := 0
-			snoozedApps := 0
-			for _, a := range apps {
+		wg.Go(func() {
+			plan.UnmanagedApps = scanUnmanagedAppsWithFeeds(ctx, r, cfg, brew, true, feeds)
+			for _, a := range plan.UnmanagedApps {
 				if a.Outdated {
-					if rules != nil && rules.IsSnoozed(state.RuleKey("app", a.Name), a.Latest, now) {
-						snoozedApps++
-					}
-					outdated++
+					appsStep.SparkleUpdates = append(appsStep.SparkleUpdates, state.SparkleUpdate{
+						AppName: a.Name, HomebrewCask: a.HomebrewCask, Current: a.Version, Latest: a.Latest,
+					})
 				}
 			}
-			mu.Lock()
-			p.SparkleUpdates = outdated
-			p.SnoozedCount += snoozedApps
-			plan.UnmanagedApps = apps
-			mu.Unlock()
-		}()
+		})
 	}
 
 	// 3. macOS softwareupdate check (report-only, separating CLT vs OS updates).
 	if cfg.ReportMacOS {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			res := r.Run(ctx, runner.CmdSpec{
 				Name:    "/usr/sbin/softwareupdate",
 				Args:    []string{"-l", "--no-scan"},
 				Timeout: 20 * time.Second,
 			})
-			updates := ParseMacOSUpdates(res.Output)
-			cltCnt := 0
-			osCnt := 0
-			for _, u := range updates {
-				if u.IsCLT {
-					cltCnt++
-				} else {
-					osCnt++
-				}
+			plan.MacOSUpdates = ParseMacOSUpdates(res.Output)
+			plan.MacOSChecked = usableMacOSCheck(res, plan.MacOSUpdates)
+			osStep.MacOSUpdates = plan.MacOSUpdates
+			osStep.Incomplete = !plan.MacOSChecked
+			if cfg.CheckSecurityAdvisories {
+				var unavailable bool
+				osStep.MacOSAdvisory, unavailable = checkMacOSSecurityAdvisory(ctx, feeds, "", gate.HasOutageFailure())
+				osStep.Incomplete = osStep.Incomplete || unavailable
 			}
-			checked := res.ExitCode == 0 || strings.Contains(res.Output, "No new software available") || len(updates) > 0
-			mu.Lock()
-			p.MacOSUpdates = osCnt
-			p.CLTUpdates = cltCnt
-			plan.MacOSChecked = checked
-			plan.MacOSUpdates = updates
-			mu.Unlock()
-		}()
+		})
 	}
 
 	wg.Wait()
-
 	if gate.HasOutageFailure() {
-		plan.NetworkAborted = true
-		plan.CaptivePortal = gate.CaptivePortal()
+		markAborted()
 	}
 
 	// Capture fingerprint AFTER brew update & scans complete so APICatalogMtime reflects the updated catalog.
 	plan.GeneratedAt = time.Now()
 	plan.Fingerprint = CurrentPlanFingerprint(cfg, brew)
 
-	p.TotalPending = len(p.OutdatedFormulae) + len(p.OutdatedCasks) + p.SparkleUpdates + p.MacOSUpdates + p.CLTUpdates
-	p.EstApplySec = len(p.OutdatedFormulae)*3 + len(p.OutdatedCasks)*5
-	if p.TotalPending > 0 && p.EstApplySec == 0 {
-		p.EstApplySec = 5
-	}
-	return p, plan
+	proj := triage.FromRun(&state.RunRecord{
+		SecurityChecksEnabled: cfg.SecurityChecksEnabled(),
+		Steps:                 []state.StepRecord{brewStep, appsStep, osStep},
+	}, rules, now)
+	proj.Incomplete = proj.Incomplete || plan.NetworkAborted || ctx.Err() != nil
+	proj.DeprecatedCount = deprecatedCount
+	return proj.ToPendingStatus(triage.PendingOpts{Mode: "prefetch", CheckedAt: now}), plan
 }
 
-func prefetchBrewUpdate(ctx context.Context, r runner.Runner, brewBin string, gate *engine.NetworkGate, autoRetry bool) (aborted, stop bool) {
+func prefetchBrewUpdate(ctx context.Context, r runner.Runner, brewBin string, gate *engine.NetworkGate, autoRetry bool) (updated, aborted bool) {
 	spec := runner.CmdSpec{
 		Name:         brewBin,
 		Args:         []string{"update"},
@@ -320,31 +307,31 @@ func prefetchBrewUpdate(ctx context.Context, r runner.Runner, brewBin string, ga
 		DisableStall: true,
 	}
 	res := r.Run(ctx, spec)
-	if (res.ExitCode == 0 && !res.TimedOut) || ctx.Err() != nil || !engine.IsNetworkError(res.Output, res.TimedOut) {
+	if res.ExitCode == 0 && !res.TimedOut {
+		return true, false
+	}
+	if ctx.Err() != nil || !state.IsNetworkError(res.Output, res.TimedOut) {
 		return false, false
 	}
 	outcome := gate.WaitIfOffline(ctx)
 	if isGateOffline(outcome) {
-		return true, true
-	}
-	if outcome == engine.GateCancelled {
 		return false, true
 	}
-	if !autoRetry {
+	if outcome == engine.GateCancelled || !autoRetry {
 		return false, false
 	}
 	if outcome != engine.GateRecovered {
 		if err := sleepWithJitter(ctx, prefetchRetryBackoff, nil, nil); err != nil {
-			return false, true
+			return false, false
 		}
 	}
 	res = r.Run(ctx, spec)
-	if (res.ExitCode != 0 || res.TimedOut) && ctx.Err() == nil && engine.IsNetworkError(res.Output, res.TimedOut) {
+	if (res.ExitCode != 0 || res.TimedOut) && ctx.Err() == nil && state.IsNetworkError(res.Output, res.TimedOut) {
 		if isGateOffline(gate.WaitIfOffline(ctx)) {
-			return true, true
+			return false, true
 		}
 	}
-	return false, false
+	return res.ExitCode == 0 && !res.TimedOut, false
 }
 
 func prefetchBrewTargets(
@@ -354,11 +341,10 @@ func prefetchBrewTargets(
 	brew *BrewEnv,
 	gate *engine.NetworkGate,
 	targets []brewPkg,
-) (map[string]bool, int, bool) {
+) (map[string]bool, bool) {
 	fetchedMap := make(map[string]bool, len(targets))
-	prefetched := 0
 	if len(targets) == 0 || ctx.Err() != nil {
-		return fetchedMap, 0, gate.HasOutageFailure()
+		return fetchedMap, gate.HasOutageFailure()
 	}
 
 	jobs := 3
@@ -383,12 +369,11 @@ func prefetchBrewTargets(
 		backoff:    prefetchRetryBackoff,
 		gate:       gate,
 		probeFinal: true,
-		onDone: func(_ int, p brewPkg, res runner.Result, _ time.Duration, _ bool, _ engine.TransientKind) {
+		onDone: func(_ int, p brewPkg, res runner.Result, _ time.Duration, _ bool, _ state.TransientKind) {
 			if res.ExitCode == 0 && !res.TimedOut && !res.Stalled {
-				prefetched++
 				fetchedMap[p.Kind+":"+p.Name] = true
 			}
 		},
 	})
-	return fetchedMap, prefetched, aborted
+	return fetchedMap, aborted
 }

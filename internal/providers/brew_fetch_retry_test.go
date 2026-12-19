@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/runner"
@@ -268,10 +269,9 @@ func TestBrewFetchMidPass1OfflinePausesAndAbortsCleanly(t *testing.T) {
 	})
 
 	t.Run("MidPass1RecoveryPausesConcurrentWorkerThenResumes", func(t *testing.T) {
-		var online, bDone, startedWhileOffline atomic.Bool
+		var online, startedWhileOffline atomic.Bool
 		online.Store(true)
 		offlineEntered := make(chan struct{})
-		releaseOnline := make(chan struct{})
 		var enteredOnce sync.Once
 
 		spy := newBrewFetchSpy(func(pkg string, attempt int) runner.Result {
@@ -283,9 +283,12 @@ func TestBrewFetchMidPass1OfflinePausesAndAbortsCleanly(t *testing.T) {
 				}
 				return runner.Result{ExitCode: 0}
 			case "pkg-b":
-				// Hold until worker 1 enters offline recovery so worker 2 must pause before pkg-c.
-				<-offlineEntered
-				bDone.Store(true)
+				// The second fetch can start either side of the gate closing.
+				select {
+				case <-offlineEntered:
+				case <-time.After(5 * time.Second):
+					t.Error("network gate never entered recovery")
+				}
 				return runner.Result{ExitCode: 0}
 			default:
 				if !online.Load() {
@@ -299,31 +302,21 @@ func TestBrewFetchMidPass1OfflinePausesAndAbortsCleanly(t *testing.T) {
 				if online.Load() {
 					return true, "online"
 				}
-				enteredOnce.Do(func() { close(offlineEntered) })
 				return false, "no active network route"
 			},
 			PollInterval:     10 * time.Millisecond,
 			MaxWait:          5 * time.Second,
 			ProbeFreshWindow: -1,
-			Sleep: func(ctx context.Context, _ time.Duration) error {
-				select {
-				case <-releaseOnline:
-					return nil
-				case <-ctx.Done():
-					return ctx.Err()
+			OnStateChange: func(st engine.NetworkState) {
+				if st.Status == engine.NetworkReconnecting {
+					enteredOnce.Do(func() { close(offlineEntered) })
+					// Recover only after both workers have joined the gate.
+					if st.WaitingCount == 2 {
+						online.Store(true)
+					}
 				}
 			},
 		})
-
-		go func() {
-			<-offlineEntered
-			for !bDone.Load() {
-				time.Sleep(time.Millisecond)
-			}
-			time.Sleep(15 * time.Millisecond)
-			online.Store(true)
-			close(releaseOnline)
-		}()
 
 		timedOut, failed, _, _ := runFetchPoolHarness(t, testFetchCfg(t, 2), false, gate, spy.runner, formulaPkgs("pkg-a", "pkg-b", "pkg-c", "pkg-d"))
 		if startedWhileOffline.Load() {
@@ -390,7 +383,7 @@ func TestClassifyBrewErrorNetTagAndPriority(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			tri := ClassifyBrewError(tc.pkg, tc.kind, tc.output, 1)
+			tri := automate.ClassifyBrewError(tc.pkg, tc.kind, tc.output, 1)
 			if tri.Tag != tc.wantTag {
 				t.Fatalf("ClassifyBrewError Tag = %q, want %q (summary=%q)", tri.Tag, tc.wantTag, tri.Summary)
 			}
@@ -571,24 +564,16 @@ func TestBrewUpgradeQuarantineProtectionTransientVsRealFailure(t *testing.T) {
 			})
 		}
 
-		var afterCalled, gotTransient bool
+		ds := state.NewDaemonState()
 		engine.Execute(context.Background(), engine.Options{
 			Steps:       []*engine.Step{brewUpgradeStep(brew)},
 			Config:      cfg,
 			Runner:      r,
 			NetworkGate: gate,
-			AfterPkgUpgrade: func(ctx context.Context, k, n, _, _ string, upgradeOK bool) (bool, string) {
-				if k == kind && n == name && !upgradeOK {
-					afterCalled = true
-					gotTransient = engine.IsTransientFailure(ctx)
-				}
-				return false, ""
-			},
+			DaemonState: ds,
 		})
-		if !afterCalled {
-			t.Fatalf("expected AfterPkgUpgrade called with upgradeOK=false for %s:%s", kind, name)
-		}
-		return gotTransient
+		q := ds.Quarantine[state.RuleKey(kind, name)]
+		return q.FailCount == 0
 	}
 
 	const (
@@ -607,7 +592,7 @@ func TestBrewUpgradeQuarantineProtectionTransientVsRealFailure(t *testing.T) {
 	}
 	for _, tc := range cases {
 		if got := runCase(t, tc.kind, tc.name, tc.outdated, tc.errOut, tc.offlineGate); got != tc.wantTransient {
-			t.Errorf("%s: engine.IsTransientFailure(ctx) = %v, want %v", tc.label, got, tc.wantTransient)
+			t.Errorf("%s: zero-strike quarantine protection = %v, want %v", tc.label, got, tc.wantTransient)
 		}
 	}
 }
@@ -638,5 +623,6 @@ func TestLocalOnlyStepsAndResetFastHTTPIdleConnections(t *testing.T) {
 			t.Errorf("network step %q must have LocalOnly = false", id)
 		}
 	}
-	ResetFastHTTPIdleConnections()
+	feeds := runner.NewFeedClient(runner.FeedClientOptions{ReadOnly: true})
+	feeds.CloseIdleConnections()
 }

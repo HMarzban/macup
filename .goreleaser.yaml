@@ -26,17 +26,31 @@ universal_binaries:
   - id: macup
     replace: true
     name_template: macup
+    mod_timestamp: "{{ .CommitTimestamp }}"
 
 archives:
   - id: default
     formats:
       - tar.gz
     name_template: "{{ .ProjectName }}-v{{ .Version }}-{{ .Os }}-{{ .Arch }}"
+    builds_info:
+      owner: root
+      group: wheel
+      mode: 0755
+      mtime: "{{ .CommitDate }}"
     files:
-      - README.md
-      - LICENSE
-      - CHANGELOG.md
-      - completions/*
+      - src: README.md
+        info: &document
+          owner: root
+          group: wheel
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: LICENSE
+        info: *document
+      - src: CHANGELOG.md
+        info: *document
+      - src: completions/*
+        info: *document
 
 checksum:
   name_template: checksums.txt
@@ -58,8 +72,8 @@ homebrew_casks:
       owner: HMarzban
       name: homebrew-tap
       branch: main
-      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
-    skip_upload: "{{ if not .Env.HOMEBREW_TAP_TOKEN }}true{{ else }}auto{{ end }}"
+      token: '{{ index .Env "HOMEBREW_TAP_TOKEN" }}'
+    skip_upload: '{{ if index .Env "HOMEBREW_TAP_TOKEN" }}auto{{ else }}true{{ end }}'
     directory: Casks
     homepage: "https://github.com/HMarzban/macup"
     description: "Fast, DAG-parallel, autonomous macOS update orchestrator with a unified Bubble Tea terminal shell"

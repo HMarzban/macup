@@ -18,6 +18,7 @@ type Brew7CaskMeta struct {
 	Token             string
 	Version           string
 	Homepage          string
+	DownloadURL       string
 	AppNames          []string
 	QuitBundleIDs     []string
 	KnownBundleIDs    []string // Bundle IDs from :uninstall :quit + :zap Preferences/SavedState (for identity matching)
@@ -40,6 +41,8 @@ type Brew7CaskMeta struct {
 type Brew7FormulaMeta struct {
 	Name          string
 	Homepage      string
+	StableURL     string
+	HeadURL       string
 	HasBottle     bool // true when a prebuilt bottle checksum exists for this macOS/arch
 	Deprecated    bool
 	Disabled      bool
@@ -150,6 +153,51 @@ func loadLegacyBrewCatalog(apiRoot string) *Brew7Catalog {
 	return ParseLegacyBrewJWS(casksPayload, formulaePayload)
 }
 
+// firstJSONString unmarshals either a JSON string ("https://...") or the leading string
+// element of a heterogeneous Homebrew 7 array (["https://...", {":branch":"main"}]) with zero map allocs.
+type firstJSONString string
+
+func (f *firstJSONString) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if s == "" || s == "null" {
+		*f = ""
+		return nil
+	}
+	if s[0] == '"' {
+		var out string
+		if json.Unmarshal([]byte(s), &out) == nil {
+			*f = firstJSONString(strings.TrimSpace(out))
+		}
+		return nil
+	}
+	if s[0] != '[' {
+		return nil
+	}
+	rest := strings.TrimSpace(s[1:])
+	if len(rest) == 0 || rest[0] != '"' {
+		return nil
+	}
+	escaped := false
+	for i := 1; i < len(rest); i++ {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if rest[i] == '\\' {
+			escaped = true
+			continue
+		}
+		if rest[i] == '"' {
+			var out string
+			if json.Unmarshal([]byte(rest[:i+1]), &out) == nil {
+				*f = firstJSONString(strings.TrimSpace(out))
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
 // ParseLegacyBrewJWS parses Homebrew 4/5/6 cask.jws.json & formula.jws.json payloads
 // into the unified Brew7Catalog format so older Homebrew installs work identically.
 func ParseLegacyBrewJWS(casksPayload, formulaePayload []byte) *Brew7Catalog {
@@ -159,19 +207,20 @@ func ParseLegacyBrewJWS(casksPayload, formulaePayload []byte) *Brew7Catalog {
 	}
 	if len(casksPayload) > 0 {
 		var casks []struct {
-			Token             string                   `json:"token"`
-			Version           string                   `json:"version"`
-			Homepage          string                   `json:"homepage"`
-			AutoUpdates       bool                     `json:"auto_updates"`
-			Caveats           string                   `json:"caveats"`
-			Artifacts         []map[string]interface{} `json:"artifacts"`
-			DependsOn         map[string]interface{}   `json:"depends_on"`
-			Deprecated        bool                     `json:"deprecated"`
-			DeprecationDate   string                   `json:"deprecation_date"`
-			DeprecationReason string                   `json:"deprecation_reason"`
-			Disabled          bool                     `json:"disabled"`
-			DisableDate       string                   `json:"disable_date"`
-			DisableReason     string                   `json:"disable_reason"`
+			Token             string           `json:"token"`
+			Version           string           `json:"version"`
+			Homepage          string           `json:"homepage"`
+			URL               string           `json:"url"`
+			AutoUpdates       bool             `json:"auto_updates"`
+			Caveats           string           `json:"caveats"`
+			Artifacts         []map[string]any `json:"artifacts"`
+			DependsOn         map[string]any   `json:"depends_on"`
+			Deprecated        bool             `json:"deprecated"`
+			DeprecationDate   string           `json:"deprecation_date"`
+			DeprecationReason string           `json:"deprecation_reason"`
+			Disabled          bool             `json:"disabled"`
+			DisableDate       string           `json:"disable_date"`
+			DisableReason     string           `json:"disable_reason"`
 		}
 		if json.Unmarshal(casksPayload, &casks) == nil {
 			for _, c := range casks {
@@ -187,6 +236,7 @@ func ParseLegacyBrewJWS(casksPayload, formulaePayload []byte) *Brew7Catalog {
 					Token:             c.Token,
 					Version:           strings.TrimSpace(c.Version),
 					Homepage:          strings.TrimSpace(c.Homepage),
+					DownloadURL:       strings.TrimSpace(c.URL),
 					AppNames:          apps,
 					QuitBundleIDs:     quitIDs,
 					KnownBundleIDs:    extractKnownBundleIDsFromArtifacts(c.Artifacts, quitIDs),
@@ -208,15 +258,23 @@ func ParseLegacyBrewJWS(casksPayload, formulaePayload []byte) *Brew7Catalog {
 	}
 	if len(formulaePayload) > 0 {
 		var formulae []struct {
-			Name              string                 `json:"name"`
-			Homepage          string                 `json:"homepage"`
-			Bottle            map[string]interface{} `json:"bottle"`
-			Deprecated        bool                   `json:"deprecated"`
-			DeprecationDate   string                 `json:"deprecation_date"`
-			DeprecationReason string                 `json:"deprecation_reason"`
-			Disabled          bool                   `json:"disabled"`
-			DisableDate       string                 `json:"disable_date"`
-			DisableReason     string                 `json:"disable_reason"`
+			Name     string `json:"name"`
+			Homepage string `json:"homepage"`
+			URLs     struct {
+				Stable struct {
+					URL string `json:"url"`
+				} `json:"stable"`
+				Head struct {
+					URL string `json:"url"`
+				} `json:"head"`
+			} `json:"urls"`
+			Bottle            map[string]any `json:"bottle"`
+			Deprecated        bool           `json:"deprecated"`
+			DeprecationDate   string         `json:"deprecation_date"`
+			DeprecationReason string         `json:"deprecation_reason"`
+			Disabled          bool           `json:"disabled"`
+			DisableDate       string         `json:"disable_date"`
+			DisableReason     string         `json:"disable_reason"`
 		}
 		if json.Unmarshal(formulaePayload, &formulae) == nil {
 			for _, f := range formulae {
@@ -227,6 +285,8 @@ func ParseLegacyBrewJWS(casksPayload, formulaePayload []byte) *Brew7Catalog {
 				cat.Formulae[f.Name] = Brew7FormulaMeta{
 					Name:          f.Name,
 					Homepage:      strings.TrimSpace(f.Homepage),
+					StableURL:     strings.TrimSpace(f.URLs.Stable.URL),
+					HeadURL:       strings.TrimSpace(f.URLs.Head.URL),
 					HasBottle:     len(f.Bottle) > 0,
 					Deprecated:    f.Deprecated,
 					Disabled:      f.Disabled,
@@ -240,41 +300,51 @@ func ParseLegacyBrewJWS(casksPayload, formulaePayload []byte) *Brew7Catalog {
 	return cat
 }
 
+func readBrew7IndexedSections(payloadPath string) (casksBytes, formulaeBytes []byte) {
+	idxData, err := os.ReadFile(payloadPath + ".index")
+	if err != nil {
+		return nil, nil
+	}
+	var idx struct {
+		TopLevel map[string][2]int64 `json:"top_level"`
+	}
+	if json.Unmarshal(idxData, &idx) != nil {
+		return nil, nil
+	}
+	f, err := os.Open(payloadPath)
+	if err != nil {
+		return nil, nil
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return nil, nil
+	}
+	hdr := make([]byte, 2048)
+	n, _ := f.Read(hdr)
+	nl := strings.IndexByte(string(hdr[:n]), '\n')
+	if nl < 0 {
+		return nil, nil
+	}
+	base := int64(nl + 1)
+	const maxSectionBytes = 128 * 1024 * 1024
+	readSpan := func(key string) []byte {
+		span, ok := idx.TopLevel[key]
+		if !ok || span[0] < 0 || span[1] <= 0 || span[1] > maxSectionBytes || base+span[0]+span[1] > st.Size() {
+			return nil
+		}
+		buf := make([]byte, span[1])
+		if rn, rerr := f.ReadAt(buf, base+span[0]); rerr == nil && int64(rn) == span[1] {
+			return buf
+		}
+		return nil
+	}
+	return readSpan("casks"), readSpan("formulae")
+}
+
 func readBrew7Sections(payloadPath string) (casksBytes, formulaeBytes []byte) {
-	if idxData, err := os.ReadFile(payloadPath + ".index"); err == nil {
-		var idx struct {
-			TopLevel map[string][2]int64 `json:"top_level"`
-		}
-		if json.Unmarshal(idxData, &idx) == nil {
-			if f, err := os.Open(payloadPath); err == nil {
-				defer f.Close()
-				st, serr := f.Stat()
-				hdr := make([]byte, 2048)
-				n, _ := f.Read(hdr)
-				if serr == nil && st.Mode().IsRegular() {
-					if nl := strings.IndexByte(string(hdr[:n]), '\n'); nl >= 0 {
-						base := int64(nl + 1)
-						const maxSectionBytes = 128 * 1024 * 1024
-						readSpan := func(key string) []byte {
-							span, ok := idx.TopLevel[key]
-							if !ok || span[0] < 0 || span[1] <= 0 || span[1] > maxSectionBytes || base+span[0]+span[1] > st.Size() {
-								return nil
-							}
-							buf := make([]byte, span[1])
-							if rn, rerr := f.ReadAt(buf, base+span[0]); rerr == nil && int64(rn) == span[1] {
-								return buf
-							}
-							return nil
-						}
-						casksBytes = readSpan("casks")
-						formulaeBytes = readSpan("formulae")
-						if len(casksBytes) > 0 || len(formulaeBytes) > 0 {
-							return casksBytes, formulaeBytes
-						}
-					}
-				}
-			}
-		}
+	if casksBytes, formulaeBytes = readBrew7IndexedSections(payloadPath); len(casksBytes) > 0 || len(formulaeBytes) > 0 {
+		return casksBytes, formulaeBytes
 	}
 
 	// Fallback when .index is missing: parse line 2 of the payload file.
@@ -304,14 +374,15 @@ func ParseBrew7CatalogSections(casksBytes, formulaeBytes []byte, today string) *
 	}
 	if len(casksBytes) > 0 {
 		var rawCasks map[string]struct {
-			Version        string                 `json:"version"`
-			Homepage       string                 `json:"homepage"`
-			AutoUpdates    bool                   `json:"auto_updates"`
-			CaveatsRosetta bool                   `json:"caveats_rosetta"`
-			RawArtifacts   [][]interface{}        `json:"raw_artifacts"`
-			DependsOnArgs  map[string]interface{} `json:"depends_on_args"`
-			DeprecateArgs  map[string]interface{} `json:"deprecate_args"`
-			DisableArgs    map[string]interface{} `json:"disable_args"`
+			Version        string          `json:"version"`
+			Homepage       string          `json:"homepage"`
+			URLArgs        firstJSONString `json:"url_args"`
+			AutoUpdates    bool            `json:"auto_updates"`
+			CaveatsRosetta bool            `json:"caveats_rosetta"`
+			RawArtifacts   [][]any         `json:"raw_artifacts"`
+			DependsOnArgs  map[string]any  `json:"depends_on_args"`
+			DeprecateArgs  map[string]any  `json:"deprecate_args"`
+			DisableArgs    map[string]any  `json:"disable_args"`
 		}
 		if json.Unmarshal(casksBytes, &rawCasks) == nil {
 			for token, c := range rawCasks {
@@ -324,6 +395,7 @@ func ParseBrew7CatalogSections(casksBytes, formulaeBytes []byte, today string) *
 					Token:             token,
 					Version:           strings.TrimSpace(c.Version),
 					Homepage:          strings.TrimSpace(c.Homepage),
+					DownloadURL:       string(c.URLArgs),
 					AppNames:          apps,
 					QuitBundleIDs:     quitIDs,
 					KnownBundleIDs:    extractKnownBundleIDsFromRawArtifacts(c.RawArtifacts, quitIDs),
@@ -346,10 +418,12 @@ func ParseBrew7CatalogSections(casksBytes, formulaeBytes []byte, today string) *
 	}
 	if len(formulaeBytes) > 0 {
 		var rawFormulae map[string]struct {
-			Homepage       string                 `json:"homepage"`
-			BottleChecksum string                 `json:"bottle_checksum"`
-			DeprecateArgs  map[string]interface{} `json:"deprecate_args"`
-			DisableArgs    map[string]interface{} `json:"disable_args"`
+			Homepage       string          `json:"homepage"`
+			StableURLArgs  firstJSONString `json:"stable_url_args"`
+			HeadURLArgs    firstJSONString `json:"head_url_args"`
+			BottleChecksum string          `json:"bottle_checksum"`
+			DeprecateArgs  map[string]any  `json:"deprecate_args"`
+			DisableArgs    map[string]any  `json:"disable_args"`
 		}
 		if json.Unmarshal(formulaeBytes, &rawFormulae) == nil {
 			for name, f := range rawFormulae {
@@ -357,6 +431,8 @@ func ParseBrew7CatalogSections(casksBytes, formulaeBytes []byte, today string) *
 				cat.Formulae[name] = Brew7FormulaMeta{
 					Name:          name,
 					Homepage:      strings.TrimSpace(f.Homepage),
+					StableURL:     string(f.StableURLArgs),
+					HeadURL:       string(f.HeadURLArgs),
 					HasBottle:     strings.TrimSpace(f.BottleChecksum) != "",
 					Deprecated:    dep,
 					Disabled:      dis,
@@ -423,11 +499,11 @@ func resolveMacOSRequirementToken(raw string) (ver, label string) {
 
 // extractMinMacOS parses Homebrew 7 (`depends_on_args[":macos"]`) and legacy (`depends_on["macos"]`)
 // macOS version requirements into a normalized minimum version string (e.g. "15", "26", "27").
-func extractMinMacOS(deps map[string]interface{}) (minVer, minName string) {
+func extractMinMacOS(deps map[string]any) (minVer, minName string) {
 	if len(deps) == 0 {
 		return "", ""
 	}
-	var raw interface{}
+	var raw any
 	if v, ok := deps[":macos"]; ok {
 		raw = v
 	} else if v, ok := deps["macos"]; ok {
@@ -436,7 +512,7 @@ func extractMinMacOS(deps map[string]interface{}) (minVer, minName string) {
 		return "", ""
 	}
 
-	pickLowest := func(items []interface{}) (string, string) {
+	pickLowest := func(items []any) (string, string) {
 		bestVer, bestName := "", ""
 		for _, it := range items {
 			s, ok := it.(string)
@@ -457,9 +533,9 @@ func extractMinMacOS(deps map[string]interface{}) (minVer, minName string) {
 	switch x := raw.(type) {
 	case string:
 		return resolveMacOSRequirementToken(x)
-	case []interface{}:
+	case []any:
 		return pickLowest(x)
-	case map[string]interface{}:
+	case map[string]any:
 		for _, op := range []string{">=", ":>=", "==", ":=="} {
 			v, ok := x[op]
 			if !ok {
@@ -468,7 +544,7 @@ func extractMinMacOS(deps map[string]interface{}) (minVer, minName string) {
 			switch inner := v.(type) {
 			case string:
 				return resolveMacOSRequirementToken(inner)
-			case []interface{}:
+			case []any:
 				return pickLowest(inner)
 			}
 		}
@@ -512,7 +588,33 @@ func compareDotVersions(a, b string) int {
 	return 0
 }
 
-func rawArtifactsNeedSudo(raw [][]interface{}) bool {
+func artifactMapNeedsSudo(m map[string]any, stripColon bool) bool {
+	for uk := range m {
+		if stripColon {
+			uk = strings.TrimPrefix(uk, ":")
+		}
+		if sudoArtifactKeys[uk] {
+			return true
+		}
+	}
+	return false
+}
+
+func artifactValueNeedsSudo(v any, stripColon bool) bool {
+	switch x := v.(type) {
+	case map[string]any:
+		return artifactMapNeedsSudo(x, stripColon)
+	case []any:
+		for _, item := range x {
+			if m, ok := item.(map[string]any); ok && artifactMapNeedsSudo(m, stripColon) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func rawArtifactsNeedSudo(raw [][]any) bool {
 	for _, entry := range raw {
 		if len(entry) == 0 {
 			continue
@@ -525,25 +627,8 @@ func rawArtifactsNeedSudo(raw [][]interface{}) bool {
 		if sudoArtifactKeys[k] {
 			return true
 		}
-		if k == "uninstall" && len(entry) >= 2 {
-			switch v := entry[1].(type) {
-			case map[string]interface{}:
-				for uk := range v {
-					if sudoArtifactKeys[strings.TrimPrefix(uk, ":")] {
-						return true
-					}
-				}
-			case []interface{}:
-				for _, item := range v {
-					if m, ok := item.(map[string]interface{}); ok {
-						for uk := range m {
-							if sudoArtifactKeys[strings.TrimPrefix(uk, ":")] {
-								return true
-							}
-						}
-					}
-				}
-			}
+		if k == "uninstall" && len(entry) >= 2 && artifactValueNeedsSudo(entry[1], true) {
+			return true
 		}
 	}
 	return false
@@ -558,7 +643,7 @@ var (
 	}
 )
 
-func rawArtifactsPureAppSafe(raw [][]interface{}) bool {
+func rawArtifactsPureAppSafe(raw [][]any) bool {
 	if len(raw) == 0 {
 		return false
 	}
@@ -583,7 +668,7 @@ func rawArtifactsPureAppSafe(raw [][]interface{}) bool {
 	return true
 }
 
-func legacyArtifactsPureAppSafe(artifacts []map[string]interface{}) bool {
+func legacyArtifactsPureAppSafe(artifacts []map[string]any) bool {
 	if len(artifacts) == 0 {
 		return false
 	}
@@ -600,17 +685,17 @@ func legacyArtifactsPureAppSafe(artifacts []map[string]interface{}) bool {
 	return true
 }
 
-func uninstallDirectivePureAppSafe(v interface{}) bool {
+func uninstallDirectivePureAppSafe(v any) bool {
 	switch u := v.(type) {
-	case map[string]interface{}:
+	case map[string]any:
 		for uk := range u {
 			if !pureAppAllowedUninstallKeys[strings.TrimPrefix(uk, ":")] {
 				return false
 			}
 		}
-	case []interface{}:
+	case []any:
 		for _, item := range u {
-			m, ok := item.(map[string]interface{})
+			m, ok := item.(map[string]any)
 			if !ok {
 				return false
 			}
@@ -626,10 +711,10 @@ func uninstallDirectivePureAppSafe(v interface{}) bool {
 	return true
 }
 
-func extractQuitBundleIDsFromRawArtifacts(raw [][]interface{}) []string {
+func extractQuitBundleIDsFromRawArtifacts(raw [][]any) []string {
 	var out []string
 	seen := make(map[string]bool)
-	addVal := func(v interface{}) {
+	addVal := func(v any) {
 		switch x := v.(type) {
 		case string:
 			s := strings.TrimSpace(x)
@@ -637,7 +722,7 @@ func extractQuitBundleIDsFromRawArtifacts(raw [][]interface{}) []string {
 				seen[s] = true
 				out = append(out, s)
 			}
-		case []interface{}:
+		case []any:
 			for _, it := range x {
 				if s, ok := it.(string); ok {
 					s = strings.TrimSpace(s)
@@ -658,16 +743,16 @@ func extractQuitBundleIDsFromRawArtifacts(raw [][]interface{}) []string {
 			continue
 		}
 		switch v := entry[1].(type) {
-		case map[string]interface{}:
+		case map[string]any:
 			if q, ok := v[":quit"]; ok {
 				addVal(q)
 			}
 			if q, ok := v["quit"]; ok {
 				addVal(q)
 			}
-		case []interface{}:
+		case []any:
 			for _, item := range v {
-				if m, ok := item.(map[string]interface{}); ok {
+				if m, ok := item.(map[string]any); ok {
 					if q, ok := m[":quit"]; ok {
 						addVal(q)
 					}
@@ -681,17 +766,17 @@ func extractQuitBundleIDsFromRawArtifacts(raw [][]interface{}) []string {
 	return out
 }
 
-func extractQuitBundleIDsFromArtifacts(artifacts []map[string]interface{}) []string {
-	var raw [][]interface{}
+func extractQuitBundleIDsFromArtifacts(artifacts []map[string]any) []string {
+	var raw [][]any
 	for _, obj := range artifacts {
 		if v, ok := obj["uninstall"]; ok {
-			raw = append(raw, []interface{}{"uninstall", v})
+			raw = append(raw, []any{"uninstall", v})
 		}
 	}
 	return extractQuitBundleIDsFromRawArtifacts(raw)
 }
 
-func extractDependsOnFormulae(deps map[string]interface{}) []string {
+func extractDependsOnFormulae(deps map[string]any) []string {
 	if len(deps) == 0 {
 		return nil
 	}
@@ -708,7 +793,7 @@ func extractDependsOnFormulae(deps map[string]interface{}) []string {
 				seen[tok] = true
 				out = append(out, tok)
 			}
-		case []interface{}:
+		case []any:
 			for _, it := range x {
 				if s, ok := it.(string); ok {
 					if tok := normalizeFormulaToken(s); tok != "" && !seen[tok] {
@@ -722,8 +807,8 @@ func extractDependsOnFormulae(deps map[string]interface{}) []string {
 	return out
 }
 
-func parseDeprecateDisable(depArgs, disArgs map[string]interface{}, today string) (deprecated, disabled bool, depDate, disDate, reason, replacement string) {
-	getStr := func(m map[string]interface{}, keys ...string) string {
+func parseDeprecateDisable(depArgs, disArgs map[string]any, today string) (deprecated, disabled bool, depDate, disDate, reason, replacement string) {
+	getStr := func(m map[string]any, keys ...string) string {
 		for _, k := range keys {
 			if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
 				return strings.TrimPrefix(strings.TrimSpace(v), ":")
@@ -756,8 +841,8 @@ func parseDeprecateDisable(depArgs, disArgs map[string]interface{}, today string
 
 type brewInfoJSON struct {
 	Casks []struct {
-		Token     string                   `json:"token"`
-		Artifacts []map[string]interface{} `json:"artifacts"`
+		Token     string           `json:"token"`
+		Artifacts []map[string]any `json:"artifacts"`
 	} `json:"casks"`
 }
 
@@ -810,24 +895,14 @@ func DetectSudoCasks(ctx context.Context, r runner.Runner, brewBin string, casks
 	return out
 }
 
-func caskArtifactsNeedSudo(artifacts []map[string]interface{}) bool {
+func caskArtifactsNeedSudo(artifacts []map[string]any) bool {
 	for _, obj := range artifacts {
 		for k, v := range obj {
 			if sudoArtifactKeys[k] {
 				return true
 			}
-			if k == "uninstall" || k == "zap" {
-				if arr, ok := v.([]interface{}); ok {
-					for _, item := range arr {
-						if m, ok := item.(map[string]interface{}); ok {
-							for uk := range m {
-								if sudoArtifactKeys[uk] {
-									return true
-								}
-							}
-						}
-					}
-				}
+			if (k == "uninstall" || k == "zap") && artifactValueNeedsSudo(v, false) {
+				return true
 			}
 		}
 	}

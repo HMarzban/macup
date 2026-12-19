@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/HMarzban/macup/internal/automate"
 )
 
 func TestLoadHomebrewCaskMapsSkipsDisabled(t *testing.T) {
@@ -105,96 +107,31 @@ func TestParseRunningAppsPSIgnoresPlugInsAndXPCServices(t *testing.T) {
 		"/usr/libexec/logd",
 	}, "\n")
 
-	m := ParseRunningAppsPS(ps)
-	if !m["cursor.app"] {
+	m := automate.ParseRunningApps(ps)
+	if !m.IsRunning("Cursor.app") {
 		t.Fatalf("expected cursor.app detected, got %+v", m)
 	}
-	if !m["slack.app"] {
+	if !m.IsRunning("Slack.app") {
 		t.Fatalf("expected slack.app (Contents/Frameworks helper) detected, got %+v", m)
 	}
 	for _, ignored := range []string{"cleanmymac_5.app", "dropbox.app", "1password.app", "mixedcase.app", "slack helper.app"} {
-		if m[ignored] {
+		if m.IsRunning(ignored) {
 			t.Fatalf("expected %q NOT to be flagged as running, got %+v", ignored, m)
 		}
-	}
-}
-
-func TestParseRunningAppPIDs(t *testing.T) {
-	ps := strings.Join([]string{
-		"  PID   UID COMM",
-		"    1   501 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-		"    0   501 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-		"  101   502 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-		"  200   501 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-		"  200   501 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-		"  201   501 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/130/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper",
-		"  202   501 /Applications/Google Chrome.app/Contents/PlugIns/ShareExtension.appex/Contents/MacOS/ShareExtension",
-		"  203   501 /Applications/Google Chrome.app/Contents/XPCServices/com.google.Chrome.xpc/Contents/MacOS/xpc",
-		"  204   501 /Applications/Google Chrome.app/Contents/MacOS/chrome_crashpad_handler",
-		"  305   501 /Volumes/Backup/Google Chrome.app/Contents/MacOS/Google Chrome",
-		"  400   501 /Applications/CleanMyMac_5.app/Contents/PlugIns/CleanMyMac_5_FinderSyncExtension.appex/Contents/MacOS/CleanMyMac_5_FinderSyncExtension",
-	}, "\n")
-
-	// appPath + mainOnly=true: matches only UID 501 under /Applications/Google Chrome.app/Contents/MacOS/,
-	// deduplicated and excluding PID<=1, UID 502, PlugIns, XPCServices, Frameworks, and /Volumes/Backup copy.
-	got := ParseRunningAppPIDs(ps, 501, "/Applications/Google Chrome.app", "Google Chrome", true)
-	want := []int{200, 204}
-	if !slices.Equal(got, want) {
-		t.Fatalf("appPath mainOnly=true: got %v, want %v", got, want)
-	}
-
-	// Trailing slash and mixed case in appPath should match identically.
-	gotClean := ParseRunningAppPIDs(ps, 501, "/Applications/google chrome.app/", "", true)
-	if !slices.Equal(gotClean, want) {
-		t.Fatalf("cleaned case-insensitive appPath: got %v, want %v", gotClean, want)
-	}
-
-	// appPath + mainOnly=false: includes Contents/Frameworks helper, still ignores PlugIns & XPCServices.
-	gotAll := ParseRunningAppPIDs(ps, 501, "/Applications/Google Chrome.app", "Google Chrome", false)
-	wantAll := []int{200, 201, 204}
-	if !slices.Equal(gotAll, wantAll) {
-		t.Fatalf("appPath mainOnly=false: got %v, want %v", gotAll, wantAll)
-	}
-
-	// appPath == "": falls back cleanly to appName (matching across mount paths, both with and without .app).
-	gotByName := ParseRunningAppPIDs(ps, 501, "", "Google Chrome", true)
-	wantByName := []int{200, 204, 305}
-	if !slices.Equal(gotByName, wantByName) {
-		t.Fatalf("appName fallback mainOnly=true: got %v, want %v", gotByName, wantByName)
-	}
-	gotByNameExt := ParseRunningAppPIDs(ps, 501, "", "Google Chrome.app", false)
-	wantByNameExt := []int{200, 201, 204, 305}
-	if !slices.Equal(gotByNameExt, wantByNameExt) {
-		t.Fatalf("appName.app fallback mainOnly=false: got %v, want %v", gotByNameExt, wantByNameExt)
-	}
-
-	// Nested helper bundle name must NOT match outer Google Chrome.app process.
-	if nested := ParseRunningAppPIDs(ps, 501, "", "Google Chrome Helper", false); len(nested) != 0 {
-		t.Fatalf("expected nested helper appName not to match outer bundle, got %v", nested)
-	}
-
-	// App with only a PlugIns/.appex process running returns empty PIDs even when mainOnly=false.
-	if appexOnly := ParseRunningAppPIDs(ps, 501, "/Applications/CleanMyMac_5.app", "CleanMyMac_5", false); len(appexOnly) != 0 {
-		t.Fatalf("expected .appex-only app to return no PIDs, got %v", appexOnly)
-	}
-
-	// Empty selectors return nil.
-	if none := ParseRunningAppPIDs(ps, 501, "", "", true); len(none) != 0 {
-		t.Fatalf("expected empty appPath & appName to return no PIDs, got %v", none)
 	}
 }
 
 func TestBrewDisabledErrorDetectionAndTriage(t *testing.T) {
 	museOut := "Error: muse: Cask 'muse' has been disabled because it requires a signed download URL, which is not supported by Homebrew\n! It was disabled on 2026-10-01."
 
-	if !IsBrewDisabledError(museOut) {
+	if !automate.IsBrewDisabledError(museOut) {
 		t.Fatal("expected IsBrewDisabledError to return true for real muse Homebrew output")
 	}
-	if IsBrewDisabledError("Error: Cask 'muse' is not installed.") {
+	if automate.IsBrewDisabledError("Error: Cask 'muse' is not installed.") {
 		t.Fatal("expected IsBrewDisabledError to return false for unrelated error")
 	}
 
-	summary := ExtractBrewDisabledSummary("muse", museOut)
+	summary := automate.ExtractBrewDisabledSummary("muse", museOut)
 	if strings.ContainsAny(summary, "\r\n") {
 		t.Fatalf("expected single-line summary, got %q", summary)
 	}
@@ -204,7 +141,7 @@ func TestBrewDisabledErrorDetectionAndTriage(t *testing.T) {
 		}
 	}
 
-	tri := ClassifyBrewError("muse", "cask", museOut, 1)
+	tri := automate.ClassifyBrewError("muse", "cask", museOut, 1)
 	if tri.Tag != "disabled" {
 		t.Fatalf("expected Tag=%q, got %+v", "disabled", tri)
 	}
@@ -217,7 +154,7 @@ func TestBrewDisabledErrorDetectionAndTriage(t *testing.T) {
 
 	// Disabled formula with date should not claim "update in-app".
 	formulaOut := "Error: Formula 'oldtool' has been disabled because it is unmaintained!\n! It was disabled on 2026-04-15."
-	fTri := ClassifyBrewError("oldtool", "formula", formulaOut, 1)
+	fTri := automate.ClassifyBrewError("oldtool", "formula", formulaOut, 1)
 	if fTri.Tag != "disabled" || fTri.FixHint != "" {
 		t.Fatalf("expected disabled triage for formula, got %+v", fTri)
 	}
@@ -226,13 +163,13 @@ func TestBrewDisabledErrorDetectionAndTriage(t *testing.T) {
 	}
 
 	// Disabled cask without date & empty pkgName still yields a clean summary.
-	noDate := ExtractBrewDisabledSummary("", "Error: Cask 'foo' has been disabled because it is discontinued!")
+	noDate := automate.ExtractBrewDisabledSummary("", "Error: Cask 'foo' has been disabled because it is discontinued!")
 	if !strings.Contains(noDate, "disabled by Homebrew") || strings.Contains(noDate, "()") {
 		t.Fatalf("unexpected no-date disabled summary: %q", noDate)
 	}
 
 	// Secret and ANSI control sequence scrubbing in pkgName/output.
-	dirty := ExtractBrewDisabledSummary("ghp_123456789012345678901234567890123456\n\x1b[31m", museOut)
+	dirty := automate.ExtractBrewDisabledSummary("ghp_123456789012345678901234567890123456\n\x1b[31m", museOut)
 	if strings.Contains(dirty, "ghp_") || strings.ContainsAny(dirty, "\x1b\r\n") {
 		t.Fatalf("expected secrets and control sequences scrubbed, got %q", dirty)
 	}
@@ -243,7 +180,7 @@ func TestBrewDisabledErrorDetectionAndTriage(t *testing.T) {
 		"Error: oldpkg: Formula 'oldpkg' has been disabled because ghcr.io download timeout and sha256 mismatch!\n! It was disabled on 2026-08-15.",
 	}
 	for _, out := range tricky {
-		tri := ClassifyBrewError("oldpkg", "cask", out, 1)
+		tri := automate.ClassifyBrewError("oldpkg", "cask", out, 1)
 		if tri.Tag != "disabled" || tri.FixHint != "" {
 			t.Errorf("ClassifyBrewError must prioritize disabled over 403/timeout/sha256, got %+v for %q", tri, out)
 		}
@@ -266,27 +203,23 @@ func TestParsePSProcessesFilterAndAncestors(t *testing.T) {
 		"  501   500   501 /usr/local/bin/cycle-b",
 	}, "\n")
 
-	procs := ParsePSProcesses(ps4)
-	if len(procs) != 11 {
-		t.Fatalf("expected 11 parsed processes, got %d: %+v", len(procs), procs)
+	table := automate.ParsePSProcesses(ps4)
+	if len(table.Procs) != 11 {
+		t.Fatalf("expected 11 parsed processes, got %d: %+v", len(table.Procs), table.Procs)
 	}
 
-	// Case-insensitive .APP/ path matching, UID filtering, and PlugIns/XPCServices exclusion.
-	mainPIDs := FilterAppPIDs(procs, 501, "/Applications/Google Chrome.app", "Google Chrome", true)
-	if !slices.Equal(mainPIDs, []int{300}) {
-		t.Fatalf("FilterAppPIDs mainOnly=true: got %v, want [300]", mainPIDs)
+	// Case-insensitive .APP/ path matching, UID filtering (OtherUserPIDs), and PlugIns/XPCServices exclusion.
+	rep := table.InspectApp(501, 200, "/Applications/Google Chrome.app", "Google Chrome")
+	if !slices.Equal(rep.MainPIDs, []int{300}) || !slices.Equal(rep.HelperPIDs, []int{301}) || !slices.Equal(rep.OtherUserPIDs, []int{304}) {
+		t.Fatalf("InspectApp unexpected report: %+v", rep)
 	}
-	allPIDs := FilterAppPIDs(procs, 501, "/Applications/Google Chrome.app", "Google Chrome", false)
-	if !slices.Equal(allPIDs, []int{300, 301}) {
-		t.Fatalf("FilterAppPIDs mainOnly=false: got %v, want [300 301]", allPIDs)
-	}
-	byName := FilterAppPIDs(procs, 501, "", "google chrome", true)
-	if !slices.Equal(byName, []int{300}) {
-		t.Fatalf("FilterAppPIDs byName case-insensitive: got %v, want [300]", byName)
+	byName := table.InspectApp(501, 200, "", "google chrome")
+	if !slices.Equal(byName.MainPIDs, []int{300}) {
+		t.Fatalf("InspectApp byName case-insensitive: got %v, want [300]", byName.MainPIDs)
 	}
 
 	// AncestorPIDs walks macup (200) -> zsh (150) -> Ghostty (100), stopping before PID 1.
-	anc := AncestorPIDs(procs, 200)
+	anc := table.AncestorPIDs(200)
 	for _, wantPID := range []int{200, 150, 100} {
 		if !anc[wantPID] {
 			t.Errorf("expected PID %d in AncestorPIDs, got %+v", wantPID, anc)
@@ -297,7 +230,7 @@ func TestParsePSProcessesFilterAndAncestors(t *testing.T) {
 	}
 
 	// Cycle-safe AncestorPIDs terminates cleanly on cyclic parent links.
-	cyc := AncestorPIDs(procs, 500)
+	cyc := table.AncestorPIDs(500)
 	if !cyc[500] || !cyc[501] || len(cyc) != 2 {
 		t.Errorf("expected cycle-safe AncestorPIDs={500,501}, got %+v", cyc)
 	}

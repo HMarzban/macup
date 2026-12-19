@@ -2,7 +2,6 @@ package providers
 
 import (
 	"net/http"
-	"net/url"
 	"path"
 	"regexp"
 	"strings"
@@ -16,6 +15,11 @@ var (
 	reSafeSlug    = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	reBrewToken   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@._+/-]*$`)
 )
+
+// A probe can emit a valid-looking result before it fails or times out.
+func probeSucceeded(res runner.Result) bool {
+	return res.ExitCode == 0 && res.Err == nil && !res.TimedOut && !res.Stalled
+}
 
 // IsValidNodeVersion validates a Node.js version tag (e.g. "v22.13.1") before passing to nvm.
 func IsValidNodeVersion(v string) bool {
@@ -31,10 +35,7 @@ func IsValidSlug(s string) bool {
 // IsValidBrewToken rejects leading-dash flags, traversal segments, and whitespace in Homebrew tokens.
 func IsValidBrewToken(tok string) bool {
 	tok = strings.TrimSpace(tok)
-	if !reBrewToken.MatchString(tok) || strings.Contains(tok, "..") {
-		return false
-	}
-	return true
+	return reBrewToken.MatchString(tok) && !strings.Contains(tok, "..")
 }
 
 // IsValidGoModulePath strictly validates Go module/package import paths read from binary buildinfo.
@@ -89,12 +90,6 @@ func MatchGoPrivatePatterns(modPath string, lists ...string) bool {
 		}
 	}
 	return false
-}
-
-// ValidatePublicHTTPSURL enforces HTTPS-only public hosts (no credentials, no localhost/.local/.internal,
-// and no private/loopback/link-local literal IPs) for untrusted Sparkle/Electron feed & download URLs.
-func ValidatePublicHTTPSURL(raw string) (*url.URL, error) {
-	return runner.ValidateExternalURL(raw, false)
 }
 
 // newSafeExternalHTTPClient returns an HTTP client for untrusted Sparkle/Electron feeds

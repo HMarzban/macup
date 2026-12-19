@@ -32,32 +32,32 @@ const (
 // SystemContext captures a single TCC-free parallel snapshot of macOS power, thermal,
 // disk, wake, CPU load, user idle/lock, network, call/presentation, and build signals.
 type SystemContext struct {
-	OnAC               bool            `json:"on_ac"`
-	BatteryPct         int             `json:"battery_pct"` // -1 on desktops without an internal battery
-	LowPower           bool            `json:"low_power"`
-	ThermalLevel       string          `json:"thermal_level,omitempty"` // Great | OK | Bad | Warning
-	ThermalThrottled   bool            `json:"thermal_throttled"`
-	FreeDiskKiB        int64           `json:"free_disk_kib"`
-	FreeDiskGB         float64         `json:"free_disk_gb"`
-	WakeAt             time.Time       `json:"wake_at,omitempty"`
-	SinceWakeSec       int             `json:"since_wake_sec"` // -1 if unknown
-	LoadAvg1           float64         `json:"load_avg_1"`
-	LoadAvg5           float64         `json:"load_avg_5"`
-	LoadAvg15          float64         `json:"load_avg_15"`
-	NumCPU             int             `json:"num_cpu"`
-	IdleSec            int             `json:"idle_sec"` // -1 if unknown
-	ScreenLocked       bool            `json:"screen_locked"`
-	Online             bool            `json:"online"`
-	CaptivePortal      bool            `json:"captive_portal"`
-	Metered            bool            `json:"metered"`
-	MeteredIface       string          `json:"metered_iface,omitempty"`
-	NetworkDetail      string          `json:"network_detail,omitempty"`
-	ActiveCall         string          `json:"active_call,omitempty"`
-	ActivePresentation string          `json:"active_presentation,omitempty"`
-	ActiveBuild        string          `json:"active_build,omitempty"`
-	RunningApps        map[string]bool `json:"-"`
-	ProbedAt           time.Time       `json:"probed_at"`
-	ProbeDurationMs    int64           `json:"probe_duration_ms"`
+	OnAC               bool       `json:"on_ac"`
+	BatteryPct         int        `json:"battery_pct"` // -1 on desktops without an internal battery
+	LowPower           bool       `json:"low_power"`
+	ThermalLevel       string     `json:"thermal_level,omitempty"` // Great | OK | Bad | Warning
+	ThermalThrottled   bool       `json:"thermal_throttled"`
+	FreeDiskKiB        int64      `json:"free_disk_kib"`
+	FreeDiskGB         float64    `json:"free_disk_gb"`
+	WakeAt             time.Time  `json:"wake_at,omitempty"`
+	SinceWakeSec       int        `json:"since_wake_sec"` // -1 if unknown
+	LoadAvg1           float64    `json:"load_avg_1"`
+	LoadAvg5           float64    `json:"load_avg_5"`
+	LoadAvg15          float64    `json:"load_avg_15"`
+	NumCPU             int        `json:"num_cpu"`
+	IdleSec            int        `json:"idle_sec"` // -1 if unknown
+	ScreenLocked       bool       `json:"screen_locked"`
+	Online             bool       `json:"online"`
+	CaptivePortal      bool       `json:"captive_portal"`
+	Metered            bool       `json:"metered"`
+	MeteredIface       string     `json:"metered_iface,omitempty"`
+	NetworkDetail      string     `json:"network_detail,omitempty"`
+	ActiveCall         string     `json:"active_call,omitempty"`
+	ActivePresentation string     `json:"active_presentation,omitempty"`
+	ActiveBuild        string     `json:"active_build,omitempty"`
+	RunningApps        RunningSet `json:"-"`
+	ProbedAt           time.Time  `json:"probed_at"`
+	ProbeDurationMs    int64      `json:"probe_duration_ms"`
 }
 
 // ProbeOptions lets callers or unit tests inject deterministic clocks, HTTP clients, and syscall hooks.
@@ -109,7 +109,7 @@ func ProbeContext(ctx context.Context, r runner.Runner, sc config.ScheduleConfig
 		SinceWakeSec: -1,
 		IdleSec:      -1,
 		Online:       true,
-		RunningApps:  make(map[string]bool),
+		RunningApps:  RunningSet{},
 		ProbedAt:     start,
 	}
 
@@ -203,7 +203,7 @@ func ProbeContext(ctx context.Context, r runner.Runner, sc config.ScheduleConfig
 		}
 		psCall := DetectActiveCall(ps.Output)
 		build := DetectActiveBuild(ps.Output)
-		apps := ParseRunningAppNames(ps.Output)
+		apps := ParseRunningApps(ps.Output)
 		mu.Lock()
 		if psCall != "" {
 			res.ActiveCall = psCall
@@ -277,7 +277,7 @@ func ProbeContext(ctx context.Context, r runner.Runner, sc config.ScheduleConfig
 
 func resolveConnectivityEndpoint() string {
 	if raw := strings.TrimSpace(os.Getenv("HOMEBREW_API_DOMAIN")); raw != "" {
-		if u, err := runner.ValidateExternalURL(raw, false); err == nil {
+		if u, err := state.ValidateExternalURL(raw, false); err == nil {
 			return u.String()
 		}
 	}
@@ -648,11 +648,6 @@ func ParseScreenLocked(out string) bool {
 		strings.Contains(low, "cgssessionscreenislocked\"=1")
 }
 
-// ParseScutilNWI delegates to runner.ParseScutilNWI for backwards compatibility.
-func ParseScutilNWI(out string) bool {
-	return runner.ParseScutilNWI(out)
-}
-
 func defaultRouteInterface(ctx context.Context, r runner.Runner) string {
 	res := r.Run(ctx, runner.CmdSpec{Name: "/sbin/route", Args: []string{"-n", "get", "default"}, Timeout: 2 * time.Second})
 	for _, line := range strings.Split(res.Output, "\n") {
@@ -678,10 +673,7 @@ func ParseExpensiveInterface(summary, wifiOut string) bool {
 	if strings.Contains(wlow, "iphone") && strings.Contains(wlow, "hotspot") {
 		return true
 	}
-	if strings.Contains(wlow, "'s iphone") || strings.Contains(wlow, "’s iphone") {
-		return true
-	}
-	return false
+	return strings.Contains(wlow, "'s iphone") || strings.Contains(wlow, "’s iphone")
 }
 
 // DetectActiveCall inspects `ps -axo comm=` for unambiguous active video/audio call processes.
@@ -722,29 +714,4 @@ func DetectActiveBuild(psOut string) string {
 		}
 	}
 	return ""
-}
-
-// ParseRunningAppNames extracts lowercased top-level ".app" bundle names from `ps -axo comm=`,
-// excluding macOS app extensions (`Contents/PlugIns/`) and XPC services (`Contents/XPCServices/`).
-func ParseRunningAppNames(psOut string) map[string]bool {
-	running := make(map[string]bool)
-	for _, line := range strings.Split(psOut, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		idx := strings.Index(line, ".app/")
-		if idx < 0 {
-			continue
-		}
-		tail := strings.ToLower(line[idx+5:])
-		if strings.HasPrefix(tail, "contents/plugins/") || strings.HasPrefix(tail, "contents/xpcservices/") {
-			continue
-		}
-		base := filepath.Base(line[:idx+4])
-		if strings.HasSuffix(strings.ToLower(base), ".app") {
-			running[strings.ToLower(base)] = true
-		}
-	}
-	return running
 }

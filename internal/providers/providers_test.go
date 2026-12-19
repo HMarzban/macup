@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
@@ -135,10 +136,10 @@ func TestParseSparkleFeed(t *testing.T) {
 }
 
 func TestExtractAppNamesFromRawArtifacts(t *testing.T) {
-	raw := [][]interface{}{
-		{":uninstall", map[string]interface{}{":quit": "com.googlecode.iterm2"}},
-		{":app", []interface{}{"iTerm.app"}},
-		{":app", []interface{}{"Src.app"}, map[string]interface{}{":target": "Custom Target.app"}},
+	raw := [][]any{
+		{":uninstall", map[string]any{":quit": "com.googlecode.iterm2"}},
+		{":app", []any{"iTerm.app"}},
+		{":app", []any{"Src.app"}, map[string]any{":target": "Custom Target.app"}},
 	}
 	apps := extractAppNamesFromRawArtifacts(raw)
 	if strings.Join(apps, ",") != "iTerm.app,Custom Target.app" {
@@ -174,13 +175,14 @@ func TestFindSupersededNvmVersions(t *testing.T) {
 }
 
 func TestClaudeStepDoesNotFalsePositiveOnFailedNpmInstall(t *testing.T) {
-	// Keep fast HTTP client strictly offline so the test never queries live registry.npmjs.org
+	// Keep HTTP client strictly offline so the test never queries live registry.npmjs.org
 	// or writes cache files outside t.TempDir().
-	origClient := fastHTTPClient
-	fastHTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return nil, errors.New("offline test transport")
-	})}
-	defer func() { fastHTTPClient = origClient }()
+	offlineFeeds := runner.NewFeedClient(runner.FeedClientOptions{
+		ReadOnly: true,
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("offline test transport")
+		})},
+	})
 
 	tmp := t.TempDir()
 	npmBin := filepath.Join(tmp, "npm")
@@ -189,6 +191,7 @@ func TestClaudeStepDoesNotFalsePositiveOnFailedNpmInstall(t *testing.T) {
 	_ = os.WriteFile(claudeBin, []byte("#!/bin/sh\n"), 0o755)
 
 	brew := &BrewEnv{Bin: "/fake/brew", Prefix: tmp, NPM: npmBin, Node: "/fake/node", Claude: claudeBin}
+	installAttempted := false
 	r := &ecoMockRunner{allFound: true, runFn: func(spec runner.CmdSpec) runner.Result {
 		cmd := spec.Name + " " + strings.Join(spec.Args, " ")
 		switch {
@@ -196,10 +199,11 @@ func TestClaudeStepDoesNotFalsePositiveOnFailedNpmInstall(t *testing.T) {
 			return runner.Result{ExitCode: 1}
 		case strings.Contains(cmd, "--version"):
 			// Old working binary stays on 2.1.331 even after npm install fails!
-			return runner.Result{Output: "2.1.331 (Claude Code)\n", ExitCode: 0}
+			return runner.Result{Output: "2.1.331 (Claude Code)\n", Stdout: "2.1.331 (Claude Code)\n", ExitCode: 0}
 		case strings.Contains(cmd, "view @anthropic-ai/claude-code version"):
-			return runner.Result{Output: "2.1.332\n", ExitCode: 0}
+			return runner.Result{Output: "2.1.332\n", Stdout: "2.1.332\n", ExitCode: 0}
 		case strings.Contains(cmd, "install -g"):
+			installAttempted = true
 			return runner.Result{Output: "npm ERR! EACCES\n", ExitCode: 1}
 		default:
 			return runner.Result{ExitCode: 0}
@@ -210,8 +214,12 @@ func TestClaudeStepDoesNotFalsePositiveOnFailedNpmInstall(t *testing.T) {
 	rec := engine.Execute(context.Background(), engine.Options{
 		Steps:  []*engine.Step{st},
 		Runner: r,
+		Feeds:  offlineFeeds,
 		Config: testIsolatedConfig(t),
 	})
+	if !installAttempted {
+		t.Fatal("expected to exercise the failed npm install")
+	}
 	if rec.Steps[0].Status != state.StatusWarn {
 		t.Fatalf("expected warn on failed claude npm install (not false-positive ok), got %s (%q)", rec.Steps[0].Status, rec.Steps[0].Summary)
 	}
@@ -243,5 +251,132 @@ func TestCustomTOMLStep(t *testing.T) {
 	}
 	if len(rec.Steps[0].Changes) != 1 || rec.Steps[0].Changes[0].Display != "1.0.0 -> 2.0.0" {
 		t.Fatalf("expected custom step change 1.0.0 -> 2.0.0, got %+v", rec.Steps[0].Changes)
+	}
+}
+
+func TestCurrentPlanFingerprintSkipsSymlinkedProtectedAppDirs(t *testing.T) {
+	base := t.TempDir()
+	realHome := filepath.Join(base, "real-home")
+	linkHome := filepath.Join(base, "link-home")
+	desktop := filepath.Join(realHome, "Desktop")
+	docs := filepath.Join(realHome, "Documents")
+	for _, d := range []string{desktop, docs} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	future := time.Now().Add(24 * time.Hour).Truncate(time.Second)
+	for _, d := range []string{desktop, docs} {
+		if err := os.Chtimes(d, future, future); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+	symDesktop := filepath.Join(base, "sym-appdir")
+	if err := os.Symlink(filepath.Join(linkHome, "Desktop"), symDesktop); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(realHome, "Documents"), filepath.Join(realHome, "Applications")); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", linkHome)
+	t.Setenv("HOMEBREW_CASK_OPTS", "--appdir="+symDesktop)
+	fp := CurrentPlanFingerprint(config.Default(), nil)
+	if fp.AppsMtimeUnix == future.UnixNano() {
+		t.Fatalf("CurrentPlanFingerprint followed symlinked appdir into Desktop: %+v", fp)
+	}
+	if fp.UserAppsMtimeUnix != 0 {
+		t.Fatalf("CurrentPlanFingerprint followed symlinked ~/Applications into Documents: %+v", fp)
+	}
+}
+
+func TestMacOSStepDoesNotReportUpToDateOnTimedOutOrStalledOutput(t *testing.T) {
+	for _, mode := range []string{"timeout", "stall"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := testIsolatedConfig(t)
+			cfg.ReportMacOS = true
+			cfg.CheckSecurityAdvisories = false
+			r := &mockStepRunner{fn: func(spec runner.CmdSpec) runner.Result {
+				if spec.Name == "/usr/sbin/softwareupdate" {
+					return runner.Result{
+						Output:   "Software Update Tool\nNo new software available.\n",
+						TimedOut: mode == "timeout",
+						Stalled:  mode == "stall",
+					}
+				}
+				return runner.Result{}
+			}}
+			rec := engine.Execute(t.Context(), engine.Options{
+				Steps:  []*engine.Step{macOSStep(cfg, true)},
+				Runner: r,
+				Config: cfg,
+			})
+			step := rec.Steps[0]
+			if !step.Incomplete || step.Status != state.StatusWarn || step.Summary != "couldn't check" {
+				t.Fatalf("mode=%s reported false up-to-date: status=%s incomplete=%v summary=%q", mode, step.Status, step.Incomplete, step.Summary)
+			}
+		})
+	}
+}
+
+func TestFindBrokenDockAppsAndAppScanSkipSymlinkedTCCPaths(t *testing.T) {
+	base := t.TempDir()
+	realHome := filepath.Join(base, "real-home")
+	linkHome := filepath.Join(base, "link-home")
+	desktop := filepath.Join(realHome, "Desktop")
+	docs := filepath.Join(realHome, "Documents")
+	prefsDir := filepath.Join(realHome, "Library", "Preferences")
+	safeApps := filepath.Join(base, "Apps")
+	for _, d := range []string{
+		filepath.Join(desktop, "DeskSecret.app"),
+		filepath.Join(docs, "DocSecret.app"),
+		prefsDir,
+		filepath.Join(safeApps, "Normal.app"),
+		filepath.Join(safeApps, "Sub"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+	symDesktop := filepath.Join(base, "sym-desktop")
+	if err := os.Symlink(desktop, symDesktop); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(docs, "DocSecret.app"), filepath.Join(safeApps, "Sneaky.app")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(desktop, "DeskSecret.app"), filepath.Join(safeApps, "Sub", "SneakySub.app")); err != nil {
+		t.Fatal(err)
+	}
+
+	dockPlist := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>persistent-apps</key><array>
+  <dict><key>tile-data</key><dict><key>file-label</key><string>ViaSymDesktop</string><key>file-data</key><dict><key>_CFURLString</key><string>file://` + filepath.Join(symDesktop, "MissingDesktop.app") + `</string></dict></dict></dict>
+  <dict><key>tile-data</key><dict><key>file-label</key><string>ViaLinkHomeDocs</string><key>file-data</key><dict><key>_CFURLString</key><string>file://` + filepath.Join(linkHome, "Documents", "MissingDocs.app") + `</string></dict></dict></dict>
+  <dict><key>tile-data</key><dict><key>file-label</key><string>ActuallyMissing</string><key>file-data</key><dict><key>_CFURLString</key><string>file://` + filepath.Join(safeApps, "ActuallyMissing.app") + `</string></dict></dict></dict>
+</array></dict></plist>`
+	if err := os.WriteFile(filepath.Join(prefsDir, "com.apple.dock.plist"), []byte(dockPlist), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	broken := FindBrokenDockApps(linkHome)
+	if len(broken) != 1 || broken[0].Name != "ActuallyMissing" {
+		t.Fatalf("FindBrokenDockApps(%q) = %+v; want only [ActuallyMissing]", linkHome, broken)
+	}
+
+	t.Setenv("HOME", linkHome)
+	var seen []string
+	scanAppBundlesDepth2([]string{symDesktop, safeApps}, func(_, baseName string) {
+		seen = append(seen, baseName)
+	})
+	if len(seen) != 1 || seen[0] != "Normal.app" {
+		t.Fatalf("scanAppBundlesDepth2 followed symlinked TCC path: seen=%v, want [Normal.app]", seen)
 	}
 }

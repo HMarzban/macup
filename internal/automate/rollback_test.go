@@ -186,21 +186,22 @@ func TestCaskAPFSCoWBackupRollbackAndAutoHeal(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	realRunner := runner.NewExecRunner(nil)
+	realRunner := realCopyRunner(nil)
 	rbRec, err := BackupCaskCoW(context.Background(), realRunner, store, brewPrefix, "test-app", appPath, "1.0.0", "1.1.0", 7, now)
 	if err != nil {
 		t.Fatalf("BackupCaskCoW failed: %v", err)
 	}
 
-	// Refuse rollback while app is running.
-	runningRunner := &mockRunner{handler: func(spec runner.CmdSpec) runner.Result {
-		if filepath.Base(spec.Name) == "ps" {
-			return runner.Result{Output: "/Applications/TestApp.app/Contents/MacOS/TestApp\n"}
+	for _, ps := range []runner.Result{{Output: "/Applications/TestApp.app/Contents/MacOS/TestApp\n"}, {ExitCode: 1}} {
+		probe := &mockRunner{handler: func(spec runner.CmdSpec) runner.Result {
+			if spec.Name != "/bin/ps" {
+				t.Fatalf("unexpected %s before establishing that app is closed", spec.Name)
+			}
+			return ps
+		}}
+		if err := RollbackCask(context.Background(), probe, store, brewPrefix, appDir, rbRec, false); err == nil {
+			t.Fatalf("expected rollback refusal for process probe %+v", ps)
 		}
-		return runner.Result{ExitCode: 0}
-	}}
-	if err := RollbackCask(context.Background(), runningRunner, store, brewPrefix, appDir, rbRec, false); err == nil {
-		t.Fatalf("expected rollback refusal while TestApp.app is running")
 	}
 
 	// Mutate app to broken 1.1.0, then restore cleanly via RollbackCask!
@@ -499,6 +500,93 @@ func TestApplyStagedCaskBoundsTransientBackupFailures(t *testing.T) {
 	}
 }
 
+func TestMigrateRequiresCompleteCaskSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result runner.Result
+	}{
+		{"timeout", runner.Result{TimedOut: true}},
+		{"stall", runner.Result{Stalled: true}},
+		{"copy error", runner.Result{Err: syscall.EIO}},
+		{"missing output", runner.Result{}},
+		{"incomplete bundle", runner.Result{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, app := newFaultCaskTx(t)
+			attempted := false
+			tx.Runner = realCopyRunner(func(_ context.Context, spec runner.CmdSpec) (runner.Result, bool) {
+				if spec.Name != "/bin/cp" {
+					return runner.Result{}, false
+				}
+				attempted = true
+				dst := spec.Args[3]
+				switch tc.name {
+				case "missing output":
+				case "incomplete bundle":
+					if err := os.Mkdir(dst, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					// Even a plausible app directory is unsafe if cp didn't finish.
+					writeTxTestApp(t, dst, "Demo", "com.example.demo", "1.0")
+				}
+				return tc.result, true
+			})
+			tx.AppSys = &MacAppSystem{Runner: tx.Runner, AppRoots: []string{filepath.Dir(app)}}
+			tx.BrewExec = func(_ context.Context, args, _ []string) (string, int, bool) {
+				t.Fatalf("brew %v after incomplete backup", args)
+				return "", 1, false
+			}
+			res := tx.Migrate(t.Context(), MigrateReq{OldPkg: "demo", Replacement: "demo-new", Kind: "cask", OldAppName: "Demo.app", NewAppName: "Demo.app"})
+			if !attempted || res.Err == nil || res.Migrated || !IsAppBundleIntact(app) || len(mustReadDir(t, tx.Store.RollbacksDir())) != 0 {
+				t.Fatalf("expected a clean refusal before uninstall, got %+v", res)
+			}
+		})
+	}
+}
+
+func TestRollbackCaskValidatesStagedBundleBeforeSwap(t *testing.T) {
+	for _, fault := range []string{"damaged backup", "wrong app copied", "interrupted copy"} {
+		t.Run(fault, func(t *testing.T) {
+			tx, app := newFaultCaskTx(t)
+			rec, err := BackupCaskCoW(t.Context(), tx.Runner, tx.Store, tx.BrewPrefix, "demo", app, "1.0", "2.0", 7, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeTxTestApp(t, app, "Demo", "com.example.demo", "2.0")
+			backup := filepath.Join(rec.BackupPath, rec.AppName)
+			var r runner.Runner
+			if fault == "damaged backup" {
+				if err := os.Remove(filepath.Join(backup, "Contents", "MacOS", "Demo")); err != nil {
+					t.Fatal(err)
+				}
+				// Without a runner the staged app is the only copy of the backup.
+			} else {
+				r = realCopyRunner(func(_ context.Context, spec runner.CmdSpec) (runner.Result, bool) {
+					if spec.Name != "/bin/cp" {
+						return runner.Result{}, false
+					}
+					if fault == "wrong app copied" {
+						writeTxTestApp(t, spec.Args[3], "Demo", "com.example.other", "1.0")
+						return runner.Result{}, true
+					}
+					writeTxTestApp(t, spec.Args[3], "Demo", "com.example.demo", "1.0")
+					return runner.Result{TimedOut: true}, true
+				})
+			}
+			if err := RollbackCask(t.Context(), r, tx.Store, tx.BrewPrefix, "", rec, true); err == nil || rec.Status != "failed" {
+				t.Fatalf("expected a failed restore, got %v status=%s", err, rec.Status)
+			}
+			if data, err := os.ReadFile(filepath.Join(app, "Contents", "Info.plist")); err != nil || !strings.Contains(string(data), "<string>2.0</string>") {
+				t.Fatalf("live app changed: %s %v", data, err)
+			}
+			if len(mustReadDir(t, filepath.Dir(app))) != 1 || InspectAppSignature(t.Context(), nil, backup).BundleID != "com.example.demo" {
+				t.Fatal("left staging debris or lost backup")
+			}
+		})
+	}
+}
+
 func TestRollbackCaskStageFirstPreservesTargetOnPartialCopyAndFallsBackNonAPFS(t *testing.T) {
 	origStatfs := statfsFn
 	t.Cleanup(func() { statfsFn = origStatfs })
@@ -598,18 +686,20 @@ func TestMoveDirCrossFSUsesPlainRpAndCleansPartialTarget(t *testing.T) {
 		}
 		return os.Rename(oldpath, newpath)
 	}
-	var seenFlag string
-	failCP := &mockRunner{handler: func(spec runner.CmdSpec) runner.Result {
-		seenFlag = spec.Args[0]
-		tmpTarget := spec.Args[len(spec.Args)-1]
-		_ = os.MkdirAll(tmpTarget, 0o755)
-		return runner.Result{ExitCode: 1, Output: "disk full"}
-	}}
-	if err := moveDirCrossFS(context.Background(), failCP, src, dst); err == nil {
-		t.Fatalf("expected moveDirCrossFS to fail when cp fails")
-	}
-	if seenFlag != "-Rp" {
-		t.Fatalf("expected cross-FS copy to use -Rp (not -cRp), got %q", seenFlag)
+	for _, failure := range []runner.Result{{ExitCode: 1, Output: "disk full"}, {TimedOut: true}} {
+		var seenFlag string
+		failCP := &mockRunner{handler: func(spec runner.CmdSpec) runner.Result {
+			seenFlag = spec.Args[0]
+			tmpTarget := spec.Args[len(spec.Args)-1]
+			_ = os.MkdirAll(tmpTarget, 0o755)
+			return failure
+		}}
+		if err := moveDirCrossFS(context.Background(), failCP, src, dst); err == nil {
+			t.Fatalf("expected moveDirCrossFS to fail on %+v", failure)
+		}
+		if seenFlag != "-Rp" {
+			t.Fatalf("expected cross-FS copy to use -Rp (not -cRp), got %q", seenFlag)
+		}
 	}
 	if _, err := os.Stat(src); err != nil {
 		t.Fatalf("src must remain intact when cross-FS copy fails: %v", err)

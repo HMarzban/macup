@@ -1,0 +1,709 @@
+package automate
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
+)
+
+// CaskMeta supplies optional Homebrew catalog metadata to TxManager without importing internal/providers.
+type CaskMeta struct {
+	AppName        string
+	AppNames       []string
+	Version        string
+	NeedsSudo      bool
+	PureAppSafe    bool
+	AutoUpdates    bool
+	KnownBundleIDs []string
+	QuitBundleIDs  []string
+}
+
+// BrewExecFunc invokes a brew subcommand and returns captured output, exit code, and timeout state.
+type BrewExecFunc func(ctx context.Context, args []string, extraEnv []string) (output string, exitCode int, timedOut bool)
+
+// TxManager is the single atomic transaction coordinator for all Homebrew package
+// mutations (formula upgrades, cask upgrades, adoptions, migrations, and rollbacks).
+type TxManager struct {
+	Store         *state.Store
+	Runner        runner.Runner
+	AppSys        *MacAppSystem
+	BrewPrefix    string
+	BrewBin       string
+	RetentionDays int
+	DaemonState   *state.DaemonState // optional in-memory daemon state (mutated under mu)
+	TrustTeamID   bool
+	GreedyCasks   string // "none" | "auto-updates" | "all"
+	LookupCask    func(token string) (CaskMeta, bool)
+	ValidateCask  func(token, appPath string) error
+	ValidateAdopt func(token, appPath string) error
+	BrewExec      BrewExecFunc
+	Now           func() time.Time
+
+	// Optional test fault-injection seams (fall back to package-level statfsFn/renameFn).
+	statfs func(string, *syscall.Statfs_t) error
+	rename func(string, string) error
+
+	mu         sync.Mutex
+	rbMu       sync.Mutex // serializes brew unlink/link/pin and CoW rollback mutations
+	rolledBack []string
+}
+
+// FormulaTarget describes one formula scheduled for transactional upgrade.
+type FormulaTarget struct {
+	Name   string
+	OldVer string
+	NewVer string
+}
+
+// FormulaUpgradeReq configures TxManager.UpgradeFormulae.
+type FormulaUpgradeReq struct {
+	Targets            []FormulaTarget
+	Batch              bool
+	KeepRollbackKegs   bool
+	IsNetworkAborted   func() bool
+	ExtraEnv           []string
+	BrewExec           BrewExecFunc
+	BatchBrewExec      BrewExecFunc // optional override for the batched multi-formula invocation
+	QueryStillOutdated func(ctx context.Context) (map[string]bool, error)
+	OnProgress         func(name, label string)
+	OnLog              func(msg string)
+}
+
+// FormulaOutcome captures the verified outcome of one formula in UpgradeFormulae.
+type FormulaOutcome struct {
+	Name         string
+	OldVer       string
+	NewVer       string
+	Upgraded     bool
+	RolledBack   bool
+	RollbackNote string
+	ErrorTriage  BrewErrorTriage
+	Err          error
+}
+
+// FormulaUpgradeResult aggregates all per-formula outcomes from UpgradeFormulae.
+type FormulaUpgradeResult struct {
+	Outcomes []FormulaOutcome
+}
+
+// RollbackReq configures TxManager.Rollback.
+type RollbackReq struct {
+	Record         *state.RollbackRecord
+	ForceIfRunning bool
+	PinFormula     bool
+	SnoozeCask     bool
+	Out            io.Writer
+}
+
+// RollbackResult describes the outcome of TxManager.Rollback.
+type RollbackResult struct {
+	SnoozedCask bool
+	Err         error
+}
+
+func (tm *TxManager) appSys() *MacAppSystem {
+	if tm != nil && tm.AppSys != nil {
+		return tm.AppSys
+	}
+	var r runner.Runner
+	if tm != nil {
+		r = tm.Runner
+	}
+	return DefaultMacAppSystem(r)
+}
+
+func (tm *TxManager) now() time.Time {
+	if tm != nil && tm.Now != nil {
+		return tm.Now()
+	}
+	return time.Now()
+}
+
+func (tm *TxManager) retentionDays() int {
+	if tm != nil && tm.RetentionDays > 0 {
+		return tm.RetentionDays
+	}
+	return 7
+}
+
+func (tm *TxManager) greedyFlag(override string) string {
+	if override != "" {
+		return override
+	}
+	mode := "auto-updates"
+	if tm != nil && strings.TrimSpace(tm.GreedyCasks) != "" {
+		mode = config.NormalizeGreedyCasks(tm.GreedyCasks)
+	}
+	switch mode {
+	case "none":
+		return ""
+	case "all":
+		return "--greedy"
+	default:
+		return "--greedy-auto-updates"
+	}
+}
+
+func (tm *TxManager) execBrew(ctx context.Context, override BrewExecFunc, args, extraEnv []string, warn func(string)) (output string, exitCode int, timedOut bool) {
+	if err := ctx.Err(); err != nil {
+		return err.Error(), 130, false
+	}
+	// Even an interrupted mutation can change the installed inventory.
+	if tm != nil && tm.Store != nil {
+		if err := tm.Store.InvalidatePlan(); err != nil && warn != nil {
+			warn("could not invalidate the cached Homebrew plan: " + err.Error())
+		}
+	}
+	if override == nil && tm != nil {
+		override = tm.BrewExec
+	}
+	if override != nil {
+		output, exitCode, timedOut = override(ctx, args, extraEnv)
+	} else {
+		if tm == nil || tm.Runner == nil || tm.BrewBin == "" {
+			return "Homebrew runner unavailable", 1, false
+		}
+		res := tm.Runner.Run(ctx, runner.CmdSpec{
+			Name:    tm.BrewBin,
+			Args:    args,
+			Env:     append([]string{"SUDO_ASKPASS=/usr/bin/false"}, extraEnv...),
+			Timeout: 180 * time.Second,
+		})
+		output, exitCode, timedOut = res.Output, res.ExitCode, res.TimedOut || res.Stalled
+	}
+	if timedOut {
+		if exitCode == 0 {
+			exitCode = 124
+		}
+		if strings.TrimSpace(output) == "" {
+			output = "Homebrew command timed out"
+		}
+	}
+	return output, exitCode, timedOut
+}
+
+func (tm *TxManager) recordStrike(key, badVer, reason string, immediate bool) state.QuarantineEntry {
+	now := tm.now()
+	if tm.DaemonState != nil {
+		tm.mu.Lock()
+		entry := tm.DaemonState.RecordStrike(key, badVer, reason, immediate, now)
+		tm.mu.Unlock()
+		return entry
+	}
+	var entry state.QuarantineEntry
+	if tm.Store != nil {
+		_ = tm.Store.UpdateDaemonState(func(cur *state.DaemonState) {
+			entry = cur.RecordStrike(key, badVer, reason, immediate, now)
+		})
+	}
+	return entry
+}
+
+func (tm *TxManager) clearQuarantine(key string) {
+	if tm.DaemonState != nil {
+		tm.mu.Lock()
+		tm.DaemonState.ClearQuarantine(key)
+		tm.mu.Unlock()
+		return
+	}
+	if tm.Store != nil {
+		_ = tm.Store.UpdateDaemonState(func(cur *state.DaemonState) {
+			cur.ClearQuarantine(key)
+		})
+	}
+}
+
+func (tm *TxManager) evictStaged(tokens ...string) {
+	if tm.DaemonState != nil {
+		tm.mu.Lock()
+		for _, tok := range tokens {
+			if tok != "" {
+				delete(tm.DaemonState.StagedCasks, tok)
+			}
+		}
+		tm.mu.Unlock()
+		return
+	}
+	if tm.Store != nil {
+		_ = tm.Store.UpdateDaemonState(func(ds *state.DaemonState) {
+			for _, tok := range tokens {
+				if tok != "" {
+					delete(ds.StagedCasks, tok)
+				}
+			}
+		})
+	}
+}
+
+func (tm *TxManager) recordRolledBack(name string) {
+	if name == "" {
+		return
+	}
+	tm.mu.Lock()
+	tm.rolledBack = append(tm.rolledBack, name)
+	tm.mu.Unlock()
+}
+
+// RolledBack returns a copy of all package names automatically rolled back by this TxManager.
+func (tm *TxManager) RolledBack() []string {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	return append([]string(nil), tm.rolledBack...)
+}
+
+func (tm *TxManager) cleanupRollbackRecord(rec *state.RollbackRecord) {
+	if rec == nil || tm.Store == nil {
+		return
+	}
+	if rec.BackupPath != "" && isPathInsideDir(rec.BackupPath, tm.Store.RollbacksDir()) {
+		_ = os.RemoveAll(rec.BackupPath)
+	}
+	_ = os.Remove(tm.Store.RollbackPath(rec.ID))
+}
+
+// restoreCask runs automatic recovery independently of the interrupted operation.
+// A failed swap must keep the snapshot available for a later manual retry.
+func (tm *TxManager) restoreCask(ctx context.Context, rec *state.RollbackRecord) error {
+	tm.rbMu.Lock()
+	defer tm.rbMu.Unlock()
+	rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+	defer cancel()
+	// Only automatic recovery knows the identity of the replacement just
+	// installed. A bundle ID change is itself a reason to restore the backup.
+	target := filepath.Join(rec.AppDir, rec.AppName)
+	if !protectedUserPath(rec.AppDir) && isRealAppBundleDir(target, tm.appSys().home()) {
+		rec.BundleIDAfter = InspectAppSignature(rbCtx, nil, target).BundleID
+	}
+	err := RollbackCask(rbCtx, tm.Runner, tm.Store, tm.BrewPrefix, rec.AppDir, rec, true)
+	if err != nil && rec.Status != "failed" {
+		rec.Status = "failed"
+		rec.Error = err.Error()
+		_ = tm.Store.SaveRollback(rec)
+	}
+	return err
+}
+
+func (tm *TxManager) withTempHooks(fn func()) {
+	if tm.statfs == nil && tm.rename == nil {
+		fn()
+		return
+	}
+	tm.rbMu.Lock()
+	origStatfs, origRename := statfsFn, renameFn
+	if tm.statfs != nil {
+		statfsFn = tm.statfs
+	}
+	if tm.rename != nil {
+		renameFn = tm.rename
+	}
+	defer func() {
+		statfsFn, renameFn = origStatfs, origRename
+		tm.rbMu.Unlock()
+	}()
+	fn()
+}
+
+func isTransientBrewFailure(ctx context.Context, output string, timedOut bool, isNetAborted func() bool) bool {
+	if ctx != nil && ctx.Err() != nil {
+		return true
+	}
+	if isNetAborted != nil && isNetAborted() {
+		return true
+	}
+	return state.IsTransientError(output, timedOut)
+}
+
+// Capture the link and the rack separately. Version detection alone falls back
+// to a Cellar directory when Homebrew removes opt midway through an upgrade.
+type formulaIntent struct {
+	record *state.RollbackRecord
+	opt    string
+	kegs   map[string]bool
+}
+
+func (tm *TxManager) formulaInstallation(name string) (string, map[string]bool) {
+	opt, err := os.Readlink(filepath.Join(tm.BrewPrefix, "opt", name))
+	if err != nil && !os.IsNotExist(err) {
+		return "", nil
+	}
+	entries, err := os.ReadDir(filepath.Join(tm.BrewPrefix, "Cellar", name))
+	if err != nil {
+		return opt, nil
+	}
+	kegs := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		if e.IsDir() && isSafePathComponent(e.Name()) && !strings.HasPrefix(e.Name(), ".") {
+			kegs[e.Name()] = true
+		}
+	}
+	return opt, kegs
+}
+
+// Keep the previous keg recoverable unless the original installation is intact.
+func (tm *TxManager) settleFailedFormula(intent formulaIntent, reason string) error {
+	rec := intent.record
+	if rec == nil {
+		return nil
+	}
+	token := RollbackFormulaToken(rec.Name)
+	if token == "" {
+		token = BrewShortToken(rec.Name)
+	}
+	opt, kegs := tm.formulaInstallation(token)
+	if kegs[rec.OldVer] && maps.Equal(kegs, intent.kegs) && opt == intent.opt && rec.WasLinked == isFormulaLinked(tm.BrewPrefix, token) {
+		tm.cleanupRollbackRecord(rec)
+		return nil
+	}
+	// Homebrew may stage a revision different from the catalog before relinking.
+	if current := filepath.Base(opt); current != rec.OldVer && kegs[current] {
+		rec.NewVer = current
+	} else if intent.kegs != nil {
+		var added string
+		for ver := range kegs {
+			if !intent.kegs[ver] {
+				if added != "" {
+					added = "" // Multiple new kegs: do not guess.
+					break
+				}
+				added = ver
+			}
+		}
+		if added != "" {
+			rec.NewVer = added
+		}
+	}
+	rec.Status, rec.Error = "failed", reason
+	return tm.Store.SaveRollback(rec)
+}
+
+func brewInterruption(ctx context.Context, exitCode int, timedOut bool) error {
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case timedOut:
+		return context.DeadlineExceeded
+	case exitCode == 130 || exitCode < 0: // exec.ExitError reports -1 for a process killed by a signal.
+		return context.Canceled
+	default:
+		return nil
+	}
+}
+
+// UpgradeFormulae upgrades one or more Homebrew formulae with Cellar intent capture,
+// Ctrl+C-safe verification, serialized 4-worker VerifyFormula + WithoutCancel offline
+// rollback, and transient-aware quarantine strike management.
+func (tm *TxManager) UpgradeFormulae(ctx context.Context, req FormulaUpgradeReq) FormulaUpgradeResult {
+	var result FormulaUpgradeResult
+	if len(req.Targets) == 0 {
+		return result
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	env := append([]string(nil), req.ExtraEnv...)
+	if req.KeepRollbackKegs || tm.RetentionDays > 0 {
+		env = appendEnvIfMissing(env, "HOMEBREW_NO_INSTALL_CLEANUP=1")
+	}
+
+	if !req.Batch || len(req.Targets) <= 1 || ctx.Err() != nil {
+		for _, t := range req.Targets {
+			result.Outcomes = append(result.Outcomes, tm.upgradeSingleFormula(ctx, req, env, t, "Upgrading", formulaIntent{}))
+		}
+		return result
+	}
+
+	// Batched formula upgrade: capture intents pre-batch, run single brew upgrade, verify concurrently.
+	intents := make(map[string]formulaIntent, len(req.Targets))
+	names := make([]string, 0, len(req.Targets))
+	for _, t := range req.Targets {
+		names = append(names, t.Name)
+		intents[t.Name] = tm.captureFormulaUpgradeIntent(t, req.OnLog)
+	}
+	if req.OnProgress != nil {
+		req.OnProgress(fmt.Sprintf("%d formulae (batched)", len(names)), "Upgrading formulae")
+	}
+	batchExec := req.BatchBrewExec
+	if batchExec == nil {
+		batchExec = req.BrewExec
+	}
+	if ctx.Err() != nil {
+		return tm.unverifiedFormulaBatch(req.Targets, intents, ctx.Err())
+	}
+	_, exitCode, timedOut := tm.execBrew(ctx, batchExec, append([]string{"upgrade", "--formula", "--"}, names...), env, req.OnLog)
+	if err := brewInterruption(ctx, exitCode, timedOut); err != nil {
+		return tm.unverifiedFormulaBatch(req.Targets, intents, err)
+	}
+	if exitCode == 0 {
+		result.Outcomes = tm.verifyFormulaBatch(ctx, req.Targets, intents)
+		return result
+	}
+
+	// Retry only formulae confirmed to be outstanding. An unavailable inventory
+	// says nothing about which packages Homebrew already changed.
+	if req.QueryStillOutdated == nil {
+		return tm.unverifiedFormulaBatch(req.Targets, intents, fmt.Errorf("Homebrew inventory unavailable"))
+	}
+	stillOut, err := req.QueryStillOutdated(ctx)
+	if ctx.Err() != nil {
+		return tm.unverifiedFormulaBatch(req.Targets, intents, ctx.Err())
+	}
+	if err != nil || stillOut == nil {
+		return tm.unverifiedFormulaBatch(req.Targets, intents, fmt.Errorf("Homebrew inventory unavailable"))
+	}
+	var upgradedBatch, retryBatch []FormulaTarget
+	for _, t := range req.Targets {
+		if stillOut[t.Name] || stillOut[BrewShortToken(t.Name)] {
+			retryBatch = append(retryBatch, t)
+		} else {
+			upgradedBatch = append(upgradedBatch, t)
+		}
+	}
+	result.Outcomes = append(result.Outcomes, tm.verifyFormulaBatch(ctx, upgradedBatch, intents)...)
+	for _, t := range retryBatch {
+		result.Outcomes = append(result.Outcomes, tm.upgradeSingleFormula(ctx, req, env, t, "Retrying formula", intents[t.Name]))
+	}
+	return result
+}
+
+func (tm *TxManager) unverifiedFormulaOutcome(t FormulaTarget, intent formulaIntent, cause error) FormulaOutcome {
+	summary := fmt.Sprintf("Could not verify the upgrade of %s", t.Name)
+	if err := tm.settleFailedFormula(intent, summary); err != nil {
+		summary += "; could not save the recovery record"
+	}
+	return FormulaOutcome{
+		Name: t.Name, OldVer: t.OldVer, NewVer: t.NewVer,
+		ErrorTriage: BrewErrorTriage{Summary: summary, FixHint: "macup check"},
+		Err:         fmt.Errorf("%s: %w", summary, cause),
+	}
+}
+
+func (tm *TxManager) unverifiedFormulaBatch(targets []FormulaTarget, intents map[string]formulaIntent, cause error) FormulaUpgradeResult {
+	var result FormulaUpgradeResult
+	for _, t := range targets {
+		result.Outcomes = append(result.Outcomes, tm.unverifiedFormulaOutcome(t, intents[t.Name], cause))
+	}
+	return result
+}
+
+func (tm *TxManager) captureFormulaUpgradeIntent(t FormulaTarget, onLog func(string)) formulaIntent {
+	if tm.Store == nil || tm.BrewPrefix == "" {
+		return formulaIntent{}
+	}
+	token := RollbackFormulaToken(t.Name)
+	if token == "" {
+		return formulaIntent{}
+	}
+	rec, err := CaptureFormulaIntent(tm.Store, tm.BrewPrefix, t.Name, t.NewVer, tm.retentionDays(), tm.now())
+	if err != nil {
+		if onLog != nil {
+			onLog(fmt.Sprintf("   pre-upgrade intent warning for %s: %v", t.Name, err))
+		}
+		return formulaIntent{}
+	}
+	opt, kegs := tm.formulaInstallation(token)
+	return formulaIntent{record: rec, opt: opt, kegs: kegs}
+}
+
+func (tm *TxManager) verifyUpgradedFormula(ctx context.Context, t FormulaTarget, intent formulaIntent) FormulaOutcome {
+	rec := intent.record
+	out := FormulaOutcome{Name: t.Name, OldVer: t.OldVer, NewVer: t.NewVer}
+	// Cancellation cannot establish a package health failure.
+	if ctx.Err() != nil {
+		return tm.unverifiedFormulaOutcome(t, intent, ctx.Err())
+	}
+	short := BrewShortToken(t.Name)
+	actualVer := DetectCurrentFormulaVersion(tm.BrewPrefix, short)
+	oldVer := t.OldVer
+	if rec != nil {
+		oldVer = rec.OldVer
+	}
+	if oldVer != "" && actualVer == oldVer && actualVer != t.NewVer {
+		return tm.unverifiedFormulaOutcome(t, intent, fmt.Errorf("previous version still selected"))
+	}
+	if actualVer == "" {
+		actualVer = t.NewVer
+	}
+	if rec != nil && isSafePathComponent(actualVer) {
+		rec.NewVer = actualVer
+	}
+	if tm.Store != nil && tm.Runner != nil && tm.BrewPrefix != "" {
+		v := VerifyFormula(ctx, tm.Runner, tm.BrewPrefix, tm.BrewBin, short, actualVer)
+		if ctx.Err() != nil {
+			return tm.unverifiedFormulaOutcome(t, intent, ctx.Err())
+		}
+		if v.HardFailure {
+			var rbErr error
+			if rec != nil {
+				rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+				tm.rbMu.Lock()
+				rbErr = RollbackFormula(rbCtx, tm.Runner, tm.Store, tm.BrewPrefix, tm.BrewBin, rec, true)
+				tm.rbMu.Unlock()
+				rbCancel()
+				if rbErr != nil {
+					rec.Status = "failed"
+					rec.Error = v.FailureReason + "; rollback failed: " + rbErr.Error()
+				} else if rec.Error != "" {
+					rec.Error = v.FailureReason + " — " + rec.Error
+				} else {
+					rec.Error = v.FailureReason
+				}
+				_ = tm.Store.SaveRollback(rec)
+			}
+			tm.recordStrike(state.RuleKey("formula", t.Name), t.NewVer, v.FailureReason, true)
+			if rec == nil {
+				out.RollbackNote = fmt.Sprintf("%s (no prior keg available for auto-rollback)", v.FailureReason)
+			} else if rbErr != nil {
+				out.RollbackNote = fmt.Sprintf("%s (auto-rollback failed: %v — manual restore required)", v.FailureReason, rbErr)
+			} else {
+				tm.recordRolledBack(t.Name)
+				out.RolledBack = true
+				out.RollbackNote = rec.Error + " — rolled back to " + rec.OldVer
+			}
+			out.Err = fmt.Errorf("%s", out.RollbackNote)
+			return out
+		}
+	}
+	if rec != nil {
+		if err := MarkRollbackActive(tm.Store, rec); err != nil {
+			return tm.unverifiedFormulaOutcome(t, intent, err)
+		}
+	}
+	tm.clearQuarantine(state.RuleKey("formula", t.Name))
+	out.Upgraded = true
+	return out
+}
+
+func (tm *TxManager) upgradeSingleFormula(ctx context.Context, req FormulaUpgradeReq, env []string, t FormulaTarget, label string, intent formulaIntent) FormulaOutcome {
+	if ctx.Err() != nil {
+		return tm.unverifiedFormulaOutcome(t, intent, ctx.Err())
+	}
+	if req.OnProgress != nil {
+		req.OnProgress(t.Name, label)
+	}
+	if intent.record == nil {
+		intent = tm.captureFormulaUpgradeIntent(t, req.OnLog)
+	}
+	if ctx.Err() != nil {
+		return tm.unverifiedFormulaOutcome(t, intent, ctx.Err())
+	}
+	output, exitCode, timedOut := tm.execBrew(ctx, req.BrewExec, []string{"upgrade", "--formula", "--", t.Name}, env, req.OnLog)
+	if err := brewInterruption(ctx, exitCode, timedOut); err != nil {
+		return tm.unverifiedFormulaOutcome(t, intent, err)
+	}
+	if exitCode == 0 {
+		return tm.verifyUpgradedFormula(ctx, t, intent)
+	}
+	if !isTransientBrewFailure(ctx, output, timedOut, req.IsNetworkAborted) {
+		tm.recordStrike(state.RuleKey("formula", t.Name), t.NewVer, "upgrade failed", false)
+	}
+	tri := ClassifyBrewError(t.Name, "formula", output, exitCode)
+	if err := tm.settleFailedFormula(intent, tri.Summary); err != nil {
+		tri.Summary += "; could not save the recovery record"
+	}
+	return FormulaOutcome{
+		Name:        t.Name,
+		OldVer:      t.OldVer,
+		NewVer:      t.NewVer,
+		ErrorTriage: tri,
+		Err:         fmt.Errorf("%s", tri.Summary),
+	}
+}
+
+func (tm *TxManager) verifyFormulaBatch(ctx context.Context, batch []FormulaTarget, intents map[string]formulaIntent) []FormulaOutcome {
+	if len(batch) == 0 {
+		return nil
+	}
+	outcomes := make([]FormulaOutcome, len(batch))
+	ch := make(chan int, len(batch))
+	for i := range batch {
+		ch <- i
+	}
+	close(ch)
+	var wg sync.WaitGroup
+	for range min(len(batch), 4) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range ch {
+				t := batch[idx]
+				outcomes[idx] = tm.verifyUpgradedFormula(ctx, t, intents[t.Name])
+			}
+		}()
+	}
+	wg.Wait()
+	return outcomes
+}
+
+// Rollback performs a Ctrl+C-safe (WithoutCancel 3m timeout) offline formula or cask rollback,
+// invalidates plan.json, optionally records an IgnoreVersion snooze for casks, and updates pending.json.
+func (tm *TxManager) Rollback(ctx context.Context, req RollbackReq) RollbackResult {
+	var res RollbackResult
+	if req.Record == nil || tm.Store == nil {
+		res.Err = fmt.Errorf("invalid rollback record")
+		return res
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+	defer rbCancel()
+
+	var err error
+	tm.rbMu.Lock()
+	if req.Record.Kind == "cask" {
+		err = RollbackCask(rbCtx, tm.Runner, tm.Store, tm.BrewPrefix, req.Record.AppDir, req.Record, req.ForceIfRunning)
+	} else {
+		err = RollbackFormula(rbCtx, tm.Runner, tm.Store, tm.BrewPrefix, tm.BrewBin, req.Record, req.PinFormula)
+	}
+	tm.rbMu.Unlock()
+	if err != nil {
+		res.Err = err
+		return res
+	}
+
+	if req.Record.Kind == "cask" {
+		_ = tm.Store.InvalidatePlan()
+	}
+	var rules *state.RuleSet
+	if req.SnoozeCask && req.Record.Kind == "cask" && strings.TrimSpace(req.Record.NewVer) != "" {
+		if rs, rerr := tm.Store.LoadRules(); rerr == nil {
+			rs.SetSnooze(state.SnoozeRule{
+				Key:           state.RuleKey("cask", req.Record.Name),
+				IgnoreVersion: strings.TrimSpace(req.Record.NewVer),
+				CreatedAt:     tm.now(),
+			})
+			if tm.Store.SaveRules(rs) == nil {
+				res.SnoozedCask = true
+				rules = rs
+			}
+		}
+	}
+	_ = RecordRollbackPending(tm.Store, rules, fmt.Sprintf("%s restored to %s", req.Record.Name, req.Record.OldVer), tm.now())
+	return res
+}
+
+func appendEnvIfMissing(env []string, kv string) []string {
+	k, _, ok := strings.Cut(kv, "=")
+	if !ok {
+		return env
+	}
+	prefix := k + "="
+	for _, existing := range env {
+		if strings.HasPrefix(existing, prefix) {
+			return env
+		}
+	}
+	return append(env, kv)
+}

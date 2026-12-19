@@ -390,7 +390,7 @@ func goToolsStep() *engine.Step {
 						return
 					}
 					if allowPublicProxy {
-						if latest, ok := FetchGoLatestVersion(ctx, tool.ModPath, privatePatterns); ok {
+						if latest, ok := FetchGoLatestVersion(ctx, sc.Feeds, tool.ModPath, privatePatterns); ok {
 							if latest == tool.Version {
 								results[idx] = goRes{tool: tool, after: tool.Version}
 								return

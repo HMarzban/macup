@@ -4,6 +4,45 @@ All notable changes to `macup` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.3.0] - 2026-12-19
+
+### Added
+
+- `macup init --quick` creates a missing starter configuration without prompts. Add `--dry-run` to preview the change.
+- `macup plan` ranks cached updates and explains their risk, impact, and rollback requirements. The Attention tab shows guidance for individual updates. `macup status --json` includes recommendations.
+- `macup menubar` shows the cached update count and opens the plan, a new check, the latest report, Autopilot, or rollback history. The SwiftBar menu-bar script also adds an Open Plan shortcut.
+- A shared `[team]` configuration can limit Autopilot to prefetch or off. `macup fleet report` and `macup fleet summary` check local policy and combine reports offline.
+- Attention highlights actively exploited macOS issues and high or critical Homebrew formula fixes. The same counts appear in `macup status --json`. Set `check_security_advisories = false` to disable advisory lookups.
+- Press `n` in Changes, Attention, or Apps to load release notes from Sparkle or GitHub. Notes are fetched on demand and cached for 24 hours.
+- Install through aqua or mise with `aqua g -i HMarzban/macup` or `mise use -g aqua:HMarzban/macup`.
+
+### Changed
+
+- Interactive checks, background downloads, and upgrades use the same Homebrew eligibility rules. A version downgrade requires manual review.
+- The report, status, notifications, and scripted checks share pending update and snooze rules. A known update still returns exit code 10 if an advisory lookup fails.
+- Plans respect saved update preferences. Editing a rule in an older report preserves newer policies and snoozes. Shell greetings preserve quarantine records.
+
+### Security
+
+- Feed downloads validate destinations and limit both compressed and expanded data. Cached files reject links and non-regular files.
+- Forced adoption and same-app migrations stop if macup cannot check running processes or back up the app. Both verify the replacement before accepting it.
+- Reports filter terminal control sequences and escape Markdown. Blocked or advisory-only items no longer offer invalid actions.
+
+### Fixed
+
+- Rollback checks that the selected snapshot is still available and refuses to replace a different app at the saved path. If a restore succeeds but Homebrew cannot pin the version, macup reports the pin failure.
+- Autopilot checks quiet hours when sending a notification. Cancelled scans preserve previous findings. Failed cache writes trigger a retry without marking the scan complete.
+- Security reports exclude fixes that require a later release than the offered update. Cached results respect Command Line Tools snoozes.
+- Rollback stages the app and its Homebrew metadata together. If a restore fails after an interruption, macup reports the failure and keeps the backup for retry.
+- A failed or interrupted Homebrew upgrade keeps its backup when the result is uncertain. Cancelling verification does not count toward quarantine.
+- A dry run cannot enable scheduled updates. Autopilot respects disabled schedules and stops if rules or quarantine records are unreadable. Ordinary runs pause if free space is zero or unknown.
+- Menus and notifications flag incomplete checks. Opening two menu actions in quick succession preserves both commands. Older fleet reports need a new check to confirm security coverage.
+- Updating a cask preserves warnings for a formula with the same name. Cleanup skips staged packages and protects failed rollbacks past their normal expiry.
+- Notification clicks and menu-bar actions now open cleanly when Ghostty, Alacritty, WezTerm, or kitty is already running. Resolving an item in an older or dry-run report preserves the original scan time and updates cached status cleanly.
+- Expired rollback snapshots now prune during regular Autopilot scans instead of waiting for weekly maintenance.
+
+---
+
 ## [6.2.0] - 2026-12-06
 
 ### Added

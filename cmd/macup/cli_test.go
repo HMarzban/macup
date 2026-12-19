@@ -16,6 +16,33 @@ import (
 	"github.com/HMarzban/macup/internal/ui"
 )
 
+func TestDryRunRejectsUnsupportedMutations(t *testing.T) {
+	for _, args := range [][]string{
+		{"autopilot", "smart-apply", "--dry-run"}, {"-n", "autopilot", "run-now"},
+		{"autopilot", "resume", "--dry-run=true"}, {"schedule", "install", "-n"},
+		{"--dry-run", "schedule", "uninstall"}, {"pin", "jq", "-n"}, {"unpin", "jq", "-n"},
+		{"snapshot", "-n"}, {"touchid", "enable", "-n"}, {"--touchid", "--disable", "--dry-run"},
+		{"check", "--touchid", "--enable"}, {"--touchid", "--disable", "check"},
+		{"completion", "install", "zsh", "--dry-run"}, {"-n", "completion", "INSTALL"},
+		{"config", "init", "-n"}, {"settings", "theme", "gruvbox", "-n"},
+		{"icons", "setup", "--mode=ascii", "-n"}, {"open", "-n"}, {"notify", "--test", "-n"},
+	} {
+		if _, err := parseFlags(args); err == nil {
+			t.Errorf("accepted %q as a preview", args)
+		}
+	}
+	for _, args := range [][]string{
+		{"-n"}, {"run", "-n"}, {"check", "--dry-run"}, {"init", "--quick", "-n"},
+		{"adopt", "slack", "-n"}, {"rollback", "--prune", "-n"}, {"rollback", "jq", "-n"},
+		{"completion", "zsh", "-n"}, {"status", "--greeting", "-n"},
+		{"autopilot", "--explain", "-n"}, {"daemon", "--explain", "-n"}, {"menubar", "-n"}, {"plan", "-n"},
+	} {
+		if fl, err := parseFlags(args); err != nil || !fl.dryRun {
+			t.Errorf("lost preview for %q: %v", args, err)
+		}
+	}
+}
+
 func TestParseFlags(t *testing.T) {
 	fl, err := parseFlags([]string{"diff", "--since=7d", "--json"})
 	if err != nil {
@@ -87,12 +114,12 @@ func TestCompletionScriptsAndExplainCardASCII(t *testing.T) {
 		script string
 		tokens []string
 	}{
-		"zsh":  {zshCompletionScript, []string{"autopilot", "rollback", "--greeting", "--explain", "--unquarantine", "smart-apply", "--active", "--stay", "--include-snoozed", "--exit-code", "--force[Bypass offline pre-flight check]", "brew python node go jvm ruby rust k8s editors"}},
-		"bash": {bashCompletionScript, []string{"autopilot", "rollback", "--greeting", "--explain", "--unquarantine", "smart-apply", "--active", "--stay", "--include-snoozed", "--exit-code", "--exit-code --include-snoozed --force", "--tab)", "overview changes attention steps logs apps history", "brew python node go jvm ruby rust k8s editors"}},
-		"fish": {fishCompletionScript, []string{"autopilot", "rollback", "-l greeting", "-l explain", "-l unquarantine", "smart-apply", "-l active", "-l stay", "-l include-snoozed", "-l exit-code", "bypass offline pre-flight", "brew python node go jvm ruby rust k8s editors"}},
+		"zsh":  {zshCompletionScript, []string{"autopilot", "rollback", "--greeting", "--explain", "--unquarantine", "smart-apply", "--active", "--stay", "--include-snoozed", "--exit-code", "For check or fleet", "menubar)", "--dry-run", `if [ "$funcstack[1]" = "_macup" ]; then`, "--force[Bypass offline pre-flight check]", "brew python node go jvm ruby rust k8s editors"}},
+		"bash": {bashCompletionScript, []string{"autopilot", "rollback", "--greeting", "--explain", "--unquarantine", "smart-apply", "--active", "--stay", "--include-snoozed", "--exit-code", "--exit-code --include-snoozed --force", "menubar)", "--dry-run --json --plain", "--tab)", "overview changes attention steps logs apps history", "brew python node go jvm ruby rust k8s editors"}},
+		"fish": {fishCompletionScript, []string{"autopilot", "rollback", "-l greeting", "-l explain", "-l unquarantine", "smart-apply", "-l active", "-l stay", "-l include-snoozed", "-l exit-code", "For check or fleet", "bypass offline pre-flight", "brew python node go jvm ruby rust k8s editors"}},
 	}
 	for name, tc := range checks {
-		for _, tok := range tc.tokens {
+		for _, tok := range append(tc.tokens, "macup://plan", "macup://check") {
 			if !strings.Contains(tc.script, tok) {
 				t.Errorf("%s completion script missing %q", name, tok)
 			}
@@ -168,7 +195,7 @@ func TestDetectRebootNoticeRedactsBeforeRuneSafeTruncate(t *testing.T) {
 
 func TestSubcmdUsageAndRollbackEmptyScopeHint(t *testing.T) {
 	asciiTheme := ui.NewTheme(ui.ModeASCII)
-	for _, sub := range []string{"providers", "check", "snapshot", "doctor", "config", "init", "rollback", "audit"} {
+	for _, sub := range []string{"providers", "check", "snapshot", "doctor", "config", "init", "rollback", "audit", "menubar"} {
 		code, out := captureStdout(t, func() int {
 			if printSubcmdUsage(sub, asciiTheme) {
 				return 0
@@ -177,6 +204,9 @@ func TestSubcmdUsageAndRollbackEmptyScopeHint(t *testing.T) {
 		})
 		if code != 0 || !strings.Contains(out, "macup "+sub) {
 			t.Fatalf("printSubcmdUsage(%q) failed: code=%d out=%q", sub, code, out)
+		}
+		if sub == "menubar" && (!strings.Contains(out, "--dry-run") || !strings.Contains(out, "-n")) {
+			t.Fatalf("printSubcmdUsage(menubar) missing -n/--dry-run:\n%s", out)
 		}
 		assertPure7BitASCII(t, "help "+sub, out)
 	}

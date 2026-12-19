@@ -281,7 +281,7 @@ func CaptureLaunchdEnv(environ []string) (env map[string]string, warnings []stri
 				continue
 			}
 			clean := filepath.Clean(val)
-			if clean == "/" {
+			if clean == "/" || protectedUserPath(clean) {
 				continue
 			}
 			st, err := os.Stat(clean)
@@ -475,6 +475,48 @@ func serviceTarget() string {
 	return fmt.Sprintf("gui/%d/%s", os.Getuid(), AgentLabel)
 }
 
+// Only a missing service establishes absence. A failed lookup is inconclusive.
+func agentLoaded(ctx context.Context, r runner.Runner) (bool, error) {
+	res := r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"print", serviceTarget()}, Timeout: 4 * time.Second})
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if res.TimedOut || res.Stalled {
+		return false, fmt.Errorf("launchctl print timed out")
+	}
+	if res.ExitCode == 113 { // launchctl: could not find service
+		return false, nil
+	}
+	if res.ExitCode != 0 || res.Err != nil {
+		// The service description can include environment variables.
+		return false, fmt.Errorf("cannot verify schedule registration (launchctl print exit %d)", res.ExitCode)
+	}
+	return true, nil
+}
+
+func launchctlAction(ctx context.Context, r runner.Runner, action string, args ...string) error {
+	timeout := 5 * time.Second
+	if action == "bootstrap" || action == "kickstart" {
+		timeout = 10 * time.Second
+	}
+	res := r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: append([]string{action}, args...), Timeout: timeout})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if res.TimedOut || res.Stalled {
+		return fmt.Errorf("launchctl %s timed out", action)
+	}
+	if res.ExitCode == 0 && res.Err == nil {
+		return nil
+	}
+	if action == "bootout" {
+		if loaded, err := agentLoaded(ctx, r); err == nil && !loaded {
+			return nil
+		}
+	}
+	return fmt.Errorf("launchctl %s failed (exit %d): %s", action, res.ExitCode, state.ToASCIIPlain(runner.RedactSecrets(res.Output)))
+}
+
 // InstallAgent writes the LaunchAgent plist (mode 0600) with optional extraEnv and registers it with launchctl.
 func InstallAgent(ctx context.Context, r runner.Runner, binPath, logDir string, extraEnv map[string]string) error {
 	plist := PlistPath()
@@ -491,18 +533,20 @@ func InstallAgent(ctx context.Context, r runner.Runner, binPath, logDir string, 
 	}
 
 	// Cleanly replace any existing registration.
-	_ = r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"bootout", serviceTarget()}, Timeout: 5 * time.Second})
-	_ = r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"enable", serviceTarget()}, Timeout: 5 * time.Second})
-	res := r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"bootstrap", guiDomain(), plist}, Timeout: 10 * time.Second})
-	if res.ExitCode != 0 {
-		return fmt.Errorf("launchctl bootstrap failed: %s", strings.TrimSpace(res.Output))
+	if err := launchctlAction(ctx, r, "bootout", serviceTarget()); err != nil {
+		return err
 	}
-	return nil
+	if err := launchctlAction(ctx, r, "enable", serviceTarget()); err != nil {
+		return err
+	}
+	return launchctlAction(ctx, r, "bootstrap", guiDomain(), plist)
 }
 
 // UninstallAgent unloads and removes the LaunchAgent plist.
 func UninstallAgent(ctx context.Context, r runner.Runner) error {
-	_ = r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"bootout", serviceTarget()}, Timeout: 5 * time.Second})
+	if err := launchctlAction(ctx, r, "bootout", serviceTarget()); err != nil {
+		return err
+	}
 	err := os.Remove(PlistPath())
 	if err != nil && !os.IsNotExist(err) {
 		return err
@@ -515,9 +559,10 @@ func PauseAgent(ctx context.Context, r runner.Runner) error {
 	if _, err := os.Stat(PlistPath()); err != nil {
 		return fmt.Errorf("schedule not installed (run: macup schedule install)")
 	}
-	_ = r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"disable", serviceTarget()}, Timeout: 5 * time.Second})
-	_ = r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"bootout", serviceTarget()}, Timeout: 5 * time.Second})
-	return nil
+	if err := launchctlAction(ctx, r, "disable", serviceTarget()); err != nil {
+		return err
+	}
+	return launchctlAction(ctx, r, "bootout", serviceTarget())
 }
 
 // ResumeAgent re-enables and reloads a paused LaunchAgent.
@@ -526,21 +571,19 @@ func ResumeAgent(ctx context.Context, r runner.Runner) error {
 	if _, err := os.Stat(plist); err != nil {
 		return fmt.Errorf("schedule not installed (run: macup schedule install)")
 	}
-	_ = r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"enable", serviceTarget()}, Timeout: 5 * time.Second})
-	res := r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"bootstrap", guiDomain(), plist}, Timeout: 10 * time.Second})
-	if res.ExitCode != 0 && !strings.Contains(strings.ToLower(res.Output), "already") {
-		return fmt.Errorf("launchctl bootstrap failed: %s", strings.TrimSpace(res.Output))
+	if err := launchctlAction(ctx, r, "enable", serviceTarget()); err != nil {
+		return err
 	}
-	return nil
+	// Repeated resume is a no-op when the job is already registered.
+	if loaded, err := agentLoaded(ctx, r); err != nil || loaded {
+		return err
+	}
+	return launchctlAction(ctx, r, "bootstrap", guiDomain(), plist)
 }
 
 // KickstartAgent triggers an immediate LaunchAgent run.
 func KickstartAgent(ctx context.Context, r runner.Runner) error {
-	res := r.Run(ctx, runner.CmdSpec{Name: "/bin/launchctl", Args: []string{"kickstart", "-k", serviceTarget()}, Timeout: 10 * time.Second})
-	if res.ExitCode != 0 {
-		return fmt.Errorf("launchctl kickstart failed: %s", strings.TrimSpace(res.Output))
-	}
-	return nil
+	return launchctlAction(ctx, r, "kickstart", "-k", serviceTarget())
 }
 
 var (

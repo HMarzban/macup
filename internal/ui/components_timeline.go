@@ -321,7 +321,7 @@ func BuildSlowestLines(rec *state.RunRecord, d RunDigest, innerW int, full bool,
 		}
 		barStr := barStyle.Render(strings.Repeat(fullCh, fc)+strings.Repeat(halfCh, hc)) + theme.Track.Render(strings.Repeat(emptyCh, ec))
 		durStr := theme.Dim.Render(fmt.Sprintf("%6s", FormatDur(s.DurationSec)))
-		nm := PadRightRunes(IconPrefix(theme.Icons.Step(s.ID, s.Lane), s.ShortName), nameW, ascii)
+		nm := PadRightRunes(IconPrefix(theme.Icons.Step(s.ID, s.Lane), SanitizeText(s.ShortName, ascii)), nameW, ascii)
 
 		row := nm + " " + barStr + " " + durStr
 		if wideMode {
@@ -405,7 +405,7 @@ func RenderEveryStepCard(rec *state.RunRecord, outerW int, theme Theme) string {
 		body = append(body, fmt.Sprintf("%s %s %s %s%s",
 			gs.Render(g),
 			prefixCol,
-			nmStyle.Render(PadRightRunes(st.ShortName, 20, ascii)),
+			nmStyle.Render(PadRightRunes(SanitizeText(st.ShortName, ascii), 20, ascii)),
 			ColorizeArrows(PadRightRunes(wrapped[0], sw, ascii), theme, sumStyle),
 			theme.Dim.Render(fmt.Sprintf("%7s", durTxt)),
 		))
@@ -497,10 +497,8 @@ func RenderScrollbackReceipt(rec *state.RunRecord, d RunDigest, outerW int, them
 		pre := PadRightRunes(IconPrefix(theme.Icons.KPIUpdates, fmt.Sprintf("Updated (%d)", d.TotalChanges)), lblW, ascii)
 		one := oneLineItems(iw-lipgloss.Width(pre), flat, ascii)
 		body = append(body, theme.Bold.Render(pre)+ColorizeArrows(one, theme, lipgloss.NewStyle()))
-	} else if rec.DryRun {
-		body = append(body, theme.Dim.Render("Dry-run complete: no changes were applied."))
 	} else {
-		body = append(body, theme.Dim.Render("No updates needed: every tool was already current."))
+		body = append(body, theme.Dim.Render(emptyChangesText(rec.DryRun)))
 	}
 
 	if d.UnresolvedAttn > 0 {

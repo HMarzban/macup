@@ -361,7 +361,7 @@ func TestReportNetworkRecoveryTabsRetryAndExports(t *testing.T) {
 			{
 				Index: 3, ID: "uv", ShortName: "uv", Lane: state.LaneToolchains,
 				Status: state.StatusFail, Summary: "failed (DNS)", DurationSec: 8,
-				// Empty Category tests historical fallback via engine.IsNetworkError!
+				// Empty Category tests historical fallback via state.IsNetworkError.
 				Problems: []state.Problem{
 					{Severity: state.StatusFail, Message: "could not resolve host: pypi.org"},
 				},
@@ -379,7 +379,7 @@ func TestReportNetworkRecoveryTabsRetryAndExports(t *testing.T) {
 	var ranStepIDs []string
 	var ranDryRun bool
 	rm := NewReportModel(rec, theme, 120, 34, ReportActions{
-		BuildRetryExec: func(stepIDs []string, dryRun bool) (tea.ExecCommand, *RetryExecResult) {
+		BuildRetryExec: func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *RetryExecResult) {
 			ranStepIDs = append([]string(nil), stepIDs...)
 			ranDryRun = dryRun
 			return stubExecCmd{}, &RetryExecResult{StepIDs: stepIDs}
@@ -440,7 +440,7 @@ func TestReportNetworkRecoveryTabsRetryAndExports(t *testing.T) {
 
 	// 4. Tab 3 Narrow Accordion (78 cols): pinned bottom dock with narrow phrasing & zero overflow!
 	rmNarrow := NewReportModel(rec, theme, 78, 30, ReportActions{
-		BuildRetryExec: func(stepIDs []string, dryRun bool) (tea.ExecCommand, *RetryExecResult) {
+		BuildRetryExec: func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *RetryExecResult) {
 			return stubExecCmd{}, &RetryExecResult{StepIDs: stepIDs}
 		},
 	})
@@ -638,7 +638,7 @@ func TestSmartContextAwareFootersNetworkResilience(t *testing.T) {
 		},
 	}
 	rmNet := NewReportModel(netRec, theme, 122, 36, ReportActions{
-		BuildRetryExec: func(stepIDs []string, dryRun bool) (tea.ExecCommand, *RetryExecResult) {
+		BuildRetryExec: func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *RetryExecResult) {
 			return nil, &RetryExecResult{StepIDs: stepIDs}
 		},
 	})
@@ -689,7 +689,7 @@ func TestSmartContextAwareFootersNetworkResilience(t *testing.T) {
 	}
 	rmNonRetry := NewReportModel(nonRetryRec, theme, 122, 36, ReportActions{
 		LoadRollbacks: func() ([]*state.RollbackRecord, []state.QuarantineEntry) { return nil, nil },
-		BuildRetryExec: func(stepIDs []string, dryRun bool) (tea.ExecCommand, *RetryExecResult) {
+		BuildRetryExec: func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *RetryExecResult) {
 			return nil, &RetryExecResult{StepIDs: stepIDs}
 		},
 	})
@@ -730,7 +730,7 @@ func TestExecRetryPassesActiveRecordDryRun(t *testing.T) {
 	var calls []bool
 	var ranIDs []string
 	actions := ReportActions{
-		BuildRetryExec: func(stepIDs []string, dryRun bool) (tea.ExecCommand, *RetryExecResult) {
+		BuildRetryExec: func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *RetryExecResult) {
 			calls = append(calls, dryRun)
 			ranIDs = append([]string(nil), stepIDs...)
 			return stubExecCmd{}, &RetryExecResult{StepIDs: stepIDs}
@@ -784,7 +784,7 @@ func TestDryRunRetryUXWordingAndOverviewRetryCue(t *testing.T) {
 		},
 	}
 	actions := ReportActions{
-		BuildRetryExec: func(stepIDs []string, dryRun bool) (tea.ExecCommand, *RetryExecResult) {
+		BuildRetryExec: func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *RetryExecResult) {
 			return stubExecCmd{}, &RetryExecResult{StepIDs: stepIDs}
 		},
 	}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 )
 
 const rollbackScopeNote = "Homebrew formulae & pure-.app casks; ecosystems self-manage."
@@ -64,6 +65,8 @@ func RenderAutopilotCard(snap AutopilotSnapshot, theme Theme, w int) string {
 
 // StatusCardInput bundles the fast <1ms data for RenderStatusCard (shared by cmd/macup/status.go).
 type StatusCardInput struct {
+	Projection  *triage.Projection
+	Refresh     bool
 	Pending     *state.PendingStatus
 	Rules       *state.RuleSet
 	Mode        string
@@ -107,7 +110,7 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 
 	// Optional active guard pause line
 	if in.AgentPaused {
-		lines = append(lines, theme.YellowB.Render(IconPrefix(ic.StatusDeferred, "Autopilot paused"))+theme.Dim.Render(" — run 'macup autopilot' to resume"))
+		lines = append(lines, theme.YellowB.Render(IconPrefix(ic.StatusDeferred, "Autopilot paused"))+theme.Dim.Render(SanitizeText(" — run 'macup autopilot' to resume", ascii)))
 	} else if p.SkippedReason != "" {
 		ageNote := ""
 		if !p.LastGuardAt.IsZero() {
@@ -147,64 +150,97 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 		}
 	}
 
+	proj := in.Projection
+	if proj == nil {
+		proj = triage.FromPending(p, in.Rules, now)
+	}
+	refresh := in.Refresh || proj.Incomplete
+	if refresh {
+		lines = append(lines, theme.Yellow.Render("Refresh results with macup check."))
+	}
+	bd := proj.Breakdown()
+	snoozedN := len(proj.Snoozed())
+	secHigh, macosKEV, _, highFormulae, _, _ := proj.SecurityCounts()
+
 	// Section 2: NEEDS YOUR CALL (omitted if 0 pending and 0 snoozed)
-	if p.TotalPending > 0 || p.SnoozedCount > 0 {
+	if bd.Total > 0 || snoozedN > 0 {
 		if len(lines) > 0 {
 			lines = append(lines, RenderHairline(theme, iw))
 		}
 		lines = append(lines, theme.LaneHdr.Render(IconPrefix(ic.TabAttention, "NEEDS YOUR CALL")))
-		if p.TotalPending == 0 {
+		if bd.Total == 0 {
 			g, gs := theme.StatusGlyph(state.StatusOK)
 			lines = append(lines, "  "+gs.Render(g)+" "+theme.Green.Render("No unsnoozed actions pending"))
 		} else {
 			var parts []string
-			if len(p.OutdatedFormulae) > 0 {
-				parts = append(parts, pluralStr(len(p.OutdatedFormulae), "formula", "formulae"))
+			if bd.Formulae > 0 {
+				parts = append(parts, pluralStr(bd.Formulae, "formula", "formulae"))
 			}
-			if len(p.OutdatedCasks) > 0 {
-				parts = append(parts, pluralStr(len(p.OutdatedCasks), "cask", "casks"))
+			if bd.Casks > 0 {
+				parts = append(parts, pluralStr(bd.Casks, "cask", "casks"))
 			}
-			if p.SparkleUpdates > 0 {
-				parts = append(parts, fmt.Sprintf("%d apps", p.SparkleUpdates))
+			if bd.Apps > 0 {
+				parts = append(parts, fmt.Sprintf("%d apps", bd.Apps))
 			}
-			if p.MacOSUpdates > 0 {
-				parts = append(parts, fmt.Sprintf("%d macOS", p.MacOSUpdates))
+			if bd.MacOS > 0 {
+				parts = append(parts, fmt.Sprintf("%d macOS", bd.MacOS))
 			}
-			if p.CLTUpdates > 0 {
-				parts = append(parts, fmt.Sprintf("%d CLT", p.CLTUpdates))
+			if bd.CLT > 0 {
+				parts = append(parts, fmt.Sprintf("%d CLT", bd.CLT))
 			}
-			if p.DeprecatedCount > 0 {
-				parts = append(parts, fmt.Sprintf("%d deprecated", p.DeprecatedCount))
+			if bd.MAS > 0 {
+				parts = append(parts, fmt.Sprintf("%d App Store", bd.MAS))
 			}
-			known := len(p.OutdatedFormulae) + len(p.OutdatedCasks) + p.SparkleUpdates + p.MacOSUpdates + p.CLTUpdates
-			if extra := p.TotalPending - known; extra > 0 {
-				parts = append(parts, fmt.Sprintf("%d App Store/other", extra))
+			if bd.Deprecated > 0 {
+				parts = append(parts, fmt.Sprintf("%d deprecated", bd.Deprecated))
 			}
-			avail := theme.YellowB.Render(fmt.Sprintf("%d available", p.TotalPending))
+			if bd.MacOSKEV > 0 {
+				parts = append(parts, fmt.Sprintf("%d macOS KEV", bd.MacOSKEV))
+			}
+			if bd.PinnedCVE > 0 {
+				parts = append(parts, fmt.Sprintf("%d pinned CVE", bd.PinnedCVE))
+			}
+			if bd.Other > 0 {
+				parts = append(parts, fmt.Sprintf("%d App Store/other", bd.Other))
+			}
+			avail := theme.YellowB.Render(fmt.Sprintf("%d available", bd.Total))
 			if len(parts) > 0 {
 				avail += theme.Dim.Render(" (" + strings.Join(parts, ", ") + ")")
 			}
 			lines = append(lines, "  "+TruncateStyled(avail, maxInt(16, iw-2), ascii))
-			if len(p.MajorBumps) > 0 {
-				lines = append(lines, "  "+theme.YellowB.Render("Major bumps   ")+theme.Dim.Render(oneLineItems(maxInt(16, iw-18), p.MajorBumps, ascii)))
+			if macosKEV > 0 || secHigh > 0 {
+				var secParts []string
+				if macosKEV > 0 {
+					secParts = append(secParts, fmt.Sprintf("%d macOS KEV", macosKEV))
+				}
+				if len(highFormulae) > 0 {
+					secParts = append(secParts, oneLineItems(maxInt(12, iw-24), highFormulae, ascii))
+				}
+				lines = append(lines, "  "+theme.RedBold.Render("Security      ")+theme.Dim.Render(SanitizeText(strings.Join(secParts, " · "), ascii)))
 			}
-			if len(p.DeferredRunning) > 0 {
-				lines = append(lines, "  "+theme.Yellow.Render("Running apps  ")+theme.Dim.Render(oneLineItems(maxInt(16, iw-18), p.DeferredRunning, ascii)))
+			if len(bd.MajorBumps) > 0 {
+				lines = append(lines, "  "+theme.YellowB.Render("Major bumps   ")+theme.Dim.Render(oneLineItems(maxInt(16, iw-18), bd.MajorBumps, ascii)))
+			}
+			if len(bd.RunningApps) > 0 {
+				lines = append(lines, "  "+theme.Yellow.Render("Running apps  ")+theme.Dim.Render(oneLineItems(maxInt(16, iw-18), bd.RunningApps, ascii)))
 			}
 		}
-		if p.SnoozedCount > 0 {
-			lines = append(lines, "  "+theme.Subtle.Render(SanitizeText(fmt.Sprintf("· %d snoozed", p.SnoozedCount), ascii)))
+		if snoozedN > 0 {
+			lines = append(lines, "  "+theme.Subtle.Render(SanitizeText(fmt.Sprintf("· %d snoozed", snoozedN), ascii)))
 		}
-	} else {
+	} else if !refresh {
 		if len(lines) > 0 {
 			lines = append(lines, RenderHairline(theme, iw))
 		}
 		g, gs := theme.StatusGlyph(state.StatusOK)
-		lines = append(lines, "  "+gs.Render(g)+" "+theme.GreenBold.Render("Up to date — nothing needs your call"))
+		lines = append(lines, "  "+gs.Render(g)+" "+theme.GreenBold.Render("Up to date"))
 	}
 
 	// 1-line cached-scope note & CLI footer
-	scopeNote := "Cached: Brew, apps, macOS/CLT & mas — run 'macup check' for all tools."
+	scopeNote := "Cached: Brew, apps, macOS/CLT & mas. Run 'macup check' for all tools."
+	if refresh {
+		scopeNote = "Cached: Brew, apps, macOS/CLT & mas."
+	}
 	lines = append(lines, "  "+theme.Subtle.Render(ClipRunes(SanitizeText(scopeNote, ascii), maxInt(16, iw-2), ascii)))
 	lines = append(lines, RenderHairline(theme, iw))
 	sep := theme.Subtle.Render(SanitizeText("  ·  ", ascii))
@@ -215,7 +251,9 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 	lines = append(lines, foot)
 
 	bdr, col := theme.Border, theme.BorderFg
-	if p.LastRollbackNote != "" || p.TotalPending > 0 {
+	if macosKEV > 0 || secHigh > 0 {
+		bdr, col = theme.BorderDanger, theme.BorderDangC
+	} else if refresh || p.LastRollbackNote != "" || bd.Total > 0 {
 		bdr, col = theme.BorderWarn, theme.BorderWarnC
 	} else if !p.CheckedAt.IsZero() {
 		bdr, col = theme.BorderOK, theme.BorderOKC

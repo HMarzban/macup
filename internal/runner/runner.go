@@ -15,27 +15,31 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/HMarzban/macup/internal/state"
 	"github.com/charmbracelet/x/ansi"
 )
 
 // CmdSpec describes a command execution.
 type CmdSpec struct {
-	Name         string
-	Args         []string
-	Dir          string
-	Env          []string          // extra KEY=VAL entries appended to base env
-	RemoveEnv    []string          // env keys to strip
-	Timeout      time.Duration     // 0 = rely on ctx only
-	StallTimeout time.Duration     // 0 = disabled; kills silent hung non-TTY processes (always off when AttachTTY)
-	DisableStall bool              // true = suppress automatic StallTimeout injection for silent installers/compilers
-	Stdin        io.Reader         // nil = /dev/null
-	OnLine       func(line string) // called concurrently-safe for each output line
-	AttachTTY    bool              // bind stdin/stdout/stderr to controlling tty when needed
+	Name            string
+	Args            []string
+	Dir             string
+	Env             []string          // extra KEY=VAL entries appended to base env
+	RemoveEnv       []string          // env keys to strip
+	Timeout         time.Duration     // 0 = rely on ctx only
+	StallTimeout    time.Duration     // 0 = disabled; kills silent hung non-TTY processes (always off when AttachTTY)
+	DisableStall    bool              // true = suppress automatic StallTimeout injection for silent installers/compilers
+	Stdin           io.Reader         // nil = /dev/null
+	OnLine          func(line string) // called concurrently-safe for each output line
+	AttachTTY       bool              // bind stdin/stdout/stderr to controlling tty when needed
+	SeparateStreams bool              // true = capture raw Stdout (4 MiB) & Stderr (1 MiB) separately without bufio.Scanner line caps
 }
 
 // Result is the outcome of a command invocation.
 type Result struct {
 	Output   string
+	Stdout   string
+	Stderr   string
 	ExitCode int
 	TimedOut bool
 	Stalled  bool
@@ -183,6 +187,15 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
 
+	const (
+		maxCapturedBytes = 4 * 1024 * 1024
+		maxStderrBytes   = 1 * 1024 * 1024
+	)
+
+	if spec.SeparateStreams {
+		return runSeparateStreams(runCtx, cmd, spec, maxCapturedBytes, maxStderrBytes)
+	}
+
 	pr, pw := io.Pipe()
 	cmd.Stdout = pw
 	cmd.Stderr = pw
@@ -200,7 +213,7 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 	timedOut := false
 	stalled := false
 	var watchMu sync.Mutex
-	useStall := spec.StallTimeout > 0 && !spec.AttachTTY
+	useStall := spec.StallTimeout > 0 && !spec.AttachTTY && !spec.DisableStall
 	go func() {
 		defer close(watchDone)
 		var stallTimer *time.Timer
@@ -245,7 +258,6 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 
 	// Stream combined stdout+stderr line by line (splitting on \r or \n), capped at 4 MiB in memory.
 	// Reset stall timer on any raw read bytes so progress output without newlines stays alive.
-	const maxCapturedBytes = 4 * 1024 * 1024
 	var buf bytes.Buffer
 	readDone := make(chan struct{})
 	go func() {
@@ -301,6 +313,148 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 	}
 	return Result{
 		Output:   buf.String(),
+		ExitCode: code,
+		TimedOut: to,
+		Stalled:  st,
+		Err:      waitErr,
+	}
+}
+
+// cappedResetWriter captures raw bytes up to maxBytes while ALWAYS returning len(p), nil
+// so os/exec pipe copy goroutines can never block or deadlock when a subprocess overflows.
+type cappedResetWriter struct {
+	mu       *sync.Mutex
+	buf      bytes.Buffer
+	combined *bytes.Buffer
+	maxBytes int
+	maxComb  int
+	stallCh  chan struct{}
+}
+
+func (w *cappedResetWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if w.stallCh != nil {
+		select {
+		case w.stallCh <- struct{}{}:
+		default:
+		}
+	}
+	if w.buf.Len() < w.maxBytes {
+		rem := w.maxBytes - w.buf.Len()
+		if len(p) <= rem {
+			_, _ = w.buf.Write(p)
+		} else {
+			_, _ = w.buf.Write(p[:rem])
+		}
+	}
+	if w.combined != nil && w.mu != nil {
+		w.mu.Lock()
+		if w.combined.Len() < w.maxComb {
+			rem := w.maxComb - w.combined.Len()
+			if len(p) <= rem {
+				_, _ = w.combined.Write(p)
+			} else {
+				_, _ = w.combined.Write(p[:rem])
+			}
+		}
+		w.mu.Unlock()
+	}
+	return len(p), nil
+}
+
+func runSeparateStreams(runCtx context.Context, cmd *exec.Cmd, spec CmdSpec, maxStdout, maxStderr int) Result {
+	stallReset := make(chan struct{}, 1)
+	useStall := spec.StallTimeout > 0 && !spec.AttachTTY && !spec.DisableStall
+	var stallCh chan struct{}
+	if useStall {
+		stallCh = stallReset
+	}
+
+	var combMu sync.Mutex
+	var combined bytes.Buffer
+	outW := &cappedResetWriter{mu: &combMu, combined: &combined, maxBytes: maxStdout, maxComb: maxStdout, stallCh: stallCh}
+	errW := &cappedResetWriter{mu: &combMu, combined: &combined, maxBytes: maxStderr, maxComb: maxStdout, stallCh: stallCh}
+	cmd.Stdout = outW
+	cmd.Stderr = errW
+
+	if err := cmd.Start(); err != nil {
+		return Result{ExitCode: 127, Err: err}
+	}
+
+	doneCh := make(chan struct{})
+	watchDone := make(chan struct{})
+	timedOut := false
+	stalled := false
+	var watchMu sync.Mutex
+	go func() {
+		defer close(watchDone)
+		var stallTimer *time.Timer
+		var stallC <-chan time.Time
+		if useStall {
+			stallTimer = time.NewTimer(spec.StallTimeout)
+			defer stallTimer.Stop()
+			stallC = stallTimer.C
+		}
+		for {
+			select {
+			case <-doneCh:
+				return
+			case <-stallReset:
+				if stallTimer != nil {
+					if !stallTimer.Stop() {
+						select {
+						case <-stallTimer.C:
+						default:
+						}
+					}
+					stallTimer.Reset(spec.StallTimeout)
+				}
+			case <-stallC:
+				watchMu.Lock()
+				timedOut = true
+				stalled = true
+				watchMu.Unlock()
+				killProcessGroup(cmd.Process.Pid, !spec.AttachTTY, doneCh)
+				return
+			case <-runCtx.Done():
+				watchMu.Lock()
+				if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+					timedOut = true
+				}
+				watchMu.Unlock()
+				killProcessGroup(cmd.Process.Pid, !spec.AttachTTY, doneCh)
+				return
+			}
+		}
+	}()
+
+	waitErr := cmd.Wait()
+	close(doneCh)
+	<-watchDone
+
+	watchMu.Lock()
+	to := timedOut
+	st := stalled
+	watchMu.Unlock()
+
+	code := 0
+	if waitErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(waitErr, &exitErr) {
+			code = exitErr.ExitCode()
+		} else {
+			code = 1
+		}
+	}
+	if to {
+		code = 124
+	}
+	return Result{
+		Output:   combined.String(),
+		Stdout:   outW.buf.String(),
+		Stderr:   errW.buf.String(),
 		ExitCode: code,
 		TimedOut: to,
 		Stalled:  st,
@@ -487,16 +641,16 @@ func PrepareNeutralWorkDir(fallbackStateDir string) (dir string, cleanup func())
 
 var noiseLineRe = regexp.MustCompile(`^[#=O\s-]*[0-9.]+%$|^#+$`)
 
-// CleanActivityLine redacts secrets, strips all ANSI/CSI/OSC/DCS/C0/C1 control sequences
-// and brew/check noise prefixes, and bounds output to 160 runes.
+// CleanActivityLine redacts secrets, strips all ANSI/CSI/OSC/DCS/C0/C1 control sequences,
+// invalid UTF-8, Bidi/LineSep/BOM runes, and brew/check noise prefixes, bounding output to 160 runes.
 func CleanActivityLine(s string) string {
 	redacted := RedactSecrets(s)
-	s = ansi.Strip(redacted)
+	s = strings.ToValidUTF8(ansi.Strip(redacted), "")
 	s = strings.Map(func(r rune) rune {
 		if r == '\t' {
 			return ' '
 		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || state.IsUnsafeBidiOrLineSep(r) {
 			return -1
 		}
 		// Strip 4-byte emoji (supplementary plane) that break terminal cell width math.

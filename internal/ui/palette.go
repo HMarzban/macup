@@ -208,7 +208,7 @@ func (m ReportModel) handlePaletteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	maxRows := maxInt(4, m.bodyHeight()-5)
 	switch msg.String() {
 	case "esc", "ctrl+c":
-		m.showPalette = false
+		m.closeOverlay()
 		m.paletteIn.SetValue("")
 		return m, nil
 	case "up", "ctrl+p":
@@ -224,7 +224,7 @@ func (m ReportModel) handlePaletteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "enter":
-		m.showPalette = false
+		m.closeOverlay()
 		m.paletteIn.SetValue("")
 		if len(cmds) == 0 {
 			return m, nil
@@ -303,7 +303,7 @@ func (m ReportModel) executePaletteCmd(id string) (tea.Model, tea.Cmd) {
 	case "open-pager":
 		return m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
 	case "help":
-		m.showHelp = true
+		m.setOverlay(overlayHelp)
 		m.helpScroll = 0
 		return m, nil
 	case "quit":

@@ -400,6 +400,10 @@ func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.startUnifiedPinPrompt("app", "Apps", a.Name)
 		}
+	case "n":
+		if cmd := m.openSelectedReleaseNotes(); cmd != nil {
+			return m, cmd
+		}
 	case "y":
 		if m.appsCursor >= 0 && m.appsCursor < len(apps) {
 			a := apps[m.appsCursor]
@@ -650,6 +654,9 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 		finderCue := ""
 		if cur.Path != "" {
 			finderCue = " · [o] Finder"
+		}
+		if m.canOpenReleaseNotes() {
+			finderCue += " · [n] notes"
 		}
 		var curOut AdoptOutcome
 		if cur.HomebrewCask != "" {

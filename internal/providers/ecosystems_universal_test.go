@@ -2,6 +2,8 @@ package providers
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,9 +141,16 @@ func execStepWithNeutralDir(t *testing.T, st *engine.Step, cfg *config.Config, r
 		cfg = testIsolatedConfig(t)
 		cfg.AutoRetryTransient = false
 	}
+	offlineFeeds := runner.NewFeedClient(runner.FeedClientOptions{
+		ReadOnly: true,
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("offline test transport")
+		})},
+	})
 	rec := engine.Execute(context.Background(), engine.Options{
 		Steps:      []*engine.Step{st},
 		Runner:     r,
+		Feeds:      offlineFeeds,
 		Config:     cfg,
 		DryRun:     dryRun,
 		NeutralDir: neutralDir,

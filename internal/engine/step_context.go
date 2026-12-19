@@ -20,15 +20,17 @@ import (
 type StepContext struct {
 	Config           *config.Config
 	Runner           runner.Runner
+	Feeds            *runner.FeedClient
 	Sudo             *runner.SudoManager
 	Shared           *SharedState
 	Store            *state.Store
 	Plan             *state.PrefetchPlan
 	Rules            *state.RuleSet
+	DaemonState      *state.DaemonState
+	TrustTeamID      bool
 	CheckPolicy      PolicyCheckFunc
-	BeforePkgUpgrade PkgBeforeHook
-	AfterPkgUpgrade  PkgAfterHook
 	DryRun           bool
+	ReadOnlyCache    bool
 	Verbose          bool
 	SafeMode         bool
 	MinAutonomy      Autonomy
@@ -59,18 +61,19 @@ func (sc *StepContext) NeutralWorkDir() string {
 	return ""
 }
 
-// sanitizeRecordString strips ANSI escape sequences, redacts secrets, and removes
-// remaining C0/DEL/C1 control characters (preserving tabs and newlines).
+// sanitizeRecordString strips ANSI escape sequences, invalid UTF-8, redacts secrets,
+// and removes remaining C0/DEL/C1 control characters plus Bidi/LineSep/BOM runes
+// (preserving tabs and newlines).
 func sanitizeRecordString(s string) string {
 	if s == "" {
 		return ""
 	}
-	s = runner.RedactSecrets(ansi.Strip(s))
+	s = runner.RedactSecrets(strings.ToValidUTF8(ansi.Strip(s), ""))
 	return strings.Map(func(r rune) rune {
 		if r == '\t' || r == '\n' {
 			return r
 		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || state.IsUnsafeBidiOrLineSep(r) {
 			return -1
 		}
 		return r
@@ -185,10 +188,10 @@ func (sc *StepContext) consumeNetErr() bool {
 
 func (sc *StepContext) problemCategory(msg string) string {
 	netErr := sc.consumeNetErr()
-	if hasHardDenyError(strings.ToLower(msg)) {
+	if state.HasHardDenyError(msg) {
 		return ""
 	}
-	if netErr || IsNetworkError(msg, false) {
+	if netErr || state.IsNetworkError(msg, false) {
 		return "network"
 	}
 	return ""
@@ -283,6 +286,15 @@ func (sc *StepContext) Fail(msg string) { sc.recordProblem(state.StatusFail, "  
 
 func (sc *StepContext) AddChange(ch state.Change) {
 	sanitizeFields(&ch.Group, &ch.Name, &ch.Old, &ch.New, &ch.Display, &ch.URL)
+	if len(ch.FixedCVEs) > 0 {
+		clean := make([]string, 0, len(ch.FixedCVEs))
+		for _, id := range ch.FixedCVEs {
+			if s := strings.TrimSpace(sanitizeRecordString(id)); s != "" {
+				clean = append(clean, s)
+			}
+		}
+		ch.FixedCVEs = clean
+	}
 	if !ch.MajorBump && state.IsMajorBump(ch.Old, ch.New) {
 		ch.MajorBump = true
 	}
@@ -340,6 +352,13 @@ func (sc *StepContext) AddHealth(key, val string) {
 	sc.mu.Unlock()
 }
 
+// MarkIncomplete records a partial scan without turning an optional check into a failed run.
+func (sc *StepContext) MarkIncomplete() {
+	sc.mu.Lock()
+	sc.rec.Incomplete = true
+	sc.mu.Unlock()
+}
+
 func (sc *StepContext) AddPendingUpdates(n int) {
 	if n <= 0 {
 		return
@@ -350,21 +369,40 @@ func (sc *StepContext) AddPendingUpdates(n int) {
 }
 
 func (sc *StepContext) AddMacOSUpdate(u state.MacOSUpdate) {
-	sanitizeFields(&u.Name, &u.Label, &u.Version)
+	sanitizeFields(&u.Name, &u.Label, &u.Version, &u.AdvisoryURL, &u.ReleaseDate)
+	if len(u.ActivelyExploitedCVEs) > 0 {
+		clean := make([]string, 0, len(u.ActivelyExploitedCVEs))
+		for _, id := range u.ActivelyExploitedCVEs {
+			if s := strings.TrimSpace(sanitizeRecordString(id)); s != "" {
+				clean = append(clean, s)
+			}
+		}
+		u.ActivelyExploitedCVEs = clean
+	}
 	sc.mu.Lock()
 	sc.rec.MacOSUpdates = append(sc.rec.MacOSUpdates, u)
 	sc.mu.Unlock()
 }
 
 func (sc *StepContext) AddSparkleUpdate(u state.SparkleUpdate) {
-	sanitizeFields(&u.AppName, &u.BundleID, &u.Current, &u.Latest, &u.FeedURL, &u.DownloadURL, &u.HomebrewCask)
+	sanitizeFields(&u.AppName, &u.AppPath, &u.BundleID, &u.Current, &u.Latest, &u.FeedURL, &u.DownloadURL, &u.ReleaseNotesURL, &u.HomebrewCask)
 	sc.mu.Lock()
 	sc.rec.SparkleUpdates = append(sc.rec.SparkleUpdates, u)
 	sc.mu.Unlock()
 }
 
+func (sc *StepContext) RecordBrewImpact(kind, name string, assessment state.RiskAssessment, dependents int) {
+	key := state.RuleKey(kind, sanitizeRecordString(name))
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	if sc.rec.BrewImpact == nil {
+		sc.rec.BrewImpact = make(map[string]state.BrewImpact)
+	}
+	sc.rec.BrewImpact[key] = state.BrewImpact{RiskTier: assessment.Tier, RiskTags: slices.Clone(assessment.Tags), DependentsCount: dependents}
+}
+
 func (sc *StepContext) AddDeferredCask(dc state.DeferredCask) {
-	sanitizeFields(&dc.Cask, &dc.Kind, &dc.AppName, &dc.Old, &dc.New, &dc.Reason, &dc.Replacement, &dc.MinMacOS)
+	sanitizeFields(&dc.Cask, &dc.Kind, &dc.AppName, &dc.Old, &dc.New, &dc.Reason, &dc.Replacement, &dc.MinMacOS, &dc.AdvisoryURL)
 	if len(dc.BundleIDs) > 0 {
 		cleanIDs := make([]string, len(dc.BundleIDs))
 		for i, id := range dc.BundleIDs {
@@ -372,8 +410,87 @@ func (sc *StepContext) AddDeferredCask(dc state.DeferredCask) {
 		}
 		dc.BundleIDs = cleanIDs
 	}
+	if len(dc.SecurityCVEs) > 0 {
+		clean := make([]string, 0, len(dc.SecurityCVEs))
+		for _, id := range dc.SecurityCVEs {
+			if s := strings.TrimSpace(sanitizeRecordString(id)); s != "" {
+				clean = append(clean, s)
+			}
+		}
+		dc.SecurityCVEs = clean
+	}
 	sc.mu.Lock()
 	sc.rec.DeferredCasks = append(sc.rec.DeferredCasks, dc)
+	sc.mu.Unlock()
+}
+
+// SetFormulaVulns stores sanitized Homebrew formula security findings on the StepRecord.
+func (sc *StepContext) SetFormulaVulns(vulns []state.FormulaVuln) {
+	clean := make([]state.FormulaVuln, 0, len(vulns))
+	for _, fv := range vulns {
+		fv.Formula = state.SanitizeSingleLine(fv.Formula)
+		fv.InstalledVer = state.SanitizeSingleLine(fv.InstalledVer)
+		fv.FixedInVersion = state.SanitizeSingleLine(fv.FixedInVersion)
+		if u, ok := state.ValidatePublicHTTPSURL(fv.RepoURL); ok {
+			fv.RepoURL = u
+		} else {
+			fv.RepoURL = ""
+		}
+		if u, ok := state.ValidatePublicHTTPSURL(fv.AdvisoryURL); ok {
+			fv.AdvisoryURL = u
+		} else {
+			fv.AdvisoryURL = ""
+		}
+		entries := make([]state.VulnEntry, 0, min(len(fv.Vulnerabilities), 25))
+		for i, v := range fv.Vulnerabilities {
+			if i >= 25 {
+				break
+			}
+			v.ID = state.SanitizeSingleLine(v.ID)
+			v.CVE = state.SanitizeSingleLine(v.CVE)
+			v.Summary = state.SanitizeSingleLine(v.Summary)
+			if r := []rune(v.Summary); len(r) > 240 {
+				v.Summary = string(r[:240])
+			}
+			entries = append(entries, v)
+		}
+		fv.Vulnerabilities = entries
+		clean = append(clean, fv)
+	}
+	sc.mu.Lock()
+	sc.rec.FormulaVulns = clean
+	sc.mu.Unlock()
+}
+
+// SetMacOSAdvisory stores a sanitized Apple SOFA v2 macOS security advisory on the StepRecord.
+func (sc *StepContext) SetMacOSAdvisory(adv *state.MacOSSecurityAdvisory) {
+	if adv == nil {
+		return
+	}
+	cp := *adv
+	cp.CurrentVersion = state.SanitizeSingleLine(cp.CurrentVersion)
+	cp.LatestVersion = state.SanitizeSingleLine(cp.LatestVersion)
+	cp.LatestBuild = state.SanitizeSingleLine(cp.LatestBuild)
+	cp.ReleaseDate = state.SanitizeSingleLine(cp.ReleaseDate)
+	if u, ok := state.ValidatePublicHTTPSURL(cp.AdvisoryURL); ok {
+		cp.AdvisoryURL = u
+	} else {
+		cp.AdvisoryURL = ""
+	}
+	if len(cp.ActivelyExploitedCVEs) > 0 {
+		kevs := make([]string, 0, min(len(cp.ActivelyExploitedCVEs), 100))
+		for i, k := range cp.ActivelyExploitedCVEs {
+			if i >= 100 {
+				break
+			}
+			if s := state.SanitizeSingleLine(k); s != "" {
+				kevs = append(kevs, s)
+			}
+		}
+		cp.ActivelyExploitedCVEs = kevs
+	}
+	sc.mu.Lock()
+	sc.rec.MacOSAdvisory = &cp
 	sc.mu.Unlock()
 }
 
@@ -403,6 +520,26 @@ func isSilentInstallerCmd(spec runner.CmdSpec) bool {
 	return false
 }
 
+// RunMutation honors the network gate but never replays a command. A timeout
+// or stalled process may already have changed the installed package.
+func (sc *StepContext) RunMutation(ctx context.Context, spec runner.CmdSpec) runner.Result {
+	if aborted, captive := sc.NetworkAborted(); aborted {
+		sc.MarkNetworkError()
+		return networkAbortResult(captive)
+	}
+	outcome := sc.waitGate(ctx, false, 0, 0, "network drop")
+	if outcome == GateStillOffline || outcome == GateCaptivePortal {
+		sc.MarkNetworkError()
+		return networkAbortResult(outcome == GateCaptivePortal)
+	}
+	if ctx.Err() != nil || outcome == GateCancelled {
+		return runner.Result{ExitCode: 130, Err: context.Canceled}
+	}
+	res := sc.RunCmd(ctx, spec)
+	res.TimedOut = res.TimedOut || res.Stalled
+	return res
+}
+
 // RunCmd executes a command while streaming its lines to the step log and live activity.
 func (sc *StepContext) RunCmd(ctx context.Context, spec runner.CmdSpec) runner.Result {
 	if spec.Dir == "" {
@@ -425,9 +562,9 @@ func (sc *StepContext) RunCmd(ctx context.Context, spec runner.CmdSpec) runner.R
 	if res.ExitCode == 0 {
 		sc.setNetErr(false)
 	} else if !res.Stalled {
-		if hasHardDenyError(strings.ToLower(res.Output)) {
+		if state.HasHardDenyError(res.Output) {
 			sc.setNetErr(false)
-		} else if IsNetworkError(res.Output, res.TimedOut && spec.Timeout < 60*time.Second) {
+		} else if state.IsNetworkError(res.Output, res.TimedOut && spec.Timeout < 60*time.Second) {
 			sc.MarkNetworkError()
 		}
 	}

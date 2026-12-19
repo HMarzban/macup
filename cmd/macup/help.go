@@ -26,12 +26,13 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 		}
 	case "rollback":
 		title = "macup rollback"
-		usage = "macup rollback [pkg|--list|--last|--prune|--unquarantine <pkg>] [--force] [--no-pin] [--json|--plain]"
+		usage = "macup rollback [pkg|--list|--last|--prune|--unquarantine <pkg>] [--dry-run] [--force] [--no-pin] [--json|--plain]"
 		rows = []string{
 			"--list                  List reversible formula keg & APFS CoW cask snapshots + quarantined packages",
 			"<pkg>                   Restore the latest reversible snapshot for <pkg> offline",
 			"--last                  Restore the most recent reversible snapshot across all packages",
-			"--prune                 Delete expired rollback snapshots beyond rollback_retention_days",
+			"--prune                 Delete expired snapshots while keeping retryable failed restores",
+			"-n, --dry-run           Preview a restore, cleanup or quarantine change without applying it",
 			"--unquarantine <pkg>    Clear 3-strike quarantine so Autopilot retries <pkg> again",
 			"--force                 Allow cask rollback even if the target app is currently running",
 			"--no-pin                Do not pin restored formula after rollback",
@@ -42,7 +43,7 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 		title = "macup status"
 		usage = "macup status [--prompt|--greeting] [--json|--md|--plain]"
 		rows = []string{
-			"(default)               Instant (<10ms) 'While You Worked' & 'Needs Your Call' Bento summary",
+			"(default)               Cached 'While You Worked' and 'Needs Your Call' summary",
 			"--prompt                Ultra-fast compact badge for shell prompts (excludes snoozed items)",
 			"--greeting              Single-line login greeting when updates or autonomous work occurred",
 		}
@@ -124,10 +125,34 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 			"path                    Print resolved path to config.toml",
 			"--json                  Print effective parsed configuration as JSON",
 		}
+	case "plan":
+		title = "macup plan"
+		usage = "macup plan [--json|--plain]"
+		rows = []string{"Review cached updates by urgency, impact, upgrade risk and rollback requirements.",
+			"Run macup check to refresh. No packages are changed."}
+	case "menubar":
+		title = "macup menubar"
+		usage = "macup menubar [-n|--dry-run] [--plain|--json]"
+		rows = []string{
+			"Show a macOS menu bar item until you quit. Reads local status every minute.",
+			"-n, --dry-run           Print one snapshot without opening the menu",
+			"--plain / --json        Print one snapshot as 7-bit ASCII or JSON",
+		}
+	case "fleet":
+		title = "macup fleet"
+		usage = "macup fleet report <alias> | macup fleet summary [--json] [--exit-code]"
+		rows = []string{"report <alias>          Check this Mac against [team] and use a non-identifying label",
+			"summary                 Combine JSON reports from stdin under the local policy",
+			"--json                  Print JSON without host names, paths or package lists",
+			"--exit-code             Exit 10 for review, 0 within policy, 1 on read errors",
+			"Aliases use 1-48 letters, digits, dots, dashes or underscores. Start with a letter or digit."}
 	case "init":
 		title = "macup init"
-		usage = "macup init [--plain]"
+		usage = "macup init [--quick] [--dry-run] [--plain|--json]"
 		rows = []string{
+			"--quick                 Create only a missing starter config, without prompts",
+			"--dry-run               Preview quick setup without writing files",
+			"--json                  Use quick setup and return a structured result",
 			"(default)               Interactive first-run setup wizard (zero silent system edits)",
 			"                        Initializes config.toml if absent and offers opt-in setup for icons,",
 			"                        shell completions, Touch ID sudo, and background schedule",
@@ -187,13 +212,15 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 		rows = []string{
 			"status (default)        Show native macup.app notifier bundle status, terminal & deeplink scheme",
 			"setup                   Create and ad-hoc sign ~/Library/Application Support/macup/macup.app (AppIcon + macup://)",
-			"test / --test           Send a live test notification banner (click it to open your report)",
+			"test / --test           Send a test banner. All Macup banners open the latest alert.",
 		}
 	case "open":
 		title = "macup open"
 		usage = "macup open [macup://<route>]"
 		rows = []string{
 			"(default)               Open the last notification's deeplink in your preferred terminal",
+			"macup://plan            Open the cached update plan",
+			"macup://check           Run a fresh update check",
 			"macup://attention       Open the 7-tab report directly on Tab 3 Attention",
 			"macup://report          Open the latest 7-tab report (also changes, steps, logs, apps, history)",
 			"macup://rollback        Open offline rollback inspector (also autopilot, doctor, settings, status, run)",
@@ -229,10 +256,13 @@ Usage: macup [command] [options]
 
 Daily:
   (default), run          Run DAG-parallel update -> Interactive 7-Tab Report
+  plan                    Review cached update priorities, impact and rollback options
+  menubar                 Show local status in the macOS menu bar
+  fleet report|summary    Check team policy or combine offline reports
   check                   Fast parallel read-only check of available updates (--dry-run)
   report [N] / last [N]   Open Interactive 7-Tab Report for run #N (default 1)
   status [--prompt|--greeting]
-                          Instant (<10ms) 'While You Worked' summary, prompt badge, or login line
+                          Cached 'While You Worked' summary, prompt badge, or login line
 
 Autopilot & Safety:
   autopilot [mode|...]    Interactive Autopilot Control Plane (live guards, modes, --explain)
@@ -250,7 +280,7 @@ Inspect & Hygiene:
   providers [--active]    Show discovered providers with status & autonomy (or 'list' active steps)
 
 Setup:
-  init                    Interactive first-run setup (config, icons, completions, Touch ID, schedule)
+  init [--quick]          Guided setup or create only the starter config
   settings [theme|...]    Interactive Preferences & Theme Studio (themes, Autopilot, icons, density)
   icons [status|preview|setup]
                           Inspect, preview, or configure Nerd Font / Unicode / ASCII terminal icons
@@ -273,7 +303,7 @@ Options:
       --icons MODE        Icon tier override: auto | nerd | unicode | ascii
       --include-snoozed   Bypass active rules.json snoozes for this run
       --force             Bypass offline pre-flight check (also used by adopt, rollback, daemon)
-      --exit-code         For 'macup check': exit 10 if updates pending, 0 if clean, 1 on error
+      --exit-code         Exit 10 for pending updates (check) or policy review (fleet), 1 on error
       --explain           Explain per-package Autopilot risk & policy verdicts without executing
       --greeting          Single-line login greeting for 'macup status --greeting'
       --list / --last [N] List active steps/snapshots or open/print Nth newest run report
@@ -310,9 +340,12 @@ Logs:    ~/Library/Logs/macup/
 	cmds := []string{
 		theme.LaneHdr.Render(ui.IconPrefix(ic.TabOverview, "DAILY")),
 		row("(default), run", "Run DAG-parallel update → Interactive 7-Tab Report"),
+		row("plan", "Review cached update priorities, impact and rollback options"),
+		row("menubar", "Show local status in the macOS menu bar"),
+		row("fleet report|summary", "Check team policy or combine offline reports"),
 		row("check", "Fast parallel read-only check of available updates (--dry-run)"),
 		row("report [N] / last [N]", "Open Interactive 7-Tab Report for run #N (incl. [P] Autopilot, [b] Rollback)"),
-		row("status [--prompt|--greeting]", "Instant (<10ms) 'While You Worked' summary, prompt badge, or login line"),
+		row("status [--prompt|--greeting]", "Cached 'While You Worked' summary, prompt badge, or login line"),
 		"",
 		theme.LaneHdr.Render(ui.IconPrefix(ic.Autopilot, "AUTOPILOT & SAFETY")),
 		row("autopilot [mode|...]", "Interactive Autopilot Control Plane (live guards, modes, --explain)"),
@@ -329,7 +362,7 @@ Logs:    ~/Library/Logs/macup/
 		row("providers [--active]", "List discovered providers with status & autonomy (or 'list' active steps)"),
 		"",
 		theme.LaneHdr.Render(ui.IconPrefix(ic.Shield, "SETUP")),
-		row("init", "Interactive first-run setup (config, icons, completions, Touch ID, schedule)"),
+		row("init [--quick]", "Guided setup or create only the starter config"),
 		row("settings [theme|...]", "Interactive Preferences & Theme Studio (6 themes, Autopilot, brand icon)"),
 		row("icons [status|setup]", "Inspect, preview, or set up Nerd Font / Unicode / ASCII icons"),
 		row("doctor", "13-check environment & shell self-check (Brew/Workbrew, PATH, TLS/proxy)"),
@@ -352,7 +385,7 @@ Logs:    ~/Library/Logs/macup/
 		optRow("--icons MODE", "Icon tier override: auto | nerd | unicode | ascii"),
 		optRow("--include-snoozed", "Bypass active rules.json snoozes for this run"),
 		optRow("--force", "Bypass offline pre-flight check (also adopt, rollback, daemon)"),
-		optRow("--exit-code", "For 'macup check': exit 10 if updates pending, 0 if clean"),
+		optRow("--exit-code", "Exit 10 for pending updates (check) or policy review (fleet)"),
 		optRow("--explain | --greeting", "Explain Autopilot policy verdicts or print 1-line status greeting"),
 		optRow("--full | --compact", "Full static Bento card or compact Hero+KPI summary (--full-card)"),
 		optRow("--json | --md | --plain", "Structured JSON, GitHub Markdown, or pure 7-bit ASCII output"),

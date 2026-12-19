@@ -7,10 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
-	"sync"
-	"syscall"
 	"time"
 
 	"github.com/HMarzban/macup/internal/automate"
@@ -19,319 +16,14 @@ import (
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
-type appProcessOps struct {
-	psComm       func(ctx context.Context) (string, error)
-	psTable      func(ctx context.Context) (string, error)
-	signalTerm   func(pid int) error
-	reopenCmd    func(args ...string) error
-	getUID       func() int
-	getPID       func() int
-	homeDir      func() (string, error)
-	pollTimeout  time.Duration
-	pollInterval time.Duration
-}
-
-func defaultAppProcessOps() appProcessOps {
-	return appProcessOps{
-		psComm: func(ctx context.Context) (string, error) {
-			out, err := exec.CommandContext(ctx, "/bin/ps", "-axo", "comm=").Output()
-			return string(out), err
-		},
-		psTable: func(ctx context.Context) (string, error) {
-			out, err := exec.CommandContext(ctx, "/bin/ps", "-axo", "pid=,ppid=,uid=,comm=").Output()
-			return string(out), err
-		},
-		signalTerm: func(pid int) error {
-			if pid <= 1 || pid == os.Getpid() {
-				return syscall.EPERM
-			}
-			return syscall.Kill(pid, syscall.SIGTERM)
-		},
-		reopenCmd: func(args ...string) error {
-			cmd := exec.Command("/usr/bin/open", args...)
-			if err := cmd.Start(); err != nil {
-				return err
-			}
-			go func() { _ = cmd.Wait() }()
-			return nil
-		},
-		getUID:       os.Getuid,
-		getPID:       os.Getpid,
-		homeDir:      os.UserHomeDir,
-		pollTimeout:  8 * time.Second,
-		pollInterval: 250 * time.Millisecond,
+func resolveAppSys(sys *automate.MacAppSystem, r runner.Runner) *automate.MacAppSystem {
+	if sys != nil {
+		return sys
 	}
-}
-
-var execAppOps = defaultAppProcessOps()
-
-// detectOpenAppSet runs `/bin/ps -axo comm=` (3s timeout) and returns lowercased
-// top-level `.app` bundle names WITHOUT the `.app` suffix (matching Tab 6 m.appsRunning),
-// automatically ignoring macOS app extensions (Contents/PlugIns/) and XPC services.
-func detectOpenAppSet() map[string]bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	out, err := execAppOps.psComm(ctx)
-	if err != nil {
-		return nil
-	}
-	raw := providers.ParseRunningAppsPS(out)
-	res := make(map[string]bool, len(raw))
-	for name := range raw {
-		key := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".app")
-		if key != "" {
-			res[key] = true
-		}
-	}
-	return res
-}
-
-// isCaskAppRunning checks whether a cask's app is running against a detectOpenAppSet map.
-// It checks appPath basename (without ".app"), then appName (without ".app"), and ONLY
-// falls back to the cask token when both appName and appPath are empty.
-func isCaskAppRunning(cask, appName, appPath string, running map[string]bool) bool {
-	if len(running) == 0 {
-		return false
-	}
-	normKey := func(s string) string {
-		s = strings.TrimSpace(s)
-		if s == "" {
-			return ""
-		}
-		return strings.TrimSuffix(strings.ToLower(s), ".app")
-	}
-	if p := strings.TrimSpace(appPath); p != "" {
-		base := filepath.Base(strings.TrimRight(p, "/"))
-		if strings.HasSuffix(strings.ToLower(base), ".app") {
-			if k := normKey(base); k != "" && running[k] {
-				return true
-			}
-		}
-	}
-	if k := normKey(appName); k != "" && running[k] {
-		return true
-	}
-	if strings.TrimSpace(appName) == "" && strings.TrimSpace(appPath) == "" {
-		ck := strings.ToLower(strings.TrimSpace(cask))
-		if ck != "" && (running[ck] || running[strings.ReplaceAll(ck, "-", " ")]) {
-			return true
-		}
-	}
-	return false
-}
-
-func isRealAppBundleDir(p string) bool {
-	info, err := os.Lstat(p)
-	return err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
-}
-
-func canonicalRealAppBundleDir(p string) string {
-	clean := filepath.Clean(p)
-	if !isRealAppBundleDir(clean) {
-		return ""
-	}
-	if realParent, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
-		clean = filepath.Join(realParent, filepath.Base(clean))
-	}
-	return clean
-}
-
-// resolveAppBundlePath returns a verified non-symlink `.app` directory path on disk
-// with any parent directory symlinks (e.g. /var -> /private/var or symlinked ~/Applications)
-// resolved so it always matches kernel `ps comm=` output.
-func resolveAppBundlePath(appName, appPath string) string {
-	if p := strings.TrimSpace(appPath); p != "" && !strings.ContainsRune(p, '\x00') {
-		clean := filepath.Clean(p)
-		if filepath.IsAbs(clean) && strings.HasSuffix(strings.ToLower(clean), ".app") && filepath.Base(clean) != ".app" {
-			if resolved := canonicalRealAppBundleDir(clean); resolved != "" {
-				return resolved
-			}
-		}
-	}
-	name := strings.TrimSpace(appName)
-	if name == "" || strings.HasPrefix(name, "-") || strings.ContainsAny(name, "/\\\x00") || strings.Contains(name, "..") {
-		return ""
-	}
-	bundle := name
-	if !strings.HasSuffix(strings.ToLower(bundle), ".app") {
-		bundle += ".app"
-	}
-	if strings.ToLower(bundle) == ".app" {
-		return ""
-	}
-	var candidates []string
-	if customDir := automate.ParseHomebrewCaskAppDir(os.Getenv("HOMEBREW_CASK_OPTS")); customDir != "" {
-		candidates = append(candidates, filepath.Join(customDir, bundle))
-	}
-	candidates = append(candidates, filepath.Join("/Applications", bundle))
-	if execAppOps.homeDir != nil {
-		if home, err := execAppOps.homeDir(); err == nil && strings.TrimSpace(home) != "" {
-			candidates = append(candidates, filepath.Join(home, "Applications", bundle))
-		}
-	}
-	for _, c := range candidates {
-		if resolved := canonicalRealAppBundleDir(c); resolved != "" {
-			return resolved
-		}
-	}
-	return ""
-}
-
-// resolveAdoptAppDir resolves an unmanaged app's canonical bundle path and returns an explicit
-// `--appdir=<dir>` flag whenever the bundle lives outside Homebrew's effective default appdir
-// (e.g. `~/Applications/Plex Media Server.app` or a depth-2 folder), preventing duplicate installs.
-func resolveAdoptAppDir(appName, appPath string) (resolvedBundle, appDirFlag string) {
-	resolvedBundle = resolveAppBundlePath(appName, appPath)
-	if resolvedBundle == "" {
-		return "", ""
-	}
-	dir := filepath.Dir(resolvedBundle)
-	defDir := automate.ParseHomebrewCaskAppDir(os.Getenv("HOMEBREW_CASK_OPTS"))
-	if defDir == "" {
-		defDir = "/Applications"
-	}
-	if realDef, err := filepath.EvalSymlinks(defDir); err == nil && realDef != "" {
-		defDir = filepath.Clean(realDef)
-	} else {
-		defDir = filepath.Clean(defDir)
-	}
-	if dir != defDir && filepath.IsAbs(dir) && !strings.ContainsRune(dir, '\x00') {
-		return resolvedBundle, "--appdir=" + dir
-	}
-	return resolvedBundle, ""
-}
-
-func isAncestorApp(mainPIDs, allPIDs []int, ancestors map[int]bool) bool {
-	for _, pid := range mainPIDs {
-		if ancestors[pid] {
-			return true
-		}
-	}
-	for _, pid := range allPIDs {
-		if ancestors[pid] {
-			return true
-		}
-	}
-	return false
-}
-
-// quitAppAndVerify cleanly asks a macOS app to quit using zero-TCC SIGTERM strictly to
-// UID-owned main bundle executables under Contents/MacOS/ (never SIGKILL and never our
-// own ancestor terminal/IDE), reading `/bin/ps -axo pid=,ppid=,uid=,comm=` in a single
-// snapshot and polling every 250ms up to 8s until all bundle processes exit.
-// Returns (didQuit, exited, reason): callers MUST refuse overwriting the bundle when !exited.
-func quitAppAndVerify(appName, appPath string, out io.Writer) (didQuit bool, exited bool, reason string) {
-	resolvedPath := resolveAppBundlePath(appName, appPath)
-	if resolvedPath == "" && strings.TrimSpace(appName) == "" {
-		return false, false, "still running after quit request — close it manually and retry"
-	}
-	readPS := func() ([]providers.PSProcess, error) {
-		if execAppOps.psTable == nil {
-			return nil, errors.New("process table unavailable")
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		raw, err := execAppOps.psTable(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return providers.ParsePSProcesses(raw), nil
-	}
-	procs, err := readPS()
-	if err != nil {
-		return false, false, "could not inspect running processes — close app manually and retry"
-	}
-	uid := execAppOps.getUID()
-	mainPIDs := providers.FilterAppPIDs(procs, uid, resolvedPath, appName, true)
-	allPIDs := providers.FilterAppPIDs(procs, uid, resolvedPath, appName, false)
-	if len(mainPIDs) == 0 {
-		if len(allPIDs) == 0 {
-			// Guard Squirrel/self-updater alternate paths (e.g. ~/Library/Application Support/discord/app-X/Discord.app)
-			// so a running instance outside /Applications is never falsely treated as closed.
-			if resolvedPath != "" && strings.TrimSpace(appName) != "" && len(providers.FilterAppPIDs(procs, uid, "", appName, false)) > 0 {
-				return false, false, "running from another path (e.g. self-updater) — close it manually and retry"
-			}
-			return false, true, ""
-		}
-		return false, false, "helper process still running — close app manually and retry"
-	}
-
-	selfPID := os.Getpid()
-	if execAppOps.getPID != nil {
-		selfPID = execAppOps.getPID()
-	}
-	ancestors := providers.AncestorPIDs(procs, selfPID)
-	if isAncestorApp(mainPIDs, allPIDs, ancestors) {
-		return false, false, "cannot quit current terminal/host app — close it from another terminal and retry"
-	}
-
-	if out != nil {
-		safeApp := runner.CleanActivityLine(strings.TrimSpace(appName))
-		if safeApp == "" && resolvedPath != "" {
-			safeApp = runner.CleanActivityLine(strings.TrimSuffix(filepath.Base(resolvedPath), ".app"))
-		}
-		if safeApp != "" {
-			_, _ = fmt.Fprintf(out, "==> Quitting %s cleanly…\n", safeApp)
-		}
-	}
-
-	sentAny := false
-	for _, pid := range mainPIDs {
-		if pid <= 1 || ancestors[pid] {
-			continue
-		}
-		if serr := execAppOps.signalTerm(pid); serr == nil || errors.Is(serr, syscall.ESRCH) {
-			sentAny = true
-		}
-	}
-	if !sentAny {
-		if postProcs, perr := readPS(); perr == nil && len(providers.FilterAppPIDs(postProcs, uid, resolvedPath, appName, false)) == 0 {
-			return false, true, ""
-		}
-		return false, false, "still running after quit request — close it manually and retry"
-	}
-
-	timeout := execAppOps.pollTimeout
-	if timeout <= 0 {
-		timeout = 8 * time.Second
-	}
-	interval := execAppOps.pollInterval
-	if interval <= 0 {
-		interval = 250 * time.Millisecond
-	}
-	deadline := time.Now().Add(timeout)
-	for {
-		if postProcs, perr := readPS(); perr == nil {
-			if len(providers.FilterAppPIDs(postProcs, uid, resolvedPath, appName, false)) == 0 {
-				return true, true, ""
-			}
-		}
-		rem := time.Until(deadline)
-		if rem <= 0 {
-			return true, false, "still running after quit request — close it manually and retry"
-		}
-		sleep := interval
-		if rem < sleep {
-			sleep = rem
-		}
-		time.Sleep(sleep)
-	}
-}
-
-// reopenAppDetached relaunches a macOS app in the background without blocking or
-// allowing leading-`-` flag injection into `/usr/bin/open`.
-func reopenAppDetached(appName, appPath string) {
-	if resolved := resolveAppBundlePath(appName, appPath); resolved != "" {
-		_ = execAppOps.reopenCmd("-g", "--", resolved)
-		return
-	}
-	name := strings.TrimSpace(appName)
-	if name == "" || strings.HasPrefix(name, "-") || strings.ContainsAny(name, "/\x00") {
-		return
-	}
-	_ = execAppOps.reopenCmd("-g", "-a", name)
+	return automate.DefaultMacAppSystem(r)
 }
 
 func exitCodeFromErr(err error) int {
@@ -340,15 +32,6 @@ func exitCodeFromErr(err error) int {
 		return exitErr.ExitCode()
 	}
 	return 1
-}
-
-func isPreInstallBrewTag(tag string) bool {
-	switch tag {
-	case "disabled", "http 403", "github-403", "sha256!", "ghcr-timeout", "net":
-		return true
-	default:
-		return false
-	}
 }
 
 func sanitizeAdoptReason(s string) string {
@@ -363,11 +46,12 @@ type adoptCaskParams struct {
 	brew            *providers.BrewEnv
 	store           *state.Store
 	execRunner      runner.Runner
+	appSys          *automate.MacAppSystem  // optional; defaults to automate.DefaultMacAppSystem(execRunner)
 	catalog         *providers.Brew7Catalog // optional test override; defaults to providers.LoadBrew7Catalog()
 	target          ui.AdoptTarget
 	forceAll        bool
 	quitOpen        bool
-	runningApps     map[string]bool
+	runningApps     automate.RunningSet
 	neutralDir      string
 	stdin           io.Reader
 	out             io.Writer
@@ -385,236 +69,93 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 	if displayName == "" {
 		displayName = runner.CleanActivityLine(t.Cask)
 	}
-	// 1. Validate cask token BEFORE touching any running app.
 	if !providers.IsValidBrewToken(t.Cask) {
 		reason := sanitizeAdoptReason(fmt.Sprintf("invalid cask token %q", t.Cask))
 		_, _ = fmt.Fprintf(out, "✘ %s failed: %s\n\n", displayName, reason)
 		return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusFailed, Reason: reason}
 	}
 
-	resolvedPath, appDirFlag := resolveAdoptAppDir(t.AppName, t.Path)
-
-	// 1b. Refuse adopting/replacing when on-disk bundle filename or CFBundleIdentifier contradicts
-	// the Homebrew cask metadata (prevents wrong-app overwrites like Telegram Desktop -> telegram
-	// and duplicate .app installs on target:-renamed casks).
-	cat := p.catalog
-	if cat == nil {
-		cat = providers.LoadBrew7Catalog()
-	}
-	if idErr := providers.ValidateAdoptCaskIdentity(cat, t.Cask, resolvedPath); idErr != nil {
-		reason := sanitizeAdoptReason(idErr.Error())
-		_, _ = fmt.Fprintf(out, "✘ %s refused: %s\n\n", displayName, reason)
-		return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusFailed, Reason: reason}
-	}
-
-	// 2-3. Detect running state and determine whether --force is required.
-	open := isCaskAppRunning(t.Cask, t.AppName, t.Path, p.runningApps)
 	wantForce := p.forceAll || t.Outdated
-
-	// 4. Refuse overwriting a running app unless quitOpen is approved and verified.
-	didQuit, exited := false, true
-	ensureQuit := func(noQuitReason string) (ui.AdoptOutcome, bool) {
-		if !p.quitOpen {
-			_, _ = fmt.Fprintf(out, "! Skipping %s (%s) — %s\n\n", displayName, t.Cask, noQuitReason)
-			return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusSkippedOpen, Reason: noQuitReason}, false
-		}
-		var quitReason string
-		didQuit, exited, quitReason = quitAppAndVerify(t.AppName, t.Path, out)
-		if !exited {
-			if quitReason == "" {
-				quitReason = "still running after quit request — close it manually and retry"
-			}
-			_, _ = fmt.Fprintf(out, "! Skipping %s (%s) — %s\n\n", displayName, t.Cask, quitReason)
-			return ui.AdoptOutcome{
-				Cask:        t.Cask,
-				AppName:     t.AppName,
-				Status:      ui.AdoptStatusSkippedOpen,
-				Reason:      quitReason,
-				ManualClose: true,
-			}, false
-		}
-		return ui.AdoptOutcome{}, true
-	}
-
-	if open && wantForce {
-		if o, ok := ensureQuit("app is open — quit first or approve with quit+update"); !ok {
-			return o
-		}
-	}
-
-	reopenIfIntact := func() {
-		postPath := resolveAppBundlePath(t.AppName, resolvedPath)
-		if postPath == "" {
-			postPath = resolveAppBundlePath(t.AppName, t.Path)
-		}
-		if didQuit && exited && postPath != "" {
-			_, _ = fmt.Fprintf(out, "==> Reopening %s in background…\n", displayName)
-			reopenAppDetached(t.AppName, postPath)
-		}
-	}
-
-	runBrewCask := func(flag string) (string, error) {
-		var env []string
-		if p.getBrewEnv != nil {
-			env = p.getBrewEnv()
-		}
-		args := []string{"install", "--cask"}
-		if appDirFlag != "" {
-			args = append(args, appDirFlag)
-		}
-		args = append(args, flag, "--", t.Cask)
-		return runBrewCaptured(p.brew.Bin, p.neutralDir, env, p.stdin, out, args...)
-	}
-
-	// Capture pre-replace signing/Gatekeeper identity before any --force replace.
-	var beforeSig automate.AppSigInfo
-	sigCaptured := false
-	captureBeforeSig := func() {
-		if sigCaptured || p.execRunner == nil || resolvedPath == "" {
-			return
-		}
-		beforeSig = automate.InspectAppSignature(context.Background(), p.execRunner, resolvedPath)
-		sigCaptured = true
-	}
-
-	// 5. Invoke Homebrew Cask adopt/force install.
-	flag, action := "--adopt", "linking into Homebrew"
-	usedForce := false
+	action := "linking into Homebrew"
 	if wantForce {
-		flag, action = "--force", "updating & managing via Homebrew"
-		usedForce = true
-		captureBeforeSig()
+		action = "updating & managing via Homebrew"
 	}
 	_, _ = fmt.Fprintf(out, "==> %s (%s) — %s\n", displayName, t.Cask, action)
-	outStr, err := runBrewCask(flag)
 
-	// 6. Smart version-mismatch retry on closed app (or verified quit when approved);
-	// never retry disabled casks with --force.
-	if err != nil && flag == "--adopt" && !providers.IsBrewDisabledError(outStr) && strings.Contains(outStr, "bundle short version") {
-		if p.versionMismatch != nil {
-			*p.versionMismatch = true
-		}
-		// Re-check live running state so an app launched during --adopt isn't overwritten live by --force.
-		if !open {
-			liveOpen := detectOpenAppSet()
-			open = isCaskAppRunning(t.Cask, t.AppName, resolvedPath, liveOpen)
-		}
-		if open {
-			if o, ok := ensureQuit("older version installed while open — quit & update to adopt"); !ok {
-				return o
+	tx := newCLITxManager(nil, p.store, p.execRunner, p.appSys, p.brew, p.catalog, false)
+	var brewExec automate.BrewExecFunc
+	if p.brew != nil {
+		brewExec = func(_ context.Context, args, extraEnv []string) (string, int, bool) {
+			var env []string
+			if p.getBrewEnv != nil {
+				env = p.getBrewEnv()
 			}
+			return capturedBrewExecFn(p.brew.Bin, p.neutralDir, env, p.stdin, out)(context.Background(), args, extraEnv)
 		}
-		usedForce = true
-		captureBeforeSig()
-		_, _ = fmt.Fprintf(out, "↻ Version mismatch detected on %s — upgrading to latest via --force…\n", displayName)
-		outStr, err = runBrewCask("--force")
 	}
 
-	// 7. Error path: redact BEFORE truncating; safely reopen only on pre-install errors.
-	if err != nil {
-		triage, reason := brewCapturedErr(t.Cask, "cask", outStr, err)
-		if isPreInstallBrewTag(triage.Tag) {
-			reopenIfIntact()
+	runningCopy := p.runningApps
+	res := tx.AdoptCask(context.Background(), automate.AdoptReq{
+		Token:                     t.Cask,
+		AppName:                   t.AppName,
+		AppPath:                   t.Path,
+		Force:                     wantForce,
+		QuitOpen:                  p.quitOpen,
+		SmartVersionMismatchRetry: true,
+		RunningApps:               &runningCopy,
+		BrewExec:                  brewExec,
+		Out:                       out,
+		OnWarning:                 func(msg string) { _, _ = fmt.Fprintf(out, "  ! %s\n", msg) },
+	})
+	if p.versionMismatch != nil && res.VersionMismatch {
+		*p.versionMismatch = true
+	}
+
+	reason := sanitizeAdoptReason(res.Reason)
+	switch res.Status {
+	case "adopted":
+		for _, w := range res.Warnings {
+			_, _ = fmt.Fprintf(out, "  ! %s\n", w)
 		}
-		if triage.Tag == "disabled" {
-			_, _ = fmt.Fprintf(out, "✘ %s disabled: %s\n\n", displayName, reason)
-			return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusDisabled, Reason: reason}
+		_, _ = fmt.Fprintf(out, "✔ %s approved into Homebrew Cask (future macup runs will auto-update it)\n", displayName)
+		if res.UsedForce {
+			_, _ = fmt.Fprintln(out, "  Note: first launch may ask macOS Gatekeeper to confirm; future Homebrew upgrades inherit approval.")
 		}
+		_, _ = fmt.Fprintln(out)
+		return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusAdopted}
+	case "skipped_open":
+		_, _ = fmt.Fprintf(out, "! Skipping %s (%s) — %s\n\n", displayName, t.Cask, reason)
+		return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusSkippedOpen, Reason: reason, ManualClose: res.ManualClose}
+	case "disabled":
+		_, _ = fmt.Fprintf(out, "✘ %s disabled: %s\n\n", displayName, reason)
+		return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusDisabled, Reason: reason}
+	default:
 		_, _ = fmt.Fprintf(out, "✘ %s failed: %s\n\n", displayName, reason)
 		return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusFailed, Reason: reason}
 	}
-
-	// 8. Success path: refresh LaunchServices, verify signature/Gatekeeper on --force replace,
-	// invalidate cached plan, and reopen if we quit it.
-	postPath := resolveAppBundlePath(t.AppName, resolvedPath)
-	if postPath == "" {
-		postPath = resolveAppBundlePath(t.AppName, t.Path)
-	}
-	if usedForce && postPath != "" && p.execRunner != nil {
-		vctx, vcancel := context.WithTimeout(context.Background(), 35*time.Second)
-		automate.RefreshLaunchServices(vctx, p.execRunner, postPath)
-		v := automate.VerifyCaskWithIdentity(vctx, p.execRunner, postPath, beforeSig)
-		vcancel()
-		if v.HardFailure {
-			reason := sanitizeAdoptReason(v.FailureReason)
-			_, _ = fmt.Fprintf(out, "✘ %s failed post-adopt verification: %s\n\n", displayName, reason)
-			return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusFailed, Reason: reason}
-		}
-		for _, w := range v.Warnings {
-			_, _ = fmt.Fprintf(out, "  ! %s\n", w)
-		}
-	}
-	if p.store != nil {
-		_ = p.store.InvalidatePlan()
-	}
-	if didQuit && exited && postPath != "" {
-		_, _ = fmt.Fprintf(out, "==> Reopening %s in background…\n", displayName)
-		reopenAppDetached(t.AppName, postPath)
-	}
-	_, _ = fmt.Fprintf(out, "✔ %s approved into Homebrew Cask (future macup runs will auto-update it)\n", displayName)
-	if usedForce {
-		_, _ = fmt.Fprintln(out, "  Note: first launch may ask macOS Gatekeeper to confirm; future Homebrew upgrades inherit approval.")
-	}
-	_, _ = fmt.Fprintln(out)
-	return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusAdopted}
-}
-
-type adoptSession struct {
-	neutralDir  string
-	getBrewEnv  func() []string
-	releaseLock func()
-	cleanup     func()
-}
-
-func openAdoptSession(cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, sudoMgr *runner.SudoManager, out io.Writer) (*adoptSession, error) {
-	releaseLock, err := acquireExecLock(store)
-	if err != nil {
-		return nil, err
-	}
-	neutralDir, cleanupDir := runner.PrepareNeutralWorkDir(stateDirOf(cfg))
-	var brewEnv []string
-	var envOnce sync.Once
-	return &adoptSession{
-		neutralDir:  neutralDir,
-		releaseLock: releaseLock,
-		cleanup: func() {
-			cleanupDir()
-			releaseLock()
-		},
-		getBrewEnv: func() []string {
-			envOnce.Do(func() {
-				brewEnv = buildBrewActionEnv(cfg, execRunner, sudoMgr, out)
-			})
-			return brewEnv
-		},
-	}, nil
 }
 
 type batchAdoptExecCmd struct {
-	execStreams
-	cfg        *config.Config
-	store      *state.Store
-	execRunner *runner.ExecRunner
-	brew       *providers.BrewEnv
-	sudoMgr    *runner.SudoManager
-	targets    []ui.AdoptTarget
-	forceAll   bool
-	quitOpen   bool
-	res        *ui.BatchAdoptExecResult
+	execActionBase
+	targets  []ui.AdoptTarget
+	forceAll bool
+	quitOpen bool
+	res      *ui.BatchAdoptExecResult
 }
 
 func (b *batchAdoptExecCmd) Run() error {
 	if b.res == nil {
 		b.res = &ui.BatchAdoptExecResult{}
 	}
-	defer func() { b.res.RunningApps = detectOpenAppSet() }()
+	appSys := b.resolvedAppSys()
+	defer func() { b.res.RunningApps = appSys.DetectRunningApps(context.Background()).RawKeys() }()
 
 	out := b.outWriter()
 	if b.brew == nil {
 		b.res.Err = errors.New("Homebrew not found")
 		return b.res.Err
 	}
-	sess, err := openAdoptSession(b.cfg, b.store, b.execRunner, b.sudoMgr, out)
+	sess, err := b.openSession(out)
 	if err != nil {
 		b.res.Err = err
 		return nil
@@ -631,11 +172,12 @@ func (b *batchAdoptExecCmd) Run() error {
 
 	for _, t := range b.targets {
 		// Refresh running apps per cask (~5ms) to avoid mid-batch TOCTOU if user opens an app.
-		runningApps := detectOpenAppSet()
+		runningApps := appSys.DetectRunningApps(context.Background())
 		outcome := adoptSingleCask(adoptCaskParams{
 			brew:        b.brew,
 			store:       b.store,
 			execRunner:  b.execRunner,
+			appSys:      appSys,
 			target:      t,
 			forceAll:    b.forceAll,
 			quitOpen:    b.quitOpen,
@@ -643,7 +185,7 @@ func (b *batchAdoptExecCmd) Run() error {
 			neutralDir:  sess.neutralDir,
 			stdin:       b.stdin,
 			out:         out,
-			getBrewEnv:  sess.getBrewEnv,
+			getBrewEnv:  sess.brewEnv,
 		})
 		b.res.Outcomes = append(b.res.Outcomes, outcome)
 		if outcome.Status == ui.AdoptStatusAdopted {
@@ -660,25 +202,21 @@ func (b *batchAdoptExecCmd) Run() error {
 }
 
 type adoptExecCmd struct {
-	execStreams
-	cfg        *config.Config
-	store      *state.Store
-	execRunner *runner.ExecRunner
-	brew       *providers.BrewEnv
-	sudoMgr    *runner.SudoManager
-	appName    string
-	cask       string
-	appPath    string
-	force      bool
-	quitOpen   bool
-	res        *ui.AdoptExecResult
+	execActionBase
+	appName  string
+	cask     string
+	appPath  string
+	force    bool
+	quitOpen bool
+	res      *ui.AdoptExecResult
 }
 
 func (a *adoptExecCmd) Run() error {
 	if a.res == nil {
 		a.res = &ui.AdoptExecResult{AppName: a.appName, Cask: a.cask}
 	}
-	defer func() { a.res.RunningApps = detectOpenAppSet() }()
+	appSys := a.resolvedAppSys()
+	defer func() { a.res.RunningApps = appSys.DetectRunningApps(context.Background()).RawKeys() }()
 
 	out := a.outWriter()
 	if a.brew == nil {
@@ -686,7 +224,7 @@ func (a *adoptExecCmd) Run() error {
 		a.res.Outcome = ui.AdoptOutcome{Cask: a.cask, AppName: a.appName, Status: ui.AdoptStatusFailed, Reason: "Homebrew not found"}
 		return a.res.Err
 	}
-	sess, err := openAdoptSession(a.cfg, a.store, a.execRunner, a.sudoMgr, out)
+	sess, err := a.openSession(out)
 	if err != nil {
 		a.res.Err = err
 		a.res.Outcome = ui.AdoptOutcome{Cask: a.cask, AppName: a.appName, Status: ui.AdoptStatusFailed, Reason: sanitizeAdoptReason(err.Error())}
@@ -694,12 +232,13 @@ func (a *adoptExecCmd) Run() error {
 	}
 	defer sess.cleanup()
 
-	runningApps := detectOpenAppSet()
+	runningApps := appSys.DetectRunningApps(context.Background())
 	var versionMismatch bool
 	outcome := adoptSingleCask(adoptCaskParams{
 		brew:            a.brew,
 		store:           a.store,
 		execRunner:      a.execRunner,
+		appSys:          appSys,
 		target:          ui.AdoptTarget{AppName: a.appName, Cask: a.cask, Path: a.appPath},
 		forceAll:        a.force,
 		quitOpen:        a.quitOpen,
@@ -707,7 +246,7 @@ func (a *adoptExecCmd) Run() error {
 		neutralDir:      sess.neutralDir,
 		stdin:           a.stdin,
 		out:             out,
-		getBrewEnv:      sess.getBrewEnv,
+		getBrewEnv:      sess.brewEnv,
 		versionMismatch: &versionMismatch,
 	})
 	a.res.Outcome = outcome
@@ -720,6 +259,333 @@ func (a *adoptExecCmd) Run() error {
 		}
 		a.res.Err = errors.New(reason)
 		a.waitEnter(out, fmt.Sprintf("\nPress Enter to return to macup report… (%s)", reason))
+	}
+	return nil
+}
+
+// pinItemAction enforces a strict kind allowlist ("formula" | "cask" | "app") and token validation
+// so non-package items (such as advisory-only macOS KEVs) can never corrupt ignore_casks in config.toml.
+func pinItemAction(cfg *config.Config, execRunner runner.Runner, brew *providers.BrewEnv, kind, name string) (string, error) {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", errors.New("empty package or app name")
+	}
+	switch k {
+	case "formula":
+		if brew == nil {
+			return "", errors.New("Homebrew not found")
+		}
+		if !providers.IsValidBrewToken(name) {
+			return "", fmt.Errorf("invalid formula name %q", name)
+		}
+		r := execRunner.Run(context.Background(), runner.CmdSpec{
+			Name:    brew.Bin,
+			Args:    []string{"pin", "--", name},
+			Timeout: 15 * time.Second,
+		})
+		if r.ExitCode != 0 {
+			return "", errors.New(firstErrSummary(r.Output, r.ExitCode))
+		}
+		return fmt.Sprintf("Pinned formula %s (unpin anytime: macup unpin %s)", name, name), nil
+	case "cask":
+		if cfg == nil {
+			return "", errors.New("config unavailable")
+		}
+		if !providers.IsValidBrewToken(name) {
+			return "", fmt.Errorf("invalid cask token %q", name)
+		}
+		if err := config.ToggleIgnoreCask(cfg.ConfigPath, name, true); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Pinned cask %s in ignore_casks (unpin anytime: macup unpin %s)", name, name), nil
+	case "app":
+		if cfg == nil {
+			return "", errors.New("config unavailable")
+		}
+		if strings.ContainsAny(name, "/\\\x00\r\n") || name == "." || name == ".." {
+			return "", fmt.Errorf("invalid app name %q", name)
+		}
+		if err := config.ToggleIgnoreApp(cfg.ConfigPath, name, true); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Ignored app %s in ignore_apps (%s)", name, state.ShortPath(cfg.ConfigPath)), nil
+	default:
+		return "", fmt.Errorf("unsupported pin kind %q (allowed: formula, cask, app)", kind)
+	}
+}
+
+// wireAutopilotReportActions attaches all Smart Rules, Autopilot Control Plane,
+// Rollback Inspector, Batch Cached Flush, and Migration callbacks to ReportActions.
+func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, sudoMgr *runner.SudoManager) {
+	if actions == nil {
+		return
+	}
+	if cfg != nil && store != nil && execRunner != nil {
+		pctx, pcancel := context.WithTimeout(context.Background(), 450*time.Millisecond)
+		snap := buildAutopilotSnapshot(pctx, cfg, store, execRunner)
+		pcancel()
+		actions.PreloadedAutopilot = &snap
+	}
+
+	base := execActionBase{cfg: cfg, store: store, execRunner: execRunner, brew: brew, sudoMgr: sudoMgr}
+
+	actions.BuildDeferredItemUpgradeExec = func(appName, pkg, kind string) (tea.ExecCommand, *ui.DeferredUpgradeExecResult) {
+		k := strings.ToLower(strings.TrimSpace(kind))
+		if k == "" {
+			k = "cask"
+		}
+		res := &ui.DeferredUpgradeExecResult{AppName: appName, Cask: pkg, Kind: k}
+		cmd := &deferredUpgradeExecCmd{
+			execActionBase: base,
+			appName:        appName, cask: pkg, pkgKind: k, res: res,
+		}
+		return cmd, res
+	}
+
+	actions.BuildBatchCachedExec = func(targets []ui.CachedUpgradeTarget) (tea.ExecCommand, *ui.BatchCachedExecResult) {
+		res := &ui.BatchCachedExecResult{}
+		cmd := &batchCachedExecCmd{
+			execActionBase: base,
+			targets:        append([]ui.CachedUpgradeTarget(nil), targets...), res: res,
+		}
+		return cmd, res
+	}
+
+	actions.BuildMigrateExec = func(oldPkg, replacement, kind string) (tea.ExecCommand, *ui.MigrateExecResult) {
+		k := strings.ToLower(strings.TrimSpace(kind))
+		if k == "" {
+			k = "formula"
+		}
+		res := &ui.MigrateExecResult{OldPkg: oldPkg, Replacement: replacement, Kind: k}
+		cmd := &migrateExecCmd{
+			execActionBase: base,
+			oldPkg:         oldPkg, replacement: replacement, pkgKind: k, res: res,
+		}
+		return cmd, res
+	}
+
+	actions.PinItem = func(kind, name string) (string, error) {
+		return pinItemAction(cfg, execRunner, brew, kind, name)
+	}
+
+	actions.LoadRules = func() *state.RuleSet {
+		if store == nil {
+			return state.NewRuleSet()
+		}
+		if rs, _ := store.LoadRules(); rs != nil {
+			return rs
+		}
+		return state.NewRuleSet()
+	}
+
+	actions.UpdateRules = func(edit func(*state.RuleSet) error) error {
+		if store == nil {
+			return errors.New("state store unavailable")
+		}
+		lock, err := store.AcquireLock()
+		if err != nil {
+			return err
+		}
+		defer lock.Release()
+		rs, err := store.LoadRules()
+		if err != nil {
+			return errors.New("cannot read existing update rules")
+		}
+		if err := edit(rs); err != nil {
+			return err
+		}
+		if err := store.SaveRules(rs); err != nil {
+			return err
+		}
+		_ = automate.SyncPendingRules(store, rs, time.Now())
+		return nil
+	}
+
+	actions.Autopilot = buildAutopilotActions(context.Background(), cfg, store, execRunner, brew, sudoMgr)
+
+	actions.LoadRollbacks = func() ([]*state.RollbackRecord, []state.QuarantineEntry) {
+		if store == nil {
+			return nil, nil
+		}
+		ds, _ := store.LoadDaemonState()
+		return store.ListRollbacks(), ds.ActiveQuarantined(time.Now())
+	}
+
+	actions.BuildRollbackExec = func(rec *state.RollbackRecord) (tea.ExecCommand, *ui.RollbackExecResult) {
+		res := &ui.RollbackExecResult{Record: rec}
+		cmd := &rollbackExecCmd{
+			execActionBase: base,
+			rec:            rec, res: res,
+		}
+		return cmd, res
+	}
+
+	actions.ClearQuarantine = func(key string) error {
+		if store == nil {
+			return errors.New("state store unavailable")
+		}
+		_, err := clearQuarantine(store, key)
+		return err
+	}
+}
+
+type batchCachedExecCmd struct {
+	execActionBase
+	targets []ui.CachedUpgradeTarget
+	res     *ui.BatchCachedExecResult
+}
+
+func (b *batchCachedExecCmd) Run() error {
+	if b.res == nil {
+		b.res = &ui.BatchCachedExecResult{}
+	}
+	out := b.outWriter()
+	if b.brew == nil {
+		b.res.Err = errors.New("Homebrew not found")
+		return b.res.Err
+	}
+	sess, err := b.openSession(out)
+	if err != nil {
+		b.res.Err = err
+		return nil
+	}
+	defer sess.cleanup()
+
+	_, _ = fmt.Fprintf(out, "\n==> Applying %d pre-fetched cached updates…\n\n", len(b.targets))
+	p := sess.upgradeParams()
+
+	for _, t := range b.targets {
+		if !providers.IsValidBrewToken(t.Name) {
+			b.res.Failed = append(b.res.Failed, t.Name)
+			continue
+		}
+		var uerr error
+		if strings.EqualFold(strings.TrimSpace(t.Kind), "formula") {
+			uerr = upgradeManagedFormula(p, t.Name)
+		} else {
+			uerr = upgradeManagedCask(p, t.Name, t.AppName)
+		}
+		if uerr != nil {
+			b.res.Failed = append(b.res.Failed, t.Name)
+			_, _ = fmt.Fprintf(out, "✘ %s failed: %v\n\n", t.Name, uerr)
+		} else {
+			b.res.Upgraded = append(b.res.Upgraded, t)
+			_, _ = fmt.Fprintf(out, "✔ %s upgraded\n\n", t.Name)
+		}
+	}
+
+	if len(b.res.Upgraded) > 0 && b.store != nil {
+		_ = b.store.InvalidatePlan()
+	}
+	sess.releaseLock()
+	if len(b.res.Failed) > 0 {
+		b.waitEnter(out, fmt.Sprintf("Finished (%d applied, %d failed). Press Enter to return to macup…", len(b.res.Upgraded), len(b.res.Failed)))
+	}
+	return nil
+}
+
+type migrateExecCmd struct {
+	execActionBase
+	oldPkg      string
+	replacement string
+	pkgKind     string
+	res         *ui.MigrateExecResult
+}
+
+func (m *migrateExecCmd) Run() error {
+	if m.res == nil {
+		m.res = &ui.MigrateExecResult{OldPkg: m.oldPkg, Replacement: m.replacement, Kind: m.pkgKind}
+	}
+	out := m.outWriter()
+	if m.brew == nil {
+		m.res.Err = errors.New("Homebrew not found")
+		return m.res.Err
+	}
+	if !providers.IsValidBrewToken(m.replacement) || !providers.IsValidBrewToken(m.oldPkg) {
+		m.res.Err = fmt.Errorf("invalid migration package token (%q -> %q)", m.oldPkg, m.replacement)
+		return m.res.Err
+	}
+	sess, err := m.openSession(out)
+	if err != nil {
+		m.res.Err = err
+		return nil
+	}
+	defer sess.cleanup()
+
+	tx := m.txManager(nil, false)
+	res := tx.Migrate(context.Background(), automate.MigrateReq{
+		OldPkg:      m.oldPkg,
+		Replacement: m.replacement,
+		Kind:        m.pkgKind,
+		BrewExec:    sess.brewExec(),
+		Out:         out,
+	})
+	if res.Err != nil {
+		m.res.Err = res.Err
+		sess.releaseLock()
+		m.waitEnter(out, fmt.Sprintf("\n✘ %v\nPress Enter to return to macup report…", m.res.Err))
+		return nil
+	}
+	_, _ = fmt.Fprintf(out, "\n✔ Migrated %s -> %s\n", m.oldPkg, m.replacement)
+	return nil
+}
+
+type rollbackExecCmd struct {
+	execActionBase
+	rec *state.RollbackRecord
+	res *ui.RollbackExecResult
+}
+
+func (rb *rollbackExecCmd) Run() error {
+	if rb.res == nil {
+		rb.res = &ui.RollbackExecResult{Record: rb.rec}
+	}
+	out := rb.outWriter()
+	if rb.rec == nil || rb.store == nil {
+		rb.res.Err = errors.New("invalid rollback record")
+		return rb.res.Err
+	}
+	if rb.brew == nil {
+		rb.res.Err = errors.New("Homebrew not found")
+		return rb.res.Err
+	}
+	releaseLock, lockErr := acquireExecLock(rb.store)
+	if lockErr != nil {
+		rb.res.Err = lockErr
+		return nil
+	}
+	defer releaseLock()
+	if !rb.store.IsCurrentRollback(rb.rec) {
+		rb.res.Err = errors.New("snapshot changed or is no longer available. Reopen rollback history")
+		return nil
+	}
+	name := state.SanitizeSingleLine(rb.rec.Name)
+	_, _ = fmt.Fprintf(out, "\n==> Restoring %s %s (%s -> %s) offline…\n\n", rb.rec.Kind, name, state.SanitizeSingleLine(rb.rec.NewVer), state.SanitizeSingleLine(rb.rec.OldVer))
+	tx := rb.txManager(nil, false)
+	res := tx.Rollback(context.Background(), automate.RollbackReq{
+		Record:         rb.rec,
+		ForceIfRunning: false,
+		PinFormula:     true,
+		SnoozeCask:     true,
+		Out:            out,
+	})
+	if res.Err != nil {
+		rb.res.Err = res.Err
+		releaseLock()
+		rb.waitEnter(out, fmt.Sprintf("\n✘ Rollback failed: %s\nPress Enter to return to macup report…", state.SanitizeSingleLine(res.Err.Error())))
+		return nil
+	}
+	_, _ = fmt.Fprintf(out, "✔ Restored %s to %s\n", name, state.SanitizeSingleLine(rb.rec.OldVer))
+	if rb.rec.Error != "" {
+		_, _ = fmt.Fprintln(out, state.SanitizeSingleLine(rb.rec.Error))
+	} else if rb.rec.Kind == "formula" {
+		_, _ = fmt.Fprintf(out, "  Pinned %s in Homebrew so future upgrades skip the broken version.\n", name)
+	} else if res.SnoozedCask {
+		_, _ = fmt.Fprintf(out, "  Snoozed %s %s so future runs skip the broken version.\n", name, state.SanitizeSingleLine(rb.rec.NewVer))
+	}
+	if _, statErr := os.Stdout.Stat(); statErr == nil {
+		time.Sleep(600 * time.Millisecond)
 	}
 	return nil
 }

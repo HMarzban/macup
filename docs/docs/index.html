@@ -31,24 +31,24 @@
   <meta property="og:locale" content="en_US">
   <meta property="og:title" content="Documentation — macup Guide &amp; Reference">
   <meta property="og:description" content="Keep Homebrew, developer toolchains, and Mac apps up to date with one command. Start in 30 seconds, automate safely in the background, and undo broken updates offline.">
-  <meta property="og:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.2.0">
+  <meta property="og:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.3.0">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="macup v6.2.0 — parallel macOS and Homebrew update orchestrator">
+  <meta property="og:image:alt" content="macup supports 65 providers. 12 can run in the background, 29 require idle time, and 24 are manual.">
 
   <!-- Twitter / X Card -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:url" content="https://hmarzban.github.io/macup/docs/">
   <meta name="twitter:title" content="Documentation — macup Guide &amp; Reference">
   <meta name="twitter:description" content="Install macup in 30 seconds, enable silent background Autopilot, roll back broken updates offline, or look up any CLI command or config key.">
-  <meta name="twitter:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.2.0">
+  <meta name="twitter:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.3.0">
 
   <!-- Typography & Shared Design System -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap">
-  <link rel="stylesheet" href="../styles.css?v=6.2.0-3">
-  <link rel="stylesheet" href="../docs.css?v=6.2.0">
+  <link rel="stylesheet" href="../styles.css?v=6.3.0">
+  <link rel="stylesheet" href="../docs.css?v=6.3.0">
 
   <!-- Pre-paint theme detection (zero flash, synced across Home, Docs & Changelog) -->
   <script>
@@ -74,9 +74,9 @@
         "@id": "https://hmarzban.github.io/macup/docs/#article",
         "url": "https://hmarzban.github.io/macup/docs/",
         "headline": "macup Documentation & Reference",
-        "description": "Complete guide and reference for macup v6.2.0 covering quickstart installation, everyday usage, silent background Autopilot, offline rollback, integrations, CLI commands, config.toml, corporate Mac readiness, and security.",
+        "description": "Guide to macup v6.3.0 covering quickstart installation, everyday usage, security advisories, ranked update plans, silent background Autopilot, offline rollback, menu bar, offline fleet reports, CLI commands, config.toml, corporate Mac readiness, and security.",
         "isPartOf": { "@id": "https://hmarzban.github.io/macup/#website" },
-        "dateModified": "2026-12-06",
+        "dateModified": "2026-12-19",
         "inLanguage": "en-US",
         "author": { "@id": "https://github.com/HMarzban#person" }
       },
@@ -102,7 +102,7 @@
       <a class="brand" href="../" aria-label="Back to macup home">
         <img class="brand__mark" src="../favicon.svg" width="28" height="28" alt="" aria-hidden="true">
         <span class="brand__name">macup</span>
-        <span class="brand__ver">v6.2</span>
+        <span class="brand__ver">v6.3</span>
       </a>
 
       <nav class="topnav" aria-label="Primary links">
@@ -131,7 +131,7 @@
       </nav>
       <h1 class="doc-title">Documentation</h1>
       <p class="doc-subtitle">
-        Keep Homebrew, developer toolchains, and Mac apps up to date with one command. Start in 30 seconds, automate safely in the background, and undo any broken update offline.
+        Keep Homebrew, developer toolchains, and Mac apps up to date with one command. Start in 30 seconds, automate safely in the background, and restore eligible Homebrew upgrades from local backups.
       </p>
     </section>
 
@@ -227,7 +227,7 @@
         </nav>
 
         <div class="doc-sidebar__foot">
-          <a class="doc-sidebar__link" href="../changelog/#v6.2.0">Release Notes (v6.2.0) →</a>
+          <a class="doc-sidebar__link" href="../changelog/#v6.3.0">Release Notes (v6.3.0) →</a>
           <a class="doc-sidebar__link" href="https://github.com/HMarzban/macup/issues/new/choose" target="_blank" rel="noopener noreferrer">Report an issue or idea ↗</a>
         </div>
       </aside>
@@ -281,7 +281,9 @@
           <div class="doc-tabs-wrap" data-tab-group="install">
             <div class="doc-tabs" role="tablist" aria-label="Installation method">
               <button type="button" class="doc-tab" role="tab" data-tab="brew" aria-selected="true">Homebrew</button>
-              <button type="button" class="doc-tab" role="tab" data-tab="go" aria-selected="false">Go 1.26+</button>
+              <button type="button" class="doc-tab" role="tab" data-tab="aqua" aria-selected="false">aqua</button>
+            <button type="button" class="doc-tab" role="tab" data-tab="mise" aria-selected="false">mise</button>
+            <button type="button" class="doc-tab" role="tab" data-tab="go" aria-selected="false">Go 1.26+</button>
               <button type="button" class="doc-tab" role="tab" data-tab="source" aria-selected="false">Source</button>
             </div>
 
@@ -294,7 +296,7 @@
                 <pre><code># 1. Install macup
 brew install HMarzban/tap/macup
 
-# 2. Preview what's outdated (read-only — changes nothing)
+# 2. Check for updates without installing them
 macup check
 
 # 3. Run parallel updates and view the report
@@ -302,10 +304,32 @@ macup</code></pre>
               </div>
             </div>
 
+            <div class="doc-tabpanel" data-panel="aqua" hidden>
+              <div class="doc-code">
+                <div class="doc-code__bar">
+                  <span class="doc-code__lang">zsh · aqua registry</span>
+                  <button type="button" class="doc-copy-code"><span class="doc-copy-code__label">Copy</span></button>
+                </div>
+                <pre><code>aqua g -i HMarzban/macup</code></pre>
+              </div>
+              <p class="doc-p">For shell completions, run <code>macup completion install</code>.</p>
+            </div>
+
+            <div class="doc-tabpanel" data-panel="mise" hidden>
+              <div class="doc-code">
+                <div class="doc-code__bar">
+                  <span class="doc-code__lang">zsh · mise with the aqua backend</span>
+                  <button type="button" class="doc-copy-code"><span class="doc-copy-code__label">Copy</span></button>
+                </div>
+                <pre><code>mise use -g aqua:HMarzban/macup</code></pre>
+              </div>
+              <p class="doc-p">For shell completions, run <code>macup completion install</code>.</p>
+            </div>
+
             <div class="doc-tabpanel" data-panel="go" hidden>
               <div class="doc-code">
                 <div class="doc-code__bar">
-                  <span class="doc-code__lang">zsh · Requires Go 1.26+</span>
+                  <span class="doc-code__lang">zsh · Go 1.26+ · Unpinned build, may include development changes</span>
                   <button type="button" class="doc-copy-code"><span class="doc-copy-code__label">Copy</span></button>
                 </div>
                 <pre><code>go install github.com/HMarzban/macup/cmd/macup@latest
@@ -321,7 +345,7 @@ macup completion install</code></pre>
                   <span class="doc-code__lang">zsh · Atomic Apple Silicon-safe install to ~/.local/bin/macup</span>
                   <button type="button" class="doc-copy-code"><span class="doc-copy-code__label">Copy</span></button>
                 </div>
-                <pre><code>git clone https://github.com/HMarzban/macup.git
+                <pre><code>git clone --depth 1 --branch v6.3.0 https://github.com/HMarzban/macup.git
 cd macup
 make test
 make install</code></pre>
@@ -338,7 +362,7 @@ make install</code></pre>
             <div class="doc-strip-3__item">
               <span class="doc-strip__kicker">02 · PREVIEW</span>
               <h3 class="doc-strip__title">Check safely first</h3>
-              <p class="doc-strip__desc">Run <code>macup check</code> anytime to inspect available updates without modifying your Mac.</p>
+              <p class="doc-strip__desc">Run <code>macup check</code> to inspect updates without installing them.</p>
             </div>
             <div class="doc-strip-3__item">
               <span class="doc-strip__kicker">03 · UPDATE</span>
@@ -347,6 +371,17 @@ make install</code></pre>
             </div>
           </div>
 
+          <h3 class="doc-subhead" id="plan">Quick setup &amp; update plan</h3>
+          <p class="doc-p">
+            Run <code>macup init --quick --dry-run</code> to preview non-interactive setup. <code>macup init --quick</code> creates a missing configuration
+            without changing existing settings, shell files, Touch ID, or scheduling.
+          </p>
+          <p class="doc-p">
+            Run <code>macup check</code>, then <code>macup plan</code>. The plan puts security fixes first, followed by updates that need review and routine updates.
+            It shows upgrade risk, impact, and rollback requirements. Check available backups with <code>macup rollback --list</code>.
+            Snoozed and blocked items stay out of the plan. Filtered checks and <code>check --exit-code</code> leave the cache unchanged.
+          </p>
+
           <p class="doc-p">
             Want a guided setup for themes, terminal icons, Touch ID <code>sudo</code>, or background updates? Run <code>macup init</code> or open <code>macup settings</code> anytime.
           </p>
@@ -354,7 +389,7 @@ make install</code></pre>
           <div class="doc-disclosures">
             <details class="doc-disclosure">
               <summary>
-                <span>Requirements, Touch ID &amp; upgrading from v6.0</span>
+                <span>Requirements, Touch ID &amp; upgrading from v6.2</span>
                 <span class="doc-disclosure__meta">
                   <span class="doc-disclosure__match" hidden></span>
                   <svg class="doc-disclosure__chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
@@ -363,7 +398,7 @@ make install</code></pre>
               <div class="doc-disclosure__body">
                 <ul class="doc-bullets">
                   <li><strong>Platform:</strong> macOS on Apple Silicon (<code>arm64</code>) or Intel (<code>x86_64</code>). Opt-in Touch ID for <code>sudo</code> (<code>macup touchid --enable</code>) requires <strong>macOS 14 Sonoma+</strong> and always keeps password fallback.</li>
-                  <li><strong>Upgrading existing installs:</strong> Run <code>macup</code> or <code>brew upgrade --cask macup</code>. All existing configs, rules, and schedules upgrade seamlessly with zero breaking changes.</li>
+                  <li><strong>Upgrading from v6.2:</strong> Run <code>macup</code> or <code>brew upgrade --cask macup</code>. Existing configuration, schedules, snoozes, and quarantine records carry over unchanged. Run <code>macup check</code> once to refresh cached results before using <code>macup plan</code> or collecting a fleet report, and check <code>macup rollback --list</code> after an interrupted upgrade. For safety, <code>macup</code> requires its state directory (<code>~/.local/share/macup</code>) to be a real directory rather than a symlink.</li>
                   <li><strong>Source builds on Apple Silicon:</strong> Always use <code>make install</code> rather than overwriting <code>~/.local/bin/macup</code> in place so macOS code-signature caching stays healthy.</li>
                 </ul>
               </div>
@@ -414,6 +449,11 @@ make install</code></pre>
           </div>
 
           <h3 class="doc-subhead">Using the terminal UI</h3>
+          <p class="doc-p" id="advisories">
+            <strong>Security advisories:</strong> Attention highlights actively exploited macOS vulnerabilities and high or critical Homebrew formula fixes.
+            Security checks use Homebrew and the Apple SOFA v2 feed for macOS. To disable these checks, set <code>check_security_advisories = false</code>
+            or <code>MACUP_CHECK_SECURITY=false</code>.
+          </p>
           <div class="doc-strip-3">
             <div class="doc-strip-3__item">
               <span class="doc-strip__kicker">PICK</span>
@@ -476,6 +516,7 @@ make install</code></pre>
                     <tr><td><kbd class="doc-keycap">P</kbd> · <kbd class="doc-keycap">S</kbd> · <kbd class="doc-keycap">D</kbd> · <kbd class="doc-keycap">:</kbd> · <kbd class="doc-keycap">?</kbd></td><td>Open Autopilot, Preferences &amp; Theme Studio, 13-Check Doctor Overlay, Command Palette, or Help</td></tr>
                     <tr><td><kbd class="doc-keycap">/</kbd> · <kbd class="doc-keycap">Esc</kbd></td><td>Filter the active tab; <code>Esc</code> clears search, then selection, then returns to Overview</td></tr>
                     <tr><td><kbd class="doc-keycap">u</kbd> · <kbd class="doc-keycap">U</kbd></td><td>Upgrade focused waiting app (quit → update from cache → reopen) or apply all cached updates</td></tr>
+                    <tr><td><kbd class="doc-keycap">n</kbd></td><td>Load Sparkle or GitHub release notes for the selected item in Changes, Attention, or Apps (fetched on demand and cached for 24 hours)</td></tr>
                     <tr><td><kbd class="doc-keycap">z</kbd> · <kbd class="doc-keycap">Z</kbd></td><td>Snooze item (7 days or until next version) / toggle showing snoozed items</td></tr>
                     <tr><td><kbd class="doc-keycap">t</kbd> · <kbd class="doc-keycap">p</kbd></td><td>Cycle auto-policy (default → always-auto → manual-only) / pin or ignore package or app</td></tr>
                     <tr><td><kbd class="doc-keycap">m</kbd> · <kbd class="doc-keycap">b</kbd></td><td>Migrate deprecated formula to replacement / open Offline Rollback Inspector</td></tr>
@@ -651,7 +692,7 @@ macup rollback --unquarantine &lt;pkg&gt;   # Allow macup to retry a previously 
               <button type="button" class="doc-anchor-btn" data-copy-hash="integrations" aria-label="Copy link to Prompts, Menu Bar &amp; Automation">#</button>
             </div>
             <p class="doc-section__lead">
-              <code>macup status</code> reads local cached state in <strong>under 10ms</strong> with zero network calls — ideal for shell prompts, zero-RAM menu-bar widgets, and scripts.
+              <code>macup status</code> reads the local cache without a network request. Use it in a shell prompt, menu bar widget or script.
             </p>
           </header>
 
@@ -684,7 +725,12 @@ macup status --greeting 2&gt;/dev/null</code></pre>
               </div>
             </div>
 
-            <div class="doc-tabpanel" data-panel="menubar" hidden>
+            <div class="doc-tabpanel" data-panel="menubar" id="menubar" hidden>
+              <p class="doc-p">
+                <strong>Built-in menu bar:</strong> Leave <code>macup menubar</code> running in a macOS desktop session to read cached status every minute.
+                Choose <strong>Check for updates</strong> to run a fresh check in Terminal or <strong>Quit macup menu</strong> to stop.
+                No login item is installed. Use <code>--plain</code> or <code>--json</code> for a single snapshot.
+              </p>
               <div class="doc-strip-3">
                 <div class="doc-strip-3__item">
                   <h3 class="doc-strip__title doc-strip__title--icon"><svg class="doc-strip__icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/></svg><span>SwiftBar</span></h3>
@@ -701,31 +747,45 @@ macup status --greeting 2&gt;/dev/null</code></pre>
               </div>
 
               <div class="doc-disclosures">
-                <details class="doc-disclosure">
+                <details class="doc-disclosure" id="status-json">
                   <summary>
-                    <span>Frozen <code>macup status --json</code> schema (<code>schema_version: 2</code>)</span>
+                    <span><code>macup status --json</code> fields (<code>schema_version: 2</code>)</span>
                     <span class="doc-disclosure__meta">
                       <span class="doc-disclosure__match" hidden></span>
                       <svg class="doc-disclosure__chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
                     </span>
                   </summary>
                   <div class="doc-disclosure__body">
+                    <p class="doc-p">
+                      Schema version 2 retains existing status fields and includes <code>age_warning</code>,
+                      <code>recommendations</code>, counts for App Store updates and security issues, and a <code>security</code> object when findings are present.
+                      Check <code>pending.incomplete</code> and <code>age_warning</code> before relying on cached results.
+                      The separate <code>macup plan --json</code> command uses schema version 1.
+                    </p>
                     <div class="doc-code">
                       <div class="doc-code__bar">
-                        <span class="doc-code__lang">json · Output of `macup status --json`</span>
+                        <span class="doc-code__lang">json · Selected status fields (schema_version: 2)</span>
                         <button type="button" class="doc-copy-code"><span class="doc-copy-code__label">Copy</span></button>
                       </div>
                       <pre><code>{
   "schema_version": 2,
-  "pending_count": 3,
-  "critical_count": 0,
-  "snoozed_count": 1,
-  "severity": "warn",
-  "prompt_badge": "↑3",
-  "headline": "3 updates available (2 cached)",
-  "mode": "smart-apply",
-  "counts": { "formulae": 2, "casks": 1, "apps": 0, "macos": 0, "clt": 0, "deprecated": 0, "snoozed": 1, "prefetched": 2, "staged": 1, "auto_applied": 4 },
-  "items": []
+  "pending_count": 1,
+  "snoozed_count": 0,
+  "age_warning": "",
+  "counts": { "mas": 0, "security_high": 1, "macos_kev": 0, "macos_cves": 0 },
+  "recommendations": [
+    {
+      "kind": "formula",
+      "name": "example",
+      "from": "1.0.0",
+      "to": "2.0.0",
+      "priority": "security",
+      "risk": "high",
+      "advice": "Prioritize this fix and verify dependent tools",
+      "impact": "high or critical security fix, major version change",
+      "rollback": "Requires the previous Homebrew version on disk"
+    }
+  ]
 }</code></pre>
                     </div>
                   </div>
@@ -733,7 +793,7 @@ macup status --greeting 2&gt;/dev/null</code></pre>
               </div>
             </div>
 
-            <div class="doc-tabpanel" data-panel="ci" hidden>
+            <div class="doc-tabpanel" data-panel="ci" id="ci" hidden>
               <div class="doc-code">
                 <div class="doc-code__bar">
                   <span class="doc-code__lang">zsh · Exit codes &amp; pure 7-bit ASCII scripting</span>
@@ -745,6 +805,32 @@ macup check --exit-code --plain
 # Machine-readable audit &amp; Markdown reports
 macup audit --deep --json
 macup report --md &gt; workstation-report.md</code></pre>
+              </div>
+              <h3 class="doc-subhead" id="fleet">Offline fleet reports</h3>
+              <p class="doc-p">
+                Give each Mac a unique alias. After a full check, save one report per device and collect the files yourself.
+                Reports omit hostnames, paths, and package names. macup does not upload them.
+              </p>
+              <div class="doc-code">
+                <div class="doc-code__bar">
+                  <span class="doc-code__lang">zsh · On each Mac, change the alias and filename</span>
+                  <button type="button" class="doc-copy-code"><span class="doc-copy-code__label">Copy</span></button>
+                </div>
+                <pre><code>macup check
+macup fleet report lab-01 --json &gt; lab-01.json</code></pre>
+              </div>
+              <p class="doc-p">
+                The reviewing Mac applies its own <a href="#team">team policy</a>. Security counts include snoozed findings.
+                Stale, incomplete, or missing checks and unconfirmed security coverage require review.
+                To refresh older results, run <code>macup check</code> with <code>report_macos</code> and <code>check_security_advisories</code> enabled (and without disabling <code>macos-updates</code> or <code>brew-upgrade</code>).
+                With <code>--exit-code</code>, a pass returns 0 and a review returns 10.
+              </p>
+              <div class="doc-code">
+                <div class="doc-code__bar">
+                  <span class="doc-code__lang">zsh · On the reviewing Mac</span>
+                  <button type="button" class="doc-copy-code"><span class="doc-copy-code__label">Copy</span></button>
+                </div>
+                <pre><code>cat lab-01.json lab-02.json | macup fleet summary --exit-code</code></pre>
               </div>
             </div>
           </div>
@@ -775,11 +861,11 @@ macup report --md &gt; workstation-report.md</code></pre>
             <!-- TAB 1: CLI & FLAGS -->
             <div class="doc-tabpanel" data-panel="cli" id="cli">
               <div class="doc-subfilters" role="group" aria-label="Filter CLI commands by group">
-                <button type="button" class="doc-subfilter" data-cli-group="daily" aria-pressed="true">Everyday (5)</button>
+                <button type="button" class="doc-subfilter" data-cli-group="daily" aria-pressed="true">Everyday (7)</button>
                 <button type="button" class="doc-subfilter" data-cli-group="autopilot" aria-pressed="false">Autopilot (4)</button>
-                <button type="button" class="doc-subfilter" data-cli-group="hygiene" aria-pressed="false">Hygiene (6)</button>
+                <button type="button" class="doc-subfilter" data-cli-group="hygiene" aria-pressed="false">Hygiene (7)</button>
                 <button type="button" class="doc-subfilter" data-cli-group="setup" aria-pressed="false">Setup (9)</button>
-                <button type="button" class="doc-subfilter" data-cli-group="all" aria-pressed="false">All (24)</button>
+                <button type="button" class="doc-subfilter" data-cli-group="all" aria-pressed="false">All (27)</button>
                 <span class="doc-subfilter-note" id="cli-filter-note" hidden></span>
               </div>
 
@@ -791,14 +877,17 @@ macup report --md &gt; workstation-report.md</code></pre>
                   <tr data-cli-group="daily"><td><code>macup</code> / <code>macup run</code></td><td>Run parallel updates across all detected ecosystems and open the 7-tab report</td></tr>
                   <tr data-cli-group="daily"><td><code>macup -i</code></td><td>Choose which lanes or steps to run before starting</td></tr>
                   <tr data-cli-group="daily"><td><code>macup check [--exit-code]</code></td><td>Preview available updates read-only (<code>--exit-code</code> exits <code>0</code> clean, <code>10</code> pending, <code>1</code> error or offline)</td></tr>
+                  <tr data-cli-group="daily"><td><code>macup plan [--json|--plain]</code></td><td>Review cached update priorities, risk, impact, and rollback requirements</td></tr>
+                  <tr data-cli-group="daily"><td><code>macup menubar [--plain|--json|--dry-run]</code></td><td>Show <a href="#menubar">cached status</a> in the menu bar or print one snapshot</td></tr>
                   <tr data-cli-group="daily"><td><code>macup report [N] [--tab &lt;tab&gt;]</code></td><td>Re-open the 7-tab report for run <code>#N</code> (default latest), optionally jumping directly to a tab</td></tr>
-                  <tr data-cli-group="daily"><td><code>macup status [--prompt|--greeting|--json]</code></td><td>Instant <code>&lt;10ms</code> summary, shell badge, 1-line greeting, or <code>schema_version: 2</code> JSON</td></tr>
+                  <tr data-cli-group="daily"><td><code>macup status [--prompt|--greeting|--json]</code></td><td>Cached summary, shell badge, 1-line greeting, or <a href="#status-json">schema version 2 JSON</a></td></tr>
 
                   <tr data-cli-group="autopilot"><td><code>macup autopilot [mode|status|pause|resume|run-now|--explain]</code></td><td>Interactive Autopilot Control Plane, status card, or policy preview (<code>off</code>, <code>prefetch</code>, <code>smart-apply</code>)</td></tr>
                   <tr data-cli-group="autopilot"><td><code>macup rollback [--list|&lt;pkg&gt;|--last|--prune|--unquarantine]</code></td><td>Inspect or restore offline 7-day backups (pass <code>--force</code> if app is running)</td></tr>
                   <tr data-cli-group="autopilot"><td><code>macup schedule [status|install|pause|resume|uninstall|run-now]</code></td><td>Manage the background LaunchAgent (<code>--mode</code>, <code>--every 6h</code>, <code>--at HH:MM</code>)</td></tr>
                   <tr data-cli-group="autopilot"><td><code>macup daemon [--mode ...|--explain|--force]</code></td><td>Run one background pass or preview policy decisions with <code>--explain</code></td></tr>
 
+                  <tr data-cli-group="hygiene"><td><code>macup fleet report &lt;alias&gt;</code> / <code>macup fleet summary</code></td><td>Evaluate <a href="#fleet">offline reports</a> against local policy (supports <code>--json</code> and <code>--exit-code</code>)</td></tr>
                   <tr data-cli-group="hygiene"><td><code>macup audit [--deep]</code></td><td>Find unmanaged apps (<code>--deep</code> adds deprecated Brew, broken links, stale Dock icons, Rosetta apps &amp; Go tools, orphans, stale nvm)</td></tr>
                   <tr data-cli-group="hygiene"><td><code>macup adopt [cask...] [--all|--force|--dry-run]</code></td><td>Move unmanaged <code>/Applications</code> apps under Homebrew Cask management (verifies Bundle ID &amp; target name; skips MDM, disabled, and <code>.pkg</code>-only casks)</td></tr>
                   <tr data-cli-group="hygiene"><td><code>macup pin / unpin [--list|--app|--go|--mas] &lt;pkg...&gt;</code></td><td>Pin or ignore formulae, casks, apps, Go tools, or App Store IDs (<code>--list</code> shows all rules)</td></tr>
@@ -806,11 +895,11 @@ macup report --md &gt; workstation-report.md</code></pre>
                   <tr data-cli-group="hygiene"><td><code>macup snapshot [diff|list]</code></td><td>Export <code>snapshot.json</code> + <code>Brewfile</code> or diff snapshots to spot drift</td></tr>
                   <tr data-cli-group="hygiene"><td><code>macup history</code> / <code>providers [--active]</code> / <code>list</code></td><td>Show past runs, detected providers (active/dormant/disabled &amp; autonomy), or active steps</td></tr>
 
-                  <tr data-cli-group="setup"><td><code>macup init</code></td><td>Guided first-run setup (config, icons, completions, Touch ID, optional schedule)</td></tr>
+                  <tr data-cli-group="setup"><td><code>macup init [--quick [--dry-run]]</code></td><td>Guided first-run setup, or <a href="#plan">non-interactive quick setup</a> for a missing starter config</td></tr>
                   <tr data-cli-group="setup"><td><code>macup settings [theme|brand|icons|density|width|font|show]</code></td><td>Live-preview Preferences &amp; Theme Studio (syncs Autopilot changes to LaunchAgent)</td></tr>
                   <tr data-cli-group="setup"><td><code>macup icons [status|preview|setup] [--mode ...]</code></td><td>Test and set Nerd Font, Unicode, or ASCII terminal icons</td></tr>
                   <tr data-cli-group="setup"><td><code>macup notify [status|setup|--test]</code></td><td>Inspect, install, or test the <code>macup.app</code> macOS notification helper and <code>macup://</code> click deeplinks</td></tr>
-                  <tr data-cli-group="setup"><td><code>macup open [macup://route]</code></td><td>Open a <code>macup://</code> route (<code>attention</code>, <code>report</code>, <code>rollback</code>, <code>autopilot</code>) directly in your terminal</td></tr>
+                  <tr data-cli-group="setup"><td><code>macup open [macup://route]</code></td><td>Open a <code>macup://</code> route (<code>plan</code>, <code>attention</code>, <code>check</code>, <code>report</code>, <code>rollback</code>, or <code>autopilot</code>) in your terminal</td></tr>
                   <tr data-cli-group="setup"><td><code>macup doctor</code></td><td>Run 13-check environment, PATH, corporate proxy, Brew, and daemon diagnostics</td></tr>
                   <tr data-cli-group="setup"><td><code>macup config [show|init|edit|path]</code></td><td>Inspect, create, or edit <code>~/.config/macup/config.toml</code> with TOML validation</td></tr>
                   <tr data-cli-group="setup"><td><code>macup touchid [--enable|--disable]</code></td><td>Check, enable, or safely disable Touch ID for <code>sudo</code> in <code>/etc/pam.d/sudo_local</code> (macOS 14+)</td></tr>
@@ -838,7 +927,7 @@ macup report --md &gt; workstation-report.md</code></pre>
                         <tr><td><code>--only LIST</code></td><td>Run only matching step numbers, exact IDs, group aliases (<code>--only python</code>, <code>--only go</code>, <code>--only node</code>, <code>--only k8s</code>, <code>--only jvm</code>, <code>--only ruby</code>, <code>--only editors</code>), lanes, or bounded substrings</td></tr>
                         <tr><td><code>--include-snoozed</code></td><td>Temporarily bypass active <code>rules.json</code> snoozes for this run</td></tr>
                         <tr><td><code>--force</code></td><td>Bypass offline pre-flight network check (also used by <code>adopt</code>, <code>rollback</code>, and <code>daemon</code>)</td></tr>
-                        <tr><td><code>--exit-code</code></td><td>For <code>macup check</code>: exit <code>0</code> clean, <code>10</code> updates available, or <code>1</code> error or offline</td></tr>
+                        <tr><td><code>--exit-code</code></td><td><code>macup check</code> returns 0 when clean, 10 for available updates (including when an advisory lookup fails), and 1 for errors or offline checks; <a href="#fleet">fleet reports</a> return 10 when review is required</td></tr>
                         <tr><td><code>--explain</code></td><td>Explain per-package Autopilot risk tiers &amp; tags without modifying anything</td></tr>
                         <tr><td><code>--icons MODE</code></td><td>Override icon tier for this run: <code>auto</code>, <code>nerd</code>, <code>unicode</code>, or <code>ascii</code></td></tr>
                         <tr><td><code>--json</code> · <code>--md</code> · <code>--plain</code></td><td>Structured JSON, GitHub Markdown, or pure 7-bit ASCII (zero ANSI color codes)</td></tr>
@@ -862,6 +951,7 @@ macup report --md &gt; workstation-report.md</code></pre>
                   <button type="button" class="doc-tab" role="tab" data-tab="starter" aria-selected="true">Starter</button>
                   <button type="button" class="doc-tab" role="tab" data-tab="core" aria-selected="false">Core &amp; Safety</button>
                   <button type="button" class="doc-tab" role="tab" data-tab="schedule" aria-selected="false">[schedule]</button>
+                  <button type="button" class="doc-tab" role="tab" data-tab="team" aria-selected="false">[team]</button>
                   <button type="button" class="doc-tab" role="tab" data-tab="hooks" aria-selected="false">[hooks]</button>
                   <button type="button" class="doc-tab" role="tab" data-tab="custom" aria-selected="false">[[custom_steps]]</button>
                 </div>
@@ -886,6 +976,9 @@ interval_hours = 6                 # check every 6 hours (0 MB idle RAM)</code><
                 </div>
 
                 <div class="doc-tabpanel" data-panel="core" hidden>
+                  <p class="doc-p">
+                    Top-level options go before any <code>[section]</code> header. See <a href="#advisories">security advisories</a> for <code>check_security_advisories</code>.
+                  </p>
                   <div class="doc-code">
                     <div class="doc-code__bar">
                       <span class="doc-code__lang">toml · All core policies, concurrency &amp; exclusions (defaults)</span>
@@ -898,6 +991,7 @@ update_mas_xcode = false           # set true to upgrade Xcode via App Store
 update_macports = false            # opt-in: MacPorts (/opt/local/bin/port, root-owned check, sudo)
 report_macos = true                # report-only, never installs OS updates
 install_macos_clt = false          # opt-in: install rebootless Command Line Tools
+check_security_advisories = true   # check Homebrew CVEs &amp; Apple SOFA v2 advisories
 auto_discover_ecosystems = true
 
 fetch_jobs = 6                     # parallel Homebrew downloads (casks first)
@@ -947,6 +1041,23 @@ rollback_retention_days = 7
 notify_policy = "actionable"       # "actionable" | "critical" | "weekly" | "off"
 quiet_start = "22:00"
 quiet_end = "08:00"</code></pre>
+                  </div>
+                </div>
+
+                <div class="doc-tabpanel" data-panel="team" id="team" hidden>
+                  <p class="doc-p">
+                    Use <code>prefetch_only = true</code> to restrict scheduled work to downloads or off.
+                    Manual updates remain available. <a href="#fleet">Fleet reports</a> flag checks older than the configured limit and security counts above the threshold.
+                  </p>
+                  <div class="doc-code">
+                    <div class="doc-code__bar">
+                      <span class="doc-code__lang">toml · [team] Default team policy settings</span>
+                      <button type="button" class="doc-copy-code"><span class="doc-copy-code__label">Copy</span></button>
+                    </div>
+                    <pre><code>[team]
+prefetch_only = false
+max_check_age_hours = 24
+max_security_findings = 0</code></pre>
                   </div>
                 </div>
 
@@ -1133,7 +1244,7 @@ update_cmd = "goose update"</code></pre>
 
                 <details class="doc-disclosure">
                   <summary>
-                    <span>Exact outbound network endpoints (6)</span>
+                    <span>Exact outbound network endpoints (8)</span>
                     <span class="doc-disclosure__meta">
                       <span class="doc-disclosure__match" hidden></span>
                       <svg class="doc-disclosure__chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
@@ -1149,6 +1260,8 @@ update_cmd = "goose update"</code></pre>
                         <tr><td><code>nodejs.org</code> &amp; <code>registry.npmjs.org</code></td><td>ETag-cached check via <code>nodejs.org</code> (or <code>$NVM_NODEJS_ORG_MIRROR</code> / <code>$FNM_NODE_DIST_MIRROR</code>) when <code>nvm</code> or <code>fnm</code> is installed, and <code>registry.npmjs.org</code> (or <code>$NPM_CONFIG_REGISTRY</code>) when Homebrew <code>npm</code> or npm Claude Code is installed.</td></tr>
                         <tr><td><code>https://proxy.golang.org</code></td><td>Only for public Go tools; strictly honors <code>GOPRIVATE</code> / <code>GONOPROXY</code> / <code>GONOSUMDB</code>.</td></tr>
                         <tr><td>App Sparkle / Electron Feeds</td><td>Public HTTPS feeds declared by unmanaged apps (disable with <code>check_sparkle_updates = false</code>).</td></tr>
+                        <tr><td><code>https://sofafeed.macadmins.io/v2/macos_data_feed.json</code></td><td>Apple SOFA v2 macOS security advisory feed (ETag-cached 4h with 7-day offline fallback; advisory links limited to <code>support.apple.com</code>; disable with <code>check_security_advisories = false</code> or <code>MACUP_CHECK_SECURITY=0</code>).</td></tr>
+                        <tr><td>GitHub <code>releases.atom</code> &amp; Sparkle Release Notes</td><td>On-demand only when pressing <code>n</code> in the report (0 calls during normal runs): validated public HTTPS <code>https://github.com/&lt;owner&gt;/&lt;repo&gt;/releases.atom</code> feeds and Sparkle <code>releaseNotesLink</code> URLs (cached 24h in <code>cache/release-notes.json</code>).</td></tr>
                         <tr><td>Optional <code>hooks.webhook_url</code></td><td>Only if configured by you (HTTPS public IP only; Pushover host-locked to <code>api.pushover.net</code>).</td></tr>
                         <tr><td>Installed Package Managers</td><td>Standard official registries contacted directly by user-installed tools you run (Homebrew/Workbrew, opt-in MacPorts when <code>update_macports = true</code>, Nix, <code>mas</code>, <code>nvm</code>/<code>fnm</code>/<code>volta</code> globals/<code>npm</code>/<code>pnpm</code>/<code>yarn</code>/<code>bun</code>/<code>deno</code>/Claude Code, <code>uv</code>/<code>pipx</code>/<code>poetry</code>/<code>pdm</code>/<code>pixi</code>/<code>conda</code>/<code>mamba</code> <code>base</code> manager/<code>pyenv</code>, <code>sdkman</code>/<code>coursier</code>/<code>jbang</code>, <code>rustup</code>/<code>cargo</code>, <code>rbenv</code>/user <code>RubyGems</code>, <code>.NET</code>/<code>mix</code>/<code>composer</code>/<code>flutter</code>, <code>ghcup</code>/<code>juliaup</code>/<code>opam</code>/<code>elan</code>/<code>zvm</code>, <code>mise</code>/<code>asdf</code>/<code>proto</code>, <code>gh</code>/<code>gcloud</code>/<code>az</code>/<code>krew</code>/<code>helm</code>/<code>cocoapods</code>/Supabase/<code>agy</code>/<code>tldr</code>/<code>chezmoi</code>, editor &amp; shell plugin managers) — dormant unless installed; standalone self-updaters skip SIP &amp; Homebrew/wrapper-managed binaries.</td></tr>
                       </tbody>
@@ -1241,7 +1354,7 @@ update_cmd = "goose update"</code></pre>
     <span>Top</span>
   </button>
 
-  <script type="module" src="../docs.js?v=6.2.0-1"></script>
+  <script type="module" src="../docs.js?v=6.3.0"></script>
   <script data-goatcounter="https://macup.goatcounter.com/count" async src="https://gc.zgo.at/count.v5.js" crossorigin="anonymous" integrity="sha384-atnOLvQb9t+jTSipvd75X2yginT4PjVbqDdlJAmxMm+wYElFmeR6EmLP5bYeoRVQ"></script>
 </body>
 </html>

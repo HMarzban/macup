@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"context"
 	"strings"
 	"time"
 
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -42,7 +44,7 @@ type CachedUpgradeTarget struct {
 
 // BatchCachedExecResult captures the outcome of batch-applying cached updates ([U]).
 type BatchCachedExecResult struct {
-	Upgraded []string
+	Upgraded []CachedUpgradeTarget
 	Failed   []string
 	Err      error
 }
@@ -65,18 +67,14 @@ type RollbackExecResult struct {
 type ReportActions struct {
 	BuildAdoptExec               func(appName, cask, appPath string, force, quitOpen bool) (tea.ExecCommand, *AdoptExecResult)
 	BuildBatchAdoptExec          func(targets []AdoptTarget, forceAll, quitOpen bool) (tea.ExecCommand, *BatchAdoptExecResult)
-	BuildRetryExec               func(stepIDs []string, dryRun bool) (tea.ExecCommand, *RetryExecResult)
-	BuildTrustRetryExec          func(stepIDs []string, dryRun bool) (tea.ExecCommand, *RetryExecResult)
-	BuildDeferredUpgradeExec     func(appName, cask string) (tea.ExecCommand, *DeferredUpgradeExecResult)
+	BuildRetryExec               func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *RetryExecResult)
 	BuildDeferredItemUpgradeExec func(appName, pkg, kind string) (tea.ExecCommand, *DeferredUpgradeExecResult)
 	BuildBatchCachedExec         func(targets []CachedUpgradeTarget) (tea.ExecCommand, *BatchCachedExecResult)
 	BuildMigrateExec             func(oldPkg, replacement, kind string) (tea.ExecCommand, *MigrateExecResult)
-	PinPackage                   func(group, name string) (string, error)
 	PinItem                      func(kind, name string) (string, error)
 	LoadRules                    func() *state.RuleSet
-	SaveRules                    func(*state.RuleSet) error
+	UpdateRules                  func(edit func(*state.RuleSet) error) error
 	PreloadedAutopilot           *AutopilotSnapshot
-	LoadAutopilot                func() AutopilotSnapshot
 	Autopilot                    AutopilotActions
 	LoadRollbacks                func() ([]*state.RollbackRecord, []state.QuarantineEntry)
 	BuildRollbackExec            func(rec *state.RollbackRecord) (tea.ExecCommand, *RollbackExecResult)
@@ -87,8 +85,9 @@ type ReportActions struct {
 	RunDoctor                    func() DoctorReport
 	PersistRun                   func(rec *state.RunRecord)
 	LoadSettings                 func() AppSettings
-	SaveSettings                 func(AppSettings) error
-	SaveSettingsWithNotice       func(AppSettings) (string, error)
+	SaveSettings                 func(AppSettings) (string, error)
+	HasReleaseNotesTarget        func(state.ReleaseNoteRequest) bool
+	FetchReleaseNotes            func(context.Context, state.ReleaseNoteRequest) state.ReleaseNoteResult
 	PreloadedApps                []state.UnmanagedApp
 	ScheduleHint                 string // optional background schedule summary for All-Clean banner
 	Standalone                   bool   // true when opened via `macup report` / `macup last`
@@ -154,63 +153,72 @@ type confirmState struct {
 	rollbackRec   *state.RollbackRecord
 }
 
-func (m *ReportModel) markDeferredUpgraded(pkg string) {
-	if pkg == "" {
+// A cask and a formula can share a token. Only a formula operation resolves
+// formula advisories, including those stored under the short name of a tap.
+func (m *ReportModel) markPackageResolved(kind, pkg, replacement string) {
+	if pkg == "" || (kind != "formula" && kind != "cask") {
 		return
+	}
+	matches := func(name string) bool {
+		if strings.EqualFold(name, pkg) {
+			return true
+		}
+		return kind == "formula" && (!strings.Contains(name, "/") || !strings.Contains(pkg, "/")) &&
+			triage.NormalizeFormulaKey(name) == triage.NormalizeFormulaKey(pkg)
 	}
 	for i := range m.digest.AttentionItems {
 		it := &m.digest.AttentionItems[i]
-		if it.Kind == AttnDeferred && (it.PackageName == pkg || it.HomebrewCask == pkg) {
-			it.Resolved = true
-			it.ResolvedNote = "upgraded from cache"
+		if (it.Kind != AttnDeferred && it.Kind != AttnSecurity) || it.PackageKind != kind || !matches(it.PackageName) {
+			continue
 		}
-	}
-	for si := range m.rec.Steps {
-		var kept []state.DeferredCask
-		for _, dc := range m.rec.Steps[si].DeferredCasks {
-			if dc.Cask != pkg {
-				kept = append(kept, dc)
-			}
-		}
-		m.rec.Steps[si].DeferredCasks = kept
-	}
-	m.recomputeUnresolved()
-}
-
-func (m *ReportModel) markMigrated(oldPkg, replacement string) {
-	if oldPkg == "" {
-		return
-	}
-	for i := range m.digest.AttentionItems {
-		it := &m.digest.AttentionItems[i]
-		if it.PackageName == oldPkg || it.HomebrewCask == oldPkg {
-			it.Resolved = true
+		it.Resolved = true
+		switch {
+		case replacement != "":
 			it.ResolvedNote = "migrated to " + replacement
+		case it.HasHighCVE:
+			it.ResolvedNote = "security fix applied"
+		default:
+			it.ResolvedNote = "upgraded"
 		}
 	}
 	for si := range m.rec.Steps {
+		step := &m.rec.Steps[si]
 		var kept []state.DeferredCask
-		for _, dc := range m.rec.Steps[si].DeferredCasks {
-			if dc.Cask != oldPkg {
+		for _, dc := range step.DeferredCasks {
+			if dc.EffectiveKind() != kind || !matches(dc.Cask) {
 				kept = append(kept, dc)
 			}
 		}
-		m.rec.Steps[si].DeferredCasks = kept
+		step.DeferredCasks = kept
+		if kind == "formula" {
+			for vi := range step.FormulaVulns {
+				if matches(step.FormulaVulns[vi].Formula) {
+					step.FormulaVulns[vi].ResolvedInRun = true
+				}
+			}
+		}
 	}
 	m.recomputeUnresolved()
 }
 
 func (m *ReportModel) recomputeUnresolved() {
-	n, snoozed, cachedReady, netCount, netIDs := computeAttentionRollups(m.digest.AttentionItems)
+	n, snoozed, cachedReady, netCount, netIDs, kevN, highCVEN, secAttn := computeAttentionRollups(m.digest.AttentionItems)
 	m.digest.UnresolvedAttn = n
 	m.digest.SnoozedAttn = snoozed
 	m.digest.CachedReadyCount = cachedReady
 	m.digest.NetFailCount = netCount
 	m.digest.NetFailStepIDs = netIDs
+	m.digest.KEVCount = kevN
+	m.digest.HighCVECount = highCVEN
+	m.digest.SecurityAttn = secAttn
 	if m.rec.Result == "interrupted" || len(m.rec.Failures) > 0 || m.rec.Result == "failed" {
 		return
 	}
-	if n > 0 {
+	if kevN > 0 {
+		m.digest.VerdictStatus = state.StatusFail
+		m.digest.VerdictText = pluralStr(kevN, "KEV alert", "KEV alerts")
+		m.digest.VerdictPillText = strings.ToUpper(m.digest.VerdictText)
+	} else if n > 0 {
 		m.digest.VerdictStatus = state.StatusWarn
 		m.digest.VerdictText = pluralStr(n, "action", "actions")
 		m.digest.VerdictPillText = strings.ToUpper(m.digest.VerdictText)
@@ -231,14 +239,10 @@ func (m *ReportModel) execRetryCmd(stepIDs []string) tea.Cmd {
 }
 
 func (m *ReportModel) execRetryCmdWithTrust(stepIDs []string, trustTeamID bool) tea.Cmd {
-	builder := m.actions.BuildRetryExec
-	if trustTeamID && m.actions.BuildTrustRetryExec != nil {
-		builder = m.actions.BuildTrustRetryExec
-	}
-	if builder == nil {
+	if m.actions.BuildRetryExec == nil {
 		return m.setToast("Retry action unavailable in this mode", true)
 	}
-	execCmd, res := builder(stepIDs, m.rec != nil && m.rec.DryRun)
+	execCmd, res := m.actions.BuildRetryExec(stepIDs, m.rec != nil && m.rec.DryRun, trustTeamID)
 	return tea.Exec(execCmd, func(err error) tea.Msg {
 		if err != nil && res.Err == nil {
 			res.Err = err
@@ -324,19 +328,10 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case confirmRetry, confirmRetryAll:
 			return m, m.execRetryCmdWithTrust(c.stepIDs, c.kind == confirmRetry && c.trustTeamID)
 		case confirmDeferredUpgrade:
-			if m.actions.BuildDeferredItemUpgradeExec != nil {
-				execCmd, res := m.actions.BuildDeferredItemUpgradeExec(c.appName, c.cask, fallbackStr(c.pkgKind, "cask"))
-				return m, tea.Exec(execCmd, func(err error) tea.Msg {
-					if err != nil && res.Err == nil {
-						res.Err = err
-					}
-					return deferredUpgradeDoneMsg{res: res}
-				})
-			}
-			if m.actions.BuildDeferredUpgradeExec == nil {
+			if m.actions.BuildDeferredItemUpgradeExec == nil {
 				return m, m.setToast("Upgrade action unavailable in this mode", true)
 			}
-			execCmd, res := m.actions.BuildDeferredUpgradeExec(c.appName, c.cask)
+			execCmd, res := m.actions.BuildDeferredItemUpgradeExec(c.appName, c.cask, fallbackStr(c.pkgKind, "cask"))
 			return m, tea.Exec(execCmd, func(err error) tea.Msg {
 				if err != nil && res.Err == nil {
 					res.Err = err
@@ -377,19 +372,12 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return rollbackDoneMsg{res: res}
 			})
 		case confirmPin:
-			if m.actions.PinItem != nil && c.pinKind != "" {
-				k, pkg := c.pinKind, c.pinPkg
-				return m, func() tea.Msg {
-					out, err := m.actions.PinItem(k, pkg)
-					return pinDoneMsg{msg: out, err: err}
-				}
-			}
-			if m.actions.PinPackage == nil {
+			if m.actions.PinItem == nil {
 				return m, m.setToast("Pin action unavailable in this mode", true)
 			}
-			grp, pkg := c.pinGroup, c.pinPkg
+			k, pkg := c.pinKind, c.pinPkg
 			return m, func() tea.Msg {
-				out, err := m.actions.PinPackage(grp, pkg)
+				out, err := m.actions.PinItem(k, pkg)
 				return pinDoneMsg{msg: out, err: err}
 			}
 		}

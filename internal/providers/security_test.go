@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 func TestValidatePublicHTTPSURLBlocksSSRFAndHTTP(t *testing.T) {
@@ -29,11 +30,11 @@ func TestValidatePublicHTTPSURLBlocksSSRFAndHTTP(t *testing.T) {
 		"https://example.com/a\nb",
 	}
 	for _, u := range blocked {
-		if _, err := ValidatePublicHTTPSURL(u); err == nil {
-			t.Errorf("expected ValidatePublicHTTPSURL(%q) to fail", u)
+		if _, err := state.ValidateExternalURL(u, false); err == nil {
+			t.Errorf("expected ValidateExternalURL(%q) to fail", u)
 		}
 	}
-	if u, err := ValidatePublicHTTPSURL("https://updates.example.com/appcast.xml"); err != nil || u.Hostname() != "updates.example.com" {
+	if u, err := state.ValidateExternalURL("https://updates.example.com/appcast.xml", false); err != nil || u.Hostname() != "updates.example.com" {
 		t.Fatalf("expected valid public HTTPS URL, got (%v, %v)", u, err)
 	}
 }

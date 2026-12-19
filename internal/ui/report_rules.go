@@ -1,11 +1,13 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -35,30 +37,87 @@ func (m *ReportModel) ensureRules() *state.RuleSet {
 	return m.rules
 }
 
-func (m *ReportModel) persistRules() error {
-	if m.actions.SaveRules != nil && m.rules != nil {
-		return m.actions.SaveRules(m.rules)
+func (m *ReportModel) editRule(key string, edit func(*state.RuleSet)) error {
+	return m.editRules([]string{key}, edit)
+}
+
+func (m *ReportModel) editRules(keys []string, edit func(*state.RuleSet)) error {
+	if m.actions.UpdateRules == nil || m.actions.LoadRules == nil {
+		return errors.New("rule editing unavailable")
 	}
-	return nil
+	previous := m.ensureRules()
+	err := m.actions.UpdateRules(func(current *state.RuleSet) error {
+		// The report can outlive a rollback or a rule edit in another session.
+		for _, key := range keys {
+			a, b := previous.Snoozes[key], current.Snoozes[key]
+			if previous.Policies[key] != current.Policies[key] || a.IgnoreVersion != b.IgnoreVersion ||
+				!a.Until.Equal(b.Until) || !a.CreatedAt.Equal(b.CreatedAt) {
+				return errors.New("rules changed, review and try again")
+			}
+		}
+		edit(current)
+		return nil
+	})
+	m.rules = m.actions.LoadRules()
+	m.refreshDigestPreserveResolved()
+	return err
 }
 
 // applySnoozeRule stores a snooze rule, persists rules.json, refreshes digest & verdict, and returns a toast.
 func (m *ReportModel) applySnoozeRule(key, label string, until time.Time, ignoreVer string) tea.Cmd {
-	rules := m.ensureRules()
-	rules.SetSnooze(state.SnoozeRule{
-		Key:           key,
-		Until:         until,
-		IgnoreVersion: ignoreVer,
-		CreatedAt:     time.Now(),
+	err := m.editRule(key, func(rules *state.RuleSet) {
+		rules.SetSnooze(state.SnoozeRule{
+			Key:           key,
+			Until:         until,
+			IgnoreVersion: ignoreVer,
+		})
 	})
-	if err := m.persistRules(); err != nil {
+	if err != nil {
 		return m.setToast("Failed to save snooze rule: "+err.Error(), true)
 	}
-	m.refreshDigestPreserveResolved()
 	if ignoreVer != "" {
 		return m.setToast(fmt.Sprintf("Snoozed %s until next version (ignoring %s)", label, ignoreVer), false)
 	}
 	return m.setToast(fmt.Sprintf("Snoozed %s for 7 days (press [Z] on Attention to review)", label), false)
+}
+
+func (m ReportModel) snoozeKeys(kind, name string) []string {
+	switch m.activeTab {
+	case tabAttention:
+		vis := m.visibleAttentionItems()
+		if m.attnCursor < 0 || m.attnCursor >= len(vis) {
+			break
+		}
+		it := vis[m.attnCursor]
+		itPkg := fallbackStr(it.PackageName, fallbackStr(it.HomebrewCask, it.AppName))
+		itKind := fallbackStr(it.PackageKind, "pkg")
+		if itKind != kind || itPkg != name {
+			break
+		}
+		if it.Kind == AttnSparkle {
+			return triage.CanonicalRuleKeys(triage.KindApp, it.AppName, it.HomebrewCask)
+		}
+		if it.PackageKind != "" && it.PackageName != "" {
+			return triage.CanonicalRuleKeys(it.PackageKind, it.PackageName, it.HomebrewCask)
+		}
+		if it.RuleKey != "" {
+			return []string{it.RuleKey}
+		}
+	case tabApps:
+		apps := m.filteredApps()
+		if m.appsCursor < 0 || m.appsCursor >= len(apps) {
+			break
+		}
+		a := apps[m.appsCursor]
+		aKind, aName := "app", a.Name
+		if a.HomebrewCask != "" {
+			aKind, aName = "cask", a.HomebrewCask
+		}
+		if aKind == kind && aName == name {
+			return triage.CanonicalRuleKeys(triage.KindApp, a.Name, a.HomebrewCask)
+		}
+	}
+	return triage.CanonicalRuleKeys(kind, name, "")
 }
 
 // startSnoozeAction either clears an active snooze immediately or opens the 1-line inline snooze picker.
@@ -67,13 +126,19 @@ func (m *ReportModel) startSnoozeAction(kind, name, targetVer, label string) tea
 		return m.setToast("This item cannot be snoozed", true)
 	}
 	key := state.RuleKey(kind, name)
+	keys := m.snoozeKeys(kind, name)
+	if len(keys) == 0 && key != "" {
+		keys = []string{key}
+	}
 	rules := m.ensureRules()
-	if rules.IsSnoozed(key, targetVer, time.Now()) {
-		rules.ClearSnooze(key)
-		if err := m.persistRules(); err != nil {
+	if snoozed, _, _ := triage.CheckRule(rules, keys, targetVer, time.Now()); snoozed {
+		if err := m.editRules(keys, func(r *state.RuleSet) {
+			for _, k := range keys {
+				r.ClearSnooze(k)
+			}
+		}); err != nil {
 			return m.setToast("Failed to clear snooze: "+err.Error(), true)
 		}
-		m.refreshDigestPreserveResolved()
 		return m.setToast("Unsnoozed "+fallbackStr(label, name), false)
 	}
 	lbl := fallbackStr(label, name)
@@ -97,13 +162,10 @@ func (m *ReportModel) cyclePolicyAction(kind, name, label string) tea.Cmd {
 		return m.setToast("Auto-policy is available on packages and apps", true)
 	}
 	key := state.RuleKey(kind, name)
-	rules := m.ensureRules()
-	next := state.NextPolicy(rules.PolicyFor(key))
-	rules.SetPolicy(key, next)
-	if err := m.persistRules(); err != nil {
+	next := state.NextPolicy(m.ensureRules().PolicyFor(key))
+	if err := m.editRule(key, func(r *state.RuleSet) { r.SetPolicy(key, next) }); err != nil {
 		return m.setToast("Failed to save auto-policy: "+err.Error(), true)
 	}
-	m.refreshDigestPreserveResolved()
 	return m.setToast(fmt.Sprintf("Auto-policy for %s -> %s", fallbackStr(label, name), next), false)
 }
 
@@ -112,7 +174,7 @@ func (m *ReportModel) startUnifiedPinPrompt(kind, group, name string) tea.Cmd {
 	if strings.TrimSpace(name) == "" {
 		return m.setToast("Nothing pin-able selected", true)
 	}
-	if m.actions.PinItem == nil && m.actions.PinPackage == nil {
+	if m.actions.PinItem == nil {
 		return m.setToast("Run 'macup pin "+name+"' from your shell", false)
 	}
 	desc := "formula (brew pin)"
@@ -137,39 +199,43 @@ func (m *ReportModel) startUnifiedPinPrompt(kind, group, name string) tea.Cmd {
 func (m ReportModel) collectCachedTargets() []CachedUpgradeTarget {
 	var out []CachedUpgradeTarget
 	seen := make(map[string]bool)
+	// A daemon snapshot can predate a restriction in the current report.
+	// Reserve blocked keys first so stale staged entries cannot re-add them.
+	for _, it := range m.digest.AttentionItems {
+		if it.Kind == AttnDeferred && (it.Snoozed || !it.canDirectUpgrade()) {
+			seen[state.RuleKey(it.PackageKind, triage.NormalizeFormulaKey(it.PackageName))] = true
+		}
+	}
 	add := func(kind, name, app string) {
-		k := strings.ToLower(strings.TrimSpace(kind))
-		if k == "" {
-			k = "cask"
-		}
-		n := strings.TrimSpace(name)
-		if n == "" {
-			return
-		}
-		key := k + ":" + strings.ToLower(n)
-		if seen[key] {
+		key := state.RuleKey(kind, triage.NormalizeFormulaKey(name))
+		if seen[key] || strings.TrimSpace(name) == "" {
 			return
 		}
 		seen[key] = true
-		out = append(out, CachedUpgradeTarget{AppName: app, Name: n, Kind: k})
+		out = append(out, CachedUpgradeTarget{AppName: app, Name: name, Kind: kind})
 	}
 	for _, it := range m.digest.AttentionItems {
-		if it.Resolved || it.Snoozed || it.Kind != AttnDeferred || !it.Cached || it.MinMacOS != "" || it.MDMManaged {
-			continue
+		if it.cachedReady() {
+			add(it.PackageKind, it.PackageName, it.AppName)
 		}
-		add(fallbackStr(it.PackageKind, "cask"), fallbackStr(it.PackageName, it.HomebrewCask), it.AppName)
 	}
 	if m.autopilotSnap != nil {
 		now := time.Now()
 		for _, sc := range m.autopilotSnap.Staged {
-			key := state.RuleKey("cask", sc.Token)
-			if m.rules != nil && m.rules.IsSnoozed(key, sc.NewVer, now) {
-				continue
+			keys := triage.CanonicalRuleKeys("cask", sc.Token, "")
+			if snoozed, _, _ := triage.CheckRule(m.rules, keys, sc.NewVer, now); !snoozed {
+				add("cask", sc.Token, sc.AppName)
 			}
-			add("cask", sc.Token, sc.AppName)
 		}
 	}
 	return out
+}
+
+func (m ReportModel) batchReadyCount() int {
+	if m.actions.BuildBatchCachedExec == nil {
+		return 0
+	}
+	return len(m.collectCachedTargets())
 }
 
 func (m *ReportModel) triggerBatchCachedConfirm() tea.Cmd {
@@ -193,15 +259,23 @@ func (m *ReportModel) triggerMigrateConfirm(it AttentionItem) tea.Cmd {
 		return m.setToast("No replacement package recorded for this item", true)
 	}
 	pkg := fallbackStr(it.PackageName, it.HomebrewCask)
+	kind := fallbackStr(it.PackageKind, "formula")
 	if m.actions.BuildMigrateExec == nil {
+		if kind == "cask" {
+			return m.setToast("Open the interactive macup report to migrate this cask", false)
+		}
 		return m.setToast(fmt.Sprintf("Run: brew install %s && brew uninstall %s", it.Replacement, pkg), false)
+	}
+	order := "installs replacement first"
+	if kind == "cask" {
+		order = "shared apps require backup and removal first"
 	}
 	m.confirm = confirmState{
 		kind:       confirmMigrate,
 		migrateOld: pkg,
 		migrateNew: it.Replacement,
-		pkgKind:    fallbackStr(it.PackageKind, "formula"),
-		prompt:     fmt.Sprintf("Migrate %s -> %s (installs replacement first)?  [y] migrate  [n/Esc] cancel", pkg, it.Replacement),
+		pkgKind:    kind,
+		prompt:     fmt.Sprintf("Migrate %s -> %s (%s)?  [y] migrate  [n/Esc] cancel", pkg, it.Replacement, order),
 	}
 	return nil
 }
@@ -209,8 +283,8 @@ func (m *ReportModel) triggerMigrateConfirm(it AttentionItem) tea.Cmd {
 // openAutopilot opens the interactive [P] Autopilot Control Plane overlay.
 func (m *ReportModel) openAutopilot() {
 	var snap AutopilotSnapshot
-	if m.actions.LoadAutopilot != nil {
-		snap = m.actions.LoadAutopilot()
+	if m.actions.Autopilot.Refresh != nil {
+		snap = m.actions.Autopilot.Refresh()
 		cp := snap
 		m.autopilotSnap = &cp
 	} else if m.autopilotSnap != nil {
@@ -222,7 +296,7 @@ func (m *ReportModel) openAutopilot() {
 	m.autopilotMod = NewAutopilotModel(snap, m.theme, false, m.actions.Autopilot)
 	m.autopilotMod.width = m.width
 	m.autopilotMod.height = m.height
-	m.showAutopilot = true
+	m.setOverlay(overlayAutopilot)
 }
 
 // ---- Rollback & Version Inspector Overlay ([b] on Tab 2 / Tab 7 / : rollback) ----
@@ -241,7 +315,7 @@ func (m *ReportModel) openRollbackInspector(filterPkg string) {
 	if m.rollbackFilter != "" && len(m.filteredRollbacks()) == 0 {
 		m.rollbackFilter = ""
 	}
-	m.showRollback = true
+	m.setOverlay(overlayRollback)
 }
 
 func (m ReportModel) filteredRollbacks() []*state.RollbackRecord {
@@ -277,7 +351,7 @@ func (m ReportModel) handleRollbackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	switch key {
 	case "esc", "q":
-		m.showRollback = false
+		m.closeOverlay()
 		return m, nil
 	case "ctrl+c":
 		m.quitting = true
@@ -291,14 +365,17 @@ func (m ReportModel) handleRollbackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter", " ":
 		if m.rollbackCur >= 0 && m.rollbackCur < len(recs) {
 			rec := recs[m.rollbackCur]
+			if !rec.CanRestore() {
+				return m, m.setToast("This snapshot is no longer available for restore", false)
+			}
 			if m.actions.BuildRollbackExec == nil {
 				return m, m.setToast("Run 'macup rollback "+rec.Name+"' from your shell", false)
 			}
-			m.showRollback = false
+			m.closeOverlay()
 			m.confirm = confirmState{
 				kind:        confirmRollback,
 				rollbackRec: rec,
-				prompt:      fmt.Sprintf("Rollback %s (%s -> %s)?  [y] restore offline  [n/Esc] cancel", rec.Name, rec.NewVer, rec.OldVer),
+				prompt:      SanitizeText(fmt.Sprintf("Roll back %s (%s -> %s)?  [y] restore offline  [n/Esc] cancel", rec.Name, rec.NewVer, rec.OldVer), m.theme.IsASCII()),
 			}
 		}
 	case "u":

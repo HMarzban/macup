@@ -10,6 +10,8 @@ import (
 	"github.com/HMarzban/macup/internal/ui"
 )
 
+const completionDeepLinks = "macup://plan macup://check macup://attention macup://report macup://rollback macup://autopilot macup://doctor macup://settings macup://run macup://status macup://changes macup://steps macup://logs macup://apps macup://history"
+
 const zshCompletionScript = `#compdef macup
 # Native Zsh completion for macup v6.0+
 # Generated via: macup completion zsh
@@ -49,11 +51,14 @@ _macup() {
   local -a commands
   commands=(
     'run:Run full DAG-parallel update -> Interactive 7-Tab Report'
+    'plan:Review cached update priorities and rollback options'
+    'menubar:Show local status in the macOS menu bar'
+    'fleet:Check team policy or combine offline reports'
     'init:Interactive first-run setup (config, icons, completions, Touch ID, schedule)'
     'settings:Interactive Preferences & Theme Studio (themes, brand icons, density, config)'
     'icons:Inspect, preview, or set up Nerd Font / Unicode / ASCII terminal icons'
     'report:Open Interactive 7-Tab Report for run #N'
-    'status:Instant (<10ms) While You Worked status, prompt badge (--prompt), or login greeting (--greeting)'
+    'status:Cached While You Worked status, prompt badge (--prompt), or login greeting (--greeting)'
     'autopilot:Interactive Autopilot Control Plane (live guards, off/prefetch/smart-apply, --explain)'
     'rollback:Instant offline rollback for Homebrew formulae & eligible pure-.app casks'
     'schedule:Manage autonomous launchd background pre-warm / smart-apply agent'
@@ -106,7 +111,7 @@ _macup() {
     '--all[Adopt all adoptable unmanaged apps]' \
     '--force[Force upgrade, bypass offline pre-flight, or bypass daemon guards]' \
     '--include-snoozed[Bypass active rules.json snoozes for this run]' \
-    '--exit-code[For check: exit 10 if updates pending, 0 if clean]' \
+    '--exit-code[For check or fleet: exit 10 for pending updates or policy review, 0 if clean]' \
     '--version[Print version and exit]' \
     '(-h --help)'{-h,--help}'[Show help]' \
     '1:command:->cmd' \
@@ -176,6 +181,18 @@ _macup() {
             '--no-pin[Do not pin restored formula after rollback]' \
             '(-n --dry-run)'{-n,--dry-run}'[Preview offline rollback without mutating]' \
             '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
+          ;;
+        init)
+          _arguments '--quick[Create only the starter config]' '--dry-run[Preview without writes]' '--json[JSON]' '--plain[ASCII]'
+          ;;
+        plan)
+          _arguments '--json[JSON]' '--plain[ASCII]'
+          ;;
+        menubar)
+          _arguments '(-n --dry-run)'{-n,--dry-run}'[Print cached snapshot without starting the menu bar]' '--json[JSON]' '--plain[ASCII]'
+          ;;
+        fleet)
+          _arguments '1:action:(report summary)' '2:device alias:' '--json[JSON]' '--plain[ASCII]' '--exit-code[Exit 10 for review]'
           ;;
         status)
           _arguments '--prompt[Compact badge for shell prompt]' '--greeting[Single-line login greeting]' '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
@@ -260,7 +277,7 @@ _macup() {
           _arguments '--test[Send a test macOS notification banner]' '--json[JSON]' '--plain[ASCII]' '1::action:(status setup test)'
           ;;
         open)
-          _arguments '1::deeplink:(macup://attention macup://report macup://rollback macup://autopilot macup://doctor macup://settings macup://run)'
+          _arguments '1::deeplink:(` + completionDeepLinks + `)'
           ;;
         check)
           _arguments '--exit-code[Exit 10 if updates pending, 0 if clean]' '--include-snoozed[Bypass active snoozes]' '--force[Bypass offline pre-flight check]' '--only[Steps or groups]:steps:_macup_only_steps' '--stay[Keep interactive report open]' '--no-stay[Auto-exit to static Bento card]' '--serial[Disable DAG parallelism]' '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
@@ -290,7 +307,7 @@ _macup_complete() {
   prev="${COMP_WORDS[COMP_CWORD-1]}"
   cmd="${COMP_WORDS[1]}"
 
-  local commands="run init settings icons report status autopilot rollback schedule daemon check audit adopt pin unpin diff doctor snapshot providers history last list config touchid notify open completion"
+  local commands="run init plan menubar fleet settings icons report status autopilot rollback schedule daemon check audit adopt pin unpin diff doctor snapshot providers history last list config touchid notify open completion"
   local global_flags="-n --dry-run -i --interactive --only --list --last --since --tab --test --icons --deep --prompt --greeting --explain --prune --unquarantine --include-snoozed --exit-code --full --md --json --compact --full-card --stay --no-stay -v --verbose --plain --serial --enable --disable --all --force --version -h --help"
 
   if [[ $COMP_CWORD -eq 1 ]]; then
@@ -352,6 +369,22 @@ _macup_complete() {
     schedule)
       COMPREPLY=( $(compgen -W "status install pause resume uninstall run-now --mode --every --at --json --plain" -- "$cur") )
       ;;
+    init)
+      COMPREPLY=( $(compgen -W "--quick --dry-run --json --plain" -- "$cur") )
+      ;;
+    plan)
+      COMPREPLY=( $(compgen -W "--json --plain" -- "$cur") )
+      ;;
+    menubar)
+      COMPREPLY=( $(compgen -W "--dry-run --json --plain" -- "$cur") )
+      ;;
+    fleet)
+      local actions="report summary" word
+      for word in "${COMP_WORDS[@]:2:COMP_CWORD-2}"; do
+        [[ "$word" == report || "$word" == summary ]] && actions=""
+      done
+      COMPREPLY=( $(compgen -W "$actions --json --plain --exit-code" -- "$cur") )
+      ;;
     status)
       COMPREPLY=( $(compgen -W "--prompt --greeting --json --md --plain" -- "$cur") )
       ;;
@@ -389,7 +422,7 @@ _macup_complete() {
       COMPREPLY=( $(compgen -W "status setup test --test --json --plain" -- "$cur") )
       ;;
     open)
-      COMPREPLY=( $(compgen -W "macup://attention macup://report macup://rollback macup://autopilot macup://doctor macup://settings macup://run" -- "$cur") )
+      COMPREPLY=( $(compgen -W "` + completionDeepLinks + `" -- "$cur") )
       ;;
     report|last)
       COMPREPLY=( $(compgen -W "--tab --full --compact --full-card --no-stay --md --json --plain" -- "$cur") )
@@ -421,6 +454,11 @@ complete -c macup -f
 
 # Subcommands
 complete -c macup -n "__fish_use_subcommand" -a "run" -d "Run full DAG-parallel update -> Interactive 7-Tab Report"
+complete -c macup -n "__fish_use_subcommand" -a "plan" -d "Review cached update priorities and rollback options"
+complete -c macup -n "__fish_use_subcommand" -a "menubar" -d "Show local status in the macOS menu bar"
+complete -c macup -n "__fish_use_subcommand" -a "fleet" -d "Check team policy or combine offline reports"
+complete -c macup -n "__fish_seen_subcommand_from fleet; and not __fish_seen_subcommand_from report summary" -a "report summary"
+complete -c macup -n "__fish_seen_subcommand_from init" -l quick -d "Create only the starter config"
 complete -c macup -n "__fish_use_subcommand" -a "init" -d "Interactive first-run setup wizard"
 complete -c macup -n "__fish_use_subcommand" -a "settings" -d "Interactive Preferences & Theme Studio"
 complete -c macup -n "__fish_use_subcommand" -a "icons" -d "Inspect, preview, or set up terminal icons"
@@ -463,41 +501,42 @@ complete -c macup -n "__fish_seen_subcommand_from pin unpin" -l go -d "Target Go
 complete -c macup -n "__fish_seen_subcommand_from pin unpin" -l mas -d "Target Mac App Store ID"
 complete -c macup -n "__fish_seen_subcommand_from providers" -l active -d "Show only active providers on this Mac"
 complete -c macup -n "__fish_seen_subcommand_from rollback" -l no-pin -d "Do not pin restored formula after rollback"
-complete -c macup -n "__fish_seen_subcommand_from report last" -l tab -d "Open report on specific tab" -xa "overview changes attention steps logs apps history"
+complete -c macup -n "__fish_seen_subcommand_from report last; and not __fish_seen_subcommand_from fleet" -l tab -d "Open report on specific tab" -xa "overview changes attention steps logs apps history"
 complete -c macup -n "__fish_seen_subcommand_from notify" -a "status setup test"
 complete -c macup -n "__fish_seen_subcommand_from notify" -l test -d "Send a test macOS notification banner"
-complete -c macup -n "__fish_seen_subcommand_from open" -xa "macup://attention macup://report macup://rollback macup://autopilot macup://doctor macup://settings macup://run"
+complete -c macup -n "__fish_seen_subcommand_from open" -xa "` + completionDeepLinks + `"
 
-# Common flags
-complete -c macup -s n -l dry-run -d "Preview updates without making changes"
-complete -c macup -s i -l interactive -d "Open native Step Picker"
-complete -c macup -l only -d "Run only matching steps or groups" -xa "(string join \n brew python node go jvm ruby rust k8s editors shell docker apps macos clean; macup --list --plain 2>/dev/null | awk '{print \$2}')"
-complete -c macup -l list -d "List active steps or rollback snapshots"
-complete -c macup -l last -d "Open or print Nth newest run (or roll back latest snapshot)"
-complete -c macup -l since -d "Time window for diff" -xa "24h 3d 7d 14d 30d"
-complete -c macup -l deep -d "Deep hygiene audit (deprecated brew, Rosetta apps & Go tools, orphans)"
-complete -c macup -l prompt -d "Compact shell prompt badge"
-complete -c macup -l greeting -d "Single-line login greeting for status"
-complete -c macup -l explain -d "Explain Autopilot risk & policy verdicts without applying"
-complete -c macup -l prune -d "Delete expired rollback snapshots"
-complete -c macup -l unquarantine -d "Clear 3-strike quarantine for a package"
-complete -c macup -l full -d "Static full Bento report"
-complete -c macup -l compact -d "Force compact Hero+KPI card"
-complete -c macup -l full-card -d "Force full Bento card"
-complete -c macup -l stay -d "Keep interactive report open after live run"
-complete -c macup -l no-stay -d "Auto-exit after live run and print static Bento card"
-complete -c macup -l md -d "Output GitHub-flavored Markdown"
+# These four commands accept a narrower set of options.
+set -l general -c macup -n "not __fish_seen_subcommand_from init plan menubar fleet"
+complete -c macup -n "not __fish_seen_subcommand_from fleet snapshot config settings icons open notify schedule pin unpin touchid" -s n -l dry-run -d "Preview updates without making changes"
+complete $general -s i -l interactive -d "Open native Step Picker"
+complete $general -l only -d "Run only matching steps or groups" -xa "(string join \n brew python node go jvm ruby rust k8s editors shell docker apps macos clean; macup --list --plain 2>/dev/null | awk '{print \$2}')"
+complete $general -l list -d "List active steps or rollback snapshots"
+complete $general -l last -d "Open or print Nth newest run (or roll back latest snapshot)"
+complete $general -l since -d "Time window for diff" -xa "24h 3d 7d 14d 30d"
+complete $general -l deep -d "Deep hygiene audit (deprecated brew, Rosetta apps & Go tools, orphans)"
+complete $general -l prompt -d "Compact shell prompt badge"
+complete $general -l greeting -d "Single-line login greeting for status"
+complete $general -l explain -d "Explain Autopilot risk & policy verdicts without applying"
+complete $general -l prune -d "Delete expired rollback snapshots"
+complete $general -l unquarantine -d "Clear 3-strike quarantine for a package"
+complete $general -l full -d "Static full Bento report"
+complete $general -l compact -d "Force compact Hero+KPI card"
+complete $general -l full-card -d "Force full Bento card"
+complete $general -l stay -d "Keep interactive report open after live run"
+complete $general -l no-stay -d "Auto-exit after live run and print static Bento card"
+complete $general -l md -d "Output GitHub-flavored Markdown"
 complete -c macup -l json -d "Output structured JSON"
 complete -c macup -l plain -d "Pure 7-bit ASCII, no color"
 complete -c macup -l icons -d "Icon tier override" -xa "auto nerd unicode ascii"
 complete -c macup -s v -l verbose -d "Stream raw command output"
-complete -c macup -l serial -d "Disable DAG parallelism"
-complete -c macup -l enable -d "Enable Touch ID in /etc/pam.d/sudo_local"
-complete -c macup -l disable -d "Disable Touch ID in /etc/pam.d/sudo_local"
-complete -c macup -l all -d "Adopt all adoptable apps"
-complete -c macup -l force -d "Force upgrade, bypass offline pre-flight, or bypass daemon guards"
-complete -c macup -l include-snoozed -d "Bypass active rules.json snoozes for this run"
-complete -c macup -l exit-code -d "For check: exit 10 if updates pending, 0 if clean"
+complete $general -l serial -d "Disable DAG parallelism"
+complete $general -l enable -d "Enable Touch ID in /etc/pam.d/sudo_local"
+complete $general -l disable -d "Disable Touch ID in /etc/pam.d/sudo_local"
+complete $general -l all -d "Adopt all adoptable apps"
+complete $general -l force -d "Force upgrade, bypass offline pre-flight, or bypass daemon guards"
+complete $general -l include-snoozed -d "Bypass active rules.json snoozes for this run"
+complete -c macup -n "__fish_seen_subcommand_from check fleet" -l exit-code -d "For check or fleet, exit 10 for pending items or policy review"
 complete -c macup -l version -d "Print version and exit"
 complete -c macup -s h -l help -d "Show help"
 `
@@ -566,38 +605,41 @@ func installShellCompletion(targetShell string) (destPath string, rcNote string,
 		if err := state.WriteAtomic(destPath, []byte(zshCompletionScript), 0o644); err != nil {
 			return "", "", err
 		}
-		zshrcPath := filepath.Join(home, ".zshrc")
-		rcNote = "fpath already configured in ~/.zshrc"
-		writeTarget := zshrcPath
-		if resolved, rerr := filepath.EvalSymlinks(zshrcPath); rerr == nil && resolved != "" {
-			writeTarget = resolved
-		}
-		if data, rerr := os.ReadFile(writeTarget); rerr == nil {
-			perm := os.FileMode(0o600)
-			if st, serr := os.Stat(writeTarget); serr == nil {
-				perm = st.Mode().Perm()
-			}
-			txt := string(data)
-			if !strings.Contains(txt, ".zsh/completions") {
-				snippet := "\n# macup zsh completions\nfpath=(~/.zsh/completions $fpath)\n"
-				if idx := strings.Index(txt, "source $ZSH/oh-my-zsh.sh"); idx >= 0 {
-					txt = txt[:idx] + snippet + "\n" + txt[idx:]
-				} else if idx := strings.Index(txt, "compinit"); idx >= 0 {
-					lineStart := strings.LastIndex(txt[:idx], "\n")
-					if lineStart < 0 {
-						lineStart = 0
-					}
-					txt = txt[:lineStart] + snippet + txt[lineStart:]
-				} else {
-					txt = strings.TrimRight(txt, "\n") + snippet + "autoload -Uz compinit && compinit\n"
-				}
-				if werr := state.WriteAtomic(writeTarget, []byte(txt), perm); werr == nil {
-					rcNote = "Added ~/.zsh/completions to fpath in ~/.zshrc"
-				}
-			}
-		}
-		return destPath, rcNote, nil
+		return destPath, ensureZshCompletionFpath(filepath.Join(home, ".zshrc")), nil
 	}
+}
+
+func ensureZshCompletionFpath(zshrcPath string) string {
+	rcNote := "fpath already configured in ~/.zshrc"
+	writeTarget := zshrcPath
+	if resolved, rerr := filepath.EvalSymlinks(zshrcPath); rerr == nil && resolved != "" {
+		writeTarget = resolved
+	}
+	data, rerr := os.ReadFile(writeTarget)
+	if rerr != nil {
+		return rcNote
+	}
+	txt := string(data)
+	if strings.Contains(txt, ".zsh/completions") {
+		return rcNote
+	}
+	perm := os.FileMode(0o600)
+	if st, serr := os.Stat(writeTarget); serr == nil {
+		perm = st.Mode().Perm()
+	}
+	snippet := "\n# macup zsh completions\nfpath=(~/.zsh/completions $fpath)\n"
+	if idx := strings.Index(txt, "source $ZSH/oh-my-zsh.sh"); idx >= 0 {
+		txt = txt[:idx] + snippet + "\n" + txt[idx:]
+	} else if idx := strings.Index(txt, "compinit"); idx >= 0 {
+		lineStart := max(strings.LastIndex(txt[:idx], "\n"), 0)
+		txt = txt[:lineStart] + snippet + txt[lineStart:]
+	} else {
+		txt = strings.TrimRight(txt, "\n") + snippet + "autoload -Uz compinit && compinit\n"
+	}
+	if werr := state.WriteAtomic(writeTarget, []byte(txt), perm); werr == nil {
+		return "Added ~/.zsh/completions to fpath in ~/.zshrc"
+	}
+	return rcNote
 }
 
 func cmdCompletion(fl cliFlags) int {

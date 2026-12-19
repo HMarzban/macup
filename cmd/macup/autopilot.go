@@ -180,8 +180,8 @@ func buildAutopilotActions(ctx context.Context, cfg *config.Config, store *state
 			}
 			res := &ui.BatchCachedExecResult{}
 			cmd := &batchCachedExecCmd{
-				cfg: cfg, store: store, execRunner: r, brew: brew, sudoMgr: sudoMgr,
-				targets: targets, res: res,
+				execActionBase: execActionBase{cfg: cfg, store: store, execRunner: r, brew: brew, sudoMgr: sudoMgr},
+				targets:        targets, res: res,
 			}
 			return cmd, res
 		},
@@ -231,7 +231,7 @@ func collectCachedTargetsFromStore(store *state.Store, brew *providers.BrewEnv) 
 	}
 	if ds, _ := store.LoadDaemonState(); ds != nil {
 		for _, sc := range ds.StagedCasks {
-			add("cask", sc.Token, trimAppSuffix(sc.AppName))
+			add("cask", sc.Token, automate.TrimAppSuffix(sc.AppName))
 		}
 	}
 	keys := make([]string, 0, len(byKey))

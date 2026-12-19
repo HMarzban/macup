@@ -17,6 +17,24 @@ import (
 
 const rollbackScopeHint = "Offline rollback covers Homebrew formulae and eligible pure-.app casks only."
 
+// Clearing quarantine must not race a scheduled run that checkpoints its own map.
+func clearQuarantine(store *state.Store, keys ...string) (bool, error) {
+	release, err := acquireExecLock(store)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	cleared := false
+	err = store.UpdateDaemonState(func(ds *state.DaemonState) {
+		for _, k := range keys {
+			if ds.ClearQuarantine(k) {
+				cleared = true
+			}
+		}
+	})
+	return cleared && err == nil, err
+}
+
 // cmdRollback inspects, prunes, un-quarantines, or executes offline rollbacks of
 // Homebrew formulae (Cellar offline relink) and pure-.app casks (APFS CoW swap).
 func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv, fl cliFlags) int {
@@ -57,6 +75,10 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 
 	now := time.Now()
 	_, _, theme := resolveUI(cfg, fl)
+	display := state.SanitizeSingleLine
+	if theme.IsASCII() {
+		display = state.ToASCIIPlain
+	}
 	cols := termWidth()
 	w := ui.StaticWidth(cols)
 	okG, okSty := theme.StatusGlyph(state.StatusOK)
@@ -64,18 +86,26 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 
 	// 1. Prune expired rollback manifests and APFS CoW backup directories.
 	if pruneMode {
-		if fl.dryRun {
-			recs := store.ListRollbacks()
-			exp := 0
-			for _, rec := range recs {
-				if (!rec.ExpiresAt.IsZero() && now.After(rec.ExpiresAt)) || rec.Status == "pruned" {
-					exp++
-				}
+		if !fl.dryRun {
+			release, err := acquireExecLock(store)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "macup rollback:", err)
+				return 1
 			}
-			fmt.Printf("Would prune %d expired rollback snapshot(s).\n", exp)
+			defer release()
+		}
+		pruned, err := store.PruneRollbacks(now, fl.dryRun)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "macup rollback: cannot safely prune snapshots")
+			return 1
+		}
+		if fl.dryRun {
+			if fl.jsonOut {
+				return printJSON(map[string]any{"dry_run": true, "would_prune": pruned})
+			}
+			fmt.Printf("Would prune %d expired rollback snapshot(s).\n", pruned)
 			return 0
 		}
-		pruned := store.PruneExpiredRollbacks(now)
 		if fl.jsonOut {
 			return printJSON(map[string]any{"pruned": pruned})
 		}
@@ -85,37 +115,58 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 
 	// 2. Un-quarantine a package from the 3-strike circuit breaker.
 	if unquarantine != "" {
-		ds, _ := store.LoadDaemonState()
-		cleared := false
-		for _, k := range []string{
-			strings.ToLower(unquarantine),
-			state.RuleKey("formula", unquarantine),
-			state.RuleKey("cask", unquarantine),
-		} {
-			if ds.ClearQuarantine(k) {
-				cleared = true
+		if fl.dryRun {
+			if fl.jsonOut {
+				return printJSON(map[string]any{"package": unquarantine, "cleared": false, "dry_run": true})
 			}
+			fmt.Printf("Would clear any quarantine for %s.\n", display(unquarantine))
+			return 0
 		}
-		if cleared {
-			_ = store.SaveDaemonState(ds)
+		cleared, err := clearQuarantine(store, unquarantine,
+			state.RuleKey("formula", unquarantine), state.RuleKey("cask", unquarantine))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "macup rollback: cannot clear quarantine:", err)
+			return 1
 		}
 		if fl.jsonOut {
 			return printJSON(map[string]any{"package": unquarantine, "cleared": cleared})
 		}
 		if cleared {
-			fmt.Printf("%s Cleared quarantine for %s.\n", okMark, unquarantine)
+			fmt.Printf("%s Cleared quarantine for %s.\n", okMark, display(unquarantine))
 		} else {
-			fmt.Printf("No quarantine entry found for %s.\n", unquarantine)
+			fmt.Printf("No quarantine entry found for %s.\n", display(unquarantine))
 		}
 		return 0
 	}
 
-	records := store.ListRollbacks()
-	ds, _ := store.LoadDaemonState()
-	quarantined := ds.ActiveQuarantined(now)
+	// Keep selection and restore under the same lock. An upgrade can otherwise
+	// finish between reading --last and applying the selected snapshot.
+	listMode = listMode || (!lastMode && targetPkg == "")
+	if !listMode && !fl.dryRun {
+		release, err := acquireExecLock(store)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "macup rollback:", err)
+			return 1
+		}
+		defer release()
+	}
+	records, inventoryErr := store.LoadRollbacks()
+	if inventoryErr != nil && lastMode && !listMode {
+		fmt.Fprintln(os.Stderr, "macup rollback: cannot identify the latest snapshot. Review readable snapshots with 'macup rollback --list'.")
+		return 1
+	}
+	if inventoryErr != nil {
+		fmt.Fprintln(os.Stderr, "macup rollback: some snapshots could not be read")
+	}
 
 	// 3. Default / --list view.
-	if listMode || (!lastMode && targetPkg == "") {
+	if listMode {
+		ds, err := store.LoadDaemonState()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "macup rollback: cannot read quarantine state")
+			return 1
+		}
+		quarantined := ds.ActiveQuarantined(now)
 		if fl.jsonOut {
 			return printJSON(map[string]any{
 				"snapshots":   records,
@@ -152,14 +203,11 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 	// 4. Find target reversible snapshot (--last or <pkg>).
 	var target *state.RollbackRecord
 	for _, rec := range records {
-		if rec.Status != "active" && rec.Status != "intent" && rec.Status != "failed" {
+		if !rec.CanRestore() {
 			continue
 		}
-		if lastMode {
-			target = rec
-			break
-		}
-		if strings.EqualFold(rec.Name, targetPkg) {
+		if lastMode || strings.EqualFold(rec.Name, targetPkg) ||
+			(rec.Kind == "formula" && strings.EqualFold(automate.RollbackFormulaToken(rec.Name), targetPkg)) {
 			target = rec
 			break
 		}
@@ -173,8 +221,15 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 		return 1
 	}
 
+	if target.Kind == "formula" && automate.RollbackFormulaToken(target.Name) == "" {
+		fmt.Fprintln(os.Stderr, "macup rollback: invalid formula name in snapshot")
+		return 1
+	}
 	if fl.dryRun {
-		fmt.Printf("Would roll back %s %s (%s -> %s) offline.\n", target.Kind, target.Name, target.NewVer, target.OldVer)
+		if fl.jsonOut {
+			return printJSON(map[string]any{"dry_run": true, "snapshot": target})
+		}
+		fmt.Printf("Would roll back %s %s (%s -> %s) offline.\n", target.Kind, display(target.Name), display(target.NewVer), display(target.OldVer))
 		return 0
 	}
 
@@ -183,54 +238,27 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 		return 1
 	}
 
-	releaseLock, lockErr := acquireExecLock(store)
-	if lockErr != nil {
-		fmt.Fprintf(os.Stderr, "macup rollback %s: %v\n", target.Name, lockErr)
-		return 1
-	}
-	defer releaseLock()
-
-	var rbErr error
-	if target.Kind == "cask" {
-		rbErr = automate.RollbackCask(ctx, r, store, brew.Prefix, target.AppDir, target, force)
-	} else {
-		rbErr = automate.RollbackFormula(ctx, r, store, brew.Prefix, brew.Bin, target, !noPin)
-	}
-	if rbErr != nil {
-		fmt.Fprintf(os.Stderr, "macup rollback %s: %v\n", target.Name, rbErr)
+	tx := newCLITxManager(cfg, store, r, nil, brew, nil, false)
+	rbRes := tx.Rollback(ctx, automate.RollbackReq{
+		Record:         target,
+		ForceIfRunning: force,
+		PinFormula:     !noPin,
+		SnoozeCask:     true,
+	})
+	if rbRes.Err != nil {
+		fmt.Fprintf(os.Stderr, "macup rollback %s: %s\n", display(target.Name), display(rbRes.Err.Error()))
 		return 1
 	}
 
-	_ = store.InvalidatePlan()
-	snoozed := snoozeRolledBackCask(store, target)
-	if p, err := store.LoadPending(); err == nil && p != nil {
-		p.LastRollbackNote = fmt.Sprintf("%s restored to %s", target.Name, target.OldVer)
-		_ = store.SavePending(p)
-	}
 	if fl.jsonOut {
 		return printJSON(target)
 	}
-	fmt.Printf("%s Rolled back %s %s (%s -> %s) offline.\n", okMark, target.Kind, target.Name, target.NewVer, target.OldVer)
-	if snoozed {
-		fmt.Printf("  Snoozed %s %s so future runs skip this version (clear in macup report or rules.json).\n", target.Name, target.NewVer)
+	fmt.Printf("%s Rolled back %s %s (%s -> %s) offline.\n", okMark, target.Kind, display(target.Name), display(target.NewVer), display(target.OldVer))
+	if target.Error != "" {
+		fmt.Fprintln(os.Stderr, "macup rollback:", display(target.Error))
+	}
+	if rbRes.SnoozedCask {
+		fmt.Printf("  Snoozed %s %s so future runs skip this version (clear in macup report or rules.json).\n", display(target.Name), display(target.NewVer))
 	}
 	return 0
-}
-
-// snoozeRolledBackCask records an IgnoreVersion snooze for rec.NewVer on manual cask
-// rollback (mirroring `brew pin` for formulae) so the next run won't immediately re-upgrade.
-func snoozeRolledBackCask(store *state.Store, rec *state.RollbackRecord) bool {
-	if store == nil || rec == nil || rec.Kind != "cask" || strings.TrimSpace(rec.NewVer) == "" {
-		return false
-	}
-	rs, err := store.LoadRules()
-	if err != nil || rs == nil {
-		rs = state.NewRuleSet()
-	}
-	rs.SetSnooze(state.SnoozeRule{
-		Key:           state.RuleKey("cask", rec.Name),
-		IgnoreVersion: strings.TrimSpace(rec.NewVer),
-		CreatedAt:     time.Now(),
-	})
-	return store.SaveRules(rs) == nil
 }

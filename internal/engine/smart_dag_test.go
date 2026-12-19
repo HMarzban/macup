@@ -303,10 +303,10 @@ func TestRunCmdSmartTransientRetry(t *testing.T) {
 	retryBackoff = 5 * time.Millisecond
 	defer func() { retryBackoff = oldBackoff }()
 
-	if !IsTransientError("curl: (22) The requested URL returned error: 503 Service Unavailable", false) {
+	if !state.IsTransientError("curl: (22) The requested URL returned error: 503 Service Unavailable", false) {
 		t.Errorf("expected 503 to be transient")
 	}
-	if IsTransientError("Error: No available formula with the name 'nonexistent'", false) {
+	if state.IsTransientError("Error: No available formula with the name 'nonexistent'", false) {
 		t.Errorf("expected formula-not-found to be non-transient")
 	}
 

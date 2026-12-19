@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
@@ -44,7 +45,8 @@ func TestResolveAdoptAppDirPreservesCustomAndUserApplications(t *testing.T) {
 	writeMinimalTestBundle(t, plexPath, "Plex", "com.plexapp.plexmediaserver", "1.43.6")
 
 	// Bundle in ~/Applications (outside default /Applications) MUST pass --appdir=<userApps>.
-	resolved, flag := resolveAdoptAppDir("Plex Media Server", plexPath)
+	sys := automate.DefaultMacAppSystem(nil)
+	resolved, flag := sys.ResolveAdoptAppDir("Plex Media Server", plexPath)
 	if resolved != plexPath {
 		t.Fatalf("expected resolved %q, got %q", plexPath, resolved)
 	}
@@ -54,7 +56,7 @@ func TestResolveAdoptAppDirPreservesCustomAndUserApplications(t *testing.T) {
 
 	// When HOMEBREW_CASK_OPTS already points at userApps, --appdir flag is omitted.
 	t.Setenv("HOMEBREW_CASK_OPTS", "--appdir="+userApps)
-	_, flagDefault := resolveAdoptAppDir("Plex Media Server", plexPath)
+	_, flagDefault := sys.ResolveAdoptAppDir("Plex Media Server", plexPath)
 	if flagDefault != "" {
 		t.Fatalf("expected empty --appdir flag when already in HOMEBREW_CASK_OPTS appdir, got %q", flagDefault)
 	}
@@ -63,7 +65,7 @@ func TestResolveAdoptAppDirPreservesCustomAndUserApplications(t *testing.T) {
 	subDir := filepath.Join(userApps, "Utilities")
 	subApp := filepath.Join(subDir, "Helper.app")
 	writeMinimalTestBundle(t, subApp, "Helper", "com.example.helper", "1.0")
-	_, subFlag := resolveAdoptAppDir("Helper", subApp)
+	_, subFlag := sys.ResolveAdoptAppDir("Helper", subApp)
 	if subFlag != "--appdir="+subDir {
 		t.Fatalf("expected --appdir=%s for subfolder bundle, got %q", subDir, subFlag)
 	}
@@ -73,7 +75,7 @@ func TestQuitAppAndVerifyFailsClosedOnSquirrelAlternatePath(t *testing.T) {
 	tmp := evalTempDir(t)
 	discordApp := filepath.Join(tmp, "Discord.app")
 	writeMinimalTestBundle(t, discordApp, "Discord", "com.hnc.Discord", "0.0.424")
-	withStubAppOps(t, func(ops *appProcessOps) {
+	sys := newStubAppSystem(t, func(ops *stubAppOpts) {
 		ops.psComm = func(context.Context) (string, error) {
 			return "/Users/test/Library/Application Support/discord/app-0.0.424/Discord.app/Contents/MacOS/Discord\n", nil
 		}
@@ -82,7 +84,7 @@ func TestQuitAppAndVerifyFailsClosedOnSquirrelAlternatePath(t *testing.T) {
 		}
 	})
 	var buf bytes.Buffer
-	didQuit, exited, reason := quitAppAndVerify("Discord", discordApp, &buf)
+	didQuit, exited, reason := sys.QuitAndVerify(context.Background(), "Discord", discordApp, &buf)
 	if didQuit || exited {
 		t.Fatalf("expected fail-closed (didQuit=false, exited=false) for alternate-path Squirrel process, got didQuit=%v exited=%v reason=%q", didQuit, exited, reason)
 	}
@@ -153,7 +155,7 @@ func TestUpgradeManagedCaskUsesGreedyConfigCoWAndRollsBackCorruptUpgrade(t *test
 	cfg.GreedyCasks = "auto-updates"
 	cfg.Schedule.RollbackRetentionDays = 7
 
-	withStubAppOps(t, func(ops *appProcessOps) {
+	sys := newStubAppSystem(t, func(ops *stubAppOpts) {
 		ops.psComm = func(context.Context) (string, error) { return "", nil }
 		ops.psTable = func(context.Context) (string, error) { return "", nil }
 	})
@@ -163,6 +165,7 @@ func TestUpgradeManagedCaskUsesGreedyConfigCoWAndRollsBackCorruptUpgrade(t *test
 		cfg:        cfg,
 		store:      store,
 		execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
+		appSys:     sys,
 		brew:       &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix},
 		neutralDir: tmp,
 		env:        []string{"PATH=/usr/bin:/bin"},
@@ -226,7 +229,7 @@ func TestManualRollbackLocksAndAutoSnoozesCask(t *testing.T) {
 		t.Fatalf("expected cmdRollback to fail while macup.lock is held")
 	}
 	rbRes := &ui.RollbackExecResult{Record: rec}
-	rbCmd := &rollbackExecCmd{cfg: cfg, store: store, execRunner: execR, brew: brew, rec: rec, res: rbRes}
+	rbCmd := &rollbackExecCmd{execActionBase: execActionBase{cfg: cfg, store: store, execRunner: execR, brew: brew}, rec: rec, res: rbRes}
 	rbCmd.SetStdout(&bytes.Buffer{})
 	_ = rbCmd.Run()
 	if rbRes.Err == nil {
@@ -276,16 +279,19 @@ echo "Error: simulated download failure" >&2
 exit 1
 `)
 
-	withStubAppOps(t, func(ops *appProcessOps) {
+	sys := newStubAppSystem(t, func(ops *stubAppOpts) {
 		ops.psComm = func(context.Context) (string, error) { return "", nil }
 	})
 
 	res := &ui.MigrateExecResult{OldPkg: "old-shared", Replacement: "new-shared", Kind: "cask"}
 	cmd := &migrateExecCmd{
-		cfg:         cfg,
-		store:       store,
-		execRunner:  runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
-		brew:        &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix},
+		execActionBase: execActionBase{
+			cfg:        cfg,
+			store:      store,
+			execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
+			appSys:     sys,
+			brew:       &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix},
+		},
 		oldPkg:      "old-shared",
 		replacement: "new-shared",
 		pkgKind:     "cask",
@@ -343,27 +349,27 @@ func TestBuildRollbackHooksTrustTeamIDOverride(t *testing.T) {
 	}}
 
 	brew := &providers.BrewEnv{Bin: "/usr/bin/true", Prefix: brewPrefix}
-
-	// Default hook rejects TeamID change and rolls back.
-	phase = "before"
-	strict := buildRollbackHooksEx(cfg, store, fakeR, brew, nil, false)
-	if err := strict.Before(context.Background(), "cask", "vendorapp", "1.0.0", "2.0.0"); err != nil {
-		t.Fatal(err)
-	}
-	phase = "after"
-	if rb, _ := strict.After(context.Background(), "cask", "vendorapp", "1.0.0", "2.0.0", true); !rb {
-		t.Fatalf("expected strict rollback hook to roll back on TeamID mismatch")
+	flipPhaseExec := func(context.Context, []string, []string) (string, int, bool) {
+		phase = "after"
+		return "", 0, false
 	}
 
-	// Trust-transfer hook allows explicitly user-approved TeamID change!
+	// Default TxManager rejects TeamID change and rolls back.
 	phase = "before"
-	trust := buildRollbackHooksEx(cfg, store, fakeR, brew, nil, true)
-	if err := trust.Before(context.Background(), "cask", "vendorapp", "1.0.0", "2.0.0"); err != nil {
-		t.Fatal(err)
+	strict := newCLITxManager(cfg, store, fakeR, nil, brew, nil, false)
+	if res := strict.UpgradeCask(context.Background(), automate.CaskUpgradeReq{
+		Token: "vendorapp", OldVer: "1.0.0", NewVer: "2.0.0", BrewExec: flipPhaseExec,
+	}); !res.RolledBack || !res.TeamIDMismatch {
+		t.Fatalf("expected strict TxManager to roll back on TeamID mismatch, got %+v", res)
 	}
-	phase = "after"
-	if rb, note := trust.After(context.Background(), "cask", "vendorapp", "1.0.0", "2.0.0", true); rb {
-		t.Fatalf("expected trustTeamID hook to allow vendor transfer, but rolled back: %s", note)
+
+	// Trust-transfer TxManager allows explicitly user-approved TeamID change!
+	phase = "before"
+	trust := newCLITxManager(cfg, store, fakeR, nil, brew, nil, true)
+	if res := trust.UpgradeCask(context.Background(), automate.CaskUpgradeReq{
+		Token: "vendorapp", OldVer: "1.0.0", NewVer: "2.0.0", BrewExec: flipPhaseExec,
+	}); res.RolledBack || !res.Upgraded {
+		t.Fatalf("expected trustTeamID TxManager to allow vendor transfer, got %+v", res)
 	}
 }
 
@@ -394,7 +400,7 @@ func TestUpgradeManagedCaskPopulatesVersionsQuarantineAndEvictsStaged(t *testing
 	cfg := config.Default()
 	cfg.StateDir = tmp
 	cfg.Schedule.RollbackRetentionDays = 7
-	withStubAppOps(t, func(ops *appProcessOps) {
+	sys := newStubAppSystem(t, func(ops *stubAppOpts) {
 		ops.psComm = func(context.Context) (string, error) { return "", nil }
 		ops.psTable = func(context.Context) (string, error) { return "", nil }
 	})
@@ -404,6 +410,7 @@ func TestUpgradeManagedCaskPopulatesVersionsQuarantineAndEvictsStaged(t *testing
 		cfg:        cfg,
 		store:      store,
 		execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
+		appSys:     sys,
 		brew:       &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix},
 		neutralDir: tmp,
 		env:        []string{"PATH=/usr/bin:/bin"},
@@ -504,16 +511,19 @@ func TestMigrateSameAppRestoresOnPartialUninstallFailure(t *testing.T) {
 
 	// Uninstall deletes appPath, then fails on a later uninstall stanza!
 	brewBin, _ := writeFakeBrew(t, `rm -rf "`+appPath+`"; echo "Error: uninstall script failed" >&2; exit 1`)
-	withStubAppOps(t, func(ops *appProcessOps) {
+	sys := newStubAppSystem(t, func(ops *stubAppOpts) {
 		ops.psComm = func(context.Context) (string, error) { return "", nil }
 	})
 
 	res := &ui.MigrateExecResult{OldPkg: "old-partial", Replacement: "new-partial", Kind: "cask"}
 	cmd := &migrateExecCmd{
-		cfg:         cfg,
-		store:       store,
-		execRunner:  runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
-		brew:        &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix},
+		execActionBase: execActionBase{
+			cfg:        cfg,
+			store:      store,
+			execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
+			appSys:     sys,
+			brew:       &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix},
+		},
 		oldPkg:      "old-partial",
 		replacement: "new-partial",
 		pkgKind:     "cask",
@@ -580,7 +590,7 @@ func TestAdoptSingleCaskRefusesMismatchedIdentityBeforeQuitting(t *testing.T) {
 	}
 
 	termCalled := false
-	withStubAppOps(t, func(ops *appProcessOps) {
+	sys := newStubAppSystem(t, func(ops *stubAppOpts) {
 		ops.signalTerm = func(int) error {
 			termCalled = true
 			return nil
@@ -591,11 +601,12 @@ func TestAdoptSingleCaskRefusesMismatchedIdentityBeforeQuitting(t *testing.T) {
 	var out bytes.Buffer
 	outcome := adoptSingleCask(adoptCaskParams{
 		brew:        &providers.BrewEnv{Bin: "/nonexistent/brew", Prefix: tmp},
+		appSys:      sys,
 		catalog:     cat,
 		target:      ui.AdoptTarget{AppName: "Telegram", Cask: "telegram", Path: tgPath, Outdated: true},
 		forceAll:    true,
 		quitOpen:    true,
-		runningApps: map[string]bool{"telegram": true},
+		runningApps: automate.NewRunningSet("Telegram"),
 		out:         &out,
 	})
 	if outcome.Status != ui.AdoptStatusFailed || !strings.Contains(outcome.Reason, "com.tdesktop.Telegram") {
@@ -609,6 +620,7 @@ func TestAdoptSingleCaskRefusesMismatchedIdentityBeforeQuitting(t *testing.T) {
 	out.Reset()
 	outcome2 := adoptSingleCask(adoptCaskParams{
 		brew:    &providers.BrewEnv{Bin: "/nonexistent/brew", Prefix: tmp},
+		appSys:  sys,
 		catalog: cat,
 		target:  ui.AdoptTarget{AppName: "Telegram", Cask: "telegram-desktop", Path: tgPath},
 		out:     &out,
@@ -635,8 +647,8 @@ func TestCollectCachedTargetsTrimsAppSuffixAndPreventsDoubleApp(t *testing.T) {
 	if len(targets) != 1 || targets[0].AppName != "Notion" {
 		t.Fatalf("expected staged AppName trimmed to %q (no .app suffix), got %+v", "Notion", targets)
 	}
-	if trimAppSuffix("Notion.app") != "Notion" || trimAppSuffix("Notion.APP") != "Notion" || trimAppSuffix("Notion") != "Notion" {
-		t.Fatalf("trimAppSuffix failed on standard inputs")
+	if automate.TrimAppSuffix("Notion.app") != "Notion" || automate.TrimAppSuffix("Notion.APP") != "Notion" || automate.TrimAppSuffix("Notion") != "Notion" {
+		t.Fatalf("TrimAppSuffix failed on standard inputs")
 	}
 }
 

@@ -10,13 +10,14 @@ import (
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestSettingsCLIAndSaveAppSettings(t *testing.T) {
 	origPrefs := ui.ActiveUIPrefs()
 	t.Cleanup(func() { ui.SetUIPrefs(origPrefs) })
 
-	dir := t.TempDir()
+	dir := isolatedCLIHome(t)
 	cfgPath := filepath.Join(dir, "config.toml")
 	t.Setenv("MACUP_CONFIG", cfgPath)
 
@@ -101,6 +102,56 @@ func TestSettingsCLIAndSaveAppSettings(t *testing.T) {
 	}
 }
 
+func TestReportRuleEditsAcrossSessions(t *testing.T) {
+	store := state.NewStore(t.TempDir(), t.TempDir(), 5, 5)
+	var actions ui.ReportActions
+	wireAutopilotReportActions(&actions, nil, store, nil, nil, nil)
+	openReport := func() tea.Model {
+		rec := &state.RunRecord{Steps: []state.StepRecord{{
+			ID: "brew-upgrade", Status: state.StatusWarn,
+			DeferredCasks: []state.DeferredCask{{Cask: "slack", Kind: "cask", Old: "1", New: "2"}},
+		}}}
+		m := ui.NewReportModel(rec, ui.NewThemeWithIcons(ui.ModeASCII, ui.IconASCII), 120, 36, actions)
+		report, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+		return report
+	}
+	first, second := openReport(), openReport()
+	cycle := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}}
+	lock, err := store.AcquireLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _ = first.Update(cycle)
+	lock.Release()
+	if _, err := os.Stat(store.RulesPath()); !os.IsNotExist(err) {
+		t.Fatalf("report wrote through active run lock: %v", err)
+	}
+
+	// A rollback and another policy edit landed while both reports were open.
+	other := state.NewRuleSet()
+	other.SetSnooze(state.SnoozeRule{Key: "cask:broken", IgnoreVersion: "2"})
+	other.SetPolicy("formula:jq", state.PolicyManualOnly)
+	if err := store.SaveRules(other); err != nil {
+		t.Fatal(err)
+	}
+	first, _ = first.Update(cycle)
+	got := actions.LoadRules()
+	if got.PolicyFor("cask:slack") != state.PolicyAlwaysAuto || got.PolicyFor("formula:jq") != state.PolicyManualOnly ||
+		!got.IsSnoozed("cask:broken", "2", time.Now()) {
+		t.Fatalf("retry skipped a cycle or lost an unrelated rule: %+v", got)
+	}
+	// A stale cycle from default must not overwrite the first report's manual-only choice.
+	_, _ = first.Update(cycle)
+	second, _ = second.Update(cycle)
+	if got := actions.LoadRules().PolicyFor("cask:slack"); got != state.PolicyManualOnly {
+		t.Fatalf("stale policy edit won: %s", got)
+	}
+	_, _ = second.Update(cycle)
+	if got := actions.LoadRules().PolicyFor("cask:slack"); got != state.PolicyDefault {
+		t.Fatalf("conflicting report did not reload current policy: %s", got)
+	}
+}
+
 func TestAutopilotReportActionsPersistence(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.toml")
@@ -152,14 +203,15 @@ func TestAutopilotReportActionsPersistence(t *testing.T) {
 		t.Fatalf("expected docker in ignore_casks, got %v", reloaded.IgnoreCasks)
 	}
 
-	// SaveRules persists rules.json AND syncs pending.json SnoozedCount!
-	rs := actions.LoadRules()
-	rs.SetSnooze(state.SnoozeRule{Key: "formula:jq", Until: now.Add(7 * 24 * time.Hour)})
-	if err := actions.SaveRules(rs); err != nil {
-		t.Fatalf("SaveRules failed: %v", err)
+	// Rule edits also sync the pending status.
+	if err := actions.UpdateRules(func(rs *state.RuleSet) error {
+		rs.SetSnooze(state.SnoozeRule{Key: "formula:jq", Until: now.Add(7 * 24 * time.Hour)})
+		return nil
+	}); err != nil {
+		t.Fatalf("UpdateRules failed: %v", err)
 	}
 	if p, _ := store.LoadPending(); p == nil || p.SnoozedCount != 1 {
-		t.Fatalf("expected pending.json SnoozedCount=1 after SaveRules, got %+v", p)
+		t.Fatalf("expected pending.json SnoozedCount=1 after UpdateRules, got %+v", p)
 	}
 
 	// ClearQuarantine normalizes keys (e.g. mixed case) and removes formula:gh from daemon state.

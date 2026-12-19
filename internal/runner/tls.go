@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/HMarzban/macup/internal/state"
 )
 
 const maxCorpCABytes = 4 << 20 // 4 MiB cap on corporate CA bundle files
@@ -70,37 +72,6 @@ func isLoopbackHostName(host string) bool {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
-// IsPublicIP reports whether ip is a globally routable public unicast IP address.
-// It rejects loopback, private RFC1918/ULA, link-local, multicast, unspecified,
-// CGNAT (100.64.0.0/10), 0.0.0.0/8, 192.0.0.0/24, 198.18.0.0/15, reserved 240.0.0.0/4,
-// and IPv4-mapped IPv6 addresses resolving to any non-public IPv4 range.
-func IsPublicIP(ip net.IP) bool {
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return false
-	}
-	addr = addr.Unmap()
-	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
-		return false
-	}
-	if addr.Is4() {
-		v4 := addr.As4()
-		switch {
-		case v4[0] == 0: // 0.0.0.0/8 ("this" network)
-			return false
-		case v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127: // 100.64.0.0/10 (RFC 6598 CGNAT)
-			return false
-		case v4[0] == 192 && v4[1] == 0 && v4[2] == 0: // 192.0.0.0/24 (IETF protocol assignments)
-			return false
-		case v4[0] == 198 && (v4[1] == 18 || v4[1] == 19): // 198.18.0.0/15 (benchmarking)
-			return false
-		case v4[0] >= 240: // 240.0.0.0/4 (reserved / broadcast)
-			return false
-		}
-	}
-	return true
-}
-
 // isMetadataOrNonRoutableIP rejects link-local/cloud metadata (169.254.0.0/16, fe80::/10),
 // unspecified (0.0.0.0/8, ::), broadcast, and multicast addresses even when using a corporate proxy.
 func isMetadataOrNonRoutableIP(ip net.IP) bool {
@@ -113,59 +84,6 @@ func isMetadataOrNonRoutableIP(ip net.IP) bool {
 		return true
 	}
 	return addr.Is4() && addr.As4()[0] == 0
-}
-
-// ValidateExternalURL enforces HTTPS-only external targets (optionally permitting HTTP/HTTPS
-// loopback targets when allowLoopback is true), rejecting credentials, internal hostnames,
-// and non-public literal IP addresses.
-func ValidateExternalURL(rawURL string, allowLoopback bool) (*url.URL, error) {
-	rawURL = strings.TrimSpace(rawURL)
-	if rawURL == "" {
-		return nil, fmt.Errorf("empty URL")
-	}
-	for _, r := range rawURL {
-		if r < 0x20 || r == 0x7f || r == ' ' {
-			return nil, fmt.Errorf("control character or space in URL")
-		}
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return nil, err
-	}
-	if u.User != nil {
-		return nil, fmt.Errorf("userinfo not allowed in URL")
-	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if host == "" {
-		return nil, fmt.Errorf("missing host in URL")
-	}
-	if strings.Contains(host, "%") {
-		return nil, fmt.Errorf("zone-scoped host not allowed")
-	}
-	isLoopbackHost := isLoopbackHostName(host)
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "https" && !(scheme == "http" && allowLoopback && isLoopbackHost) {
-		return nil, fmt.Errorf("URL must use https:// (got %q)", u.Scheme)
-	}
-	if host == "localhost" {
-		if !allowLoopback {
-			return nil, fmt.Errorf("internal hostname %q rejected", host)
-		}
-		return u, nil
-	}
-	if strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
-		return nil, fmt.Errorf("internal hostname %q rejected", host)
-	}
-	if addr, err := netip.ParseAddr(host); err == nil {
-		addr = addr.Unmap()
-		if allowLoopback && addr.IsLoopback() {
-			return u, nil
-		}
-		if !IsPublicIP(addr.AsSlice()) {
-			return nil, fmt.Errorf("non-public IP %q rejected", host)
-		}
-	}
-	return u, nil
 }
 
 // ParseProxyEnvForURL resolves the proxy URL for target dynamically from process
@@ -303,7 +221,7 @@ func (rt *proxyAwareRoundTripper) RoundTrip(req *http.Request) (*http.Response, 
 	if req == nil || req.URL == nil {
 		return nil, fmt.Errorf("nil request or URL")
 	}
-	if _, err := ValidateExternalURL(req.URL.String(), rt.allowLoopback); err != nil {
+	if _, err := state.ValidateExternalURL(req.URL.String(), rt.allowLoopback); err != nil {
 		return nil, err
 	}
 	proxyURL, err := ParseProxyEnvForURL(req.URL)
@@ -382,7 +300,7 @@ func NewProxyAwareHTTPClient(opts ProxySafeClientOptions) *http.Client {
 						validIPs = append(validIPs, ip.IP)
 						continue
 					}
-					if !IsPublicIP(ip.IP) {
+					if !state.IsPublicIP(ip.IP) {
 						return nil, fmt.Errorf("blocked non-public destination IP %s for %s", ip.IP, host)
 					}
 					validIPs = append(validIPs, ip.IP)
@@ -418,7 +336,7 @@ func NewProxyAwareHTTPClient(opts ProxySafeClientOptions) *http.Client {
 			if len(via) > maxRedir {
 				return fmt.Errorf("stopped after %d redirects", maxRedir)
 			}
-			if _, err := ValidateExternalURL(req.URL.String(), opts.AllowLoopbackTarget); err != nil {
+			if _, err := state.ValidateExternalURL(req.URL.String(), opts.AllowLoopbackTarget); err != nil {
 				return fmt.Errorf("blocked redirect: %w", err)
 			}
 			return nil

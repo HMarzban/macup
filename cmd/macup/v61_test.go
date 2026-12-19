@@ -13,6 +13,7 @@ import (
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 	"github.com/HMarzban/macup/internal/ui"
 )
 
@@ -46,7 +47,7 @@ func TestV61StatusJSONSchemaV2AndExitCodeCheck(t *testing.T) {
 		t.Fatalf("expected cmdStatus exit 0, got %d", code)
 	}
 
-	var payload map[string]interface{}
+	var payload map[string]any
 	if err := json.Unmarshal([]byte(out), &payload); err != nil {
 		t.Fatalf("cmdStatus --json produced invalid JSON: %v\n%s", err, out)
 	}
@@ -100,7 +101,7 @@ func TestV61StatusJSONSchemaV2AndExitCodeCheck(t *testing.T) {
 			},
 		},
 	}
-	dp := buildPendingFromRun(dryBrewRec, "check")
+	dp := triage.FromRun(dryBrewRec, nil, time.Now()).ToPendingStatus(triage.PendingOpts{Mode: "check"})
 	if dp.TotalPending != 2 || len(dp.OutdatedFormulae) != 1 || len(dp.OutdatedCasks) != 1 {
 		t.Fatalf("expected dry-run buildPendingFromRun to keep 1 formula + 1 cask and drop blocked/snoozed, got %+v", dp)
 	}
@@ -130,9 +131,8 @@ func TestV61StatusJSONSchemaV2AndExitCodeCheck(t *testing.T) {
 		t.Fatalf("expected empty status --json to emit `\"items\": []`, got:\n%s", emptyOut)
 	}
 
-	// Advisory regression #3: brewShortToken handles tapped formulae cleanly!
-	if got := brewShortToken("supabase/tap/supabase"); got != "supabase" {
-		t.Fatalf("expected brewShortToken -> supabase, got %q", got)
+	if got := automate.BrewShortToken("supabase/tap/supabase"); got != "supabase" {
+		t.Fatalf("expected BrewShortToken -> supabase, got %q", got)
 	}
 }
 

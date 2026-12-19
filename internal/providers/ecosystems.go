@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/runner"
@@ -281,7 +282,7 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 				if res.ExitCode == 0 {
 					sc.OK("GitHub CLI extensions upgraded")
 					sc.SetHeadline("extensions current")
-				} else if matched, sum, fix := ClassifyGitHubAuthError(res.Output); matched {
+				} else if matched, sum, fix := automate.ClassifyGitHubAuthError(res.Output); matched {
 					sc.Warn("gh extension upgrade failed: " + sum)
 					sc.AddFix(fix)
 				} else {

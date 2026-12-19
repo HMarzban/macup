@@ -124,10 +124,10 @@ func TestParseExpensiveNetworkIdleAndBuilds(t *testing.T) {
 		t.Errorf("expected normal Wi-Fi false")
 	}
 
-	if !ParseScutilNWI("en0 : flags : 0x5 (IPv4,DNS)\n reach : 0x2 (Reachable)\n") {
+	if !runner.ParseScutilNWI("en0 : flags : 0x5 (IPv4,DNS)\n reach : 0x2 (Reachable)\n") {
 		t.Errorf("expected scutil --nwi reachable+DNS -> true")
 	}
-	if ParseScutilNWI("REACH : flags 0x0 (Not Reachable)\n") {
+	if runner.ParseScutilNWI("REACH : flags 0x0 (Not Reachable)\n") {
 		t.Errorf("expected scutil --nwi not reachable -> false")
 	}
 
@@ -148,9 +148,9 @@ func TestParseExpensiveNetworkIdleAndBuilds(t *testing.T) {
 	if b := DetectActiveBuild(psOut); b != "cargo" {
 		t.Errorf("DetectActiveBuild = %q, want cargo", b)
 	}
-	apps := ParseRunningAppNames(psOut)
-	if !apps["cursor.app"] || !apps["zoom.us.app"] {
-		t.Errorf("ParseRunningAppNames missing apps: %+v", apps)
+	apps := ParseRunningApps(psOut)
+	if !apps.IsRunning("Cursor.app") || !apps.IsRunning("zoom.us") {
+		t.Errorf("ParseRunningApps missing apps: %+v", apps)
 	}
 }
 
@@ -275,6 +275,12 @@ func TestEvaluateGuardsFromContextAllCases(t *testing.T) {
 	justWoke.SinceWakeSec = 25
 	if res = EvaluateGuardsFromContext(baseSC, justWoke); res.Allowed || !strings.Contains(res.Reason, "woke") {
 		t.Errorf("expected 90s wake grace block, got %+v", res)
+	}
+
+	unknownDisk := cleanCtx
+	unknownDisk.FreeDiskKiB, unknownDisk.FreeDiskGB = 0, 0
+	if got := EvaluateGuardsFromContext(baseSC, unknownDisk); got.Allowed || got.ApplyAllowed || !strings.Contains(got.Reason, "disk") {
+		t.Fatalf("empty or unknown disk must block background work: %+v", got)
 	}
 
 	// Low disk headroom (<5 GB).
@@ -414,14 +420,13 @@ func TestProbeBrewHTTPSCaptivePortalVariantsAndCorporateCA(t *testing.T) {
 }
 
 func TestScutilDelegationHasActiveRouteAndProbeNetworkHealth(t *testing.T) {
-	// ParseScutilNWI delegates to runner.ParseScutilNWI (Hotspot, VPN utun, Intervention Required).
-	if !ParseScutilNWI("en0 : flags : 0x5 (IPv4,DNS)\n reach : 0x3 (Reachable,Transient Connection)\n") {
+	if !runner.ParseScutilNWI("en0 : flags : 0x5 (IPv4,DNS)\n reach : 0x3 (Reachable,Transient Connection)\n") {
 		t.Errorf("expected Personal Hotspot Transient Connection -> true")
 	}
-	if !ParseScutilNWI("utun4 : flags : 0x5 (IPv4,DNS)\n reach : 0x20002 (Reachable,Directly Reachable Address)\n") {
+	if !runner.ParseScutilNWI("utun4 : flags : 0x5 (IPv4,DNS)\n reach : 0x20002 (Reachable,Directly Reachable Address)\n") {
 		t.Errorf("expected VPN utun Directly Reachable Address -> true")
 	}
-	if ParseScutilNWI("en0 : flags : 0x5 (IPv4,DNS)\n reach : 0x12 (Reachable,Intervention Required)\n") {
+	if runner.ParseScutilNWI("en0 : flags : 0x5 (IPv4,DNS)\n reach : 0x12 (Reachable,Intervention Required)\n") {
 		t.Errorf("expected Intervention Required -> false")
 	}
 
