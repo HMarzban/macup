@@ -16,6 +16,7 @@ on:
       - "internal/**"
       - "go.mod"
       - "go.sum"
+      - ".github/workflows/codeql.yml"
   schedule:
     - cron: "15 2 * * 1"
   workflow_dispatch:
@@ -26,6 +27,11 @@ jobs:
   analyze:
     name: Analyze (Go)
     runs-on: ubuntu-latest
+    # Both the build and the extractor need Darwin's syscall definitions.
+    env:
+      GOTOOLCHAIN: local
+      GOOS: darwin
+      CGO_ENABLED: "0"
     permissions:
       actions: read
       contents: read
@@ -36,13 +42,21 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26.x"
+          check-latest: true
+          cache: false
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # codeql-bundle-v2.27.6
         with:
           languages: go
+          build-mode: manual
 
-      - name: Autobuild
-        uses: github/codeql-action/autobuild@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # codeql-bundle-v2.27.6
+      - name: Build macOS packages for analysis
+        run: go build ./...
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # codeql-bundle-v2.27.6

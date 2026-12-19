@@ -49,6 +49,12 @@ jobs:
           go test -race -count=1 ./...
           mkdir -p completions
           CGO_ENABLED=0 go build -trimpath -o "${RUNNER_TEMP}/macup-gen" ./cmd/macup
+          # GoReleaser overrides the version, so check a plain source build first.
+          source_version="$("${RUNNER_TEMP}/macup-gen" --version)"
+          if [ "$source_version" != "macup ${GITHUB_REF_NAME#v}" ]; then
+            echo "::error::Source reports '$source_version' but the release tag is '$GITHUB_REF_NAME'. Check internal/config/config.go before tagging."
+            exit 1
+          fi
           "${RUNNER_TEMP}/macup-gen" completion zsh > completions/macup.zsh
           "${RUNNER_TEMP}/macup-gen" completion bash > completions/macup.bash
           "${RUNNER_TEMP}/macup-gen" completion fish > completions/macup.fish
@@ -58,7 +64,8 @@ jobs:
         with:
           distribution: goreleaser
           version: "v2.20.3"
-          args: release --clean
+          # The universal binary uses the order in which target builds finish.
+          args: release --clean --parallelism 1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
