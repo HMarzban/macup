@@ -2284,7 +2284,12 @@ dialog.release-dialog[open]:where(:not([data-closing]))::backdrop {
 
   .rel-stats { padding: 9px 0; }
   .rel-stat { padding: 0 9px; }
-  .rel-stat__val { font-size: 0.80rem; }
+  .rel-stat__val {
+    font-size: clamp(0.68rem, 3.1vw, 0.80rem);
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .rel-stat__label { font-size: 0.67rem; }
   .rel-tab { font-size: 0.72rem; padding: 6px 4px; gap: 4px; }
   .rel-action-row { flex-direction: column; align-items: stretch; gap: 8px; }
@@ -2294,7 +2299,7 @@ dialog.release-dialog[open]:where(:not([data-closing]))::backdrop {
 
 @media (max-width: 420px) {
   .rel-tab__icon { display: none; }
-  .rel-tab { font-size: 0.70rem; padding: 6px 2px; }
+  .rel-tab { font-size: clamp(0.64rem, 2.9vw, 0.70rem); padding: 6px 2px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

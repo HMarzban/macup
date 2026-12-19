@@ -98,7 +98,7 @@ const SHELL_SUBS = new Set([
   'audit', 'adopt', 'pin', 'unpin', 'diff', 'snapshot', 'report', 'status',
   'settings', 'icons', 'doctor', 'config', 'touchid', 'completion', 'init',
   'clone', 'test', 'run', 'pause', 'resume', 'run-now', 'uninstall', 'edit',
-  'show', 'list', 'preview', 'setup', 'history', 'providers', 'g', 'use', 'plan', 'menubar', 'fleet', 'summary',
+  'show', 'list', 'preview', 'setup', 'history', 'providers', 'notify', 'open', 'g', 'use', 'plan', 'menubar', 'fleet', 'summary',
 ]);
 
 function makeTok(cls, text) {

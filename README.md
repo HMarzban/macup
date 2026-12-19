@@ -211,7 +211,7 @@ Browse all 27 commands, flags, and TUI shortcuts in the [CLI Reference](https://
 
 Full guides, searchable CLI tables, and `config.toml` examples live at **[hmarzban.github.io/macup/docs/](https://hmarzban.github.io/macup/docs/)**:
 
-- **[Quickstart & Installation](https://hmarzban.github.io/macup/docs/#quickstart)** — Homebrew, Go 1.26+, source builds, completions, and Touch ID `sudo`
+- **[Quickstart & Installation](https://hmarzban.github.io/macup/docs/#quickstart)** — Homebrew, aqua/mise, Go 1.26+, source builds, completions, and Touch ID `sudo`
 - **[Autopilot & Background Guards](https://hmarzban.github.io/macup/docs/#autopilot)** — `prefetch` vs `smart-apply`, quiet hours, and macOS guard thresholds
 - **[Offline Rollback & Quarantine](https://hmarzban.github.io/macup/docs/#rollback)** — Cellar kegs, APFS CoW `.app` restores, and health/signing gates
 - **[Prompts, Menu Bar & Webhooks](https://hmarzban.github.io/macup/docs/#integrations)** — Starship, Zsh, [SwiftBar / SketchyBar / Raycast](docs/integrations/), and Slack/Discord/ntfy/Pushover

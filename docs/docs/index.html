@@ -389,7 +389,7 @@ make install</code></pre>
           <div class="doc-disclosures">
             <details class="doc-disclosure">
               <summary>
-                <span>Requirements, Touch ID &amp; upgrading from v6.0</span>
+                <span>Requirements, Touch ID &amp; upgrading from v6.2</span>
                 <span class="doc-disclosure__meta">
                   <span class="doc-disclosure__match" hidden></span>
                   <svg class="doc-disclosure__chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
@@ -398,7 +398,7 @@ make install</code></pre>
               <div class="doc-disclosure__body">
                 <ul class="doc-bullets">
                   <li><strong>Platform:</strong> macOS on Apple Silicon (<code>arm64</code>) or Intel (<code>x86_64</code>). Opt-in Touch ID for <code>sudo</code> (<code>macup touchid --enable</code>) requires <strong>macOS 14 Sonoma+</strong> and always keeps password fallback.</li>
-                  <li><strong>Upgrading existing installs:</strong> Run <code>macup</code> or <code>brew upgrade --cask macup</code>. All existing configs, rules, and schedules upgrade seamlessly with zero breaking changes.</li>
+                  <li><strong>Upgrading from v6.2:</strong> Run <code>macup</code> or <code>brew upgrade --cask macup</code>. Existing configuration, schedules, snoozes, and quarantine records carry over unchanged. Run <code>macup check</code> once to refresh cached results before using <code>macup plan</code> or collecting a fleet report, and check <code>macup rollback --list</code> after an interrupted upgrade. For safety, <code>macup</code> requires its state directory (<code>~/.local/share/macup</code>) to be a real directory rather than a symlink.</li>
                   <li><strong>Source builds on Apple Silicon:</strong> Always use <code>make install</code> rather than overwriting <code>~/.local/bin/macup</code> in place so macOS code-signature caching stays healthy.</li>
                 </ul>
               </div>

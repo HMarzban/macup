@@ -1,6 +1,6 @@
 # `macup` Menu Bar & Launcher Integrations
 
-`macup status --json` and `macup status --prompt` use cached results. Neither command scans for updates or needs a background process.
+`macup status --json` and `macup status --prompt` use cached results. Neither command scans for updates or needs a background process. If you prefer a built-in option without installing a bar plugin, run `macup menubar` in a macOS desktop session to read cached status every minute without adding a login item.
 
 Use these lightweight scripts to add `macup` to your macOS menu bar or launcher without running an always-on Electron/Swift daemon. All scripts resolve Homebrew, Workbrew, and Go `PATH` locations automatically, prefer `jq` when installed, and fall back to built-in macOS JXA (`/usr/bin/osascript -l JavaScript`) so they never trigger an Xcode Command Line Tools popup.
 
