@@ -124,10 +124,10 @@ func TestParseExpensiveNetworkIdleAndBuilds(t *testing.T) {
 		t.Errorf("expected normal Wi-Fi false")
 	}
 
-	if !ParseScutilNWI("en0 : flags : 0x5 (IPv4,DNS)\n reach : 0x2 (Reachable)\n") {
+	if !runner.ParseScutilNWI("en0 : flags : 0x5 (IPv4,DNS)\n reach : 0x2 (Reachable)\n") {
 		t.Errorf("expected scutil --nwi reachable+DNS -> true")
 	}
-	if ParseScutilNWI("REACH : flags 0x0 (Not Reachable)\n") {
+	if runner.ParseScutilNWI("REACH : flags 0x0 (Not Reachable)\n") {
 		t.Errorf("expected scutil --nwi not reachable -> false")
 	}
 
@@ -420,14 +420,13 @@ func TestProbeBrewHTTPSCaptivePortalVariantsAndCorporateCA(t *testing.T) {
 }
 
 func TestScutilDelegationHasActiveRouteAndProbeNetworkHealth(t *testing.T) {
-	// ParseScutilNWI delegates to runner.ParseScutilNWI (Hotspot, VPN utun, Intervention Required).
-	if !ParseScutilNWI("en0 : flags : 0x5 (IPv4,DNS)\n reach : 0x3 (Reachable,Transient Connection)\n") {
+	if !runner.ParseScutilNWI("en0 : flags : 0x5 (IPv4,DNS)\n reach : 0x3 (Reachable,Transient Connection)\n") {
 		t.Errorf("expected Personal Hotspot Transient Connection -> true")
 	}
-	if !ParseScutilNWI("utun4 : flags : 0x5 (IPv4,DNS)\n reach : 0x20002 (Reachable,Directly Reachable Address)\n") {
+	if !runner.ParseScutilNWI("utun4 : flags : 0x5 (IPv4,DNS)\n reach : 0x20002 (Reachable,Directly Reachable Address)\n") {
 		t.Errorf("expected VPN utun Directly Reachable Address -> true")
 	}
-	if ParseScutilNWI("en0 : flags : 0x5 (IPv4,DNS)\n reach : 0x12 (Reachable,Intervention Required)\n") {
+	if runner.ParseScutilNWI("en0 : flags : 0x5 (IPv4,DNS)\n reach : 0x12 (Reachable,Intervention Required)\n") {
 		t.Errorf("expected Intervention Required -> false")
 	}
 

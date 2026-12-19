@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/state"
@@ -13,20 +14,20 @@ import (
 
 func TestV61MinMacOSExtractionAndComparison(t *testing.T) {
 	// Symbol codenames (including macOS 15 -> 26 Tahoe -> 27 Golden Gate jump)
-	ver, name := extractMinMacOS(map[string]interface{}{":macos": ":sequoia"})
+	ver, name := extractMinMacOS(map[string]any{":macos": ":sequoia"})
 	if ver != "15" || name != "Sequoia" {
 		t.Fatalf("expected (15, Sequoia), got (%q, %q)", ver, name)
 	}
-	ver, name = extractMinMacOS(map[string]interface{}{":macos": ":tahoe"})
+	ver, name = extractMinMacOS(map[string]any{":macos": ":tahoe"})
 	if ver != "26" || name != "Tahoe" {
 		t.Fatalf("expected (26, Tahoe), got (%q, %q)", ver, name)
 	}
-	ver, name = extractMinMacOS(map[string]interface{}{":macos": ":golden_gate"})
+	ver, name = extractMinMacOS(map[string]any{":macos": ":golden_gate"})
 	if ver != "27" || name != "Golden Gate" {
 		t.Fatalf("expected (27, Golden Gate), got (%q, %q)", ver, name)
 	}
 	// List of supported releases (lowest wins)
-	ver, name = extractMinMacOS(map[string]interface{}{":macos": []interface{}{":sonoma", ":sequoia"}})
+	ver, name = extractMinMacOS(map[string]any{":macos": []any{":sonoma", ":sequoia"}})
 	if ver != "14" || name != "Sonoma" {
 		t.Fatalf("expected (14, Sonoma), got (%q, %q)", ver, name)
 	}
@@ -59,24 +60,24 @@ func TestV61BrewErrorTriageAndGreedyDefault(t *testing.T) {
 		t.Fatalf("expected none -> empty flag, got %q", got)
 	}
 
-	tri := ClassifyBrewError("docker", "cask", "Error: SHA256 mismatch\nExpected: aaa\nActual: bbb", 1)
+	tri := automate.ClassifyBrewError("docker", "cask", "Error: SHA256 mismatch\nExpected: aaa\nActual: bbb", 1)
 	if tri.Tag != "sha256!" || !strings.Contains(strings.ToLower(tri.Summary), "sha256") {
 		t.Fatalf("expected sha256! triage, got %+v", tri)
 	}
-	tri = ClassifyBrewError("figma", "cask", "curl: (22) The requested URL returned error: 403 Forbidden (cf-ray: xyz)", 1)
+	tri = automate.ClassifyBrewError("figma", "cask", "curl: (22) The requested URL returned error: 403 Forbidden (cf-ray: xyz)", 1)
 	if tri.Tag != "http 403" || tri.FixHint != "brew upgrade --cask figma" {
 		t.Fatalf("expected http 403 cask triage, got %+v", tri)
 	}
 	// cloudflared formula failure without 403/challenge MUST NOT false-positive as Cloudflare 403!
-	tri = ClassifyBrewError("cloudflared", "formula", "Error: cloudflared: failed to build from source", 1)
+	tri = automate.ClassifyBrewError("cloudflared", "formula", "Error: cloudflared: failed to build from source", 1)
 	if tri.Tag != "" {
 		t.Fatalf("expected cloudflared non-403 failure NOT to trigger http 403, got %+v", tri)
 	}
-	tri = ClassifyBrewError("gh", "formula", "API rate limit exceeded — HTTP 403 bad credentials for api.github.com", 1)
+	tri = automate.ClassifyBrewError("gh", "formula", "API rate limit exceeded — HTTP 403 bad credentials for api.github.com", 1)
 	if tri.Tag != "github-403" {
 		t.Fatalf("expected github-403 triage, got %+v", tri)
 	}
-	tri = ClassifyBrewError("node", "formula", "curl: (28) Operation timed out connecting to ghcr.io", 1)
+	tri = automate.ClassifyBrewError("node", "formula", "curl: (28) Operation timed out connecting to ghcr.io", 1)
 	if tri.Tag != "ghcr-timeout" {
 		t.Fatalf("expected ghcr-timeout triage, got %+v", tri)
 	}

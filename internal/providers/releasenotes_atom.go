@@ -14,6 +14,26 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 )
 
+func atomAlternateLinkURL(attrs []xml.Attr) string {
+	var href, rel string
+	for _, a := range attrs {
+		switch strings.ToLower(a.Name.Local) {
+		case "href":
+			href = a.Value
+		case "rel":
+			rel = strings.ToLower(a.Value)
+		}
+	}
+	if (rel != "" && rel != "alternate") || href == "" {
+		return ""
+	}
+	safe, ok := state.ValidatePublicHTTPSURL(href)
+	if !ok {
+		return ""
+	}
+	return safe
+}
+
 // ParseGitHubAtom parses GitHub's Atom 1.0 releases feed with strict manual dec.Token() depth/token caps.
 func ParseGitHubAtom(xmlData []byte) []state.ReleaseEntry {
 	const (
@@ -69,19 +89,8 @@ func ParseGitHubAtom(xmlData []byte) []state.ReleaseEntry {
 				continue
 			}
 			if local == "link" {
-				var href, rel string
-				for _, a := range t.Attr {
-					switch strings.ToLower(a.Name.Local) {
-					case "href":
-						href = a.Value
-					case "rel":
-						rel = strings.ToLower(a.Value)
-					}
-				}
-				if (rel == "" || rel == "alternate") && href != "" {
-					if safe, ok := state.ValidatePublicHTTPSURL(href); ok {
-						cur.URL = safe
-					}
+				if u := atomAlternateLinkURL(t.Attr); u != "" {
+					cur.URL = u
 				}
 				continue
 			}

@@ -217,10 +217,8 @@ func IsCriticalRuntime(pkg string) bool {
 	if criticalRuntimeBases[low] {
 		return true
 	}
-	if base, _, ok := strings.Cut(low, "@"); ok && criticalRuntimeBases[base] {
-		return true
-	}
-	return false
+	base, _, ok := strings.Cut(low, "@")
+	return ok && criticalRuntimeBases[base]
 }
 
 // BrewImpact carries the classifier's facts alongside human-readable check details.

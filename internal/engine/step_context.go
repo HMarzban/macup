@@ -188,10 +188,10 @@ func (sc *StepContext) consumeNetErr() bool {
 
 func (sc *StepContext) problemCategory(msg string) string {
 	netErr := sc.consumeNetErr()
-	if hasHardDenyError(strings.ToLower(msg)) {
+	if state.HasHardDenyError(msg) {
 		return ""
 	}
-	if netErr || IsNetworkError(msg, false) {
+	if netErr || state.IsNetworkError(msg, false) {
 		return "network"
 	}
 	return ""
@@ -562,9 +562,9 @@ func (sc *StepContext) RunCmd(ctx context.Context, spec runner.CmdSpec) runner.R
 	if res.ExitCode == 0 {
 		sc.setNetErr(false)
 	} else if !res.Stalled {
-		if hasHardDenyError(strings.ToLower(res.Output)) {
+		if state.HasHardDenyError(res.Output) {
 			sc.setNetErr(false)
-		} else if IsNetworkError(res.Output, res.TimedOut && spec.Timeout < 60*time.Second) {
+		} else if state.IsNetworkError(res.Output, res.TimedOut && spec.Timeout < 60*time.Second) {
 			sc.MarkNetworkError()
 		}
 	}

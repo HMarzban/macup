@@ -124,14 +124,14 @@ func TestParseRunningAppsPSIgnoresPlugInsAndXPCServices(t *testing.T) {
 func TestBrewDisabledErrorDetectionAndTriage(t *testing.T) {
 	museOut := "Error: muse: Cask 'muse' has been disabled because it requires a signed download URL, which is not supported by Homebrew\n! It was disabled on 2026-10-01."
 
-	if !IsBrewDisabledError(museOut) {
+	if !automate.IsBrewDisabledError(museOut) {
 		t.Fatal("expected IsBrewDisabledError to return true for real muse Homebrew output")
 	}
-	if IsBrewDisabledError("Error: Cask 'muse' is not installed.") {
+	if automate.IsBrewDisabledError("Error: Cask 'muse' is not installed.") {
 		t.Fatal("expected IsBrewDisabledError to return false for unrelated error")
 	}
 
-	summary := ExtractBrewDisabledSummary("muse", museOut)
+	summary := automate.ExtractBrewDisabledSummary("muse", museOut)
 	if strings.ContainsAny(summary, "\r\n") {
 		t.Fatalf("expected single-line summary, got %q", summary)
 	}
@@ -141,7 +141,7 @@ func TestBrewDisabledErrorDetectionAndTriage(t *testing.T) {
 		}
 	}
 
-	tri := ClassifyBrewError("muse", "cask", museOut, 1)
+	tri := automate.ClassifyBrewError("muse", "cask", museOut, 1)
 	if tri.Tag != "disabled" {
 		t.Fatalf("expected Tag=%q, got %+v", "disabled", tri)
 	}
@@ -154,7 +154,7 @@ func TestBrewDisabledErrorDetectionAndTriage(t *testing.T) {
 
 	// Disabled formula with date should not claim "update in-app".
 	formulaOut := "Error: Formula 'oldtool' has been disabled because it is unmaintained!\n! It was disabled on 2026-04-15."
-	fTri := ClassifyBrewError("oldtool", "formula", formulaOut, 1)
+	fTri := automate.ClassifyBrewError("oldtool", "formula", formulaOut, 1)
 	if fTri.Tag != "disabled" || fTri.FixHint != "" {
 		t.Fatalf("expected disabled triage for formula, got %+v", fTri)
 	}
@@ -163,13 +163,13 @@ func TestBrewDisabledErrorDetectionAndTriage(t *testing.T) {
 	}
 
 	// Disabled cask without date & empty pkgName still yields a clean summary.
-	noDate := ExtractBrewDisabledSummary("", "Error: Cask 'foo' has been disabled because it is discontinued!")
+	noDate := automate.ExtractBrewDisabledSummary("", "Error: Cask 'foo' has been disabled because it is discontinued!")
 	if !strings.Contains(noDate, "disabled by Homebrew") || strings.Contains(noDate, "()") {
 		t.Fatalf("unexpected no-date disabled summary: %q", noDate)
 	}
 
 	// Secret and ANSI control sequence scrubbing in pkgName/output.
-	dirty := ExtractBrewDisabledSummary("ghp_123456789012345678901234567890123456\n\x1b[31m", museOut)
+	dirty := automate.ExtractBrewDisabledSummary("ghp_123456789012345678901234567890123456\n\x1b[31m", museOut)
 	if strings.Contains(dirty, "ghp_") || strings.ContainsAny(dirty, "\x1b\r\n") {
 		t.Fatalf("expected secrets and control sequences scrubbed, got %q", dirty)
 	}
@@ -180,7 +180,7 @@ func TestBrewDisabledErrorDetectionAndTriage(t *testing.T) {
 		"Error: oldpkg: Formula 'oldpkg' has been disabled because ghcr.io download timeout and sha256 mismatch!\n! It was disabled on 2026-08-15.",
 	}
 	for _, out := range tricky {
-		tri := ClassifyBrewError("oldpkg", "cask", out, 1)
+		tri := automate.ClassifyBrewError("oldpkg", "cask", out, 1)
 		if tri.Tag != "disabled" || tri.FixHint != "" {
 			t.Errorf("ClassifyBrewError must prioritize disabled over 403/timeout/sha256, got %+v for %q", tri, out)
 		}

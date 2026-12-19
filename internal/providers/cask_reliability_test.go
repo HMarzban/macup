@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/runner"
@@ -125,7 +126,7 @@ func TestPartitionBrewOutdatedCasksGreedyAllIncludesLatest(t *testing.T) {
 }
 
 func TestClassifyBrewErrorAppManagement(t *testing.T) {
-	tri := ClassifyBrewError("discord", "cask", "Error: Operation not permitted @ dir_s_rmdir - /Applications/Discord.app", 1)
+	tri := automate.ClassifyBrewError("discord", "cask", "Error: Operation not permitted @ dir_s_rmdir - /Applications/Discord.app", 1)
 	if tri.Tag != "app-mgmt" || !strings.Contains(tri.Summary, "App Management") {
 		t.Fatalf("expected app-mgmt triage, got %+v", tri)
 	}

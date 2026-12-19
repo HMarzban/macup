@@ -122,186 +122,180 @@ func ClassifyBrewOutdated(in BrewClassifyInput) BrewClassification {
 
 	out.Formulae = make([]ClassifiedBrewItem, 0, len(in.Outdated.Formulae))
 	for _, f := range in.Outdated.Formulae {
-		oldV, newV, _ := FormatBrewVersionBump(f.InstalledVersions, f.CurrentVersion)
-		item := ClassifiedBrewItem{
-			Kind:          "formula",
-			Name:          f.Name,
-			Installed:     f.InstalledVersions,
-			Current:       f.CurrentVersion,
-			OldVer:        oldV,
-			NewVer:        newV,
-			PinnedVersion: f.PinnedVersion,
-			MajorBump:     state.IsMajorBump(oldV, newV),
-		}
-		if in.Catalog != nil {
-			if fm, ok := in.Catalog.Formulae[f.Name]; ok {
-				item.FormulaMeta = fm
-			}
-		}
-		if in.Graph != nil {
-			item.DependentsCnt = in.Graph.DependentsCount(f.Name)
-		}
-		if f.Pinned {
-			item.SkipReason = BrewSkipPinned
-			item.SkipDetail = fmt.Sprintf("pinned at %s", f.PinnedVersion)
-			out.Formulae = append(out.Formulae, item)
-			continue
-		}
-		item.Snoozed = in.Rules != nil && in.Rules.IsSnoozed(state.RuleKey("formula", f.Name), newV, now)
-		item.Policy = automate.EvaluatePolicy(automate.PolicyInput{
-			Name:            f.Name,
-			Kind:            "formula",
-			OldVer:          oldV,
-			NewVer:          newV,
-			Deprecated:      item.FormulaMeta.Deprecated,
-			Disabled:        item.FormulaMeta.Disabled,
-			DependentsCount: item.DependentsCnt,
-			Replacement:     item.FormulaMeta.Replacement,
-			Schedule:        sched,
-			Rules:           in.Rules,
-			Daemon:          in.Daemon,
-			Now:             now,
-		})
-		out.Formulae = append(out.Formulae, item)
+		out.Formulae = append(out.Formulae, classifyOutdatedFormula(in, sched, now, f))
 	}
 
 	out.Casks = make([]ClassifiedBrewItem, 0, len(in.Outdated.Casks))
 	for _, c := range in.Outdated.Casks {
-		oldV, newV, _ := FormatBrewVersionBump(c.InstalledVersions, c.CurrentVersion)
-		meta, hasMeta := caskMeta(in.Catalog, c.Name)
-		appName := FirstCaskAppName(in.Catalog, in.Brew, c.Name)
-		runningApp := findRunningAppForCask(in.Catalog, in.Brew, c.Name, in.Running)
-		if runningApp != "" {
-			appName = runningApp
-		}
-		bundlePath := ""
-		if appName != "" {
-			bundlePath = resolveInstalledCaskBundlePath(in.Brew, c.Name, appName)
-		}
-
-		item := ClassifiedBrewItem{
-			Kind:        "cask",
-			Name:        c.Name,
-			Installed:   c.InstalledVersions,
-			Current:     c.CurrentVersion,
-			OldVer:      oldV,
-			NewVer:      newV,
-			AppName:     appName,
-			BundlePath:  bundlePath,
-			RunningApp:  runningApp,
-			MajorBump:   state.IsMajorBump(oldV, newV),
-			CaskMeta:    meta,
-			HasCaskMeta: hasMeta,
-		}
-
-		if in.Config != nil && in.Config.IsIgnored(in.Config.IgnoreCasks, c.Name) {
-			item.SkipReason = BrewSkipIgnored
-			item.SkipDetail = "ignored by config"
-			out.Casks = append(out.Casks, item)
-			continue
-		}
-
-		// 1. Zero-network depends_on :macos guard.
-		if hasMeta && meta.MinMacOS != "" && !MacOSVersionSatisfies(in.CurMacOS, meta.MinMacOS) {
-			item.SkipReason = BrewSkipMinMacOS
-			item.MinMacOS = "macOS " + meta.MinMacOS + "+"
-			item.SkipDetail = fmt.Sprintf("requires macOS %s+ (this Mac runs macOS %s)", meta.MinMacOS, in.CurMacOS)
-			item.Policy = automate.PolicyDecision{
-				Name:   c.Name,
-				Kind:   "cask",
-				OldVer: oldV,
-				NewVer: newV,
-				Action: automate.ActionDefer,
-				Assessment: state.RiskAssessment{
-					Tier:        state.RiskMedium,
-					SafeForAuto: false,
-					Tags:        []state.RiskTag{state.TagMinMacOS},
-					Reason:      item.SkipDetail,
-				},
-				Explanation: item.SkipDetail,
-			}
-			out.Casks = append(out.Casks, item)
-			continue
-		}
-
-		// 2. Installed .app CFBundleIdentifier identity guard (prevents cross-vendor clobber).
-		if appName != "" {
-			if idErr := ValidateCaskBundleIdentity(in.Catalog, c.Name, bundlePath); idErr != nil {
-				item.SkipReason = BrewSkipBundleIDMismatch
-				item.SkipDetail = idErr.Error()
-				item.Policy = automate.PolicyDecision{
-					Name:   c.Name,
-					Kind:   "cask",
-					OldVer: oldV,
-					NewVer: newV,
-					Action: automate.ActionDefer,
-					Assessment: state.RiskAssessment{
-						Tier:        state.RiskHigh,
-						SafeForAuto: false,
-						Tags:        []state.RiskTag{state.TagBundleIDMismatch},
-						Reason:      item.SkipDetail,
-					},
-					Explanation: item.SkipDetail,
-				}
-				out.Casks = append(out.Casks, item)
-				continue
-			}
-		}
-
-		// 3. Self-updating app on-disk version guard (prevents silent downgrades).
-		if meta.AutoUpdates && appName != "" && newV != "" {
-			if onDisk, skip := isOnDiskCaskAtOrNewer(bundlePath, newV); skip {
-				item.SkipReason = BrewSkipOnDiskNewer
-				item.OnDiskVersion = onDisk
-				item.SkipDetail = fmt.Sprintf("on-disk %s already >= Homebrew %s (self-updated in-app)", onDisk, newV)
-				out.Casks = append(out.Casks, item)
-				continue
-			}
-		}
-
-		// 4. MDM / root-owned bundle guard.
-		item.IsMDM = !meta.NeedsSudo && appName != "" && IsMDMOrRootOwnedApp(bundlePath)
-		item.Snoozed = in.Rules != nil && in.Rules.IsSnoozed(state.RuleKey("cask", c.Name), newV, now)
-
-		// 5. Greedy flag resolution.
-		if greedyMode == "all" {
-			item.Greedy = true
-		} else if greedyMode != "none" {
-			if hasMeta {
-				item.Greedy = meta.AutoUpdates
-			} else if in.Catalog == nil {
-				item.Greedy = !in.NonGreedyCasks[c.Name]
-			}
-		}
-
-		item.Policy = automate.EvaluatePolicy(automate.PolicyInput{
-			Name:        c.Name,
-			Kind:        "cask",
-			OldVer:      oldV,
-			NewVer:      newV,
-			NeedsSudo:   meta.NeedsSudo || item.IsMDM,
-			RunningApp:  runningApp != "",
-			PureAppSafe: meta.PureAppSafe && !item.IsMDM,
-			Deprecated:  meta.Deprecated,
-			Disabled:    meta.Disabled,
-			Replacement: meta.Replacement,
-			Schedule:    sched,
-			Rules:       in.Rules,
-			Daemon:      in.Daemon,
-			Now:         now,
-		})
-		if item.IsMDM {
-			item.Policy.Assessment.Tags = append(append([]state.RiskTag(nil), item.Policy.Assessment.Tags...), state.TagMDMManaged)
-			item.Policy.Explanation = "MDM / root-owned app — excluded from automatic modification"
-			item.Policy.Assessment.Reason = item.Policy.Explanation
-			item.Policy.Assessment.SafeForAuto = false
-			if item.Policy.Action == automate.ActionAutoApply {
-				item.Policy.Action = automate.ActionDefer
-			}
-		}
-		out.Casks = append(out.Casks, item)
+		out.Casks = append(out.Casks, classifyOutdatedCask(in, sched, greedyMode, now, c))
 	}
 	return out
+}
+
+func classifyOutdatedFormula(in BrewClassifyInput, sched config.ScheduleConfig, now time.Time, f BrewOutdatedFormula) ClassifiedBrewItem {
+	oldV, newV, _ := FormatBrewVersionBump(f.InstalledVersions, f.CurrentVersion)
+	item := ClassifiedBrewItem{
+		Kind:          "formula",
+		Name:          f.Name,
+		Installed:     f.InstalledVersions,
+		Current:       f.CurrentVersion,
+		OldVer:        oldV,
+		NewVer:        newV,
+		PinnedVersion: f.PinnedVersion,
+		MajorBump:     state.IsMajorBump(oldV, newV),
+	}
+	if in.Catalog != nil {
+		if fm, ok := in.Catalog.Formulae[f.Name]; ok {
+			item.FormulaMeta = fm
+		}
+	}
+	if in.Graph != nil {
+		item.DependentsCnt = in.Graph.DependentsCount(f.Name)
+	}
+	if f.Pinned {
+		item.SkipReason = BrewSkipPinned
+		item.SkipDetail = fmt.Sprintf("pinned at %s", f.PinnedVersion)
+		return item
+	}
+	item.Snoozed = in.Rules != nil && in.Rules.IsSnoozed(state.RuleKey("formula", f.Name), newV, now)
+	item.Policy = automate.EvaluatePolicy(automate.PolicyInput{
+		Name:            f.Name,
+		Kind:            "formula",
+		OldVer:          oldV,
+		NewVer:          newV,
+		Deprecated:      item.FormulaMeta.Deprecated,
+		Disabled:        item.FormulaMeta.Disabled,
+		DependentsCount: item.DependentsCnt,
+		Replacement:     item.FormulaMeta.Replacement,
+		Schedule:        sched,
+		Rules:           in.Rules,
+		Daemon:          in.Daemon,
+		Now:             now,
+	})
+	return item
+}
+
+func deferCaskPolicy(name, oldV, newV string, tier state.RiskTier, tag state.RiskTag, reason string) automate.PolicyDecision {
+	return automate.PolicyDecision{
+		Name:   name,
+		Kind:   "cask",
+		OldVer: oldV,
+		NewVer: newV,
+		Action: automate.ActionDefer,
+		Assessment: state.RiskAssessment{
+			Tier:        tier,
+			SafeForAuto: false,
+			Tags:        []state.RiskTag{tag},
+			Reason:      reason,
+		},
+		Explanation: reason,
+	}
+}
+
+func classifyOutdatedCask(in BrewClassifyInput, sched config.ScheduleConfig, greedyMode string, now time.Time, c BrewOutdatedCask) ClassifiedBrewItem {
+	oldV, newV, _ := FormatBrewVersionBump(c.InstalledVersions, c.CurrentVersion)
+	meta, hasMeta := caskMeta(in.Catalog, c.Name)
+	appName := FirstCaskAppName(in.Catalog, in.Brew, c.Name)
+	runningApp := findRunningAppForCask(in.Catalog, in.Brew, c.Name, in.Running)
+	if runningApp != "" {
+		appName = runningApp
+	}
+	bundlePath := ""
+	if appName != "" {
+		bundlePath = resolveInstalledCaskBundlePath(in.Brew, c.Name, appName)
+	}
+
+	item := ClassifiedBrewItem{
+		Kind:        "cask",
+		Name:        c.Name,
+		Installed:   c.InstalledVersions,
+		Current:     c.CurrentVersion,
+		OldVer:      oldV,
+		NewVer:      newV,
+		AppName:     appName,
+		BundlePath:  bundlePath,
+		RunningApp:  runningApp,
+		MajorBump:   state.IsMajorBump(oldV, newV),
+		CaskMeta:    meta,
+		HasCaskMeta: hasMeta,
+	}
+
+	if in.Config != nil && in.Config.IsIgnored(in.Config.IgnoreCasks, c.Name) {
+		item.SkipReason = BrewSkipIgnored
+		item.SkipDetail = "ignored by config"
+		return item
+	}
+
+	// 1. Zero-network depends_on :macos guard.
+	if hasMeta && meta.MinMacOS != "" && !MacOSVersionSatisfies(in.CurMacOS, meta.MinMacOS) {
+		item.SkipReason = BrewSkipMinMacOS
+		item.MinMacOS = "macOS " + meta.MinMacOS + "+"
+		item.SkipDetail = fmt.Sprintf("requires macOS %s+ (this Mac runs macOS %s)", meta.MinMacOS, in.CurMacOS)
+		item.Policy = deferCaskPolicy(c.Name, oldV, newV, state.RiskMedium, state.TagMinMacOS, item.SkipDetail)
+		return item
+	}
+
+	// 2. Installed .app CFBundleIdentifier identity guard (prevents cross-vendor clobber).
+	if appName != "" {
+		if idErr := ValidateCaskBundleIdentity(in.Catalog, c.Name, bundlePath); idErr != nil {
+			item.SkipReason = BrewSkipBundleIDMismatch
+			item.SkipDetail = idErr.Error()
+			item.Policy = deferCaskPolicy(c.Name, oldV, newV, state.RiskHigh, state.TagBundleIDMismatch, item.SkipDetail)
+			return item
+		}
+	}
+
+	// 3. Self-updating app on-disk version guard (prevents silent downgrades).
+	if meta.AutoUpdates && appName != "" && newV != "" {
+		if onDisk, skip := isOnDiskCaskAtOrNewer(bundlePath, newV); skip {
+			item.SkipReason = BrewSkipOnDiskNewer
+			item.OnDiskVersion = onDisk
+			item.SkipDetail = fmt.Sprintf("on-disk %s already >= Homebrew %s (self-updated in-app)", onDisk, newV)
+			return item
+		}
+	}
+
+	// 4. MDM / root-owned bundle guard.
+	item.IsMDM = !meta.NeedsSudo && appName != "" && automate.IsMDMOrRootOwnedApp(bundlePath)
+	item.Snoozed = in.Rules != nil && in.Rules.IsSnoozed(state.RuleKey("cask", c.Name), newV, now)
+
+	// 5. Greedy flag resolution.
+	if greedyMode == "all" {
+		item.Greedy = true
+	} else if greedyMode != "none" {
+		if hasMeta {
+			item.Greedy = meta.AutoUpdates
+		} else if in.Catalog == nil {
+			item.Greedy = !in.NonGreedyCasks[c.Name]
+		}
+	}
+
+	item.Policy = automate.EvaluatePolicy(automate.PolicyInput{
+		Name:        c.Name,
+		Kind:        "cask",
+		OldVer:      oldV,
+		NewVer:      newV,
+		NeedsSudo:   meta.NeedsSudo || item.IsMDM,
+		RunningApp:  runningApp != "",
+		PureAppSafe: meta.PureAppSafe && !item.IsMDM,
+		Deprecated:  meta.Deprecated,
+		Disabled:    meta.Disabled,
+		Replacement: meta.Replacement,
+		Schedule:    sched,
+		Rules:       in.Rules,
+		Daemon:      in.Daemon,
+		Now:         now,
+	})
+	if item.IsMDM {
+		item.Policy.Assessment.Tags = append(append([]state.RiskTag(nil), item.Policy.Assessment.Tags...), state.TagMDMManaged)
+		item.Policy.Explanation = "MDM / root-owned app — excluded from automatic modification"
+		item.Policy.Assessment.Reason = item.Policy.Explanation
+		item.Policy.Assessment.SafeForAuto = false
+		if item.Policy.Action == automate.ActionAutoApply {
+			item.Policy.Action = automate.ActionDefer
+		}
+	}
+	return item
 }
 
 // ExplainBrewPolicy evaluates every outdated Homebrew formula & cask through
@@ -419,7 +413,7 @@ func ValidateStagedCaskPolicy(
 	if idErr := ValidateCaskBundleIdentity(cat, sc.Token, stagedPath); idErr != nil {
 		return false, idErr.Error()
 	}
-	if stagedPath != "" && IsMDMOrRootOwnedApp(stagedPath) {
+	if stagedPath != "" && automate.IsMDMOrRootOwnedApp(stagedPath) {
 		return false, "MDM / root-owned app"
 	}
 	return true, ""

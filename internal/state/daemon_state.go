@@ -555,10 +555,7 @@ func isPathInsideDir(target, baseDir string) bool {
 		return false
 	}
 	rel, err := filepath.Rel(realBase, realTarget)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return false
-	}
-	return true
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func sanitizeFilename(s string) string {

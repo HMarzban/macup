@@ -89,7 +89,7 @@ func isValidCatalogBundleID(s string) bool {
 
 // extractKnownBundleIDsFromRawArtifacts combines valid :uninstall :quit Bundle IDs with
 // single-segment Bundle IDs declared in :zap Preferences/*.plist and Saved Application State/*.savedState.
-func extractKnownBundleIDsFromRawArtifacts(raw [][]interface{}, quitIDs []string) []string {
+func extractKnownBundleIDsFromRawArtifacts(raw [][]any, quitIDs []string) []string {
 	var out []string
 	seen := make(map[string]bool)
 	addID := func(s string) {
@@ -120,7 +120,7 @@ func extractKnownBundleIDsFromRawArtifacts(raw [][]interface{}, quitIDs []string
 			}
 		}
 	}
-	inspectZapMap := func(m map[string]interface{}) {
+	inspectZapMap := func(m map[string]any) {
 		for _, key := range []string{":trash", "trash"} {
 			v, ok := m[key]
 			if !ok {
@@ -129,7 +129,7 @@ func extractKnownBundleIDsFromRawArtifacts(raw [][]interface{}, quitIDs []string
 			switch x := v.(type) {
 			case string:
 				addZapPath(x)
-			case []interface{}:
+			case []any:
 				for _, it := range x {
 					if s, ok := it.(string); ok {
 						addZapPath(s)
@@ -147,11 +147,11 @@ func extractKnownBundleIDsFromRawArtifacts(raw [][]interface{}, quitIDs []string
 			continue
 		}
 		switch v := entry[1].(type) {
-		case map[string]interface{}:
+		case map[string]any:
 			inspectZapMap(v)
-		case []interface{}:
+		case []any:
 			for _, item := range v {
-				if m, ok := item.(map[string]interface{}); ok {
+				if m, ok := item.(map[string]any); ok {
 					inspectZapMap(m)
 				}
 			}
@@ -160,11 +160,11 @@ func extractKnownBundleIDsFromRawArtifacts(raw [][]interface{}, quitIDs []string
 	return out
 }
 
-func extractKnownBundleIDsFromArtifacts(artifacts []map[string]interface{}, quitIDs []string) []string {
-	var raw [][]interface{}
+func extractKnownBundleIDsFromArtifacts(artifacts []map[string]any, quitIDs []string) []string {
+	var raw [][]any
 	for _, obj := range artifacts {
 		if v, ok := obj["zap"]; ok {
-			raw = append(raw, []interface{}{"zap", v})
+			raw = append(raw, []any{"zap", v})
 		}
 	}
 	return extractKnownBundleIDsFromRawArtifacts(raw, quitIDs)

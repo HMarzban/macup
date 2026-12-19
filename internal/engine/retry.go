@@ -12,50 +12,15 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 )
 
-// TransientKind classifies why a command failure is eligible for automatic retry.
-type TransientKind = state.TransientKind
-
-const (
-	TransientNone    = state.TransientNone
-	TransientNetwork = state.TransientNetwork
-	TransientLock    = state.TransientLock
-)
-
 // retryBackoff is the base backoff duration before the first retry (scalable in tests).
 var retryBackoff = 2 * time.Second
 
-func hasHardDenyError(low string) bool { return state.HasHardDenyError(low) }
-
-// ClassifyTransientError classifies command failure output using a hard-deny-first
-// taxonomy separating local Homebrew locks from transient network failures.
-func ClassifyTransientError(output string, timedOut bool) TransientKind {
-	return state.ClassifyTransientError(output, timedOut)
-}
-
-// IsNetworkError reports whether output/timeout represents a transient network failure.
-func IsNetworkError(output string, timedOut bool) bool {
-	return state.IsNetworkError(output, timedOut)
-}
-
-// IsLockError reports whether output represents transient local Homebrew lock contention.
-func IsLockError(output string) bool { return state.IsLockError(output) }
-
-// IsTransientError reports whether a command failure is safe and likely to recover on retry.
-func IsTransientError(output string, timedOut bool) bool {
-	return state.IsTransientError(output, timedOut)
-}
-
-// ConciseNetCause returns a short, pure-ASCII human label describing a transient failure.
-func ConciseNetCause(output string, timedOut, stalled bool) string {
-	return state.ConciseNetCause(output, timedOut, stalled)
-}
-
-func (sc *StepContext) computeRetryWait(attempt int, kind TransientKind) time.Duration {
+func (sc *StepContext) computeRetryWait(attempt int, kind state.TransientKind) time.Duration {
 	if retryBackoff <= 0 {
 		return 0
 	}
 	scale := 3.0
-	if kind == TransientLock {
+	if kind == state.TransientLock {
 		scale = 1.5
 		if attempt <= 1 {
 			scale = 0.75
@@ -91,7 +56,7 @@ func networkAbortResult(captive bool) runner.Result {
 func (sc *StepContext) RunSpecWithRetry(
 	ctx context.Context,
 	spec runner.CmdSpec,
-	onRetry func(attempt, maxAttempts int, kind TransientKind, wait time.Duration, cause string),
+	onRetry func(attempt, maxAttempts int, kind state.TransientKind, wait time.Duration, cause string),
 ) runner.Result {
 	if spec.AttachTTY || filepath.Base(spec.Name) == "sudo" {
 		return sc.RunCmd(ctx, spec)
@@ -143,13 +108,13 @@ func (sc *StepContext) RunSpecWithRetry(
 		if ctx.Err() != nil {
 			return res
 		}
-		if hasHardDenyError(strings.ToLower(res.Output)) {
+		if state.HasHardDenyError(res.Output) {
 			sc.setNetErr(false)
 			return res
 		}
 
-		outputKind := ClassifyTransientError(res.Output, false)
-		cause := ConciseNetCause(res.Output, res.TimedOut, res.Stalled)
+		outputKind := state.ClassifyTransientError(res.Output, false)
+		cause := state.ConciseNetCause(res.Output, res.TimedOut, res.Stalled)
 		kind := outputKind
 		needGateConfirm := false
 
@@ -157,20 +122,20 @@ func (sc *StepContext) RunSpecWithRetry(
 		case res.Stalled:
 			// Max 1 stall retry, only with network output or confirmed route drop.
 			if stallRetries >= 1 {
-				if outputKind == TransientNetwork {
+				if outputKind == state.TransientNetwork {
 					sc.MarkNetworkError()
 				}
 				return res
 			}
-			if outputKind != TransientNetwork {
+			if outputKind != state.TransientNetwork {
 				needGateConfirm = true
 			}
 			stallRetries++
-		case res.TimedOut && outputKind == TransientNone:
+		case res.TimedOut && outputKind == state.TransientNone:
 			if spec.Timeout >= 60*time.Second {
 				needGateConfirm = true
 			} else {
-				kind = TransientNetwork
+				kind = state.TransientNetwork
 			}
 		}
 
@@ -179,17 +144,17 @@ func (sc *StepContext) RunSpecWithRetry(
 				sc.setNetErr(false)
 				return res
 			}
-		} else if kind == TransientNone {
+		} else if kind == state.TransientNone {
 			sc.setNetErr(false)
 			return res
 		} else if attempt >= maxAttempts {
-			sc.setNetErr(kind == TransientNetwork)
+			sc.setNetErr(kind == state.TransientNetwork)
 			return res
 		}
 
 		nextAttempt := attempt + 1
 		gateOutcome := GateRouteUp
-		if (needGateConfirm || kind == TransientNetwork) && sc.NetworkGate != nil {
+		if (needGateConfirm || kind == state.TransientNetwork) && sc.NetworkGate != nil {
 			gateOutcome = sc.waitGate(ctx, true, nextAttempt, maxAttempts, cause)
 			switch gateOutcome {
 			case GateRouteUp:
@@ -209,7 +174,7 @@ func (sc *StepContext) RunSpecWithRetry(
 				sc.Log("   network still offline; aborting retries")
 				return res
 			case GateRecovered:
-				kind = TransientNetwork
+				kind = state.TransientNetwork
 			}
 		}
 
@@ -218,7 +183,7 @@ func (sc *StepContext) RunSpecWithRetry(
 			wait = sc.computeRetryWait(attempt, kind)
 			if wait > 0 {
 				if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= wait {
-					if kind == TransientNetwork {
+					if kind == state.TransientNetwork {
 						sc.MarkNetworkError()
 					}
 					return res

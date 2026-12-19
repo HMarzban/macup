@@ -74,10 +74,23 @@ type TickResult struct {
 	ExitCode       int
 }
 
+type tickExec struct {
+	deps       TickDeps
+	cfg        *config.Config
+	logW       io.Writer
+	nowFn      func() time.Time
+	now        time.Time
+	daemonMode string
+	ds         *state.DaemonState
+	rules      *state.RuleSet
+	guard      GuardResult
+	res        *TickResult
+}
+
 // RunTick executes one complete autonomous daemon fast-tick:
 // fast no-op check -> proxy/guard evaluation -> staged cask hysteresis apply (tracking
-// evictedThisTick to prevent same-tick re-staging) -> scan/smart-apply pass -> weekly
-// idle hygiene -> unified pending.json sync & zero-spam notifications -> state save.
+// evictedThisTick to prevent same-tick re-staging) -> scan/smart-apply pass -> hygiene
+// & scan-tick rollback pruning -> unified pending.json sync & notifications -> state save.
 func RunTick(ctx context.Context, deps TickDeps) TickResult {
 	var res TickResult
 	if ctx == nil {
@@ -195,208 +208,19 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 		return finish()
 	}
 	ds.LastTickAt = now
-	// Retry incomplete work on a later tick without consuming the scan slot.
-	failScan := func(reason string) {
-		res.ExitCode = 1
-		res.SkippedReason = reason
-		delay := ds.RecordBackoff(nowFn(), reason, false)
-		fmt.Fprintf(logW, "macup daemon: %s (backoff %s)\n", reason, delay)
-	}
-
 	_, _ = fmt.Fprintf(logW, "[%s] macup daemon starting (mode=%s, reason=%s)\n", now.Format(time.RFC3339), daemonMode, dueReason)
 
-	var (
-		stagedApplied   []state.Change
-		rolledBackAll   []string
-		failuresAll     []string
-		evictedThisTick = make(map[string]bool)
-	)
-	markEvicted := func(tok string) {
-		if tok == "" {
-			return
-		}
-		evictedThisTick[tok] = true
-		evictedThisTick[strings.ToLower(tok)] = true
-		res.EvictedStaged = append(res.EvictedStaged, tok)
+	te := &tickExec{
+		deps: deps, cfg: cfg, logW: logW, nowFn: nowFn, now: now,
+		daemonMode: daemonMode, ds: ds, rules: rules, guard: guard, res: &res,
 	}
 
-	// 1. Opportunistic app-quit apply for staged pure-.app casks (5m hysteresis or immediate when screen-locked).
-	// Any cask evicted/applied/rolled back here is tracked in evictedThisTick so Phase 2 cannot re-stage it on the same tick.
-	if daemonMode == "smart-apply" && (deps.BrewBin != "" || deps.Tx != nil) && len(ds.StagedCasks) > 0 && (deps.Force || guard.ApplyAllowed) {
-		readyCasks := UpdateStagedCasks(now, ds, guard.Context.RunningApps, cfg.Schedule.AppQuitGraceMin, guard.ScreenLocked)
-		for _, sc := range readyCasks {
-			if ctx.Err() != nil {
-				break
-			}
-			rk := state.RuleKey("cask", sc.Token)
-			if cfg.IsIgnored(cfg.IgnoreCasks, sc.Token) ||
-				(rules != nil && (rules.IsSnoozed(rk, sc.NewVer, now) || rules.PolicyFor(rk) == state.PolicyManualOnly)) {
-				delete(ds.StagedCasks, sc.Token)
-				markEvicted(sc.Token)
-				continue
-			}
-			if deps.ValidateStaged != nil {
-				if ok, reason := deps.ValidateStaged(ctx, sc, rules, ds, now); !ok {
-					delete(ds.StagedCasks, sc.Token)
-					markEvicted(sc.Token)
-					_, _ = fmt.Fprintf(logW, "[%s] macup daemon: staged cask %s evicted (%s)\n", nowFn().Format(time.RFC3339), sc.Token, reason)
-					continue
-				}
-			}
-
-			var applied, rb bool
-			var aerr error
-			if deps.Tx != nil {
-				tx := &TxManager{
-					Store:         deps.Store,
-					Runner:        deps.Tx.Runner,
-					AppSys:        deps.Tx.AppSys,
-					BrewPrefix:    deps.Tx.BrewPrefix,
-					BrewBin:       deps.Tx.BrewBin,
-					RetentionDays: deps.Tx.RetentionDays,
-					DaemonState:   ds,
-					TrustTeamID:   deps.Tx.TrustTeamID,
-					GreedyCasks:   deps.Tx.GreedyCasks,
-					LookupCask:    deps.Tx.LookupCask,
-					ValidateCask:  deps.Tx.ValidateCask,
-					ValidateAdopt: deps.Tx.ValidateAdopt,
-					BrewExec:      deps.Tx.BrewExec,
-					Now:           nowFn,
-					statfs:        deps.Tx.statfs,
-					rename:        deps.Tx.rename,
-				}
-				cres := tx.UpgradeCask(ctx, CaskUpgradeReq{
-					Token:                     sc.Token,
-					AppName:                   sc.AppName,
-					OldVer:                    sc.OldVer,
-					NewVer:                    sc.NewVer,
-					RequireCoWBackup:          true,
-					CheckOnDiskVersion:        true,
-					CheckRunningBeforeUpgrade: true,
-					EvictStaged:               true,
-				})
-				applied, rb, aerr = cres.Upgraded, cres.RolledBack, cres.Err
-			} else {
-				applied, rb, aerr = ApplyStagedCaskWithGreedy(ctx, deps.Runner, deps.Store, deps.BrewPrefix, deps.BrewBin, "", sc, cfg.Schedule.RollbackRetentionDays, cfg.GreedyCasks, ds, now)
-			}
-
-			// If the cask was removed from ds.StagedCasks during apply (applied, rolled back,
-			// skipped on-disk, quarantined, or CoW-evicted), block same-tick re-staging.
-			if _, stillStaged := ds.StagedCasks[sc.Token]; !stillStaged {
-				markEvicted(sc.Token)
-			}
-			if applied {
-				stagedApplied = append(stagedApplied, state.Change{
-					Group: "Casks", Name: sc.Token, Old: sc.OldVer, New: sc.NewVer,
-					Display: fmt.Sprintf("%s %s -> %s", sc.Token, sc.OldVer, sc.NewVer), AutoApplied: true,
-				})
-				_, _ = fmt.Fprintf(logW, "[%s] macup daemon: staged cask auto-applied %s (%s -> %s)\n", nowFn().Format(time.RFC3339), sc.Token, sc.OldVer, sc.NewVer)
-			} else if rb {
-				rolledBackAll = append(rolledBackAll, sc.Token)
-				_, _ = fmt.Fprintf(logW, "[%s] macup daemon: staged cask %s rolled back (%v)\n", nowFn().Format(time.RFC3339), sc.Token, aerr)
-			} else if aerr != nil {
-				_, _ = fmt.Fprintf(logW, "[%s] macup daemon: staged cask %s skipped (%v)\n", nowFn().Format(time.RFC3339), sc.Token, aerr)
-			}
-		}
+	stagedApplied, rolledBackAll, evictedThisTick := te.applyReadyStagedCasks(ctx)
+	pending, rolledBackAll, failuresAll, abortEarly := te.runDueTickScan(ctx, scanDue, prevPending, stagedApplied, rolledBackAll, evictedThisTick)
+	if abortEarly {
+		return finish()
 	}
 
-	isCoWEligible := deps.IsCoWEligible
-	if isCoWEligible == nil && deps.Store != nil && deps.BrewPrefix != "" {
-		isCoWEligible = func(tok, appName string) (bool, string) {
-			_, appPath := ResolveInstalledCaskPath(deps.BrewPrefix, tok, appName, "")
-			return IsCaskSafeForCoWBackup(appPath, deps.Store.RollbacksDir())
-		}
-	}
-
-	// 2. Full scan or smart-apply pass when due (or forced).
-	pending := prevPending
-	if ctx.Err() != nil {
-		failScan("cancelled")
-	} else if scanDue || deps.Force {
-		if deps.BrewPrefix != "" {
-			if healed := HealStaleBrewLocks(deps.BrewPrefix, 30*time.Minute, now); len(healed) > 0 {
-				_, _ = fmt.Fprintf(logW, "[%s] macup daemon: healed stale brew locks: %s\n", nowFn().Format(time.RFC3339), strings.Join(healed, ", "))
-			}
-		}
-
-		effectiveRunMode := daemonMode
-		if effectiveRunMode == "smart-apply" && !guard.ApplyAllowed && !deps.Force {
-			_, _ = fmt.Fprintf(logW, "[%s] macup daemon: %s — running prefetch-only this tick\n", nowFn().Format(time.RFC3339), guard.ApplyReason)
-			effectiveRunMode = "prefetch"
-		}
-
-		if effectiveRunMode == "prefetch" {
-			if deps.RunPrefetch != nil {
-				res.RanPrefetch = true
-				pfRes := deps.RunPrefetch(ctx, rules)
-				if ctx.Err() != nil {
-					failScan("cancelled")
-					return finish()
-				}
-				if pfRes.Plan != nil && pfRes.Plan.NetworkAborted {
-					recordTickNetworkAbort(logW, ds, now, nowFn, "prefetch aborted", pfRes.Plan.CaptivePortal)
-					res.NetworkAborted = true
-					return finish()
-				}
-				if pfRes.Pending != nil {
-					pending = pfRes.Pending
-					pending.Mode = daemonMode
-					pending.SkippedReason = ""
-				}
-				if err := deps.Store.SavePlan(pfRes.Plan); err != nil {
-					failScan("cannot save cached plan")
-					return finish()
-				}
-				if pending != nil {
-					_, _ = fmt.Fprintf(logW, "[%s] macup daemon prefetch complete: %d pending (%d cached)\n",
-						nowFn().Format(time.RFC3339), pending.TotalPending, pending.PrefetchedCount)
-				}
-			}
-		} else if effectiveRunMode == "smart-apply" && deps.RunSmartApply != nil {
-			res.RanSmartApply = true
-			saRes := deps.RunSmartApply(ctx, rules, ds, guard, evictedThisTick, now)
-			if len(saRes.DeferredCasks) > 0 {
-				for _, u := range SyncStagedFromDeferred(ds, saRes.DeferredCasks, now, isCoWEligible, evictedThisTick) {
-					_, _ = fmt.Fprintf(logW, "[%s] macup daemon: unstaging cask %s\n", nowFn().Format(time.RFC3339), u)
-				}
-			}
-			rolledBackAll = append(rolledBackAll, saRes.RolledBack...)
-			totalApplied := len(stagedApplied)
-			if saRes.Record != nil {
-				totalApplied += saRes.Record.TotalChanges
-			}
-			switch {
-			case ctx.Err() != nil:
-				failScan("cancelled")
-			case saRes.NetworkAbort:
-				res.NetworkAborted = true
-				recordTickNetworkAbort(logW, ds, now, nowFn, fmt.Sprintf("smart-apply interrupted mid-run after %d update(s)", totalApplied), saRes.CaptivePortal)
-			case saRes.Pending == nil:
-				failScan("cannot complete smart-apply scan")
-			}
-			if res.NetworkAborted || res.ExitCode != 0 {
-				if totalApplied == 0 && len(rolledBackAll) == 0 {
-					return finish()
-				}
-				if saRes.Pending != nil && len(saRes.Pending.AutoAppliedRecent) > 0 {
-					if pending == nil {
-						pending = &state.PendingStatus{Mode: daemonMode}
-					}
-					pending.AutoAppliedRecent = append(saRes.Pending.AutoAppliedRecent, pending.AutoAppliedRecent...)
-					pending.LastAutonomousAt = now
-				}
-				if totalApplied > 0 {
-					ds.LastApplyAt = now
-				}
-			} else {
-				if saRes.Record != nil {
-					failuresAll = append(failuresAll, saRes.Record.Failures...)
-				}
-				pending = saRes.Pending
-				ds.LastApplyAt = now
-			}
-		}
-	}
 	// Activity without a complete scan must not manufacture a fresh, clean report.
 	res.StagedApplied = stagedApplied
 	res.RolledBack = rolledBackAll
@@ -409,84 +233,304 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 		pending.Incomplete = true
 	}
 
-	// 3. Weekly idle hygiene (prune expired rollbacks & snoozes once per 7d when idle),
-	// plus expired rollback pruning on every completed scan tick so retention stays timely.
-	triedPruneRollbacks := false
-	if !interrupted && ShouldRunWeeklyHygiene(now, ds, guard.IsIdleWindow) {
-		triedPruneRollbacks = true
-		_, err := deps.Store.PruneRollbacks(now, false)
-		if err == nil && rules != nil && rules.PruneExpired(now) > 0 {
-			err = deps.Store.SaveRules(rules)
-		}
-		if err != nil {
-			res.ExitCode = 1
-			fmt.Fprintln(logW, "macup daemon: weekly cleanup incomplete, will retry during a later idle run")
-		} else {
-			ds.LastHygieneAt = now
-			res.RanHygiene = true
-		}
-	}
-	if !interrupted && !triedPruneRollbacks && (res.RanPrefetch || res.RanSmartApply) {
-		if _, err := deps.Store.PruneRollbacks(now, false); err != nil {
-			fmt.Fprintln(logW, "macup daemon: expired rollback cleanup incomplete, will retry on next scan")
-		}
-	}
-
-	// 4. Unified pending.json update (single atomic write) & zero-spam Notification Center engine.
-	if pending != nil {
-		syncedPending, proj, err := SyncDaemonPending(deps.Store, pending, rules, ds, stagedApplied, rolledBackAll, now)
-		if err != nil {
-			failScan("cannot save cached status")
-			return finish()
-		}
-		if !interrupted {
-			ds.ResetBackoff()
-			if res.RanPrefetch || res.RanSmartApply {
-				ds.LastScanAt = now
-			}
-		}
-		if ctx.Err() != nil || res.SkippedReason != "" {
-			return finish()
-		}
-		actionable, _ := ActionableFromProjection(proj)
-		notifyAt := nowFn()
-		nd := DecideNotification(NotifyInput{
-			Policy:           cfg.Schedule.NotifyPolicy,
-			QuietStart:       cfg.Schedule.QuietStart,
-			QuietEnd:         cfg.Schedule.QuietEnd,
-			Now:              notifyAt,
-			LastHash:         ds.LastNotifyHash,
-			LastNotifyAt:     ds.LastNotifyAt,
-			AutoAppliedCount: len(syncedPending.AutoAppliedRecent),
-			ActionableItems:  actionable,
-			RolledBack:       rolledBackAll,
-			Failures:         failuresAll,
-		})
-		if nd.Send {
-			sendFn := deps.SendNotify
-			if sendFn == nil {
-				sendFn = SendRichNotification
-			}
-			nctx, ncancel := context.WithTimeout(ctx, 25*time.Second)
-			usedApp, serr := sendFn(nctx, deps.Runner, Notification{
-				Title:    nd.Title,
-				Subtitle: nd.Subtitle,
-				Body:     nd.Body,
-				DeepLink: nd.DeepLink,
-			}, deps.Notifier)
-			ncancel()
-			// A sent banner must stay deduplicated even if saving its destination failed.
-			if usedApp || serr == nil {
-				ds.LastNotifyHash = nd.Hash
-				ds.LastNotifyAt = notifyAt
-				res.Notified = true
-			}
-		}
-	} else if !interrupted {
-		ds.ResetBackoff()
-	}
-
+	te.runTickHygieneAndNotify(ctx, pending, stagedApplied, rolledBackAll, failuresAll, interrupted)
 	return finish()
+}
+
+func (te *tickExec) failScan(reason string) {
+	te.res.ExitCode = 1
+	te.res.SkippedReason = reason
+	delay := te.ds.RecordBackoff(te.nowFn(), reason, false)
+	fmt.Fprintf(te.logW, "macup daemon: %s (backoff %s)\n", reason, delay)
+}
+
+// Phase 1: opportunistic app-quit apply for staged pure-.app casks (5m hysteresis or immediate
+// when screen-locked). Any cask evicted/applied/rolled back here is recorded in evictedThisTick
+// so Phase 2 cannot re-stage it on the same tick.
+func (te *tickExec) applyReadyStagedCasks(ctx context.Context) (stagedApplied []state.Change, rolledBack []string, evictedThisTick map[string]bool) {
+	evictedThisTick = make(map[string]bool)
+	if te.daemonMode != "smart-apply" || (te.deps.BrewBin == "" && te.deps.Tx == nil) ||
+		len(te.ds.StagedCasks) == 0 || (!te.deps.Force && !te.guard.ApplyAllowed) {
+		return nil, nil, evictedThisTick
+	}
+
+	markEvicted := func(tok string) {
+		if tok == "" {
+			return
+		}
+		evictedThisTick[tok] = true
+		evictedThisTick[strings.ToLower(tok)] = true
+		te.res.EvictedStaged = append(te.res.EvictedStaged, tok)
+	}
+
+	readyCasks := UpdateStagedCasks(te.now, te.ds, te.guard.Context.RunningApps, te.cfg.Schedule.AppQuitGraceMin, te.guard.ScreenLocked)
+	for _, sc := range readyCasks {
+		if ctx.Err() != nil {
+			break
+		}
+		rk := state.RuleKey("cask", sc.Token)
+		if te.cfg.IsIgnored(te.cfg.IgnoreCasks, sc.Token) ||
+			(te.rules != nil && (te.rules.IsSnoozed(rk, sc.NewVer, te.now) || te.rules.PolicyFor(rk) == state.PolicyManualOnly)) {
+			delete(te.ds.StagedCasks, sc.Token)
+			markEvicted(sc.Token)
+			continue
+		}
+		if te.deps.ValidateStaged != nil {
+			if ok, reason := te.deps.ValidateStaged(ctx, sc, te.rules, te.ds, te.now); !ok {
+				delete(te.ds.StagedCasks, sc.Token)
+				markEvicted(sc.Token)
+				_, _ = fmt.Fprintf(te.logW, "[%s] macup daemon: staged cask %s evicted (%s)\n", te.nowFn().Format(time.RFC3339), sc.Token, reason)
+				continue
+			}
+		}
+
+		applied, rb, aerr := te.applyOneStagedCask(ctx, sc)
+		// If the cask was removed from ds.StagedCasks during apply (applied, rolled back,
+		// skipped on-disk, quarantined, or CoW-evicted), block same-tick re-staging.
+		if _, stillStaged := te.ds.StagedCasks[sc.Token]; !stillStaged {
+			markEvicted(sc.Token)
+		}
+		if applied {
+			stagedApplied = append(stagedApplied, state.Change{
+				Group: "Casks", Name: sc.Token, Old: sc.OldVer, New: sc.NewVer,
+				Display: fmt.Sprintf("%s %s -> %s", sc.Token, sc.OldVer, sc.NewVer), AutoApplied: true,
+			})
+			_, _ = fmt.Fprintf(te.logW, "[%s] macup daemon: staged cask auto-applied %s (%s -> %s)\n", te.nowFn().Format(time.RFC3339), sc.Token, sc.OldVer, sc.NewVer)
+		} else if rb {
+			rolledBack = append(rolledBack, sc.Token)
+			_, _ = fmt.Fprintf(te.logW, "[%s] macup daemon: staged cask %s rolled back (%v)\n", te.nowFn().Format(time.RFC3339), sc.Token, aerr)
+		} else if aerr != nil {
+			_, _ = fmt.Fprintf(te.logW, "[%s] macup daemon: staged cask %s skipped (%v)\n", te.nowFn().Format(time.RFC3339), sc.Token, aerr)
+		}
+	}
+	return stagedApplied, rolledBack, evictedThisTick
+}
+
+func (te *tickExec) applyOneStagedCask(ctx context.Context, sc state.StagedCask) (applied, rb bool, err error) {
+	if te.deps.Tx != nil {
+		tx := &TxManager{
+			Store:         te.deps.Store,
+			Runner:        te.deps.Tx.Runner,
+			AppSys:        te.deps.Tx.AppSys,
+			BrewPrefix:    te.deps.Tx.BrewPrefix,
+			BrewBin:       te.deps.Tx.BrewBin,
+			RetentionDays: te.deps.Tx.RetentionDays,
+			DaemonState:   te.ds,
+			TrustTeamID:   te.deps.Tx.TrustTeamID,
+			GreedyCasks:   te.deps.Tx.GreedyCasks,
+			LookupCask:    te.deps.Tx.LookupCask,
+			ValidateCask:  te.deps.Tx.ValidateCask,
+			ValidateAdopt: te.deps.Tx.ValidateAdopt,
+			BrewExec:      te.deps.Tx.BrewExec,
+			Now:           te.nowFn,
+			statfs:        te.deps.Tx.statfs,
+			rename:        te.deps.Tx.rename,
+		}
+		cres := tx.UpgradeCask(ctx, CaskUpgradeReq{
+			Token:                     sc.Token,
+			AppName:                   sc.AppName,
+			OldVer:                    sc.OldVer,
+			NewVer:                    sc.NewVer,
+			RequireCoWBackup:          true,
+			CheckOnDiskVersion:        true,
+			CheckRunningBeforeUpgrade: true,
+			EvictStaged:               true,
+		})
+		return cres.Upgraded, cres.RolledBack, cres.Err
+	}
+	return ApplyStagedCaskWithGreedy(ctx, te.deps.Runner, te.deps.Store, te.deps.BrewPrefix, te.deps.BrewBin, "", sc, te.cfg.Schedule.RollbackRetentionDays, te.cfg.GreedyCasks, te.ds, te.now)
+}
+
+// Phase 2: full prefetch or smart-apply pass when due (or forced).
+func (te *tickExec) runDueTickScan(ctx context.Context, scanDue bool, prevPending *state.PendingStatus, stagedApplied []state.Change, rolledBackAll []string, evictedThisTick map[string]bool) (pending *state.PendingStatus, rolledBack []string, failures []string, abortEarly bool) {
+	pending = prevPending
+	rolledBack = rolledBackAll
+	if ctx.Err() != nil {
+		te.failScan("cancelled")
+		return pending, rolledBack, nil, false
+	}
+	if !scanDue && !te.deps.Force {
+		return pending, rolledBack, nil, false
+	}
+
+	if te.deps.BrewPrefix != "" {
+		if healed := HealStaleBrewLocks(te.deps.BrewPrefix, 30*time.Minute, te.now); len(healed) > 0 {
+			_, _ = fmt.Fprintf(te.logW, "[%s] macup daemon: healed stale brew locks: %s\n", te.nowFn().Format(time.RFC3339), strings.Join(healed, ", "))
+		}
+	}
+
+	effectiveRunMode := te.daemonMode
+	if effectiveRunMode == "smart-apply" && !te.guard.ApplyAllowed && !te.deps.Force {
+		_, _ = fmt.Fprintf(te.logW, "[%s] macup daemon: %s — running prefetch-only this tick\n", te.nowFn().Format(time.RFC3339), te.guard.ApplyReason)
+		effectiveRunMode = "prefetch"
+	}
+
+	if effectiveRunMode == "prefetch" {
+		if te.deps.RunPrefetch == nil {
+			return pending, rolledBack, nil, false
+		}
+		te.res.RanPrefetch = true
+		pfRes := te.deps.RunPrefetch(ctx, te.rules)
+		if ctx.Err() != nil {
+			te.failScan("cancelled")
+			return pending, rolledBack, nil, true
+		}
+		if pfRes.Plan != nil && pfRes.Plan.NetworkAborted {
+			recordTickNetworkAbort(te.logW, te.ds, te.now, te.nowFn, "prefetch aborted", pfRes.Plan.CaptivePortal)
+			te.res.NetworkAborted = true
+			return pending, rolledBack, nil, true
+		}
+		if pfRes.Pending != nil {
+			pending = pfRes.Pending
+			pending.Mode = te.daemonMode
+			pending.SkippedReason = ""
+		}
+		if err := te.deps.Store.SavePlan(pfRes.Plan); err != nil {
+			te.failScan("cannot save cached plan")
+			return pending, rolledBack, nil, true
+		}
+		if pending != nil {
+			_, _ = fmt.Fprintf(te.logW, "[%s] macup daemon prefetch complete: %d pending (%d cached)\n",
+				te.nowFn().Format(time.RFC3339), pending.TotalPending, pending.PrefetchedCount)
+		}
+		return pending, rolledBack, nil, false
+	}
+
+	if effectiveRunMode != "smart-apply" || te.deps.RunSmartApply == nil {
+		return pending, rolledBack, nil, false
+	}
+	isCoWEligible := te.deps.IsCoWEligible
+	if isCoWEligible == nil && te.deps.Store != nil && te.deps.BrewPrefix != "" {
+		isCoWEligible = func(tok, appName string) (bool, string) {
+			_, appPath := ResolveInstalledCaskPath(te.deps.BrewPrefix, tok, appName, "")
+			return IsCaskSafeForCoWBackup(appPath, te.deps.Store.RollbacksDir())
+		}
+	}
+
+	te.res.RanSmartApply = true
+	saRes := te.deps.RunSmartApply(ctx, te.rules, te.ds, te.guard, evictedThisTick, te.now)
+	if len(saRes.DeferredCasks) > 0 {
+		for _, u := range SyncStagedFromDeferred(te.ds, saRes.DeferredCasks, te.now, isCoWEligible, evictedThisTick) {
+			_, _ = fmt.Fprintf(te.logW, "[%s] macup daemon: unstaging cask %s\n", te.nowFn().Format(time.RFC3339), u)
+		}
+	}
+	rolledBack = append(rolledBack, saRes.RolledBack...)
+	totalApplied := len(stagedApplied)
+	if saRes.Record != nil {
+		totalApplied += saRes.Record.TotalChanges
+	}
+	switch {
+	case ctx.Err() != nil:
+		te.failScan("cancelled")
+	case saRes.NetworkAbort:
+		te.res.NetworkAborted = true
+		recordTickNetworkAbort(te.logW, te.ds, te.now, te.nowFn, fmt.Sprintf("smart-apply interrupted mid-run after %d update(s)", totalApplied), saRes.CaptivePortal)
+	case saRes.Pending == nil:
+		te.failScan("cannot complete smart-apply scan")
+	}
+	if te.res.NetworkAborted || te.res.ExitCode != 0 {
+		if totalApplied == 0 && len(rolledBack) == 0 {
+			return pending, rolledBack, nil, true
+		}
+		if saRes.Pending != nil && len(saRes.Pending.AutoAppliedRecent) > 0 {
+			if pending == nil {
+				pending = &state.PendingStatus{Mode: te.daemonMode}
+			}
+			pending.AutoAppliedRecent = append(saRes.Pending.AutoAppliedRecent, pending.AutoAppliedRecent...)
+			pending.LastAutonomousAt = te.now
+		}
+		if totalApplied > 0 {
+			te.ds.LastApplyAt = te.now
+		}
+		return pending, rolledBack, nil, false
+	}
+	if saRes.Record != nil {
+		failures = append(failures, saRes.Record.Failures...)
+	}
+	pending = saRes.Pending
+	te.ds.LastApplyAt = te.now
+	return pending, rolledBack, failures, false
+}
+
+// Phases 3 & 4: weekly idle hygiene + scan-tick expired rollback pruning, then unified
+// pending.json sync, backoff reset, and zero-spam Notification Center dispatch.
+func (te *tickExec) runTickHygieneAndNotify(ctx context.Context, pending *state.PendingStatus, stagedApplied []state.Change, rolledBackAll, failuresAll []string, interrupted bool) {
+	triedPruneRollbacks := false
+	if !interrupted && ShouldRunWeeklyHygiene(te.now, te.ds, te.guard.IsIdleWindow) {
+		triedPruneRollbacks = true
+		_, err := te.deps.Store.PruneRollbacks(te.now, false)
+		if err == nil && te.rules != nil && te.rules.PruneExpired(te.now) > 0 {
+			err = te.deps.Store.SaveRules(te.rules)
+		}
+		if err != nil {
+			te.res.ExitCode = 1
+			fmt.Fprintln(te.logW, "macup daemon: weekly cleanup incomplete, will retry during a later idle run")
+		} else {
+			te.ds.LastHygieneAt = te.now
+			te.res.RanHygiene = true
+		}
+	}
+	if !interrupted && !triedPruneRollbacks && (te.res.RanPrefetch || te.res.RanSmartApply) {
+		if _, err := te.deps.Store.PruneRollbacks(te.now, false); err != nil {
+			fmt.Fprintln(te.logW, "macup daemon: expired rollback cleanup incomplete, will retry on next scan")
+		}
+	}
+
+	if pending == nil {
+		if !interrupted {
+			te.ds.ResetBackoff()
+		}
+		return
+	}
+	syncedPending, proj, err := SyncDaemonPending(te.deps.Store, pending, te.rules, te.ds, stagedApplied, rolledBackAll, te.now)
+	if err != nil {
+		te.failScan("cannot save cached status")
+		return
+	}
+	if !interrupted {
+		te.ds.ResetBackoff()
+		if te.res.RanPrefetch || te.res.RanSmartApply {
+			te.ds.LastScanAt = te.now
+		}
+	}
+	if ctx.Err() != nil || te.res.SkippedReason != "" {
+		return
+	}
+	actionable, _ := ActionableFromProjection(proj)
+	notifyAt := te.nowFn()
+	nd := DecideNotification(NotifyInput{
+		Policy:           te.cfg.Schedule.NotifyPolicy,
+		QuietStart:       te.cfg.Schedule.QuietStart,
+		QuietEnd:         te.cfg.Schedule.QuietEnd,
+		Now:              notifyAt,
+		LastHash:         te.ds.LastNotifyHash,
+		LastNotifyAt:     te.ds.LastNotifyAt,
+		AutoAppliedCount: len(syncedPending.AutoAppliedRecent),
+		ActionableItems:  actionable,
+		RolledBack:       rolledBackAll,
+		Failures:         failuresAll,
+	})
+	if !nd.Send {
+		return
+	}
+	sendFn := te.deps.SendNotify
+	if sendFn == nil {
+		sendFn = SendRichNotification
+	}
+	nctx, ncancel := context.WithTimeout(ctx, 25*time.Second)
+	usedApp, serr := sendFn(nctx, te.deps.Runner, Notification{
+		Title:    nd.Title,
+		Subtitle: nd.Subtitle,
+		Body:     nd.Body,
+		DeepLink: nd.DeepLink,
+	}, te.deps.Notifier)
+	ncancel()
+	// A sent banner must stay deduplicated even if saving its destination failed.
+	if usedApp || serr == nil {
+		te.ds.LastNotifyHash = nd.Hash
+		te.ds.LastNotifyAt = notifyAt
+		te.res.Notified = true
+	}
 }
 
 func recordTickNetworkAbort(logW io.Writer, ds *state.DaemonState, now time.Time, nowFn func() time.Time, phase string, captive bool) {

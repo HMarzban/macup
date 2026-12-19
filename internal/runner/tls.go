@@ -72,11 +72,6 @@ func isLoopbackHostName(host string) bool {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
-// IsPublicIP reports whether ip is a globally routable public unicast IP address.
-func IsPublicIP(ip net.IP) bool {
-	return state.IsPublicIP(ip)
-}
-
 // isMetadataOrNonRoutableIP rejects link-local/cloud metadata (169.254.0.0/16, fe80::/10),
 // unspecified (0.0.0.0/8, ::), broadcast, and multicast addresses even when using a corporate proxy.
 func isMetadataOrNonRoutableIP(ip net.IP) bool {
@@ -89,12 +84,6 @@ func isMetadataOrNonRoutableIP(ip net.IP) bool {
 		return true
 	}
 	return addr.Is4() && addr.As4()[0] == 0
-}
-
-// ValidateExternalURL enforces HTTPS-only external targets (optionally permitting HTTP/HTTPS
-// loopback targets when allowLoopback is true).
-func ValidateExternalURL(rawURL string, allowLoopback bool) (*url.URL, error) {
-	return state.ValidateExternalURL(rawURL, allowLoopback)
 }
 
 // ParseProxyEnvForURL resolves the proxy URL for target dynamically from process
@@ -232,7 +221,7 @@ func (rt *proxyAwareRoundTripper) RoundTrip(req *http.Request) (*http.Response, 
 	if req == nil || req.URL == nil {
 		return nil, fmt.Errorf("nil request or URL")
 	}
-	if _, err := ValidateExternalURL(req.URL.String(), rt.allowLoopback); err != nil {
+	if _, err := state.ValidateExternalURL(req.URL.String(), rt.allowLoopback); err != nil {
 		return nil, err
 	}
 	proxyURL, err := ParseProxyEnvForURL(req.URL)
@@ -311,7 +300,7 @@ func NewProxyAwareHTTPClient(opts ProxySafeClientOptions) *http.Client {
 						validIPs = append(validIPs, ip.IP)
 						continue
 					}
-					if !IsPublicIP(ip.IP) {
+					if !state.IsPublicIP(ip.IP) {
 						return nil, fmt.Errorf("blocked non-public destination IP %s for %s", ip.IP, host)
 					}
 					validIPs = append(validIPs, ip.IP)
@@ -347,7 +336,7 @@ func NewProxyAwareHTTPClient(opts ProxySafeClientOptions) *http.Client {
 			if len(via) > maxRedir {
 				return fmt.Errorf("stopped after %d redirects", maxRedir)
 			}
-			if _, err := ValidateExternalURL(req.URL.String(), opts.AllowLoopbackTarget); err != nil {
+			if _, err := state.ValidateExternalURL(req.URL.String(), opts.AllowLoopbackTarget); err != nil {
 				return fmt.Errorf("blocked redirect: %w", err)
 			}
 			return nil

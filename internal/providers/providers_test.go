@@ -136,10 +136,10 @@ func TestParseSparkleFeed(t *testing.T) {
 }
 
 func TestExtractAppNamesFromRawArtifacts(t *testing.T) {
-	raw := [][]interface{}{
-		{":uninstall", map[string]interface{}{":quit": "com.googlecode.iterm2"}},
-		{":app", []interface{}{"iTerm.app"}},
-		{":app", []interface{}{"Src.app"}, map[string]interface{}{":target": "Custom Target.app"}},
+	raw := [][]any{
+		{":uninstall", map[string]any{":quit": "com.googlecode.iterm2"}},
+		{":app", []any{"iTerm.app"}},
+		{":app", []any{"Src.app"}, map[string]any{":target": "Custom Target.app"}},
 	}
 	apps := extractAppNamesFromRawArtifacts(raw)
 	if strings.Join(apps, ",") != "iTerm.app,Custom Target.app" {

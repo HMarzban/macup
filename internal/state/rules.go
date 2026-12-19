@@ -78,15 +78,9 @@ func (r *RuleSet) IsSnoozed(key, targetVersion string, now time.Time) bool {
 	}
 	if rule.IgnoreVersion != "" {
 		tv := strings.TrimSpace(targetVersion)
-		if tv == "" || strings.EqualFold(tv, strings.TrimSpace(rule.IgnoreVersion)) {
-			return true
-		}
-		return false
+		return tv == "" || strings.EqualFold(tv, strings.TrimSpace(rule.IgnoreVersion))
 	}
-	if !rule.Until.IsZero() {
-		return now.Before(rule.Until)
-	}
-	return false
+	return !rule.Until.IsZero() && now.Before(rule.Until)
 }
 
 // PolicyFor returns the configured AutoPolicy for key, defaulting to PolicyDefault.

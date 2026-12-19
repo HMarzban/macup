@@ -412,149 +412,14 @@ func (tm *TxManager) UpgradeFormulae(ctx context.Context, req FormulaUpgradeReq)
 		ctx = context.Background()
 	}
 
-	unverified := func(t FormulaTarget, intent formulaIntent, cause error) FormulaOutcome {
-		summary := fmt.Sprintf("Could not verify the upgrade of %s", t.Name)
-		if err := tm.settleFailedFormula(intent, summary); err != nil {
-			summary += "; could not save the recovery record"
-		}
-		return FormulaOutcome{
-			Name: t.Name, OldVer: t.OldVer, NewVer: t.NewVer,
-			ErrorTriage: BrewErrorTriage{Summary: summary, FixHint: "macup check"},
-			Err:         fmt.Errorf("%s: %w", summary, cause),
-		}
-	}
 	env := append([]string(nil), req.ExtraEnv...)
 	if req.KeepRollbackKegs || tm.RetentionDays > 0 {
 		env = appendEnvIfMissing(env, "HOMEBREW_NO_INSTALL_CLEANUP=1")
 	}
 
-	captureIntent := func(t FormulaTarget) formulaIntent {
-		if tm.Store == nil || tm.BrewPrefix == "" {
-			return formulaIntent{}
-		}
-		token := RollbackFormulaToken(t.Name)
-		if token == "" {
-			return formulaIntent{}
-		}
-		rec, err := CaptureFormulaIntent(tm.Store, tm.BrewPrefix, t.Name, t.NewVer, tm.retentionDays(), tm.now())
-		if err != nil {
-			if req.OnLog != nil {
-				req.OnLog(fmt.Sprintf("   pre-upgrade intent warning for %s: %v", t.Name, err))
-			}
-			return formulaIntent{}
-		}
-		opt, kegs := tm.formulaInstallation(token)
-		return formulaIntent{record: rec, opt: opt, kegs: kegs}
-	}
-
-	verifyOne := func(t FormulaTarget, intent formulaIntent) FormulaOutcome {
-		rec := intent.record
-		out := FormulaOutcome{Name: t.Name, OldVer: t.OldVer, NewVer: t.NewVer}
-		// Cancellation cannot establish a package health failure.
-		if ctx.Err() != nil {
-			return unverified(t, intent, ctx.Err())
-		}
-		short := BrewShortToken(t.Name)
-		actualVer := DetectCurrentFormulaVersion(tm.BrewPrefix, short)
-		oldVer := t.OldVer
-		if rec != nil {
-			oldVer = rec.OldVer
-		}
-		if oldVer != "" && actualVer == oldVer && actualVer != t.NewVer {
-			return unverified(t, intent, fmt.Errorf("previous version still selected"))
-		}
-		if actualVer == "" {
-			actualVer = t.NewVer
-		}
-		if rec != nil && isSafePathComponent(actualVer) {
-			rec.NewVer = actualVer
-		}
-		if tm.Store != nil && tm.Runner != nil && tm.BrewPrefix != "" {
-			v := VerifyFormula(ctx, tm.Runner, tm.BrewPrefix, tm.BrewBin, short, actualVer)
-			if ctx.Err() != nil {
-				return unverified(t, intent, ctx.Err())
-			}
-			if v.HardFailure {
-				var rbErr error
-				if rec != nil {
-					rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
-					tm.rbMu.Lock()
-					rbErr = RollbackFormula(rbCtx, tm.Runner, tm.Store, tm.BrewPrefix, tm.BrewBin, rec, true)
-					tm.rbMu.Unlock()
-					rbCancel()
-					if rbErr != nil {
-						rec.Status = "failed"
-						rec.Error = v.FailureReason + "; rollback failed: " + rbErr.Error()
-					} else if rec.Error != "" {
-						rec.Error = v.FailureReason + " — " + rec.Error
-					} else {
-						rec.Error = v.FailureReason
-					}
-					_ = tm.Store.SaveRollback(rec)
-				}
-				tm.recordStrike(state.RuleKey("formula", t.Name), t.NewVer, v.FailureReason, true)
-				if rec == nil {
-					out.RollbackNote = fmt.Sprintf("%s (no prior keg available for auto-rollback)", v.FailureReason)
-				} else if rbErr != nil {
-					out.RollbackNote = fmt.Sprintf("%s (auto-rollback failed: %v — manual restore required)", v.FailureReason, rbErr)
-				} else {
-					tm.recordRolledBack(t.Name)
-					out.RolledBack = true
-					out.RollbackNote = rec.Error + " — rolled back to " + rec.OldVer
-				}
-				out.Err = fmt.Errorf("%s", out.RollbackNote)
-				return out
-			}
-		}
-		if rec != nil {
-			if err := MarkRollbackActive(tm.Store, rec); err != nil {
-				return unverified(t, intent, err)
-			}
-		}
-		tm.clearQuarantine(state.RuleKey("formula", t.Name))
-		out.Upgraded = true
-		return out
-	}
-
-	upgradeSingle := func(t FormulaTarget, label string, intent formulaIntent) FormulaOutcome {
-		if ctx.Err() != nil {
-			return unverified(t, intent, ctx.Err())
-		}
-		if req.OnProgress != nil {
-			req.OnProgress(t.Name, label)
-		}
-		if intent.record == nil {
-			intent = captureIntent(t)
-		}
-		if ctx.Err() != nil {
-			return unverified(t, intent, ctx.Err())
-		}
-		output, exitCode, timedOut := tm.execBrew(ctx, req.BrewExec, []string{"upgrade", "--formula", "--", t.Name}, env, req.OnLog)
-		if err := brewInterruption(ctx, exitCode, timedOut); err != nil {
-			return unverified(t, intent, err)
-		}
-		if exitCode == 0 {
-			return verifyOne(t, intent)
-		}
-		if !isTransientBrewFailure(ctx, output, timedOut, req.IsNetworkAborted) {
-			tm.recordStrike(state.RuleKey("formula", t.Name), t.NewVer, "upgrade failed", false)
-		}
-		tri := ClassifyBrewError(t.Name, "formula", output, exitCode)
-		if err := tm.settleFailedFormula(intent, tri.Summary); err != nil {
-			tri.Summary += "; could not save the recovery record"
-		}
-		return FormulaOutcome{
-			Name:        t.Name,
-			OldVer:      t.OldVer,
-			NewVer:      t.NewVer,
-			ErrorTriage: tri,
-			Err:         fmt.Errorf("%s", tri.Summary),
-		}
-	}
-
 	if !req.Batch || len(req.Targets) <= 1 || ctx.Err() != nil {
 		for _, t := range req.Targets {
-			result.Outcomes = append(result.Outcomes, upgradeSingle(t, "Upgrading", formulaIntent{}))
+			result.Outcomes = append(result.Outcomes, tm.upgradeSingleFormula(ctx, req, env, t, "Upgrading", formulaIntent{}))
 		}
 		return result
 	}
@@ -564,7 +429,7 @@ func (tm *TxManager) UpgradeFormulae(ctx context.Context, req FormulaUpgradeReq)
 	names := make([]string, 0, len(req.Targets))
 	for _, t := range req.Targets {
 		names = append(names, t.Name)
-		intents[t.Name] = captureIntent(t)
+		intents[t.Name] = tm.captureFormulaUpgradeIntent(t, req.OnLog)
 	}
 	if req.OnProgress != nil {
 		req.OnProgress(fmt.Sprintf("%d formulae (batched)", len(names)), "Upgrading formulae")
@@ -573,61 +438,29 @@ func (tm *TxManager) UpgradeFormulae(ctx context.Context, req FormulaUpgradeReq)
 	if batchExec == nil {
 		batchExec = req.BrewExec
 	}
-	unverifiedBatch := func(cause error) FormulaUpgradeResult {
-		for _, t := range req.Targets {
-			result.Outcomes = append(result.Outcomes, unverified(t, intents[t.Name], cause))
-		}
-		return result
-	}
 	if ctx.Err() != nil {
-		return unverifiedBatch(ctx.Err())
+		return tm.unverifiedFormulaBatch(req.Targets, intents, ctx.Err())
 	}
 	_, exitCode, timedOut := tm.execBrew(ctx, batchExec, append([]string{"upgrade", "--formula", "--"}, names...), env, req.OnLog)
 	if err := brewInterruption(ctx, exitCode, timedOut); err != nil {
-		return unverifiedBatch(err)
+		return tm.unverifiedFormulaBatch(req.Targets, intents, err)
 	}
-
-	verifyBatch := func(batch []FormulaTarget) []FormulaOutcome {
-		if len(batch) == 0 {
-			return nil
-		}
-		outcomes := make([]FormulaOutcome, len(batch))
-		ch := make(chan int, len(batch))
-		for i := range batch {
-			ch <- i
-		}
-		close(ch)
-		var wg sync.WaitGroup
-		for range min(len(batch), 4) {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for idx := range ch {
-					t := batch[idx]
-					outcomes[idx] = verifyOne(t, intents[t.Name])
-				}
-			}()
-		}
-		wg.Wait()
-		return outcomes
-	}
-
 	if exitCode == 0 {
-		result.Outcomes = verifyBatch(req.Targets)
+		result.Outcomes = tm.verifyFormulaBatch(ctx, req.Targets, intents)
 		return result
 	}
 
 	// Retry only formulae confirmed to be outstanding. An unavailable inventory
 	// says nothing about which packages Homebrew already changed.
 	if req.QueryStillOutdated == nil {
-		return unverifiedBatch(fmt.Errorf("Homebrew inventory unavailable"))
+		return tm.unverifiedFormulaBatch(req.Targets, intents, fmt.Errorf("Homebrew inventory unavailable"))
 	}
 	stillOut, err := req.QueryStillOutdated(ctx)
 	if ctx.Err() != nil {
-		return unverifiedBatch(ctx.Err())
+		return tm.unverifiedFormulaBatch(req.Targets, intents, ctx.Err())
 	}
 	if err != nil || stillOut == nil {
-		return unverifiedBatch(fmt.Errorf("Homebrew inventory unavailable"))
+		return tm.unverifiedFormulaBatch(req.Targets, intents, fmt.Errorf("Homebrew inventory unavailable"))
 	}
 	var upgradedBatch, retryBatch []FormulaTarget
 	for _, t := range req.Targets {
@@ -637,11 +470,180 @@ func (tm *TxManager) UpgradeFormulae(ctx context.Context, req FormulaUpgradeReq)
 			upgradedBatch = append(upgradedBatch, t)
 		}
 	}
-	result.Outcomes = append(result.Outcomes, verifyBatch(upgradedBatch)...)
+	result.Outcomes = append(result.Outcomes, tm.verifyFormulaBatch(ctx, upgradedBatch, intents)...)
 	for _, t := range retryBatch {
-		result.Outcomes = append(result.Outcomes, upgradeSingle(t, "Retrying formula", intents[t.Name]))
+		result.Outcomes = append(result.Outcomes, tm.upgradeSingleFormula(ctx, req, env, t, "Retrying formula", intents[t.Name]))
 	}
 	return result
+}
+
+func (tm *TxManager) unverifiedFormulaOutcome(t FormulaTarget, intent formulaIntent, cause error) FormulaOutcome {
+	summary := fmt.Sprintf("Could not verify the upgrade of %s", t.Name)
+	if err := tm.settleFailedFormula(intent, summary); err != nil {
+		summary += "; could not save the recovery record"
+	}
+	return FormulaOutcome{
+		Name: t.Name, OldVer: t.OldVer, NewVer: t.NewVer,
+		ErrorTriage: BrewErrorTriage{Summary: summary, FixHint: "macup check"},
+		Err:         fmt.Errorf("%s: %w", summary, cause),
+	}
+}
+
+func (tm *TxManager) unverifiedFormulaBatch(targets []FormulaTarget, intents map[string]formulaIntent, cause error) FormulaUpgradeResult {
+	var result FormulaUpgradeResult
+	for _, t := range targets {
+		result.Outcomes = append(result.Outcomes, tm.unverifiedFormulaOutcome(t, intents[t.Name], cause))
+	}
+	return result
+}
+
+func (tm *TxManager) captureFormulaUpgradeIntent(t FormulaTarget, onLog func(string)) formulaIntent {
+	if tm.Store == nil || tm.BrewPrefix == "" {
+		return formulaIntent{}
+	}
+	token := RollbackFormulaToken(t.Name)
+	if token == "" {
+		return formulaIntent{}
+	}
+	rec, err := CaptureFormulaIntent(tm.Store, tm.BrewPrefix, t.Name, t.NewVer, tm.retentionDays(), tm.now())
+	if err != nil {
+		if onLog != nil {
+			onLog(fmt.Sprintf("   pre-upgrade intent warning for %s: %v", t.Name, err))
+		}
+		return formulaIntent{}
+	}
+	opt, kegs := tm.formulaInstallation(token)
+	return formulaIntent{record: rec, opt: opt, kegs: kegs}
+}
+
+func (tm *TxManager) verifyUpgradedFormula(ctx context.Context, t FormulaTarget, intent formulaIntent) FormulaOutcome {
+	rec := intent.record
+	out := FormulaOutcome{Name: t.Name, OldVer: t.OldVer, NewVer: t.NewVer}
+	// Cancellation cannot establish a package health failure.
+	if ctx.Err() != nil {
+		return tm.unverifiedFormulaOutcome(t, intent, ctx.Err())
+	}
+	short := BrewShortToken(t.Name)
+	actualVer := DetectCurrentFormulaVersion(tm.BrewPrefix, short)
+	oldVer := t.OldVer
+	if rec != nil {
+		oldVer = rec.OldVer
+	}
+	if oldVer != "" && actualVer == oldVer && actualVer != t.NewVer {
+		return tm.unverifiedFormulaOutcome(t, intent, fmt.Errorf("previous version still selected"))
+	}
+	if actualVer == "" {
+		actualVer = t.NewVer
+	}
+	if rec != nil && isSafePathComponent(actualVer) {
+		rec.NewVer = actualVer
+	}
+	if tm.Store != nil && tm.Runner != nil && tm.BrewPrefix != "" {
+		v := VerifyFormula(ctx, tm.Runner, tm.BrewPrefix, tm.BrewBin, short, actualVer)
+		if ctx.Err() != nil {
+			return tm.unverifiedFormulaOutcome(t, intent, ctx.Err())
+		}
+		if v.HardFailure {
+			var rbErr error
+			if rec != nil {
+				rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+				tm.rbMu.Lock()
+				rbErr = RollbackFormula(rbCtx, tm.Runner, tm.Store, tm.BrewPrefix, tm.BrewBin, rec, true)
+				tm.rbMu.Unlock()
+				rbCancel()
+				if rbErr != nil {
+					rec.Status = "failed"
+					rec.Error = v.FailureReason + "; rollback failed: " + rbErr.Error()
+				} else if rec.Error != "" {
+					rec.Error = v.FailureReason + " — " + rec.Error
+				} else {
+					rec.Error = v.FailureReason
+				}
+				_ = tm.Store.SaveRollback(rec)
+			}
+			tm.recordStrike(state.RuleKey("formula", t.Name), t.NewVer, v.FailureReason, true)
+			if rec == nil {
+				out.RollbackNote = fmt.Sprintf("%s (no prior keg available for auto-rollback)", v.FailureReason)
+			} else if rbErr != nil {
+				out.RollbackNote = fmt.Sprintf("%s (auto-rollback failed: %v — manual restore required)", v.FailureReason, rbErr)
+			} else {
+				tm.recordRolledBack(t.Name)
+				out.RolledBack = true
+				out.RollbackNote = rec.Error + " — rolled back to " + rec.OldVer
+			}
+			out.Err = fmt.Errorf("%s", out.RollbackNote)
+			return out
+		}
+	}
+	if rec != nil {
+		if err := MarkRollbackActive(tm.Store, rec); err != nil {
+			return tm.unverifiedFormulaOutcome(t, intent, err)
+		}
+	}
+	tm.clearQuarantine(state.RuleKey("formula", t.Name))
+	out.Upgraded = true
+	return out
+}
+
+func (tm *TxManager) upgradeSingleFormula(ctx context.Context, req FormulaUpgradeReq, env []string, t FormulaTarget, label string, intent formulaIntent) FormulaOutcome {
+	if ctx.Err() != nil {
+		return tm.unverifiedFormulaOutcome(t, intent, ctx.Err())
+	}
+	if req.OnProgress != nil {
+		req.OnProgress(t.Name, label)
+	}
+	if intent.record == nil {
+		intent = tm.captureFormulaUpgradeIntent(t, req.OnLog)
+	}
+	if ctx.Err() != nil {
+		return tm.unverifiedFormulaOutcome(t, intent, ctx.Err())
+	}
+	output, exitCode, timedOut := tm.execBrew(ctx, req.BrewExec, []string{"upgrade", "--formula", "--", t.Name}, env, req.OnLog)
+	if err := brewInterruption(ctx, exitCode, timedOut); err != nil {
+		return tm.unverifiedFormulaOutcome(t, intent, err)
+	}
+	if exitCode == 0 {
+		return tm.verifyUpgradedFormula(ctx, t, intent)
+	}
+	if !isTransientBrewFailure(ctx, output, timedOut, req.IsNetworkAborted) {
+		tm.recordStrike(state.RuleKey("formula", t.Name), t.NewVer, "upgrade failed", false)
+	}
+	tri := ClassifyBrewError(t.Name, "formula", output, exitCode)
+	if err := tm.settleFailedFormula(intent, tri.Summary); err != nil {
+		tri.Summary += "; could not save the recovery record"
+	}
+	return FormulaOutcome{
+		Name:        t.Name,
+		OldVer:      t.OldVer,
+		NewVer:      t.NewVer,
+		ErrorTriage: tri,
+		Err:         fmt.Errorf("%s", tri.Summary),
+	}
+}
+
+func (tm *TxManager) verifyFormulaBatch(ctx context.Context, batch []FormulaTarget, intents map[string]formulaIntent) []FormulaOutcome {
+	if len(batch) == 0 {
+		return nil
+	}
+	outcomes := make([]FormulaOutcome, len(batch))
+	ch := make(chan int, len(batch))
+	for i := range batch {
+		ch <- i
+	}
+	close(ch)
+	var wg sync.WaitGroup
+	for range min(len(batch), 4) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range ch {
+				t := batch[idx]
+				outcomes[idx] = tm.verifyUpgradedFormula(ctx, t, intents[t.Name])
+			}
+		}()
+	}
+	wg.Wait()
+	return outcomes
 }
 
 // Rollback performs a Ctrl+C-safe (WithoutCancel 3m timeout) offline formula or cask rollback,

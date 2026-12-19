@@ -261,7 +261,7 @@ type cachedFeedEnvelope struct {
 	CheckedAt     time.Time `json:"checked_at"`
 	FetchedAt     time.Time `json:"fetched_at"`
 	Body          []byte    `json:"body,omitempty"`
-	// Feed retains compatibility with v6.3.0 sofa-v2.json envelopes written before Wave 2.
+	// Feed retains compatibility with legacy sofa-v2.json cache envelopes.
 	Feed json.RawMessage `json:"feed,omitempty"`
 }
 

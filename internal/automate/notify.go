@@ -372,43 +372,55 @@ func SendRichNotification(ctx context.Context, r runner.Runner, n Notification, 
 	appDir := strings.TrimSpace(cfg.AppDir)
 	stateDir := strings.TrimSpace(cfg.StateDir)
 	if stateDir != "" && appDir != "" {
-		buildCtx, buildCancel := context.WithTimeout(ctx, notifierBuildTimeout)
-		appPath, _, ensureErr := EnsureNotifierApp(buildCtx, r, cfg)
-		buildCancel()
-
-		if ensureErr == nil && appPath != "" {
-			cleanupStaleNotifyPayloads(appDir, notifyStalePayloadAge)
-			if token, terr := generateNotifyToken(); terr == nil {
-				// AppleScript reopens the app without identifying the clicked banner.
-				// Only the native helper can open the most recent action.
-				payload := title + "\n" + subtitle + "\n" + body + " · Opens the latest alert\n"
-				if payloadPath, werr := writeNotifyPayload(appDir, token, []byte(payload)); werr == nil {
-					delivCtx, delivCancel := freshTimeoutIfExpired(ctx, notifierDeliverTimeout)
-					res := r.Run(delivCtx, runner.CmdSpec{
-						Name:    "/usr/bin/open",
-						Args:    []string{"-g", "-W", "-n", "--env", "MACUP_NOTIFY_TOKEN=" + token, "--", appPath},
-						Timeout: notifierDeliverTimeout,
-					})
-					delivCancel()
-					if res.ExitCode == 0 && res.Err == nil && !res.TimedOut {
-						// A failed handoff must not redirect previously delivered alerts.
-						err := SaveNotifyAction(stateDir, NotifyAction{URL: deepLink, Terminal: cfg.Terminal})
-						if err != nil {
-							return true, fmt.Errorf("notification sent but its destination could not be saved: %w", err)
-						}
-						return true, nil
-					}
-					if !res.TimedOut {
-						_ = os.Remove(payloadPath)
-					}
-				}
-			}
+		if delivered, err := deliverViaNotifierApp(ctx, r, cfg, appDir, stateDir, title, subtitle, body, deepLink); delivered {
+			return true, err
 		}
 	}
 
 	fbCtx, fbCancel := freshTimeoutIfExpired(ctx, notifierFallbackTimeout)
 	defer fbCancel()
 	return false, sendOsascriptNotification(fbCtx, r, title, subtitle, body)
+}
+
+func deliverViaNotifierApp(ctx context.Context, r runner.Runner, cfg NotifierConfig, appDir, stateDir, title, subtitle, body, deepLink string) (bool, error) {
+	buildCtx, buildCancel := context.WithTimeout(ctx, notifierBuildTimeout)
+	appPath, _, ensureErr := EnsureNotifierApp(buildCtx, r, cfg)
+	buildCancel()
+	if ensureErr != nil || appPath == "" {
+		return false, nil
+	}
+
+	cleanupStaleNotifyPayloads(appDir, notifyStalePayloadAge)
+	token, err := generateNotifyToken()
+	if err != nil {
+		return false, nil
+	}
+	// AppleScript reopens the app without identifying the clicked banner.
+	// Only the native helper can open the most recent action.
+	payload := title + "\n" + subtitle + "\n" + body + " · Opens the latest alert\n"
+	payloadPath, err := writeNotifyPayload(appDir, token, []byte(payload))
+	if err != nil {
+		return false, nil
+	}
+
+	delivCtx, delivCancel := freshTimeoutIfExpired(ctx, notifierDeliverTimeout)
+	res := r.Run(delivCtx, runner.CmdSpec{
+		Name:    "/usr/bin/open",
+		Args:    []string{"-g", "-W", "-n", "--env", "MACUP_NOTIFY_TOKEN=" + token, "--", appPath},
+		Timeout: notifierDeliverTimeout,
+	})
+	delivCancel()
+	if res.ExitCode == 0 && res.Err == nil && !res.TimedOut {
+		// A failed handoff must not redirect previously delivered alerts.
+		if err := SaveNotifyAction(stateDir, NotifyAction{URL: deepLink, Terminal: cfg.Terminal}); err != nil {
+			return true, fmt.Errorf("notification sent but its destination could not be saved: %w", err)
+		}
+		return true, nil
+	}
+	if !res.TimedOut {
+		_ = os.Remove(payloadPath)
+	}
+	return false, nil
 }
 
 func sendOsascriptNotification(ctx context.Context, r runner.Runner, title, subtitle, body string) error {

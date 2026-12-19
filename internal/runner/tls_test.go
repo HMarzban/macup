@@ -22,6 +22,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/HMarzban/macup/internal/state"
 )
 
 func TestTLSConfigWithCorpCA(t *testing.T) {
@@ -124,12 +126,12 @@ func TestTLSConfigWithCorpCA(t *testing.T) {
 }
 
 func TestIsPublicIP(t *testing.T) {
-	if IsPublicIP(nil) {
+	if state.IsPublicIP(nil) {
 		t.Errorf("IsPublicIP(nil) = true, want false")
 	}
 	publicIPs := []string{"1.1.1.1", "8.8.8.8", "93.184.216.34", "2606:4700:4700::1111"}
 	for _, s := range publicIPs {
-		if !IsPublicIP(net.ParseIP(s)) {
+		if !state.IsPublicIP(net.ParseIP(s)) {
 			t.Errorf("IsPublicIP(%q) = false, want true", s)
 		}
 	}
@@ -141,7 +143,7 @@ func TestIsPublicIP(t *testing.T) {
 		"::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254", "::ffff:100.64.1.1",
 	}
 	for _, s := range blockedIPs {
-		if IsPublicIP(net.ParseIP(s)) {
+		if state.IsPublicIP(net.ParseIP(s)) {
 			t.Errorf("IsPublicIP(%q) = true, want false", s)
 		}
 	}

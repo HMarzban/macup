@@ -122,7 +122,7 @@ func SendWebhookWithFormat(ctx context.Context, rawURL, format string, payload H
 	if pre, preErr := url.Parse(rawURL); preErr == nil {
 		isLoopback = isLoopbackHostName(pre.Hostname())
 	}
-	parsed, err := ValidateExternalURL(rawURL, isLoopback)
+	parsed, err := state.ValidateExternalURL(rawURL, isLoopback)
 	if err != nil {
 		return fmt.Errorf("invalid webhook URL: %s", RedactSecrets(err.Error()))
 	}

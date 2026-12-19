@@ -310,7 +310,7 @@ func prefetchBrewUpdate(ctx context.Context, r runner.Runner, brewBin string, ga
 	if res.ExitCode == 0 && !res.TimedOut {
 		return true, false
 	}
-	if ctx.Err() != nil || !engine.IsNetworkError(res.Output, res.TimedOut) {
+	if ctx.Err() != nil || !state.IsNetworkError(res.Output, res.TimedOut) {
 		return false, false
 	}
 	outcome := gate.WaitIfOffline(ctx)
@@ -326,7 +326,7 @@ func prefetchBrewUpdate(ctx context.Context, r runner.Runner, brewBin string, ga
 		}
 	}
 	res = r.Run(ctx, spec)
-	if (res.ExitCode != 0 || res.TimedOut) && ctx.Err() == nil && engine.IsNetworkError(res.Output, res.TimedOut) {
+	if (res.ExitCode != 0 || res.TimedOut) && ctx.Err() == nil && state.IsNetworkError(res.Output, res.TimedOut) {
 		if isGateOffline(gate.WaitIfOffline(ctx)) {
 			return false, true
 		}
@@ -369,7 +369,7 @@ func prefetchBrewTargets(
 		backoff:    prefetchRetryBackoff,
 		gate:       gate,
 		probeFinal: true,
-		onDone: func(_ int, p brewPkg, res runner.Result, _ time.Duration, _ bool, _ engine.TransientKind) {
+		onDone: func(_ int, p brewPkg, res runner.Result, _ time.Duration, _ bool, _ state.TransientKind) {
 			if res.ExitCode == 0 && !res.TimedOut && !res.Stalled {
 				fetchedMap[p.Kind+":"+p.Name] = true
 			}

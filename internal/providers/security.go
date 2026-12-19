@@ -35,10 +35,7 @@ func IsValidSlug(s string) bool {
 // IsValidBrewToken rejects leading-dash flags, traversal segments, and whitespace in Homebrew tokens.
 func IsValidBrewToken(tok string) bool {
 	tok = strings.TrimSpace(tok)
-	if !reBrewToken.MatchString(tok) || strings.Contains(tok, "..") {
-		return false
-	}
-	return true
+	return reBrewToken.MatchString(tok) && !strings.Contains(tok, "..")
 }
 
 // IsValidGoModulePath strictly validates Go module/package import paths read from binary buildinfo.

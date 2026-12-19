@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/runner"
@@ -382,7 +383,7 @@ func TestClassifyBrewErrorNetTagAndPriority(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			tri := ClassifyBrewError(tc.pkg, tc.kind, tc.output, 1)
+			tri := automate.ClassifyBrewError(tc.pkg, tc.kind, tc.output, 1)
 			if tri.Tag != tc.wantTag {
 				t.Fatalf("ClassifyBrewError Tag = %q, want %q (summary=%q)", tri.Tag, tc.wantTag, tri.Summary)
 			}

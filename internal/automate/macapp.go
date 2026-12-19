@@ -331,18 +331,17 @@ func (s *MacAppSystem) resolveBundle(brewPrefix, token, appName, explicitPath, e
 	if brewPrefix != "" && shortTok != "" && isSafePathComponent(shortTok) {
 		caskRoot := filepath.Join(brewPrefix, "Caskroom", shortTok)
 		// 1. Authoritative Caskroom/<token>/<ver>/<bundle> symlink -> real .app path.
-		if matches, _ := filepath.Glob(filepath.Join(caskRoot, "*", bundle)); len(matches) > 0 {
-			for _, m := range matches {
-				if target, err := os.Readlink(m); err == nil && target != "" {
-					if !filepath.IsAbs(target) {
-						target = filepath.Clean(filepath.Join(filepath.Dir(m), target))
-					} else {
-						target = filepath.Clean(target)
-					}
-					if resolved := realAppBundleDirWithRealHome(target, home, realHome, canonicalizeParent); resolved != "" {
-						return resolved, true
-					}
-				}
+		matches, _ := filepath.Glob(filepath.Join(caskRoot, "*", bundle))
+		for _, m := range matches {
+			target, err := os.Readlink(m)
+			if err != nil || target == "" {
+				continue
+			}
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(m), target)
+			}
+			if resolved := realAppBundleDirWithRealHome(filepath.Clean(target), home, realHome, canonicalizeParent); resolved != "" {
+				return resolved, true
 			}
 		}
 		// 2. Per-cask persisted appdir in Caskroom/<token>/.metadata/config.json.

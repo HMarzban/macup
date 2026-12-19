@@ -21,6 +21,19 @@ func caskMeta(cat *Brew7Catalog, token string) (Brew7CaskMeta, bool) {
 	return m, ok
 }
 
+func isCaskIdentityMismatch(res automate.CaskUpgradeResult) bool {
+	if res.TeamIDMismatch {
+		return true
+	}
+	low := strings.ToLower(res.RollbackNote)
+	for _, marker := range []string{"team-id!", "teamid", "team id", "bundleid"} {
+		if strings.Contains(low, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func loadNonGreedyCaskSet(ctx context.Context, r runner.Runner, brewBin, greedyMode string, casks []BrewOutdatedCask, cat *Brew7Catalog) map[string]bool {
 	nonGreedyCasks := make(map[string]bool)
 	if greedyMode == "none" || len(casks) == 0 || cat != nil {
@@ -102,7 +115,7 @@ func deferSafeModeCasks(ctx context.Context, sc *engine.StepContext, brew *BrewE
 				continue
 			}
 		}
-		isMDM := !meta.NeedsSudo && appName != "" && IsMDMOrRootOwnedApp(bundlePath)
+		isMDM := !meta.NeedsSudo && appName != "" && automate.IsMDMOrRootOwnedApp(bundlePath)
 		in := engine.PolicyCheckInput{
 			Kind:        "cask",
 			Name:        c.Name,
@@ -243,7 +256,7 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 			}
 		}
 		bundlePath := resolveInstalledCaskBundlePath(brew, c.Name, appName)
-		if !sudoCasks[c.Name] && appName != "" && IsMDMOrRootOwnedApp(bundlePath) {
+		if !sudoCasks[c.Name] && appName != "" && automate.IsMDMOrRootOwnedApp(bundlePath) {
 			deferBrewPkg(sc, tr, state.DeferredCask{
 				Cask:     c.Name,
 				Kind:     "cask",
@@ -323,7 +336,7 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 			sc.Shared.RecordRolledBack(c.Name)
 			tr.failed = append(tr.failed, c.Name)
 			msg := fmt.Sprintf("%s (%s -> %s) rolled back: %s", c.Name, oldV, newV, fallbackStr(res.RollbackNote, "verification failed"))
-			if res.TeamIDMismatch || containsAny(strings.ToLower(res.RollbackNote), "team-id!", "teamid", "team id", "bundleid") {
+			if isCaskIdentityMismatch(res) {
 				sc.Fail(msg)
 			} else {
 				sc.Warn(msg)
@@ -331,7 +344,7 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 		case res.RollbackNote != "":
 			tr.failed = append(tr.failed, c.Name)
 			msg := fmt.Sprintf("%s (%s -> %s) verification failed: %s", c.Name, oldV, newV, res.RollbackNote)
-			if res.TeamIDMismatch || containsAny(strings.ToLower(res.RollbackNote), "team-id!", "teamid", "team id", "bundleid") {
+			if isCaskIdentityMismatch(res) {
 				sc.Fail(msg)
 			} else {
 				sc.Warn(msg)

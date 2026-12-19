@@ -408,6 +408,31 @@ func pickPreferredSparkleText(items []sparkleLangText) string {
 	return first
 }
 
+func applySparkleEnclosureAttrs(cur *sparkleParsedItem, attrs []xml.Attr, maxFieldBytes int) {
+	for _, a := range attrs {
+		if len(a.Value) > maxFieldBytes {
+			continue
+		}
+		switch strings.ToLower(a.Name.Local) {
+		case "url":
+			cur.EnclosureURL = a.Value
+		case "shortversionstring":
+			cur.EnclosureShort = a.Value
+		case "version":
+			cur.EnclosureVersion = a.Value
+		}
+	}
+}
+
+func sparkleLangAttr(attrs []xml.Attr) string {
+	for _, a := range attrs {
+		if strings.ToLower(a.Name.Local) == "lang" {
+			return a.Value
+		}
+	}
+	return ""
+}
+
 // parseSparkleItemsBounded streams Sparkle RSS XML with strict depth/token/item/byte bounds.
 func parseSparkleItemsBounded(xmlData []byte) []sparkleParsedItem {
 	const (
@@ -461,45 +486,18 @@ func parseSparkleItemsBounded(xmlData []byte) []sparkleParsedItem {
 				continue
 			}
 			if local == "enclosure" {
-				for _, a := range t.Attr {
-					switch strings.ToLower(a.Name.Local) {
-					case "url":
-						if len(a.Value) <= maxFieldBytes {
-							cur.EnclosureURL = a.Value
-						}
-					case "shortversionstring":
-						if len(a.Value) <= maxFieldBytes {
-							cur.EnclosureShort = a.Value
-						}
-					case "version":
-						if len(a.Value) <= maxFieldBytes {
-							cur.EnclosureVersion = a.Value
-						}
-					}
-				}
+				applySparkleEnclosureAttrs(cur, t.Attr, maxFieldBytes)
 				continue
 			}
 			switch local {
 			case "title", "link", "pubdate", "shortversionstring", "version", "minimumsystemversion", "releasenoteslink":
-				inField = local
-				fieldCap = maxFieldBytes
-				fieldLang = ""
+				inField, fieldCap = local, maxFieldBytes
+				fieldLang = sparkleLangAttr(t.Attr)
 				fieldBuf.Reset()
-				for _, a := range t.Attr {
-					if strings.ToLower(a.Name.Local) == "lang" {
-						fieldLang = a.Value
-					}
-				}
 			case "description":
-				inField = local
-				fieldCap = maxDescBytes
-				fieldLang = ""
+				inField, fieldCap = local, maxDescBytes
+				fieldLang = sparkleLangAttr(t.Attr)
 				fieldBuf.Reset()
-				for _, a := range t.Attr {
-					if strings.ToLower(a.Name.Local) == "lang" {
-						fieldLang = a.Value
-					}
-				}
 			}
 		case xml.CharData:
 			if cur != nil && inField != "" && fieldBuf.Len() < fieldCap {

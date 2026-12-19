@@ -277,7 +277,7 @@ func ProbeContext(ctx context.Context, r runner.Runner, sc config.ScheduleConfig
 
 func resolveConnectivityEndpoint() string {
 	if raw := strings.TrimSpace(os.Getenv("HOMEBREW_API_DOMAIN")); raw != "" {
-		if u, err := runner.ValidateExternalURL(raw, false); err == nil {
+		if u, err := state.ValidateExternalURL(raw, false); err == nil {
 			return u.String()
 		}
 	}
@@ -648,11 +648,6 @@ func ParseScreenLocked(out string) bool {
 		strings.Contains(low, "cgssessionscreenislocked\"=1")
 }
 
-// ParseScutilNWI delegates to runner.ParseScutilNWI for backwards compatibility.
-func ParseScutilNWI(out string) bool {
-	return runner.ParseScutilNWI(out)
-}
-
 func defaultRouteInterface(ctx context.Context, r runner.Runner) string {
 	res := r.Run(ctx, runner.CmdSpec{Name: "/sbin/route", Args: []string{"-n", "get", "default"}, Timeout: 2 * time.Second})
 	for _, line := range strings.Split(res.Output, "\n") {
@@ -678,10 +673,7 @@ func ParseExpensiveInterface(summary, wifiOut string) bool {
 	if strings.Contains(wlow, "iphone") && strings.Contains(wlow, "hotspot") {
 		return true
 	}
-	if strings.Contains(wlow, "'s iphone") || strings.Contains(wlow, "’s iphone") {
-		return true
-	}
-	return false
+	return strings.Contains(wlow, "'s iphone") || strings.Contains(wlow, "’s iphone")
 }
 
 // DetectActiveCall inspects `ps -axo comm=` for unambiguous active video/audio call processes.

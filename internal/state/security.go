@@ -412,8 +412,5 @@ func IsPublicIP(ip net.IP) bool {
 		return false
 	}
 	// 2002::/16 (RFC 3056 6to4)
-	if v6[0] == 0x20 && v6[1] == 0x02 {
-		return false
-	}
-	return true
+	return !(v6[0] == 0x20 && v6[1] == 0x02)
 }
