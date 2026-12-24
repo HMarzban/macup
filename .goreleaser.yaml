@@ -72,7 +72,7 @@ homebrew_casks:
       owner: HMarzban
       name: homebrew-tap
       branch: main
-      token: '{{ index .Env "HOMEBREW_TAP_TOKEN" }}'
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
     skip_upload: '{{ if index .Env "HOMEBREW_TAP_TOKEN" }}auto{{ else }}true{{ end }}'
     directory: Casks
     homepage: "https://github.com/HMarzban/macup"
