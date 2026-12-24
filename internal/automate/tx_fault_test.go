@@ -575,3 +575,258 @@ func TestUpgradeCaskTransientFailureWithCorruptBundleRestoresWithoutQuarantine(t
 		})
 	}
 }
+
+func TestUpgradeCaskEvictsStagedOnSaveRollbackTimeoutAndFailedApply(t *testing.T) {
+	t.Run("save rollback error evicts staged", func(t *testing.T) {
+		tx, app := newFaultCaskTx(t)
+		tx.DaemonState.StagedCasks["demo"] = state.StagedCask{Token: "demo", AppName: "Demo.app", OldVer: "1.0", NewVer: "2.0"}
+		rbDir := tx.Store.RollbacksDir()
+		if err := os.MkdirAll(rbDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(rbDir, 0o700) })
+		baseCopy := realCopyRunner(nil)
+		tx.Runner = &txMockRunner{runFn: func(ctx context.Context, spec runner.CmdSpec) runner.Result {
+			res := baseCopy.Run(ctx, spec)
+			if spec.Name == "/bin/cp" {
+				_ = os.Chmod(rbDir, 0o500)
+			}
+			return res
+		}}
+		res := tx.UpgradeCask(t.Context(), CaskUpgradeReq{
+			Token: "demo", AppName: "Demo.app", AppDir: filepath.Dir(app), OldVer: "1.0", NewVer: "2.0",
+			RequireCoWBackup: true, EvictStaged: true,
+			BrewExec: func(context.Context, []string, []string) (string, int, bool) {
+				t.Fatal("brew must not run when SaveRollback fails")
+				return "", 0, false
+			},
+		})
+		if res.Err == nil {
+			t.Fatal("expected SaveRollback error")
+		}
+		if _, stillStaged := tx.DaemonState.StagedCasks["demo"]; stillStaged {
+			t.Fatal("expected staged cask evicted when SaveRollback fails")
+		}
+	})
+
+	for _, tc := range []struct {
+		name      string
+		exitCode  int
+		timedOut  bool
+		cancelCtx bool
+		wantEvict bool
+	}{
+		{"subprocess timeout live ctx evicts", 0, true, false, true},
+		{"subprocess signal live ctx evicts", -1, false, false, true},
+		{"caller cancelled intact bundle keeps staged", 130, false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, app := newFaultCaskTx(t)
+			tx.DaemonState.StagedCasks["demo"] = state.StagedCask{Token: "demo", AppName: "Demo.app", OldVer: "1.0", NewVer: "2.0"}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			res := tx.UpgradeCask(ctx, CaskUpgradeReq{
+				Token: "demo", AppName: "Demo.app", AppDir: filepath.Dir(app), OldVer: "1.0", NewVer: "2.0",
+				RequireCoWBackup: true, EvictStaged: true,
+				BrewExec: func(context.Context, []string, []string) (string, int, bool) {
+					if tc.cancelCtx {
+						cancel()
+					}
+					return "interrupted", tc.exitCode, tc.timedOut
+				},
+			})
+			_, stillStaged := tx.DaemonState.StagedCasks["demo"]
+			if res.Err == nil || res.RolledBack || stillStaged == tc.wantEvict || len(tx.DaemonState.Quarantine) != 0 {
+				t.Fatalf("res=%+v stillStaged=%v wantEvict=%v quarantine=%+v", res, stillStaged, tc.wantEvict, tx.DaemonState.Quarantine)
+			}
+		})
+	}
+
+	t.Run("failed apply evicts on transient and strikes 1-2 while tracking non-transient strikes", func(t *testing.T) {
+		tx, app := newFaultCaskTx(t)
+		req := CaskUpgradeReq{
+			Token: "demo", AppName: "Demo.app", AppDir: filepath.Dir(app), OldVer: "1.0", NewVer: "2.0",
+			RequireCoWBackup: true, EvictStaged: true,
+		}
+		// Transient failure: evicts staged, records 0 strikes.
+		tx.DaemonState.StagedCasks["demo"] = state.StagedCask{Token: "demo", AppName: "Demo.app", OldVer: "1.0", NewVer: "2.0"}
+		req.BrewExec = func(context.Context, []string, []string) (string, int, bool) {
+			return "curl: (56) Recv failure: Connection reset by peer", 1, false
+		}
+		res := tx.UpgradeCask(t.Context(), req)
+		if res.Err == nil || res.Upgraded {
+			t.Fatalf("expected transient failure, got %+v", res)
+		}
+		if _, stillStaged := tx.DaemonState.StagedCasks["demo"]; stillStaged {
+			t.Fatal("transient failure must evict staged cask")
+		}
+		if len(tx.DaemonState.Quarantine) != 0 {
+			t.Fatalf("transient failure must not record strike: %+v", tx.DaemonState.Quarantine)
+		}
+
+		// Non-transient failures across 3 full scans: evicts on strikes 1, 2, 3 and quarantines on strike 3.
+		req.BrewExec = func(context.Context, []string, []string) (string, int, bool) {
+			return "Error: SHA256 mismatch", 1, false
+		}
+		for strike := 1; strike <= 3; strike++ {
+			tx.DaemonState.StagedCasks["demo"] = state.StagedCask{Token: "demo", AppName: "Demo.app", OldVer: "1.0", NewVer: "2.0"}
+			res = tx.UpgradeCask(t.Context(), req)
+			if res.Err == nil || res.Upgraded {
+				t.Fatalf("strike %d expected failure, got %+v", strike, res)
+			}
+			if _, stillStaged := tx.DaemonState.StagedCasks["demo"]; stillStaged {
+				t.Fatalf("strike %d must evict staged cask", strike)
+			}
+			q := tx.DaemonState.Quarantine[state.RuleKey("cask", "demo")]
+			if q.FailCount != strike || q.Quarantined != (strike == 3) {
+				t.Fatalf("strike %d quarantine = %+v", strike, q)
+			}
+		}
+	})
+}
+
+func TestVerifyReplacementTimeoutAndCancelledIntactKeepsIntent(t *testing.T) {
+	t.Run("AdoptCask cancelled during verify skips restore and keeps intent", func(t *testing.T) {
+		tx, app := newFaultCaskTx(t)
+		tx.AppSys = &MacAppSystem{Runner: tx.Runner, AppRoots: []string{filepath.Dir(app)}}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		brewRan := false
+		var verifyBudget time.Duration
+		baseCopy := realCopyRunner(nil)
+		tx.Runner = &txMockRunner{runFn: func(rctx context.Context, spec runner.CmdSpec) runner.Result {
+			if brewRan && spec.Name == "/usr/bin/codesign" {
+				if dl, ok := rctx.Deadline(); ok {
+					verifyBudget = time.Until(dl)
+				}
+				cancel()
+				return runner.Result{ExitCode: 0}
+			}
+			return baseCopy.Run(rctx, spec)
+		}}
+		res := tx.AdoptCask(ctx, AdoptReq{
+			Token: "demo", AppName: "Demo.app", AppPath: app, Force: true,
+			BrewExec: func(context.Context, []string, []string) (string, int, bool) {
+				brewRan = true
+				writeTxTestApp(t, app, "Demo", "com.example.demo", "2.0")
+				return "", 0, false
+			},
+		})
+		if res.Status != "failed" || res.RolledBack {
+			t.Fatalf("expected unverified failed without rollback, got %+v", res)
+		}
+		if verifyBudget < 45*time.Second {
+			t.Fatalf("verifyReplacement timeout budget = %v, want >= 45s (50s configured)", verifyBudget)
+		}
+		if gotVer := readBundleVersion(app); gotVer != "2.0" {
+			t.Fatalf("expected intact replaced bundle kept (2.0), got %q", gotVer)
+		}
+		rbs := tx.Store.ListRollbacks()
+		if len(rbs) != 1 || rbs[0].Status != "intent" || rbs[0].Error == "" {
+			t.Fatalf("expected rollback kept as intent with error, got %+v", rbs)
+		}
+	})
+
+	t.Run("Migrate cancelled during verify skips restore and keeps intent", func(t *testing.T) {
+		tx, app := newFaultCaskTx(t)
+		tx.AppSys = &MacAppSystem{Runner: tx.Runner, AppRoots: []string{filepath.Dir(app)}}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		brewInstalled := false
+		baseCopy := realCopyRunner(nil)
+		tx.Runner = &txMockRunner{runFn: func(rctx context.Context, spec runner.CmdSpec) runner.Result {
+			if brewInstalled && spec.Name == "/usr/bin/codesign" {
+				cancel()
+				return runner.Result{ExitCode: 0}
+			}
+			return baseCopy.Run(rctx, spec)
+		}}
+		res := tx.Migrate(ctx, MigrateReq{
+			OldPkg: "old-demo", Replacement: "new-demo", Kind: "cask",
+			OldAppName: "Demo.app", NewAppName: "Demo.app",
+			BrewExec: func(_ context.Context, args []string, _ []string) (string, int, bool) {
+				if len(args) > 0 && args[0] == "install" {
+					brewInstalled = true
+					writeTxTestApp(t, app, "Demo", "com.example.demo", "2.0")
+				}
+				return "", 0, false
+			},
+		})
+		if res.Migrated || res.RolledBack || !errors.Is(res.Err, context.Canceled) {
+			t.Fatalf("expected cancelled unverified migrate without rollback, got %+v", res)
+		}
+		if gotVer := readBundleVersion(app); gotVer != "2.0" {
+			t.Fatalf("expected intact replaced bundle kept (2.0), got %q", gotVer)
+		}
+		rbs := tx.Store.ListRollbacks()
+		if len(rbs) != 1 || rbs[0].Status != "intent" || rbs[0].Error == "" {
+			t.Fatalf("expected migrate rollback kept as intent with error, got %+v", rbs)
+		}
+	})
+}
+
+func TestFormulaQuarantineRefusesEmptyVersionAndFallsBackToActualVer(t *testing.T) {
+	t.Run("failed single formula with empty NewVer records no quarantine", func(t *testing.T) {
+		tx, _ := newFaultCaskTx(t)
+		res := tx.UpgradeFormulae(t.Context(), FormulaUpgradeReq{
+			Targets: []FormulaTarget{{Name: "jq", OldVer: "1.7.0", NewVer: ""}},
+			BrewExec: func(context.Context, []string, []string) (string, int, bool) {
+				return "Error: SHA256 mismatch", 1, false
+			},
+		})
+		if len(res.Outcomes) != 1 || res.Outcomes[0].Upgraded || res.Outcomes[0].Err == nil {
+			t.Fatalf("unexpected outcome: %+v", res.Outcomes)
+		}
+		if len(tx.DaemonState.Quarantine) != 0 {
+			t.Fatalf("empty NewVer must not record quarantine: %+v", tx.DaemonState.Quarantine)
+		}
+	})
+
+	t.Run("verifyUpgradedFormula falls back to actualVer when NewVer is empty", func(t *testing.T) {
+		tx, _ := newFaultCaskTx(t)
+		oldKeg := filepath.Join(tx.BrewPrefix, "Cellar", "jq", "1.7.0", "bin")
+		newKeg := filepath.Join(tx.BrewPrefix, "Cellar", "jq", "1.7.1", "bin")
+		if err := os.MkdirAll(oldKeg, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(oldKeg, "jq"), []byte("#!/bin/sh\necho 1.7.0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		optDir := filepath.Join(tx.BrewPrefix, "opt")
+		if err := os.MkdirAll(optDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		optLink := filepath.Join(optDir, "jq")
+		if err := os.Symlink("../Cellar/jq/1.7.0", optLink); err != nil {
+			t.Fatal(err)
+		}
+		tx.BrewBin = "/fake/brew"
+		tx.Runner = &txMockRunner{runFn: func(_ context.Context, spec runner.CmdSpec) runner.Result {
+			if spec.Name == "/fake/brew" && len(spec.Args) > 0 && (spec.Args[0] == "unlink" || spec.Args[0] == "link" || spec.Args[0] == "pin" || spec.Args[0] == "switch") {
+				return runner.Result{ExitCode: 0}
+			}
+			return runner.Result{ExitCode: 1, Output: "dyld[123]: Library not loaded: /opt/homebrew/lib/libmissing.dylib"}
+		}}
+		res := tx.UpgradeFormulae(t.Context(), FormulaUpgradeReq{
+			Targets: []FormulaTarget{{Name: "jq", OldVer: "1.7.0", NewVer: ""}},
+			BrewExec: func(context.Context, []string, []string) (string, int, bool) {
+				if err := os.MkdirAll(newKeg, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(newKeg, "jq"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				_ = os.Remove(optLink)
+				_ = os.Symlink("../Cellar/jq/1.7.1", optLink)
+				return "", 0, false
+			},
+		})
+		if len(res.Outcomes) != 1 || res.Outcomes[0].Upgraded || res.Outcomes[0].Err == nil {
+			t.Fatalf("expected hard-failure outcome, got %+v", res.Outcomes)
+		}
+		q := tx.DaemonState.Quarantine[state.RuleKey("formula", "jq")]
+		if !q.Quarantined || q.BadVersion != "1.7.1" {
+			t.Fatalf("expected quarantine keyed to actualVer 1.7.1, got %+v", q)
+		}
+	})
+}

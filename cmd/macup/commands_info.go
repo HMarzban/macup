@@ -210,9 +210,6 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 		defer sudoMgr.Stop()
 		actions := buildReportActions(cfg, store, execRunner, brew, nil, sudoMgr, nil, theme)
 		actions.Standalone = true
-		if n != 1 {
-			actions.PersistRun = nil
-		}
 		tw, th, _ := term.GetSize(int(os.Stdout.Fd()))
 		rm := ui.NewReportModel(rec, theme, tw, th, actions)
 		if fl.tab != "" && !rm.SetInitialTab(fl.tab) {

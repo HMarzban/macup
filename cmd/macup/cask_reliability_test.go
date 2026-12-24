@@ -170,7 +170,7 @@ func TestUpgradeManagedCaskUsesGreedyConfigCoWAndRollsBackCorruptUpgrade(t *test
 		neutralDir: tmp,
 		env:        []string{"PATH=/usr/bin:/bin"},
 		out:        &out,
-	}, "demoapp", "DemoApp")
+	}, "demoapp", "DemoApp", "", "")
 	if err == nil {
 		t.Fatalf("expected upgradeManagedCask to return rollback error when Info.plist is corrupted; out=%s", out.String())
 	}
@@ -415,7 +415,7 @@ func TestUpgradeManagedCaskPopulatesVersionsQuarantineAndEvictsStaged(t *testing
 		neutralDir: tmp,
 		env:        []string{"PATH=/usr/bin:/bin"},
 		out:        &out,
-	}, "demoapp", "DemoApp")
+	}, "demoapp", "DemoApp", "", "")
 	if err == nil {
 		t.Fatalf("expected rollback error on corrupt upgrade")
 	}
@@ -547,11 +547,22 @@ func TestPreReleaseCLIGuardsAndCompletionAutoload(t *testing.T) {
 		t.Fatalf("zsh completion missing autoload $funcstack[1] guard")
 	}
 
-	// 2. Empty-BadVersion quarantine must fail closed in DaemonState.IsQuarantined.
+	// 2. Empty-BadVersion RecordStrike must not create a ghost quarantine, while legacy entries fail closed.
+	key := state.RuleKey("cask", "broken")
 	ds := state.NewDaemonState()
-	ds.RecordStrike(state.RuleKey("cask", "broken"), "", "verify fail", true, time.Now())
-	if !ds.IsQuarantined(state.RuleKey("cask", "broken"), "2.0.0") {
-		t.Fatalf("expected empty-BadVersion quarantine entry to fail closed")
+	ds.RecordStrike(key, "", "verify fail", true, time.Now())
+	if _, exists := ds.Quarantine[key]; exists || ds.IsQuarantined(key, "2.0.0") {
+		t.Fatalf("expected empty-BadVersion RecordStrike not to create a ghost quarantine, got %+v", ds.Quarantine)
+	}
+	ds.Quarantine[key] = state.QuarantineEntry{
+		Key:         key,
+		BadVersion:  "",
+		FailCount:   3,
+		LastError:   "verify fail",
+		Quarantined: true,
+	}
+	if !ds.IsQuarantined(key, "2.0.0") {
+		t.Fatalf("expected legacy empty-BadVersion quarantine entry to fail closed")
 	}
 
 	// 3. `macup icons --mode ascii` without `setup` writes icons = "ascii" to config.toml.

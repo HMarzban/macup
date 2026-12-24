@@ -241,3 +241,87 @@ func TestSymlinkedHomeAndAppDirTCCProtection(t *testing.T) {
 		t.Fatalf("RefreshLaunchServices invoked lsregister on symlinked TCC target: %+v", lsCalls)
 	}
 }
+
+func TestIsTCCProtectedPathAPFSFirmlinkPrefix(t *testing.T) {
+	t.Parallel()
+	home := "/Users/Alice"
+	for _, p := range []string{
+		"/System/Volumes/Data/Users/Alice/Desktop/App.app",
+		"/system/volumes/data/users/alice/Documents/Work/App.app",
+		"/System/Volumes/Data/Users/Alice/Library/Mail/Mail.app",
+		"/System/Volumes/Data/Users/Alice/Downloads",
+	} {
+		if !IsTCCProtectedPath(p, home) {
+			t.Errorf("IsTCCProtectedPath(%q, %q) = false, want true", p, home)
+		}
+	}
+	if !IsTCCProtectedPath("/Users/Alice/Desktop/App.app", "/System/Volumes/Data/Users/Alice") {
+		t.Errorf("IsTCCProtectedPath with APFS Data homeDir = false, want true")
+	}
+	for _, safe := range []string{
+		"/System/Volumes/Data/Users/Alice/Applications/Safe.app",
+		"/System/Volumes/Data2/Users/Alice/Desktop/App.app",
+	} {
+		if IsTCCProtectedPath(safe, home) {
+			t.Errorf("IsTCCProtectedPath(%q, %q) = true, want false", safe, home)
+		}
+	}
+}
+
+func TestUnprotectedPathBlocksSymlinkParentCollapseThroughTCC(t *testing.T) {
+	t.Parallel()
+	tmp := evalRealTempDir(t)
+	home := filepath.Join(tmp, "home")
+	desktop := filepath.Join(home, "Desktop")
+	safeSub := filepath.Join(tmp, "safe-parent", "sub")
+	for _, d := range []string{desktop, safeSub, filepath.Join(home, "Foo.app"), filepath.Join(tmp, "safe-parent", "Foo.app")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	linkToDesktop := filepath.Join(tmp, "Link")
+	if err := os.Symlink(desktop, linkToDesktop); err != nil {
+		t.Fatal(err)
+	}
+	escapeLink := filepath.Join(tmp, "EscapeLink")
+	if err := os.Symlink(desktop+"/../Foo.app", escapeLink); err != nil {
+		t.Fatal(err)
+	}
+	safeLink := filepath.Join(tmp, "SafeLink")
+	if err := os.Symlink(safeSub, safeLink); err != nil {
+		t.Fatal(err)
+	}
+
+	// Do not pass through filepath.Join, which lexically collapses Link/.. before the check.
+	if !IsProtectedUserPath(tmp+"/Link/../Foo.app", home) {
+		t.Fatalf("Link/../Foo.app bypassed TCC protection through Desktop symlink")
+	}
+	if !IsProtectedUserPath(escapeLink, home) {
+		t.Fatalf("symlink targeting Desktop/../Foo.app bypassed TCC protection")
+	}
+	if !IsProtectedUserPath(home+"/Desktop/../Foo.app", home) {
+		t.Fatalf("Desktop/../Foo.app bypassed TCC protection")
+	}
+	if IsProtectedUserPath(tmp+"/SafeLink/../Foo.app", home) {
+		t.Fatalf("non-TCC SafeLink/../Foo.app was falsely rejected")
+	}
+
+	// Non-existent intermediate component followed by ".." must fail closed so it
+	// cannot skip walking a subsequent symlink pointing into a TCC folder.
+	viaMissingLink := filepath.Join(tmp, "ViaMissingLink")
+	if err := os.Symlink(tmp+"/missing/../Link/App.app", viaMissingLink); err != nil {
+		t.Fatal(err)
+	}
+	if !IsProtectedUserPath(tmp+"/missing/../Link", home) {
+		t.Fatalf("missing/../Link direct path bypassed TCC protection")
+	}
+	if !IsProtectedUserPath(tmp+"/missing/../Link/App.app", home) {
+		t.Fatalf("missing/../Link/App.app direct path bypassed TCC protection")
+	}
+	if !IsProtectedUserPath(viaMissingLink, home) {
+		t.Fatalf("symlink targeting missing/../Link/App.app bypassed TCC protection")
+	}
+	if IsProtectedUserPath(filepath.Join(tmp, "missing", "SafeNew.app"), home) {
+		t.Fatalf("non-existent safe path without '..' was falsely rejected")
+	}
+}

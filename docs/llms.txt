@@ -6,7 +6,7 @@
 
 ## Quick Facts
 
-- **Current Version:** `6.3.0` (released `2026-12-19`)
+- **Current Version:** `6.3.0` (released `2026-12-24`)
 - **Language & Binary:** Go 1.26 (`CGO_ENABLED=0`, built on latest patched Go `1.26.x` with `GOTOOLCHAIN=local`, logged `go version` / `go version -m`, and release-tag `govulncheck`), universal macOS binary (`darwin/arm64` + `darwin/amd64`), SLSA Build Provenance attested
 - **License:** MIT (`© 2026 HMarzban`)
 - **Platform:** macOS (`arm64` & `x86_64`); macOS 14 Sonoma+ recommended for opt-in Touch ID `sudo_local`

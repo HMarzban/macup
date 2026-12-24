@@ -261,6 +261,36 @@ func TestDaemonStateBackoffQuarantineAndRollbacks(t *testing.T) {
 	}
 }
 
+func TestRecordStrikeRejectsEmptyBadVersion(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	ds := NewDaemonState()
+
+	for _, bad := range []string{"", " ", "\t\n "} {
+		got := ds.RecordStrike("formula:jq", bad, "boom", true, now)
+		if got != (QuarantineEntry{}) {
+			t.Fatalf("RecordStrike(badVersion=%q) = %+v, want empty QuarantineEntry", bad, got)
+		}
+		got = ds.RecordStrike("cask:demo", bad, "boom", false, now)
+		if got != (QuarantineEntry{}) {
+			t.Fatalf("RecordStrike(cask, badVersion=%q) = %+v, want empty QuarantineEntry", bad, got)
+		}
+	}
+	if len(ds.Quarantine) != 0 {
+		t.Fatalf("empty BadVersion polluted Quarantine map: %+v", ds.Quarantine)
+	}
+	if ds.IsQuarantined("formula:jq", "") || ds.IsQuarantined("formula:jq", "1.7.1") {
+		t.Fatal("empty BadVersion must never quarantine package")
+	}
+
+	entry := ds.RecordStrike("formula:jq", " 1.7.1 ", "verify failed", true, now)
+	if !entry.Quarantined || entry.BadVersion != "1.7.1" || entry.FailCount != 1 {
+		t.Fatalf("trimmed valid BadVersion failed: %+v", entry)
+	}
+	if !ds.IsQuarantined("formula:jq", "1.7.1") || ds.IsQuarantined("formula:jq", "1.7.2") {
+		t.Fatalf("expected quarantine strictly scoped to 1.7.1: %+v", ds.Quarantine)
+	}
+}
+
 func TestPrefetchPlanFreshnessAndFlockContention(t *testing.T) {
 	dir := t.TempDir()
 	st := NewStore(dir, dir, 5, 5)

@@ -75,16 +75,17 @@ type TickResult struct {
 }
 
 type tickExec struct {
-	deps       TickDeps
-	cfg        *config.Config
-	logW       io.Writer
-	nowFn      func() time.Time
-	now        time.Time
-	daemonMode string
-	ds         *state.DaemonState
-	rules      *state.RuleSet
-	guard      GuardResult
-	res        *TickResult
+	deps                TickDeps
+	cfg                 *config.Config
+	logW                io.Writer
+	nowFn               func() time.Time
+	now                 time.Time
+	daemonMode          string
+	ds                  *state.DaemonState
+	rules               *state.RuleSet
+	guard               GuardResult
+	res                 *TickResult
+	stagedFailedNoEvict bool
 }
 
 // RunTick executes one complete autonomous daemon fast-tick:
@@ -230,7 +231,9 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 		if pending == nil {
 			pending = &state.PendingStatus{Mode: daemonMode}
 		}
-		pending.Incomplete = true
+		if interrupted || len(rolledBackAll) > 0 || pending.CheckedAt.IsZero() {
+			pending.Incomplete = true
+		}
 	}
 
 	te.runTickHygieneAndNotify(ctx, pending, stagedApplied, rolledBackAll, failuresAll, interrupted)
@@ -287,8 +290,11 @@ func (te *tickExec) applyReadyStagedCasks(ctx context.Context) (stagedApplied []
 		applied, rb, aerr := te.applyOneStagedCask(ctx, sc)
 		// If the cask was removed from ds.StagedCasks during apply (applied, rolled back,
 		// skipped on-disk, quarantined, or CoW-evicted), block same-tick re-staging.
-		if _, stillStaged := te.ds.StagedCasks[sc.Token]; !stillStaged {
+		_, stillStaged := te.ds.StagedCasks[sc.Token]
+		if !stillStaged {
 			markEvicted(sc.Token)
+		} else if !applied && aerr != nil {
+			te.stagedFailedNoEvict = true
 		}
 		if applied {
 			stagedApplied = append(stagedApplied, state.Change{
@@ -476,8 +482,9 @@ func (te *tickExec) runTickHygieneAndNotify(ctx context.Context, pending *state.
 		}
 	}
 
+	keepBackoff := te.stagedFailedNoEvict && !te.res.RanPrefetch && !te.res.RanSmartApply
 	if pending == nil {
-		if !interrupted {
+		if !interrupted && !keepBackoff {
 			te.ds.ResetBackoff()
 		}
 		return
@@ -488,7 +495,9 @@ func (te *tickExec) runTickHygieneAndNotify(ctx context.Context, pending *state.
 		return
 	}
 	if !interrupted {
-		te.ds.ResetBackoff()
+		if !keepBackoff {
+			te.ds.ResetBackoff()
+		}
 		if te.res.RanPrefetch || te.res.RanSmartApply {
 			te.ds.LastScanAt = te.now
 		}

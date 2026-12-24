@@ -394,6 +394,9 @@ func (tm *TxManager) prepareCaskCoWBackup(ctx context.Context, req CaskUpgradeRe
 		rbRec.BundleIDBefore = beforeSig.BundleID
 		if err := tm.Store.SaveRollback(rbRec); err != nil {
 			tm.cleanupRollbackRecord(rbRec)
+			if req.EvictStaged {
+				tm.evictStaged(req.Token, target.short)
+			}
 			return nil, beforeSig, wantCoW, CaskUpgradeResult{Err: fmt.Errorf("save backup identity: %w", err)}, true
 		}
 	}
@@ -414,6 +417,9 @@ func (tm *TxManager) caskUpgradeArgs(req CaskUpgradeReq) []string {
 
 func (tm *TxManager) handleInterruptedCaskUpgrade(ctx context.Context, req CaskUpgradeReq, target caskUpgradeTarget, rbRec *state.RollbackRecord, v VerifyResult, intErr error) CaskUpgradeResult {
 	out := CaskUpgradeResult{Err: intErr}
+	if req.EvictStaged && ctx.Err() == nil {
+		tm.evictStaged(req.Token, target.short)
+	}
 	if rbRec == nil {
 		return out
 	}
@@ -477,10 +483,10 @@ func (tm *TxManager) handleFailedCaskUpgrade(ctx context.Context, req CaskUpgrad
 	// snapshot and leave the app closed until the outcome is known.
 	out := CaskUpgradeResult{ErrorTriage: tri}
 	if !isTransientBrewFailure(ctx, output, timedOut, req.IsNetworkAborted) {
-		qEntry := tm.recordStrike(state.RuleKey("cask", req.Token), target.newVer, firstLineShort(output), false)
-		if req.EvictStaged && qEntry.Quarantined {
-			tm.evictStaged(req.Token, target.short)
-		}
+		tm.recordStrike(state.RuleKey("cask", req.Token), target.newVer, firstLineShort(output), false)
+	}
+	if req.EvictStaged {
+		tm.evictStaged(req.Token, target.short)
 	}
 	if tri.Tag != "" && strings.TrimSpace(tri.Summary) != "" {
 		out.Err = errors.New(tri.Summary)

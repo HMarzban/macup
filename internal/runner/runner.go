@@ -285,6 +285,9 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 				spec.OnLine(line)
 			}
 		}
+		if sc.Err() != nil {
+			_, _ = io.Copy(io.Discard, src)
+		}
 	}()
 
 	waitErr := cmd.Wait()

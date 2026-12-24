@@ -460,11 +460,12 @@ func (b *batchCachedExecCmd) Run() error {
 			b.res.Failed = append(b.res.Failed, t.Name)
 			continue
 		}
+		oldVer, newVer := lookupCachedPkgVersions(b.store, t.Kind, t.Name)
 		var uerr error
 		if strings.EqualFold(strings.TrimSpace(t.Kind), "formula") {
-			uerr = upgradeManagedFormula(p, t.Name)
+			uerr = upgradeManagedFormula(p, t.Name, oldVer, newVer)
 		} else {
-			uerr = upgradeManagedCask(p, t.Name, t.AppName)
+			uerr = upgradeManagedCask(p, t.Name, t.AppName, oldVer, newVer)
 		}
 		if uerr != nil {
 			b.res.Failed = append(b.res.Failed, t.Name)

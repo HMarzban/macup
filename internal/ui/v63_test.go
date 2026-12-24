@@ -787,3 +787,46 @@ func TestV63AttentionQuarantineRecommendationAndNotesModalPolish(t *testing.T) {
 		}
 	}
 }
+
+func TestV63PersistRunFiresOnDryRunAndHistorical(t *testing.T) {
+	msgs := []struct {
+		name string
+		msg  tea.Msg
+	}{
+		{name: "retryDoneMsg", msg: retryDoneMsg{res: &RetryExecResult{Records: []state.StepRecord{{ID: "brew-upgrade", ShortName: "Homebrew", Status: state.StatusOK}}}}},
+		{name: "deferredUpgradeDoneMsg", msg: deferredUpgradeDoneMsg{res: &DeferredUpgradeExecResult{Cask: "curl", Kind: "formula"}}},
+		{name: "batchCachedDoneMsg", msg: batchCachedDoneMsg{res: &BatchCachedExecResult{Upgraded: []CachedUpgradeTarget{{Name: "curl", Kind: "formula"}}}}},
+		{name: "migrateDoneMsg", msg: migrateDoneMsg{res: &MigrateExecResult{OldPkg: "old-pkg", Replacement: "new-pkg", Kind: "formula"}}},
+		{name: "adoptDoneMsg", msg: adoptDoneMsg{res: &AdoptExecResult{AppName: "Raycast", Cask: "raycast", Outcome: AdoptOutcome{Cask: "raycast", AppName: "Raycast", Status: AdoptStatusAdopted}}}},
+		{name: "batchAdoptDoneMsg", msg: batchAdoptDoneMsg{adopted: []string{"raycast"}}},
+	}
+	modes := []struct {
+		name          string
+		dryRun        bool
+		viewingLatest bool
+	}{
+		{name: "dry-run", dryRun: true, viewingLatest: true},
+		{name: "historical", dryRun: false, viewingLatest: false},
+	}
+	for _, mode := range modes {
+		for _, tc := range msgs {
+			t.Run(mode.name+"/"+tc.name, func(t *testing.T) {
+				rec := buildV63SecurityRecord()
+				rec.DryRun = mode.dryRun
+				var calls int
+				var got *state.RunRecord
+				m := NewReportModel(rec, NewTheme(ModeASCII), 110, 30, ReportActions{
+					PersistRun: func(r *state.RunRecord) {
+						calls++
+						got = r
+					},
+				})
+				m.viewingLatest = mode.viewingLatest
+				_, _ = m.Update(tc.msg)
+				if calls != 1 || got != rec {
+					t.Fatalf("PersistRun calls=%d got=%p want=%p", calls, got, rec)
+				}
+			})
+		}
+	}
+}

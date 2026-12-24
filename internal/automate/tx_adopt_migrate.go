@@ -121,24 +121,30 @@ func (tm *TxManager) replacementBackup(ctx context.Context, token, path string) 
 	return rec, before, nil
 }
 
-func (tm *TxManager) verifyReplacement(ctx context.Context, path string, before AppSigInfo) ([]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+func (tm *TxManager) verifyReplacement(ctx context.Context, path string, before AppSigInfo) ([]string, bool, error) {
+	vctx, cancel := context.WithTimeout(ctx, 50*time.Second)
 	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	if !isRealAppBundleDir(path, tm.appSys().home()) {
-		return nil, errors.New("original app bundle missing after replacement")
+		return nil, false, errors.New("original app bundle missing after replacement")
 	}
-	v := VerifyCaskWithIdentity(ctx, tm.Runner, path, before)
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if err := vctx.Err(); err != nil {
+		if !IsAppBundleIntact(path) {
+			return nil, false, errors.New("app bundle incomplete after replacement")
+		}
+		return nil, true, err
 	}
+	v := VerifyCaskWithIdentity(vctx, tm.Runner, path, before)
 	if v.HardFailure {
-		return nil, errors.New(v.FailureReason)
+		return nil, false, errors.New(v.FailureReason)
 	}
-	RefreshLaunchServices(ctx, tm.Runner, path)
-	return v.Warnings, nil
+	if err := vctx.Err(); err != nil {
+		if !IsAppBundleIntact(path) {
+			return nil, false, errors.New("app bundle incomplete after replacement")
+		}
+		return nil, true, err
+	}
+	RefreshLaunchServices(vctx, tm.Runner, path)
+	return v.Warnings, false, nil
 }
 
 // AdoptCask links an unmanaged app into Homebrew. Only a forced replacement
@@ -277,9 +283,22 @@ func (tm *TxManager) AdoptCask(ctx context.Context, req AdoptReq) AdoptResult {
 
 	var warnings []string
 	if usedForce {
+		var unverified bool
 		var err error
-		warnings, err = tm.verifyReplacement(ctx, resolvedPath, beforeSig)
+		warnings, unverified, err = tm.verifyReplacement(ctx, resolvedPath, beforeSig)
 		if err != nil {
+			if unverified {
+				if rbRec != nil {
+					rbRec.Error = err.Error()
+					_ = tm.Store.SaveRollback(rbRec)
+				}
+				return AdoptResult{
+					Status:          "failed",
+					UsedForce:       true,
+					VersionMismatch: versionMismatch,
+					Reason:          runner.CleanActivityLine(fmt.Sprintf("%sCould not verify replacement: %v", receiptWarning(), err)),
+				}
+			}
 			reason, rolledBack := restoreAdoption(err.Error())
 			return AdoptResult{
 				Status:          "failed",
@@ -419,7 +438,12 @@ func (tm *TxManager) Migrate(ctx context.Context, req MigrateReq) MigrateResult 
 		if err := runStep(req.Replacement, installArgs); err != nil {
 			return restore(fmt.Errorf("install replacement %s failed: %w", req.Replacement, err))
 		}
-		if _, err := tm.verifyReplacement(ctx, oldAppPath, beforeSig); err != nil {
+		if _, unverified, err := tm.verifyReplacement(ctx, oldAppPath, beforeSig); err != nil {
+			if unverified {
+				rbRec.Error = err.Error()
+				_ = tm.Store.SaveRollback(rbRec)
+				return MigrateResult{Err: fmt.Errorf("%scould not verify replacement %s: %w", receiptWarning(), req.Replacement, err)}
+			}
 			return restore(fmt.Errorf("verify replacement %s: %w", req.Replacement, err))
 		}
 		tm.cleanupRollbackRecord(rbRec)

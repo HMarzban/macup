@@ -391,6 +391,7 @@ func FindBrokenCaskLinks(brew *BrewEnv) []BrokenCaskLink {
 	if brew == nil || brew.Prefix == "" {
 		return nil
 	}
+	home := userHomeDir()
 	var broken []BrokenCaskLink
 	caskroom := filepath.Join(brew.Prefix, "Caskroom")
 	if tokens, err := os.ReadDir(caskroom); err == nil {
@@ -423,6 +424,9 @@ func FindBrokenCaskLinks(brew *BrewEnv) []BrokenCaskLink {
 					if !filepath.IsAbs(resolved) {
 						resolved = filepath.Clean(filepath.Join(filepath.Dir(full), resolved))
 					}
+					if home != "" && automate.IsProtectedUserPath(resolved, home) {
+						continue
+					}
 					if _, serr := os.Stat(resolved); os.IsNotExist(serr) {
 						broken = append(broken, BrokenCaskLink{
 							Kind:   "caskroom",
@@ -453,6 +457,9 @@ func FindBrokenCaskLinks(brew *BrewEnv) []BrokenCaskLink {
 			resolved := target
 			if !filepath.IsAbs(resolved) {
 				resolved = filepath.Clean(filepath.Join(binDir, resolved))
+			}
+			if home != "" && automate.IsProtectedUserPath(resolved, home) {
+				continue
 			}
 			if _, serr := os.Stat(resolved); os.IsNotExist(serr) {
 				broken = append(broken, BrokenCaskLink{

@@ -587,7 +587,7 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.rec.Result = "ok"
 			}
 			m.reconcilePostExec()
-			if m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
+			if m.actions.PersistRun != nil && m.rec != nil {
 				m.actions.PersistRun(m.rec)
 			}
 			pastVerb := "Retried"
@@ -617,7 +617,7 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.res.Err == nil {
 			m.markPackageResolved(msg.res.Kind, msg.res.Cask, "")
 			m.reconcilePostExec()
-			if m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
+			if m.actions.PersistRun != nil && m.rec != nil {
 				m.actions.PersistRun(m.rec)
 			}
 			lbl := msg.res.Cask
@@ -641,7 +641,7 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.markPackageResolved(pkg.Kind, pkg.Name, "")
 		}
 		m.reconcilePostExec()
-		if len(msg.res.Upgraded) > 0 && m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
+		if len(msg.res.Upgraded) > 0 && m.actions.PersistRun != nil && m.rec != nil {
 			m.actions.PersistRun(m.rec)
 		}
 		if len(msg.res.Upgraded) > 0 && len(msg.res.Failed) == 0 {
@@ -662,7 +662,7 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.res.Err == nil {
 			m.markPackageResolved(msg.res.Kind, msg.res.OldPkg, msg.res.Replacement)
 			m.reconcilePostExec()
-			if m.actions.PersistRun != nil && m.viewingLatest && !m.rec.DryRun {
+			if m.actions.PersistRun != nil && m.rec != nil {
 				m.actions.PersistRun(m.rec)
 			}
 			return m, m.setToast(fmt.Sprintf("✔ Migrated %s -> %s", msg.res.OldPkg, msg.res.Replacement), false)

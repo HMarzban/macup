@@ -351,3 +351,78 @@ func TestCoordinatorPrunesExpiredRollbacksOnScanTickNotNoOp(t *testing.T) {
 		})
 	}
 }
+
+func TestCoordinatorPreservesBackoffWhenStagedApplyFailsWithoutEviction(t *testing.T) {
+	for _, withPending := range []bool{false, true} {
+		name := "no-pending"
+		if withPending {
+			name = "with-pending"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("HOME", root)
+			appPath := filepath.Join(root, "Applications", "Demo.app")
+			t.Setenv("HOMEBREW_CASK_OPTS", "--appdir="+filepath.Dir(appPath))
+			writeTxTestApp(t, appPath, "Demo", "com.example.demo", "1.0")
+
+			cfg := config.Default()
+			cfg.LogDir = ""
+			cfg.Schedule.Mode = "smart-apply"
+			cfg.Schedule.IntervalHours = 6
+			cfg.Schedule.NotifyPolicy = "off"
+			store := state.NewStore(t.TempDir(), t.TempDir(), 10, 10)
+			now := time.Date(2026, 12, 24, 14, 0, 0, 0, time.UTC)
+
+			ds := state.NewDaemonState()
+			ds.LastScanAt = now.Add(-1 * time.Hour)
+			ds.BackoffLevel = 2
+			ds.LastGuardReason = "prior backoff"
+			ds.NextEligibleAt = now
+			ds.StagedCasks["demo"] = state.StagedCask{
+				Token: "demo", AppName: "Demo.app", OldVer: "1.0", NewVer: "2.0",
+				SafeAuto: true, ClosedSince: now.Add(-10 * time.Minute),
+			}
+			if err := store.SaveDaemonState(ds); err != nil {
+				t.Fatal(err)
+			}
+			if withPending {
+				if err := store.SavePending(&state.PendingStatus{
+					Mode: "smart-apply", CheckedAt: ds.LastScanAt,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// /bin/ps fails during staged pre-apply check -> fails/defers without evicting staged cask.
+			failingPS := &txMockRunner{runFn: func(_ context.Context, spec runner.CmdSpec) runner.Result {
+				if spec.Name == "/bin/ps" {
+					return runner.Result{ExitCode: 1}
+				}
+				return runner.Result{ExitCode: 0}
+			}}
+			res := RunTick(t.Context(), TickDeps{
+				Config: cfg, Store: store,
+				Tx: &TxManager{
+					Store: store, Runner: failingPS, BrewPrefix: filepath.Join(root, "brew"), BrewBin: "/fake/brew",
+				},
+				Now: func() time.Time { return now },
+				EvalGuards: func(context.Context, runner.Runner, config.ScheduleConfig) GuardResult {
+					return GuardResult{Allowed: true, Online: true, ApplyAllowed: true}
+				},
+			})
+			if res.ExitCode != 0 || len(res.StagedApplied) != 0 {
+				t.Fatalf("unexpected tick result: %+v", res)
+			}
+			after, err := store.LoadDaemonState()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, stillStaged := after.StagedCasks["demo"]; !stillStaged {
+				t.Fatalf("expected staged cask retained on process probe failure")
+			}
+			if after.BackoffLevel != 2 || !after.NextEligibleAt.Equal(now) {
+				t.Fatalf("backoff must NOT be reset when staged apply failed without eviction: %+v", after)
+			}
+		})
+	}
+}

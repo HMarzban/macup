@@ -120,6 +120,10 @@ func (d *DaemonState) RecordStrike(key, badVersion, errMsg string, immediate boo
 	if d == nil {
 		return QuarantineEntry{}
 	}
+	badVersion = strings.TrimSpace(badVersion)
+	if badVersion == "" {
+		return QuarantineEntry{}
+	}
 	if d.Quarantine == nil {
 		d.Quarantine = make(map[string]QuarantineEntry)
 	}

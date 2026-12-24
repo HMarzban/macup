@@ -70,8 +70,67 @@ func TestStagedApplyReconcilesPending(t *testing.T) {
 		len(p.DeferredRunning) != 0 || p.PrefetchedCount != 0 || p.EstApplySec != 0 {
 		t.Fatalf("the installed cask still appears pending: %+v", p)
 	}
-	if !p.Incomplete || !p.CheckedAt.Equal(ds.LastScanAt) {
-		t.Fatal("a staged update cannot count as a new scan")
+	if p.Incomplete || !p.CheckedAt.Equal(ds.LastScanAt) {
+		t.Fatalf("healthy staged apply must keep prior complete scan intact without counting as new scan: incomplete=%v checkedAt=%v want=%v", p.Incomplete, p.CheckedAt, ds.LastScanAt)
+	}
+}
+
+func TestStagedApplyWithoutPriorScanMarksIncomplete(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		seedPending *state.PendingStatus
+	}{
+		{name: "nil pending", seedPending: nil},
+		{name: "zero CheckedAt", seedPending: &state.PendingStatus{Mode: "smart-apply"}},
+		{name: "already incomplete prior scan", seedPending: &state.PendingStatus{Mode: "smart-apply", CheckedAt: time.Date(2026, 12, 13, 11, 45, 0, 0, time.UTC), Incomplete: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("HOME", root)
+			path := filepath.Join(root, "Applications", "Lab.app")
+			t.Setenv("HOMEBREW_CASK_OPTS", "--appdir="+filepath.Dir(path))
+			writeTxTestApp(t, path, "probe", "org.example.lab", "1.0.0")
+			cfg := config.Default()
+			cfg.Schedule.Mode = "smart-apply"
+			cfg.Schedule.NotifyPolicy = "off"
+			store := state.NewStore(cfg.StateDir, cfg.LogDir, 10, 10)
+			now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+			ds := state.NewDaemonState()
+			ds.LastScanAt = now.Add(-15 * time.Minute)
+			ds.StagedCasks["lab"] = state.StagedCask{
+				Token: "lab", AppName: "Lab.app", SafeAuto: true,
+				OldVer: "1.0.0", NewVer: "1.0.1", ClosedSince: now.Add(-6 * time.Minute),
+			}
+			if err := store.SaveDaemonState(ds); err != nil {
+				t.Fatal(err)
+			}
+			if tc.seedPending != nil {
+				if err := store.SavePending(tc.seedPending); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := realCopyRunner(func(_ context.Context, spec runner.CmdSpec) (runner.Result, bool) {
+				if spec.Name == "/fake/brew" && slices.Contains(spec.Args, "upgrade") {
+					writeTxTestApp(t, path, "probe", "org.example.lab", "1.0.1")
+					return runner.Result{}, true
+				}
+				return runner.Result{}, false
+			})
+			res := RunTick(t.Context(), TickDeps{
+				Store: store, Config: cfg, Runner: r, BrewBin: "/fake/brew", BrewPrefix: filepath.Join(root, "homebrew"),
+				Now: func() time.Time { return now },
+				EvalGuards: func(context.Context, runner.Runner, config.ScheduleConfig) GuardResult {
+					return GuardResult{Online: true, Allowed: true, ApplyAllowed: true}
+				},
+			})
+			if res.ExitCode != 0 || res.RanSmartApply || len(res.StagedApplied) != 1 {
+				t.Fatalf("unexpected tick: %+v", res)
+			}
+			p, err := store.LoadPending()
+			if err != nil || p == nil || !p.Incomplete {
+				t.Fatalf("expected Incomplete=true for %s, got err=%v pending=%+v", tc.name, err, p)
+			}
+		})
 	}
 }
 

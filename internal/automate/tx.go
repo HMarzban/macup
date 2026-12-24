@@ -194,6 +194,10 @@ func (tm *TxManager) execBrew(ctx context.Context, override BrewExecFunc, args, 
 }
 
 func (tm *TxManager) recordStrike(key, badVer, reason string, immediate bool) state.QuarantineEntry {
+	badVer = strings.TrimSpace(badVer)
+	if badVer == "" {
+		return state.QuarantineEntry{}
+	}
 	now := tm.now()
 	if tm.DaemonState != nil {
 		tm.mu.Lock()
@@ -561,7 +565,11 @@ func (tm *TxManager) verifyUpgradedFormula(ctx context.Context, t FormulaTarget,
 				}
 				_ = tm.Store.SaveRollback(rec)
 			}
-			tm.recordStrike(state.RuleKey("formula", t.Name), t.NewVer, v.FailureReason, true)
+			badVer := strings.TrimSpace(t.NewVer)
+			if badVer == "" {
+				badVer = strings.TrimSpace(actualVer)
+			}
+			tm.recordStrike(state.RuleKey("formula", t.Name), badVer, v.FailureReason, true)
 			if rec == nil {
 				out.RollbackNote = fmt.Sprintf("%s (no prior keg available for auto-rollback)", v.FailureReason)
 			} else if rbErr != nil {

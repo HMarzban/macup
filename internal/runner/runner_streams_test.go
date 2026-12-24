@@ -84,3 +84,27 @@ func TestExecRunnerSeparateStreamsOverflowCapAndTimeout(t *testing.T) {
 		t.Fatalf("expected TimedOut=true ExitCode=124, got timedOut=%v rc=%d", resTO.TimedOut, resTO.ExitCode)
 	}
 }
+
+func TestExecRunnerCombinedStreamLargeSingleLineNoDeadlock(t *testing.T) {
+	r := NewExecRunner(nil)
+	var lines []string
+	res := r.Run(context.Background(), CmdSpec{
+		Name:         "/usr/bin/perl",
+		Args:         []string{"-e", `print "before\n"; print "a" x 1400000; print "\n"`},
+		Dir:          t.TempDir(),
+		Timeout:      5 * time.Second,
+		StallTimeout: 2 * time.Second,
+		OnLine: func(line string) {
+			lines = append(lines, line)
+		},
+	})
+	if res.ExitCode != 0 || res.TimedOut || res.Stalled || res.Err != nil {
+		t.Fatalf("expected clean exit without deadlock/timeout, got rc=%d timedOut=%v stalled=%v err=%v", res.ExitCode, res.TimedOut, res.Stalled, res.Err)
+	}
+	if len(lines) == 0 || lines[0] != "before" {
+		t.Fatalf("expected first line before oversized line to be delivered, got %q", lines)
+	}
+	if !strings.Contains(res.Output, "before\n") {
+		t.Fatalf("expected combined Output to retain prefix line, got %q", res.Output)
+	}
+}

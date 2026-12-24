@@ -333,7 +333,70 @@ func capturedBrewExecFn(brewBin, neutralDir string, baseEnv []string, stdin io.R
 	}
 }
 
-func upgradeManagedFormula(p brewUpgradeParams, name string) error {
+func lookupCachedPkgVersions(store *state.Store, kind, name string) (oldVer, newVer string) {
+	if store == nil || name == "" {
+		return "", ""
+	}
+	wantFormula := strings.EqualFold(strings.TrimSpace(kind), "formula")
+	if plan, err := store.LoadPlan(); err == nil && plan != nil && len(plan.BrewOutdated) > 0 {
+		if parsed, err := providers.ParseBrewOutdatedJSON(string(plan.BrewOutdated)); err == nil && parsed != nil {
+			if wantFormula {
+				for _, f := range parsed.Formulae {
+					if strings.EqualFold(f.Name, name) {
+						oldVer, newVer, _ = providers.FormatBrewVersionBump(f.InstalledVersions, f.CurrentVersion)
+						break
+					}
+				}
+			} else {
+				for _, c := range parsed.Casks {
+					if strings.EqualFold(c.Name, name) {
+						oldVer, newVer, _ = providers.FormatBrewVersionBump(c.InstalledVersions, c.CurrentVersion)
+						break
+					}
+				}
+			}
+		}
+	}
+	if !wantFormula && (oldVer == "" || newVer == "") {
+		if ds, err := store.LoadDaemonState(); err == nil && ds != nil {
+			if sc, ok := ds.StagedCasks[name]; ok {
+				if oldVer == "" {
+					oldVer = sc.OldVer
+				}
+				if newVer == "" {
+					newVer = sc.NewVer
+				}
+			}
+		}
+	}
+	if oldVer == "" || newVer == "" {
+		if pending, err := store.LoadPending(); err == nil && pending != nil {
+			for _, e := range pending.Entries {
+				if strings.EqualFold(e.Kind, kind) && strings.EqualFold(e.Name, name) {
+					if oldVer == "" {
+						oldVer = e.OldVer
+					}
+					if newVer == "" {
+						newVer = e.Version
+					}
+					break
+				}
+			}
+		}
+	}
+	return oldVer, newVer
+}
+
+func upgradeManagedFormula(p brewUpgradeParams, name, oldVer, newVer string) error {
+	if oldVer == "" || newVer == "" {
+		o, n := lookupCachedPkgVersions(p.store, "formula", name)
+		if oldVer == "" {
+			oldVer = o
+		}
+		if newVer == "" {
+			newVer = n
+		}
+	}
 	out := p.out
 	if out == nil {
 		out = io.Discard
@@ -341,7 +404,7 @@ func upgradeManagedFormula(p brewUpgradeParams, name string) error {
 	_, _ = fmt.Fprintf(out, "==> Upgrading formula %s\n", name)
 	tx := newCLITxManager(p.cfg, p.store, p.execRunner, p.appSys, p.brew, nil, false)
 	res := tx.UpgradeFormulae(context.Background(), automate.FormulaUpgradeReq{
-		Targets:          []automate.FormulaTarget{{Name: name}},
+		Targets:          []automate.FormulaTarget{{Name: name, OldVer: oldVer, NewVer: newVer}},
 		KeepRollbackKegs: p.cfg != nil && p.cfg.Schedule.RollbackRetentionDays > 0,
 		BrewExec:         capturedBrewExecFn(p.brew.Bin, p.neutralDir, p.env, p.stdin, out),
 	})
@@ -360,7 +423,16 @@ func upgradeManagedFormula(p brewUpgradeParams, name string) error {
 	return o.Err
 }
 
-func upgradeManagedCask(p brewUpgradeParams, cask, appName string) error {
+func upgradeManagedCask(p brewUpgradeParams, cask, appName, oldVer, newVer string) error {
+	if oldVer == "" || newVer == "" {
+		o, n := lookupCachedPkgVersions(p.store, "cask", cask)
+		if oldVer == "" {
+			oldVer = o
+		}
+		if newVer == "" {
+			newVer = n
+		}
+	}
 	out := p.out
 	if out == nil {
 		out = io.Discard
@@ -370,6 +442,8 @@ func upgradeManagedCask(p brewUpgradeParams, cask, appName string) error {
 	res := tx.UpgradeCask(context.Background(), automate.CaskUpgradeReq{
 		Token:               cask,
 		AppName:             appName,
+		OldVer:              oldVer,
+		NewVer:              newVer,
 		RequireCoWBackup:    false,
 		CheckOnDiskVersion:  true,
 		QuitRunning:         true,
@@ -749,11 +823,12 @@ func (d *deferredUpgradeExecCmd) Run() error {
 
 	p := sess.upgradeParams()
 	_, _ = fmt.Fprintln(out)
+	oldVer, newVer := lookupCachedPkgVersions(d.store, d.pkgKind, d.cask)
 	// Deferred formulae MUST use `brew upgrade --formula` and never attempt quit/reopen on a CLI formula.
 	if strings.EqualFold(d.pkgKind, "formula") {
-		err = upgradeManagedFormula(p, d.cask)
+		err = upgradeManagedFormula(p, d.cask, oldVer, newVer)
 	} else {
-		err = upgradeManagedCask(p, d.cask, d.appName)
+		err = upgradeManagedCask(p, d.cask, d.appName, oldVer, newVer)
 	}
 	if err != nil {
 		d.res.Err = err

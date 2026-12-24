@@ -24,6 +24,10 @@ const maxCorpCABytes = 4 << 20 // 4 MiB cap on corporate CA bundle files
 type authorizedProxyKey struct{}
 type resolvedProxyURLKey struct{}
 
+var lookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
+
 // ProxySafeClientOptions configures NewProxyAwareHTTPClient.
 type ProxySafeClientOptions struct {
 	Timeout             time.Duration
@@ -237,11 +241,11 @@ func (rt *proxyAwareRoundTripper) RoundTrip(req *http.Request) (*http.Response, 
 	host := req.URL.Hostname()
 	if _, parseErr := netip.ParseAddr(host); parseErr != nil {
 		dnsCtx, cancel := context.WithTimeout(req.Context(), 2*time.Second)
-		ips, lookupErr := net.DefaultResolver.LookupIPAddr(dnsCtx, host)
+		ips, lookupErr := lookupIPAddr(dnsCtx, host)
 		cancel()
 		if lookupErr == nil {
 			for _, ip := range ips {
-				if isMetadataOrNonRoutableIP(ip.IP) || (!rt.allowLoopback && ip.IP.IsLoopback()) {
+				if !(rt.allowLoopback && ip.IP.IsLoopback()) && !state.IsPublicIP(ip.IP) {
 					return nil, fmt.Errorf("blocked unsafe destination IP %s for %s", ip.IP, host)
 				}
 			}
@@ -281,7 +285,7 @@ func NewProxyAwareHTTPClient(opts ProxySafeClientOptions) *http.Client {
 			if err != nil {
 				return nil, err
 			}
-			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			ips, err := lookupIPAddr(ctx, host)
 			if err != nil || len(ips) == 0 {
 				return nil, fmt.Errorf("DNS lookup failed for %s", host)
 			}

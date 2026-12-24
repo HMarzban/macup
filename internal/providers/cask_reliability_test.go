@@ -195,6 +195,71 @@ func TestFindBrokenCaskLinksAndDockApps(t *testing.T) {
 	}
 }
 
+func TestFindBrokenCaskLinksSkipsTCCProtectedPaths(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
+	brewPrefix := filepath.Join(fakeHome, "brew")
+	binDir := filepath.Join(brewPrefix, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Symlinks pointing into TCC-protected ~/Desktop, ~/Documents, ~/Downloads (both Caskroom .app and bin).
+	for _, tc := range []struct {
+		token string
+		dir   string
+		app   string
+		bin   string
+	}{
+		{"desk-app", "Desktop", "Desk.app", "deskcli"},
+		{"docs-app", "Documents", "Docs.app", "docscli"},
+		{"dl-app", "Downloads", "Dl.app", "dlcli"},
+	} {
+		crDir := filepath.Join(brewPrefix, "Caskroom", tc.token, "1.0.0")
+		if err := os.MkdirAll(crDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		targetApp := filepath.Join(fakeHome, tc.dir, tc.app)
+		if err := os.Symlink(targetApp, filepath.Join(crDir, tc.app)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(targetApp, "Contents", "MacOS", tc.bin), filepath.Join(binDir, tc.bin)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Relative symlink resolving into ~/Downloads must also be skipped.
+	relCR := filepath.Join(brewPrefix, "Caskroom", "rel-dl", "1.0.0")
+	if err := os.MkdirAll(relCR, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "..", "..", "..", "Downloads", "Rel.app"), filepath.Join(relCR, "Rel.app")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-TCC broken symlinks (under ~/Applications) must still be reported.
+	okCR := filepath.Join(brewPrefix, "Caskroom", "regular-app", "2.0.0")
+	if err := os.MkdirAll(okCR, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missingApp := filepath.Join(fakeHome, "Applications", "Regular.app")
+	if err := os.Symlink(missingApp, filepath.Join(okCR, "Regular.app")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(missingApp, "Contents", "MacOS", "regular"), filepath.Join(binDir, "regular")); err != nil {
+		t.Fatal(err)
+	}
+
+	links := FindBrokenCaskLinks(&BrewEnv{Prefix: brewPrefix})
+	if len(links) != 2 {
+		t.Fatalf("expected only 2 non-TCC broken links (caskroom + bin), got %+v", links)
+	}
+	if links[0].Kind != "bin" || links[0].Name != "regular" || links[1].Kind != "caskroom" || links[1].Name != "regular-app" {
+		t.Fatalf("unexpected broken links returned: %+v", links)
+	}
+}
+
 func TestCurrentPlanFingerprintTracksCaskroomChildMtime(t *testing.T) {
 	tmp := t.TempDir()
 	brewPrefix := filepath.Join(tmp, "brew")

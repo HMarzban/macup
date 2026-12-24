@@ -1,12 +1,18 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/providers"
+	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 )
 
@@ -314,5 +320,111 @@ func TestPersistRunPreservesStaleCheckedAtAndSyncsDryRun(t *testing.T) {
 	p4, err := store.LoadPending()
 	if err != nil || !p4.CheckedAt.Equal(checkEnd) || p4.TotalPending != 0 {
 		t.Fatalf("partial --only run overwrote full pending.json: %+v err=%v", p4, err)
+	}
+}
+
+func TestUpgradeManagedThreadsKnownVersionsAndFallsBack(t *testing.T) {
+	if o, n := lookupCachedPkgVersions(nil, "formula", "curl"); o != "" || n != "" {
+		t.Fatalf("nil store returned (%q, %q), want empty", o, n)
+	}
+	tmp := evalTempDir(t)
+	store := state.NewStore(tmp, tmp, 5, 5)
+	if o, n := lookupCachedPkgVersions(store, "cask", "demoapp"); o != "" || n != "" {
+		t.Fatalf("missing plan returned (%q, %q), want empty", o, n)
+	}
+
+	if err := store.SavePlan(&state.PrefetchPlan{
+		BrewOutdated: json.RawMessage(`{"formulae":[{"name":"curl","installed_versions":["8.11.0"],"current_version":"8.12.1"}],"casks":[{"name":"demoapp","installed_versions":["1.0.0"],"current_version":"2.0.0"}]}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ds := state.NewDaemonState()
+	ds.StagedCasks["stagedapp"] = state.StagedCask{Token: "stagedapp", OldVer: "3.0.0", NewVer: "3.1.0"}
+	if err := store.SaveDaemonState(ds); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SavePending(&state.PendingStatus{
+		Entries: []state.PendingEntry{{Kind: "formula", Name: "jq", OldVer: "1.7.0", Version: "1.7.1"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		kind, name, wantOld, wantNew string
+	}{
+		{"formula", "curl", "8.11.0", "8.12.1"},
+		{"cask", "demoapp", "1.0.0", "2.0.0"},
+		{"cask", "stagedapp", "3.0.0", "3.1.0"},
+		{"formula", "jq", "1.7.0", "1.7.1"},
+		{"formula", "missing", "", ""},
+	} {
+		o, n := lookupCachedPkgVersions(store, tc.kind, tc.name)
+		if o != tc.wantOld || n != tc.wantNew {
+			t.Fatalf("%s/%s got (%q, %q), want (%q, %q)", tc.kind, tc.name, o, n, tc.wantOld, tc.wantNew)
+		}
+	}
+
+	// End-to-end cask upgrade threads plan.json versions (no StagedCasks entry) into CaskUpgradeReq / RollbackRecord.
+	appsDir := filepath.Join(tmp, "Applications")
+	appPath := filepath.Join(appsDir, "DemoApp.app")
+	writeMinimalTestBundle(t, appPath, "DemoApp", "com.example.demo", "1.0.0")
+	brewPrefix := filepath.Join(tmp, "brew")
+	crDir := filepath.Join(brewPrefix, "Caskroom", "demoapp", "1.0.0")
+	if err := os.MkdirAll(crDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(appPath, filepath.Join(crDir, "DemoApp.app")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOMEBREW_CASK_OPTS", "--appdir="+appsDir)
+	brewBin, _ := writeFakeBrew(t, `rm -f "`+filepath.Join(appPath, "Contents", "Info.plist")+`"; exit 0`)
+	cfg := config.Default()
+	cfg.StateDir = tmp
+	cfg.Schedule.RollbackRetentionDays = 7
+	sys := newStubAppSystem(t, func(ops *stubAppOpts) {
+		ops.psComm = func(context.Context) (string, error) { return "", nil }
+		ops.psTable = func(context.Context) (string, error) { return "", nil }
+	})
+	var out bytes.Buffer
+	p := brewUpgradeParams{
+		cfg:        cfg,
+		store:      store,
+		execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
+		appSys:     sys,
+		brew:       &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix},
+		neutralDir: tmp,
+		env:        []string{"PATH=/usr/bin:/bin"},
+		out:        &out,
+	}
+	if err := upgradeManagedCask(p, "demoapp", "DemoApp", "", ""); err == nil {
+		t.Fatalf("expected rollback error on corrupt cask upgrade")
+	}
+	var gotCaskRB *state.RollbackRecord
+	for _, rb := range store.ListRollbacks() {
+		if rb.Kind == "cask" && rb.Name == "demoapp" {
+			gotCaskRB = rb
+		}
+	}
+	if gotCaskRB == nil || gotCaskRB.OldVer != "1.0.0" || gotCaskRB.NewVer != "2.0.0" {
+		t.Fatalf("expected cask RollbackRecord versions (1.0.0 -> 2.0.0), got %+v", gotCaskRB)
+	}
+
+	// End-to-end formula upgrade threads plan.json versions into FormulaTarget / RollbackRecord.
+	kegDir := filepath.Join(brewPrefix, "Cellar", "curl", "8.11.0")
+	if err := os.MkdirAll(kegDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fBrewBin, _ := writeFakeBrew(t, `mkdir -p "`+filepath.Join(brewPrefix, "Cellar", "curl", "8.12.1")+`"; exit 0`)
+	p.brew = &providers.BrewEnv{Bin: fBrewBin, Prefix: brewPrefix}
+	out.Reset()
+	_ = upgradeManagedFormula(p, "curl", "", "")
+	var gotFormulaRB *state.RollbackRecord
+	for _, rb := range store.ListRollbacks() {
+		if rb.Kind == "formula" && rb.Name == "curl" {
+			gotFormulaRB = rb
+		}
+	}
+	if gotFormulaRB == nil || gotFormulaRB.OldVer != "8.11.0" || gotFormulaRB.NewVer != "8.12.1" {
+		t.Fatalf("expected formula RollbackRecord versions (8.11.0 -> 8.12.1), got %+v", gotFormulaRB)
 	}
 }

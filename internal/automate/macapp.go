@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -25,14 +26,25 @@ func BrewShortToken(token string) string {
 	return token
 }
 
+func stripAPFSDataPrefix(cleanLower string) string {
+	const prefix = "/system/volumes/data/"
+	if strings.HasPrefix(cleanLower, prefix) {
+		return "/" + strings.TrimPrefix(cleanLower, prefix)
+	}
+	if cleanLower == "/system/volumes/data" {
+		return "/"
+	}
+	return cleanLower
+}
+
 // IsTCCProtectedPath reports whether target falls inside a TCC-protected macOS user folder.
 // Comparisons are case-insensitive to match default case-insensitive APFS volumes.
 func IsTCCProtectedPath(target, homeDir string) bool {
 	if strings.TrimSpace(homeDir) == "" || strings.TrimSpace(target) == "" {
 		return false
 	}
-	cleanTarget := strings.ToLower(filepath.Clean(target))
-	cleanHome := strings.ToLower(filepath.Clean(homeDir))
+	cleanTarget := stripAPFSDataPrefix(strings.ToLower(filepath.Clean(target)))
+	cleanHome := stripAPFSDataPrefix(strings.ToLower(filepath.Clean(homeDir)))
 	for _, rel := range []string{
 		"desktop",
 		"documents",
@@ -80,9 +92,16 @@ func unprotectedPath(path, home string) (string, bool) {
 }
 
 func unprotectedPathWithRealHome(path, home, realHome string) (string, bool) {
-	abs, err := filepath.Abs(path)
-	if err != nil || strings.TrimSpace(home) == "" {
+	if strings.TrimSpace(home) == "" {
 		return "", false
+	}
+	abs := path
+	if !filepath.IsAbs(abs) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", false
+		}
+		abs = wd + "/" + abs
 	}
 	cleanHome := filepath.Clean(home)
 resolve:
@@ -93,14 +112,24 @@ resolve:
 		dir := "/"
 		parts := strings.Split(strings.TrimPrefix(abs, "/"), "/")
 		for i, part := range parts {
-			if part == "" {
+			if part == "" || part == "." {
 				continue
 			}
 			next := filepath.Join(dir, part)
+			if isTCCProtectedAnyHome(next, cleanHome, realHome) {
+				return "", false
+			}
 			info, err := os.Lstat(next)
 			if os.IsNotExist(err) {
 				// A configured destination may not have been created yet.
-				return abs, true
+				if slices.Contains(parts[i+1:], "..") {
+					return "", false
+				}
+				cleaned := filepath.Clean(abs)
+				if isTCCProtectedAnyHome(cleaned, cleanHome, realHome) {
+					return "", false
+				}
+				return cleaned, true
 			}
 			if err != nil {
 				return "", false
@@ -111,14 +140,21 @@ resolve:
 					return "", false
 				}
 				if !filepath.IsAbs(target) {
-					target = filepath.Join(dir, target)
+					target = strings.TrimRight(dir, "/") + "/" + target
 				}
-				abs = filepath.Join(target, filepath.Join(parts[i+1:]...))
+				if isTCCProtectedAnyHome(target, cleanHome, realHome) {
+					return "", false
+				}
+				if rest := strings.Join(parts[i+1:], "/"); rest != "" {
+					abs = strings.TrimRight(target, "/") + "/" + rest
+				} else {
+					abs = target
+				}
 				continue resolve
 			}
 			dir = next
 		}
-		return abs, true
+		return dir, true
 	}
 	return "", false
 }

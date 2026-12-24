@@ -3,6 +3,7 @@ package runner
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -10,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -408,6 +410,80 @@ func TestProxyAwareHTTPClientDirectAndProxiedSSRFRedirects(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "http://169.254.169.254:8080")
 	if _, err := proxyClient.Get("https://" + targetHost + "/ok"); err == nil || !strings.Contains(err.Error(), "blocked unsafe proxy IP") {
 		t.Errorf("expected metadata proxy IP to be blocked, got: %v", err)
+	}
+}
+
+func TestProxyRoundTripRejectsPrivateDestinationAllowsRFC1918Proxy(t *testing.T) {
+	clearProxyEnv(t)
+	origLookup := lookupIPAddr
+	t.Cleanup(func() { lookupIPAddr = origLookup })
+
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		http.Error(w, "unexpected proxy contact", http.StatusInternalServerError)
+	}))
+	defer proxySrv.Close()
+
+	t.Setenv("HTTPS_PROXY", proxySrv.URL)
+	client := NewProxyAwareHTTPClient(ProxySafeClientOptions{Timeout: 3 * time.Second})
+
+	blockedCases := []struct {
+		name string
+		ip   string
+	}{
+		{"rfc1918-10", "10.0.0.5"},
+		{"rfc1918-172", "172.16.0.5"},
+		{"rfc1918-192", "192.168.1.5"},
+		{"cgnat", "100.64.0.5"},
+		{"ipv6-ula", "fd12::1"},
+		{"loopback", "127.0.0.1"},
+	}
+	for _, tc := range blockedCases {
+		t.Run("block_"+tc.name, func(t *testing.T) {
+			lookupIPAddr = func(_ context.Context, host string) ([]net.IPAddr, error) {
+				if host == "rebind.example.invalid" {
+					return []net.IPAddr{{IP: net.ParseIP(tc.ip)}}, nil
+				}
+				return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
+			}
+			_, err := client.Get("https://rebind.example.invalid/secret")
+			if err == nil || !strings.Contains(err.Error(), "blocked unsafe destination IP") {
+				t.Fatalf("destination %s (%s): expected blocked unsafe destination IP, got %v", tc.name, tc.ip, err)
+			}
+		})
+	}
+	if proxyHits.Load() != 0 {
+		t.Fatalf("blocked private/CGNAT/ULA destinations must never contact proxy (hits=%d)", proxyHits.Load())
+	}
+
+	// RFC1918 proxy servers must remain allowed through DialContext, while metadata proxy IPs stay blocked.
+	rt, ok := client.Transport.(*proxyAwareRoundTripper)
+	if !ok || rt.base == nil || rt.base.DialContext == nil {
+		t.Fatalf("expected *proxyAwareRoundTripper with DialContext")
+	}
+	for _, proxyIP := range []string{"10.20.30.40", "172.16.2.3", "192.168.10.20"} {
+		ctx, cancel := context.WithCancel(context.Background())
+		ctx = context.WithValue(ctx, authorizedProxyKey{}, "corp-proxy.example.invalid:8080")
+		lookupIPAddr = func(_ context.Context, host string) ([]net.IPAddr, error) {
+			cancel()
+			return []net.IPAddr{{IP: net.ParseIP(proxyIP)}}, nil
+		}
+		_, err := rt.base.DialContext(ctx, "tcp", "corp-proxy.example.invalid:8080")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("RFC1918 proxy %s should pass DialContext IP policy and hit canceled dial, got: %v", proxyIP, err)
+		}
+	}
+
+	// Metadata proxy IP must still be blocked by DialContext before dialing (even with canceled dial ctx).
+	ctx, cancel := context.WithCancel(context.Background())
+	ctx = context.WithValue(ctx, authorizedProxyKey{}, "corp-proxy.example.invalid:8080")
+	lookupIPAddr = func(_ context.Context, host string) ([]net.IPAddr, error) {
+		cancel()
+		return []net.IPAddr{{IP: net.ParseIP("169.254.169.254")}}, nil
+	}
+	if _, err := rt.base.DialContext(ctx, "tcp", "corp-proxy.example.invalid:8080"); err == nil || !strings.Contains(err.Error(), "blocked unsafe proxy IP") {
+		t.Fatalf("metadata proxy IP must still be blocked before dial, got: %v", err)
 	}
 }
 

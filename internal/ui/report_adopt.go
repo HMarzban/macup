@@ -403,7 +403,7 @@ func (m ReportModel) handleAdoptDone(msg adoptDoneMsg) (ReportModel, tea.Cmd) {
 	name := fallbackStr(out.AppName, out.Cask)
 	switch out.Status {
 	case AdoptStatusAdopted:
-		if m.actions.PersistRun != nil && m.viewingLatest && m.rec != nil && !m.rec.DryRun {
+		if m.actions.PersistRun != nil && m.rec != nil {
 			m.actions.PersistRun(m.rec)
 		}
 		return m, m.setToast("✔ Approved "+name+" into Homebrew — future macup runs will auto-update it", false)
@@ -467,7 +467,7 @@ func (m ReportModel) handleBatchAdoptDone(msg batchAdoptDoneMsg) (ReportModel, t
 		}
 	}
 
-	if adoptedN > 0 && m.actions.PersistRun != nil && m.viewingLatest && m.rec != nil && !m.rec.DryRun {
+	if adoptedN > 0 && m.actions.PersistRun != nil && m.rec != nil {
 		m.actions.PersistRun(m.rec)
 	}
 	if adoptedN > 0 && len(skippedOpen) == 0 && len(disabled) == 0 && len(failed) == 0 {
