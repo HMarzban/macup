@@ -1,7 +1,7 @@
 {
   "name": "macup — Parallel macOS & Homebrew Update Orchestrator",
   "short_name": "macup",
-  "description": "Fast, DAG-parallel, autonomous macOS update orchestrator with a silent launchd Autopilot and offline APFS/Cellar rollback.",
+  "description": "Parallel macOS update orchestrator with security triage, update plans, scheduled Autopilot, and offline rollback.",
   "id": "/macup/",
   "start_url": "./",
   "scope": "./",

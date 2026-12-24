@@ -150,7 +150,7 @@ macup check --exit-code           # 0 = clean, 10 = updates available, 1 = error
 macup status --json               # stable JSON schema (schema_version: 2)
 ```
 
-Browse all 27 commands, flags, and TUI shortcuts in the [CLI Reference](https://hmarzban.github.io/macup/docs/#cli) and [TUI Guide](https://hmarzban.github.io/macup/docs/#tui).
+Browse all CLI commands, flags, and TUI shortcuts in the [CLI Reference](https://hmarzban.github.io/macup/docs/#cli) and [TUI Guide](https://hmarzban.github.io/macup/docs/#tui).
 
 <details>
 <summary><strong>Screenshots (Dark/Light Report, Autopilot, Theme Studio, Live DAG, Step Picker)</strong></summary>

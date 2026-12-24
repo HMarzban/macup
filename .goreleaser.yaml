@@ -76,7 +76,7 @@ homebrew_casks:
     skip_upload: '{{ if index .Env "HOMEBREW_TAP_TOKEN" }}auto{{ else }}true{{ end }}'
     directory: Casks
     homepage: "https://github.com/HMarzban/macup"
-    description: "Fast, DAG-parallel, autonomous macOS update orchestrator with a unified Bubble Tea terminal shell"
+    description: "Parallel macOS updater for Homebrew, toolchains, editors, and apps with Autopilot and rollback"
     binaries:
       - macup
     completions:

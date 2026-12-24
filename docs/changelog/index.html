@@ -188,11 +188,11 @@
         <div>
           <div class="cl-jump-menu__group">Filter by category</div>
           <div class="cl-filters" role="group" aria-label="Mobile category filter">
-            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">158</span></button>
+            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">159</span></button>
             <button type="button" class="cl-filter" data-category="added" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>Added</span><span class="cl-filter__count" data-count-for="added">95</span></button>
             <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">20</span></button>
             <button type="button" class="cl-filter" data-category="security" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>Security</span><span class="cl-filter__count" data-count-for="security">15</span></button>
-            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">28</span></button>
+            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">29</span></button>
           </div>
         </div>
         <div>
@@ -239,11 +239,11 @@
         <div class="cl-sidebar__group">
           <span class="cl-sidebar__label">Filter</span>
           <div class="cl-filters" role="group" aria-label="Filter by change category">
-            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">158</span></button>
+            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">159</span></button>
             <button type="button" class="cl-filter" data-category="added" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>Added</span><span class="cl-filter__count" data-count-for="added">95</span></button>
             <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">20</span></button>
             <button type="button" class="cl-filter" data-category="security" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>Security</span><span class="cl-filter__count" data-count-for="security">15</span></button>
-            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">28</span></button>
+            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">29</span></button>
           </div>
         </div>
 
@@ -334,7 +334,7 @@
               <button type="button" class="release__stat" data-filter-cat="added"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>7 Added</span></button>
               <button type="button" class="release__stat" data-filter-cat="changed"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>3 Changed</span></button>
               <button type="button" class="release__stat" data-filter-cat="security"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>3 Security</span></button>
-              <button type="button" class="release__stat" data-filter-cat="fixed"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>10 Fixed</span></button>
+              <button type="button" class="release__stat" data-filter-cat="fixed"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>11 Fixed</span></button>
             </div>
           </header>
 
@@ -379,19 +379,20 @@
             <section class="cl-section" data-section="fixed">
               <div class="cl-section__head">
                 <span class="cl-badge cl-badge--fixed">Fixed</span>
-                <span class="cl-section__count">10 items</span>
+                <span class="cl-section__count">11 items</span>
               </div>
               <ul class="cl-list">
                 <li class="cl-item">Rollback checks that the selected snapshot is still available and refuses to replace a different app at the saved path. If a restore succeeds but Homebrew cannot pin the version, macup reports the pin failure.</li>
                 <li class="cl-item">Autopilot checks quiet hours when sending a notification. Cancelled scans preserve previous findings. Failed cache writes trigger a retry without marking the scan complete.</li>
                 <li class="cl-item">Security reports exclude fixes that require a later release than the offered update. Cached results respect Command Line Tools snoozes.</li>
                 <li class="cl-item">Rollback stages the app and its Homebrew metadata together. If a restore fails after an interruption, macup reports the failure and keeps the backup for retry.</li>
-                <li class="cl-item">A failed or interrupted Homebrew upgrade keeps its backup when the result is uncertain. Cancelling verification does not count toward quarantine.</li>
+                <li class="cl-item">A failed or interrupted Homebrew upgrade keeps its backup when the result is uncertain. Cancelling verification during an upgrade, adoption, or migration keeps the backup without forcing a rollback or creating a versionless quarantine.</li>
                 <li class="cl-item">A dry run cannot enable scheduled updates. Autopilot respects disabled schedules and stops if rules or quarantine records are unreadable. Ordinary runs pause if free space is zero or unknown.</li>
                 <li class="cl-item">Menus and notifications flag incomplete checks. Opening two menu actions in quick succession preserves both commands. Older fleet reports need a new check to confirm security coverage.</li>
                 <li class="cl-item">Updating a cask preserves warnings for a formula with the same name. Cleanup skips staged packages and protects failed rollbacks past their normal expiry.</li>
                 <li class="cl-item">Notification clicks and menu-bar actions now open cleanly when Ghostty, Alacritty, WezTerm, or kitty is already running. Resolving an item in an older or dry-run report preserves the original scan time and updates cached status cleanly.</li>
                 <li class="cl-item">Expired rollback snapshots now prune during regular Autopilot scans instead of waiting for weekly maintenance.</li>
+                <li class="cl-item">Background app updates now stop tight retry loops on failed upgrades, preserve clean scan status after a successful apply, avoid hanging on long single-line command output, enforce public-IP checks through HTTP proxies, and guard broken Homebrew links and macOS firmlink paths against privacy prompts.</li>
               </ul>
             </section>
           </div>

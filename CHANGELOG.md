@@ -34,12 +34,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Autopilot checks quiet hours when sending a notification. Cancelled scans preserve previous findings. Failed cache writes trigger a retry without marking the scan complete.
 - Security reports exclude fixes that require a later release than the offered update. Cached results respect Command Line Tools snoozes.
 - Rollback stages the app and its Homebrew metadata together. If a restore fails after an interruption, macup reports the failure and keeps the backup for retry.
-- A failed or interrupted Homebrew upgrade keeps its backup when the result is uncertain. Cancelling verification does not count toward quarantine.
+- A failed or interrupted Homebrew upgrade keeps its backup when the result is uncertain. Cancelling verification during an upgrade, adoption, or migration keeps the backup without forcing a rollback or creating a versionless quarantine.
 - A dry run cannot enable scheduled updates. Autopilot respects disabled schedules and stops if rules or quarantine records are unreadable. Ordinary runs pause if free space is zero or unknown.
 - Menus and notifications flag incomplete checks. Opening two menu actions in quick succession preserves both commands. Older fleet reports need a new check to confirm security coverage.
 - Updating a cask preserves warnings for a formula with the same name. Cleanup skips staged packages and protects failed rollbacks past their normal expiry.
 - Notification clicks and menu-bar actions now open cleanly when Ghostty, Alacritty, WezTerm, or kitty is already running. Resolving an item in an older or dry-run report preserves the original scan time and updates cached status cleanly.
 - Expired rollback snapshots now prune during regular Autopilot scans instead of waiting for weekly maintenance.
+- Background app updates now stop tight retry loops on failed upgrades, preserve clean scan status after a successful apply, avoid hanging on long single-line command output, enforce public-IP checks through HTTP proxies, and guard broken Homebrew links and macOS firmlink paths against privacy prompts.
 
 ---
 

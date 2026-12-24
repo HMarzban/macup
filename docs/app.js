@@ -120,7 +120,7 @@ const RELEASE_PILLARS = {
     now: 'Interactive checks, background downloads, and rollbacks share unified eligibility, staged recovery, and strict file checks.',
     bullets: [
       { lead: 'Staged rollback safety:', parts: [' Restores stage app and Homebrew metadata together, check the saved target path, report pin failures, and keep failed backups for retry.'] },
-      { lead: 'Unified eligibility & caches:', parts: [' Feed downloads validate destinations with compressed/expanded size caps, cached files reject links, and downgrades require manual review.'] },
+      { lead: 'Unified eligibility & safety:', parts: [' Feed downloads validate destinations (including through HTTP proxies) with size caps, cached files reject links, privacy guards cover macOS firmlinks, and downgrades require manual review.'] },
       { lead: 'More install options:', parts: [' Install directly via ', { code: 'aqua g -i HMarzban/macup' }, ' or ', { code: 'mise use -g aqua:HMarzban/macup' }, ' alongside Homebrew.'] },
     ],
     tryCmd: 'macup rollback --list',
