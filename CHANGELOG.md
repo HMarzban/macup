@@ -20,6 +20,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Updated the GitHub Pages workflow artifact upload action (`actions/upload-pages-artifact` `v5.0.0` to `v5.0.1`) (`#6`).
 - Security advisory release dates now normalize to `YYYY-MM-DD` in Tab 3 and `macup plan` instead of showing raw ISO-8601 timestamps.
 - Interactive terminal runs now enter the Live DAG immediately instead of printing a raw pre-flight network wait to standard error (non-interactive `--plain`, `--json`, `--md`, and `--exit-code` modes keep the pre-flight check unchanged).
+- Improved WCAG AA contrast across all 6 Dark and Light themes (including `mono` warning pills and Light primary action buttons), aligned `NO_COLOR` keycap emphasis, and refined modal button bars so `[Esc] Cancel`/`Close` stays anchored and never drops on compact screens.
+- Pressing `Enter` in the `x` Run Menu now launches the highlighted read-only `Dry-Run Check` directly on live reports, and `Ctrl+C` cleanly cancels active search or palette text inputs first while exiting cleanly from non-typing overlays.
+
+### Fixed
+
+- Cancelling administrator authentication or an in-TUI task now renders an amber cancelled summary instead of a failure banner, preserves unselected/unstarted app checkboxes, reconciles already-completed items in partial batches, and narrows `[r]` batch retries to remaining unfinished items only.
+- Fixed Command Palette mouse hit-testing and scroll alignment across grouped sections, Tab 7 diff `Esc`/click handling and `80×24` toolbar/Autopilot border fit, Tab 6 `118`-column `[R] rescan` footer fit, Tab 5 wrapped-log bottom scrolling (`G`/`e`/`n`), Tab 4 `/` cursor clamping, Settings click-outside preview revert, accurate `1 day`/`7 days`/`30 days` Snooze toasts, Overview status tags, failed task stepper stage indicators, and upfront auth run-clock timing.
 
 ### Security
 
