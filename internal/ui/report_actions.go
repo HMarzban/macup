@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/triage"
 	tea "github.com/charmbracelet/bubbletea"
@@ -63,6 +64,19 @@ type RollbackExecResult struct {
 	Err    error
 }
 
+// ProviderRow is a pure-data provider summary projected from cmd/macup into internal/ui
+// so internal/ui never imports internal/providers.
+type ProviderRow struct {
+	ID             string
+	Name           string
+	ShortName      string
+	Lane           state.Lane
+	Autonomy       engine.Autonomy
+	Active         bool
+	Disabled       bool
+	DisabledReason string
+}
+
 // ReportActions injects executable callbacks from cmd/macup without coupling ui to providers/runner/automate.
 type ReportActions struct {
 	BuildAdoptExec               func(appName, cask, appPath string, force, quitOpen bool) (tea.ExecCommand, *AdoptExecResult)
@@ -88,6 +102,8 @@ type ReportActions struct {
 	SaveSettings                 func(AppSettings) (string, error)
 	HasReleaseNotesTarget        func(state.ReleaseNoteRequest) bool
 	FetchReleaseNotes            func(context.Context, state.ReleaseNoteRequest) state.ReleaseNoteResult
+	LoadProviders                func() []ProviderRow
+	LoadSnapshotDiff             func() (state.SnapshotDiff, bool)
 	PreloadedApps                []state.UnmanagedApp
 	ScheduleHint                 string // optional background schedule summary for All-Clean banner
 	Standalone                   bool   // true when opened via `macup report` / `macup last`
@@ -128,29 +144,35 @@ const (
 )
 
 type confirmState struct {
-	kind          confirmKind
-	prompt        string
-	appName       string
-	appPath       string
-	cask          string
-	pkgKind       string // "cask" | "formula" | "app"
-	adoptPrimary  adoptExecOpts
-	adoptAltKey   string // "" | "u" | "f"
-	adoptAlt      adoptExecOpts
-	targets       []AdoptTarget
-	cachedTargets []CachedUpgradeTarget
-	stepIDs       []string
-	altStepIDs    []string
-	trustTeamID   bool
-	pinGroup      string
-	pinKind       string
-	pinPkg        string
-	migrateOld    string
-	migrateNew    string
-	snoozeKey     string
-	snoozeLabel   string
-	snoozeVer     string
-	rollbackRec   *state.RollbackRecord
+	kind           confirmKind
+	prompt         string
+	appName        string
+	appPath        string
+	cask           string
+	pkgKind        string // "cask" | "formula" | "app"
+	adoptPrimary   adoptExecOpts
+	adoptAltKey    string // "" | "u" | "f"
+	adoptAlt       adoptExecOpts
+	targets        []AdoptTarget
+	cachedTargets  []CachedUpgradeTarget
+	stepIDs        []string
+	altStepIDs     []string
+	trustTeamID    bool
+	pinGroup       string
+	pinKind        string
+	pinPkg         string
+	migrateOld     string
+	migrateNew     string
+	snoozeKey      string
+	snoozeLabel    string
+	snoozeVer      string
+	rollbackRec    *state.RollbackRecord
+	cmdPreview     string
+	authBadge      string
+	openWarning    string
+	runMenuCur     int
+	runMenuTouched bool
+	unpinTargets   []string
 }
 
 // A cask and a formula can share a token. Only a formula operation resolves
@@ -253,12 +275,29 @@ func (m *ReportModel) execRetryCmdWithTrust(stepIDs []string, trustTeamID bool) 
 
 func (m *ReportModel) openRelaunchConfirm() {
 	prompt := "Run macup again?  [u] update all  [c] check (dry-run)  [i] pick steps  [Esc] cancel"
+	cur := 1 // Default to Dry-Run Check on live reports
 	if m.isDryRun() {
 		prompt = "Run macup now?  [u/Enter] update all  [c] re-check  [i] pick steps  [Esc] cancel"
+		cur = 0 // Default to Full Update on dry-run reports
 	}
 	m.confirm = confirmState{
-		kind:   confirmRelaunch,
-		prompt: prompt,
+		kind:           confirmRelaunch,
+		prompt:         prompt,
+		runMenuCur:     cur,
+		runMenuTouched: false,
+	}
+}
+
+func relaunchModeForIndex(idx int) RelaunchMode {
+	switch idx {
+	case 0:
+		return RelaunchUpdate
+	case 1:
+		return RelaunchCheck
+	case 2:
+		return RelaunchPicker
+	default:
+		return RelaunchUpdate
 	}
 }
 
@@ -277,7 +316,7 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	}
 
-	// Dedicated 1-line inline Snooze picker: [1] 7 days  [2] until next version  [Esc] cancel
+	// Floating Snooze popover: [1] 7d  [2] next version  [3] 1d  [4] 30d  [Esc] cancel
 	if c.kind == confirmSnooze {
 		switch key {
 		case "esc", "n", "N":
@@ -292,21 +331,35 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, m.applySnoozeRule(c.snoozeKey, c.snoozeLabel, time.Now().Add(7*24*time.Hour), "")
 			}
 			return m, m.applySnoozeRule(c.snoozeKey, c.snoozeLabel, time.Time{}, c.snoozeVer)
+		case "3":
+			m.confirm = confirmState{}
+			return m, m.applySnoozeRule(c.snoozeKey, c.snoozeLabel, time.Now().Add(24*time.Hour), "")
+		case "4":
+			m.confirm = confirmState{}
+			return m, m.applySnoozeRule(c.snoozeKey, c.snoozeLabel, time.Now().Add(30*24*time.Hour), "")
 		}
 		return m, nil
 	}
 
-	// Dedicated 1-line inline Relaunch picker: [u] update all  [c] check  [i] pick steps  [Esc] cancel
+	// Floating Run Menu popover: ↑/↓ + Enter, direct [u]/[c]/[i], [Esc] cancel
 	if c.kind == confirmRelaunch {
 		switch key {
 		case "esc", "n", "N":
 			m.confirm = confirmState{}
 			return m, nil
+		case "up", "k":
+			m.confirm.runMenuCur = (m.confirm.runMenuCur + 2) % 3
+			m.confirm.runMenuTouched = true
+			return m, nil
+		case "down", "j":
+			m.confirm.runMenuCur = (m.confirm.runMenuCur + 1) % 3
+			m.confirm.runMenuTouched = true
+			return m, nil
 		case "u", "U":
 			return m, m.requestRelaunch(RelaunchUpdate)
 		case "enter":
-			if m.isDryRun() {
-				return m, m.requestRelaunch(RelaunchUpdate)
+			if m.isDryRun() || c.runMenuTouched {
+				return m, m.requestRelaunch(relaunchModeForIndex(c.runMenuCur))
 			}
 		case "c", "C":
 			return m, m.requestRelaunch(RelaunchCheck)

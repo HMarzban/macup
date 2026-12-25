@@ -317,6 +317,7 @@ func (m ReportModel) helpMaxScroll() int {
 func (m ReportModel) renderHelpOverlay(w, bodyH int) string {
 	ic := m.theme.Icons
 	lines := m.helpOverlayLines()
+	mw := autopilotModalWidth(w)
 	viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
 	maxOff := maxInt(0, len(lines)-viewH)
 	scroll := clampScroll(m.helpScroll, len(lines), viewH)
@@ -325,10 +326,29 @@ func (m ReportModel) renderHelpOverlay(w, bodyH int) string {
 	if maxOff > 0 {
 		meta = fmt.Sprintf("↑/↓ scroll (%d/%d) · ?/Esc close", scroll+1, maxOff+1)
 	}
-	return padToHeight(RenderTitledCard(IconPrefix(ic.Brand, "Keyboard Shortcuts"), meta, vis, w, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme), bodyH)
+	card := RenderTitledCard(IconPrefix(ic.Brand, "Keyboard Shortcuts"), meta, vis, mw, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
+	if mw < w {
+		pad := strings.Repeat(" ", (w-mw)/2)
+		raw := strings.Split(card, "\n")
+		for i := range raw {
+			raw[i] = pad + raw[i]
+		}
+		card = strings.Join(raw, "\n")
+	}
+	return padToHeight(card, bodyH)
 }
 
 func (m ReportModel) renderBottomBar(w int) string {
+	if m.confirm.kind != confirmNone {
+		ascii := m.theme.IsASCII()
+		return RenderShellFooter(m.theme, m.theme.YellowB.Render(ClipRunes(SanitizeText(m.confirm.prompt, ascii), w, ascii)), "", w)
+	}
+	return m.renderBaseBottomBar(w)
+}
+
+// renderBaseBottomBar renders the shell footer for View() without replacing the bottom bar with
+// raw 1-line confirmation text (confirmations now float in Layer-2 modalPrompt over BackdropDeep).
+func (m ReportModel) renderBaseBottomBar(w int) string {
 	ascii := m.theme.IsASCII()
 	kh := func(k, l string) string { return m.theme.RenderKeyHint(k, l, false) }
 	kha := func(k, l string) string { return m.theme.RenderKeyHint(k, l, true) }
@@ -338,9 +358,6 @@ func (m ReportModel) renderBottomBar(w int) string {
 		return ovFooter
 	}
 
-	if m.confirm.kind != confirmNone {
-		return RenderShellFooter(m.theme, m.theme.YellowB.Render(ClipRunes(SanitizeText(m.confirm.prompt, ascii), w, ascii)), "", w)
-	}
 	if m.searching {
 		right := kh("Esc", "clear")
 		left := FitKeyHints([]string{kha("Enter", "apply filter"), kh("type", "live search")}, w-lipgloss.Width(right)-3)

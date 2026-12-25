@@ -41,6 +41,8 @@ type Theme struct {
 	Hairline     lipgloss.Style
 	Track        lipgloss.Style
 	Subtle       lipgloss.Style
+	BackdropDim  lipgloss.Style
+	BackdropDeep lipgloss.Style
 	Label        lipgloss.Style
 	HeroValue    lipgloss.Style
 	CardTitle    lipgloss.Style
@@ -109,9 +111,11 @@ func NewThemeWithIcons(mode RenderMode, iconMode IconMode) Theme {
 		plain := lipgloss.NewStyle()
 		bold := plain
 		rev := plain
+		faint := plain
 		if mode == ModeMono {
 			bold = lipgloss.NewStyle().Bold(true)
 			rev = lipgloss.NewStyle().Reverse(true)
+			faint = lipgloss.NewStyle().Faint(true)
 		}
 		return Theme{
 			Mode:           mode,
@@ -125,6 +129,8 @@ func NewThemeWithIcons(mode RenderMode, iconMode IconMode) Theme {
 			Hairline:       plain,
 			Track:          plain,
 			Subtle:         plain,
+			BackdropDim:    faint,
+			BackdropDeep:   faint,
 			Label:          plain,
 			HeroValue:      bold,
 			CardTitle:      bold,
@@ -197,6 +203,8 @@ func NewThemeWithIcons(mode RenderMode, iconMode IconMode) Theme {
 		Hairline:     lipgloss.NewStyle().Foreground(pal.hairline),
 		Track:        lipgloss.NewStyle().Foreground(pal.trackMuted),
 		Subtle:       lipgloss.NewStyle().Foreground(pal.textSubtle),
+		BackdropDim:  lipgloss.NewStyle().Foreground(pal.backdropDim),
+		BackdropDeep: lipgloss.NewStyle().Foreground(pal.backdropDeep),
 		Label:        lipgloss.NewStyle().Foreground(pal.textMuted),
 		HeroValue:    lipgloss.NewStyle().Bold(true).Foreground(pal.textPrimary),
 		CardTitle:    lipgloss.NewStyle().Bold(true).Foreground(pal.textPrimary),

@@ -329,7 +329,7 @@ func matchSOFATrain(train *sofaOSVersion, currentMacOS string) (*state.MacOSSecu
 		CurrentVersion:        currentMacOS,
 		LatestVersion:         state.SanitizeSingleLine(train.Latest.ProductVersion),
 		LatestBuild:           state.SanitizeSingleLine(train.Latest.Build),
-		ReleaseDate:           state.SanitizeSingleLine(train.Latest.ReleaseDate),
+		ReleaseDate:           state.NormalizeISODate(state.SanitizeSingleLine(train.Latest.ReleaseDate)),
 		UniqueCVECount:        uniqueCVEs,
 		ActivelyExploitedCVEs: kevs,
 		AdvisoryURL:           advURL,

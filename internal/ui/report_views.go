@@ -8,44 +8,57 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
+func (m ReportModel) renderActiveTabBody(w, bodyH int) string {
+	switch m.activeTab {
+	case tabOverview:
+		return m.renderOverviewTab(w, bodyH)
+	case tabChanges:
+		return m.renderChangesTab(w, bodyH)
+	case tabAttention:
+		return m.renderAttentionTab(w, bodyH)
+	case tabSteps:
+		return m.renderStepsTab(w, bodyH)
+	case tabLogs:
+		return m.renderLogsTab(w, bodyH)
+	case tabApps:
+		return m.renderAppsTab(w, bodyH)
+	case tabHistory:
+		return m.renderHistoryTab(w, bodyH)
+	default:
+		return m.renderOverviewTab(w, bodyH)
+	}
+}
+
 func (m ReportModel) View() string {
 	if m.quitting {
 		return ""
 	}
 	w := ShellWidth(m.width)
-
-	var b strings.Builder
-	b.WriteString(m.renderTopBar(w))
-	b.WriteString("\n\n")
-
 	bodyH := m.bodyHeight()
+	ascii := m.theme.IsASCII()
 
-	if ovBody, ok := m.renderActiveOverlay(w, bodyH); ok {
-		b.WriteString(ovBody)
-	} else {
-		var body string
-		switch m.activeTab {
-		case tabOverview:
-			body = m.renderOverviewTab(w, bodyH)
-		case tabChanges:
-			body = m.renderChangesTab(w, bodyH)
-		case tabAttention:
-			body = m.renderAttentionTab(w, bodyH)
-		case tabSteps:
-			body = m.renderStepsTab(w, bodyH)
-		case tabLogs:
-			body = m.renderLogsTab(w, bodyH)
-		case tabApps:
-			body = m.renderAppsTab(w, bodyH)
-		case tabHistory:
-			body = m.renderHistoryTab(w, bodyH)
+	topBar := m.renderTopBar(w)
+	body := m.renderActiveTabBody(w, bodyH)
+
+	// Layer 1: Base overlays float over a dimmed topBar + active tab body while bottomBar stays LIVE.
+	if m.overlay != overlayNone {
+		if ovBody, ok := m.renderActiveOverlay(w, bodyH); ok {
+			topBar = DimBackdrop(topBar, m.theme.BackdropDim, ascii)
+			body, _ = compositeOverlayInBody(body, ovBody, w, bodyH, m.theme.BackdropDim, ascii)
 		}
-		b.WriteString(body)
 	}
 
-	b.WriteString("\n\n")
-	b.WriteString(m.renderBottomBar(w))
-	return ShellMargin(b.String(), m.width)
+	bottomBar := m.renderBaseBottomBar(w)
+	frame := topBar + "\n\n" + body + "\n\n" + bottomBar
+
+	// Layer 2: Floating modalPrompt dims the entire Layer 0+1 frame with BackdropDeep.
+	if m.confirm.kind != confirmNone {
+		totalH := strings.Count(frame, "\n") + 1
+		fg, hits := RenderPromptModal(m.confirm, m.theme, w)
+		frame, _ = compositeModalWithHits(frame, fg, hits, w, totalH, m.theme.BackdropDeep, ascii)
+	}
+
+	return ShellMargin(frame, m.width)
 }
 
 func (m ReportModel) renderInHeaderSearch(matchCount int, singular, plural string) string {

@@ -200,12 +200,17 @@ func (m ReportModel) buildDeferredConfirm(it AttentionItem) (confirmState, bool)
 		return confirmState{}, false
 	}
 	kind := fallbackStr(it.PackageKind, "cask")
+	cmd := "brew upgrade --cask " + pkg
+	if kind == "formula" {
+		cmd = "brew upgrade " + pkg
+	}
 	return confirmState{
-		kind:    confirmDeferredUpgrade,
-		appName: it.AppName,
-		cask:    pkg,
-		pkgKind: kind,
-		prompt:  it.upgradeLabel() + "?  [y] upgrade now  [n/Esc] cancel",
+		kind:       confirmDeferredUpgrade,
+		appName:    it.AppName,
+		cask:       pkg,
+		pkgKind:    kind,
+		cmdPreview: cmd,
+		prompt:     it.upgradeLabel() + "?  [y] upgrade now  [n/Esc] cancel",
 	}, true
 }
 

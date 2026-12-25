@@ -11,6 +11,9 @@ import (
 // 1-click tab switching across the underline rail, Settings/Autopilot click controls,
 // and exact click-to-focus / toggle across all 7 tabs (including narrow accordion Attention).
 func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if model, cmd, handled := m.handlePromptMouse(msg); handled {
+		return model, cmd
+	}
 	if model, cmd, handled := m.handleOverlayMouse(msg); handled {
 		return model, cmd
 	}

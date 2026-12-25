@@ -427,12 +427,12 @@ func fetchPool(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, pkgs 
 }
 
 func runSudoCask(ctx context.Context, sc *engine.StepContext, brewBin, name string, args []string) runner.Result {
-	if sc.Sudo != nil && sc.Sudo.IsTTY() {
+	if sc.Sudo != nil && (sc.Sudo.IsTTY() || sc.Sudo.InTUIMode()) {
 		sc.Sudo.RefreshIfNeeded(ctx, os.Stdout)
 	}
-	if sc.Sudo != nil && sc.Sudo.Valid() {
+	if sc.Sudo != nil && sc.Sudo.ValidCtx(ctx) {
 		var env []string
-		if !sc.Config.BrewSudoReset {
+		if sc.Config == nil || !sc.Config.BrewSudoReset {
 			env = append(env, "HOMEBREW_SUDO_CHECKED=1")
 		}
 		res := sc.RunCmd(ctx, runner.CmdSpec{
@@ -440,14 +440,23 @@ func runSudoCask(ctx context.Context, sc *engine.StepContext, brewBin, name stri
 			Args: args,
 			Env:  env,
 		})
-		if !sc.Sudo.Valid() {
+		if !sc.Sudo.ValidCtx(ctx) {
 			sc.Sudo.RecordMaybeReasked(name)
 		}
 		return res
 	}
+	fixCmd := "brew " + strings.Join(args, " ")
+	if len(args) == 0 {
+		fixCmd = "brew install --cask " + name
+	}
+	if sc.Sudo != nil && sc.Sudo.InTUIMode() {
+		sc.Warn(fmt.Sprintf("%s needs sudo (authentication cancelled or unavailable in TUI)", name))
+		sc.AddFix(fixCmd)
+		return runner.Result{ExitCode: 1, Output: "sudo authentication cancelled or unavailable in TUI"}
+	}
 	if sc.Sudo == nil || !sc.Sudo.IsTTY() {
 		sc.Warn(fmt.Sprintf("%s needs sudo (no terminal available)", name))
-		sc.AddFix("brew " + strings.Join(args, " "))
+		sc.AddFix(fixCmd)
 		return runner.Result{ExitCode: 1, Output: "no terminal for sudo"}
 	}
 	var res runner.Result

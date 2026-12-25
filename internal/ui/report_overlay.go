@@ -151,6 +151,9 @@ func (m ReportModel) renderOverlayFooter(w int) (string, bool) {
 }
 
 func (m ReportModel) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+	if m.confirm.kind != confirmNone {
+		return m, nil, false
+	}
 	switch m.overlay {
 	case overlayNone:
 		return m, nil, false
@@ -269,6 +272,119 @@ func (m ReportModel) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool)
 	return m, nil, false
 }
 
+// frameHeight returns the total line count of the rendered shell frame:
+// 3 top chrome rows + 1 blank + bodyH + 1 blank + 2 bottom footer rows.
+func (m ReportModel) frameHeight() int {
+	return m.bodyHeight() + 7
+}
+
+// activeOverlayRect computes the shell-relative bounding ModalRect (with Y offset by bodyTopY=4)
+// of the currently active Layer-1 overlay so View() and handleOverlayMouse() share exact geometry.
+func (m ReportModel) activeOverlayRect(w, bodyH int) ModalRect {
+	ovBody, ok := m.renderActiveOverlay(w, bodyH)
+	if !ok {
+		return ModalRect{}
+	}
+	_, x, y, fw, fh := extractOverlayBox(ovBody)
+	if fw <= 0 || fh <= 0 {
+		return ModalRect{}
+	}
+	if x+fw > w {
+		if fw >= w {
+			x = 0
+			fw = w
+		} else {
+			x = maxInt(0, w-fw)
+		}
+	}
+	if y >= bodyH {
+		y = 0
+	}
+	if y+fh > bodyH {
+		fh = bodyH - y
+	}
+	const bodyTopY = 4
+	return ModalRect{X: x, Y: bodyTopY + y, W: fw, H: fh}
+}
+
+// activePromptRect computes the shell-relative bounding ModalRect and HitBoxes of the active Layer-2 modalPrompt.
+func (m ReportModel) activePromptRect(w int) ModalRect {
+	if m.confirm.kind == confirmNone {
+		return ModalRect{}
+	}
+	totalH := m.frameHeight()
+	fg, hits := RenderPromptModal(m.confirm, m.theme, w)
+	fgLines := strings.Split(fg, "\n")
+	fgW := minInt(w, maxVisualWidth(fgLines))
+	fgH := minInt(totalH, len(fgLines))
+	x := maxInt(0, (w-fgW)/2)
+	y := maxInt(0, (totalH-fgH)/2)
+	shifted := make([]HitBox, len(hits))
+	for i, hb := range hits {
+		hb.X += x
+		hb.Y += y
+		shifted[i] = hb
+	}
+	return ModalRect{X: x, Y: y, W: fgW, H: fgH, HitBoxes: shifted}
+}
+
+func (m ReportModel) handlePromptMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd, bool) {
+	if m.confirm.kind == confirmNone {
+		return m, nil, false
+	}
+	if msg.Action != tea.MouseActionPress || msg.Button != tea.MouseButtonLeft {
+		return m, nil, true
+	}
+	w := ShellWidth(m.width)
+	relX := msg.X - ShellMarginCols(m.width)
+	rect := m.activePromptRect(w)
+	id, inside := rect.HitTest(relX, msg.Y)
+	if !inside {
+		m.confirm = confirmState{}
+		return m, nil, true
+	}
+	switch id {
+	case "confirm:no":
+		m.confirm = confirmState{}
+		return m, nil, true
+	case "confirm:yes":
+		if m.confirm.kind == confirmRelaunch {
+			return m, m.requestRelaunch(relaunchModeForIndex(m.confirm.runMenuCur)), true
+		}
+		mod, cmd := m.handleConfirmKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+		return mod, cmd, true
+	case "confirm:alt":
+		if m.confirm.kind == confirmRetryAll {
+			mod, cmd := m.handleConfirmKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+			return mod, cmd, true
+		}
+		if m.confirm.adoptAltKey != "" {
+			mod, cmd := m.handleConfirmKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(m.confirm.adoptAltKey)})
+			return mod, cmd, true
+		}
+		return m, nil, true
+	case "run:update":
+		return m, m.requestRelaunch(RelaunchUpdate), true
+	case "run:check":
+		return m, m.requestRelaunch(RelaunchCheck), true
+	case "run:picker":
+		return m, m.requestRelaunch(RelaunchPicker), true
+	case "snooze:7d":
+		mod, cmd := m.handleConfirmKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
+		return mod, cmd, true
+	case "snooze:next":
+		mod, cmd := m.handleConfirmKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+		return mod, cmd, true
+	case "snooze:1d":
+		mod, cmd := m.handleConfirmKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+		return mod, cmd, true
+	case "snooze:30d":
+		mod, cmd := m.handleConfirmKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+		return mod, cmd, true
+	}
+	return m, nil, true
+}
+
 func (m ReportModel) handleOverlayMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd, bool) {
 	if m.overlay == overlayNone {
 		return m, nil, false
@@ -277,11 +393,11 @@ func (m ReportModel) handleOverlayMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd, b
 		m.arcade.HandleMouse(msg, ShellWidth(m.width), m.bodyHeight(), ShellMarginCols(m.width))
 		return m, nil, true
 	}
-	if m.overlay == overlayNotes {
-		model, cmd := m.handleNotesMouse(msg)
-		return model, cmd, true
-	}
 	if msg.Action == tea.MouseActionPress && (msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown) {
+		if m.overlay == overlayNotes {
+			model, cmd := m.handleNotesMouse(msg)
+			return model, cmd, true
+		}
 		keyType := tea.KeyUp
 		wheelKey := "up"
 		if msg.Button == tea.MouseButtonWheelDown {
@@ -315,6 +431,17 @@ func (m ReportModel) handleOverlayMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd, b
 	relX := msg.X - ShellMarginCols(m.width)
 	bodyTopY := 4 // 3 top chrome rows + 1 breathing row
 	bodyH := m.bodyHeight()
+
+	// Click outside Layer-1 overlay bounding rect dismisses cleanly without leaking to underlying tab.
+	ovRect := m.activeOverlayRect(w, bodyH)
+	if ovRect.W > 0 && !ovRect.Contains(relX, msg.Y) {
+		m.closeOverlay()
+		return m, nil, true
+	}
+	if m.overlay == overlayNotes {
+		model, cmd := m.handleNotesMouse(msg)
+		return model, cmd, true
+	}
 
 	switch m.overlay {
 	case overlaySettings:

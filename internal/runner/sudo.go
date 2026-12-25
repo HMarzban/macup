@@ -22,7 +22,15 @@ import (
 // existing entries like pam_reattach.so).
 const TouchIDCmd = `/usr/bin/sudo /bin/sh -c 'set -e; dst=/etc/pam.d/sudo_local; [ ! -L "$dst" ]; tmp=$(/usr/bin/mktemp /etc/pam.d/.sudo_local.tmp.XXXXXX); trap "/bin/rm -f \"$tmp\"" EXIT; if [ ! -f "$dst" ] && [ -f /etc/pam.d/sudo_local.template ]; then /usr/bin/sed "s/^#auth/auth/" /etc/pam.d/sudo_local.template > "$tmp"; else if [ -f "$dst" ]; then /bin/cat "$dst" > "$tmp"; fi; if ! /usr/bin/grep -Eq "^[[:space:]]*auth[[:space:]]+.*pam_tid\.so" "$tmp"; then printf "\nauth       sufficient     pam_tid.so\n" >> "$tmp"; fi; fi; /bin/chmod 0444 "$tmp"; /usr/sbin/chown root:wheel "$tmp"; /bin/mv -f "$tmp" "$dst"; trap - EXIT'`
 
-var pamTidRe = regexp.MustCompile(`(?m)^\s*auth\s+.*pam_tid\.so`)
+// SudoAuthSentinel is the stderr prompt marker emitted by `sudo -S -p` when
+// authentication falls through to password input inside the TUI.
+const SudoAuthSentinel = "__MACUP_SUDO_PW__"
+
+var (
+	pamTidRe      = regexp.MustCompile(`(?m)^\s*auth\s+.*pam_tid\.so`)
+	pamReattachRe = regexp.MustCompile(`(?m)^\s*auth\s+.*pam_reattach\.so`)
+	sudoExecPath  = "/usr/bin/sudo"
+)
 
 // TouchIDEnabled checks whether Touch ID for sudo is configured in pam.d.
 func TouchIDEnabled(pamDir string) bool {
@@ -38,6 +46,29 @@ func TouchIDEnabled(pamDir string) bool {
 	return false
 }
 
+func pamReattachEnabled(pamDir string) bool {
+	if pamDir == "" {
+		pamDir = "/etc/pam.d"
+	}
+	for _, name := range []string{"sudo_local", "sudo"} {
+		data, err := os.ReadFile(filepath.Join(pamDir, name))
+		if err == nil && pamReattachRe.Match(data) {
+			return true
+		}
+	}
+	return false
+}
+
+// InTUIAuthSession drives a single open-pipe `sudo -S -p "<sentinel>\n" -v`
+// process so macOS Touch ID runs at most once and password retries stay on the
+// same stdin pipe without spawning a second sudo or signalling setuid-root.
+type InTUIAuthSession struct {
+	Prompts <-chan int
+	Done    <-chan error
+	Submit  func(pw []byte) error
+	Close   func()
+}
+
 // SudoManager manages one-time admin authentication, background ticket keepalive,
 // and serialized interactive TTY access across concurrent DAG steps.
 type SudoManager struct {
@@ -48,14 +79,19 @@ type SudoManager struct {
 	ascii         bool
 
 	mu               sync.Mutex
-	ttyMu            sync.Mutex
+	ttySem           chan struct{}
+	sudoPath         string
 	asked            bool
 	promptCount      int
 	maybeReasked     []string
 	keepaliveStop    context.CancelFunc
+	keepaliveGen     uint64
 	pauseTUI         func()
 	resumeTUI        func()
 	onDeclineTouchID func()
+	inTUIAuth        func(ctx context.Context, reason string) bool
+	tuiClosed        <-chan struct{}
+	authSeq          uint64
 }
 
 // SetOnDeclineTouchID registers a callback fired if the user explicitly declines
@@ -66,6 +102,75 @@ func (s *SudoManager) SetOnDeclineTouchID(fn func()) {
 	s.onDeclineTouchID = fn
 }
 
+// SetExecPathForTesting overrides the sudo binary path for this SudoManager instance in tests.
+func (s *SudoManager) SetExecPathForTesting(path string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sudoPath = path
+}
+
+func (s *SudoManager) sudoBinLocked() string {
+	if s.sudoPath != "" {
+		return s.sudoPath
+	}
+	return sudoExecPath
+}
+
+func (s *SudoManager) sudoBin() string {
+	s.mu.Lock()
+	p := s.sudoBinLocked()
+	s.mu.Unlock()
+	return p
+}
+
+func (s *SudoManager) ttyChan() chan struct{} {
+	s.mu.Lock()
+	if s.ttySem == nil {
+		s.ttySem = make(chan struct{}, 1)
+	}
+	ch := s.ttySem
+	s.mu.Unlock()
+	return ch
+}
+
+func (s *SudoManager) acquireTTYCtx(ctx context.Context, closed <-chan struct{}) bool {
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	select {
+	case <-closed:
+		return false
+	default:
+	}
+	sem := s.ttyChan()
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
+	}
+	select {
+	case sem <- struct{}{}:
+		if ctx != nil && ctx.Err() != nil {
+			<-sem
+			return false
+		}
+		select {
+		case <-closed:
+			<-sem
+			return false
+		default:
+		}
+		return true
+	case <-ctxDone:
+		return false
+	case <-closed:
+		return false
+	}
+}
+
+func (s *SudoManager) releaseTTY() {
+	<-s.ttyChan()
+}
+
 func NewSudoManager(pamDir string, brewSudoReset, preferTouchID, ascii bool) *SudoManager {
 	return &SudoManager{
 		pamDir:        pamDir,
@@ -73,6 +178,7 @@ func NewSudoManager(pamDir string, brewSudoReset, preferTouchID, ascii bool) *Su
 		preferTouchID: preferTouchID,
 		isTTY:         term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())),
 		ascii:         ascii,
+		ttySem:        make(chan struct{}, 1),
 	}
 }
 
@@ -83,9 +189,38 @@ func (s *SudoManager) SetTUIHooks(pause, resume func()) {
 	s.resumeTUI = resume
 }
 
+// SetInTUIAuth routes mid-run sudo refreshes through an in-TUI auth callback
+// instead of pausing the TUI or reading /dev/tty.
+func (s *SudoManager) SetInTUIAuth(tuiClosed <-chan struct{}, fn func(ctx context.Context, reason string) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tuiClosed = tuiClosed
+	s.inTUIAuth = fn
+	s.authSeq++
+}
+
+// InTUIMode reports whether an in-TUI authentication handler is active.
+func (s *SudoManager) InTUIMode() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.inTUIAuth != nil
+}
+
 func (s *SudoManager) IsTTY() bool         { return s.isTTY }
 func (s *SudoManager) BrewSudoReset() bool { return s.brewSudoReset }
 func (s *SudoManager) TouchIDOn() bool     { return TouchIDEnabled(s.pamDir) }
+
+// IsLocalTouchIDReady reports whether local Aqua Touch ID authentication is usable
+// (pam_tid.so enabled, non-SSH session, and either outside tmux/screen or pam_reattach.so enabled).
+func (s *SudoManager) IsLocalTouchIDReady() bool {
+	if !s.TouchIDOn() || !s.isLocalSession() {
+		return false
+	}
+	if os.Getenv("TMUX") == "" && os.Getenv("STY") == "" {
+		return true
+	}
+	return pamReattachEnabled(s.pamDir)
+}
 
 func (s *SudoManager) Hint() string {
 	if s.TouchIDOn() {
@@ -318,8 +453,146 @@ func DisableTouchID(ctx context.Context, pamDir string, out io.Writer) error {
 	return nil
 }
 
+// ValidCtx checks whether a cached sudo ticket is currently warm, bounded by a 2s ceiling.
+func (s *SudoManager) ValidCtx(ctx context.Context) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	vctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return exec.CommandContext(vctx, s.sudoBin(), "-n", "true").Run() == nil
+}
+
 func (s *SudoManager) Valid() bool {
-	return exec.Command("/usr/bin/sudo", "-n", "true").Run() == nil
+	return s.ValidCtx(context.Background())
+}
+
+// StartInTUIAuth spawns a single open-pipe `sudo -S -p "<SudoAuthSentinel>\n" -v`
+// process inheriting the Aqua GUI session (no Setsid). Touch ID succeeds with exit 0
+// and zero Prompts; password fallback emits 1..N on Prompts and accepts credentials
+// via Submit (which zeroes pw in defer). Close delivers clean EOF without kill(2).
+func (s *SudoManager) StartInTUIAuth(ctx context.Context) (*InTUIAuthSession, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	s.asked = true
+	s.promptCount++
+	s.mu.Unlock()
+
+	cmd := exec.Command(s.sudoBin(), "-S", "-p", SudoAuthSentinel+"\n", "-v")
+	cmd.Stdout = io.Discard
+	stdinPipe, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		_ = stdinPipe.Close()
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdinPipe.Close()
+		return nil, err
+	}
+
+	promptsCh := make(chan int, 8)
+	doneCh := make(chan error, 1)
+	closedCh := make(chan struct{})
+	stderrDone := make(chan struct{})
+	waitDone := make(chan struct{})
+
+	var (
+		stdinMu     sync.Mutex
+		stdinClosed bool
+		closeOnce   sync.Once
+	)
+
+	closeStdin := func() {
+		closeOnce.Do(func() {
+			close(closedCh)
+			stdinMu.Lock()
+			stdinClosed = true
+			_ = stdinPipe.Close()
+			stdinMu.Unlock()
+		})
+	}
+
+	submit := func(pw []byte) error {
+		defer clear(pw)
+		stdinMu.Lock()
+		defer stdinMu.Unlock()
+		if stdinClosed {
+			return io.ErrClosedPipe
+		}
+		line := make([]byte, len(pw)+1)
+		defer clear(line)
+		copy(line, pw)
+		line[len(pw)] = '\n'
+		_, err := stdinPipe.Write(line)
+		return err
+	}
+
+	go func() {
+		defer close(stderrDone)
+		defer close(promptsCh)
+		buf := make([]byte, 4096)
+		var pending string
+		attempt := 0
+		for {
+			n, rerr := stderrPipe.Read(buf)
+			if n > 0 {
+				pending += string(buf[:n])
+				for {
+					idx := strings.Index(pending, SudoAuthSentinel)
+					if idx < 0 {
+						keep := len(SudoAuthSentinel) - 1
+						if len(pending) > keep {
+							pending = pending[len(pending)-keep:]
+						}
+						break
+					}
+					pending = pending[idx+len(SudoAuthSentinel):]
+					attempt++
+					select {
+					case promptsCh <- attempt:
+					case <-closedCh:
+					}
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
+	go func() {
+		select {
+		case <-ctx.Done():
+			closeStdin()
+		case <-waitDone:
+		}
+	}()
+
+	go func() {
+		defer close(waitDone)
+		defer close(doneCh)
+		<-stderrDone
+		werr := cmd.Wait()
+		closeStdin()
+		doneCh <- werr
+	}()
+
+	return &InTUIAuthSession{
+		Prompts: promptsCh,
+		Done:    doneCh,
+		Submit:  submit,
+		Close:   closeStdin,
+	}, nil
 }
 
 // Prime asks for sudo once before launching the DAG (when needed and on a TTY),
@@ -349,7 +622,7 @@ func (s *SudoManager) Prime(ctx context.Context, out io.Writer) {
 		} else {
 			_, _ = fmt.Fprintf(out, "%smacup needs your admin password once (for cask/App Store updates):\n", prefix)
 		}
-		cmd := exec.CommandContext(ctx, "/usr/bin/sudo", "-v")
+		cmd := exec.CommandContext(ctx, s.sudoBin(), "-v")
 		cmd.Stdin = os.Stdin
 		cmd.Stdout = out
 		cmd.Stderr = out
@@ -386,15 +659,37 @@ func (s *SudoManager) Prime(ctx context.Context, out io.Writer) {
 	s.startKeepalive(ctx)
 }
 
+// StartKeepalive begins a context-bound sudo keepalive loop when a ticket is warm.
+func (s *SudoManager) StartKeepalive(parent context.Context) {
+	s.startKeepalive(parent)
+}
+
 func (s *SudoManager) startKeepalive(parent context.Context) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if !s.ValidCtx(parent) {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.keepaliveStop != nil || !s.Valid() {
+	if s.keepaliveStop != nil {
 		return
 	}
 	kctx, cancel := context.WithCancel(parent)
+	s.keepaliveGen++
+	gen := s.keepaliveGen
 	s.keepaliveStop = cancel
+	bin := s.sudoBinLocked()
 	go func() {
+		defer func() {
+			cancel()
+			s.mu.Lock()
+			if s.keepaliveGen == gen {
+				s.keepaliveStop = nil
+			}
+			s.mu.Unlock()
+		}()
 		ticker := time.NewTicker(45 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -402,7 +697,9 @@ func (s *SudoManager) startKeepalive(parent context.Context) {
 			case <-kctx.Done():
 				return
 			case <-ticker.C:
-				_ = exec.CommandContext(kctx, "/usr/bin/sudo", "-n", "true").Run()
+				vctx, vcancel := context.WithTimeout(kctx, 2*time.Second)
+				_ = exec.CommandContext(vctx, bin, "-n", "true").Run()
+				vcancel()
 			}
 		}
 	}()
@@ -412,6 +709,7 @@ func (s *SudoManager) Stop() {
 	s.mu.Lock()
 	cancel := s.keepaliveStop
 	s.keepaliveStop = nil
+	s.keepaliveGen++
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -421,8 +719,9 @@ func (s *SudoManager) Stop() {
 // WithTTY serializes interactive terminal access (e.g. a cask needing a password
 // when the sudo ticket expired), pausing the Bubble Tea TUI cleanly if active.
 func (s *SudoManager) WithTTY(fn func()) {
-	s.ttyMu.Lock()
-	defer s.ttyMu.Unlock()
+	sem := s.ttyChan()
+	sem <- struct{}{}
+	defer func() { <-sem }()
 	s.mu.Lock()
 	pause := s.pauseTUI
 	resume := s.resumeTUI
@@ -438,17 +737,69 @@ func (s *SudoManager) WithTTY(fn func()) {
 	fn()
 }
 
-// RefreshIfNeeded renews an expired sudo ticket under the TTY mutex.
+// RefreshIfNeeded renews an expired sudo ticket under the serialized TTY gate.
+// When SetInTUIAuth is configured, refreshes route through the in-TUI callback
+// with cancel-safe selection on ctx.Done() and tuiClosed instead of /dev/tty.
 func (s *SudoManager) RefreshIfNeeded(ctx context.Context, out io.Writer) bool {
-	if s.Valid() {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s.ValidCtx(ctx) {
 		return true
 	}
+
+	s.mu.Lock()
+	inTUI := s.inTUIAuth
+	tuiClosed := s.tuiClosed
+	seq := s.authSeq
+	s.mu.Unlock()
+
+	if inTUI != nil {
+		if !s.acquireTTYCtx(ctx, tuiClosed) {
+			return false
+		}
+		defer s.releaseTTY()
+
+		if s.ValidCtx(ctx) {
+			return true
+		}
+
+		s.mu.Lock()
+		if s.authSeq != seq || s.inTUIAuth == nil {
+			s.mu.Unlock()
+			return false
+		}
+		inTUI = s.inTUIAuth
+		tuiClosed = s.tuiClosed
+		s.mu.Unlock()
+
+		authCtx, cancelAuth := context.WithCancel(ctx)
+		defer cancelAuth()
+		if tuiClosed != nil {
+			stopBridge := make(chan struct{})
+			defer close(stopBridge)
+			go func() {
+				select {
+				case <-tuiClosed:
+					cancelAuth()
+				case <-stopBridge:
+				}
+			}()
+		}
+
+		ok := inTUI(authCtx, "sudo ticket expired")
+		if ok {
+			s.startKeepalive(ctx)
+		}
+		return ok
+	}
+
 	if !s.isTTY {
 		return false
 	}
 	ok := false
 	s.WithTTY(func() {
-		if s.Valid() {
+		if s.ValidCtx(ctx) {
 			ok = true
 			return
 		}
@@ -462,7 +813,7 @@ func (s *SudoManager) RefreshIfNeeded(ctx context.Context, out io.Writer) bool {
 			prefix = "[sudo] "
 		}
 		_, _ = fmt.Fprintf(out, "\n%ssudo ticket expired; enter your admin %s:\n", prefix, s.Hint())
-		cmd := exec.CommandContext(ctx, "/usr/bin/sudo", "-v")
+		cmd := exec.CommandContext(ctx, s.sudoBin(), "-v")
 		cmd.Stdin = os.Stdin
 		cmd.Stdout = out
 		cmd.Stderr = out

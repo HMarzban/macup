@@ -8,12 +8,12 @@ import (
 	"time"
 
 	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 var (
 	reNodeVersion = regexp.MustCompile(`^v\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$`)
 	reSafeSlug    = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-	reBrewToken   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@._+/-]*$`)
 )
 
 // A probe can emit a valid-looking result before it fails or times out.
@@ -34,8 +34,7 @@ func IsValidSlug(s string) bool {
 
 // IsValidBrewToken rejects leading-dash flags, traversal segments, and whitespace in Homebrew tokens.
 func IsValidBrewToken(tok string) bool {
-	tok = strings.TrimSpace(tok)
-	return reBrewToken.MatchString(tok) && !strings.Contains(tok, "..")
+	return state.IsValidBrewToken(tok)
 }
 
 // IsValidGoModulePath strictly validates Go module/package import paths read from binary buildinfo.

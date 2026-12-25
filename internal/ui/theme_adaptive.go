@@ -453,9 +453,11 @@ type adaptivePalette struct {
 	surfaceWarn   lipgloss.Color
 	surfaceDanger lipgloss.Color
 
-	textPrimary lipgloss.Color
-	textMuted   lipgloss.Color
-	textSubtle  lipgloss.Color
+	textPrimary  lipgloss.Color
+	textMuted    lipgloss.Color
+	textSubtle   lipgloss.Color
+	backdropDim  lipgloss.Color
+	backdropDeep lipgloss.Color
 
 	brand    lipgloss.Color
 	accent   lipgloss.Color
@@ -485,6 +487,7 @@ func buildAdaptivePaletteNamed(bg rgbColor, themeName string) adaptivePalette {
 	seed := seedForTheme(themeName)
 	isLight := bg.relLuminance() > 0.35
 	if isLight {
+		subtleLight := ensureContrast(mustHexRGB("#7D6B70"), bg, 3.6, true)
 		return adaptivePalette{
 			lightBg: true,
 
@@ -508,9 +511,11 @@ func buildAdaptivePaletteNamed(bg rgbColor, themeName string) adaptivePalette {
 			surfaceWarn:   lipgloss.Color(mixRGB(bg, mustHexRGB("#FCD34D"), 0.32).hex()),
 			surfaceDanger: lipgloss.Color(mixRGB(bg, mustHexRGB("#FDA4AF"), 0.30).hex()),
 
-			textPrimary: lipgloss.Color("#1E1618"),
-			textMuted:   lipgloss.Color(ensureContrast(mustHexRGB("#5C4F52"), bg, 5.2, true).hex()),
-			textSubtle:  lipgloss.Color(ensureContrast(mustHexRGB("#7D6B70"), bg, 3.6, true).hex()),
+			textPrimary:  lipgloss.Color("#1E1618"),
+			textMuted:    lipgloss.Color(ensureContrast(mustHexRGB("#5C4F52"), bg, 5.2, true).hex()),
+			textSubtle:   lipgloss.Color(subtleLight.hex()),
+			backdropDim:  lipgloss.Color(mixRGB(bg, subtleLight, 0.38).hex()),
+			backdropDeep: lipgloss.Color(mixRGB(bg, subtleLight, 0.18).hex()),
 
 			brand:    lipgloss.Color(ensureContrast(mustHexRGB(seed.brandLight), bg, 4.8, true).hex()),
 			accent:   lipgloss.Color(ensureContrast(mustHexRGB(seed.accentLight), bg, 5.0, true).hex()),
@@ -596,9 +601,11 @@ func buildAdaptivePaletteNamed(bg rgbColor, themeName string) adaptivePalette {
 		surfaceWarn:   lipgloss.Color(surfWarn.hex()),
 		surfaceDanger: lipgloss.Color(surfDanger.hex()),
 
-		textPrimary: lipgloss.Color(seed.textDark),
-		textMuted:   lipgloss.Color(mutedTxt.hex()),
-		textSubtle:  lipgloss.Color(subtleTxt.hex()),
+		textPrimary:  lipgloss.Color(seed.textDark),
+		textMuted:    lipgloss.Color(mutedTxt.hex()),
+		textSubtle:   lipgloss.Color(subtleTxt.hex()),
+		backdropDim:  lipgloss.Color(mixRGB(bg, subtleTxt, 0.38).hex()),
+		backdropDeep: lipgloss.Color(mixRGB(bg, subtleTxt, 0.18).hex()),
 
 		brand:    lipgloss.Color(brandCol.hex()),
 		accent:   lipgloss.Color(dataCyan.hex()),

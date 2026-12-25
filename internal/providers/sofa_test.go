@@ -157,6 +157,9 @@ func TestSOFAFetchETag304TTLStaleAndReadOnly(t *testing.T) {
 	if unavailable || advRO == nil || advRO.UniqueCVECount != 3 || len(advRO.ActivelyExploitedCVEs) != 2 {
 		t.Fatalf("unexpected read-only advisory: %+v", advRO)
 	}
+	if advRO.ReleaseDate != "2026-11-10" {
+		t.Fatalf("expected normalized ReleaseDate 2026-11-10, got %q", advRO.ReleaseDate)
+	}
 	if _, err := os.Stat(filepath.Join(tmp, "cache", "sofa-v2.json")); err == nil {
 		t.Fatalf("readOnly=true must NOT write sofa-v2.json")
 	}
@@ -166,6 +169,9 @@ func TestSOFAFetchETag304TTLStaleAndReadOnly(t *testing.T) {
 	adv, unavailable := checkMacOSSecurityAdvisory(context.Background(), feeds, "26.3.1", false)
 	if unavailable || adv == nil || adv.LatestVersion != "26.4.1" || adv.UniqueCVECount != 3 {
 		t.Fatalf("unexpected advisory: %+v", adv)
+	}
+	if adv.ReleaseDate != "2026-11-10" {
+		t.Fatalf("expected normalized ReleaseDate 2026-11-10, got %q", adv.ReleaseDate)
 	}
 	if strings.Join(adv.ActivelyExploitedCVEs, ",") != "CVE-2026-1001,CVE-2026-1003" {
 		t.Fatalf("expected deduplicated sorted KEVs across >26.3.1, got %v", adv.ActivelyExploitedCVEs)

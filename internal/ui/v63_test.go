@@ -435,7 +435,7 @@ func TestV63ReleaseNotesModalLifecycleCancelStaleGuardAndScroll(t *testing.T) {
 		}
 	}
 
-	// Mouse wheel down scrolls 3 lines; background left click does NOT close modal or switch tabs!
+	// Mouse wheel down scrolls 3 lines; clicking outside overlayNotes dismisses it without leaking to underlying tab!
 	next6, _ := m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown})
 	m = next6.(ReportModel)
 	if m.notes.scroll != 3 {
@@ -448,9 +448,10 @@ func TestV63ReleaseNotesModalLifecycleCancelStaleGuardAndScroll(t *testing.T) {
 	}
 	next7, _ := m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: 5, Y: 1})
 	m = next7.(ReportModel)
-	if m.overlay != overlayNotes || m.activeTab != tabChanges {
-		t.Fatalf("background mouse click leaked through notes modal: overlay=%v tab=%v", m.overlay, m.activeTab)
+	if m.overlay != overlayNone || m.activeTab != tabChanges || m.chgCursor != 1 {
+		t.Fatalf("click outside notes modal must dismiss cleanly without leaking to underlying tab: overlay=%v tab=%v cursor=%d", m.overlay, m.activeTab, m.chgCursor)
 	}
+	m.overlay = overlayNotes
 
 	// Offline state shows [r] retry and pressing 'r' starts reqID=3.
 	next8, _ := m.Update(notesLoadedMsg{
