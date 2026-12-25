@@ -377,7 +377,7 @@ func (m ReportModel) buildNotesBodyLines(iw int) []string {
 			"",
 			"  "+m.theme.CyanBold.Render(sp)+"  "+m.theme.Bold.Render("Fetching release notes for "+ClipRunes(SanitizeText(target, ascii), maxInt(10, iw-32), ascii)+ellipsis),
 			"",
-			"  "+m.theme.Dim.Render("Checking Sparkle appcast / GitHub releases feed (press Esc to cancel)."),
+			"  "+m.theme.Dim.Render("Checking Sparkle appcast / GitHub releases feed."),
 		)
 		return lines
 	}
@@ -400,7 +400,6 @@ func (m ReportModel) buildNotesBodyLines(iw int) []string {
 		if safeURL := m.notesBestURL(); safeURL != "" {
 			lbl := ClipRunes(SanitizeText(safeURL, ascii), maxInt(12, iw-10), ascii)
 			lines = append(lines, "", "  "+m.theme.Subtle.Render("Link: ")+m.theme.Cyan.Render(OSCHTTPSLink(safeURL, lbl, m.theme.Mode)))
-			lines = append(lines, "  "+m.theme.Dim.Render("Press [o] to open in browser or [y] to copy URL."))
 		}
 		return lines
 	}
@@ -556,7 +555,15 @@ func (m ReportModel) renderNotesOverlay(shellW, bodyH int) string {
 	if m.notes.req.SecurityKEV || (len(m.notes.req.SecurityCVEs) > 0 && m.notes.req.SourceTab != "changes") {
 		bdrSty, bdrCol = m.theme.BorderDanger, m.theme.BorderDangC
 	}
-	card := RenderTitledCard(title, meta, vis, mw, viewH, bdrSty, bdrCol, m.theme)
+	compactCard := m.notes.loading || m.notes.result.Status != state.NotesStatusOK || len(m.notes.result.Entries) == 0
+	cardMinH := viewH
+	if compactCard {
+		cardMinH = 0
+	}
+	card := RenderTitledCard(title, meta, vis, mw, cardMinH, bdrSty, bdrCol, m.theme)
+	if compactCard {
+		return centerOverlayCard(card, shellW, mw, bodyH)
+	}
 	if mw < shellW {
 		pad := strings.Repeat(" ", (shellW-mw)/2)
 		raw := strings.Split(card, "\n")
@@ -571,25 +578,24 @@ func (m ReportModel) renderNotesOverlay(shellW, bodyH int) string {
 func (m ReportModel) renderNotesFooter(w int) string {
 	kh := func(k, l string) string { return m.theme.RenderKeyHint(k, l, false) }
 	kha := func(k, l string) string { return m.theme.RenderKeyHint(k, l, true) }
+	if m.notes.loading {
+		return RenderShellFooter(m.theme, "", kh("Esc", "cancel"), w)
+	}
 	right := kh("Esc", "close")
 
 	var hints []string
-	if m.notes.loading {
-		hints = append(hints, kh("Esc", "cancel fetch"))
-	} else {
-		if m.notesMaxScroll() > 0 {
-			hints = append(hints, kh("↑/↓", "scroll"))
+	if m.notesMaxScroll() > 0 {
+		hints = append(hints, kh("↑/↓", "scroll"))
+	}
+	if m.notesBestURL() != "" {
+		if m.notes.result.Status == state.NotesStatusFallback {
+			hints = append(hints, kha("o", "open in browser"), kh("y", "copy url"))
+		} else {
+			hints = append(hints, kh("o", "open in browser"), kh("y", "copy url"))
 		}
-		if m.notesBestURL() != "" {
-			if m.notes.result.Status == state.NotesStatusFallback {
-				hints = append(hints, kha("o", "open in browser"), kh("y", "copy url"))
-			} else {
-				hints = append(hints, kh("o", "open in browser"), kh("y", "copy url"))
-			}
-		}
-		if m.notes.result.Status == state.NotesStatusOffline || m.notes.result.Status == state.NotesStatusError {
-			hints = append(hints, kha("r", "retry"))
-		}
+	}
+	if m.notes.result.Status == state.NotesStatusOffline || m.notes.result.Status == state.NotesStatusError {
+		hints = append(hints, kha("r", "retry"))
 	}
 	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
 	return RenderShellFooter(m.theme, left, right, w)

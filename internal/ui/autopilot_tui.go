@@ -283,9 +283,9 @@ func (a *AutopilotModel) startFlushTask() tea.Cmd {
 	handle, err := a.actions.StartFlushTask(ctx)
 	if err != nil || handle == nil {
 		cancel()
-		msg := "Failed to start cached flush"
+		msg := "Failed to apply cached updates"
 		if err != nil {
-			msg = "Flush failed: " + err.Error()
+			msg = "Apply failed: " + err.Error()
 		}
 		a.setStatus(msg, true)
 		return nil
@@ -293,7 +293,7 @@ func (a *AutopilotModel) startFlushTask() tea.Cmd {
 	a.taskSeq++
 	req := TaskRequest{
 		Kind:  TaskUpgrade,
-		Title: "Flush Cached Updates",
+		Title: "Apply Cached Updates",
 	}
 	a.taskModal = newTaskModalState(a.taskSeq, req, handle, cancel)
 	return tea.Batch(
@@ -332,6 +332,9 @@ func (a AutopilotModel) applyAutopilotTaskAction(act taskModalAction, arg string
 func (a AutopilotModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if a.taskModal != nil {
 		switch msg := msg.(type) {
+		case toastMsg:
+			a.taskModal.setCopyFeedback(msg.text, msg.warn)
+			return a, nil
 		case taskSpinTickMsg:
 			if msg.taskID == a.taskModal.id && a.taskModal.done == nil {
 				a.taskModal.spinFrame++
@@ -349,13 +352,13 @@ func (a AutopilotModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				out := a.taskModal.done
 				switch {
 				case out.Err != nil:
-					a.setStatus("Flush failed: "+out.Err.Error(), true)
+					a.setStatus("Apply failed: "+out.Err.Error(), true)
 				case out.BatchCached != nil && len(out.BatchCached.Upgraded) > 0:
-					a.setStatus(fmt.Sprintf("Applied %d cached updates", len(out.BatchCached.Upgraded)), false)
+					a.setStatus("Applied "+pluralStr(len(out.BatchCached.Upgraded), "cached update", "cached updates"), false)
 				case strings.TrimSpace(out.Summary) != "":
 					a.setStatus(out.Summary, false)
 				default:
-					a.setStatus("Cached flush complete", false)
+					a.setStatus("Cached updates applied", false)
 				}
 				if a.actions.Refresh != nil {
 					refreshFn := a.actions.Refresh
@@ -444,7 +447,7 @@ func (a AutopilotModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if a.actions.StartFlushTask != nil {
 				return a, a.startFlushTask()
 			}
-			a.setStatus("No cached updates ready to flush", false)
+			a.setStatus("No cached updates ready to apply", false)
 		}
 	}
 	return a, nil
@@ -561,7 +564,7 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 		lines = append(lines, t.Subtle.Render(ClipRunes(SanitizeText(strings.Join(schedBits, sep), ascii), iw, ascii)))
 	}
 
-	// 2. Live macOS Guard Matrix (2x3 when mw >= 86, 1-col when < 86)
+	// 2. Live macOS Guard Matrix (2x3 when mw >= 72, 1-col when < 72)
 	lines = append(lines, RenderHairline(t, iw))
 	guardPill := t.RenderPill("ALL GUARDS CLEAR", t.PillSoftOK)
 	if !a.snap.GuardsClear && a.snap.GuardReason != "" {
@@ -598,7 +601,7 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 		cell := pre + t.Bold.Render(PadRightRunes(lbl, lblW, ascii)) + " " + valSty.Render(ClipRunes(val, valW, ascii))
 		return PadRightStyled(cell, cellW)
 	}
-	if mw >= 86 && len(guards) >= 2 {
+	if mw >= 72 && len(guards) >= 2 {
 		colW := (iw - 2) / 2
 		for i := 0; i < len(guards); i += 2 {
 			if i+1 < len(guards) {
@@ -618,7 +621,7 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 	stagedHdr := IconPrefix(ic.Cached, "STAGED QUEUE & RULES")
 	stagedRight := t.Subtle.Render(fmt.Sprintf("%d staged", len(a.snap.Staged)))
 	if len(a.snap.Staged) >= 2 && t.Mode == ModeColor && (!a.standalone || a.actions.StartFlushTask != nil) {
-		stagedRight = t.RenderKeyHint("U", fmt.Sprintf("flush %d", len(a.snap.Staged)), true)
+		stagedRight = t.RenderKeyHint("U", fmt.Sprintf("apply %d", len(a.snap.Staged)), true)
 	}
 	lines = append(lines, FitLineLeftRight(t.LaneHdr.Render(stagedHdr), stagedRight, iw))
 
@@ -626,6 +629,9 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 		lines = append(lines, t.Dim.Render("  No GUI casks waiting for app quit — cache is clear."))
 	} else {
 		maxShow := minInt(3, len(a.snap.Staged))
+		if bodyH <= 16 {
+			maxShow = minInt(1, len(a.snap.Staged))
+		}
 		for i := 0; i < maxShow; i++ {
 			sc := a.snap.Staged[i]
 			nm := fallbackStr(sc.AppName, sc.Token)
@@ -673,7 +679,7 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 	lines = append(lines, "  "+t.Subtle.Render(ClipRunes(SanitizeText(ruleLine, ascii), iw-2, ascii)))
 	lines = append(lines, "  "+t.Subtle.Render(ClipRunes(SanitizeText("Rollback: "+rollbackScopeNote, ascii), iw-2, ascii)))
 
-	if a.statusMsg != "" {
+	if a.standalone && a.statusMsg != "" {
 		lines = append(lines, RenderHairline(t, iw))
 		sty := t.GreenBold
 		if a.statusWarn {
@@ -740,11 +746,14 @@ func (a AutopilotModel) View() string {
 	}
 	hints := []string{kha("m/←→", "mode")}
 	if config.NormalizeScheduleMode(a.snap.Mode) != "off" {
-		hints = append(hints, kh("p", pauseLbl), kh("r", "run now"))
+		hints = append(hints, kh("p", pauseLbl))
+		if a.actions.RunNow != nil {
+			hints = append(hints, kh("r", "run now"))
+		}
 	}
 	hints = append(hints, kh("g", "guards"))
 	if len(a.snap.Staged) > 0 && a.actions.StartFlushTask != nil {
-		hints = append(hints, kha("U", "flush"))
+		hints = append(hints, kha("U", "apply"))
 	}
 	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
 	foot := RenderShellFooter(t, left, right, w)

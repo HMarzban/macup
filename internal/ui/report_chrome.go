@@ -277,36 +277,36 @@ func (m ReportModel) helpOverlayLines() []string {
 	ic := m.theme.Icons
 	return []string{
 		m.theme.LaneHdr.Render(IconPrefix(ic.TabOverview, "GLOBAL NAVIGATION")),
-		"  1–7 / Tab / ←→    Switch tabs (Overview, Changes, Attention, Steps, Logs, Apps, History)",
-		"  ↑/↓ or j/k        Move cursor or scroll viewport",
-		"  PgUp/PgDn, g/G    Page scroll or jump to top / bottom",
-		"  Enter / Space     Inspect, primary action (Attention), expand drawer, or toggle selection",
-		"  /                 Live filter (Changes, Steps, Logs, Apps); Esc clears",
-		"  :                 Open grouped Command Palette (autopilot, rollback, settings, providers, doctor)",
-		"  P                 Open Autopilot Control Plane (mode, pause/resume, live macOS guards)",
-		"  S                 Open Preferences & Theme Studio (6 themes, icons, density, autopilot)",
-		"  D                 Run macup doctor (environment, PATH, TLS & Workbrew self-check)",
-		"  Esc               Clear search -> clear selection -> return to Overview",
+		"  1–7 / Tab / ←→  Switch tabs (Overview through History)",
+		"  ↑/↓ or j/k      Move cursor or scroll viewport",
+		"  PgUp/Dn, g/G    Page scroll or jump to top / bottom",
+		"  Enter / Space   Inspect, primary action, drawer, or select",
+		"  /               Live filter (Changes, Steps, Logs, Apps)",
+		"  :               Command Palette (autopilot, providers, doctor)",
+		"  P               Autopilot Control Plane (mode, pause, guards)",
+		"  S               Preferences & Theme Studio (themes, density)",
+		"  D               Run macup doctor (PATH, TLS, Workbrew check)",
+		"  Esc             Clear search -> close diff -> Overview",
 		"",
 		m.theme.LaneHdr.Render(IconPrefix(ic.Palette, "INTERACTIVE ACTIONS & SMART RULES")),
-		"  a / A             Adopt selected app(s) via Homebrew Cask (Attention, Apps) / select all",
-		"  f                 Quick-fix (Unpin / Clear quarantine in Attention) or cycle filter (Steps, Apps)",
-		"  u / U             Upgrade single deferred item / batch apply all N cached updates",
-		"  z / Z             Snooze item (7d or until next version) / toggle showing snoozed (Attention)",
-		"  t                 Cycle Autopilot trust policy (default -> always-auto -> manual-only)",
-		"  p                 Pin/ignore Homebrew formula, cask, or unmanaged app (Tabs 2, 3, 6)",
-		"  m                 Migrate deprecated package -> replacement safely (Attention tab)",
-		"  b                 Open Rollback & Version Inspector (Changes, Attention rollbacks, History, Autopilot)",
-		"  r / R             Retry (or dry-run re-check) step / smart-retry failed & net drops, or rescan Apps",
-		"  x                 Run macup again (update all, dry-run check, or Step Picker)",
-		"  d                 Toggle full-height Run Changelog Diff & Snapshot Drift (History: </>, s)",
-		"  n                 View on-demand release notes for selected package/app (Changes, Attention, Apps)",
-		"  o                 Open Software Update, security advisory, Sparkle URL, or reveal App in Finder",
-		"  l                 Jump directly to the selected step's logs",
-		"  c / y             Copy full Markdown report / copy selected fix command or Tab 5 logs",
-		"  e                 Jump to Tab 5 full run log scrolled to bottom ($PAGER via : palette)",
-		"  s                 Sort (Steps) or toggle Snapshot Drift (History diff); [ / ] step (Logs); E toggle all",
-		"  q / Ctrl+C        Exit report",
+		"  a / A           Adopt app(s) via Homebrew Cask / select all",
+		"  f               Quick-fix (Unpin / Clear quarantine) or filter",
+		"  u / U           Upgrade deferred item / apply cached batch",
+		"  z / Z           Snooze item (7d / next ver) / show snoozed",
+		"  t               Cycle Autopilot policy (default/auto/manual)",
+		"  p               Pin/ignore formula, cask, or app (Tabs 2,3,6)",
+		"  m               Migrate deprecated package -> replacement",
+		"  b               Open Rollback & Version Inspector",
+		"  r / R           Retry step / smart-retry failed, or rescan",
+		"  x               Run macup again (update, dry-run, Step Picker)",
+		"  d               Toggle Changelog Diff & Snapshot Drift (Tab 7)",
+		"  n               View release notes for selected package/app",
+		"  o               Open Software Update, advisory, or Finder",
+		"  l               Jump directly to the selected step's logs",
+		"  c / y           Copy Markdown report / fix cmd or Tab 5 logs",
+		"  e               Jump to Tab 5 full run log bottom ($PAGER :)",
+		"  s               Sort (Steps), Snapshot Drift (Diff), [ / ] log",
+		"  q / Ctrl+C      Exit report",
 	}
 }
 
@@ -323,9 +323,9 @@ func (m ReportModel) renderHelpOverlay(w, bodyH int) string {
 	maxOff := maxInt(0, len(lines)-viewH)
 	scroll := clampScroll(m.helpScroll, len(lines), viewH)
 	vis := slicePlain(lines, scroll, viewH)
-	meta := "? or Esc close"
+	meta := ""
 	if maxOff > 0 {
-		meta = fmt.Sprintf("↑/↓ scroll (%d/%d) · ?/Esc close", scroll+1, maxOff+1)
+		meta = prependScrollRange("", scroll, viewH, len(lines), m.theme)
 	}
 	card := RenderTitledCard(IconPrefix(ic.Brand, "Keyboard Shortcuts"), meta, vis, mw, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 	if mw < w {
@@ -372,10 +372,7 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 		return RenderShellFooter(m.theme, sty.Render(ClipRunes(SanitizeText(m.toastText, ascii), w, ascii)), "", w)
 	}
 
-	exitLbl := "receipt"
-	if m.actions.Standalone {
-		exitLbl = "quit"
-	}
+	exitLbl := "exit"
 	retryHint := func(primary []string, netOnly bool) string {
 		hasNet := len(m.digest.NetFailStepIDs) > 0
 		verb := m.retryVerb()
@@ -617,7 +614,16 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 
 	case tabHistory:
 		if m.histDiffMode {
-			hints = append(hints, kh("↑/↓", "scroll"), kh("</>", "baseline"), kh("s", "snapshot"), kh("d", "runs list"))
+			hints = append(hints, kh("↑/↓", "scroll"))
+			if !m.histDiff.SnapshotMode {
+				hints = append(hints, kh("</>", "baseline"))
+			}
+			if m.histDiff.SnapshotMode {
+				hints = append(hints, kh("s", "changelog"))
+			} else if m.actions.LoadSnapshotDiff != nil {
+				hints = append(hints, kh("s", "snapshot"))
+			}
+			hints = append(hints, kh("d", "runs list"))
 			if m.actions.LoadRollbacks != nil {
 				hints = append(hints, kh("b", "rollback"))
 			}

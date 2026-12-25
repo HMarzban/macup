@@ -9,6 +9,7 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 type engineEventMsg engine.Event
@@ -173,12 +174,27 @@ type TUIConfig struct {
 	Actions       ReportActions
 }
 
+func syncLiveSpinner(sp *spinner.Model, theme Theme) {
+	if theme.IsASCII() {
+		if len(sp.Spinner.Frames) != len(taskSpinASCII) || sp.Spinner.Frames[0] != taskSpinASCII[0] {
+			sp.Spinner = spinner.Spinner{Frames: taskSpinASCII, FPS: 100 * time.Millisecond}
+		}
+		sp.Style = lipgloss.NewStyle()
+		return
+	}
+	if len(sp.Spinner.Frames) != len(spinner.MiniDot.Frames) || sp.Spinner.Frames[0] != spinner.MiniDot.Frames[0] {
+		sp.Spinner = spinner.MiniDot
+	}
+	if theme.Mode == ModeColor {
+		sp.Style = theme.CyanBold
+	} else {
+		sp.Style = lipgloss.NewStyle()
+	}
+}
+
 func NewTUIModel(cfg TUIConfig) TUIModel {
 	sp := spinner.New()
-	sp.Spinner = spinner.MiniDot
-	if cfg.Theme.Mode == ModeColor {
-		sp.Style = cfg.Theme.CyanBold
-	}
+	syncLiveSpinner(&sp, cfg.Theme)
 
 	w, h := cfg.Width, cfg.Height
 	if w <= 0 {

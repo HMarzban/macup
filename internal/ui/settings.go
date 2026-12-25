@@ -75,9 +75,9 @@ func (s SettingsModel) isAppearanceRow(idx int) bool {
 func (s SettingsModel) footerLinesForCursor() int {
 	// Hairline + description + config/hint = 3; +1 Live Style Preview bar when Appearance row focused!
 	if s.isAppearanceRow(s.cursor) {
-		return 5
+		return 4
 	}
-	return 4
+	return 3
 }
 
 func (s SettingsModel) overlayBodyH() int {

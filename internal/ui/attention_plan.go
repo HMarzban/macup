@@ -401,23 +401,7 @@ func (m *ReportModel) triggerAttentionQuickFix(it AttentionItem) tea.Cmd {
 		if err := m.actions.ClearQuarantine(qKey); err != nil {
 			return m.setToast("Clear quarantine failed: "+err.Error(), true)
 		}
-		if m.actions.LoadRollbacks != nil {
-			m.rollbackList, m.rollbackQuar = m.actions.LoadRollbacks()
-		}
-		if m.autopilotSnap != nil {
-			var kept []state.QuarantineEntry
-			for _, q := range m.autopilotSnap.Quarantined {
-				if !strings.EqualFold(q.Key, qKey) {
-					kept = append(kept, q)
-				}
-			}
-			m.autopilotSnap.Quarantined = kept
-		}
-		for i := range m.digest.AttentionItems {
-			if strings.EqualFold(m.digest.AttentionItems[i].RuleKey, qKey) {
-				m.digest.AttentionItems[i].Quarantined = false
-			}
-		}
+		m.clearQuarantineInMemory(qKey)
 		return m.setToast("✔ Cleared quarantine for "+fallbackStr(pkg, qKey), false)
 	}
 	return nil

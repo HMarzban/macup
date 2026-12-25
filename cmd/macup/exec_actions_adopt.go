@@ -201,7 +201,7 @@ func pinItemAction(cfg *config.Config, execRunner runner.Runner, brew *providers
 
 // wireAutopilotReportActions attaches Smart Rules, Autopilot Control Plane,
 // Rollback Inspector, Pin, and Quarantine callbacks to ReportActions.
-func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, sudoMgr *runner.SudoManager) {
+func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, sudoMgr *runner.SudoManager, themeOpt ...ui.Theme) {
 	if actions == nil {
 		return
 	}
@@ -249,7 +249,7 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 		return nil
 	}
 
-	actions.Autopilot = buildAutopilotActions(context.Background(), cfg, store, execRunner, brew, sudoMgr)
+	actions.Autopilot = buildAutopilotActions(context.Background(), cfg, store, execRunner, brew, sudoMgr, themeOpt...)
 
 	actions.LoadRollbacks = func() ([]*state.RollbackRecord, []state.QuarantineEntry) {
 		if store == nil {
@@ -266,6 +266,10 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 		_, err := clearQuarantine(store, key)
 		return err
 	}
+}
+
+func isRollbackFailureOutcome(o ui.AdoptOutcome) bool {
+	return strings.Contains(strings.ToLower(o.Reason), "rollback failed")
 }
 
 func runTaskAdopt(
@@ -286,12 +290,17 @@ func runTaskAdopt(
 		running := appSys.DetectRunningApps(context.Background()).RawKeys()
 		if isSingle {
 			t := req.Targets[0]
+			outcome := ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName}
+			if phase != ui.PhaseCancelled {
+				outcome.Status = ui.AdoptStatusFailed
+				outcome.Reason = sanitizeAdoptReason(err.Error())
+			}
 			out.Adopt = &ui.AdoptExecResult{
 				AppName:     t.AppName,
 				Cask:        t.Cask,
 				Err:         err,
 				RunningApps: running,
-				Outcome:     ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusFailed, Reason: sanitizeAdoptReason(err.Error())},
+				Outcome:     outcome,
 			}
 		} else {
 			out.BatchAdopt = &ui.BatchAdoptExecResult{Err: err, RunningApps: running}
@@ -354,23 +363,32 @@ func runTaskAdopt(
 			RunningApps:     appSys.DetectRunningApps(context.Background()).RawKeys(),
 		}
 		out.Adopt = res
+		if outcome.Status == ui.AdoptStatusAdopted {
+			if base.store != nil {
+				_ = base.store.InvalidatePlan()
+				reconcilePendingPackages(base.store, []ui.CachedUpgradeTarget{{Kind: "cask", Name: t.Cask, AppName: t.AppName}}, time.Now())
+			}
+			if ctx.Err() != nil {
+				res.Err = ctx.Err()
+				out.Err = ctx.Err()
+				return out, ui.PhaseCancelled
+			}
+			out.Summary = "Adopted " + fallbackStr(t.AppName, t.Cask)
+			return out, ui.PhaseDone
+		}
 		if ctx.Err() != nil {
+			if !isRollbackFailureOutcome(outcome) {
+				res.Outcome.Status = ""
+				res.Outcome.Reason = ""
+			}
 			res.Err = ctx.Err()
 			out.Err = ctx.Err()
 			return out, ui.PhaseCancelled
 		}
-		if outcome.Status != ui.AdoptStatusAdopted {
-			reason := fallbackStr(outcome.Reason, outcome.Status)
-			res.Err = errors.New(reason)
-			out.Err = res.Err
-			return out, ui.PhaseFailed
-		}
-		if base.store != nil {
-			_ = base.store.InvalidatePlan()
-			reconcilePendingPackages(base.store, []ui.CachedUpgradeTarget{{Kind: "cask", Name: t.Cask, AppName: t.AppName}}, time.Now())
-		}
-		out.Summary = "Adopted " + fallbackStr(t.AppName, t.Cask)
-		return out, ui.PhaseDone
+		reason := fallbackStr(outcome.Reason, outcome.Status)
+		res.Err = errors.New(reason)
+		out.Err = res.Err
+		return out, ui.PhaseFailed
 	}
 
 	ba := &ui.BatchAdoptExecResult{}
@@ -398,13 +416,17 @@ func runTaskAdopt(
 			out:         w,
 			getBrewEnv:  func() []string { return env },
 		})
-		ba.Outcomes = append(ba.Outcomes, outcome)
 		if outcome.Status == ui.AdoptStatusAdopted {
+			ba.Outcomes = append(ba.Outcomes, outcome)
 			ba.Adopted = append(ba.Adopted, t.Cask)
 			adoptedTargets = append(adoptedTargets, ui.CachedUpgradeTarget{Kind: "cask", Name: t.Cask, AppName: t.AppName})
-		} else {
-			ba.Failed = append(ba.Failed, t.Cask)
+			continue
 		}
+		if ctx.Err() != nil && !isRollbackFailureOutcome(outcome) {
+			break
+		}
+		ba.Outcomes = append(ba.Outcomes, outcome)
+		ba.Failed = append(ba.Failed, t.Cask)
 	}
 	if len(adoptedTargets) > 0 && base.store != nil {
 		_ = base.store.InvalidatePlan()
@@ -506,21 +528,25 @@ func runTaskUpgrade(
 		}
 		res := &ui.DeferredUpgradeExecResult{AppName: t.AppName, Cask: t.Name, Kind: kind, Err: uerr}
 		out.Deferred = res
+		if uerr == nil {
+			if base.store != nil {
+				_ = base.store.InvalidatePlan()
+				reconcilePendingPackages(base.store, []ui.CachedUpgradeTarget{{Kind: kind, Name: t.Name, AppName: t.AppName}}, time.Now())
+			}
+			if ctx.Err() != nil {
+				out.Err = ctx.Err()
+				return out, ui.PhaseCancelled
+			}
+			out.Summary = "Upgraded " + fallbackStr(t.AppName, t.Name)
+			return out, ui.PhaseDone
+		}
 		if ctx.Err() != nil {
 			res.Err = ctx.Err()
 			out.Err = ctx.Err()
 			return out, ui.PhaseCancelled
 		}
-		if uerr != nil {
-			out.Err = uerr
-			return out, ui.PhaseFailed
-		}
-		if base.store != nil {
-			_ = base.store.InvalidatePlan()
-			reconcilePendingPackages(base.store, []ui.CachedUpgradeTarget{{Kind: kind, Name: t.Name, AppName: t.AppName}}, time.Now())
-		}
-		out.Summary = "Upgraded " + fallbackStr(t.AppName, t.Name)
-		return out, ui.PhaseDone
+		out.Err = uerr
+		return out, ui.PhaseFailed
 	}
 
 	bc := &ui.BatchCachedExecResult{}
@@ -542,8 +568,10 @@ func runTaskUpgrade(
 			uerr = upgradeManagedCask(params, t.Name, t.AppName, oldVer, newVer)
 		}
 		if uerr != nil {
-			bc.Failed = append(bc.Failed, t.Name)
-			pump.PushLine(fmt.Sprintf("Failed %s: %v", t.Name, uerr))
+			if ctx.Err() == nil {
+				bc.Failed = append(bc.Failed, t.Name)
+				pump.PushLine(fmt.Sprintf("Failed %s: %v", t.Name, uerr))
+			}
 		} else {
 			bc.Upgraded = append(bc.Upgraded, t)
 		}

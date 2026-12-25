@@ -124,13 +124,13 @@ func defaultPaletteCmds(ic IconSet, dryRun, canRelaunch bool) []paletteCmd {
 		retryHint = "R · re-check"
 	}
 	cmds := []paletteCmd{
-		{id: "tab-1", section: paletteSecTabs, icon: ic.TabOverview, label: "Jump to Tab 1: Overview Bento", hint: "1 · Overview"},
-		{id: "tab-2", section: paletteSecTabs, icon: ic.TabChanges, label: "Jump to Tab 2: Changes & Verified Versions", hint: "2 · Changes"},
-		{id: "tab-3", section: paletteSecTabs, icon: ic.TabAttention, label: "Jump to Tab 3: Attention Triage Queue", hint: "3 · Attention"},
-		{id: "tab-4", section: paletteSecTabs, icon: ic.TabSteps, label: "Jump to Tab 4: Steps & Synchronized Waterfall", hint: "4 · Steps"},
-		{id: "tab-5", section: paletteSecTabs, icon: ic.TabLogs, label: "Jump to Tab 5: Step-Scoped Logs", hint: "5 · Logs"},
-		{id: "tab-6", section: paletteSecTabs, icon: ic.TabApps, label: "Jump to Tab 6: Apps Audit & Multi-Select Adopt", hint: "6 · macup audit"},
-		{id: "tab-7", section: paletteSecTabs, icon: ic.TabHistory, label: "Jump to Tab 7: Run History & Changelog Diff", hint: "7 · macup history"},
+		{id: "tab-1", section: paletteSecTabs, icon: ic.TabOverview, label: "Overview & Run Summary", hint: "1 · Overview"},
+		{id: "tab-2", section: paletteSecTabs, icon: ic.TabChanges, label: "Changes & Verified Versions", hint: "2 · Changes"},
+		{id: "tab-3", section: paletteSecTabs, icon: ic.TabAttention, label: "Attention Triage Queue", hint: "3 · Attention"},
+		{id: "tab-4", section: paletteSecTabs, icon: ic.TabSteps, label: "Steps & Timeline Waterfall", hint: "4 · Steps"},
+		{id: "tab-5", section: paletteSecTabs, icon: ic.TabLogs, label: "Step-Scoped Logs", hint: "5 · Logs"},
+		{id: "tab-6", section: paletteSecTabs, icon: ic.TabApps, label: "Apps Audit & Multi-Select Adopt", hint: "6 · macup audit"},
+		{id: "tab-7", section: paletteSecTabs, icon: ic.TabHistory, label: "Run History & Changelog Diff", hint: "7 · macup history"},
 	}
 	if canRelaunch {
 		cmds = append(cmds,
@@ -150,7 +150,7 @@ func defaultPaletteCmds(ic IconSet, dryRun, canRelaunch bool) []paletteCmd {
 		paletteCmd{id: "retry-all", section: paletteSecUtils, icon: ic.StatusRunning, label: retryLbl, hint: retryHint},
 		paletteCmd{id: "copy-md", section: paletteSecUtils, icon: ic.TabLogs, label: "Copy full Markdown report to clipboard", hint: "c · pbcopy"},
 		paletteCmd{id: "open-swu", section: paletteSecUtils, icon: ic.Apple, label: "Open macOS Software Update settings", hint: "System Settings"},
-		paletteCmd{id: "open-pager", section: paletteSecUtils, icon: ic.Terminal, label: "Open full run log in $PAGER (less)", hint: ": · $PAGER"},
+		paletteCmd{id: "open-pager", section: paletteSecUtils, icon: ic.Terminal, label: "Open full run log in $PAGER (less)", hint: "$PAGER"},
 		paletteCmd{id: "help", section: paletteSecUtils, icon: ic.Palette, label: "Show keyboard shortcuts", hint: "? · help"},
 		paletteCmd{id: "quit", section: paletteSecUtils, icon: ic.StatusFail, label: "Exit interactive report", hint: "q · quit"},
 	)
@@ -211,9 +211,105 @@ func fuzzySubseqMatch(hay, needle string) bool {
 	return false
 }
 
+type paletteDisplayRow struct {
+	text   string
+	cmdIdx int // -1 for section headers or empty-state message
+}
+
+func paletteModalWidth(w int) int {
+	if w >= 86 {
+		return minInt(80, w-8)
+	}
+	return w
+}
+
+func paletteTopPad(cardH, bodyH int) int {
+	if cardH >= bodyH {
+		return 0
+	}
+	topPad := (bodyH - cardH) / 2
+	if topPad > 4 {
+		topPad = 3
+	}
+	return topPad
+}
+
+func (m ReportModel) paletteViewRows(bodyH int) int {
+	return maxInt(4, bodyH-CardChromeRows(m.theme)-2)
+}
+
+func (m ReportModel) paletteDisplayRows(cmds []paletteCmd, iw int) ([]paletteDisplayRow, int) {
+	ascii := m.theme.IsASCII()
+	unfiltered := strings.TrimSpace(m.paletteIn.Value()) == ""
+	if len(cmds) == 0 {
+		return []paletteDisplayRow{{
+			text:   m.theme.Dim.Render("  No matching commands. Press Esc to close."),
+			cmdIdx: -1,
+		}}, 0
+	}
+	var rows []paletteDisplayRow
+	prevSec := ""
+	curLine := 0
+	for i, c := range cmds {
+		if unfiltered && c.section != "" && c.section != prevSec {
+			secLbl := strings.ToUpper(SanitizeText(c.section, ascii))
+			rows = append(rows, paletteDisplayRow{
+				text:   m.theme.LaneHdr.Render(secLbl),
+				cmdIdx: -1,
+			})
+			prevSec = c.section
+		}
+		if i == m.paletteCur {
+			curLine = len(rows)
+		}
+		sel := i == m.paletteCur
+		lblSty := m.theme.Bold
+		if !sel {
+			lblSty = lipgloss.NewStyle()
+		}
+		prefix := ""
+		if c.icon != "" {
+			icSty := m.theme.Subtle
+			if sel {
+				icSty = m.theme.Cyan
+			}
+			prefix = icSty.Render(c.icon) + "  "
+		}
+		right := m.theme.Subtle.Render(SanitizeText(c.hint, ascii))
+		if sel && m.theme.Mode == ModeColor {
+			right = m.theme.RenderPill(c.hint, m.theme.KeyCapAccent)
+		}
+		leftMax := maxInt(14, iw-lipgloss.Width(right)-lipgloss.Width(prefix)-5)
+		left := prefix + lblSty.Render(ClipRunes(SanitizeText(c.label, ascii), leftMax, ascii))
+		var line string
+		if sel {
+			row := FitLineLeftRight(left, right, maxInt(14, iw-2))
+			line = m.theme.RenderHighlightRow(iw, true, row)
+		} else {
+			line = "  " + FitLineLeftRight(left, right, maxInt(14, iw-2))
+		}
+		rows = append(rows, paletteDisplayRow{text: line, cmdIdx: i})
+	}
+	return rows, curLine
+}
+
+func (m ReportModel) paletteScrollForCursor(rows []paletteDisplayRow, curLine, viewRows int) int {
+	scroll := keepCursorVisible(curLine, m.paletteScroll, maxInt(1, viewRows))
+	if curLine > 0 && scroll == curLine && rows[curLine-1].cmdIdx < 0 {
+		scroll = curLine - 1
+	}
+	return clampScroll(scroll, len(rows), viewRows)
+}
+
 func (m ReportModel) handlePaletteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	cmds := m.filteredPaletteCmds()
-	maxRows := maxInt(4, m.bodyHeight()-5)
+	bodyH := m.bodyHeight()
+	viewRows := m.paletteViewRows(bodyH)
+	iw := CardInnerWidth(paletteModalWidth(ShellWidth(m.width)), m.theme)
+	syncPaletteScroll := func() {
+		rows, curLine := m.paletteDisplayRows(cmds, iw)
+		m.paletteScroll = m.paletteScrollForCursor(rows, curLine, viewRows)
+	}
 	switch msg.String() {
 	case "esc", "ctrl+c":
 		m.closeOverlay()
@@ -222,13 +318,27 @@ func (m ReportModel) handlePaletteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "up", "ctrl+p":
 		if m.paletteCur > 0 {
 			m.paletteCur--
-			m.paletteScroll = keepCursorVisible(m.paletteCur, m.paletteScroll, maxRows)
+			syncPaletteScroll()
 		}
 		return m, nil
 	case "down", "ctrl+n":
 		if m.paletteCur < len(cmds)-1 {
 			m.paletteCur++
-			m.paletteScroll = keepCursorVisible(m.paletteCur, m.paletteScroll, maxRows)
+			syncPaletteScroll()
+		}
+		return m, nil
+	case "pgup":
+		if len(cmds) > 0 {
+			step := maxInt(1, viewRows-2)
+			m.paletteCur = maxInt(0, m.paletteCur-step)
+			syncPaletteScroll()
+		}
+		return m, nil
+	case "pgdown":
+		if len(cmds) > 0 {
+			step := maxInt(1, viewRows-2)
+			m.paletteCur = minInt(len(cmds)-1, m.paletteCur+step)
+			syncPaletteScroll()
 		}
 		return m, nil
 	case "enter":
@@ -331,67 +441,27 @@ func (m ReportModel) executePaletteCmd(id string) (tea.Model, tea.Cmd) {
 }
 
 func (m ReportModel) renderPaletteOverlay(w, bodyH int) string {
-	ascii := m.theme.IsASCII()
 	ic := m.theme.Icons
 	cmds := m.filteredPaletteCmds()
 
 	// Centered floating modal on standard/wide terminals (>=86 cols); full-width on narrow panes!
-	mw := w
-	if w >= 86 {
-		mw = minInt(80, w-8)
-	}
+	mw := paletteModalWidth(w)
 	iw := CardInnerWidth(mw, m.theme)
-	chromeH := CardChromeRows(m.theme)
+	viewRows := m.paletteViewRows(bodyH)
+	rows, curLine := m.paletteDisplayRows(cmds, iw)
+	scroll := m.paletteScrollForCursor(rows, curLine, viewRows)
+	end := minInt(len(rows), scroll+viewRows)
+	vis := rows[scroll:end]
 
-	var lines []string
+	lines := make([]string, 0, 2+len(vis))
 	lines = append(lines, m.paletteIn.View())
 	lines = append(lines, RenderHairline(m.theme, iw))
+	for _, r := range vis {
+		lines = append(lines, r.text)
+	}
 
-	unfiltered := strings.TrimSpace(m.paletteIn.Value()) == ""
-	maxRows := maxInt(4, bodyH-chromeH-4)
-	if unfiltered && maxRows > 6 {
-		maxRows -= 3 // reserve room for up to 3 section headers
-	}
-	scroll := keepCursorVisible(m.paletteCur, m.paletteScroll, maxRows)
-	end := minInt(len(cmds), scroll+maxRows)
-	prevSec := ""
-	for i := scroll; i < end; i++ {
-		c := cmds[i]
-		if unfiltered && c.section != "" && c.section != prevSec {
-			secLbl := strings.ToUpper(SanitizeText(c.section, ascii))
-			lines = append(lines, "  "+m.theme.LaneHdr.Render(secLbl))
-			prevSec = c.section
-		}
-		sel := i == m.paletteCur
-		lblSty := m.theme.Bold
-		if !sel {
-			lblSty = lipgloss.NewStyle()
-		}
-		prefix := ""
-		if c.icon != "" {
-			icSty := m.theme.Subtle
-			if sel {
-				icSty = m.theme.Cyan
-			}
-			prefix = icSty.Render(c.icon) + "  "
-		}
-		right := m.theme.Subtle.Render(SanitizeText(c.hint, ascii))
-		if sel && m.theme.Mode == ModeColor {
-			right = m.theme.RenderPill(c.hint, m.theme.KeyCapAccent)
-		}
-		leftMax := maxInt(14, iw-lipgloss.Width(right)-lipgloss.Width(prefix)-5)
-		left := prefix + lblSty.Render(ClipRunes(SanitizeText(c.label, ascii), leftMax, ascii))
-		if sel {
-			row := FitLineLeftRight(left, right, maxInt(14, iw-2))
-			lines = append(lines, m.theme.RenderHighlightRow(iw, true, row))
-		} else {
-			lines = append(lines, "  "+FitLineLeftRight(left, right, maxInt(14, iw-2)))
-		}
-	}
-	if len(cmds) == 0 {
-		lines = append(lines, m.theme.Dim.Render("  No matching commands. Press Esc to close."))
-	}
-	meta := fmt.Sprintf("%d commands", len(cmds))
+	meta := pluralStr(len(cmds), "command", "commands")
+	meta = prependScrollRange(meta, scroll, viewRows, len(rows), m.theme)
 	card := RenderTitledCard(IconPrefix(ic.Palette, "Command Palette"), meta, lines, mw, 0, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 
 	// Center horizontally and vertically cleanly inside bodyH!
@@ -400,13 +470,7 @@ func (m ReportModel) renderPaletteOverlay(w, bodyH int) string {
 	if mw < w {
 		padLeft = strings.Repeat(" ", (w-mw)/2)
 	}
-	topPad := 0
-	if len(cardLines) < bodyH {
-		topPad = (bodyH - len(cardLines)) / 2
-		if topPad > 4 {
-			topPad = 3
-		}
-	}
+	topPad := paletteTopPad(len(cardLines), bodyH)
 	var out []string
 	for i := 0; i < topPad; i++ {
 		out = append(out, "")
@@ -424,26 +488,38 @@ func (m ReportModel) doctorMaxScroll() int {
 	if m.doctorLoading {
 		return 0
 	}
-	w := ShellWidth(m.width)
+	mw := autopilotModalWidth(ShellWidth(m.width))
 	viewH := maxInt(4, m.bodyHeight()-CardChromeRows(m.theme))
-	lines, _, _, _ := buildDoctorCardLines(m.doctorRep, w, m.theme)
+	lines, _, _, _ := buildDoctorCardLines(m.doctorRep, mw, m.theme)
 	return maxInt(0, len(lines)-viewH)
 }
 
 func (m ReportModel) renderDoctorOverlay(w, bodyH int) string {
 	ic := m.theme.Icons
+	mw := autopilotModalWidth(w)
 	viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
+	var card string
 	if m.doctorLoading {
 		lines := []string{
 			"",
-			"  " + m.theme.Cyan.Render("Running environment & shell diagnostics…"),
+			"  " + m.theme.Cyan.Render(SanitizeText("Running environment & shell diagnostics…", m.theme.IsASCII())),
 		}
-		return padToHeight(RenderTitledCard(IconPrefix(ic.Shield, "macup doctor"), "scanning", lines, w, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme), bodyH)
+		card = RenderTitledCard(IconPrefix(ic.Shield, "macup doctor"), "scanning", lines, mw, viewH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
+	} else {
+		lines, meta, bdrSty, bdrCol := buildDoctorCardLines(m.doctorRep, mw, m.theme)
+		scroll := clampScroll(m.docScroll, len(lines), viewH)
+		vis := slicePlain(lines, scroll, viewH)
+		meta = prependScrollRange(meta, scroll, viewH, len(lines), m.theme)
+		title := IconPrefix(ic.Shield, "macup doctor — Environment & Shell Self-Check")
+		card = RenderTitledCard(title, meta, vis, mw, viewH, bdrSty, bdrCol, m.theme)
 	}
-	lines, meta, bdrSty, bdrCol := buildDoctorCardLines(m.doctorRep, w, m.theme)
-	scroll := clampScroll(m.docScroll, len(lines), viewH)
-	vis := slicePlain(lines, scroll, viewH)
-	meta = prependScrollRange(meta, scroll, viewH, len(lines), m.theme)
-	title := IconPrefix(ic.Shield, "macup doctor — Environment & Shell Self-Check")
-	return padToHeight(RenderTitledCard(title, meta, vis, w, viewH, bdrSty, bdrCol, m.theme), bodyH)
+	if mw < w {
+		pad := strings.Repeat(" ", (w-mw)/2)
+		raw := strings.Split(card, "\n")
+		for i := range raw {
+			raw[i] = pad + raw[i]
+		}
+		card = strings.Join(raw, "\n")
+	}
+	return padToHeight(card, bodyH)
 }

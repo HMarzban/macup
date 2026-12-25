@@ -65,6 +65,8 @@ type unifiedTUIHost struct {
 	lastSudoAsked  bool
 	lastSudoMgr    *runner.SudoManager
 	lastRunCfg     *config.Config
+	lastTheme      ui.Theme
+	lastIconRes    ui.IconResolution
 	activeEvents   <-chan engine.Event
 	activeEngDone  <-chan struct{}
 	activeCancel   context.CancelFunc
@@ -415,6 +417,7 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 	h.drainActiveLive(false)
 
 	runCfg := h.reloadConfig()
+	runIconRes, runTheme := h.resolveThemeForConfig(runCfg)
 	runStore := h.storeForConfig(runCfg)
 	steps, _ := h.buildSteps(parentCtx, runCfg, h.execRunner, h.brew)
 
@@ -507,7 +510,7 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 		reportSudo = h.newSudoManager(runCfg.PAMDir, runCfg.BrewSudoReset, runCfg.PreferTouchID, false)
 		reportSudo.SetInTUIAuth(h.tuiClosed, failClosedInTUIAuth)
 	}
-	actions := buildReportActions(runCfg, runStore, h.execRunner, h.brew, steps, reportSudo, shared, h.opts.Theme)
+	actions := buildReportActions(runCfg, runStore, h.execRunner, h.brew, steps, reportSudo, shared, runTheme)
 	h.attachExtraReportActions(parentCtx, &actions, runCfg, runStore)
 
 	autoExit := runCfg.AutoExit || h.opts.Fl.noStay || h.opts.Fl.exitCode
@@ -519,13 +522,6 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 	h.activeEvents = events
 	h.activeEngDone = engDone
 	h.activeCancel = cancelRun
-	h.lastLiveRec = nil
-	h.lastCacheErr = nil
-	h.lastSudoAsked = false
-	h.lastSudoMgr = nil
-	h.lastRunCfg = runCfg
-	h.lastRules = rules
-	h.hadLiveSession = true
 	h.mu.Unlock()
 
 	go func() {
@@ -545,7 +541,7 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 
 		// Upfront sudo authentication: release macup.lock ONLY around upfront auth,
 		// then re-acquire immediately before pre-hooks and engine.Execute.
-		if sudoNeeded {
+		if sudoNeeded && !sudoMgr.BrewSudoReset() {
 			if sudoMgr.ValidCtx(runCtx) {
 				sudoMgr.StartKeepalive(runCtx)
 			} else {
@@ -564,6 +560,28 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 					return
 				}
 			}
+		}
+
+		// Commit live session ownership strictly after upfront auth + lock re-acquire succeed.
+		h.mu.Lock()
+		h.lastLiveRec = nil
+		h.lastCacheErr = nil
+		h.lastSudoAsked = false
+		h.lastSudoMgr = nil
+		h.lastRunCfg = runCfg
+		h.lastRules = rules
+		h.lastTheme = runTheme
+		h.lastIconRes = runIconRes
+		h.hadLiveSession = true
+		h.mu.Unlock()
+
+		// Recapture execStart strictly after upfront auth + lock re-acquire (never mid-run),
+		// using a goroutine-local variable so outer startRun never races on runStart.
+		execStart := time.Now()
+		select {
+		case authEvents <- ui.LiveAuthEvent{RunStart: execStart}:
+		case <-h.tuiClosed:
+		case <-runCtx.Done():
 		}
 
 		if !req.DryRun {
@@ -595,7 +613,7 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 			Config:           runCfg,
 			Runner:           h.execRunner,
 			Sudo:             sudoMgr,
-			RunStart:         runStart,
+			RunStart:         execStart,
 			NetworkMaxWait:   netMaxWait,
 		}
 		applyNetworkOptions(&opts, h.execRunner)
@@ -681,6 +699,7 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 	}()
 
 	return &ui.LiveRunSession{
+		Theme:       runTheme,
 		Steps:       steps,
 		Selected:    selected,
 		Est:         estMap,
@@ -703,100 +722,35 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 	}, nil
 }
 
-func runLiveInTUIAuth(ctx context.Context, tuiClosed <-chan struct{}, sudoMgr *runner.SudoManager, reason string, authEvents chan<- ui.LiveAuthEvent, authRespCh <-chan ui.AuthResponse) bool {
-	if sudoMgr == nil {
-		return false
+func (h *unifiedTUIHost) resolveThemeForConfig(runCfg *config.Config) (ui.IconResolution, ui.Theme) {
+	mode := h.opts.Mode
+	if mode == ui.ModeColor && h.opts.Theme.Icons.StatusOK != "" {
+		mode = h.opts.Theme.Mode
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if sudoMgr.ValidCtx(ctx) {
-		sudoMgr.StartKeepalive(ctx)
-		return true
-	}
-	if ctx.Err() != nil {
-		return false
-	}
-	select {
-	case <-tuiClosed:
-		return false
-	default:
-	}
-
-	// Drain any stale responses and clear password bytes.
-	drainAuthRespCh(authRespCh)
-
-	sess, err := sudoMgr.StartInTUIAuth(ctx)
-	if err != nil {
-		return false
-	}
-	defer sess.Close()
-
-	emitPrompt := func(p *ui.AuthPromptReq) {
-		select {
-		case authEvents <- ui.LiveAuthEvent{Prompt: p}:
-		case <-tuiClosed:
-		case <-ctx.Done():
-		}
-	}
-	defer emitPrompt(nil)
-
-	if sudoMgr.IsLocalTouchIDReady() {
-		emitPrompt(&ui.AuthPromptReq{
-			Mode:      ui.AuthTouchID,
-			Reason:    reason,
-			PhaseLive: true,
-		})
-	} else {
-		emitPrompt(&ui.AuthPromptReq{
-			Mode:      ui.AuthVerifying,
-			Reason:    reason,
-			PhaseLive: true,
+	cfgIcons := ""
+	if runCfg != nil {
+		cfgIcons = runCfg.Icons
+		ui.SetUIPrefs(ui.UIPrefs{
+			Theme:     runCfg.Theme,
+			Density:   runCfg.UIDensity,
+			MaxWidth:  runCfg.MaxWidth,
+			BrandIcon: runCfg.BrandIcon,
 		})
 	}
-
-	promptsCh := sess.Prompts
-	for {
-		select {
-		case <-ctx.Done():
-			sess.Close()
-			return false
-		case <-tuiClosed:
-			sess.Close()
-			return false
-		case attempt, ok := <-promptsCh:
-			if !ok {
-				promptsCh = nil
-				continue
-			}
-			errTxt := ""
-			if attempt > 1 {
-				errTxt = fmt.Sprintf("Incorrect password — try again (attempt %d of 3)", attempt)
-			}
-			emitPrompt(&ui.AuthPromptReq{
-				Mode:      ui.AuthPassword,
-				Reason:    reason,
-				Attempt:   attempt,
-				ErrorText: errTxt,
-				PhaseLive: true,
-			})
-		case resp := <-authRespCh:
-			if resp.Cancelled {
-				clear(resp.Password)
-				sess.Close()
-				return false
-			}
-			if err := sess.Submit(resp.Password); err != nil {
-				return false
-			}
-		case doneErr := <-sess.Done:
-			if doneErr == nil {
-				sudoMgr.StartKeepalive(ctx)
-				return true
-			}
-			return false
-		}
+	isTTY := h.isTTY != nil && h.isTTY()
+	if mode == ui.ModeColor || mode == ui.ModeMono {
+		isTTY = true
 	}
+	res := ui.ResolveIconMode(ui.IconResolveInput{
+		RenderMode: mode,
+		PlainFlag:  h.opts.Fl.plain,
+		CLIFlag:    h.opts.Fl.icons,
+		EnvVar:     os.Getenv("MACUP_ICONS"),
+		ConfigVal:  cfgIcons,
+		StdoutTTY:  isTTY,
+		PromptMode: false,
+	})
+	return res, ui.NewThemeWithIcons(mode, res.Effective)
 }
 
 func (h *unifiedTUIHost) attachExtraReportActions(hostCtx context.Context, actions *ui.ReportActions, baseCfg *config.Config, baseStore *state.Store) {
@@ -932,10 +886,18 @@ func (h *unifiedTUIHost) printScrollbackReceipt(rec *state.RunRecord, rules *sta
 	if openedReport && !h.opts.Fl.full && cardMode == "auto" {
 		cardMode = "receipt"
 	}
+	h.mu.Lock()
+	theme := h.lastTheme
+	iconRes := h.lastIconRes
+	h.mu.Unlock()
+	if theme.Icons.StatusOK == "" {
+		theme = h.opts.Theme
+		iconRes = h.opts.IconRes
+	}
 	card := ui.RenderReport(rec, ui.ReportOptions{
 		Width:    ui.StaticWidth(cols),
-		Mode:     h.opts.Mode,
-		Icons:    h.opts.IconRes.Effective,
+		Mode:     theme.Mode,
+		Icons:    iconRes.Effective,
 		Full:     h.opts.Fl.full,
 		CardMode: cardMode,
 		Rules:    rules,
@@ -943,6 +905,6 @@ func (h *unifiedTUIHost) printScrollbackReceipt(rec *state.RunRecord, rules *sta
 	_, _ = fmt.Fprint(h.stdout, "\n"+ui.ShellMargin(card, cols))
 
 	if sudoAsked && cfg != nil && cfg.PreferTouchID && sudoMgr != nil && sudoMgr.IsTTY() && !sudoMgr.TouchIDOn() && !h.opts.Fl.jsonOut && !h.opts.Fl.md {
-		_, _ = fmt.Fprintln(h.stdout, " "+h.opts.Theme.Dim.Render("Tip: enable Touch ID as default (password fallback): macup touchid --enable"))
+		_, _ = fmt.Fprintln(h.stdout, " "+theme.Dim.Render("Tip: enable Touch ID as default (password fallback): macup touchid --enable"))
 	}
 }

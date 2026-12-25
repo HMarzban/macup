@@ -80,6 +80,8 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 		if tb.relaunchStart >= 0 && relX >= tb.relaunchStart && relX < tb.relaunchEnd {
+			m.searching = false
+			m.searchIn.Blur()
 			m.openRelaunchConfirm()
 			return m, nil
 		}
@@ -99,8 +101,9 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 	switch m.activeTab {
 	case tabChanges:
-		if m.digest.TotalChanges > 0 && len(m.chgRows) > 0 {
-			scroll := keepCursorVisible(m.chgCursor, m.chgScroll, maxInt(1, viewH-1))
+		listViewH := m.changesListViewH(bodyH)
+		if m.digest.TotalChanges > 0 && len(m.chgRows) > 0 && contentY < listViewH {
+			scroll := keepCursorVisible(m.chgCursor, m.chgScroll, maxInt(1, listViewH))
 			idx := scroll + contentY
 			if idx >= 0 && idx < len(m.chgRows) {
 				wasCur := m.chgCursor == idx
@@ -217,6 +220,9 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case tabHistory:
+		if m.histDiffMode {
+			return m, nil
+		}
 		rowY := contentY - 2
 		if rowY >= 0 && len(m.histRuns) > 0 {
 			listInnerH := m.historyListInnerHeight(w, bodyH)

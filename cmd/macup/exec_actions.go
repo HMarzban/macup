@@ -78,7 +78,7 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 			return saveAppSettingsAndSync(context.Background(), execRunner, cfg, s)
 		},
 	}
-	wireAutopilotReportActions(&actions, cfg, store, execRunner, brew, sudoMgr)
+	wireAutopilotReportActions(&actions, cfg, store, execRunner, brew, sudoMgr, theme)
 	return actions
 }
 

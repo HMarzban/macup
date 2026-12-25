@@ -32,6 +32,8 @@ func (m *ReportModel) setOverlay(ov activeOverlay) {
 	if m.overlay == overlayNotes && ov != overlayNotes {
 		m.resetNotesModalState()
 	}
+	m.searching = false
+	m.searchIn.Blur()
 	m.overlay = ov
 }
 
@@ -95,11 +97,14 @@ func (m ReportModel) renderOverlayFooter(w int) (string, bool) {
 		}
 		hints := []string{kha("m/←→", "mode")}
 		if config.NormalizeScheduleMode(snap.Mode) != "off" {
-			hints = append(hints, kh("p", pauseLbl), kh("r", "run now"))
+			hints = append(hints, kh("p", pauseLbl))
+			if m.actions.Autopilot.RunNow != nil {
+				hints = append(hints, kh("r", "run now"))
+			}
 		}
 		hints = append(hints, kh("g", "guards"))
 		if m.batchReadyCount() > 0 {
-			hints = append(hints, kha("U", "flush"))
+			hints = append(hints, kha("U", "apply"))
 		}
 		hints = append(hints, kh("S", "settings"))
 		if m.actions.LoadRollbacks != nil {
@@ -175,6 +180,16 @@ func (m ReportModel) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool)
 		return m, nil, true
 
 	case overlaySettings:
+		if msg.String() == "ctrl+c" {
+			if m.settingsMod.dirty {
+				m.settingsMod.revertPreview()
+			}
+			m.theme = m.settingsMod.Theme()
+			m.paletteIn = newPaletteInput(m.theme)
+			m.closeOverlay()
+			m.quitting = true
+			return m, tea.Quit, true
+		}
 		closed, savedNow := m.settingsMod.HandleKey(msg)
 		m.theme = m.settingsMod.Theme()
 		m.paletteIn = newPaletteInput(m.theme)
@@ -196,6 +211,11 @@ func (m ReportModel) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool)
 		return m, nil, true
 
 	case overlayAutopilot:
+		if msg.String() == "ctrl+c" {
+			m.closeOverlay()
+			m.quitting = true
+			return m, tea.Quit, true
+		}
 		intent, status := m.autopilotMod.HandleKey(msg)
 		snap := m.autopilotMod.Snapshot()
 		m.autopilotSnap = &snap
@@ -214,7 +234,7 @@ func (m ReportModel) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool)
 			return m, m.triggerBatchCachedConfirm(), true
 		}
 		if status != "" {
-			return m, m.setToast(status, false), true
+			return m, m.setToast(status, m.autopilotMod.statusWarn), true
 		}
 		return m, nil, true
 
@@ -260,11 +280,11 @@ func (m ReportModel) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool)
 		return m, nil, true
 
 	case overlayProviders:
-		if msg.String() == "ctrl+c" {
+		if msg.String() == "ctrl+c" && !m.providersOv.Searching() {
 			m.quitting = true
 			return m, tea.Quit, true
 		}
-		if m.providersOv.HandleKey(msg) {
+		if m.providersOv.HandleKey(msg, m.bodyHeight()) {
 			m.closeOverlay()
 		}
 		return m, nil, true
@@ -434,7 +454,7 @@ func (m ReportModel) handleOverlayMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd, b
 		case overlayDoctor:
 			scrollOffset(&m.docScroll, m.doctorMaxScroll(), 8, wheelKey)
 		case overlayProviders:
-			m.providersOv.HandleKey(tea.KeyMsg{Type: keyType})
+			m.providersOv.HandleKey(tea.KeyMsg{Type: keyType}, m.bodyHeight())
 		case overlayHelp:
 			scrollOffset(&m.helpScroll, m.helpMaxScroll(), 8, wheelKey)
 		}
@@ -452,6 +472,13 @@ func (m ReportModel) handleOverlayMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd, b
 	// Click outside Layer-1 overlay bounding rect dismisses cleanly without leaking to underlying tab.
 	ovRect := m.activeOverlayRect(w, bodyH)
 	if ovRect.W > 0 && !ovRect.Contains(relX, msg.Y) {
+		if m.overlay == overlaySettings {
+			if m.settingsMod.dirty {
+				m.settingsMod.revertPreview()
+			}
+			m.theme = m.settingsMod.Theme()
+			m.paletteIn = newPaletteInput(m.theme)
+		}
 		m.closeOverlay()
 		return m, nil, true
 	}
@@ -479,7 +506,7 @@ func (m ReportModel) handleOverlayMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd, b
 			m.closeOverlay()
 		}
 		if status != "" {
-			return m, m.setToast(status, false), true
+			return m, m.setToast(status, m.autopilotMod.statusWarn), true
 		}
 		return m, nil, true
 	case overlayRollback:
@@ -503,55 +530,34 @@ func (m ReportModel) handleOverlayMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd, b
 		return m, nil, true
 	case overlayPalette:
 		cmds := m.filteredPaletteCmds()
-		mw := w
-		if w >= 86 {
-			mw = minInt(80, w-8)
-		}
+		mw := paletteModalWidth(w)
 		padLeft := 0
 		if mw < w {
 			padLeft = (w - mw) / 2
 		}
-		chromeH := CardChromeRows(m.theme)
-		maxRows := maxInt(4, bodyH-chromeH-4)
-		scroll := keepCursorVisible(m.paletteCur, m.paletteScroll, maxRows)
-		unfiltered := strings.TrimSpace(m.paletteIn.Value()) == ""
-		itemLines := minInt(len(cmds), scroll+maxRows) - scroll
-		hasDivider := unfiltered && scroll < 7 && len(cmds) > 7
-		if hasDivider && itemLines < maxRows {
-			itemLines++
-		}
-		if len(cmds) == 0 {
-			itemLines = 1
-		}
-		cardH := chromeH + 2 + itemLines
-		topPad := 0
-		if cardH < bodyH {
-			topPad = (bodyH - cardH) / 2
-			if topPad > 4 {
-				topPad = 3
-			}
-		}
+		iw := CardInnerWidth(mw, m.theme)
+		viewRows := m.paletteViewRows(bodyH)
+		rows, curLine := m.paletteDisplayRows(cmds, iw)
+		scroll := m.paletteScrollForCursor(rows, curLine, viewRows)
+		end := minInt(len(rows), scroll+viewRows)
+		vis := rows[scroll:end]
+
+		cardH := CardChromeRows(m.theme) + 2 + len(vis)
+		topPad := paletteTopPad(cardH, bodyH)
 		firstItemY := bodyTopY + topPad + CardHeaderRows(m.theme) + 2
 		if relX < padLeft || relX >= padLeft+mw || msg.Y < firstItemY {
 			return m, nil, true
 		}
 		rowOff := msg.Y - firstItemY
-		visIdx := 0
-		for i := scroll; i < minInt(len(cmds), scroll+maxRows); i++ {
-			if unfiltered && i == 7 && i > scroll {
-				if rowOff == visIdx {
-					return m, nil, true
-				}
-				visIdx++
-			}
-			if rowOff == visIdx {
-				m.paletteCur = i
+		if rowOff >= 0 && rowOff < len(vis) {
+			cmdIdx := vis[rowOff].cmdIdx
+			if cmdIdx >= 0 && cmdIdx < len(cmds) {
+				m.paletteCur = cmdIdx
 				m.closeOverlay()
 				m.paletteIn.SetValue("")
-				model, cmd := m.executePaletteCmd(cmds[i].id)
+				model, cmd := m.executePaletteCmd(cmds[cmdIdx].id)
 				return model, cmd, true
 			}
-			visIdx++
 		}
 		return m, nil, true
 	case overlayDoctor, overlayHelp, overlayProviders:

@@ -563,13 +563,13 @@ func TestAutopilotCountsRetryableSnapshots(t *testing.T) {
 
 func TestAutopilotStandaloneActiveTaskAndFlushGate(t *testing.T) {
 	snap := sampleAutopilotSnapshot()
-	// Without StartFlushTask, standalone Autopilot hides the [U] flush footer hint and returns nil ActiveTask.
+	// Without StartFlushTask, standalone Autopilot hides the [U] apply footer hint and returns nil ActiveTask.
 	noFlush := NewAutopilotModel(snap, NewThemeWithIcons(ModeColor, IconNerd), true, AutopilotActions{})
 	if noFlush.ActiveTask() != nil {
 		t.Fatal("expected nil ActiveTask when no flush task is running")
 	}
-	if strings.Contains(stripANSI(noFlush.View()), "flush") {
-		t.Fatalf("standalone Autopilot without StartFlushTask must hide dead U flush hint:\n%s", stripANSI(noFlush.View()))
+	if strings.Contains(stripANSI(noFlush.View()), "U  apply") {
+		t.Fatalf("standalone Autopilot without StartFlushTask must hide dead U apply hint:\n%s", stripANSI(noFlush.View()))
 	}
 
 	evCh := make(chan TaskEvent, 2)
@@ -579,8 +579,8 @@ func TestAutopilotStandaloneActiveTaskAndFlushGate(t *testing.T) {
 	withFlush := NewAutopilotModel(snap, NewThemeWithIcons(ModeColor, IconNerd), true, AutopilotActions{
 		StartFlushTask: func(_ context.Context) (*TaskHandle, error) { return handle, nil },
 	})
-	if !strings.Contains(stripANSI(withFlush.View()), "flush") {
-		t.Fatalf("standalone Autopilot with StartFlushTask must advertise U flush:\n%s", stripANSI(withFlush.View()))
+	if !strings.Contains(stripANSI(withFlush.View()), "U  apply") {
+		t.Fatalf("standalone Autopilot with StartFlushTask must advertise U apply:\n%s", stripANSI(withFlush.View()))
 	}
 	mod, _ := withFlush.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'U'}})
 	if got := mod.(AutopilotModel).ActiveTask(); got != handle {

@@ -49,6 +49,7 @@ func LoadProvidersCmd(loadFn func() []ProviderRow) tea.Cmd {
 // ProvidersOverlay is a self-contained read-only directory modal displaying all macup providers
 // (active, dormant, disabled) with live / search and f filter cycling.
 type ProvidersOverlay struct {
+	theme     Theme
 	rows      []ProviderRow
 	loading   bool
 	filter    providersFilterMode
@@ -69,6 +70,7 @@ func NewProvidersOverlay(rows []ProviderRow, loading bool, theme Theme) Provider
 		ti.Placeholder = "filter providers..."
 	}
 	return ProvidersOverlay{
+		theme:    theme,
 		rows:     append([]ProviderRow(nil), rows...),
 		loading:  loading,
 		searchIn: ti,
@@ -79,7 +81,7 @@ func NewProvidersOverlay(rows []ProviderRow, loading bool, theme Theme) Provider
 func (o *ProvidersOverlay) SetRows(rows []ProviderRow) {
 	o.loading = false
 	o.rows = append([]ProviderRow(nil), rows...)
-	o.clampCursor(8)
+	o.clampCursor(o.listHeight(24, o.theme))
 }
 
 // FilterLabel returns the active filter label ("all", "active", "dormant", "disabled").
@@ -152,13 +154,21 @@ func (o *ProvidersOverlay) clampCursor(viewRows int) {
 	o.scroll = clampScroll(keepCursorVisible(o.cursor, o.scroll, maxInt(1, viewRows)), n, maxInt(1, viewRows))
 }
 
+func (o ProvidersOverlay) listHeight(bodyH int, theme Theme) int {
+	viewH := maxInt(6, bodyH-CardChromeRows(theme))
+	if len(o.FilteredRows()) > 0 && viewH >= 10 {
+		return maxInt(1, viewH-5)
+	}
+	return maxInt(1, viewH-3)
+}
+
 // HandleKey processes keyboard input for the read-only ProvidersOverlay.
 // Returns closed=true when the user dismisses the modal.
-func (o *ProvidersOverlay) HandleKey(msg tea.KeyMsg) (closed bool) {
+func (o *ProvidersOverlay) HandleKey(msg tea.KeyMsg, bodyH ...int) (closed bool) {
 	key := msg.String()
 	if o.searching {
 		switch key {
-		case "esc":
+		case "esc", "ctrl+c":
 			o.searching = false
 			o.query = ""
 			o.searchIn.SetValue("")
@@ -180,9 +190,14 @@ func (o *ProvidersOverlay) HandleKey(msg tea.KeyMsg) (closed bool) {
 		return false
 	}
 
+	bh := 24
+	if len(bodyH) > 0 && bodyH[0] > 0 {
+		bh = bodyH[0]
+	}
+	listH := o.listHeight(bh, o.theme)
 	rows := o.FilteredRows()
 	if moveCursor(&o.cursor, len(rows), key) {
-		o.scroll = keepCursorVisible(o.cursor, o.scroll, 10)
+		o.scroll = keepCursorVisible(o.cursor, o.scroll, listH)
 		return false
 	}
 	switch key {
@@ -251,23 +266,30 @@ func (o ProvidersOverlay) Render(w, bodyH int, theme Theme) string {
 	lines = append(lines, FitLineLeftRight(leftTool, rightTool, iw))
 	lines = append(lines, RenderHairline(theme, iw))
 
-	// Responsive columns: STATUS, PROVIDER, LANE, AUTONOMY.
+	// Responsive columns: STATUS, PROVIDER, LANE (when iw >= 62), AUTONOMY.
 	stW := 9
 	laneW := 10
 	autoW := 16
-	nameW := maxInt(14, iw-2-stW-laneW-autoW-6)
-	hdr := "  " + PadRightRunes("STATUS", stW, ascii) + "  " +
-		PadRightRunes("PROVIDER", nameW, ascii) + "  " +
-		PadRightRunes("LANE", laneW, ascii) + "  " +
-		PadRightRunes("AUTONOMY", autoW, ascii)
+	showLane := iw >= 62
+	var nameW int
+	var hdr string
+	if showLane {
+		nameW = maxInt(14, iw-2-stW-laneW-autoW-6)
+		hdr = "  " + PadRightRunes("STATUS", stW, ascii) + "  " +
+			PadRightRunes("PROVIDER", nameW, ascii) + "  " +
+			PadRightRunes("LANE", laneW, ascii) + "  " +
+			PadRightRunes("AUTONOMY", autoW, ascii)
+	} else {
+		nameW = maxInt(14, iw-2-stW-autoW-4)
+		hdr = "  " + PadRightRunes("STATUS", stW, ascii) + "  " +
+			PadRightRunes("PROVIDER", nameW, ascii) + "  " +
+			PadRightRunes("AUTONOMY", autoW, ascii)
+	}
 	lines = append(lines, theme.Subtle.Render(ClipRunes(hdr, iw, ascii)))
 
 	// Reserve 2 lines at bottom for inspector strip when rows > 0 and viewH >= 10.
 	showInspector := len(rows) > 0 && viewH >= 10
-	listH := maxInt(1, viewH-3)
-	if showInspector {
-		listH = maxInt(1, viewH-5)
-	}
+	listH := o.listHeight(bodyH, theme)
 
 	var rowLines []string
 	for i, r := range rows {
@@ -282,12 +304,21 @@ func (o ProvidersOverlay) Render(w, bodyH int, theme Theme) string {
 		name := fallbackStr(r.Name, fallbackStr(r.ShortName, r.ID))
 		lane := fallbackStr(string(r.Lane), "—")
 		auto := r.Autonomy.String()
-		core := fmt.Sprintf("%s  %s  %s  %s",
-			stSty.Render(PadRightRunes(stTxt, stW, ascii)),
-			theme.Bold.Render(PadRightRunes(SanitizeText(name, ascii), nameW, ascii)),
-			theme.Dim.Render(PadRightRunes(SanitizeText(lane, ascii), laneW, ascii)),
-			theme.Subtle.Render(PadRightRunes(SanitizeText(auto, ascii), autoW, ascii)),
-		)
+		var core string
+		if showLane {
+			core = fmt.Sprintf("%s  %s  %s  %s",
+				stSty.Render(PadRightRunes(stTxt, stW, ascii)),
+				theme.Bold.Render(PadRightRunes(SanitizeText(name, ascii), nameW, ascii)),
+				theme.Dim.Render(PadRightRunes(SanitizeText(lane, ascii), laneW, ascii)),
+				theme.Subtle.Render(PadRightRunes(SanitizeText(auto, ascii), autoW, ascii)),
+			)
+		} else {
+			core = fmt.Sprintf("%s  %s  %s",
+				stSty.Render(PadRightRunes(stTxt, stW, ascii)),
+				theme.Bold.Render(PadRightRunes(SanitizeText(name, ascii), nameW, ascii)),
+				theme.Subtle.Render(PadRightRunes(SanitizeText(auto, ascii), autoW, ascii)),
+			)
+		}
 		if sel {
 			rowLines = append(rowLines, theme.RenderHighlightRow(iw, true, core))
 		} else {
@@ -295,7 +326,16 @@ func (o ProvidersOverlay) Render(w, bodyH int, theme Theme) string {
 		}
 	}
 	if len(rowLines) == 0 {
-		rowLines = append(rowLines, theme.Dim.Render("  No providers match the current filter."))
+		hint := "Press [f] to cycle filters."
+		if o.query != "" && o.filter != providersFilterAll {
+			hint = "Press [Esc] to clear search or [f] to cycle filters."
+		} else if o.query != "" {
+			hint = "Press [Esc] to clear search."
+		}
+		rowLines = append(rowLines,
+			theme.Dim.Render("  No providers match the current filter."),
+			theme.Subtle.Render("  "+ClipRunes(SanitizeText(hint, ascii), maxInt(12, iw-2), ascii)),
+		)
 	}
 
 	scroll := clampScroll(keepCursorVisible(cur, o.scroll, listH), len(rowLines), listH)
@@ -305,9 +345,10 @@ func (o ProvidersOverlay) Render(w, bodyH int, theme Theme) string {
 		sel := rows[cur]
 		lines = append(lines, RenderHairline(theme, iw))
 		left := theme.Subtle.Render("ID: ") + theme.Dim.Render(SanitizeText(sel.ID, ascii))
-		right := theme.Subtle.Render("Toggle ad-hoc in [x -> i] or config in [S]")
+		hintAvail := maxInt(16, iw-lipgloss.Width(left)-3)
+		right := theme.Subtle.Render(ClipRunes(SanitizeText("Read-only · close to pick steps or open Settings", ascii), hintAvail, ascii))
 		if sel.Disabled && sel.DisabledReason != "" {
-			right = theme.Red.Render(ClipRunes(SanitizeText("Reason: "+sel.DisabledReason, ascii), maxInt(16, iw-lipgloss.Width(left)-3), ascii))
+			right = theme.Red.Render(ClipRunes(SanitizeText("Reason: "+sel.DisabledReason, ascii), hintAvail, ascii))
 		}
 		lines = append(lines, FitLineLeftRight(left, right, iw))
 	}
@@ -327,6 +368,9 @@ func (o ProvidersOverlay) RenderFooter(theme Theme, w int) string {
 		return RenderShellFooter(theme, left, right, w)
 	}
 	right := kh("Esc", "close")
+	if o.query != "" {
+		right = kh("Esc", "clear")
+	}
 	left := FitKeyHints([]string{
 		kh("↑/↓", "nav"),
 		kh("f", "filter: "+o.filter.label()),

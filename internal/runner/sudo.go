@@ -787,7 +787,7 @@ func (s *SudoManager) RefreshIfNeeded(ctx context.Context, out io.Writer) bool {
 			}()
 		}
 
-		ok := inTUI(authCtx, "sudo ticket expired")
+		ok := inTUI(authCtx, "Sudo session expired — re-authenticate to continue")
 		if ok {
 			s.startKeepalive(ctx)
 		}
@@ -812,7 +812,11 @@ func (s *SudoManager) RefreshIfNeeded(ctx context.Context, out io.Writer) bool {
 		if s.ascii {
 			prefix = "[sudo] "
 		}
-		_, _ = fmt.Fprintf(out, "\n%ssudo ticket expired; enter your admin %s:\n", prefix, s.Hint())
+		dash := "—"
+		if s.ascii {
+			dash = "-"
+		}
+		_, _ = fmt.Fprintf(out, "\n%sSudo session expired %s enter your admin %s:\n", prefix, dash, s.Hint())
 		cmd := exec.CommandContext(ctx, s.sudoBin(), "-v")
 		cmd.Stdin = os.Stdin
 		cmd.Stdout = out

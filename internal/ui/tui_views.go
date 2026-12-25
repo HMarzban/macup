@@ -74,6 +74,9 @@ func (m TUIModel) renderLiveBaseFrame() string {
 	runningN := m.runningCount()
 	chgN, warnN, failN := m.liveTallies()
 	elapsed := int(time.Since(m.runStart).Seconds())
+	if elapsed < 0 || (m.liveAuth != nil && doneN == 0 && runningN == 0) {
+		elapsed = 0
+	}
 	if m.done && m.runRec != nil {
 		elapsed = m.runRec.DurationSec
 	}
@@ -713,7 +716,11 @@ func (m TUIModel) renderDAGCard(vis []*stepRowState, curIdx, cardW, cardInnerH i
 			cardMeta = fmt.Sprintf("%d-%d/%d · %s", start+1, end, len(body), cardMeta)
 		}
 	}
-	return RenderTitledCard(IconPrefix(ic.TabSteps, "DAG Execution"), cardMeta, cardLines, cardW, cardInnerH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
+	dagTitle := "Update progress"
+	if m.dryRun {
+		dagTitle = "Checking updates"
+	}
+	return RenderTitledCard(IconPrefix(ic.TabSteps, dagTitle), cardMeta, cardLines, cardW, cardInnerH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 }
 
 func (m TUIModel) renderLiveInspectorCard(r *stepRowState, cardW, cardInnerH int) string {
@@ -778,7 +785,9 @@ func (m TUIModel) footerBar(w int) string {
 	kha := func(k, l string) string { return m.theme.RenderKeyHint(k, l, true) }
 
 	if m.confirmCancel {
-		return RenderShellFooter(m.theme, m.theme.YellowB.Render("Cancel running update?  [y/Ctrl+C] stop  [n/Esc] continue"), "", w)
+		prompt := m.theme.YellowB.Render("Cancel running update?")
+		hints := kha("y/Ctrl+C", "stop") + "   " + kh("Esc", "continue")
+		return RenderShellFooter(m.theme, prompt+"  "+hints, "", w)
 	}
 	if m.cancelling {
 		return RenderShellFooter(m.theme, m.theme.Yellow.Render(SanitizeText("Stopping running steps cleanly and saving finished results…", m.theme.IsASCII())), "", w)
@@ -792,11 +801,11 @@ func (m TUIModel) footerBar(w int) string {
 		return RenderShellFooter(m.theme, left, right, w)
 	}
 
-	exitTxt := "report"
+	exitTxt := "stay open"
 	if m.autoExit {
 		exitTxt = "auto-exit"
 	}
-	rightParts := []string{kha("p", exitTxt)}
+	rightParts := []string{kh("p", exitTxt)}
 	if runN := m.runningCount(); runN > 0 {
 		waitN := m.waitingCount()
 		if m.netOffline && waitN > 0 && waitN == runN {

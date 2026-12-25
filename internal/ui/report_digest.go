@@ -950,7 +950,7 @@ func LoadStepLogsFromFile(logPath string) (all []string, byStep map[string][]str
 	if !hitCard && lr.N == 0 {
 		var probe [1]byte
 		if n, _ := f.Read(probe[:]); n > 0 {
-			all = append(all, "[macup] ... log truncated at 4 MiB cap (open : -> open-pager for full file)")
+			all = append(all, "[macup] ... log truncated at 4 MiB cap (press : and choose pager for full file)")
 		}
 	}
 	return all, byStep

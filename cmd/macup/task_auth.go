@@ -266,7 +266,7 @@ func runUpfrontTaskAuth(
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				return fmt.Errorf("administrator authentication failed: %w", doneErr)
+				return errors.New("Administrator authentication failed (incorrect password or cancelled)")
 			}
 			if err := ctx.Err(); err != nil {
 				return err
@@ -283,6 +283,130 @@ func runUpfrontTaskAuth(
 }
 
 func failClosedInTUIAuth(context.Context, string) bool { return false }
+
+func runLiveInTUIAuth(ctx context.Context, tuiClosed <-chan struct{}, sudoMgr *runner.SudoManager, reason string, authEvents chan<- ui.LiveAuthEvent, authRespCh <-chan ui.AuthResponse) bool {
+	if sudoMgr == nil || sudoMgr.BrewSudoReset() {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if sudoMgr.ValidCtx(ctx) {
+		sudoMgr.StartKeepalive(ctx)
+		return true
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	select {
+	case <-tuiClosed:
+		return false
+	default:
+	}
+
+	// Drain any stale responses before starting and zero any late password bytes on return.
+	drainAuthRespCh(authRespCh)
+	defer drainAuthRespCh(authRespCh)
+
+	sess, err := sudoMgr.StartInTUIAuth(ctx)
+	if err != nil {
+		return false
+	}
+	defer sess.Close()
+
+	waitSessionExit := func() {
+		sess.Close()
+		select {
+		case <-sess.Done:
+		case <-tuiClosed:
+		case <-time.After(sudoCloseTimeout):
+		}
+	}
+
+	emitPrompt := func(p *ui.AuthPromptReq) {
+		select {
+		case authEvents <- ui.LiveAuthEvent{Prompt: p}:
+		case <-tuiClosed:
+		case <-ctx.Done():
+		}
+	}
+	// Never select on <-ctx.Done() when dismissing: a mid-run stepCtx timeout must
+	// still deliver the nil-Prompt dismissal to phaseLive instead of stranding the modal.
+	defer func() {
+		select {
+		case authEvents <- ui.LiveAuthEvent{Prompt: nil}:
+		case <-tuiClosed:
+		}
+	}()
+
+	if sudoMgr.IsLocalTouchIDReady() {
+		emitPrompt(&ui.AuthPromptReq{
+			Mode:      ui.AuthTouchID,
+			Reason:    reason,
+			PhaseLive: true,
+		})
+	}
+
+	promptsCh := sess.Prompts
+	waitingForPW := false
+	for {
+		select {
+		case <-ctx.Done():
+			waitSessionExit()
+			return false
+		case <-tuiClosed:
+			waitSessionExit()
+			return false
+		case attempt, ok := <-promptsCh:
+			if !ok {
+				promptsCh = nil
+				continue
+			}
+			waitingForPW = true
+			errTxt := ""
+			if attempt > 1 {
+				errTxt = fmt.Sprintf("Incorrect password — try again (attempt %d of 3)", attempt)
+			}
+			emitPrompt(&ui.AuthPromptReq{
+				Mode:      ui.AuthPassword,
+				Reason:    reason,
+				Attempt:   attempt,
+				ErrorText: errTxt,
+				PhaseLive: true,
+			})
+		case resp, ok := <-authRespCh:
+			if !ok || resp.Cancelled {
+				clear(resp.Password)
+				waitSessionExit()
+				return false
+			}
+			if !waitingForPW {
+				clear(resp.Password)
+				continue
+			}
+			waitingForPW = false
+			emitPrompt(&ui.AuthPromptReq{
+				Mode:      ui.AuthVerifying,
+				Reason:    reason,
+				PhaseLive: true,
+			})
+			subErr := func(pw []byte) error {
+				defer clear(pw)
+				return sess.Submit(pw)
+			}(resp.Password)
+			if subErr != nil {
+				waitSessionExit()
+				return false
+			}
+		case doneErr := <-sess.Done:
+			if doneErr == nil {
+				sudoMgr.StartKeepalive(ctx)
+				return true
+			}
+			return false
+		}
+	}
+}
 
 func isClosed(ch <-chan struct{}) bool {
 	if ch == nil {

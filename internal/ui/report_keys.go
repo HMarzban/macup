@@ -85,6 +85,12 @@ func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.rebuildChangeRows()
 			m.recomputeLogMatches()
 			m.clampAppsCursor()
+			m.syncStepScroll(m.filteredSteps())
+			return m, nil
+		}
+		if m.activeTab == tabHistory && m.histDiffMode {
+			m.histDiffMode = false
+			m.syncHistoryScroll()
 			return m, nil
 		}
 		if m.activeTab == tabApps && len(m.selectedAppTargets()) > 0 {
@@ -190,13 +196,18 @@ func (m ReportModel) buildDeferredConfirm(it AttentionItem) (confirmState, bool)
 	if kind == "formula" {
 		cmd = "brew upgrade " + pkg
 	}
+	openWarn := ""
+	if kind == "cask" && it.AppName != "" {
+		openWarn = it.AppName + " will be quit and reopened if running"
+	}
 	return confirmState{
-		kind:       confirmDeferredUpgrade,
-		appName:    it.AppName,
-		cask:       pkg,
-		pkgKind:    kind,
-		cmdPreview: cmd,
-		prompt:     it.upgradeLabel() + "?  [y] upgrade now  [n/Esc] cancel",
+		kind:        confirmDeferredUpgrade,
+		appName:     it.AppName,
+		cask:        pkg,
+		pkgKind:     kind,
+		openWarning: openWarn,
+		cmdPreview:  cmd,
+		prompt:      it.upgradeLabel() + "?  [y] upgrade now  [n/Esc] cancel",
 	}, true
 }
 
@@ -241,9 +252,9 @@ func (m ReportModel) handleOverviewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func changeKindForGroup(group string) string {
 	switch group {
-	case "Formulae":
+	case "Formulae", "Homebrew formulae":
 		return "formula"
-	case "Casks", "Greedy casks":
+	case "Casks", "Greedy casks", "Homebrew casks":
 		return "cask"
 	default:
 		return ""
@@ -252,9 +263,15 @@ func changeKindForGroup(group string) string {
 
 func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
-	viewH := maxInt(1, m.bodyHeight()-3)
+	bodyH := m.bodyHeight()
 	if m.digest.TotalChanges == 0 {
-		maxOff := maxInt(0, len(m.digest.AllCurrent)+4-viewH)
+		viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
+		totalLines := 2
+		if n := len(m.digest.AllCurrent); n > 0 {
+			cols := changesZeroCols(ShellWidth(m.width))
+			totalLines = 3 + (n+cols-1)/cols
+		}
+		maxOff := maxInt(0, totalLines-viewH)
 		if scrollOffset(&m.chgScroll, maxOff, 8, key) {
 			return m, nil
 		}
@@ -263,8 +280,9 @@ func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	listViewH := m.changesListViewH(bodyH)
 	if moveCursor(&m.chgCursor, len(m.chgRows), key) {
-		m.chgScroll = keepCursorVisible(m.chgCursor, m.chgScroll, viewH)
+		m.chgScroll = keepCursorVisible(m.chgCursor, m.chgScroll, maxInt(1, listViewH))
 		return m, nil
 	}
 	switch key {
@@ -274,7 +292,7 @@ func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if r.isGroup {
 				m.chgCollapsed[r.group] = !m.chgCollapsed[r.group]
 				m.rebuildChangeRows()
-				m.chgScroll = keepCursorVisible(m.chgCursor, m.chgScroll, viewH)
+				m.chgScroll = keepCursorVisible(m.chgCursor, m.chgScroll, maxInt(1, m.changesListViewH(bodyH)))
 			}
 		}
 	case "E":
@@ -289,7 +307,7 @@ func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.chgCollapsed[g] = !anyCollapsed
 		}
 		m.rebuildChangeRows()
-		m.chgScroll = keepCursorVisible(m.chgCursor, m.chgScroll, viewH)
+		m.chgScroll = keepCursorVisible(m.chgCursor, m.chgScroll, maxInt(1, m.changesListViewH(bodyH)))
 	case "l":
 		if m.chgCursor >= 0 && m.chgCursor < len(m.chgRows) && m.chgRows[m.chgCursor].stepID != "" {
 			m.jumpToStepLogs(m.chgRows[m.chgCursor].stepID)
@@ -456,7 +474,7 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.confirm = confirmState{
 				kind:        confirmRetry,
 				stepIDs:     []string{it.StepID},
-				trustTeamID: it.TeamIDMismatch,
+				trustTeamID: it.TeamIDMismatch && !m.isDryRun(),
 				prompt:      prompt,
 			}
 		}
@@ -478,6 +496,9 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m ReportModel) filteredSteps() []state.StepRecord {
+	if m.rec == nil {
+		return nil
+	}
 	q := strings.ToLower(strings.TrimSpace(m.query))
 	var out []state.StepRecord
 	for _, s := range m.rec.Steps {
@@ -553,11 +574,34 @@ func (m ReportModel) currentLogLines() []string {
 
 func (m *ReportModel) recomputeLogMatches() {
 	m.logMatchIdx = nil
+	m.logCurMatch = 0
 	q := strings.ToLower(strings.TrimSpace(m.query))
 	if q == "" {
 		return
 	}
-	for i, ln := range m.currentLogLines() {
+	lines := m.currentLogLines()
+	maxW := m.logContentWidth(ShellWidth(m.width))
+	if m.logWrap && maxW > 12 {
+		ascii := m.theme.IsASCII()
+		visRow := 0
+		for _, ln := range lines {
+			clean := SanitizeText(ln, ascii)
+			segs := wrapText(clean, maxW, ascii)
+			if strings.Contains(strings.ToLower(clean), q) {
+				hitOff := 0
+				for k, seg := range segs {
+					if strings.Contains(strings.ToLower(seg), q) {
+						hitOff = k
+						break
+					}
+				}
+				m.logMatchIdx = append(m.logMatchIdx, visRow+hitOff)
+			}
+			visRow += len(segs)
+		}
+		return
+	}
+	for i, ln := range lines {
 		if strings.Contains(strings.ToLower(ln), q) {
 			m.logMatchIdx = append(m.logMatchIdx, i)
 		}
@@ -567,7 +611,9 @@ func (m *ReportModel) recomputeLogMatches() {
 func (m ReportModel) handleLogsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	lines := m.currentLogLines()
 	viewH := maxInt(4, m.bodyHeight()-CardChromeRows(m.theme))
-	maxOff := maxInt(0, len(lines)-viewH)
+	maxW := m.logContentWidth(ShellWidth(m.width))
+	totalRows := m.logVisualCount(lines, maxW)
+	maxOff := maxInt(0, totalRows-viewH)
 	key := msg.String()
 	if scrollOffset(&m.logScroll, maxOff, 12, key) {
 		return m, nil
@@ -593,6 +639,9 @@ func (m ReportModel) handleLogsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "w":
 		m.logWrap = !m.logWrap
+		m.recomputeLogMatches()
+		newTotal := m.logVisualCount(lines, maxW)
+		m.logScroll = clampScroll(m.logScroll, newTotal, viewH)
 	case "n":
 		if len(m.logMatchIdx) > 0 {
 			m.logCurMatch = (m.logCurMatch + 1) % len(m.logMatchIdx)
@@ -610,11 +659,14 @@ func (m ReportModel) handleLogsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *ReportModel) jumpToFullLogBottom() {
+	m.searching = false
+	m.searchIn.Blur()
 	if m.activeTab != tabLogs && m.query != "" {
 		m.query = ""
 		m.searchIn.SetValue("")
 		m.rebuildChangeRows()
 		m.clampAppsCursor()
+		m.syncStepScroll(m.filteredSteps())
 	}
 	m.ensureLogsLoaded()
 	m.activeTab = tabLogs
@@ -622,7 +674,8 @@ func (m *ReportModel) jumpToFullLogBottom() {
 	m.logSideScroll = 0
 	m.recomputeLogMatches()
 	viewH := maxInt(4, m.bodyHeight()-CardChromeRows(m.theme))
-	m.logScroll = maxInt(0, len(m.allLogs)-viewH)
+	totalRows := m.logVisualCount(m.allLogs, m.logContentWidth(ShellWidth(m.width)))
+	m.logScroll = maxInt(0, totalRows-viewH)
 }
 
 func (m ReportModel) openExternalPagerCmd() tea.Cmd {
@@ -666,7 +719,7 @@ func (m ReportModel) copyActiveLogsCmd() tea.Cmd {
 	if q != "" {
 		scope += " (filtered)"
 	}
-	return copyToClipboardCmd(strings.Join(lines, "\n"), fmt.Sprintf("✔ Copied %d log lines (%s)", len(lines), scope))
+	return copyToClipboardCmd(strings.Join(lines, "\n"), fmt.Sprintf("✔ Copied %s (%s)", pluralStr(len(lines), "log line", "log lines"), scope))
 }
 
 // retryTargets partitions retryable AttentionItems into primary (fail/net) and all warn+fail step IDs,

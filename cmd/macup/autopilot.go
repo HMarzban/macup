@@ -119,7 +119,7 @@ func cmdAutopilot(ctx context.Context, cfg *config.Config, store *state.Store, r
 	sudoMgr.SetInTUIAuth(ctx.Done(), failClosedInTUIAuth)
 	defer sudoMgr.SetInTUIAuth(nil, nil)
 	defer sudoMgr.Stop()
-	actions := buildAutopilotActions(ctx, cfg, store, r, brew, sudoMgr)
+	actions := buildAutopilotActions(ctx, cfg, store, r, brew, sudoMgr, theme)
 	am := ui.NewAutopilotModel(snap, theme, true, actions)
 	return runAutopilotProgram(ctx, am, os.Stderr, tea.WithAltScreen(), tea.WithMouseCellMotion())
 }
@@ -151,7 +151,7 @@ func runAutopilotProgram(ctx context.Context, am ui.AutopilotModel, stderr io.Wr
 	return 0
 }
 
-func buildAutopilotActions(ctx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv, sudoMgr *runner.SudoManager) ui.AutopilotActions {
+func buildAutopilotActions(ctx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv, sudoMgr *runner.SudoManager, themeOpt ...ui.Theme) ui.AutopilotActions {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -200,7 +200,7 @@ func buildAutopilotActions(ctx context.Context, cfg *config.Config, store *state
 			}
 			return "Triggered background Autopilot pass", nil
 		},
-		StartFlushTask: startAutopilotFlushTask(ctx, cfg, store, r, brew, sudoMgr),
+		StartFlushTask: startAutopilotFlushTask(ctx, cfg, store, r, brew, sudoMgr, themeOpt...),
 	}
 }
 

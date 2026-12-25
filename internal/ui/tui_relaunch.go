@@ -18,13 +18,16 @@ type LiveRunRequest struct {
 }
 
 // LiveAuthEvent delivers an upfront or mid-run in-TUI sudo auth prompt into phaseLive.
-// A nil Prompt dismisses any visible auth popover.
+// A nil Prompt dismisses any visible auth popover. A non-zero RunStart resets the live
+// elapsed timer after upfront auth completes.
 type LiveAuthEvent struct {
-	Prompt *AuthPromptReq
+	Prompt   *AuthPromptReq
+	RunStart time.Time
 }
 
 // LiveRunSession carries the channels and metadata of a started in-TUI live run.
 type LiveRunSession struct {
+	Theme       Theme
 	Steps       []*engine.Step
 	Selected    map[string]bool
 	Est         map[string]int
@@ -211,6 +214,9 @@ func (m TUIModel) handleLiveAuthMsg(msg liveAuthMsg) (tea.Model, tea.Cmd) {
 		m.clearLiveAuth()
 		return m, nil
 	}
+	if !msg.ev.RunStart.IsZero() {
+		m.runStart = msg.ev.RunStart
+	}
 	if msg.ev.Prompt == nil {
 		m.clearLiveAuth()
 		return m, waitLiveAuthSeq(m.runSeq, m.authEvents)
@@ -237,10 +243,17 @@ func (m TUIModel) handleLiveAuthKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		submitted, cancelled := m.liveAuthPW.HandleKey(msg)
 		if submitted {
+			if m.liveAuthPW.Len() == 0 {
+				next := *m.liveAuth
+				next.HintText = "Enter password first"
+				m.liveAuth = &next
+				return m, nil
+			}
 			pw := m.liveAuthPW.TakeAndClear()
 			next := *m.liveAuth
 			next.Mode = AuthVerifying
 			next.ErrorText = ""
+			next.HintText = ""
 			m.liveAuth = &next
 			m.sendLiveAuthResp(AuthResponse{Password: pw})
 			return m, nil
@@ -252,6 +265,11 @@ func (m TUIModel) handleLiveAuthKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, m.cancelOrQuit()
 			}
 			return m, nil
+		}
+		if m.liveAuthPW.Len() > 0 && m.liveAuth.HintText != "" {
+			next := *m.liveAuth
+			next.HintText = ""
+			m.liveAuth = &next
 		}
 		return m, nil
 	}
@@ -284,22 +302,22 @@ func (m TUIModel) handleLiveAuthMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	id, _ := rect.HitTest(relX, msg.Y)
 	switch id {
 	case "auth:cancel":
-		m.clearLiveAuth()
-		m.sendLiveAuthResp(AuthResponse{Cancelled: true})
+		return m.handleLiveAuthKey(tea.KeyMsg{Type: tea.KeyEsc})
 	case "auth:submit":
-		if m.liveAuth.Mode == AuthPassword {
-			if m.liveAuthPW == nil {
-				m.liveAuthPW = NewPasswordBuf()
-			}
-			pw := m.liveAuthPW.TakeAndClear()
-			next := *m.liveAuth
-			next.Mode = AuthVerifying
-			next.ErrorText = ""
-			m.liveAuth = &next
-			m.sendLiveAuthResp(AuthResponse{Password: pw})
-		}
+		return m.handleLiveAuthKey(tea.KeyMsg{Type: tea.KeyEnter})
 	}
 	return m, nil
+}
+
+func formatRunStartErrToast(err error) string {
+	if err == nil {
+		return "Couldn't start run"
+	}
+	msg := strings.TrimSpace(strings.TrimPrefix(err.Error(), "macup lock contention: "))
+	if msg == "" {
+		return "Couldn't start run"
+	}
+	return msg
 }
 
 func (m TUIModel) updateReportPhase(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -312,17 +330,15 @@ func (m TUIModel) updateReportPhase(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if sm.Seq != 0 && sm.Seq != m.runSeq {
 			return m, nil
 		}
-		errTxt := "Couldn't start run"
-		if sm.Err != nil {
-			errTxt = sm.Err.Error()
-		}
-		return m, m.report.setToast(errTxt, true)
+		return m, m.report.setToast(formatRunStartErrToast(sm.Err), true)
 	case seqEngineEventMsg, engineEventMsg, RunReadyMsg, liveAuthMsg:
 		return m, nil
 	}
 
 	rm, cmd := m.report.Update(msg)
 	m.report = rm.(ReportModel)
+	m.theme = m.report.theme
+	syncLiveSpinner(&m.spinner, m.theme)
 	m.runRec = m.report.Record()
 	if reqMode := m.report.RelaunchMode(); reqMode != RelaunchNone && m.startRun != nil {
 		m.report.relaunch = RelaunchNone
@@ -446,7 +462,7 @@ func (m TUIModel) launchLiveRun(req LiveRunRequest) (tea.Model, tea.Cmd) {
 			m.pickerFromReport = false
 			m.phase = phaseReport
 			m.syncReportWindowSize()
-			return m, m.report.setToast(err.Error(), true)
+			return m, m.report.setToast(formatRunStartErrToast(err), true)
 		}
 		m.startErr = err
 		m.quitting = true
@@ -472,6 +488,10 @@ func (m *TUIModel) applyLiveSession(sess *LiveRunSession) {
 	m.netOfflineSince = time.Time{}
 	m.netReconnectedAt = time.Time{}
 
+	if sess.Theme.Icons.StatusOK != "" {
+		m.theme = sess.Theme
+		syncLiveSpinner(&m.spinner, m.theme)
+	}
 	m.events = sess.Events
 	m.readyCh = sess.ReadyCh
 	m.cancel = sess.Cancel
@@ -529,11 +549,8 @@ func (m TUIModel) handleRunStartFailed(msg RunStartFailedMsg) (tea.Model, tea.Cm
 	m.clearLiveAuth()
 	if m.hasReport {
 		m.phase = phaseReport
-		errTxt := "Couldn't start run"
-		if msg.Err != nil {
-			errTxt = msg.Err.Error()
-		}
-		return m, m.report.setToast(errTxt, true)
+		m.syncReportWindowSize()
+		return m, m.report.setToast(formatRunStartErrToast(msg.Err), true)
 	}
 	m.startErr = msg.Err
 	m.quitting = true

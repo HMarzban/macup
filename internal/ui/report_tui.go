@@ -492,12 +492,15 @@ func (m *ReportModel) ensureLogsLoaded() {
 }
 
 func (m *ReportModel) switchTab(t reportTab) tea.Cmd {
+	m.searching = false
+	m.searchIn.Blur()
 	if m.activeTab != t && m.query != "" {
 		m.query = ""
 		m.searchIn.SetValue("")
 		m.rebuildChangeRows()
 		m.recomputeLogMatches()
 		m.clampAppsCursor()
+		m.syncStepScroll(m.filteredSteps())
 	}
 	m.activeTab = t
 	switch t {
@@ -520,19 +523,33 @@ func (m ReportModel) bodyHeight() int {
 }
 
 func (m *ReportModel) jumpToStepLogs(stepID string) {
+	m.searching = false
+	m.searchIn.Blur()
+	if m.query != "" {
+		m.query = ""
+		m.searchIn.SetValue("")
+		m.rebuildChangeRows()
+		m.clampAppsCursor()
+		m.syncStepScroll(m.filteredSteps())
+	}
 	m.ensureLogsLoaded()
 	m.activeTab = tabLogs
 	m.logScroll = 0
+	found := false
 	for i, id := range m.logStepList {
 		if id == stepID {
 			m.logStepIdx = i
 			viewH := maxInt(4, m.bodyHeight()-CardChromeRows(m.theme))
 			m.logSideScroll = clampScroll(keepCursorVisible(i, m.logSideScroll, viewH), len(m.logStepList), viewH)
-			return
+			found = true
+			break
 		}
 	}
-	m.logStepIdx = 0
-	m.logSideScroll = 0
+	if !found {
+		m.logStepIdx = 0
+		m.logSideScroll = 0
+	}
+	m.recomputeLogMatches()
 }
 
 func (m *ReportModel) setToast(text string, warn bool) tea.Cmd {
@@ -588,6 +605,9 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.activeTab == tabSteps {
 			m.syncStepScroll(m.filteredSteps())
 		}
+		if m.activeTab == tabLogs && m.logWrap {
+			m.recomputeLogMatches()
+		}
 		// Terminal can retain the previous right pane in the new margin.
 		if m.width > 0 && m.width < oldWidth {
 			return m, tea.ClearScreen
@@ -604,6 +624,10 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case toastMsg:
+		if m.taskModal != nil {
+			m.taskModal.setCopyFeedback(strings.TrimPrefix(msg.text, "✔ "), msg.warn)
+			return m, nil
+		}
 		return m, m.setToast(msg.text, msg.warn)
 
 	case appsLoadedMsg:
@@ -696,23 +720,29 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		if m.searching {
 			switch msg.String() {
-			case "esc":
+			case "esc", "ctrl+c":
 				m.searching = false
+				m.searchIn.Blur()
 				m.query = ""
 				m.searchIn.SetValue("")
 				m.rebuildChangeRows()
 				m.recomputeLogMatches()
 				m.clampAppsCursor()
+				m.syncStepScroll(m.filteredSteps())
 				return m, nil
 			case "enter":
 				m.searching = false
+				m.searchIn.Blur()
 				m.query = m.searchIn.Value()
 				m.rebuildChangeRows()
 				m.recomputeLogMatches()
 				m.clampAppsCursor()
+				m.syncStepScroll(m.filteredSteps())
 				if m.activeTab == tabLogs && len(m.logMatchIdx) > 0 {
 					m.logCurMatch = 0
-					m.logScroll = m.logMatchIdx[0]
+					viewH := maxInt(4, m.bodyHeight()-CardChromeRows(m.theme))
+					totalRows := m.logVisualCount(m.currentLogLines(), m.logContentWidth(ShellWidth(m.width)))
+					m.logScroll = minInt(maxInt(0, totalRows-viewH), m.logMatchIdx[0])
 				}
 				return m, nil
 			default:
@@ -722,6 +752,7 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.rebuildChangeRows()
 				m.recomputeLogMatches()
 				m.clampAppsCursor()
+				m.syncStepScroll(m.filteredSteps())
 				return m, cmd
 			}
 		}

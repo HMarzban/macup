@@ -172,6 +172,12 @@ func (p *taskEventPump) SetUninterruptible(v bool) {
 }
 
 func (p *taskEventPump) SetProgress(phase ui.TaskPhase, idx, total int, label, status string) {
+	if label != "" {
+		label = strings.TrimSpace(runner.RedactSecrets(ui.SanitizeText(label, p.ascii)))
+	}
+	if status != "" {
+		status = strings.TrimSpace(runner.RedactSecrets(ui.SanitizeText(status, p.ascii)))
+	}
 	p.mu.Lock()
 	if phase != "" {
 		p.phase = phase
@@ -492,9 +498,13 @@ func startReportTask(base execActionBase, allSteps []*engine.Step, theme ui.Them
 
 // startAutopilotFlushTask returns the AutopilotActions.StartFlushTask callback so
 // standalone `macup autopilot` [U] flushes cached updates inside modalTask.
-func startAutopilotFlushTask(hostCtx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv, sudoMgr *runner.SudoManager) func(context.Context) (*ui.TaskHandle, error) {
+func startAutopilotFlushTask(hostCtx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv, sudoMgr *runner.SudoManager, themeOpt ...ui.Theme) func(context.Context) (*ui.TaskHandle, error) {
+	theme := ui.NewTheme(ui.ModeASCII)
+	if len(themeOpt) > 0 && themeOpt[0].Icons.StatusOK != "" {
+		theme = themeOpt[0]
+	}
 	base := execActionBase{cfg: cfg, store: store, execRunner: r, brew: brew, sudoMgr: sudoMgr}
-	starter := startReportTask(base, nil, ui.NewTheme(ui.ModeASCII))
+	starter := startReportTask(base, nil, theme)
 	return wrapFlushStarterWithHostCtx(hostCtx, func(ctx context.Context) (*ui.TaskHandle, error) {
 		targets := collectCachedTargetsFromStore(store, brew)
 		if len(targets) == 0 {
@@ -625,7 +635,12 @@ func runTaskRetry(
 	if req.DryRun {
 		actionLbl = "Re-checking " + strings.Join(req.StepIDs, ", ") + " (dry-run)"
 	}
-	pump.SetProgress(ui.PhaseFetch, 1, max(1, len(req.StepIDs)), strings.Join(req.StepIDs, ", "), actionLbl)
+	totalSteps := max(1, len(req.StepIDs))
+	stepNames := make(map[string]string, len(steps))
+	for _, st := range steps {
+		stepNames[st.ID] = fallbackStr(st.ShortName, st.ID)
+	}
+	pump.SetProgress(ui.PhaseFetch, 1, totalSteps, strings.Join(req.StepIDs, ", "), actionLbl)
 	pump.PushLine("==> " + actionLbl)
 
 	shared := engine.NewSharedState()
@@ -638,8 +653,34 @@ func runTaskRetry(
 	go func() {
 		defer close(evDone)
 		var netPrint plainNetPrinter
+		startedSteps := 0
+		doneSteps := 0
 		for ev := range events {
 			switch ev.Kind {
+			case engine.EventStepStart:
+				if !sel[ev.StepID] {
+					continue
+				}
+				startedSteps++
+				idx := min(startedSteps, totalSteps)
+				lbl := fallbackStr(stepNames[ev.StepID], ev.StepID)
+				verb := "Retrying "
+				if req.DryRun {
+					verb = "Re-checking "
+				}
+				pump.SetProgress(ui.PhaseFetch, idx, totalSteps, lbl, verb+lbl)
+			case engine.EventStepDone:
+				if !sel[ev.StepID] {
+					continue
+				}
+				doneSteps++
+				idx := min(max(doneSteps, startedSteps), totalSteps)
+				lbl := fallbackStr(stepNames[ev.StepID], ev.StepID)
+				stTxt := "done"
+				if ev.Record != nil {
+					stTxt = fallbackStr(ev.Record.Summary, string(ev.Record.Status))
+				}
+				pump.SetProgress(ui.PhaseVerify, idx, totalSteps, lbl, lbl+": "+stTxt)
 			case engine.EventStepLog:
 				pump.PushLine(ev.LogLine)
 			case engine.EventStepActivity:
@@ -709,15 +750,19 @@ func runTaskRetry(
 
 	anyFail := false
 	for _, st := range rec.Steps {
-		if sel[st.ID] {
-			rres.Records = append(rres.Records, st)
-			if st.Status == state.StatusFail {
-				anyFail = true
-			}
-			lbl := fallbackStr(st.ShortName, st.ID)
-			sum := ui.SanitizeText(fallbackStr(st.Summary, string(st.Status)), theme.IsASCII())
-			pump.PushLine(fmt.Sprintf("%s: %s (%s)", lbl, sum, ui.FormatDur(st.DurationSec)))
+		if !sel[st.ID] {
+			continue
 		}
+		if ctx.Err() != nil && isCancelledStepRecord(st) {
+			continue
+		}
+		rres.Records = append(rres.Records, st)
+		if st.Status == state.StatusFail {
+			anyFail = true
+		}
+		lbl := fallbackStr(st.ShortName, st.ID)
+		sum := ui.SanitizeText(fallbackStr(st.Summary, string(st.Status)), theme.IsASCII())
+		pump.PushLine(fmt.Sprintf("%s: %s (%s)", lbl, sum, ui.FormatDur(st.DurationSec)))
 	}
 	if ctx.Err() != nil {
 		rres.Err = ctx.Err()
@@ -731,6 +776,19 @@ func runTaskRetry(
 	}
 	out.Summary = "Retried " + strings.Join(req.StepIDs, ", ")
 	return out, ui.PhaseDone
+}
+
+func isCancelledStepRecord(st state.StepRecord) bool {
+	if st.Status == state.StatusPending {
+		return true
+	}
+	if st.Status == state.StatusSkip && (st.Summary == "cancelled" || st.Summary == "not selected") {
+		return true
+	}
+	if st.Status == state.StatusFail && strings.HasPrefix(st.Summary, "interrupted") {
+		return true
+	}
+	return false
 }
 
 // reconcilePendingPackages removes upgraded/migrated/adopted packages directly from

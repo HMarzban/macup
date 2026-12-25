@@ -78,7 +78,15 @@ func (m *ReportModel) applySnoozeRule(key, label string, until time.Time, ignore
 	if ignoreVer != "" {
 		return m.setToast(fmt.Sprintf("Snoozed %s until next version (ignoring %s)", label, ignoreVer), false)
 	}
-	return m.setToast(fmt.Sprintf("Snoozed %s for 7 days (press [Z] on Attention to review)", label), false)
+	days := int((time.Until(until) + 12*time.Hour) / (24 * time.Hour))
+	if days < 1 {
+		days = 1
+	}
+	msg := fmt.Sprintf("Snoozed %s for %s", label, pluralStr(days, "day", "days"))
+	if m.activeTab != tabAttention {
+		msg += " (press [Z] on Attention to review)"
+	}
+	return m.setToast(msg, false)
 }
 
 func (m ReportModel) snoozeKeys(kind, name string) []string {
@@ -180,9 +188,9 @@ func (m *ReportModel) startUnifiedPinPrompt(kind, group, name string) tea.Cmd {
 	desc := "formula (brew pin)"
 	switch kind {
 	case "cask":
-		desc = "cask (toggle ignore_casks)"
+		desc = "cask (skip cask in future runs)"
 	case "app":
-		desc = "app (toggle ignore_apps)"
+		desc = "app (ignore app in audits)"
 	}
 	m.confirm = confirmState{
 		kind:     confirmPin,
@@ -341,6 +349,86 @@ func (m ReportModel) isRollbackQuarantined(r *state.RollbackRecord) (state.Quara
 	return state.QuarantineEntry{}, false
 }
 
+func stripQuarantineTag(tags []state.RiskTag) []state.RiskTag {
+	if len(tags) == 0 {
+		return tags
+	}
+	var out []state.RiskTag
+	for _, tg := range tags {
+		if tg != state.TagQuarantined {
+			out = append(out, tg)
+		}
+	}
+	return out
+}
+
+func keyMatchesQuarantine(qKey string, keys []string) bool {
+	for _, k := range keys {
+		if strings.EqualFold(k, qKey) {
+			return true
+		}
+	}
+	return false
+}
+
+// clearQuarantineInMemory strips quarantine markers from rollback, autopilot, run-record
+// DeferredCasks, and AttentionItems in memory and recomputes unresolved rollups.
+func (m *ReportModel) clearQuarantineInMemory(qKey string) {
+	if strings.TrimSpace(qKey) == "" {
+		return
+	}
+	if m.actions.LoadRollbacks != nil {
+		m.rollbackList, m.rollbackQuar = m.actions.LoadRollbacks()
+	}
+	if len(m.rollbackQuar) > 0 {
+		var kept []state.QuarantineEntry
+		for _, q := range m.rollbackQuar {
+			if !strings.EqualFold(q.Key, qKey) {
+				kept = append(kept, q)
+			}
+		}
+		m.rollbackQuar = kept
+	}
+	if m.autopilotSnap != nil {
+		var kept []state.QuarantineEntry
+		for _, q := range m.autopilotSnap.Quarantined {
+			if !strings.EqualFold(q.Key, qKey) {
+				kept = append(kept, q)
+			}
+		}
+		m.autopilotSnap.Quarantined = kept
+	}
+	if m.rec != nil {
+		for si := range m.rec.Steps {
+			for di := range m.rec.Steps[si].DeferredCasks {
+				dc := &m.rec.Steps[si].DeferredCasks[di]
+				pkgKind := dc.EffectiveKind()
+				keys := append([]string{state.RuleKey(pkgKind, dc.Cask)}, triage.CanonicalRuleKeys(pkgKind, dc.Cask, dc.AppName)...)
+				if keyMatchesQuarantine(qKey, keys) {
+					dc.RiskTags = stripQuarantineTag(dc.RiskTags)
+				}
+			}
+		}
+	}
+	for i := range m.digest.AttentionItems {
+		it := &m.digest.AttentionItems[i]
+		var keys []string
+		if it.RuleKey != "" {
+			keys = append(keys, it.RuleKey)
+		}
+		if it.Kind == AttnSparkle {
+			keys = append(keys, triage.CanonicalRuleKeys(triage.KindApp, it.AppName, it.HomebrewCask)...)
+		} else if it.PackageKind != "" && it.PackageName != "" {
+			keys = append(keys, triage.CanonicalRuleKeys(it.PackageKind, it.PackageName, it.HomebrewCask)...)
+		}
+		if keyMatchesQuarantine(qKey, keys) {
+			it.Quarantined = false
+			it.RiskTags = stripQuarantineTag(it.RiskTags)
+		}
+	}
+	m.recomputeUnresolved()
+}
+
 func (m ReportModel) handleRollbackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	recs := m.filteredRollbacks()
 	key := msg.String()
@@ -391,9 +479,7 @@ func (m ReportModel) handleRollbackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if err := m.actions.ClearQuarantine(qKey); err != nil {
 				return m, m.setToast("Un-quarantine failed: "+err.Error(), true)
 			}
-			if m.actions.LoadRollbacks != nil {
-				m.rollbackList, m.rollbackQuar = m.actions.LoadRollbacks()
-			}
+			m.clearQuarantineInMemory(qKey)
 			return m, m.setToast("Cleared quarantine for "+rec.Name, false)
 		}
 	}
@@ -419,7 +505,7 @@ func (m ReportModel) renderRollbackOverlay(w, bodyH int) string {
 		lines = append(lines,
 			"",
 			"  "+t.Dim.Render("No reversible rollback snapshots available."),
-			"  "+t.Subtle.Render(ClipRunes("Covers Homebrew formulae (Cellar) & pure-.app casks (APFS CoW) for 7d.", iw-2, ascii)),
+			"  "+t.Subtle.Render(ClipRunes("Covers Homebrew formulae (Cellar) & pure-.app casks (APFS snapshot) for 7d.", iw-2, ascii)),
 			"  "+t.Subtle.Render(ClipRunes("Language & toolchain ecosystems self-manage their own versions.", iw-2, ascii)),
 		)
 	} else {
@@ -427,7 +513,7 @@ func (m ReportModel) renderRollbackOverlay(w, bodyH int) string {
 		if narrow {
 			lines = append(lines, t.Subtle.Render("    PACKAGE             VERSION                 AGE    STATUS"))
 		} else {
-			lines = append(lines, t.Subtle.Render("    PACKAGE            VERSION              MECHANISM          AGE   STATUS"))
+			lines = append(lines, t.Subtle.Render("    PACKAGE           VERSION             MECHANISM             AGE    STATUS"))
 		}
 		lines = append(lines, RenderHairline(t, iw))
 		var rows []string
@@ -435,7 +521,7 @@ func (m ReportModel) renderRollbackOverlay(w, bodyH int) string {
 			sel := i == m.rollbackCur
 			mech := "formula · Cellar"
 			if r.Kind == "cask" {
-				mech = "cask · APFS CoW"
+				mech = "cask · APFS snapshot"
 			}
 			age := HumanAge(time.Since(r.Timestamp))
 			ver := fmt.Sprintf("%s -> %s", r.NewVer, r.OldVer)
@@ -468,9 +554,9 @@ func (m ReportModel) renderRollbackOverlay(w, bodyH int) string {
 				)
 			} else {
 				core = fmt.Sprintf("%s  %s  %s  %s  %s",
-					t.Bold.Render(PadRightRunes(SanitizeText(r.Name, ascii), 17, ascii)),
-					ColorizeArrows(PadRightRunes(SanitizeText(ver, ascii), 19, ascii), t, t.Dim),
-					t.Dim.Render(PadRightRunes(SanitizeText(mech, ascii), 17, ascii)),
+					t.Bold.Render(PadRightRunes(SanitizeText(r.Name, ascii), 16, ascii)),
+					ColorizeArrows(PadRightRunes(SanitizeText(ver, ascii), 18, ascii), t, t.Dim),
+					t.Dim.Render(PadRightRunes(SanitizeText(mech, ascii), 20, ascii)),
 					t.Subtle.Render(PadRightRunes(age, 5, ascii)),
 					stDisp,
 				)
@@ -488,12 +574,13 @@ func (m ReportModel) renderRollbackOverlay(w, bodyH int) string {
 
 	if len(m.rollbackQuar) > 0 {
 		lines = append(lines, RenderHairline(t, iw))
-		lines = append(lines, t.Yellow.Render(fmt.Sprintf("  %d quarantined package(s) — select and press [u] to clear quarantine", len(m.rollbackQuar))))
+		lines = append(lines, t.Yellow.Render(fmt.Sprintf("  %s — select and press [u] to clear quarantine", pluralStr(len(m.rollbackQuar), "quarantined package", "quarantined packages"))))
 	}
 
-	meta := fmt.Sprintf("%d snapshots", len(recs))
+	snapCount := pluralStr(len(recs), "snapshot", "snapshots")
+	meta := snapCount
 	if m.rollbackFilter != "" {
-		meta = fmt.Sprintf("filter:%s · %d snapshots ([a] all)", m.rollbackFilter, len(recs))
+		meta = fmt.Sprintf("filter:%s · %s ([a] all)", m.rollbackFilter, snapCount)
 	}
 	if len(recs) > maxInt(3, viewH-2) {
 		listRows := maxInt(3, viewH-2)
