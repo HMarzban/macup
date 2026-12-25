@@ -216,29 +216,40 @@ func FitKeyHints(hints []string, maxW int, asciiOpt ...bool) string {
 			}
 		}
 	}
-	sep := "   "
-	if maxW < 70 {
-		sep = "  "
-	}
-	var out strings.Builder
-	curW := 0
-	for i, h := range hints {
-		hw := lipgloss.Width(h)
-		need := hw
-		if i > 0 {
-			need += len(sep)
-		}
-		if curW+need > maxW {
-			if i == 0 {
-				return TruncateStyled(h, maxW, ascii)
+	fit := func(sep string) (string, int) {
+		var out strings.Builder
+		curW := 0
+		count := 0
+		for i, h := range hints {
+			hw := lipgloss.Width(h)
+			need := hw
+			if i > 0 {
+				need += len(sep)
 			}
-			break
+			if curW+need > maxW {
+				if i == 0 {
+					return TruncateStyled(h, maxW, ascii), 1
+				}
+				break
+			}
+			if i > 0 {
+				out.WriteString(sep)
+			}
+			out.WriteString(h)
+			curW += need
+			count++
 		}
-		if i > 0 {
-			out.WriteString(sep)
-		}
-		out.WriteString(h)
-		curW += need
+		return out.String(), count
 	}
-	return out.String()
+	if maxW < 70 {
+		s, _ := fit("  ")
+		return s
+	}
+	s3, n3 := fit("   ")
+	if n3 < len(hints) {
+		if s2, n2 := fit("  "); n2 > n3 {
+			return s2
+		}
+	}
+	return s3
 }

@@ -420,10 +420,17 @@ func TestPolishTab6Footer118ColsAndTab7DiffEscClickAndFooter(t *testing.T) {
 			},
 		})
 		rm.activeTab = tabApps
-		foot := ansi.Strip(rm.renderBaseBottomBar(118))
-		for _, tok := range []string{"approve", "select", "notes", "filter", "search", "reveal", "rescan"} {
-			if !strings.Contains(foot, tok) {
-				t.Errorf("[%s] Tab 6 footer at 118 cols dropped %q: %s", tc.name, tok, foot)
+		for _, w := range []int{118, ShellWidth(118)} {
+			foot := ansi.Strip(rm.renderBaseBottomBar(w))
+			for _, tok := range []string{"approve", "select", "notes", "filter", "search", "reveal", "rescan"} {
+				if !strings.Contains(foot, tok) {
+					t.Errorf("[%s] Tab 6 footer at w=%d dropped %q: %s", tc.name, w, tok, foot)
+				}
+			}
+			for _, ln := range strings.Split(foot, "\n") {
+				if lw := lipgloss.Width(ln); lw > w {
+					t.Errorf("[%s] Tab 6 footer line at w=%d overflowed (%d): %q", tc.name, w, lw, ln)
+				}
 			}
 		}
 	}

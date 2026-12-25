@@ -354,6 +354,48 @@ func TestPolishAutopilotLayoutWarnToastRunNowApplyAndCopyFeedback(t *testing.T) 
 	if strings.Contains(strings.ToLower(ov80), "flush") {
 		t.Fatalf("unexpected 'flush' label in Autopilot overlay:\n%s", ov80)
 	}
+	// 80x24 regression (w=76, bodyH=16) with 6 guards & cadence: strictly <= 16 lines with intact bottom border.
+	snap6 := snap
+	snap6.NextRun = "14:30"
+	snap6.LastRun = "12m ago"
+	snap6.Staged = nil
+	snap6.Guards = append(append([]GuardRow(nil), snap.Guards...),
+		GuardRow{ID: "disk", Label: "Disk free", Value: "120 GB", OK: true},
+		GuardRow{ID: "load", Label: "System load", Value: "1.2", OK: true},
+	)
+	for _, tc := range []struct {
+		name  string
+		theme Theme
+		wantB string
+	}{
+		{"color", theme, "╰"},
+		{"ascii", NewTheme(ModeASCII), "+"},
+	} {
+		ov76 := stripANSI(NewAutopilotModel(snap6, tc.theme, false, AutopilotActions{}).RenderOverlay(76, 16))
+		rawLines := strings.Split(ov76, "\n")
+		if len(rawLines) > 16 {
+			t.Fatalf("[%s] Autopilot 80x24 overlay rendered %d lines (> 16):\n%s", tc.name, len(rawLines), ov76)
+		}
+		trimmedLines := strings.Split(strings.TrimRight(ov76, "\n"), "\n")
+		last := trimmedLines[len(trimmedLines)-1]
+		if !strings.Contains(last, tc.wantB) {
+			t.Fatalf("[%s] Autopilot 80x24 overlay missing bottom border %q on final line %q:\n%s", tc.name, tc.wantB, last, ov76)
+		}
+		if !strings.Contains(ov76, "Rollback:") {
+			t.Fatalf("[%s] Autopilot 80x24 overlay dropped Rollback scope note:\n%s", tc.name, ov76)
+		}
+	}
+	// Even with 3 staged + rollback + standalone status at 76x16, bottom border and Rollback stay intact.
+	snapFull := snap6
+	snapFull.Staged = snap.Staged
+	snapFull.Rollbacks = []*state.RollbackRecord{{Kind: "cask", Name: "cursor", Status: "rolled_back"}}
+	amFull := NewAutopilotModel(snapFull, theme, true, AutopilotActions{})
+	amFull.setStatus("Autopilot paused", false)
+	ovFull := stripANSI(amFull.RenderOverlay(76, 16))
+	fullLines := strings.Split(ovFull, "\n")
+	if len(fullLines) > 16 || !strings.Contains(fullLines[len(fullLines)-1], "╰") || !strings.Contains(ovFull, "Rollback:") {
+		t.Fatalf("full Autopilot 80x24 overlay clipped (lines=%d):\n%s", len(fullLines), ovFull)
+	}
 
 	// 2. Suppress duplicate in-card status when !standalone, propagate statusWarn to Report toast,
 	//    gate [r] run now on RunNow != nil, and Ctrl+C quits cleanly.
@@ -406,10 +448,10 @@ func TestPolishAutopilotLayoutWarnToastRunNowApplyAndCopyFeedback(t *testing.T) 
 	if sa.taskModal == nil || sa.taskModal.req.Title != "Apply Cached Updates" {
 		t.Fatalf("expected task title 'Apply Cached Updates', got %#v", sa.taskModal)
 	}
-	mod, _ = sa.Update(toastMsg{text: "Copied error details", warn: false})
+	mod, _ = sa.Update(toastMsg{text: "✔ Copied error details", warn: false})
 	sa = mod.(AutopilotModel)
 	if sa.taskModal.copyNotice != "Copied error details" || sa.taskModal.copyWarn {
-		t.Fatalf("expected toastMsg routed to taskModal.setCopyFeedback, got notice=%q warn=%v", sa.taskModal.copyNotice, sa.taskModal.copyWarn)
+		t.Fatalf("expected toastMsg routed to taskModal.setCopyFeedback without checkmark prefix, got notice=%q warn=%v", sa.taskModal.copyNotice, sa.taskModal.copyWarn)
 	}
 	mod, _ = sa.Update(taskEventMsg{
 		taskID: sa.taskModal.id,

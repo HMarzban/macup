@@ -333,7 +333,7 @@ func (a AutopilotModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if a.taskModal != nil {
 		switch msg := msg.(type) {
 		case toastMsg:
-			a.taskModal.setCopyFeedback(msg.text, msg.warn)
+			a.taskModal.setCopyFeedback(strings.TrimPrefix(msg.text, "✔ "), msg.warn)
 			return a, nil
 		case taskSpinTickMsg:
 			if msg.taskID == a.taskModal.id && a.taskModal.done == nil {
@@ -526,6 +526,7 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 		statusPill = t.RenderPill("PAUSED", t.PillWarn)
 	}
 	lines = append(lines, FitLineLeftRight(strings.Join(modeSegs, " "), statusPill, iw))
+	modeDescIdx := len(lines)
 	lines = append(lines, t.Dim.Render(ClipRunes(SanitizeText(autopilotModeDesc(a.snap.Mode), ascii), iw, ascii)))
 
 	// Cadence & schedule telemetry line (fit cleanly within iw with zero mid-word clipping on 78-col)
@@ -560,11 +561,14 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 			}
 		}
 	}
+	schedIdx := -1
 	if len(schedBits) > 0 {
+		schedIdx = len(lines)
 		lines = append(lines, t.Subtle.Render(ClipRunes(SanitizeText(strings.Join(schedBits, sep), ascii), iw, ascii)))
 	}
 
 	// 2. Live macOS Guard Matrix (2x3 when mw >= 72, 1-col when < 72)
+	guardHairIdx := len(lines)
 	lines = append(lines, RenderHairline(t, iw))
 	guardPill := t.RenderPill("ALL GUARDS CLEAR", t.PillSoftOK)
 	if !a.snap.GuardsClear && a.snap.GuardReason != "" {
@@ -617,6 +621,7 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 	}
 
 	// 3. Staged Queue, Rollbacks & Rules Summary
+	stagedHairIdx := len(lines)
 	lines = append(lines, RenderHairline(t, iw))
 	stagedHdr := IconPrefix(ic.Cached, "STAGED QUEUE & RULES")
 	stagedRight := t.Subtle.Render(fmt.Sprintf("%d staged", len(a.snap.Staged)))
@@ -679,13 +684,40 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 	lines = append(lines, "  "+t.Subtle.Render(ClipRunes(SanitizeText(ruleLine, ascii), iw-2, ascii)))
 	lines = append(lines, "  "+t.Subtle.Render(ClipRunes(SanitizeText("Rollback: "+rollbackScopeNote, ascii), iw-2, ascii)))
 
+	statusHairIdx := -1
 	if a.standalone && a.statusMsg != "" {
+		statusHairIdx = len(lines)
 		lines = append(lines, RenderHairline(t, iw))
 		sty := t.GreenBold
 		if a.statusWarn {
 			sty = t.YellowB
 		}
 		lines = append(lines, sty.Render(ClipRunes(SanitizeText(a.statusMsg, ascii), iw, ascii)))
+	}
+
+	// On compact viewports (80x24 -> bodyH <= 16), drop non-essential dividers and secondary
+	// copy before RenderTitledCard so the Rollback scope note and bottom border never clip.
+	if bodyH <= 16 {
+		maxBody := maxInt(1, bodyH-CardChromeRows(t))
+		dropAt := func(idx int) {
+			if idx < 0 || idx >= len(lines) || len(lines) <= maxBody {
+				return
+			}
+			lines = append(lines[:idx], lines[idx+1:]...)
+			for _, p := range []*int{&modeDescIdx, &schedIdx, &guardHairIdx, &stagedHairIdx, &statusHairIdx} {
+				if *p > idx {
+					*p--
+				} else if *p == idx {
+					*p = -1
+				}
+			}
+		}
+		for _, idxPtr := range []*int{&guardHairIdx, &statusHairIdx, &stagedHairIdx, &modeDescIdx, &schedIdx} {
+			if len(lines) <= maxBody {
+				break
+			}
+			dropAt(*idxPtr)
+		}
 	}
 
 	bdrS, bdrC := t.BorderFocus, t.BorderFocusC
