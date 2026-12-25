@@ -786,3 +786,115 @@ func TestAutopilotProgramDrainsActiveTaskBeforeExit(t *testing.T) {
 		t.Fatal("runAutopilotProgram returned BEFORE activeTask.Done closed!")
 	}
 }
+
+func TestTUIHostAuditRegressionsMultiRunInterruptAndAuthExit(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Default()
+	cfg.StateDir = filepath.Join(tmp, "state")
+	cfg.LogDir = filepath.Join(tmp, "logs")
+	cfg.PAMDir = filepath.Join(tmp, "pam")
+	cfg.AutoSnapshot = false
+	cfg.Notify = false
+	if err := os.MkdirAll(cfg.PAMDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store := state.NewStore(cfg.StateDir, cfg.LogDir, cfg.RunsKeep, cfg.LogsKeep)
+	theme := ui.NewTheme(ui.ModeASCII)
+
+	// Fake sudo: always cold, emits sentinel and blocks reading stdin until EOF.
+	fakeSudo := filepath.Join(tmp, "fake-sudo")
+	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"-n\" ]; then exit 1; fi\nprintf \"%s\\n\" >&2\nIFS= read -r _ || exit 1\nexit 1\n", runner.SudoAuthSentinel)
+	if err := os.WriteFile(fakeSudo, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. BLOCKER #3 + #1: Exiting prog.Run() during upfront live auth must cancel runCtx BEFORE closeTUI,
+	// never invoke executeEngine after exit, keep h.reportSudoMgr.InTUIMode()==true, and return 130.
+	t.Run("exit_during_upfront_auth_never_launches_engine_and_report_sudo_in_tui", func(t *testing.T) {
+		var engCalls atomic.Int32
+		var reportSudoInTUI bool
+		h := newUnifiedTUIHost(cfg, store, runner.NewExecRunner(nil), nil, unifiedTUIOptions{
+			Fl: cliFlags{subcmd: "run"}, Mode: ui.ModeASCII, Theme: theme, Host: "m", MacOS: "15.4",
+		})
+		var outBuf, errBuf bytes.Buffer
+		h.stdout, h.stderr, h.isTTY = &outBuf, &errBuf, func() bool { return false }
+		h.loadConfig = func() (*config.Config, error) { return cfg, nil }
+		h.newSudoManager = func(p string, r, tid, a bool) *runner.SudoManager {
+			sm := runner.NewSudoManager(p, r, tid, a)
+			sm.SetExecPathForTesting(fakeSudo)
+			return sm
+		}
+		h.buildSteps = func(_ context.Context, _ *config.Config, _ runner.Runner, _ *providers.BrewEnv) ([]*engine.Step, []providers.ProviderInfo) {
+			return []*engine.Step{{ID: "brew-upgrade", ShortName: "Homebrew", NeedsSudo: true, Lane: state.LaneBrew}}, nil
+		}
+		h.executeEngine = func(_ context.Context, _ engine.Options) *state.RunRecord {
+			engCalls.Add(1)
+			return &state.RunRecord{Version: "6.4.0", Result: "ok"}
+		}
+		h.runProgram = func(_ context.Context, m ui.TUIModel, _ ...tea.ProgramOption) (tea.Model, error) {
+			reportSudoInTUI = h.reportSudoMgr != nil && h.reportSudoMgr.InTUIMode()
+			// Wait briefly for startRun goroutine to enter upfront auth before exiting TUI.
+			time.Sleep(40 * time.Millisecond)
+			return m, nil
+		}
+		if code := h.run(context.Background()); code != 130 {
+			t.Fatalf("exit during upfront auth = %d, want 130", code)
+		}
+		if !reportSudoInTUI {
+			t.Fatal("expected h.reportSudoMgr.InTUIMode() == true during TUI session")
+		}
+		if engCalls.Load() != 0 {
+			t.Fatalf("executeEngine called %d times after TUI exited during upfront auth, want 0", engCalls.Load())
+		}
+		assertLockFree(t, store, "after upfront auth exit")
+	})
+
+	// 2. BLOCKER #4: After Run #1 (ok), interrupting Run #2 in phaseLive before RunReadyMsg
+	// must NOT fall back to stale Run #1 ok receipt/exit 0 — must return 130.
+	t.Run("multi_run_interrupt_run2_does_not_fallback_to_stale_run1", func(t *testing.T) {
+		run1Rec := &state.RunRecord{
+			Version: "6.4.0", Start: time.Now(), Result: "ok", TotalChanges: 1,
+			Steps: []state.StepRecord{{ID: "brew-update", ShortName: "Homebrew", Status: state.StatusOK,
+				Changes: []state.Change{{Group: "Homebrew", Display: "run1-marker 1.0 -> 2.0"}}}},
+		}
+		var runN atomic.Int32
+		run2Entered := make(chan struct{})
+		h := newUnifiedTUIHost(cfg, store, runner.NewExecRunner(nil), nil, unifiedTUIOptions{
+			Fl: cliFlags{subcmd: "run", cardMode: "auto"}, Mode: ui.ModeASCII, Theme: theme, Host: "m", MacOS: "15.4",
+		})
+		var outBuf, errBuf bytes.Buffer
+		h.stdout, h.stderr, h.isTTY = &outBuf, &errBuf, func() bool { return false }
+		h.loadConfig = func() (*config.Config, error) { return cfg, nil }
+		h.buildSteps = func(_ context.Context, _ *config.Config, _ runner.Runner, _ *providers.BrewEnv) ([]*engine.Step, []providers.ProviderInfo) {
+			return []*engine.Step{{ID: "brew-update", ShortName: "Homebrew", Lane: state.LaneBrew}}, nil
+		}
+		h.executeEngine = func(ectx context.Context, _ engine.Options) *state.RunRecord {
+			if runN.Add(1) == 1 {
+				return run1Rec
+			}
+			close(run2Entered)
+			<-ectx.Done()
+			return nil // Run #2 interrupted before producing a RunRecord.
+		}
+		h.runProgram = func(_ context.Context, m ui.TUIModel, _ ...tea.ProgramOption) (tea.Model, error) {
+			var mod tea.Model = m
+			_, engDone1, _ := m.LiveSessionChannels()
+			<-engDone1
+			mod, _ = mod.Update(ui.RunReadyMsg{Run: run1Rec, Seq: m.RunSeq()})
+			if mod.(ui.TUIModel).LastLiveResult() != run1Rec {
+				t.Fatal("expected Run #1 recorded in LastLiveResult")
+			}
+			// Launch Run #2 in-place via x -> u and exit TUI while Run #2 is still in phaseLive.
+			mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+			mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
+			<-run2Entered
+			return mod, nil
+		}
+		if code := h.run(context.Background()); code != 130 {
+			t.Fatalf("multi-run interrupt exit = %d, want 130", code)
+		}
+		if strings.Contains(outBuf.String(), "run1-marker") {
+			t.Fatalf("must NOT print stale Run #1 receipt after Run #2 interrupt, got:\n%s", outBuf.String())
+		}
+	})
+}

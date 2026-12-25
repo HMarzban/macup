@@ -32,18 +32,6 @@ func needsSudoForTask(req ui.TaskRequest, cat *providers.Brew7Catalog, brew *pro
 	case ui.TaskUnpin, ui.TaskRollback:
 		return false
 
-	case ui.TaskRetry:
-		if req.DryRun {
-			return false
-		}
-		for _, id := range req.StepIDs {
-			switch strings.TrimSpace(id) {
-			case "brew-upgrade", "macos-updates", "mas", "macports":
-				return true
-			}
-		}
-		return false
-
 	case ui.TaskUpgrade:
 		for _, t := range req.CachedTargets {
 			if strings.EqualFold(strings.TrimSpace(t.Kind), "formula") {
@@ -64,7 +52,8 @@ func needsSudoForTask(req ui.TaskRequest, cat *providers.Brew7Catalog, brew *pro
 		return false
 
 	case ui.TaskMigrate:
-		if strings.EqualFold(strings.TrimSpace(req.PkgKind), "formula") {
+		kind := strings.ToLower(strings.TrimSpace(req.PkgKind))
+		if kind == "" || kind == "formula" {
 			return false
 		}
 		return caskNeedsSudo(req.OldPkg, "", cat, brew) || caskNeedsSudo(req.Replacement, "", cat, brew)
@@ -290,5 +279,102 @@ func runUpfrontTaskAuth(
 			sudoMgr.StartKeepalive(ctx)
 			return nil
 		}
+	}
+}
+
+func failClosedInTUIAuth(context.Context, string) bool { return false }
+
+func isClosed(ch <-chan struct{}) bool {
+	if ch == nil {
+		return false
+	}
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+func drainAuthRespCh(ch <-chan ui.AuthResponse) {
+	for {
+		select {
+		case resp := <-ch:
+			clear(resp.Password)
+		default:
+			return
+		}
+	}
+}
+
+func deriveBoundTaskContext(hostCtx, callCtx context.Context) (context.Context, context.CancelFunc) {
+	if callCtx == nil {
+		callCtx = context.Background()
+	}
+	if hostCtx == nil {
+		return context.WithCancel(callCtx)
+	}
+	taskCtx, cancel := context.WithCancel(callCtx)
+	stop := context.AfterFunc(hostCtx, cancel)
+	return taskCtx, func() {
+		stop()
+		cancel()
+	}
+}
+
+func bindHandleCleanup(handle *ui.TaskHandle, cancel context.CancelFunc) *ui.TaskHandle {
+	if handle == nil {
+		cancel()
+		return nil
+	}
+	origCancel := handle.Cancel
+	handle.Cancel = func() {
+		cancel()
+		if origCancel != nil {
+			origCancel()
+		}
+	}
+	if handle.Done != nil {
+		go func() {
+			<-handle.Done
+			cancel()
+		}()
+	}
+	return handle
+}
+
+func wrapTaskStarterWithHostCtx(
+	hostCtx context.Context,
+	fn func(context.Context, ui.TaskRequest) (*ui.TaskHandle, error),
+) func(context.Context, ui.TaskRequest) (*ui.TaskHandle, error) {
+	if fn == nil || hostCtx == nil {
+		return fn
+	}
+	return func(callCtx context.Context, req ui.TaskRequest) (*ui.TaskHandle, error) {
+		boundCtx, cancel := deriveBoundTaskContext(hostCtx, callCtx)
+		handle, err := fn(boundCtx, req)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		return bindHandleCleanup(handle, cancel), nil
+	}
+}
+
+func wrapFlushStarterWithHostCtx(
+	hostCtx context.Context,
+	fn func(context.Context) (*ui.TaskHandle, error),
+) func(context.Context) (*ui.TaskHandle, error) {
+	if fn == nil || hostCtx == nil {
+		return fn
+	}
+	return func(callCtx context.Context) (*ui.TaskHandle, error) {
+		boundCtx, cancel := deriveBoundTaskContext(hostCtx, callCtx)
+		handle, err := fn(boundCtx)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		return bindHandleCleanup(handle, cancel), nil
 	}
 }

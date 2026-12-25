@@ -425,15 +425,7 @@ func startReportTask(base execActionBase, allSteps []*engine.Step, theme ui.Them
 					return
 				}
 				cleanedUp = true
-				for {
-					select {
-					case resp := <-authCh:
-						clear(resp.Password)
-					default:
-						goto drainedAuth
-					}
-				}
-			drainedAuth:
+				drainAuthRespCh(authCh)
 				if cleanupNeutralDir != nil {
 					cleanupNeutralDir()
 				}
@@ -443,6 +435,7 @@ func startReportTask(base execActionBase, allSteps []*engine.Step, theme ui.Them
 				}
 			}
 			defer cleanupAll()
+			defer cancel()
 
 			pump := newTaskEventPump(eventsCh, theme.IsASCII())
 			var outcome *ui.TaskOutcome
@@ -467,10 +460,11 @@ func startReportTask(base execActionBase, allSteps []*engine.Step, theme ui.Them
 			}
 
 			pump.Stop()
-			// Release neutralDir, macup.lock, and stop sudo keepalive BEFORE delivering Done
-			// so consumers reacting immediately to Done (or <-Done) observe clean state.
-			cleanupAll()
+			// Cancel taskCtx BEFORE cleanupAll so no concurrent SendAuth can enqueue
+			// password bytes after authCh is drained, and release neutralDir, macup.lock,
+			// and sudo keepalive BEFORE delivering Done.
 			cancel()
+			cleanupAll()
 
 			if outcome == nil {
 				outcome = &ui.TaskOutcome{Kind: req.Kind}
@@ -498,10 +492,10 @@ func startReportTask(base execActionBase, allSteps []*engine.Step, theme ui.Them
 
 // startAutopilotFlushTask returns the AutopilotActions.StartFlushTask callback so
 // standalone `macup autopilot` [U] flushes cached updates inside modalTask.
-func startAutopilotFlushTask(cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv, sudoMgr *runner.SudoManager) func(context.Context) (*ui.TaskHandle, error) {
+func startAutopilotFlushTask(hostCtx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv, sudoMgr *runner.SudoManager) func(context.Context) (*ui.TaskHandle, error) {
 	base := execActionBase{cfg: cfg, store: store, execRunner: r, brew: brew, sudoMgr: sudoMgr}
 	starter := startReportTask(base, nil, ui.NewTheme(ui.ModeASCII))
-	return func(ctx context.Context) (*ui.TaskHandle, error) {
+	return wrapFlushStarterWithHostCtx(hostCtx, func(ctx context.Context) (*ui.TaskHandle, error) {
 		targets := collectCachedTargetsFromStore(store, brew)
 		if len(targets) == 0 {
 			return nil, errors.New("no cached updates ready to flush")
@@ -511,7 +505,7 @@ func startAutopilotFlushTask(cfg *config.Config, store *state.Store, r *runner.E
 			Title:         "Flush Cached Updates",
 			CachedTargets: targets,
 		})
-	}
+	})
 }
 
 func runTaskUnpin(
@@ -680,6 +674,10 @@ func runTaskRetry(
 		sudoMgr = base.sudoMgr
 		keepRollback = base.cfg != nil && base.cfg.Schedule.RollbackRetentionDays > 0
 		trustTeamID = req.TrustTeamID
+	}
+	if sudoMgr != nil && !sudoMgr.InTUIMode() {
+		sudoMgr.SetInTUIAuth(ctx.Done(), failClosedInTUIAuth)
+		defer sudoMgr.SetInTUIAuth(nil, nil)
 	}
 	opts := engine.Options{
 		Steps:            steps,

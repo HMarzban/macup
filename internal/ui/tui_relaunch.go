@@ -355,6 +355,7 @@ func (m TUIModel) updatePickerPhase(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.pickerFromReport && !isCtrlC {
 			m.pickerFromReport = false
 			m.phase = phaseReport
+			m.syncReportWindowSize()
 			return m, nil
 		}
 		m.pickerCancelled = true
@@ -418,10 +419,19 @@ func (m TUIModel) enterPickerFromReport() (tea.Model, tea.Cmd) {
 	return m, m.picker.Init()
 }
 
+func (m *TUIModel) syncReportWindowSize() {
+	if m.width > 0 && m.height > 0 {
+		rm, _ := m.report.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
+		m.report = rm.(ReportModel)
+	}
+}
+
 func (m TUIModel) launchLiveRun(req LiveRunRequest) (tea.Model, tea.Cmd) {
 	if m.startRun == nil {
 		if m.hasReport {
+			m.pickerFromReport = false
 			m.phase = phaseReport
+			m.syncReportWindowSize()
 			return m, m.report.setToast("Run launcher unavailable in this mode", true)
 		}
 		m.quitting = true
@@ -435,6 +445,7 @@ func (m TUIModel) launchLiveRun(req LiveRunRequest) (tea.Model, tea.Cmd) {
 		if m.hasReport {
 			m.pickerFromReport = false
 			m.phase = phaseReport
+			m.syncReportWindowSize()
 			return m, m.report.setToast(err.Error(), true)
 		}
 		m.startErr = err

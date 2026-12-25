@@ -378,10 +378,7 @@ func runTaskAdopt(
 	var adoptedTargets []ui.CachedUpgradeTarget
 	for i, t := range req.Targets {
 		if ctx.Err() != nil {
-			ba.Err = ctx.Err()
-			out.Err = ctx.Err()
-			ba.RunningApps = appSys.DetectRunningApps(context.Background()).RawKeys()
-			return out, ui.PhaseCancelled
+			break
 		}
 		pump.SetProgress(ui.PhaseFetch, i+1, len(req.Targets), fallbackStr(t.AppName, t.Cask), "Adopting "+t.Cask)
 		runningApps := appSys.DetectRunningApps(ctx)
@@ -414,6 +411,11 @@ func runTaskAdopt(
 		reconcilePendingPackages(base.store, adoptedTargets, time.Now())
 	}
 	ba.RunningApps = appSys.DetectRunningApps(context.Background()).RawKeys()
+	if ctx.Err() != nil {
+		ba.Err = ctx.Err()
+		out.Err = ctx.Err()
+		return out, ui.PhaseCancelled
+	}
 	if len(ba.Failed) > 0 {
 		out.Summary = fmt.Sprintf("Approved %d, %d skipped/failed", len(ba.Adopted), len(ba.Failed))
 		out.Err = fmt.Errorf("%d app(s) could not be adopted", len(ba.Failed))
@@ -525,9 +527,7 @@ func runTaskUpgrade(
 	out.BatchCached = bc
 	for i, t := range req.CachedTargets {
 		if ctx.Err() != nil {
-			bc.Err = ctx.Err()
-			out.Err = ctx.Err()
-			return out, ui.PhaseCancelled
+			break
 		}
 		kind := strings.ToLower(strings.TrimSpace(t.Kind))
 		if kind == "" {
@@ -551,6 +551,11 @@ func runTaskUpgrade(
 	if len(bc.Upgraded) > 0 && base.store != nil {
 		_ = base.store.InvalidatePlan()
 		reconcilePendingPackages(base.store, bc.Upgraded, time.Now())
+	}
+	if ctx.Err() != nil {
+		bc.Err = ctx.Err()
+		out.Err = ctx.Err()
+		return out, ui.PhaseCancelled
 	}
 	if len(bc.Failed) > 0 {
 		out.Summary = fmt.Sprintf("Applied %d, %d failed", len(bc.Upgraded), len(bc.Failed))

@@ -34,7 +34,7 @@ type AdoptOutcome struct {
 	ManualClose bool   // true when the app could not be auto-closed (host terminal/IDE, timeout, or orphan helper)
 }
 
-// AdoptExecResult captures the outcome of an interactive `tea.Exec` cask adopt.
+// AdoptExecResult captures the outcome of an in-TUI streaming cask adopt.
 type AdoptExecResult struct {
 	AppName         string
 	Cask            string

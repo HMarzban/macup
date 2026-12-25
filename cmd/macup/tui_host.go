@@ -134,6 +134,8 @@ func (h *unifiedTUIHost) run(ctx context.Context) int {
 	}
 
 	h.reportSudoMgr = h.newSudoManager(h.cfg.PAMDir, h.cfg.BrewSudoReset, h.cfg.PreferTouchID, false)
+	h.reportSudoMgr.SetInTUIAuth(h.tuiClosed, failClosedInTUIAuth)
+	defer h.reportSudoMgr.SetInTUIAuth(nil, nil)
 	defer h.reportSudoMgr.Stop()
 
 	tw, th := 100, 36
@@ -157,7 +159,7 @@ func (h *unifiedTUIHost) run(ctx context.Context) int {
 	case h.opts.InitialReport != nil:
 		actions := buildReportActions(h.cfg, h.store, h.execRunner, h.brew, nil, h.reportSudoMgr, nil, h.opts.Theme)
 		actions.Standalone = true
-		h.attachExtraReportActions(&actions, h.cfg, h.store)
+		h.attachExtraReportActions(ctx, &actions, h.cfg, h.store)
 		tuiCfg.InitialReport = h.opts.InitialReport
 		tuiCfg.InitialTab = h.opts.InitialTab
 		tuiCfg.Actions = actions
@@ -222,9 +224,14 @@ func (h *unifiedTUIHost) run(ctx context.Context) int {
 
 	model := ui.NewTUIModel(tuiCfg)
 	finalModel, progErr := h.runProgram(ctx, model, tea.WithAltScreen(), tea.WithMouseCellMotion())
-	h.closeTUI()
 
 	tm, hasTM := finalModel.(ui.TUIModel)
+	cancelLive := progErr != nil || ctx.Err() != nil || !hasTM || tm.InLivePhase()
+	if cancelLive {
+		h.cancelActiveLive()
+	}
+	h.closeTUI()
+
 	if hasTM {
 		if activeTask := tm.ActiveTask(); activeTask != nil {
 			drainTaskHandle(activeTask)
@@ -232,7 +239,7 @@ func (h *unifiedTUIHost) run(ctx context.Context) int {
 	}
 
 	// Cancel and drain any active live run goroutine strictly before returning.
-	h.drainActiveLive(progErr != nil || ctx.Err() != nil || (hasTM && tm.InLivePhase()))
+	h.drainActiveLive(cancelLive)
 
 	var (
 		liveRec      *state.RunRecord
@@ -257,7 +264,7 @@ func (h *unifiedTUIHost) run(ctx context.Context) int {
 	hadLive := h.hadLiveSession
 	h.mu.Unlock()
 
-	if liveRec == nil && hadLive {
+	if hadLive {
 		liveRec = hostLiveRec
 	}
 	if runCfg == nil {
@@ -278,12 +285,12 @@ func (h *unifiedTUIHost) run(ctx context.Context) int {
 	}
 
 	// Standalone `macup report` without any in-TUI `x` run prints no receipt and exits 0.
-	if h.opts.InitialReport != nil && liveRec == nil {
+	if h.opts.InitialReport != nil && !hadLive && liveRec == nil {
 		return 0
 	}
 
 	if liveRec == nil {
-		if errors.Is(progErr, tea.ErrProgramKilled) || ctx.Err() != nil {
+		if errors.Is(progErr, tea.ErrProgramKilled) || ctx.Err() != nil || cancelLive {
 			return 130
 		}
 		return 1
@@ -308,6 +315,9 @@ func drainTaskHandle(handle *ui.TaskHandle) {
 	if handle == nil {
 		return
 	}
+	if handle.Cancel != nil {
+		handle.Cancel()
+	}
 	if handle.Events != nil {
 		go func(ch <-chan ui.TaskEvent) {
 			for range ch {
@@ -316,6 +326,15 @@ func drainTaskHandle(handle *ui.TaskHandle) {
 	}
 	if handle.Done != nil {
 		<-handle.Done
+	}
+}
+
+func (h *unifiedTUIHost) cancelActiveLive() {
+	h.mu.Lock()
+	cancelFn := h.activeCancel
+	h.mu.Unlock()
+	if cancelFn != nil {
+		cancelFn()
 	}
 }
 
@@ -465,6 +484,12 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 
 	sendAuth := func(resp ui.AuthResponse) {
 		select {
+		case <-sessionDone:
+			clear(resp.Password)
+			return
+		default:
+		}
+		select {
 		case authRespCh <- resp:
 		case <-sessionDone:
 			clear(resp.Password)
@@ -480,9 +505,10 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 	reportSudo := h.reportSudoMgr
 	if reportSudo == nil {
 		reportSudo = h.newSudoManager(runCfg.PAMDir, runCfg.BrewSudoReset, runCfg.PreferTouchID, false)
+		reportSudo.SetInTUIAuth(h.tuiClosed, failClosedInTUIAuth)
 	}
 	actions := buildReportActions(runCfg, runStore, h.execRunner, h.brew, steps, reportSudo, shared, h.opts.Theme)
-	h.attachExtraReportActions(&actions, runCfg, runStore)
+	h.attachExtraReportActions(parentCtx, &actions, runCfg, runStore)
 
 	autoExit := runCfg.AutoExit || h.opts.Fl.noStay || h.opts.Fl.exitCode
 	if h.opts.Fl.stayOpen || h.opts.Fl.interactive || h.opts.InitialReport != nil || req.Mode == ui.RelaunchPicker {
@@ -493,6 +519,10 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 	h.activeEvents = events
 	h.activeEngDone = engDone
 	h.activeCancel = cancelRun
+	h.lastLiveRec = nil
+	h.lastCacheErr = nil
+	h.lastSudoAsked = false
+	h.lastSudoMgr = nil
 	h.lastRunCfg = runCfg
 	h.lastRules = rules
 	h.hadLiveSession = true
@@ -500,7 +530,10 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 
 	go func() {
 		defer close(engDone)
-		defer close(sessionDone)
+		defer func() {
+			close(sessionDone)
+			drainAuthRespCh(authRespCh)
+		}()
 		defer close(readyCh)
 		defer close(startFailedCh)
 		defer close(authEvents)
@@ -518,7 +551,7 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 			} else {
 				lockGuard.releaseActive()
 				_ = runLiveInTUIAuth(runCtx, h.tuiClosed, sudoMgr, "Administrator access for macOS / cask updates", authEvents, authRespCh)
-				if runCtx.Err() != nil {
+				if runCtx.Err() != nil || isClosed(h.tuiClosed) {
 					close(events)
 					return
 				}
@@ -691,15 +724,7 @@ func runLiveInTUIAuth(ctx context.Context, tuiClosed <-chan struct{}, sudoMgr *r
 	}
 
 	// Drain any stale responses and clear password bytes.
-	for {
-		select {
-		case stale := <-authRespCh:
-			clear(stale.Password)
-		default:
-			goto drained
-		}
-	}
-drained:
+	drainAuthRespCh(authRespCh)
 
 	sess, err := sudoMgr.StartInTUIAuth(ctx)
 	if err != nil {
@@ -774,10 +799,12 @@ drained:
 	}
 }
 
-func (h *unifiedTUIHost) attachExtraReportActions(actions *ui.ReportActions, baseCfg *config.Config, baseStore *state.Store) {
+func (h *unifiedTUIHost) attachExtraReportActions(hostCtx context.Context, actions *ui.ReportActions, baseCfg *config.Config, baseStore *state.Store) {
 	if actions == nil {
 		return
 	}
+	actions.StartTask = wrapTaskStarterWithHostCtx(hostCtx, actions.StartTask)
+	actions.Autopilot.StartFlushTask = wrapFlushStarterWithHostCtx(hostCtx, actions.Autopilot.StartFlushTask)
 	actions.LoadProviders = func() []ui.ProviderRow {
 		pcfg := baseCfg
 		if h.loadConfig != nil {

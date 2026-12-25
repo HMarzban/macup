@@ -612,9 +612,6 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		} else if cs.prompt != "" {
 			body = append(body, theme.Bold.Render(ClipRunes(SanitizeText(cs.prompt, ascii), iw, ascii)))
 		}
-		if len(cs.unpinTargets) > 0 {
-			body = append(body, theme.Dim.Render(ClipRunes("Unpin: "+strings.Join(cs.unpinTargets, ", "), iw, ascii)))
-		}
 		addCmdLine("")
 		addAuthLine()
 		priLbl := "Run now"
@@ -626,6 +623,35 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			btns = append(btns, modalBtnSpec{id: "confirm:alt", key: "a", label: fmt.Sprintf("All %d", len(cs.altStepIDs))})
 		}
 		btns = append(btns, modalBtnSpec{id: "confirm:no", key: "Esc", label: "Cancel"})
+
+	case confirmUnpin:
+		title = IconPrefix(ic.Shield, "Confirm Formula Unpin")
+		if len(cs.unpinTargets) > 0 {
+			meta = pluralStr(len(cs.unpinTargets), "formula", "formulae")
+			maxShow := minInt(4, len(cs.unpinTargets))
+			bullet := "• "
+			if ascii {
+				bullet = "- "
+			}
+			for i := 0; i < maxShow; i++ {
+				body = append(body, "  "+theme.Subtle.Render(bullet)+theme.Bold.Render(SanitizeText(cs.unpinTargets[i], ascii)))
+			}
+			if len(cs.unpinTargets) > maxShow {
+				body = append(body, "  "+theme.Subtle.Render(fmt.Sprintf("+ %d more", len(cs.unpinTargets)-maxShow)))
+			}
+		} else if cs.prompt != "" {
+			body = append(body, theme.Bold.Render(ClipRunes(SanitizeText(cs.prompt, ascii), iw, ascii)))
+		}
+		fallbackCmd := ""
+		if len(cs.unpinTargets) > 0 {
+			fallbackCmd = "brew unpin -- " + strings.Join(cs.unpinTargets, " ")
+		}
+		addCmdLine(fallbackCmd)
+		addAuthLine()
+		btns = append(btns,
+			modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: "Unpin", accent: true},
+			modalBtnSpec{id: "confirm:no", key: "Esc", label: "Cancel"},
+		)
 
 	case confirmPin:
 		title = IconPrefix(ic.Shield, "Confirm Pin / Ignore")

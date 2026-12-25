@@ -22,7 +22,7 @@ const (
 	RelaunchPicker              // interactive `macup -i` Step Picker -> live update
 )
 
-// RetryExecResult captures updated StepRecords from an interactive `tea.Exec` step retry.
+// RetryExecResult captures updated StepRecords from an in-TUI streaming step retry.
 type RetryExecResult struct {
 	StepIDs []string
 	Records []state.StepRecord
@@ -609,6 +609,7 @@ func (m *ReportModel) reconcileTaskOutcome(req TaskRequest, out *TaskOutcome) te
 		if out.Retry != nil && len(out.Retry.Records) > 0 && targetRec != nil {
 			patchRunRecordForRetry(targetRec, out.Retry.Records)
 			if isViewed {
+				m.ensureLogsLoaded()
 				if m.logsByStep == nil {
 					m.logsByStep = make(map[string][]string)
 				}
@@ -760,6 +761,13 @@ func (m *ReportModel) reconcileTaskOutcome(req TaskRequest, out *TaskOutcome) te
 				m.setPendingToast(txt, warn)
 			}
 		}
+
+	case TaskUnpin:
+		if out.Err == nil && len(out.Unpinned) > 0 && targetRec != nil {
+			if clearFormulaPinnedOnRecord(targetRec, out.Unpinned) {
+				persistTarget = true
+			}
+		}
 	}
 
 	if persistTarget && m.actions.PersistRun != nil && targetRec != nil {
@@ -849,6 +857,35 @@ func markPackageResolvedOnRecord(rec *state.RunRecord, kind, pkg string) {
 			}
 		}
 	}
+}
+
+func clearFormulaPinnedOnRecord(rec *state.RunRecord, tokens []string) bool {
+	if rec == nil || len(tokens) == 0 {
+		return false
+	}
+	mutated := false
+	for si := range rec.Steps {
+		step := &rec.Steps[si]
+		for vi := range step.FormulaVulns {
+			if !step.FormulaVulns[vi].Pinned {
+				continue
+			}
+			fName := step.FormulaVulns[vi].Formula
+			for _, tok := range tokens {
+				if tok == "" {
+					continue
+				}
+				if strings.EqualFold(fName, tok) ||
+					((!strings.Contains(fName, "/") || !strings.Contains(tok, "/")) &&
+						triage.NormalizeFormulaKey(fName) == triage.NormalizeFormulaKey(tok)) {
+					step.FormulaVulns[vi].Pinned = false
+					mutated = true
+					break
+				}
+			}
+		}
+	}
+	return mutated
 }
 
 func markCaskAdoptedOnRecord(rec *state.RunRecord, cask string) {

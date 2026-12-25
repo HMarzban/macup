@@ -175,17 +175,12 @@ type RunDigest struct {
 var preferredGroupOrder = []string{
 	"Homebrew", "Formulae", "Casks", "Greedy casks", "MacPorts", "Nix", "macOS CLT", "App Store", "Claude Code",
 	"Node (nvm)", "Node (fnm)", "Volta", "npm (nvm)", "npm (brew)", "npm global", "pnpm global", "Yarn global",
-	"Rust", "Cargo crates",
-	"uv", "uv tools", "uv Python", "pipx", "Poetry", "PDM", "Pixi", "Conda", "pyenv",
-	"Go tools", "bun", "Deno",
-	"SDKMAN!", "Coursier", "JBang", "rbenv", "RubyGems", ".NET tools", "Elixir Mix",
-	"GHCup", "Juliaup", "OPAM", "Elan", "ZVM",
-	"mise", "asdf", "proto", "kubectl krew", "Helm", "Azure CLI", "CocoaPods",
-	"agy CLI", "Supabase CLI", "tldr", "chezmoi",
-	"oh-my-zsh", "Prezto", "tmux plugins", "vim-plug",
-	"VS Code extensions", "VS Code Insiders extensions", "Cursor extensions",
-	"Windsurf extensions", "Antigravity extensions", "VSCodium extensions",
-	"Kiro extensions", "Positron extensions",
+	"Rust", "Cargo crates", "uv", "uv tools", "uv Python", "pipx", "Poetry", "PDM", "Pixi", "Conda", "pyenv",
+	"Go tools", "bun", "Deno", "SDKMAN!", "Coursier", "JBang", "rbenv", "RubyGems", ".NET tools", "Elixir Mix",
+	"GHCup", "Juliaup", "OPAM", "Elan", "ZVM", "mise", "asdf", "proto", "kubectl krew", "Helm", "Azure CLI", "CocoaPods",
+	"agy CLI", "Supabase CLI", "tldr", "chezmoi", "oh-my-zsh", "Prezto", "tmux plugins", "vim-plug",
+	"VS Code extensions", "VS Code Insiders extensions", "Cursor extensions", "Windsurf extensions",
+	"Antigravity extensions", "VSCodium extensions", "Kiro extensions", "Positron extensions",
 }
 
 // DigestRun computes the full structured digest for any RunRecord.
@@ -212,19 +207,19 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 	d.AttentionItems = buildAttentionItems(rec)
 	for i := range d.AttentionItems {
 		it := &d.AttentionItems[i]
-		if rules != nil && it.RuleKey != "" {
-			keys := []string{it.RuleKey}
-			if it.Kind == AttnSparkle {
-				keys = triage.CanonicalRuleKeys(triage.KindApp, it.AppName, it.HomebrewCask)
-			} else if it.PackageKind != "" && it.PackageName != "" {
-				keys = triage.CanonicalRuleKeys(it.PackageKind, it.PackageName, it.HomebrewCask)
-			}
-			snoozed, note, pol := triage.CheckRule(rules, keys, it.NewVer, now)
-			it.Policy = pol
-			if snoozed {
-				it.Snoozed = true
-				it.SnoozeNote = note
-			}
+		if rules == nil || it.RuleKey == "" {
+			continue
+		}
+		keys := []string{it.RuleKey}
+		if it.Kind == AttnSparkle {
+			keys = triage.CanonicalRuleKeys(triage.KindApp, it.AppName, it.HomebrewCask)
+		} else if it.PackageKind != "" && it.PackageName != "" {
+			keys = triage.CanonicalRuleKeys(it.PackageKind, it.PackageName, it.HomebrewCask)
+		}
+		snoozed, note, pol := triage.CheckRule(rules, keys, it.NewVer, now)
+		it.Policy = pol
+		if snoozed {
+			it.Snoozed, it.SnoozeNote = true, note
 		}
 	}
 	d.UnresolvedAttn, d.SnoozedAttn, d.CachedReadyCount, d.NetFailCount, d.NetFailStepIDs, d.KEVCount, d.HighCVECount, d.SecurityAttn = computeAttentionRollups(d.AttentionItems)
@@ -304,9 +299,7 @@ func summarizeStepRecords(d *RunDigest, rec *state.RunRecord) (hSeen []string) {
 func computeRunVerdict(d *RunDigest, rec *state.RunRecord) {
 	switch {
 	case rec.Result == "interrupted":
-		d.VerdictStatus = state.StatusFail
-		d.VerdictPillText = "INTERRUPTED"
-		d.VerdictText = "Interrupted"
+		d.VerdictStatus, d.VerdictPillText, d.VerdictText = state.StatusFail, "INTERRUPTED", "Interrupted"
 		if len(rec.InterruptedIn) > 0 {
 			d.VerdictText += " during " + strings.Join(rec.InterruptedIn, ", ")
 		}
@@ -330,17 +323,13 @@ func computeRunVerdict(d *RunDigest, rec *state.RunRecord) {
 		}
 		d.VerdictPillText = strings.ToUpper(d.VerdictText)
 	case d.Incomplete:
-		d.VerdictStatus = state.StatusWarn
-		d.VerdictText = "Partial results"
-		d.VerdictPillText = "PARTIAL RESULTS"
+		d.VerdictStatus, d.VerdictText, d.VerdictPillText = state.StatusWarn, "Partial results", "PARTIAL RESULTS"
 	default:
 		d.VerdictStatus = state.StatusOK
 		if rec.DryRun {
-			d.VerdictText = "Check complete"
-			d.VerdictPillText = "CHECK COMPLETE"
+			d.VerdictText, d.VerdictPillText = "Check complete", "CHECK COMPLETE"
 		} else {
-			d.VerdictText = "All good"
-			d.VerdictPillText = "ALL GOOD"
+			d.VerdictText, d.VerdictPillText = "All good", "ALL GOOD"
 		}
 	}
 
@@ -456,9 +445,9 @@ func buildDigestHealthRows(d *RunDigest, rec *state.RunRecord, hSeen []string) {
 		d.CurrentFiltered = append(d.CurrentFiltered, c)
 	}
 
-	doneH := map[string]bool{"freed": true, "brewfreed": true, "Homebrew": true, "Docker": true, "Containers": true, "Supabase": true}
-	for _, k := range verKeys {
-		doneH[k] = true
+	doneH := map[string]bool{
+		"freed": true, "brewfreed": true, "Homebrew": true, "Docker": true, "Containers": true, "Supabase": true,
+		"Claude Code": true, "Node (nvm)": true, "Node (brew)": true, "npm (nvm)": true, "npm (brew)": true,
 	}
 	for _, k := range hSeen {
 		if !doneH[k] {
@@ -493,6 +482,16 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 		})
 	}
 
+	var stepLogs map[string][]string
+	logsLoaded := false
+	loadStepLogs := func(stepID string) []string {
+		if !logsLoaded {
+			logsLoaded = true
+			_, stepLogs = LoadStepLogsFromFile(rec.LogPath)
+		}
+		return stepLogs[stepID]
+	}
+
 	for _, st := range rec.Steps {
 		macos = appendMacOSAttention(macos, st, nextID)
 		if len(st.SparkleUpdates) > 0 {
@@ -500,7 +499,7 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 			continue
 		}
 		deferreds = appendDeferredAttention(deferreds, st, nextID)
-		secFails, fails, warns = appendStepDiagnosticAttention(secFails, fails, warns, st, nextID)
+		secFails, fails, warns = appendStepDiagnosticAttention(secFails, fails, warns, st, loadStepLogs, nextID)
 	}
 
 	var secFormula []AttentionItem
@@ -642,17 +641,13 @@ func appendDeferredAttention(dst []AttentionItem, st state.StepRecord, nextID fu
 		if isBundleMismatch && !isMDM {
 			fixList = []string{"brew uninstall --cask " + dc.Cask}
 		} else if !blocked {
-			cmdFix := "brew upgrade --cask " + dc.Cask
+			flag := "--cask "
 			if pkgKind == "formula" {
-				cmdFix = "brew upgrade " + dc.Cask
+				flag = ""
 			}
-			fixList = []string{cmdFix}
+			fixList = []string{"brew upgrade " + flag + dc.Cask}
 			if dc.Replacement != "" {
-				if pkgKind == "cask" {
-					fixList = append([]string{fmt.Sprintf("brew install --cask %s && brew uninstall --cask %s", dc.Replacement, dc.Cask)}, fixList...)
-				} else {
-					fixList = append([]string{fmt.Sprintf("brew install %s && brew uninstall %s", dc.Replacement, dc.Cask)}, fixList...)
-				}
+				fixList = append([]string{fmt.Sprintf("brew install %s%s && brew uninstall %s%s", flag, dc.Replacement, flag, dc.Cask)}, fixList...)
 			}
 		}
 		sev := state.StatusWarn
@@ -696,21 +691,25 @@ func appendDeferredAttention(dst []AttentionItem, st state.StepRecord, nextID fu
 	return dst
 }
 
-func appendStepDiagnosticAttention(secFails, fails, warns []AttentionItem, st state.StepRecord, nextID func(string) string) ([]AttentionItem, []AttentionItem, []AttentionItem) {
+func appendStepDiagnosticAttention(secFails, fails, warns []AttentionItem, st state.StepRecord, loadLogs func(string) []string, nextID func(string) string) ([]AttentionItem, []AttentionItem, []AttentionItem) {
 	if len(st.Problems) == 0 {
 		return secFails, fails, warns
 	}
 	fixes := collectFixes(st)
 	unpinTargets := ParseBrewUnpinTargets(st.LogLines)
-	hasExplicitUnpin := false
-	if len(unpinTargets) > 0 {
-		for _, p := range st.Problems {
-			if strings.Contains(strings.ToLower(p.Message), "unpin") {
-				hasExplicitUnpin = true
-				break
-			}
+	hasExplicitUnpin, hasBrewUnpin := false, false
+	msgs := make([]string, 0, len(st.Problems))
+	for _, p := range st.Problems {
+		msgs = append(msgs, p.Message)
+		hasExplicitUnpin = hasExplicitUnpin || asciiIndexFold(p.Message, "unpin") >= 0
+		hasBrewUnpin = hasBrewUnpin || asciiIndexFold(p.Message, "brew unpin") >= 0
+	}
+	if len(unpinTargets) == 0 && len(st.LogLines) == 0 {
+		if unpinTargets = ParseBrewUnpinTargets(msgs); len(unpinTargets) == 0 && hasBrewUnpin && loadLogs != nil {
+			unpinTargets = ParseBrewUnpinTargets(loadLogs(st.ID))
 		}
 	}
+	hasExplicitUnpin = hasExplicitUnpin && len(unpinTargets) > 0
 	unpinAttached := false
 	for _, p := range st.Problems {
 		low := strings.ToLower(p.Message)
@@ -754,14 +753,14 @@ func appendStepDiagnosticAttention(secFails, fails, warns []AttentionItem, st st
 			UnpinTargets:   itemUnpin,
 			FixCommands:    itemFixes,
 		}
-		if teamMismatch {
-			item.Kind = AttnFail
-			item.Severity = state.StatusFail
+		switch {
+		case teamMismatch:
+			item.Kind, item.Severity = AttnFail, state.StatusFail
 			secFails = append(secFails, item)
-		} else if p.Severity == state.StatusFail {
+		case p.Severity == state.StatusFail:
 			item.Kind = AttnFail
 			fails = append(fails, item)
-		} else {
+		default:
 			item.Kind = AttnWarn
 			warns = append(warns, item)
 		}
@@ -777,7 +776,7 @@ func ParseBrewUnpinTargets(lines []string) []string {
 	var out []string
 	seen := make(map[string]bool)
 	for _, line := range lines {
-		idx := strings.Index(strings.ToLower(line), marker)
+		idx := asciiIndexFold(line, marker)
 		if idx < 0 {
 			continue
 		}
@@ -794,8 +793,6 @@ func ParseBrewUnpinTargets(lines []string) []string {
 			if !state.IsValidBrewToken(tok) {
 				return nil
 			}
-		}
-		for _, tok := range fields {
 			if !seen[tok] {
 				seen[tok] = true
 				out = append(out, tok)
@@ -803,6 +800,27 @@ func ParseBrewUnpinTargets(lines []string) []string {
 		}
 	}
 	return out
+}
+
+// asciiIndexFold matches a lowercase ASCII needle case-insensitively over raw UTF-8 bytes
+// of s, returning an exact byte offset into s (immune to UTF-8 expanding case folds like U+0130).
+func asciiIndexFold(s, lower string) int {
+	for i := 0; i+len(lower) <= len(s); i++ {
+		j := 0
+		for ; j < len(lower); j++ {
+			b := s[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b |= 0x20
+			}
+			if b != lower[j] {
+				break
+			}
+		}
+		if j == len(lower) {
+			return i
+		}
+	}
+	return -1
 }
 
 func isNetworkProblem(p state.Problem) bool {

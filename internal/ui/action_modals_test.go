@@ -272,6 +272,17 @@ func TestRenderPromptModalCoversAllConfirmKindsAndAuthBadge(t *testing.T) {
 			wantIDs:  []string{"confirm:yes", "confirm:alt", "confirm:no"},
 		},
 		{
+			name: "unpin_targets_with_cmd_and_auth",
+			cs: confirmState{
+				kind:         confirmUnpin,
+				unpinTargets: []string{"ada-url", "node"},
+				cmdPreview:   "brew unpin -- ada-url node",
+				authBadge:    "No sudo",
+			},
+			wantSubs: []string{"Confirm Formula Unpin", "2 formulae", "ada-url", "node", "$ brew unpin -- ada-url node", "No sudo", "Unpin"},
+			wantIDs:  []string{"confirm:yes", "confirm:no"},
+		},
+		{
 			name: "pin",
 			cs: confirmState{
 				kind:    confirmPin,
@@ -322,6 +333,22 @@ func TestRenderPromptModalCoversAllConfirmKindsAndAuthBadge(t *testing.T) {
 				}
 			}
 		})
+	}
+
+	// Verify confirmUnpin does not fall through to default "Confirm Action" and handles >4 targets + ASCII cleanly.
+	unpinBox, _ := RenderPromptModal(confirmState{
+		kind:         confirmUnpin,
+		unpinTargets: []string{"ada-url", "node", "python@3.13", "openssl@3", "jq", "ripgrep"},
+		cmdPreview:   "brew unpin -- ada-url node python@3.13 openssl@3 jq ripgrep",
+		authBadge:    "No sudo",
+	}, NewTheme(ModeASCII), 100)
+	if strings.Contains(unpinBox, "Confirm Action") || !strings.Contains(unpinBox, "+ 2 more") || !strings.Contains(unpinBox, "Unpin") {
+		t.Fatalf("unexpected ASCII confirmUnpin modal:\n%s", unpinBox)
+	}
+	for i := 0; i < len(unpinBox); i++ {
+		if unpinBox[i] == 0x1b || unpinBox[i] > 0x7f {
+			t.Fatalf("ASCII confirmUnpin leaked byte 0x%02x at %d", unpinBox[i], i)
+		}
 	}
 }
 
@@ -393,5 +420,25 @@ func TestLayer2PromptCompositingRunMenuKeysAndMouseClickOutside(t *testing.T) {
 	m3 = mod3.(ReportModel)
 	if m3.RelaunchMode() != RelaunchCheck || !m3.quitting || cmd3 == nil {
 		t.Fatalf("clicking run:check HitBox should trigger RelaunchCheck, got mode=%v quitting=%v", m3.RelaunchMode(), m3.quitting)
+	}
+}
+
+func TestPickerReturnForwardsWindowSizeToReport(t *testing.T) {
+	rec := &state.RunRecord{Version: "6.4.0", Result: "ok"}
+	tm := TUIModel{
+		phase:            phasePicker,
+		hasReport:        true,
+		pickerFromReport: true,
+		width:            100,
+		height:           30,
+		report:           NewReportModel(rec, NewTheme(ModeColor), 100, 30, ReportActions{}),
+		picker:           NewPickerModel(PickerConfig{Theme: NewTheme(ModeColor), Width: 100, Height: 30}),
+	}
+	mod, _ := tm.Update(tea.WindowSizeMsg{Width: 144, Height: 44})
+	tm = mod.(TUIModel)
+	mod, _ = tm.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	tm = mod.(TUIModel)
+	if tm.phase != phaseReport || tm.report.width != 144 || tm.report.height != 44 {
+		t.Fatalf("expected return from picker to forward WindowSizeMsg(144x44) to report, got phase=%v report=%dx%d", tm.phase, tm.report.width, tm.report.height)
 	}
 }

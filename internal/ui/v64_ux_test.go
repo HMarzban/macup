@@ -59,6 +59,16 @@ func TestParseBrewUnpinTargetsStrictClosingBacktick(t *testing.T) {
 			},
 			want: []string{"ada-url", "node"},
 		},
+		{
+			name:  "utf8_expanding_casefold_prefix_preserves_byte_offset",
+			lines: []string{"İ Error: You must `brew unpin ada-url node` to continue."},
+			want:  []string{"ada-url", "node"},
+		},
+		{
+			name:  "repeated_utf8_expanding_casefold_prefix_no_panic",
+			lines: []string{strings.Repeat("İ", 32) + " You must `brew unpin ada-url node`"},
+			want:  []string{"ada-url", "node"},
+		},
 	}
 
 	for _, tc := range cases {
@@ -93,6 +103,73 @@ func TestParseBrewUnpinTargetsStrictClosingBacktick(t *testing.T) {
 	}
 	if !reflect.DeepEqual(dig.AttentionItems[0].UnpinTargets, []string{"ada-url", "node"}) {
 		t.Fatalf("expected UnpinTargets=[ada-url node] from st.LogLines, got %#v", dig.AttentionItems[0].UnpinTargets)
+	}
+}
+
+func TestDigestRunLoadsUnpinTargetsForSavedRunFromLogPath(t *testing.T) {
+	// Saved/historical RunRecord has LogLines: nil (json:"-") and truncated p.Message,
+	// with full diagnostic present in rec.LogPath.
+	logPath := filepath.Join(t.TempDir(), "saved-run.log")
+	logContent := "[brew-upgrade] ==> Upgrading 1 outdated package:\n" +
+		"[brew-upgrade] Error: You must `brew unpin ada-url node` as installing summarize requires upgrading them.\n"
+	if err := os.WriteFile(logPath, []byte(logContent), 0o600); err != nil {
+		t.Fatalf("write saved log: %v", err)
+	}
+
+	savedRec := &state.RunRecord{
+		Version: "6.4.0",
+		Result:  "failed",
+		LogPath: logPath,
+		Steps: []state.StepRecord{{
+			ID:        "brew-upgrade",
+			ShortName: "Homebrew",
+			Status:    state.StatusFail,
+			Problems: []state.Problem{{
+				Severity: state.StatusFail,
+				Message:  "You must `brew unpin ada-url no...",
+			}},
+		}},
+	}
+	rm := NewReportModel(savedRec, NewThemeWithIcons(ModeColor, IconNerd), 120, 34, ReportActions{
+		StartTask: noopStartTask,
+	})
+	rm.activeTab = tabAttention
+	vis := rm.visibleAttentionItems()
+	if len(vis) != 1 || !reflect.DeepEqual(vis[0].UnpinTargets, []string{"ada-url", "node"}) {
+		t.Fatalf("expected saved run UnpinTargets=[ada-url node] via LogPath, got %+v", vis)
+	}
+	pri, ok := rm.planForAttentionItem(vis[0]).Primary()
+	if !ok || pri.Key != "f" {
+		t.Fatalf("expected [f] Unpin primary on saved run, got %+v (ok=%v)", pri, ok)
+	}
+	mod, _ := rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
+	got := mod.(ReportModel)
+	if got.confirm.kind != confirmUnpin || !reflect.DeepEqual(got.confirm.unpinTargets, []string{"ada-url", "node"}) {
+		t.Fatalf("expected [f] on saved run to open confirmUnpin, got kind=%v targets=%#v", got.confirm.kind, got.confirm.unpinTargets)
+	}
+
+	// Complete p.Message (with closing backtick) works even with LogLines: nil and empty LogPath.
+	recFromMsg := &state.RunRecord{
+		Result: "failed",
+		Steps: []state.StepRecord{{
+			ID: "brew-upgrade", ShortName: "Homebrew", Status: state.StatusFail,
+			Problems: []state.Problem{{Severity: state.StatusFail, Message: "You must `brew unpin ada-url` before upgrading."}},
+		}},
+	}
+	if dig := DigestRun(recFromMsg); len(dig.AttentionItems) != 1 || !reflect.DeepEqual(dig.AttentionItems[0].UnpinTargets, []string{"ada-url"}) {
+		t.Fatalf("expected complete p.Message unpin target, got %+v", dig.AttentionItems)
+	}
+
+	// Truncated p.Message without closing backtick and without LogPath must stay nil (fail closed).
+	recTrunc := &state.RunRecord{
+		Result: "failed",
+		Steps: []state.StepRecord{{
+			ID: "brew-upgrade", ShortName: "Homebrew", Status: state.StatusFail,
+			Problems: []state.Problem{{Severity: state.StatusFail, Message: "You must `brew unpin ada-url no..."}},
+		}},
+	}
+	if dig := DigestRun(recTrunc); len(dig.AttentionItems) != 1 || len(dig.AttentionItems[0].UnpinTargets) != 0 {
+		t.Fatalf("truncated p.Message without LogPath must not partially parse, got %+v", dig.AttentionItems)
 	}
 }
 

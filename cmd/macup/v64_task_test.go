@@ -1,15 +1,21 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
+	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
@@ -81,6 +87,7 @@ func TestNeedsSudoForTaskGate(t *testing.T) {
 		{"cask_rollback", ui.TaskRequest{Kind: ui.TaskRollback, RollbackRec: &state.RollbackRecord{Kind: "cask", Name: "zoom"}}},
 		{"unpin", ui.TaskRequest{Kind: ui.TaskUnpin, UnpinTokens: []string{"ada-url", "node"}}},
 		{"formula_migrate", ui.TaskRequest{Kind: ui.TaskMigrate, PkgKind: "formula", OldPkg: "old", Replacement: "new"}},
+		{"default_empty_pkgkind_migrate", ui.TaskRequest{Kind: ui.TaskMigrate, PkgKind: "", OldPkg: "zoom", Replacement: "zoom"}},
 		{"dry_run_retry", ui.TaskRequest{Kind: ui.TaskRetry, StepIDs: []string{"brew-upgrade"}, DryRun: true}},
 		{"pure_app_upgrade_writable", ui.TaskRequest{Kind: ui.TaskUpgrade, CachedTargets: []ui.CachedUpgradeTarget{{Kind: "cask", Name: "iterm2"}}}},
 		{"pure_app_adopt_writable", ui.TaskRequest{Kind: ui.TaskAdopt, Targets: []ui.AdoptTarget{{Cask: "iterm2", Path: filepath.Join(writableDir, "iTerm.app")}}}},
@@ -628,7 +635,7 @@ func TestTaskRunnerRollbackSetsUninterruptibleAndDirectPendingReconcile(t *testi
 		}); err != nil {
 			t.Fatal(err)
 		}
-		flushFn := startAutopilotFlushTask(cfg, store, runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}), brew, nil)
+		flushFn := startAutopilotFlushTask(context.Background(), cfg, store, runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}), brew, nil)
 		handle, err := flushFn(context.Background())
 		if err != nil {
 			t.Fatalf("startAutopilotFlushTask err: %v", err)
@@ -735,4 +742,213 @@ exit 0
 		}
 	}()
 	wg.Wait()
+}
+
+func TestTaskRetryInTUIModeNeverCallsWithTTY(t *testing.T) {
+	cfg, store, _, _ := newIsolatedRuntimeFixture(t)
+	fakeSudo, _ := writeFakeSudoScript(t, "exit 1")
+
+	// Construct an IsTTY()-true SudoManager via a macOS PTY slave (restoring stdio immediately).
+	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
+	if err != nil {
+		t.Fatalf("open /dev/ptmx: %v", err)
+	}
+	defer ptmx.Close()
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, ptmx.Fd(), syscall.TIOCPTYGRANT, 0); e != 0 {
+		t.Fatalf("TIOCPTYGRANT: %v", e)
+	}
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, ptmx.Fd(), syscall.TIOCPTYUNLK, 0); e != 0 {
+		t.Fatalf("TIOCPTYUNLK: %v", e)
+	}
+	var nameBuf [128]byte
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, ptmx.Fd(), syscall.TIOCPTYGNAME, uintptr(unsafe.Pointer(&nameBuf[0]))); e != 0 {
+		t.Fatalf("TIOCPTYGNAME: %v", e)
+	}
+	slave, err := os.OpenFile(string(nameBuf[:bytes.IndexByte(nameBuf[:], 0)]), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatalf("open pty slave: %v", err)
+	}
+	defer slave.Close()
+	origIn, origOut := os.Stdin, os.Stdout
+	os.Stdin, os.Stdout = slave, slave
+	sudoMgr := runner.NewSudoManager(cfg.PAMDir, false, false, true)
+	os.Stdin, os.Stdout = origIn, origOut
+	if !sudoMgr.IsTTY() {
+		t.Fatal("expected IsTTY() == true on PTY-backed SudoManager")
+	}
+	sudoMgr.SetExecPathForTesting(fakeSudo)
+	defer sudoMgr.Stop()
+
+	var withTTYCalled, sawInTUI atomic.Bool
+	sudoMgr.SetTUIHooks(func() { withTTYCalled.Store(true) }, func() {})
+
+	step := &engine.Step{
+		ID:        "custom-retry",
+		ShortName: "Custom",
+		Name:      "Custom retry step",
+		Lane:      state.LaneBrew,
+		NeedsSudo: false, // Reach engine.Execute with cold ticket to verify RefreshIfNeeded never calls WithTTY.
+		Run: func(ctx context.Context, sc *engine.StepContext) {
+			if sc.Sudo != nil && sc.Sudo.InTUIMode() {
+				sawInTUI.Store(true)
+			}
+			if sc.Sudo != nil && sc.Sudo.RefreshIfNeeded(ctx, io.Discard) {
+				sc.Fail("expected fail-closed RefreshIfNeeded")
+				return
+			}
+			sc.OK("checked")
+		},
+	}
+
+	starter := startReportTask(execActionBase{cfg: cfg, store: store, sudoMgr: sudoMgr}, []*engine.Step{step}, ui.NewTheme(ui.ModeASCII))
+	out, _, _ := runTaskToOutcome(t, starter, context.Background(), ui.TaskRequest{
+		Kind:    ui.TaskRetry,
+		StepIDs: []string{"custom-retry"},
+	})
+	if out.Err != nil {
+		t.Fatalf("TaskRetry err: %v", out.Err)
+	}
+	if !sawInTUI.Load() {
+		t.Fatal("expected SudoManager.InTUIMode() == true inside runTaskRetry")
+	}
+	if withTTYCalled.Load() {
+		t.Fatal("TaskRetry MUST NEVER invoke WithTTY over active alt-screen Bubble Tea")
+	}
+	if sudoMgr.InTUIMode() {
+		t.Fatal("expected runTaskRetry defer to restore SudoManager.InTUIMode() to false")
+	}
+}
+
+func TestDrainTaskHandleAndHostCtxCancelDuringUpfrontAuth(t *testing.T) {
+	cfg, store, _, _ := newIsolatedRuntimeFixture(t)
+	brewBin, _ := writeFakeBrew(t, "exit 0")
+	brew := &providers.BrewEnv{Bin: brewBin, Prefix: filepath.Dir(brewBin)}
+	// Fake sudo: cold ticket, emits sentinel then blocks waiting for password until EOF.
+	fakeSudo, _ := writeFakeSudoScript(t, fmt.Sprintf(`
+if [ "$1" = "-n" ]; then exit 1; fi
+printf "%s\n" >&2
+IFS= read -r _ || exit 1
+exit 1
+`, runner.SudoAuthSentinel))
+
+	cat := &providers.Brew7Catalog{Casks: map[string]providers.Brew7CaskMeta{"zoom": {Token: "zoom", NeedsSudo: true}}}
+	newMgr := func() *runner.SudoManager {
+		sm := runner.NewSudoManager(cfg.PAMDir, false, false, true)
+		sm.SetExecPathForTesting(fakeSudo)
+		return sm
+	}
+
+	// 1. drainTaskHandle cancels and unblocks a task waiting in runUpfrontTaskAuth.
+	sm1 := newMgr()
+	defer sm1.Stop()
+	starter := startReportTask(execActionBase{cfg: cfg, store: store, execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}), appSys: newStubAppSystem(t, nil), brew: brew, sudoMgr: sm1, catalog: cat}, nil, ui.NewTheme(ui.ModeASCII))
+	h1, err := starter(context.Background(), ui.TaskRequest{Kind: ui.TaskAdopt, Targets: []ui.AdoptTarget{{Cask: "zoom"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ev := range h1.Events {
+		if ev.NeedAuth != nil && ev.NeedAuth.Mode == ui.AuthPassword {
+			break
+		}
+	}
+	drained := make(chan struct{})
+	go func() {
+		drainTaskHandle(h1)
+		close(drained)
+	}()
+	select {
+	case <-drained:
+	case <-time.After(4 * time.Second):
+		t.Fatal("drainTaskHandle deadlocked while task was waiting in runUpfrontTaskAuth")
+	}
+	assertLockFree(t, store, "after drainTaskHandle during upfront auth")
+
+	// 2. Cancelling hostCtx unblocks wrapped StartTask even when UI passed context.Background().
+	sm2 := newMgr()
+	defer sm2.Stop()
+	hostCtx, cancelHost := context.WithCancel(context.Background())
+	defer cancelHost()
+	wrapped := wrapTaskStarterWithHostCtx(hostCtx, startReportTask(execActionBase{cfg: cfg, store: store, execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}), appSys: newStubAppSystem(t, nil), brew: brew, sudoMgr: sm2, catalog: cat}, nil, ui.NewTheme(ui.ModeASCII)))
+	h2, err := wrapped(context.Background(), ui.TaskRequest{Kind: ui.TaskAdopt, Targets: []ui.AdoptTarget{{Cask: "zoom"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ev := range h2.Events {
+		if ev.NeedAuth != nil && ev.NeedAuth.Mode == ui.AuthPassword {
+			cancelHost()
+			break
+		}
+	}
+	for range h2.Events {
+	}
+	select {
+	case <-h2.Done:
+	case <-time.After(4 * time.Second):
+		t.Fatal("hostCtx cancel did not unblock task waiting in runUpfrontTaskAuth")
+	}
+}
+
+func TestPartialBatchUpgradeCancelReconcilesSucceededItems(t *testing.T) {
+	cfg, store, _, _ := newIsolatedRuntimeFixture(t)
+	brewPrefix := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(brewPrefix, "Cellar", "jq", "1.7"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	firstDone := filepath.Join(t.TempDir(), "first-done")
+	brewBin, _ := writeFakeBrew(t, fmt.Sprintf(`
+mkdir -p %q
+if [ ! -f %q ]; then : > %q; exit 0; fi
+sleep 5
+`, filepath.Join(brewPrefix, "Cellar", "jq", "1.8"), firstDone, firstDone))
+	brew := &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix}
+
+	checkedAt := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
+	if err := store.SavePending(&state.PendingStatus{
+		CheckedAt: checkedAt, Mode: "prefetch", OutdatedFormulae: []string{"jq", "rg"}, TotalPending: 2,
+		Entries: []state.PendingEntry{
+			{Kind: "formula", Name: "jq", OldVer: "1.7", Version: "1.8", Cached: true, Installable: true},
+			{Kind: "formula", Name: "rg", OldVer: "14.0", Version: "14.1", Cached: true, Installable: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SavePlan(&state.PrefetchPlan{SchemaVersion: 1, GeneratedAt: checkedAt, Fetched: map[string]bool{"formula:jq": true}}); err != nil {
+		t.Fatal(err)
+	}
+
+	starter := startReportTask(execActionBase{cfg: cfg, store: store, execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}), brew: brew}, nil, ui.NewTheme(ui.ModeASCII))
+	handle, err := starter(context.Background(), ui.TaskRequest{
+		Kind: ui.TaskUpgrade,
+		CachedTargets: []ui.CachedUpgradeTarget{
+			{Kind: "formula", Name: "jq"},
+			{Kind: "formula", Name: "rg"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for range 300 {
+			if _, serr := os.Stat(firstDone); serr == nil {
+				time.Sleep(40 * time.Millisecond)
+				handle.Cancel()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	for range handle.Events {
+	}
+	<-handle.Done
+
+	pAfter, err := store.LoadPending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pAfter.TotalPending != 1 || len(pAfter.Entries) != 1 || pAfter.Entries[0].Name != "rg" {
+		t.Fatalf("expected partial batch cancel to reconcile jq out of pending.json, got total=%d entries=%+v", pAfter.TotalPending, pAfter.Entries)
+	}
+	if plan, _ := store.LoadPlan(); plan != nil && len(plan.Fetched) > 0 {
+		t.Fatalf("expected plan invalidated after partial batch upgrade, got %+v", plan)
+	}
 }

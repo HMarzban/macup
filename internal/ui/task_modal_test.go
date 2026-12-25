@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -772,5 +774,171 @@ func TestConfirmedActionsRouteToStartTaskAndClickOutsidePolicy(t *testing.T) {
 	m = mod.(ReportModel)
 	if m.taskModal != nil {
 		t.Fatal("click outside finished modalTask must close it")
+	}
+}
+
+func TestTaskModalCollapsedFailureCtrlCCloseAndNilSendAuth(t *testing.T) {
+	rec := makeTaskTestRecord(time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC))
+	m := NewReportModel(rec, NewTheme(ModeColor), 120, 34, ReportActions{
+		StartTask: func(ctx context.Context, req TaskRequest) (*TaskHandle, error) {
+			evCh := make(chan TaskEvent, 4)
+			doneCh := make(chan struct{})
+			close(doneCh)
+			return &TaskHandle{Events: evCh, Done: doneCh, Cancel: func() {}}, nil
+		},
+	})
+
+	_ = m.startTask(TaskRequest{Kind: TaskUpgrade, Title: "Upgrade Cursor"})
+	// Verify submitting password when handle.SendAuth is nil clears PasswordBuf safely.
+	mod, _ := m.Update(taskEventMsg{
+		taskID: m.taskModal.id,
+		ev:     TaskEvent{Phase: PhaseAuth, NeedAuth: &AuthPromptReq{Mode: AuthPassword, Reason: "Test"}},
+	})
+	m = mod.(ReportModel)
+	for _, r := range "secret" {
+		mod, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = mod.(ReportModel)
+	}
+	mod, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = mod.(ReportModel)
+	if m.taskModal.pw.Len() != 0 {
+		t.Fatalf("expected PasswordBuf cleared even when SendAuth is nil, len=%d", m.taskModal.pw.Len())
+	}
+
+	// Deliver failure -> auto-expands -> press [l] to collapse -> must show fail glyph + error, NOT green OK / "Upgrade complete".
+	mod, _ = m.Update(taskEventMsg{
+		taskID: m.taskModal.id,
+		ev: TaskEvent{
+			Phase:    PhaseFailed,
+			LogLines: []string{"Error: SHA256 mismatch"},
+			Done:     &TaskOutcome{Kind: TaskUpgrade, Err: errors.New("SHA256 mismatch")},
+		},
+	})
+	m = mod.(ReportModel)
+	mod, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
+	m = mod.(ReportModel)
+	if m.taskModal.expanded {
+		t.Fatal("expected [l] to collapse failed modalTask")
+	}
+	collapsed := ansi.Strip(m.View())
+	if !strings.Contains(collapsed, "SHA256 mismatch") {
+		t.Fatalf("collapsed failed modalTask missing error text:\n%s", collapsed)
+	}
+	if strings.Contains(collapsed, "Upgrade complete") || strings.Contains(collapsed, "✔") {
+		t.Fatalf("collapsed failed modalTask must NOT render green OK / Upgrade complete:\n%s", collapsed)
+	}
+
+	// Ctrl+C closes completed modalTask without quitting ReportModel.
+	mod, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	m = mod.(ReportModel)
+	if m.taskModal != nil || m.quitting {
+		t.Fatalf("expected Ctrl+C to close completed modalTask without quitting (modal=%v quitting=%v)", m.taskModal != nil, m.quitting)
+	}
+}
+
+func TestReconcileRetryBeforeTab5LoadsAndTaskUnpinClearsPinnedVulns(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	logPath := filepath.Join(t.TempDir(), "pre-retry.log")
+	if err := os.WriteFile(logPath, []byte("[brew-upgrade] pre-retry stale line\n[other-step] other step preserved\n"), 0o600); err != nil {
+		t.Fatalf("write log: %v", err)
+	}
+	rec := &state.RunRecord{
+		Version: "6.4.0", Start: now, Result: "failed", LogPath: logPath,
+		Steps: []state.StepRecord{
+			{
+				Index: 1, ID: "brew-upgrade", ShortName: "Homebrew", Lane: state.LaneBrew, Status: state.StatusFail,
+				Problems: []state.Problem{{Severity: state.StatusFail, Message: "brew-upgrade failed"}},
+				FormulaVulns: []state.FormulaVuln{
+					{Formula: "openssl@3", Pinned: true, MaxSeverity: state.SeverityHigh, FixAvailable: true},
+					{Formula: "curl", Pinned: true, MaxSeverity: state.SeverityHigh, FixAvailable: true},
+				},
+			},
+			{Index: 2, ID: "other-step", ShortName: "Other", Lane: state.LaneToolchains, Status: state.StatusOK},
+		},
+	}
+
+	var persisted int
+	m := NewReportModel(rec, NewTheme(ModeColor), 120, 34, ReportActions{
+		StartTask:  noopStartTask,
+		PersistRun: func(*state.RunRecord) { persisted++ },
+	})
+	if m.logsLoaded {
+		t.Fatal("expected logsLoaded=false before Tab 5 visited")
+	}
+
+	// 1. Retry BEFORE Tab 5 loads must call ensureLogsLoaded() so visiting Tab 5 later does NOT overwrite retried logs!
+	_ = m.startTask(TaskRequest{Kind: TaskRetry, StepIDs: []string{"brew-upgrade"}, TargetRunStart: now})
+	mod, _ := m.Update(taskEventMsg{
+		taskID: m.taskModal.id,
+		ev: TaskEvent{
+			Phase: PhaseDone,
+			Done: &TaskOutcome{
+				Kind: TaskRetry,
+				Retry: &RetryExecResult{
+					StepIDs: []string{"brew-upgrade"},
+					Records: []state.StepRecord{{
+						Index: 1, ID: "brew-upgrade", ShortName: "Homebrew", Lane: state.LaneBrew, Status: state.StatusOK,
+						LogLines:     []string{"fresh retry line"},
+						FormulaVulns: rec.Steps[0].FormulaVulns,
+					}},
+				},
+			},
+		},
+	})
+	m = mod.(ReportModel)
+	m.taskModal = nil
+	if !m.logsLoaded {
+		t.Fatal("expected logsLoaded=true after TaskRetry reconcile")
+	}
+	// Visit Tab 5 now: retried logs must remain intact and other-step logs must be preserved.
+	mod, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'5'}})
+	m = mod.(ReportModel)
+	if got := strings.Join(m.logsByStep["brew-upgrade"], "\n"); got != "fresh retry line" {
+		t.Fatalf("Tab 5 overwrote retried logs: got %q, want %q", got, "fresh retry line")
+	}
+	if got := strings.Join(m.logsByStep["other-step"], "\n"); got != "other step preserved" {
+		t.Fatalf("expected other-step logs preserved from LogPath, got %q", got)
+	}
+
+	// 2. TaskUnpin clears Pinned=false on matching FormulaVulns in targetRec and persists only when mutated.
+	persistedBefore := persisted
+	_ = m.startTask(TaskRequest{Kind: TaskUnpin, UnpinTokens: []string{"openssl@3"}, TargetRunStart: now})
+	mod, _ = m.Update(taskEventMsg{
+		taskID: m.taskModal.id,
+		ev: TaskEvent{
+			Phase: PhaseDone,
+			Done:  &TaskOutcome{Kind: TaskUnpin, Summary: "Unpinned openssl@3", Unpinned: []string{"openssl@3"}},
+		},
+	})
+	m = mod.(ReportModel)
+	m.taskModal = nil
+	if rec.Steps[0].FormulaVulns[0].Pinned {
+		t.Fatal("expected openssl@3 FormulaVuln.Pinned cleared to false after TaskUnpin")
+	}
+	if !rec.Steps[0].FormulaVulns[1].Pinned {
+		t.Fatal("expected unrelated curl FormulaVuln.Pinned to remain true")
+	}
+	if persisted != persistedBefore+1 {
+		t.Fatalf("expected PersistRun called once after TaskUnpin mutation, got delta=%d", persisted-persistedBefore)
+	}
+	for _, it := range m.digest.AttentionItems {
+		if it.PackageName == "openssl@3" && it.Pinned {
+			t.Fatalf("expected refreshed digest item for openssl@3 to have Pinned=false, got %+v", it)
+		}
+	}
+
+	// Unpinning a non-vulnerable formula does not mutate FormulaVulns and must not trigger PersistRun.
+	persistedBefore = persisted
+	_ = m.startTask(TaskRequest{Kind: TaskUnpin, UnpinTokens: []string{"ada-url"}, TargetRunStart: now})
+	mod, _ = m.Update(taskEventMsg{
+		taskID: m.taskModal.id,
+		ev: TaskEvent{
+			Phase: PhaseDone,
+			Done:  &TaskOutcome{Kind: TaskUnpin, Summary: "Unpinned ada-url", Unpinned: []string{"ada-url"}},
+		},
+	})
+	m = mod.(ReportModel)
+	if persisted != persistedBefore {
+		t.Fatalf("expected no PersistRun when TaskUnpin did not mutate FormulaVulns, got delta=%d", persisted-persistedBefore)
 	}
 }

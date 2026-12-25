@@ -116,6 +116,8 @@ func cmdAutopilot(ctx context.Context, cfg *config.Config, store *state.Store, r
 	}
 
 	sudoMgr := runner.NewSudoManager(cfg.PAMDir, cfg.BrewSudoReset, cfg.PreferTouchID, false)
+	sudoMgr.SetInTUIAuth(ctx.Done(), failClosedInTUIAuth)
+	defer sudoMgr.SetInTUIAuth(nil, nil)
 	defer sudoMgr.Stop()
 	actions := buildAutopilotActions(ctx, cfg, store, r, brew, sudoMgr)
 	am := ui.NewAutopilotModel(snap, theme, true, actions)
@@ -198,7 +200,7 @@ func buildAutopilotActions(ctx context.Context, cfg *config.Config, store *state
 			}
 			return "Triggered background Autopilot pass", nil
 		},
-		StartFlushTask: startAutopilotFlushTask(cfg, store, r, brew, sudoMgr),
+		StartFlushTask: startAutopilotFlushTask(ctx, cfg, store, r, brew, sudoMgr),
 	}
 }
 

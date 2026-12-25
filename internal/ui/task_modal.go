@@ -360,6 +360,8 @@ func (t *taskModalState) handleKey(msg tea.KeyMsg, totalH int) (taskModalAction,
 				t.needAuth.ErrorText = ""
 				if t.handle != nil && t.handle.SendAuth != nil {
 					t.handle.SendAuth(AuthResponse{Password: pwBytes})
+				} else {
+					clear(pwBytes)
 				}
 				return taskActionNone, ""
 			}
@@ -431,7 +433,7 @@ func (t *taskModalState) handleKey(msg tea.KeyMsg, totalH int) (taskModalAction,
 			t.logScroll = maxInt(0, len(t.logLines)-1)
 		}
 		return taskActionNone, ""
-	case "esc", "enter", "q":
+	case "esc", "enter", "q", "ctrl+c":
 		t.clearSecrets()
 		return taskActionClose, ""
 	case "r", "R":
@@ -816,14 +818,24 @@ func RenderTaskModal(t *taskModalState, theme Theme, w, totalH int) (string, []H
 		if t.phase == PhaseCancelled {
 			g, gs := theme.StatusGlyph(state.StatusWarn)
 			statusRow = gs.Render(g) + "  " + theme.YellowB.Render(ClipRunes(SanitizeText(sum, ascii), maxInt(12, iw-3), ascii))
+		} else if t.done.Err != nil || t.phase == PhaseFailed {
+			errText := strings.TrimSpace(t.done.Summary)
+			if errText == "" && t.done.Err != nil {
+				errText = t.done.Err.Error()
+			}
+			errText = fallbackStr(errText, "Task failed")
+			g, gs := theme.StatusGlyph(state.StatusFail)
+			statusRow = gs.Render(g) + "  " + theme.RedBold.Render(ClipRunes(SanitizeText(errText, ascii), maxInt(12, iw-3), ascii))
 		} else {
 			g, gs := theme.StatusGlyph(state.StatusOK)
 			statusRow = gs.Render(g) + "  " + theme.GreenBold.Render(ClipRunes(SanitizeText(sum, ascii), maxInt(12, iw-3), ascii))
 		}
-		if t.req.Kind == TaskUnpin && t.done.RetryStepID != "" && t.done.Err == nil {
+		if t.req.Kind == TaskUnpin && t.done.RetryStepID != "" && t.done.Err == nil && t.phase != PhaseFailed && t.phase != PhaseCancelled {
 			infoRow = theme.Dim.Render(ClipRunes("Press [r] to retry "+SanitizeText(t.done.RetryStepID, ascii)+" now.", iw, ascii))
 		} else if noiseLine != "" {
 			infoRow = noiseLine
+		} else if t.done.Err != nil || t.phase == PhaseFailed {
+			infoRow = theme.Subtle.Render(fmt.Sprintf("Failed in %s · %d log %s", durTxt, t.totalLogCount, pluralWord(t.totalLogCount, "line", "lines")))
 		} else {
 			infoRow = theme.Subtle.Render(fmt.Sprintf("Completed in %s · %d log %s", durTxt, t.totalLogCount, pluralWord(t.totalLogCount, "line", "lines")))
 		}
