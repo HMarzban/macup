@@ -148,7 +148,7 @@ func TestV52AttentionDedupMouseTabsAndPickerPresets(t *testing.T) {
 		t.Fatalf("expected mouse click at X=%d to activate tabAttention, got %v", clickX, rm.activeTab)
 	}
 
-	// Overview direct 'u' action opens Attention when BuildDeferredUpgradeExec is nil.
+	// Overview direct 'u' action opens Attention when StartTask is nil.
 	rm.activeTab = tabOverview
 	nm, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
 	rm = nm.(ReportModel)
@@ -812,8 +812,8 @@ func TestSmartContextAwareFooters(t *testing.T) {
 		},
 	}
 	rmV61 := NewReportModel(v61Rec, theme, 122, 36, ReportActions{
-		LoadRollbacks:  func() ([]*state.RollbackRecord, []state.QuarantineEntry) { return nil, nil },
-		BuildRetryExec: func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *RetryExecResult) { return nil, nil },
+		LoadRollbacks: func() ([]*state.RollbackRecord, []state.QuarantineEntry) { return nil, nil },
+		StartTask:     noopStartTask,
 	})
 	rmV61.activeTab = tabAttention
 	rmV61.attnCursor = 0 // team-id! auto-rolled-back item pinned at index 0

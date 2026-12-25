@@ -52,7 +52,6 @@ type AutopilotActions struct {
 	SetMode        func(mode string) (string, error)
 	TogglePause    func(pause bool) (string, error)
 	RunNow         func() (string, error)
-	FlushCached    func() (tea.ExecCommand, *BatchCachedExecResult)
 	StartFlushTask func(ctx context.Context) (*TaskHandle, error)
 }
 
@@ -108,6 +107,15 @@ func (a AutopilotModel) Init() tea.Cmd { return nil }
 
 // Snapshot returns the current live AutopilotSnapshot held by the model.
 func (a AutopilotModel) Snapshot() AutopilotSnapshot { return a.snap }
+
+// ActiveTask returns the currently open foreground flush task handle, if any,
+// so the host can drain Events and wait on Done before process exit.
+func (a AutopilotModel) ActiveTask() *TaskHandle {
+	if a.taskModal != nil && a.taskModal.handle != nil {
+		return a.taskModal.handle
+	}
+	return nil
+}
 
 func (a *AutopilotModel) setStatus(msg string, warn bool) {
 	a.statusMsg = msg
@@ -267,8 +275,6 @@ func (a *AutopilotModel) HandleMouse(x, y, bodyTopY, w, bodyH int) (AutopilotInt
 	return AutopilotNone, ""
 }
 
-type autopilotFlushDoneMsg struct{ res *BatchCachedExecResult }
-
 func (a *AutopilotModel) startFlushTask() tea.Cmd {
 	if a.actions.StartFlushTask == nil {
 		return nil
@@ -393,16 +399,6 @@ func (a AutopilotModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a, a.arcade.tickCmd()
 		}
 		return a, nil
-	case autopilotFlushDoneMsg:
-		a.refresh()
-		if msg.res != nil && msg.res.Err != nil {
-			a.setStatus("Flush failed: "+msg.res.Err.Error(), true)
-		} else if msg.res != nil && len(msg.res.Upgraded) > 0 {
-			a.setStatus(fmt.Sprintf("Applied %d cached updates", len(msg.res.Upgraded)), false)
-		} else {
-			a.setStatus("Cached flush complete", false)
-		}
-		return a, nil
 	case tea.MouseMsg:
 		if a.showArcade {
 			a.arcade.HandleMouse(msg, ShellWidth(a.width), maxInt(12, a.height-7), ShellMarginCols(a.width))
@@ -447,17 +443,6 @@ func (a AutopilotModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case AutopilotFlushCached:
 			if a.actions.StartFlushTask != nil {
 				return a, a.startFlushTask()
-			}
-			if a.actions.FlushCached != nil {
-				cmd, res := a.actions.FlushCached()
-				if cmd != nil {
-					return a, tea.Exec(cmd, func(err error) tea.Msg {
-						if err != nil && res.Err == nil {
-							res.Err = err
-						}
-						return autopilotFlushDoneMsg{res: res}
-					})
-				}
 			}
 			a.setStatus("No cached updates ready to flush", false)
 		}
@@ -632,7 +617,7 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 	lines = append(lines, RenderHairline(t, iw))
 	stagedHdr := IconPrefix(ic.Cached, "STAGED QUEUE & RULES")
 	stagedRight := t.Subtle.Render(fmt.Sprintf("%d staged", len(a.snap.Staged)))
-	if len(a.snap.Staged) >= 2 && t.Mode == ModeColor {
+	if len(a.snap.Staged) >= 2 && t.Mode == ModeColor && (!a.standalone || a.actions.StartFlushTask != nil) {
 		stagedRight = t.RenderKeyHint("U", fmt.Sprintf("flush %d", len(a.snap.Staged)), true)
 	}
 	lines = append(lines, FitLineLeftRight(t.LaneHdr.Render(stagedHdr), stagedRight, iw))
@@ -758,7 +743,7 @@ func (a AutopilotModel) View() string {
 		hints = append(hints, kh("p", pauseLbl), kh("r", "run now"))
 	}
 	hints = append(hints, kh("g", "guards"))
-	if len(a.snap.Staged) > 0 {
+	if len(a.snap.Staged) > 0 && a.actions.StartFlushTask != nil {
 		hints = append(hints, kha("U", "flush"))
 	}
 	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))

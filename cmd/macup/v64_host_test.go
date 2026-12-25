@@ -631,10 +631,6 @@ func TestStandaloneReportReceiptAndExitCodeUsesLastLiveRec(t *testing.T) {
 				StartTask: func(_ context.Context, _ ui.TaskRequest) (*ui.TaskHandle, error) {
 					return handle, nil
 				},
-				BuildRetryExec: func(_ []string, _, _ bool) (tea.ExecCommand, *ui.RetryExecResult) {
-					t.Fatal("StartTask must be used instead of legacy BuildRetryExec")
-					return nil, nil
-				},
 			},
 		})
 		// Trigger retry on Tab 4 -> Enter/r -> y to open modalTask.
@@ -743,5 +739,50 @@ func TestTUIModeSkipsRawStderrPreflightWhileNonTUIKeepsIt(t *testing.T) {
 				t.Fatalf("%s: expected offline exit code 1, got %d", tc.name, rc)
 			}
 		})
+	}
+}
+
+func TestAutopilotProgramDrainsActiveTaskBeforeExit(t *testing.T) {
+	started := make(chan struct{})
+	evCh := make(chan ui.TaskEvent, 2)
+	doneCh := make(chan struct{})
+	var cleaned atomic.Bool
+
+	snap := ui.AutopilotSnapshot{
+		Installed: true,
+		Mode:      "smart-apply",
+		Staged:    []state.StagedCask{{Token: "cursor", AppName: "Cursor", OldVer: "1.0", NewVer: "1.1"}},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	am := ui.NewAutopilotModel(snap, ui.NewThemeWithIcons(ui.ModeASCII, ui.IconASCII), true, ui.AutopilotActions{
+		StartFlushTask: func(_ context.Context) (*ui.TaskHandle, error) {
+			close(started)
+			go func() {
+				for i := 0; i < 6; i++ {
+					evCh <- ui.TaskEvent{Phase: ui.PhaseInstall, StatusLine: "applying"}
+				}
+				time.Sleep(35 * time.Millisecond)
+				cleaned.Store(true)
+				close(evCh)
+				close(doneCh)
+			}()
+			return &ui.TaskHandle{Events: evCh, Done: doneCh, Cancel: func() {}}, nil
+		},
+	})
+
+	go func() {
+		<-started
+		cancel()
+	}()
+
+	var out, errBuf bytes.Buffer
+	code := runAutopilotProgram(ctx, am, &errBuf, tea.WithInput(bytes.NewBufferString("U")), tea.WithOutput(&out))
+	if code != 0 {
+		t.Fatalf("runAutopilotProgram exit = %d (stderr=%q), want 0", code, errBuf.String())
+	}
+	if !cleaned.Load() {
+		t.Fatal("runAutopilotProgram returned BEFORE activeTask.Done closed!")
 	}
 }

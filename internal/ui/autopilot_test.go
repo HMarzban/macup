@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -162,7 +163,7 @@ func TestAutopilotPulseAndStaticCardsASCIIAndWidths(t *testing.T) {
 
 func TestMigrateConfirmationOrder(t *testing.T) {
 	var m ReportModel
-	m.actions.BuildMigrateExec = func(string, string, string) (tea.ExecCommand, *MigrateExecResult) { return nil, nil }
+	m.actions.StartTask = noopStartTask
 	for _, kind := range []string{"formula", "cask"} {
 		m.triggerMigrateConfirm(AttentionItem{PackageKind: kind, PackageName: "old", Replacement: "new"})
 		c := m.confirm
@@ -216,15 +217,11 @@ func TestSmartRulesFormulaBug3AndAutopilotRollbackOverlays(t *testing.T) {
 			gotPinKind, gotPinPkg = kind, name
 			return "Pinned " + kind + " " + name, nil
 		},
-		BuildDeferredItemUpgradeExec: func(appName, pkg, kind string) (tea.ExecCommand, *DeferredUpgradeExecResult) {
-			gotUpgradeKind, gotUpgradePkg = kind, pkg
-			return nil, &DeferredUpgradeExecResult{AppName: appName, Cask: pkg, Kind: kind}
-		},
-		BuildBatchCachedExec: func(targets []CachedUpgradeTarget) (tea.ExecCommand, *BatchCachedExecResult) {
-			return nil, &BatchCachedExecResult{}
-		},
-		BuildMigrateExec: func(oldPkg, replacement, kind string) (tea.ExecCommand, *MigrateExecResult) {
-			return nil, &MigrateExecResult{OldPkg: oldPkg, Replacement: replacement, Kind: kind}
+		StartTask: func(_ context.Context, req TaskRequest) (*TaskHandle, error) {
+			if req.Kind == TaskUpgrade && len(req.CachedTargets) == 1 {
+				gotUpgradeKind, gotUpgradePkg = req.CachedTargets[0].Kind, req.CachedTargets[0].Name
+			}
+			return noopStartTask(context.Background(), req)
 		},
 		PreloadedAutopilot: &snap,
 		Autopilot: AutopilotActions{
@@ -561,5 +558,32 @@ func TestAutopilotCountsRetryableSnapshots(t *testing.T) {
 	m := NewAutopilotModel(snap, NewThemeWithIcons(ModeASCII, IconASCII), false, AutopilotActions{})
 	if view := m.RenderOverlay(120, 46); !strings.Contains(view, "1 rollback snapshot available") {
 		t.Fatalf("retryable rollback missing: %s", view)
+	}
+}
+
+func TestAutopilotStandaloneActiveTaskAndFlushGate(t *testing.T) {
+	snap := sampleAutopilotSnapshot()
+	// Without StartFlushTask, standalone Autopilot hides the [U] flush footer hint and returns nil ActiveTask.
+	noFlush := NewAutopilotModel(snap, NewThemeWithIcons(ModeColor, IconNerd), true, AutopilotActions{})
+	if noFlush.ActiveTask() != nil {
+		t.Fatal("expected nil ActiveTask when no flush task is running")
+	}
+	if strings.Contains(stripANSI(noFlush.View()), "flush") {
+		t.Fatalf("standalone Autopilot without StartFlushTask must hide dead U flush hint:\n%s", stripANSI(noFlush.View()))
+	}
+
+	evCh := make(chan TaskEvent, 2)
+	doneCh := make(chan struct{})
+	defer close(doneCh)
+	handle := &TaskHandle{Events: evCh, Done: doneCh, Cancel: func() {}}
+	withFlush := NewAutopilotModel(snap, NewThemeWithIcons(ModeColor, IconNerd), true, AutopilotActions{
+		StartFlushTask: func(_ context.Context) (*TaskHandle, error) { return handle, nil },
+	})
+	if !strings.Contains(stripANSI(withFlush.View()), "flush") {
+		t.Fatalf("standalone Autopilot with StartFlushTask must advertise U flush:\n%s", stripANSI(withFlush.View()))
+	}
+	mod, _ := withFlush.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'U'}})
+	if got := mod.(AutopilotModel).ActiveTask(); got != handle {
+		t.Fatalf("expected ActiveTask()=%p, got %p", handle, got)
 	}
 }

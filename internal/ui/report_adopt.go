@@ -58,16 +58,6 @@ type adoptExecOpts struct {
 	quitOpen bool
 }
 
-type adoptDoneMsg struct{ res *AdoptExecResult }
-
-type batchAdoptDoneMsg struct {
-	adopted     []string
-	failed      []string
-	outcomes    []AdoptOutcome
-	runningApps map[string]bool
-	err         error
-}
-
 func (m *ReportModel) setAppOutcome(o AdoptOutcome) {
 	if o.Cask == "" {
 		return
@@ -132,15 +122,7 @@ func (m *ReportModel) markCaskAdopted(cask string) {
 			it.ResolvedNote = "adopted into Homebrew Cask"
 		}
 	}
-	for si := range m.rec.Steps {
-		var kept []state.SparkleUpdate
-		for _, sp := range m.rec.Steps[si].SparkleUpdates {
-			if sp.HomebrewCask != cask {
-				kept = append(kept, sp)
-			}
-		}
-		m.rec.Steps[si].SparkleUpdates = kept
-	}
+	markCaskAdoptedOnRecord(m.rec, cask)
 	m.recomputeUnresolved()
 }
 
@@ -343,167 +325,78 @@ func (m ReportModel) dispatchAdoptConfirm(c confirmState, opts adoptExecOpts) (R
 }
 
 func (m *ReportModel) execSingleAdoptCmd(appName, cask, appPath string, force, quitOpen bool) tea.Cmd {
-	if m.actions.StartTask != nil {
-		lbl := fallbackStr(appName, cask)
-		return m.startTask(TaskRequest{
-			Kind:           TaskAdopt,
-			Title:          "Adopt " + lbl,
-			Targets:        []AdoptTarget{{AppName: appName, Cask: cask, Path: appPath}},
-			Force:          force,
-			QuitOpen:       quitOpen,
-			TargetRunStart: m.activeTaskRunStart(),
-		})
-	}
-	if m.actions.BuildAdoptExec == nil {
+	if m.actions.StartTask == nil {
 		return m.setToast("Adopt action unavailable in this mode", true)
 	}
-	execCmd, res := m.actions.BuildAdoptExec(appName, cask, appPath, force, quitOpen)
-	return tea.Exec(execCmd, func(err error) tea.Msg {
-		if err != nil && res.Err == nil {
-			res.Err = err
-		}
-		return adoptDoneMsg{res: res}
+	lbl := fallbackStr(appName, cask)
+	return m.startTask(TaskRequest{
+		Kind:           TaskAdopt,
+		Title:          "Adopt " + lbl,
+		Targets:        []AdoptTarget{{AppName: appName, Cask: cask, Path: appPath}},
+		Force:          force,
+		QuitOpen:       quitOpen,
+		TargetRunStart: m.activeTaskRunStart(),
 	})
 }
 
 func (m *ReportModel) execBatchAdoptCmd(targets []AdoptTarget, forceAll, quitOpen bool) tea.Cmd {
-	if m.actions.StartTask != nil {
-		return m.startTask(TaskRequest{
-			Kind:           TaskAdopt,
-			Title:          "Approve " + pluralStr(len(targets), "app", "apps"),
-			Targets:        append([]AdoptTarget(nil), targets...),
-			Force:          forceAll,
-			QuitOpen:       quitOpen,
-			TargetRunStart: m.activeTaskRunStart(),
-		})
-	}
-	if m.actions.BuildBatchAdoptExec == nil {
+	if m.actions.StartTask == nil {
 		return m.setToast("Batch adopt action unavailable in this mode", true)
 	}
-	execCmd, res := m.actions.BuildBatchAdoptExec(targets, forceAll, quitOpen)
-	return tea.Exec(execCmd, func(err error) tea.Msg {
-		if err != nil && res.Err == nil {
-			res.Err = err
-		}
-		return batchAdoptDoneMsg{
-			adopted:     res.Adopted,
-			failed:      res.Failed,
-			outcomes:    res.Outcomes,
-			runningApps: res.RunningApps,
-			err:         res.Err,
-		}
+	return m.startTask(TaskRequest{
+		Kind:           TaskAdopt,
+		Title:          "Approve " + pluralStr(len(targets), "app", "apps"),
+		Targets:        append([]AdoptTarget(nil), targets...),
+		Force:          forceAll,
+		QuitOpen:       quitOpen,
+		TargetRunStart: m.activeTaskRunStart(),
 	})
 }
 
-func (m ReportModel) handleAdoptDone(msg adoptDoneMsg) (ReportModel, tea.Cmd) {
-	if msg.res == nil {
-		return m, nil
-	}
-	res := msg.res
-	if res.RunningApps != nil {
-		m.appsRunning = res.RunningApps
-	}
-	out := res.Outcome
-	if out.Cask == "" {
-		out.Cask = res.Cask
-	}
-	if out.AppName == "" {
-		out.AppName = res.AppName
-	}
-	if out.Status == "" {
-		if res.Err == nil {
-			out.Status = AdoptStatusAdopted
-		} else {
-			out.Status = AdoptStatusFailed
-			if out.Reason == "" {
-				out.Reason = res.Err.Error()
-			}
-		}
-	}
-	out = m.applyAdoptOutcome(out, false, res.RunningApps == nil)
+func (m ReportModel) formatSingleAdoptToast(res *AdoptExecResult, out AdoptOutcome) (string, bool) {
 	name := fallbackStr(out.AppName, out.Cask)
 	switch out.Status {
 	case AdoptStatusAdopted:
-		if m.actions.PersistRun != nil && m.rec != nil {
-			m.actions.PersistRun(m.rec)
-		}
-		return m, m.setToast("✔ Approved "+name+" into Homebrew — future macup runs will auto-update it", false)
+		return "✔ Approved " + name + " into Homebrew — future macup runs will auto-update it", false
 	case AdoptStatusDisabled:
 		reason := fallbackStr(strings.TrimSpace(out.Reason), "cask disabled by Homebrew — update in-app")
-		return m, m.setToastFor(fmt.Sprintf("%s: %s", name, reason), true, 5*time.Second)
+		return fmt.Sprintf("%s: %s", name, reason), true
 	case AdoptStatusSkippedOpen:
 		if out.ManualClose {
 			reason := fallbackStr(strings.TrimSpace(out.Reason), "close app manually and retry")
-			return m, m.setToastFor(fmt.Sprintf("%s: %s", name, reason), true, 5*time.Second)
+			return fmt.Sprintf("%s: %s", name, reason), true
 		}
-		return m, m.setToastFor(fmt.Sprintf("%s is open — press [a] to quit, update & reopen", name), true, 5*time.Second)
+		return fmt.Sprintf("%s is open — press [a] to quit, update & reopen", name), true
 	default:
 		if reason := strings.TrimSpace(out.Reason); reason != "" {
-			return m, m.setToastFor(fmt.Sprintf("Adopt failed for %s: %s", name, reason), true, 5*time.Second)
+			return fmt.Sprintf("Adopt failed for %s: %s", name, reason), true
 		}
-		if res.VersionMismatch {
+		if res != nil && res.VersionMismatch {
 			if m.isAppOpen(name) {
-				return m, m.setToastFor(fmt.Sprintf("%s is open with a version mismatch — press [a] then [u] to quit+reinstall", name), true, 5*time.Second)
+				return fmt.Sprintf("%s is open with a version mismatch — press [a] then [u] to quit+reinstall", name), true
 			}
-			return m, m.setToastFor(fmt.Sprintf("Version mismatch for %s — press [a] then [f] to reinstall & adopt", name), true, 5*time.Second)
+			return fmt.Sprintf("Version mismatch for %s — press [a] then [f] to reinstall & adopt", name), true
 		}
-		if res.Err != nil {
-			return m, m.setToastFor("Adopt failed for "+name+": "+res.Err.Error(), true, 5*time.Second)
+		if res != nil && res.Err != nil {
+			return "Adopt failed for " + name + ": " + res.Err.Error(), true
 		}
-		return m, m.setToastFor("Adopt failed for "+name, true, 5*time.Second)
+		return "Adopt failed for " + name, true
 	}
 }
 
-func (m ReportModel) handleBatchAdoptDone(msg batchAdoptDoneMsg) (ReportModel, tea.Cmd) {
-	if msg.runningApps != nil {
-		m.appsRunning = msg.runningApps
-	}
-	outcomes := msg.outcomes
-	if len(outcomes) == 0 {
-		for _, cask := range msg.adopted {
-			outcomes = append(outcomes, AdoptOutcome{Cask: cask, AppName: m.appNameForCask(cask), Status: AdoptStatusAdopted})
-		}
-		errReason := ""
-		if msg.err != nil {
-			errReason = msg.err.Error()
-		}
-		for _, cask := range msg.failed {
-			outcomes = append(outcomes, AdoptOutcome{Cask: cask, AppName: m.appNameForCask(cask), Status: AdoptStatusFailed, Reason: errReason})
-		}
-	}
-
-	adoptedN := 0
-	var skippedOpen, disabled, failed []AdoptOutcome
-	for _, o := range outcomes {
-		o = m.applyAdoptOutcome(o, true, msg.runningApps == nil)
-		switch o.Status {
-		case AdoptStatusAdopted:
-			adoptedN++
-		case AdoptStatusSkippedOpen:
-			skippedOpen = append(skippedOpen, o)
-		case AdoptStatusDisabled:
-			disabled = append(disabled, o)
-		default:
-			failed = append(failed, o)
-		}
-	}
-
-	if adoptedN > 0 && m.actions.PersistRun != nil && m.rec != nil {
-		m.actions.PersistRun(m.rec)
-	}
+func formatBatchAdoptToast(adoptedN int, skippedOpen, disabled, failed []AdoptOutcome, batchErr error) (string, bool) {
 	if adoptedN > 0 && len(skippedOpen) == 0 && len(disabled) == 0 && len(failed) == 0 {
 		if adoptedN == 1 {
-			return m, m.setToast("✔ Approved 1 app into Homebrew — future macup runs will auto-update it", false)
+			return "✔ Approved 1 app into Homebrew — future macup runs will auto-update it", false
 		}
-		return m, m.setToast(fmt.Sprintf("✔ Approved %d apps into Homebrew — future macup runs will auto-update them", adoptedN), false)
+		return fmt.Sprintf("✔ Approved %d apps into Homebrew — future macup runs will auto-update them", adoptedN), false
 	}
 	if adoptedN == 0 && len(skippedOpen) == 0 && len(disabled) == 0 && len(failed) == 0 {
-		if msg.err != nil {
-			return m, m.setToastFor("Batch adopt failed: "+msg.err.Error(), true, 5*time.Second)
+		if batchErr != nil {
+			return "Batch adopt failed: " + batchErr.Error(), true
 		}
-		return m, m.setToastFor("0 approved — nothing changed", true, 5*time.Second)
+		return "0 approved — nothing changed", true
 	}
-
 	var parts []string
 	if adoptedN > 0 {
 		parts = append(parts, fmt.Sprintf("Approved %d", adoptedN))
@@ -545,5 +438,5 @@ func (m ReportModel) handleBatchAdoptDone(msg batchAdoptDoneMsg) (ReportModel, t
 			parts = append(parts, fmt.Sprintf("%d failed", len(failed)))
 		}
 	}
-	return m, m.setToastFor(strings.Join(parts, " · "), true, 5*time.Second)
+	return strings.Join(parts, " · "), true
 }

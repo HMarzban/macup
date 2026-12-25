@@ -229,10 +229,14 @@ func TestV63LiveSecurityResolutionAndNoResurrection(t *testing.T) {
 	}
 
 	// Simulate completing [u] on curl (AttnDeferred with CVE) and jq (AttnSecurity).
-	m1, _ := m.Update(deferredUpgradeDoneMsg{res: &DeferredUpgradeExecResult{Cask: "curl", Kind: "formula"}})
-	m = m1.(ReportModel)
-	m2, _ := m.Update(deferredUpgradeDoneMsg{res: &DeferredUpgradeExecResult{Cask: "jq", Kind: "formula"}})
-	m = m2.(ReportModel)
+	m, _ = deliverTaskOutcome(m, TaskRequest{Kind: TaskUpgrade}, &TaskOutcome{
+		Kind:     TaskUpgrade,
+		Deferred: &DeferredUpgradeExecResult{Cask: "curl", Kind: "formula"},
+	})
+	m, _ = deliverTaskOutcome(m, TaskRequest{Kind: TaskUpgrade}, &TaskOutcome{
+		Kind:     TaskUpgrade,
+		Deferred: &DeferredUpgradeExecResult{Cask: "jq", Kind: "formula"},
+	})
 
 	if m.digest.SecurityAttn != 0 || m.digest.HighCVECount != 0 {
 		t.Fatalf("expected security counts to drop to 0 after patching, got (%d, %d)", m.digest.SecurityAttn, m.digest.HighCVECount)
@@ -790,16 +794,16 @@ func TestV63AttentionQuarantineRecommendationAndNotesModalPolish(t *testing.T) {
 }
 
 func TestV63PersistRunFiresOnDryRunAndHistorical(t *testing.T) {
-	msgs := []struct {
+	outcomes := []struct {
 		name string
-		msg  tea.Msg
+		out  *TaskOutcome
 	}{
-		{name: "retryDoneMsg", msg: retryDoneMsg{res: &RetryExecResult{Records: []state.StepRecord{{ID: "brew-upgrade", ShortName: "Homebrew", Status: state.StatusOK}}}}},
-		{name: "deferredUpgradeDoneMsg", msg: deferredUpgradeDoneMsg{res: &DeferredUpgradeExecResult{Cask: "curl", Kind: "formula"}}},
-		{name: "batchCachedDoneMsg", msg: batchCachedDoneMsg{res: &BatchCachedExecResult{Upgraded: []CachedUpgradeTarget{{Name: "curl", Kind: "formula"}}}}},
-		{name: "migrateDoneMsg", msg: migrateDoneMsg{res: &MigrateExecResult{OldPkg: "old-pkg", Replacement: "new-pkg", Kind: "formula"}}},
-		{name: "adoptDoneMsg", msg: adoptDoneMsg{res: &AdoptExecResult{AppName: "Raycast", Cask: "raycast", Outcome: AdoptOutcome{Cask: "raycast", AppName: "Raycast", Status: AdoptStatusAdopted}}}},
-		{name: "batchAdoptDoneMsg", msg: batchAdoptDoneMsg{adopted: []string{"raycast"}}},
+		{name: "TaskRetry", out: &TaskOutcome{Kind: TaskRetry, Retry: &RetryExecResult{Records: []state.StepRecord{{ID: "brew-upgrade", ShortName: "Homebrew", Status: state.StatusOK}}}}},
+		{name: "TaskUpgrade_Deferred", out: &TaskOutcome{Kind: TaskUpgrade, Deferred: &DeferredUpgradeExecResult{Cask: "curl", Kind: "formula"}}},
+		{name: "TaskUpgrade_BatchCached", out: &TaskOutcome{Kind: TaskUpgrade, BatchCached: &BatchCachedExecResult{Upgraded: []CachedUpgradeTarget{{Name: "curl", Kind: "formula"}}}}},
+		{name: "TaskMigrate", out: &TaskOutcome{Kind: TaskMigrate, Migrate: &MigrateExecResult{OldPkg: "old-pkg", Replacement: "new-pkg", Kind: "formula"}}},
+		{name: "TaskAdopt_Single", out: &TaskOutcome{Kind: TaskAdopt, Adopt: &AdoptExecResult{AppName: "Raycast", Cask: "raycast", Outcome: AdoptOutcome{Cask: "raycast", AppName: "Raycast", Status: AdoptStatusAdopted}}}},
+		{name: "TaskAdopt_Batch", out: &TaskOutcome{Kind: TaskAdopt, BatchAdopt: &BatchAdoptExecResult{Adopted: []string{"raycast"}}}},
 	}
 	modes := []struct {
 		name          string
@@ -810,7 +814,7 @@ func TestV63PersistRunFiresOnDryRunAndHistorical(t *testing.T) {
 		{name: "historical", dryRun: false, viewingLatest: false},
 	}
 	for _, mode := range modes {
-		for _, tc := range msgs {
+		for _, tc := range outcomes {
 			t.Run(mode.name+"/"+tc.name, func(t *testing.T) {
 				rec := buildV63SecurityRecord()
 				rec.DryRun = mode.dryRun
@@ -823,7 +827,7 @@ func TestV63PersistRunFiresOnDryRunAndHistorical(t *testing.T) {
 					},
 				})
 				m.viewingLatest = mode.viewingLatest
-				_, _ = m.Update(tc.msg)
+				_, _ = deliverTaskOutcome(m, TaskRequest{Kind: tc.out.Kind}, tc.out)
 				if calls != 1 || got != rec {
 					t.Fatalf("PersistRun calls=%d got=%p want=%p", calls, got, rec)
 				}

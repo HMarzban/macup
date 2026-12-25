@@ -62,9 +62,7 @@ func TestAttentionPlanDenialsAndFiveSiteParity(t *testing.T) {
 			}},
 		}
 		rm := NewReportModel(rec, theme, 120, 36, ReportActions{
-			BuildDeferredItemUpgradeExec: func(string, string, string) (tea.ExecCommand, *DeferredUpgradeExecResult) { return nil, nil },
-			BuildMigrateExec:             func(string, string, string) (tea.ExecCommand, *MigrateExecResult) { return nil, nil },
-			BuildBatchCachedExec:         func([]CachedUpgradeTarget) (tea.ExecCommand, *BatchCachedExecResult) { return nil, nil },
+			StartTask: noopStartTask,
 		})
 		rm.activeTab = tabAttention
 		rm.attnCursor = 0
@@ -188,10 +186,8 @@ func TestBlockedAttentionCannotReenterThroughStagedBatch(t *testing.T) {
 		{Token: "Future"}, {Token: "disabled"}, {Token: "managed"}, {Token: "mismatch"}, {Token: "other"}, {Token: "ready"}, {Token: "ready"},
 	}}
 	m := NewReportModel(rec, NewTheme(ModeASCII), 130, 32, ReportActions{
-		PreloadedAutopilot:           snap,
-		BuildRetryExec:               func([]string, bool, bool) (tea.ExecCommand, *RetryExecResult) { return nil, nil },
-		BuildBatchCachedExec:         func([]CachedUpgradeTarget) (tea.ExecCommand, *BatchCachedExecResult) { return nil, nil },
-		BuildDeferredItemUpgradeExec: func(string, string, string) (tea.ExecCommand, *DeferredUpgradeExecResult) { return nil, nil },
+		PreloadedAutopilot: snap,
+		StartTask:          noopStartTask,
 	})
 	m.activeTab = tabAttention
 	if len(m.digest.AttentionItems) != 5 || m.digest.CachedReadyCount != 0 {
@@ -231,18 +227,18 @@ func TestBlockedAttentionCannotReenterThroughStagedBatch(t *testing.T) {
 }
 
 func TestCaskResolutionPreservesSameNamedFormulaSecurity(t *testing.T) {
-	for _, msg := range []tea.Msg{
-		deferredUpgradeDoneMsg{res: &DeferredUpgradeExecResult{Cask: "curl", Kind: "cask"}},
-		migrateDoneMsg{res: &MigrateExecResult{OldPkg: "curl", Kind: "cask", Replacement: "new"}},
-		batchCachedDoneMsg{res: &BatchCachedExecResult{Upgraded: []CachedUpgradeTarget{{Name: "curl", Kind: "cask"}}, Failed: []string{"curl"}}},
+	for _, out := range []*TaskOutcome{
+		{Kind: TaskUpgrade, Deferred: &DeferredUpgradeExecResult{Cask: "curl", Kind: "cask"}},
+		{Kind: TaskMigrate, Migrate: &MigrateExecResult{OldPkg: "curl", Kind: "cask", Replacement: "new"}},
+		{Kind: TaskUpgrade, BatchCached: &BatchCachedExecResult{Upgraded: []CachedUpgradeTarget{{Name: "curl", Kind: "cask"}}, Failed: []string{"curl"}}},
 	} {
 		rec := buildV63SecurityRecord()
 		rec.Steps[0].DeferredCasks = append(rec.Steps[0].DeferredCasks, state.DeferredCask{Cask: "curl", Kind: "cask"})
 		m := NewReportModel(rec, NewTheme(ModeASCII), 120, 30, ReportActions{})
-		model, _ := m.Update(msg)
-		d := model.(ReportModel).digest
+		next, _ := deliverTaskOutcome(m, TaskRequest{Kind: out.Kind}, out)
+		d := next.digest
 		if rec.Steps[0].FormulaVulns[0].ResolvedInRun || d.HighCVECount != 2 || DigestRun(rec).HighCVECount != 2 || len(rec.Steps[0].DeferredCasks) != 2 || rec.Steps[0].DeferredCasks[0].EffectiveKind() != "formula" {
-			t.Errorf("%T cleared a same-named vulnerable formula or left the cask unresolved", msg)
+			t.Errorf("%s cleared a same-named vulnerable formula or left the cask unresolved", out.Kind)
 		}
 	}
 }

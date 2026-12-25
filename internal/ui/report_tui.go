@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
@@ -607,12 +606,6 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case toastMsg:
 		return m, m.setToast(msg.text, msg.warn)
 
-	case adoptDoneMsg:
-		return m.handleAdoptDone(msg)
-
-	case batchAdoptDoneMsg:
-		return m.handleBatchAdoptDone(msg)
-
 	case appsLoadedMsg:
 		m.appsLoading = false
 		m.appsLoaded = true
@@ -654,118 +647,6 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.doctorLoading = false
 		m.doctorRep = msg.report
 		return m, nil
-
-	case retryDoneMsg:
-		if msg.res == nil {
-			return m, nil
-		}
-		if len(msg.res.Records) > 0 {
-			patchRunRecordForRetry(m.rec, msg.res.Records)
-			if m.logsByStep == nil {
-				m.logsByStep = make(map[string][]string)
-			}
-			for _, nr := range msg.res.Records {
-				if len(nr.LogLines) > 0 {
-					m.logsByStep[nr.ID] = append([]string(nil), nr.LogLines...)
-				}
-			}
-			m.rebuildAllLogsFromSteps()
-			recCmd := m.reconcilePostExecCmd()
-			if m.actions.PersistRun != nil && m.rec != nil {
-				m.actions.PersistRun(m.rec)
-			}
-			pastVerb := "Retried"
-			dryTag := ""
-			if m.isDryRun() {
-				pastVerb = "Re-checked"
-				dryTag = " (dry-run)"
-			}
-			if len(msg.res.Records) == 1 {
-				nr := msg.res.Records[0]
-				if nr.Status == state.StatusOK {
-					return m, tea.Batch(recCmd, m.setToast(fmt.Sprintf("✔ %s %s%s — ok (%s)", pastVerb, nr.ShortName, dryTag, FormatDur(nr.DurationSec)), false))
-				}
-				return m, tea.Batch(recCmd, m.setToast(fmt.Sprintf("! %s %s%s — %s (%s)", pastVerb, nr.ShortName, dryTag, nr.Status, nr.Summary), true))
-			}
-			return m, tea.Batch(recCmd, m.setToast(fmt.Sprintf("✔ %s %d steps%s", pastVerb, len(msg.res.Records), dryTag), false))
-		}
-		if msg.res.Err != nil {
-			return m, m.setToast("Retry failed: "+msg.res.Err.Error(), true)
-		}
-		return m, nil
-
-	case deferredUpgradeDoneMsg:
-		if msg.res == nil {
-			return m, nil
-		}
-		if msg.res.Err == nil {
-			m.markPackageResolved(msg.res.Kind, msg.res.Cask, "")
-			recCmd := m.reconcilePostExecCmd()
-			if m.actions.PersistRun != nil && m.rec != nil {
-				m.actions.PersistRun(m.rec)
-			}
-			lbl := msg.res.Cask
-			if msg.res.AppName != "" {
-				lbl = msg.res.AppName + " (" + msg.res.Cask + ")"
-			}
-			kindLbl := "cached cask"
-			if msg.res.Kind == "formula" {
-				kindLbl = "formula"
-			}
-			return m, tea.Batch(recCmd, m.setToast("✔ Upgraded "+kindLbl+" "+lbl, false))
-		}
-		recCmd := m.reconcilePostExecCmd()
-		return m, tea.Batch(recCmd, m.setToast("Upgrade failed for "+msg.res.Cask+": "+msg.res.Err.Error(), true))
-
-	case batchCachedDoneMsg:
-		if msg.res == nil {
-			return m, nil
-		}
-		for _, pkg := range msg.res.Upgraded {
-			m.markPackageResolved(pkg.Kind, pkg.Name, "")
-		}
-		recCmd := m.reconcilePostExecCmd()
-		if len(msg.res.Upgraded) > 0 && m.actions.PersistRun != nil && m.rec != nil {
-			m.actions.PersistRun(m.rec)
-		}
-		if len(msg.res.Upgraded) > 0 && len(msg.res.Failed) == 0 {
-			return m, tea.Batch(recCmd, m.setToast(fmt.Sprintf("✔ Applied %d cached updates", len(msg.res.Upgraded)), false))
-		}
-		if len(msg.res.Upgraded) > 0 {
-			return m, tea.Batch(recCmd, m.setToast(fmt.Sprintf("Applied %d; %d failed (%s)", len(msg.res.Upgraded), len(msg.res.Failed), strings.Join(msg.res.Failed, ", ")), true))
-		}
-		if msg.res.Err != nil {
-			return m, tea.Batch(recCmd, m.setToast("Batch apply failed: "+msg.res.Err.Error(), true))
-		}
-		return m, tea.Batch(recCmd, m.setToast("No cached updates were applied", true))
-
-	case migrateDoneMsg:
-		if msg.res == nil {
-			return m, nil
-		}
-		if msg.res.Err == nil {
-			m.markPackageResolved(msg.res.Kind, msg.res.OldPkg, msg.res.Replacement)
-			recCmd := m.reconcilePostExecCmd()
-			if m.actions.PersistRun != nil && m.rec != nil {
-				m.actions.PersistRun(m.rec)
-			}
-			return m, tea.Batch(recCmd, m.setToast(fmt.Sprintf("✔ Migrated %s -> %s", msg.res.OldPkg, msg.res.Replacement), false))
-		}
-		recCmd := m.reconcilePostExecCmd()
-		return m, tea.Batch(recCmd, m.setToast("Migration failed: "+msg.res.Err.Error(), true))
-
-	case rollbackDoneMsg:
-		if msg.res == nil {
-			return m, nil
-		}
-		recCmd := m.reconcilePostExecCmd()
-		if msg.res.Err == nil && msg.res.Record != nil {
-			return m, tea.Batch(recCmd, m.setToast(fmt.Sprintf("✔ Rolled back %s to %s", msg.res.Record.Name, msg.res.Record.OldVer), false))
-		}
-		if msg.res.Err != nil {
-			return m, tea.Batch(recCmd, m.setToast("Rollback failed: "+msg.res.Err.Error(), true))
-		}
-		return m, recCmd
 
 	case pinDoneMsg:
 		if msg.err != nil {

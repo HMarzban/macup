@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -152,9 +153,12 @@ func TestSingleAdoptConfirmBarMatrixAndNarrowWidths(t *testing.T) {
 				var got []call
 				rec := &state.RunRecord{Version: "6.2.0", Result: "ok"}
 				rm := NewReportModel(rec, md.theme, w, 34, ReportActions{
-					BuildAdoptExec: func(appName, cask, appPath string, force, quitOpen bool) (tea.ExecCommand, *AdoptExecResult) {
-						got = append(got, call{appName, cask, appPath, force, quitOpen})
-						return nil, &AdoptExecResult{AppName: appName, Cask: cask}
+					StartTask: func(ctx context.Context, req TaskRequest) (*TaskHandle, error) {
+						if len(req.Targets) == 1 {
+							t0 := req.Targets[0]
+							got = append(got, call{t0.AppName, t0.Cask, t0.Path, req.Force, req.QuitOpen})
+						}
+						return noopStartTask(ctx, req)
 					},
 				})
 				rm.appsRunning = tc.running
@@ -311,9 +315,9 @@ func TestBatchAdoptConfirmBarMatrixAndDispatch(t *testing.T) {
 				rec := &state.RunRecord{Version: "6.2.0", Result: "ok"}
 				rm := NewReportModel(rec, NewTheme(mode), w, 34, ReportActions{
 					PreloadedApps: tc.apps,
-					BuildBatchAdoptExec: func(targets []AdoptTarget, forceAll, quitOpen bool) (tea.ExecCommand, *BatchAdoptExecResult) {
-						calls = append(calls, batchCall{len(targets), forceAll, quitOpen})
-						return nil, &BatchAdoptExecResult{}
+					StartTask: func(ctx context.Context, req TaskRequest) (*TaskHandle, error) {
+						calls = append(calls, batchCall{len(req.Targets), req.Force, req.QuitOpen})
+						return noopStartTask(ctx, req)
 					},
 				})
 				rm.activeTab = tabApps
@@ -385,16 +389,18 @@ func TestBatchAdoptOutcomesZeroApprovedFollowUpAndVisuals(t *testing.T) {
 	rm.appsSelected["muse"] = true
 
 	// Deliver 0 adopted: 2 skipped_open + 1 disabled, with fresh RunningApps snapshot!
-	var mod tea.Model = rm
-	mod, _ = mod.Update(batchAdoptDoneMsg{
-		outcomes: []AdoptOutcome{
-			{Cask: "slack", AppName: "Slack", Status: AdoptStatusSkippedOpen, Reason: "App is currently running"},
-			{Cask: "arc", AppName: "Arc", Status: AdoptStatusSkippedOpen, Reason: "App is currently running"},
-			{Cask: "muse", AppName: "Muse", Status: AdoptStatusDisabled, Reason: "Cask disabled on 2026-01-01 — update in-app"},
+	rm, _ = deliverTaskOutcome(rm, TaskRequest{Kind: TaskAdopt}, &TaskOutcome{
+		Kind: TaskAdopt,
+		BatchAdopt: &BatchAdoptExecResult{
+			Outcomes: []AdoptOutcome{
+				{Cask: "slack", AppName: "Slack", Status: AdoptStatusSkippedOpen, Reason: "App is currently running"},
+				{Cask: "arc", AppName: "Arc", Status: AdoptStatusSkippedOpen, Reason: "App is currently running"},
+				{Cask: "muse", AppName: "Muse", Status: AdoptStatusDisabled, Reason: "Cask disabled on 2026-01-01 — update in-app"},
+			},
+			RunningApps: map[string]bool{"slack": true, "arc": true},
 		},
-		runningApps: map[string]bool{"slack": true, "arc": true},
 	})
-	rm = mod.(ReportModel)
+	var mod tea.Model = rm
 
 	if strings.Contains(rm.toastText, "No apps were adopted") {
 		t.Fatalf("must NEVER show bare 'No apps were adopted' toast; got %q", rm.toastText)
@@ -485,39 +491,48 @@ func TestAdoptDoneToastsAndSingleFailureWording(t *testing.T) {
 	rm.appsRunning = map[string]bool{"slack": true}
 
 	// Single VersionMismatch while open must NEVER say "press [a] then [f]".
-	nm, _ := rm.Update(adoptDoneMsg{res: &AdoptExecResult{
-		AppName: "Slack", Cask: "slack", VersionMismatch: true, Err: errors.New("version mismatch"),
-	}})
-	rm = nm.(ReportModel)
+	rm, _ = deliverTaskOutcome(rm, TaskRequest{Kind: TaskAdopt}, &TaskOutcome{
+		Kind:  TaskAdopt,
+		Adopt: &AdoptExecResult{AppName: "Slack", Cask: "slack", VersionMismatch: true, Err: errors.New("version mismatch")},
+	})
 	if strings.Contains(rm.toastText, "then [f]") {
 		t.Fatalf("open app version mismatch toast must never suggest [f]: %q", rm.toastText)
 	}
 
 	// Batch: 1 disabled alone names the app.
-	nm, _ = rm.Update(batchAdoptDoneMsg{outcomes: []AdoptOutcome{
-		{Cask: "muse", AppName: "Muse", Status: AdoptStatusDisabled},
-	}})
-	if got := nm.(ReportModel).toastText; got != "0 approved · 1 disabled (Muse)" {
+	rm, _ = deliverTaskOutcome(rm, TaskRequest{Kind: TaskAdopt}, &TaskOutcome{
+		Kind: TaskAdopt,
+		BatchAdopt: &BatchAdoptExecResult{Outcomes: []AdoptOutcome{
+			{Cask: "muse", AppName: "Muse", Status: AdoptStatusDisabled},
+		}},
+	})
+	if got := rm.toastText; got != "0 approved · 1 disabled (Muse)" {
 		t.Fatalf("got toast %q, want %q", got, "0 approved · 1 disabled (Muse)")
 	}
 
 	// Batch: 2 failed shows select-row hint.
-	nm, _ = rm.Update(batchAdoptDoneMsg{outcomes: []AdoptOutcome{
-		{Cask: "a", AppName: "A", Status: AdoptStatusFailed, Reason: "err1"},
-		{Cask: "b", AppName: "B", Status: AdoptStatusFailed, Reason: "err2"},
-	}})
-	if got := nm.(ReportModel).toastText; got != "0 approved · 2 failed (select row for details)" {
+	rm, _ = deliverTaskOutcome(rm, TaskRequest{Kind: TaskAdopt}, &TaskOutcome{
+		Kind: TaskAdopt,
+		BatchAdopt: &BatchAdoptExecResult{Outcomes: []AdoptOutcome{
+			{Cask: "a", AppName: "A", Status: AdoptStatusFailed, Reason: "err1"},
+			{Cask: "b", AppName: "B", Status: AdoptStatusFailed, Reason: "err2"},
+		}},
+	})
+	if got := rm.toastText; got != "0 approved · 2 failed (select row for details)" {
 		t.Fatalf("got toast %q", got)
 	}
 
 	// Batch: mixed approved + open + disabled.
-	nm, _ = rm.Update(batchAdoptDoneMsg{outcomes: []AdoptOutcome{
-		{Cask: "ok", AppName: "OK", Status: AdoptStatusAdopted},
-		{Cask: "s1", AppName: "S1", Status: AdoptStatusSkippedOpen},
-		{Cask: "s2", AppName: "S2", Status: AdoptStatusSkippedOpen},
-		{Cask: "muse", AppName: "Muse", Status: AdoptStatusDisabled},
-	}})
-	if got := nm.(ReportModel).toastText; got != "Approved 1 · 2 open (kept selected) · 1 disabled" {
+	rm, _ = deliverTaskOutcome(rm, TaskRequest{Kind: TaskAdopt}, &TaskOutcome{
+		Kind: TaskAdopt,
+		BatchAdopt: &BatchAdoptExecResult{Outcomes: []AdoptOutcome{
+			{Cask: "ok", AppName: "OK", Status: AdoptStatusAdopted},
+			{Cask: "s1", AppName: "S1", Status: AdoptStatusSkippedOpen},
+			{Cask: "s2", AppName: "S2", Status: AdoptStatusSkippedOpen},
+			{Cask: "muse", AppName: "Muse", Status: AdoptStatusDisabled},
+		}},
+	})
+	if got := rm.toastText; got != "Approved 1 · 2 open (kept selected) · 1 disabled" {
 		t.Fatalf("got toast %q", got)
 	}
 }
@@ -622,21 +637,23 @@ func TestSkippedOpenNonOutdatedFollowUpAndManualCloseFlag(t *testing.T) {
 	rm.appsSelected["ghostty"] = true
 
 	// 1) Open non-outdated app hitting runtime version mismatch comes back as AdoptStatusSkippedOpen (ManualClose: false).
-	nm, _ := rm.Update(adoptDoneMsg{res: &AdoptExecResult{
-		AppName:     "Ghostty",
-		Cask:        "ghostty",
-		RunningApps: map[string]bool{"ghostty": true},
-		Outcome: AdoptOutcome{
-			Cask:        "ghostty",
+	rm, _ = deliverTaskOutcome(rm, TaskRequest{Kind: TaskAdopt}, &TaskOutcome{
+		Kind: TaskAdopt,
+		Adopt: &AdoptExecResult{
 			AppName:     "Ghostty",
-			Status:      AdoptStatusSkippedOpen,
-			Reason:      "older version installed while open — quit & update to adopt",
-			ManualClose: false,
+			Cask:        "ghostty",
+			RunningApps: map[string]bool{"ghostty": true},
+			Outcome: AdoptOutcome{
+				Cask:        "ghostty",
+				AppName:     "Ghostty",
+				Status:      AdoptStatusSkippedOpen,
+				Reason:      "older version installed while open — quit & update to adopt",
+				ManualClose: false,
+			},
 		},
-	}})
-	rm = nm.(ReportModel)
+	})
 	// Next Enter/a must immediately offer quit & reopen instead of looping back to [y] link safely.
-	nm, _ = rm.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	nm, _ := rm.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	rm = nm.(ReportModel)
 	if !rm.confirm.adoptPrimary.quitOpen || !rm.confirm.adoptPrimary.force || !strings.Contains(rm.confirm.prompt, "Quit & update Ghostty (open)?") {
 		t.Fatalf("expected follow-up Enter to offer quit & reopen, got %+v", rm.confirm)
@@ -644,19 +661,21 @@ func TestSkippedOpenNonOutdatedFollowUpAndManualCloseFlag(t *testing.T) {
 	rm.confirm = confirmState{}
 
 	// 2) ManualClose=true preserves exact reason in toast + bottom inspector without prose sniffing.
-	nm, _ = rm.Update(adoptDoneMsg{res: &AdoptExecResult{
-		AppName:     "Ghostty",
-		Cask:        "ghostty",
-		RunningApps: map[string]bool{"ghostty": true},
-		Outcome: AdoptOutcome{
-			Cask:        "ghostty",
+	rm, _ = deliverTaskOutcome(rm, TaskRequest{Kind: TaskAdopt}, &TaskOutcome{
+		Kind: TaskAdopt,
+		Adopt: &AdoptExecResult{
 			AppName:     "Ghostty",
-			Status:      AdoptStatusSkippedOpen,
-			Reason:      "host terminal refusal — switch terminals",
-			ManualClose: true,
+			Cask:        "ghostty",
+			RunningApps: map[string]bool{"ghostty": true},
+			Outcome: AdoptOutcome{
+				Cask:        "ghostty",
+				AppName:     "Ghostty",
+				Status:      AdoptStatusSkippedOpen,
+				Reason:      "host terminal refusal — switch terminals",
+				ManualClose: true,
+			},
 		},
-	}})
-	rm = nm.(ReportModel)
+	})
 	if !strings.Contains(rm.toastText, "host terminal refusal") {
 		t.Fatalf("expected ManualClose reason in toast, got %q", rm.toastText)
 	}
@@ -666,10 +685,13 @@ func TestSkippedOpenNonOutdatedFollowUpAndManualCloseFlag(t *testing.T) {
 	}
 
 	// 3) Batch ManualClose=true triggers close-manually summary even with arbitrary wording.
-	nm, _ = rm.Update(batchAdoptDoneMsg{outcomes: []AdoptOutcome{
-		{Cask: "ghostty", AppName: "Ghostty", Status: AdoptStatusSkippedOpen, Reason: "refused", ManualClose: true},
-	}})
-	if got := nm.(ReportModel).toastText; !strings.Contains(got, "close manually") {
+	rm, _ = deliverTaskOutcome(rm, TaskRequest{Kind: TaskAdopt}, &TaskOutcome{
+		Kind: TaskAdopt,
+		BatchAdopt: &BatchAdoptExecResult{Outcomes: []AdoptOutcome{
+			{Cask: "ghostty", AppName: "Ghostty", Status: AdoptStatusSkippedOpen, Reason: "refused", ManualClose: true},
+		}},
+	})
+	if got := rm.toastText; !strings.Contains(got, "close manually") {
 		t.Fatalf("expected batch ManualClose toast to mention 'close manually', got %q", got)
 	}
 }

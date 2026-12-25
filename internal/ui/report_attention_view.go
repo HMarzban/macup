@@ -295,7 +295,7 @@ func (m ReportModel) appendAttentionNetDock(vis []string, listH, innerW int, nar
 	}
 	ascii := m.theme.IsASCII()
 	n := len(m.digest.NetFailStepIDs)
-	canRetry := m.actions.BuildRetryExec != nil
+	canRetry := m.actions.StartTask != nil
 	verb := m.retryVerb()
 	cmdPrefix := "macup --only "
 	if m.isDryRun() {
@@ -635,7 +635,7 @@ func (m ReportModel) attentionActionLines(selItem AttentionItem) []string {
 		if n := m.batchReadyCount(); n >= 2 {
 			lines = append(lines, "  "+m.theme.RenderKeyHint("U", fmt.Sprintf("Apply all %d cached updates", n), false))
 		}
-		if len(m.digest.NetFailStepIDs) >= 2 && m.actions.BuildRetryExec != nil {
+		if len(m.digest.NetFailStepIDs) >= 2 && m.actions.StartTask != nil {
 			lines = append(lines, "  "+m.theme.RenderKeyHint("R", fmt.Sprintf("Retry all %d network-dropped steps", len(m.digest.NetFailStepIDs)), false))
 		}
 	}

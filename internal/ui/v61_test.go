@@ -110,12 +110,7 @@ func TestV61AttentionSecurityRollbackTagsAndGuards(t *testing.T) {
 	}
 	rm := NewReportModel(rec, theme, 122, 36, ReportActions{
 		LoadRollbacks: func() ([]*state.RollbackRecord, []state.QuarantineEntry) { return rbRecs, nil },
-		BuildRetryExec: func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *RetryExecResult) {
-			return nil, &RetryExecResult{StepIDs: stepIDs}
-		},
-		BuildDeferredItemUpgradeExec: func(appName, pkg, kind string) (tea.ExecCommand, *DeferredUpgradeExecResult) {
-			return nil, &DeferredUpgradeExecResult{Cask: pkg, Kind: kind}
-		},
+		StartTask:     noopStartTask,
 	})
 	rm.activeTab = tabAttention
 
@@ -888,9 +883,7 @@ func TestAttentionBundleIDMismatchUXBlocksUpgradeAndShowsUnlink(t *testing.T) {
 	}
 
 	rm := NewReportModel(rec, theme, 120, 32, ReportActions{
-		BuildDeferredItemUpgradeExec: func(appName, pkg, kind string) (tea.ExecCommand, *DeferredUpgradeExecResult) {
-			return nil, &DeferredUpgradeExecResult{Cask: pkg, Kind: kind}
-		},
+		StartTask: noopStartTask,
 	})
 	items := rm.visibleAttentionItems()
 	if len(items) != 1 {

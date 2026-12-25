@@ -400,7 +400,7 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 				break
 			}
 		}
-		if primary, _, netOnly := m.retryTargets(); len(primary) > 0 && m.actions.BuildRetryExec != nil {
+		if primary, _, netOnly := m.retryTargets(); len(primary) > 0 && m.actions.StartTask != nil {
 			hints = append(hints, retryHint(primary, netOnly))
 		}
 		if m.autopilotSnap != nil || m.actions.Autopilot.Refresh != nil {
@@ -479,7 +479,7 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 					if n := m.batchReadyCount(); n >= 2 {
 						hints = append(hints, kha("U", fmt.Sprintf("apply %d", n)))
 					}
-					if primary, _, netOnly := m.retryTargets(); len(primary) > 0 && m.actions.BuildRetryExec != nil {
+					if primary, _, netOnly := m.retryTargets(); len(primary) > 0 && m.actions.StartTask != nil {
 						soleFocused := len(primary) == 1 && !it.Resolved &&
 							(it.Kind == AttnFail || it.Kind == AttnWarn) && it.StepID == primary[0]
 						if len(primary) >= 2 || !soleFocused {
@@ -522,7 +522,7 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 				}
 			}
 			hints = append(hints, kh("s", "sort"), kh("f", "filter"), kh("/", "search"))
-			if m.actions.BuildRetryExec != nil {
+			if m.actions.StartTask != nil {
 				hints = append(hints, kh("r", m.retryVerb()))
 			}
 			hints = append(hints, kh("l", "logs"))

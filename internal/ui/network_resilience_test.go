@@ -1,7 +1,7 @@
 package ui
 
 import (
-	"io"
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -11,13 +11,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
-
-type stubExecCmd struct{}
-
-func (stubExecCmd) Run() error          { return nil }
-func (stubExecCmd) SetStdin(io.Reader)  {}
-func (stubExecCmd) SetStdout(io.Writer) {}
-func (stubExecCmd) SetStderr(io.Writer) {}
 
 func assertPure7BitASCII(t *testing.T, label, s string) {
 	t.Helper()
@@ -379,10 +372,10 @@ func TestReportNetworkRecoveryTabsRetryAndExports(t *testing.T) {
 	var ranStepIDs []string
 	var ranDryRun bool
 	rm := NewReportModel(rec, theme, 120, 34, ReportActions{
-		BuildRetryExec: func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *RetryExecResult) {
-			ranStepIDs = append([]string(nil), stepIDs...)
-			ranDryRun = dryRun
-			return stubExecCmd{}, &RetryExecResult{StepIDs: stepIDs}
+		StartTask: func(ctx context.Context, req TaskRequest) (*TaskHandle, error) {
+			ranStepIDs = append([]string(nil), req.StepIDs...)
+			ranDryRun = req.DryRun
+			return noopStartTask(ctx, req)
 		},
 	})
 
@@ -408,7 +401,7 @@ func TestReportNetworkRecoveryTabsRetryAndExports(t *testing.T) {
 	}
 	staticCardNoRetry := stripANSI(RenderAttentionCardEx(rec, rm.digest, 100, 2, 4, true, theme, false))
 	if strings.Contains(staticCardNoRetry, "press R") || !strings.Contains(staticCardNoRetry, "run: macup --only rust,uv once online") {
-		t.Errorf("Tab 1 Overview without BuildRetryExec must hide dead R and show CLI command:\n%s", staticCardNoRetry)
+		t.Errorf("Tab 1 Overview without StartTask must hide dead R and show CLI command:\n%s", staticCardNoRetry)
 	}
 	narrowCard := stripANSI(RenderAttentionCardEx(rec, rm.digest, 68, 2, 4, true, theme, true))
 	if !strings.Contains(narrowCard, "R retry when online") {
@@ -440,9 +433,7 @@ func TestReportNetworkRecoveryTabsRetryAndExports(t *testing.T) {
 
 	// 4. Tab 3 Narrow Accordion (78 cols): pinned bottom dock with narrow phrasing & zero overflow!
 	rmNarrow := NewReportModel(rec, theme, 78, 30, ReportActions{
-		BuildRetryExec: func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *RetryExecResult) {
-			return stubExecCmd{}, &RetryExecResult{StepIDs: stepIDs}
-		},
+		StartTask: noopStartTask,
 	})
 	rmNarrow.activeTab = tabAttention
 	narrowAttn := rmNarrow.View()
@@ -466,6 +457,7 @@ func TestReportNetworkRecoveryTabsRetryAndExports(t *testing.T) {
 	if strings.Join(ranStepIDs, ",") != "rust,uv" || ranDryRun {
 		t.Fatalf("confirm [y] expected [rust,uv] with dryRun=false, got ids=%v dryRun=%v", ranStepIDs, ranDryRun)
 	}
+	rm.taskModal = nil
 
 	// Re-open via Command Palette 'retry-all' and press [a] -> runs allWarnFail!
 	mod, _ = rm.executePaletteCmd("retry-all")
@@ -479,6 +471,7 @@ func TestReportNetworkRecoveryTabsRetryAndExports(t *testing.T) {
 	if strings.Join(ranStepIDs, ",") != "rust,uv,brew-upgrade" {
 		t.Fatalf("confirm [a] expected [rust,uv,brew-upgrade], got %v", ranStepIDs)
 	}
+	rm.taskModal = nil
 
 	// 6. Confirm prompt action keys NEVER clipped at 78 cols even with 6 long step IDs!
 	longPrompt := formatRetryConfirmPrompt(
@@ -638,9 +631,7 @@ func TestSmartContextAwareFootersNetworkResilience(t *testing.T) {
 		},
 	}
 	rmNet := NewReportModel(netRec, theme, 122, 36, ReportActions{
-		BuildRetryExec: func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *RetryExecResult) {
-			return nil, &RetryExecResult{StepIDs: stepIDs}
-		},
+		StartTask: noopStartTask,
 	})
 	rmNet.activeTab = tabOverview
 	footNetOv := stripANSI(rmNet.renderBottomBar(118))
@@ -689,9 +680,7 @@ func TestSmartContextAwareFootersNetworkResilience(t *testing.T) {
 	}
 	rmNonRetry := NewReportModel(nonRetryRec, theme, 122, 36, ReportActions{
 		LoadRollbacks: func() ([]*state.RollbackRecord, []state.QuarantineEntry) { return nil, nil },
-		BuildRetryExec: func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *RetryExecResult) {
-			return nil, &RetryExecResult{StepIDs: stepIDs}
-		},
+		StartTask:     noopStartTask,
 	})
 	rmNonRetry.activeTab = tabOverview
 	footNoROv := stripANSI(rmNonRetry.renderBottomBar(118))
@@ -730,10 +719,10 @@ func TestExecRetryPassesActiveRecordDryRun(t *testing.T) {
 	var calls []bool
 	var ranIDs []string
 	actions := ReportActions{
-		BuildRetryExec: func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *RetryExecResult) {
-			calls = append(calls, dryRun)
-			ranIDs = append([]string(nil), stepIDs...)
-			return stubExecCmd{}, &RetryExecResult{StepIDs: stepIDs}
+		StartTask: func(ctx context.Context, req TaskRequest) (*TaskHandle, error) {
+			calls = append(calls, req.DryRun)
+			ranIDs = append([]string(nil), req.StepIDs...)
+			return noopStartTask(ctx, req)
 		},
 	}
 
@@ -784,9 +773,7 @@ func TestDryRunRetryUXWordingAndOverviewRetryCue(t *testing.T) {
 		},
 	}
 	actions := ReportActions{
-		BuildRetryExec: func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *RetryExecResult) {
-			return stubExecCmd{}, &RetryExecResult{StepIDs: stepIDs}
-		},
+		StartTask: noopStartTask,
 	}
 
 	rm := NewReportModel(dryRec, theme, 122, 34, actions)
@@ -834,11 +821,13 @@ func TestDryRunRetryUXWordingAndOverviewRetryCue(t *testing.T) {
 	}
 
 	// Toast after dry-run retry says Re-checked (dry-run).
-	mod, _ = rm.Update(retryDoneMsg{res: &RetryExecResult{
-		StepIDs: []string{"rust"},
-		Records: []state.StepRecord{{ID: "rust", ShortName: "Rust", Status: state.StatusOK, DurationSec: 2}},
-	}})
-	rm = mod.(ReportModel)
+	rm, _ = deliverTaskOutcome(rm, TaskRequest{Kind: TaskRetry, DryRun: true, StepIDs: []string{"rust"}}, &TaskOutcome{
+		Kind: TaskRetry,
+		Retry: &RetryExecResult{
+			StepIDs: []string{"rust"},
+			Records: []state.StepRecord{{ID: "rust", ShortName: "Rust", Status: state.StatusOK, DurationSec: 2}},
+		},
+	})
 	if !strings.Contains(rm.toastText, "Re-checked Rust (dry-run)") {
 		t.Errorf("dry-run retry toast mismatch: %q", rm.toastText)
 	}

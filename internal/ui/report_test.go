@@ -220,9 +220,11 @@ func TestInteractiveReportModelNavigationAndLogs(t *testing.T) {
 		t.Fatalf("expected 2 log lines parsed (excluding appended card), got %d: %v", len(m.allLogs), m.allLogs)
 	}
 
-	// Verify adoptDoneMsg resolves Sparkle attention item in-place!
-	nm, _ = m.Update(adoptDoneMsg{res: &AdoptExecResult{AppName: "iTerm", Cask: "iterm2"}})
-	m = nm.(ReportModel)
+	// Verify TaskAdopt outcome resolves Sparkle attention item in-place!
+	m, _ = deliverTaskOutcome(m, TaskRequest{Kind: TaskAdopt}, &TaskOutcome{
+		Kind:  TaskAdopt,
+		Adopt: &AdoptExecResult{AppName: "iTerm", Cask: "iterm2"},
+	})
 	if m.digest.UnresolvedAttn != 0 {
 		t.Fatalf("expected 0 unresolved attention items after adopt, got %d", m.digest.UnresolvedAttn)
 	}
@@ -321,14 +323,16 @@ func TestSevenTabReportAppsHistoryAndCommandPalette(t *testing.T) {
 
 	m := NewReportModel(rec, NewTheme(ModeColor), 104, 36, actions)
 
-	// Tab 6 (Apps): select first app, verify view and batchAdoptDoneMsg syncs Attention!
+	// Tab 6 (Apps): select first app, verify view and TaskAdopt batch outcome syncs Attention!
 	nm, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'6'}})
 	m = nm.(ReportModel)
 	if !strings.Contains(m.View(), "Apps Audit & Homebrew Adoption") || !strings.Contains(m.View(), "iterm2") {
 		t.Fatalf("expected Tab 6 Apps view with iterm2:\n%s", m.View())
 	}
-	nm, _ = m.Update(batchAdoptDoneMsg{adopted: []string{"iterm2"}})
-	m = nm.(ReportModel)
+	m, _ = deliverTaskOutcome(m, TaskRequest{Kind: TaskAdopt}, &TaskOutcome{
+		Kind:       TaskAdopt,
+		BatchAdopt: &BatchAdoptExecResult{Adopted: []string{"iterm2"}},
+	})
 	if m.digest.UnresolvedAttn != 0 || !m.appsAdopted["iterm2"] {
 		t.Fatalf("expected batch adopt to resolve attention & mark app adopted (unres=%d)", m.digest.UnresolvedAttn)
 	}

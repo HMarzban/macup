@@ -10,6 +10,32 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
+func noopStartTask(_ context.Context, _ TaskRequest) (*TaskHandle, error) {
+	evCh := make(chan TaskEvent)
+	doneCh := make(chan struct{})
+	close(evCh)
+	close(doneCh)
+	return &TaskHandle{Events: evCh, Done: doneCh, Cancel: func() {}}, nil
+}
+
+func deliverTaskOutcome(m ReportModel, req TaskRequest, out *TaskOutcome) (ReportModel, tea.Cmd) {
+	if req.Kind == "" && out != nil {
+		req.Kind = out.Kind
+	}
+	if req.TargetRunStart.IsZero() {
+		req.TargetRunStart = m.activeTaskRunStart()
+	}
+	m.taskSeq++
+	m.taskModal = newTaskModalState(m.taskSeq, req, nil, nil)
+	mod, cmd := m.Update(taskEventMsg{
+		taskID: m.taskModal.id,
+		ev:     TaskEvent{Phase: PhaseDone, Done: out},
+	})
+	rm := mod.(ReportModel)
+	closedMod, _ := rm.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	return closedMod.(ReportModel), cmd
+}
+
 func TestReportOverlayMutualExclusionAndNotesCancellation(t *testing.T) {
 	theme := NewThemeWithIcons(ModeASCII, IconASCII)
 	rec := &state.RunRecord{
@@ -110,20 +136,22 @@ func TestRollbackDoneMsgReloadsRulesBeforeNextSnooze(t *testing.T) {
 		CreatedAt:     now,
 	})
 
-	// Deliver rollbackDoneMsg -> reconcilePostExec MUST reload m.rules from disk!
-	var mod tea.Model = rm
-	mod, _ = mod.Update(rollbackDoneMsg{res: &RollbackExecResult{
-		Record: &state.RollbackRecord{Kind: "cask", Name: "demoapp", OldVer: "1.0.0", NewVer: "2.0.0"},
-	}})
-	rm = mod.(ReportModel)
+	// Deliver TaskRollback outcome -> reconcilePostExec MUST reload m.rules from disk!
+	rm, _ = deliverTaskOutcome(rm, TaskRequest{Kind: TaskRollback}, &TaskOutcome{
+		Kind: TaskRollback,
+		Rollback: &RollbackExecResult{
+			Record: &state.RollbackRecord{Kind: "cask", Name: "demoapp", OldVer: "1.0.0", NewVer: "2.0.0"},
+		},
+	})
 	if !rm.rules.IsSnoozed(state.RuleKey("cask", "demoapp"), "2.0.0", now) {
-		t.Fatal("rollbackDoneMsg must reload rules.json via reconcilePostExec so rollback snooze is visible in ReportModel")
+		t.Fatal("TaskRollback completion must reload rules.json via reconcilePostExec so rollback snooze is visible in ReportModel")
 	}
 
 	// Now user presses [z] -> [1] on cursor (saving rules.json). demoapp's rollback snooze MUST NOT be clobbered!
 	rm.activeTab = tabAttention
 	rm.attnCursor = 0
-	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}})
+	var mod tea.Model = rm
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}})
 	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
 	if !diskRules.IsSnoozed(state.RuleKey("cask", "demoapp"), "2.0.0", now) {
 		t.Fatalf("subsequent [z] snooze clobbered rollback auto-snooze on disk: %+v", diskRules.Snoozes)
@@ -139,7 +167,7 @@ func TestRollbackInspectorRejectsCompletedRecords(t *testing.T) {
 			LoadRollbacks: func() ([]*state.RollbackRecord, []state.QuarantineEntry) {
 				return []*state.RollbackRecord{{Name: "editor", Kind: "cask", Status: status}}, nil
 			},
-			BuildRollbackExec: func(*state.RollbackRecord) (tea.ExecCommand, *RollbackExecResult) { return nil, nil },
+			StartTask: noopStartTask,
 		})
 		rm.openRollbackInspector("")
 		got, _ := rm.handleRollbackKey(tea.KeyMsg{Type: tea.KeyEnter})

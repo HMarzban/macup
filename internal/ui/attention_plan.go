@@ -351,7 +351,7 @@ func (m ReportModel) planForAttentionItem(it AttentionItem) AttentionPlan {
 		it.Quarantined = it.isQuarantinedWith(m.quarantineState())
 	}
 	return PlanAttentionActions(it, AttentionPlanContext{
-		CanRetry:     m.actions.BuildRetryExec != nil || m.actions.StartTask != nil,
+		CanRetry:     m.actions.StartTask != nil,
 		HasRollbacks: m.actions.LoadRollbacks != nil,
 		CanOpenNotes: m.canOpenReleaseNotes(),
 		DryRun:       m.isDryRun(),

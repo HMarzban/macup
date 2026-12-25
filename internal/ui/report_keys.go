@@ -223,7 +223,7 @@ func (m ReportModel) handleOverviewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				continue
 			}
 			m.attnCursor = i
-			if m.actions.BuildDeferredItemUpgradeExec == nil {
+			if m.actions.StartTask == nil {
 				return m, m.switchTab(tabAttention)
 			}
 			if cs, ok := m.buildDeferredConfirm(it); ok {
@@ -405,7 +405,7 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "u":
 		if _, ok := plan.Find("u"); ok {
 			pkg := fallbackStr(it.PackageName, it.HomebrewCask)
-			if m.actions.BuildDeferredItemUpgradeExec == nil {
+			if m.actions.StartTask == nil {
 				if it.PackageKind == "formula" {
 					return m, m.setToast("Run: brew upgrade "+pkg, false)
 				}
@@ -532,7 +532,7 @@ func (m ReportModel) handleStepsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.jumpToStepLogs(steps[m.stepCursor].ID)
 		}
 	case "r":
-		if m.stepCursor >= 0 && m.stepCursor < len(steps) && m.actions.BuildRetryExec != nil {
+		if m.stepCursor >= 0 && m.stepCursor < len(steps) && m.actions.StartTask != nil {
 			st := steps[m.stepCursor]
 			m.confirm = confirmState{
 				kind:    confirmRetry,
@@ -793,7 +793,7 @@ func (m *ReportModel) triggerRetryAllConfirm(showEmptyToast bool) tea.Cmd {
 		}
 		return nil
 	}
-	if m.actions.BuildRetryExec == nil {
+	if m.actions.StartTask == nil {
 		if showEmptyToast {
 			return m.setToast("Retry action unavailable in this mode", true)
 		}

@@ -131,7 +131,13 @@ func runAutopilotProgram(ctx context.Context, am ui.AutopilotModel, stderr io.Wr
 	}
 	opts = append(append([]tea.ProgramOption(nil), opts...), tea.WithContext(ctx))
 	prog := tea.NewProgram(am, opts...)
-	if _, err := prog.Run(); err != nil {
+	finalModel, err := prog.Run()
+	if fm, ok := finalModel.(ui.AutopilotModel); ok {
+		if activeTask := fm.ActiveTask(); activeTask != nil {
+			drainTaskHandle(activeTask)
+		}
+	}
+	if err != nil {
 		if errors.Is(err, tea.ErrProgramKilled) || ctx.Err() != nil {
 			return 0
 		}

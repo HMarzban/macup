@@ -30,7 +30,7 @@ func TestAttentionGuidanceRespectsAppOwnershipAndGuards(t *testing.T) {
 func TestAttentionSelectionFitsCompactScreens(t *testing.T) {
 	rec := buildV63SecurityRecord()
 	m := NewReportModel(rec, NewTheme(ModeMono), 120, 24, ReportActions{
-		BuildBatchCachedExec: func([]CachedUpgradeTarget) (tea.ExecCommand, *BatchCachedExecResult) { return nil, nil },
+		StartTask: noopStartTask,
 	})
 	m.activeTab = tabAttention
 	for i, it := range m.visibleAttentionItems() {

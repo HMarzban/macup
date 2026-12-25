@@ -121,7 +121,7 @@ func TestTab3RecommendQuickFixUnpinQuarantineAndExternalBadges(t *testing.T) {
 		}},
 	}
 	rmUnpin := NewReportModel(recUnpin, NewThemeWithIcons(ModeColor, IconNerd), 120, 34, ReportActions{
-		BuildRetryExec: func([]string, bool, bool) (tea.ExecCommand, *RetryExecResult) { return nil, nil },
+		StartTask: noopStartTask,
 	})
 	rmUnpin.activeTab = tabAttention
 	it := rmUnpin.visibleAttentionItems()[0]
@@ -178,7 +178,7 @@ func TestTab3RecommendQuickFixUnpinQuarantineAndExternalBadges(t *testing.T) {
 				Quarantined: true,
 			}},
 		},
-		BuildBatchCachedExec: func([]CachedUpgradeTarget) (tea.ExecCommand, *BatchCachedExecResult) { return nil, nil },
+		StartTask: noopStartTask,
 	})
 	if len(rmLiveQ.digest.AttentionItems) != 1 || !rmLiveQ.digest.AttentionItems[0].Quarantined {
 		t.Fatalf("expected live daemon-state quarantine to hydrate AttentionItem.Quarantined, got %+v", rmLiveQ.digest.AttentionItems)
@@ -235,7 +235,7 @@ func TestTab3RecommendQuickFixUnpinQuarantineAndExternalBadges(t *testing.T) {
 		}},
 	}
 	rmQuar := NewReportModel(recQuar, NewThemeWithIcons(ModeColor, IconNerd), 120, 34, ReportActions{
-		BuildBatchCachedExec: func([]CachedUpgradeTarget) (tea.ExecCommand, *BatchCachedExecResult) { return nil, nil },
+		StartTask: noopStartTask,
 		ClearQuarantine: func(key string) error {
 			clearedKey = key
 			return nil

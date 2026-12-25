@@ -94,7 +94,7 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 		}
 	}
 
-	if attn := RenderAttentionCardEx(m.rec, m.digest, w, 2, 4, true, m.theme, m.actions.StartTask != nil || m.actions.BuildRetryExec != nil); attn != "" {
+	if attn := RenderAttentionCardEx(m.rec, m.digest, w, 2, 4, true, m.theme, m.actions.StartTask != nil); attn != "" {
 		blocks = append(blocks, attn)
 	} else if allClean {
 		g, gs := m.theme.StatusGlyph(state.StatusOK)
