@@ -368,7 +368,7 @@ func ASCIIIcons() IconSet {
 		Checked:   "[x]",
 		Unchecked: "[ ]",
 		Arrow:     "->",
-		Filter:    "f:",
+		Filter:    "",
 		Search:    "/",
 		Palette:   ":",
 		Lock:      "#",

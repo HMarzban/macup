@@ -572,16 +572,17 @@ func TestHistoryDiffModeKeyboardScrollAndHumanAge(t *testing.T) {
 		t.Fatalf("test setup expected diff card to shrink listRows (%d) below legacy bodyHeight()-10 (%d)", listRows, maxInt(4, rm.bodyHeight()-10))
 	}
 
-	// Stepping down past listRows must advance histScroll immediately instead of lagging at 0.
+	// Stepping down in histDiffMode scrolls histDiff without mutating histCursor.
+	origCursor := rm.histCursor
 	for i := 0; i < listRows+1; i++ {
 		mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyDown})
 	}
 	rm = mod.(ReportModel)
-	if rm.histScroll == 0 {
-		t.Fatalf("expected histDiffMode Down navigation to advance histScroll (cursor=%d, listRows=%d, scroll=%d)", rm.histCursor, listRows, rm.histScroll)
+	if rm.histDiff.Scroll == 0 {
+		t.Fatalf("expected histDiffMode Down navigation to advance histDiff.Scroll (scroll=%d)", rm.histDiff.Scroll)
 	}
-	if rm.histCursor < rm.histScroll || rm.histCursor >= rm.histScroll+maxInt(1, rm.historyListInnerHeight(ShellWidth(rm.width), rm.bodyHeight())-2) {
-		t.Fatalf("histCursor %d out of visible window starting at histScroll %d", rm.histCursor, rm.histScroll)
+	if rm.histCursor != origCursor {
+		t.Fatalf("expected histDiffMode scrolling to leave histCursor unchanged (%d -> %d)", origCursor, rm.histCursor)
 	}
 
 	cases := []struct {
@@ -623,17 +624,12 @@ func TestRelaunchConfirmKeysAndTUIModel(t *testing.T) {
 		t.Fatalf("expected x to be ignored when CanRelaunch=false, got confirm=%v relaunch=%v", rmOff.confirm.kind, rmOff.RelaunchMode())
 	}
 
-	// 2. Live run: 'x' opens confirmRelaunch; bare Enter is ignored; Esc & n cancel cleanly.
+	// 2. Live run: 'x' opens confirmRelaunch; Esc & n cancel cleanly; bare Enter immediately runs highlighted Dry-Run Check.
 	rmLive := NewReportModel(liveRec, theme, 120, 34, ReportActions{CanRelaunch: true})
 	mod, _ = rmLive.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
 	rmLive = mod.(ReportModel)
 	if rmLive.confirm.kind != confirmRelaunch || !strings.Contains(rmLive.confirm.prompt, "Run macup again?") {
 		t.Fatalf("expected live confirmRelaunch prompt, got kind=%v prompt=%q", rmLive.confirm.kind, rmLive.confirm.prompt)
-	}
-	mod, cmd := rmLive.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	rmLive = mod.(ReportModel)
-	if cmd != nil || rmLive.confirm.kind != confirmRelaunch || rmLive.RelaunchMode() != RelaunchNone || rmLive.quitting {
-		t.Fatalf("bare Enter on live relaunch confirm must be a no-op, got kind=%v relaunch=%v quitting=%v", rmLive.confirm.kind, rmLive.RelaunchMode(), rmLive.quitting)
 	}
 	for _, cancelKey := range []tea.KeyMsg{{Type: tea.KeyEsc}, {Type: tea.KeyRunes, Runes: []rune{'n'}}} {
 		rmLive.openRelaunchConfirm()
@@ -642,6 +638,12 @@ func TestRelaunchConfirmKeysAndTUIModel(t *testing.T) {
 		if rmLive.confirm.kind != confirmNone || rmLive.RelaunchMode() != RelaunchNone {
 			t.Fatalf("expected %v to cancel relaunch confirm cleanly", cancelKey)
 		}
+	}
+	rmLive.openRelaunchConfirm()
+	mod, cmd := rmLive.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	rmLive = mod.(ReportModel)
+	if cmd == nil || rmLive.confirm.kind != confirmNone || rmLive.RelaunchMode() != RelaunchCheck || !rmLive.quitting {
+		t.Fatalf("bare Enter on live relaunch confirm must run highlighted Dry-Run Check, got kind=%v relaunch=%v quitting=%v cmdNil=%v", rmLive.confirm.kind, rmLive.RelaunchMode(), rmLive.quitting, cmd == nil)
 	}
 
 	// 3. [u] -> RelaunchUpdate, [c] -> RelaunchCheck, [i] -> RelaunchPicker; ctrl+c quits with RelaunchNone.

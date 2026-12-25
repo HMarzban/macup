@@ -250,25 +250,25 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			case it.Blocked:
 				tag = theme.RenderPill("blocked", theme.PillTag)
 			case it.canDirectUpgrade() && it.Replacement != "":
-				tag = theme.RenderPill("m migrate", theme.PillAction)
+				tag = theme.RenderPill("migrate", theme.PillSoftWarn)
 			case it.canDirectUpgrade():
-				tag = theme.RenderPill("u upgrade", theme.PillAction)
+				tag = theme.RenderPill("u upgrade", theme.PillInfo)
 			case it.Kind == AttnSparkle && it.HomebrewCask != "":
-				tag = theme.RenderPill("a adopt", theme.PillAction)
+				tag = theme.RenderPill("adopt", theme.PillInfo)
 			case it.Kind == AttnSparkle:
 				tag = theme.RenderPill("in-app", theme.PillTag)
 			case it.Kind == AttnMacOS && it.IsCLT:
 				tag = theme.RenderPill("CLT", theme.PillInfo)
 			case it.Kind == AttnMacOS:
-				tag = theme.RenderPill("o settings", theme.PillAction)
+				tag = theme.RenderPill("settings", theme.PillTag)
 			case it.Kind == AttnFail:
 				if rec.DryRun {
-					tag = theme.RenderPill("r re-check", theme.PillSoftWarn)
+					tag = theme.RenderPill("re-check", theme.PillSoftWarn)
 				} else {
-					tag = theme.RenderPill("r retry", theme.PillSoftWarn)
+					tag = theme.RenderPill("retry", theme.PillSoftWarn)
 				}
 			case it.Kind == AttnWarn:
-				tag = theme.RenderPill("l logs", theme.PillTag)
+				tag = theme.RenderPill("logs", theme.PillTag)
 			}
 			tagW := lipgloss.Width(tag)
 			leftW := iw - tagW - 2
@@ -292,18 +292,19 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 		if unresolved > shown {
 			body = append(body, theme.Cyan.Render(fmt.Sprintf("   +%d more %s — press [3] to triage", unresolved-shown, pluralWord(unresolved-shown, "action", "actions"))))
 		}
-		if d.SnoozedAttn > 0 && len(body) > 0 {
-			body = append(body, theme.Subtle.Render(SanitizeText(fmt.Sprintf("   · %d snoozed (press [3] then [Z] to review)", d.SnoozedAttn), ascii)))
-		}
 		if len(d.NetFailStepIDs) > 0 && len(body) > 0 {
 			body = append(body, formatNetDropCallout(d.NetFailStepIDs, iw, true, canRetry, rec.DryRun, theme))
 		}
 		if len(body) == 0 {
 			return ""
 		}
-		meta := fmt.Sprintf("%d open · [3] triage", unresolved)
+		metaBase := fmt.Sprintf("%d open", unresolved)
+		if d.SnoozedAttn > 0 {
+			metaBase += fmt.Sprintf(" · %d snoozed", d.SnoozedAttn)
+		}
+		meta := SanitizeText(metaBase+" · [3] triage", ascii)
 		if theme.Mode == ModeColor {
-			meta = theme.Dim.Render(fmt.Sprintf("%d open", unresolved)) + "  " + theme.RenderKeyHint("3", "triage", true)
+			meta = theme.Dim.Render(SanitizeText(metaBase, ascii)) + "  " + theme.RenderKeyHint("3", "triage", true)
 		}
 		title := IconPrefix(theme.Icons.TabAttention, "Needs attention")
 		if theme.Mode == ModeColor {

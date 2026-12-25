@@ -132,6 +132,7 @@ type AuthPromptReq struct {
 	Reason    string
 	Attempt   int
 	ErrorText string
+	HintText  string
 	PhaseLive bool
 }
 
@@ -143,7 +144,7 @@ func RenderAuthBox(req AuthPromptReq, pw *PasswordBuf, spinView string, theme Th
 	iw := CardInnerWidth(authBoxWidth, theme)
 
 	sp := SanitizeText(strings.TrimSpace(spinView), ascii)
-	if sp == "" {
+	if sp == "" || sp == "?" {
 		sp = "⠋"
 		if ascii {
 			sp = "*"
@@ -201,7 +202,13 @@ func RenderAuthBox(req AuthPromptReq, pw *PasswordBuf, spinView string, theme Th
 		primaryLine = theme.Label.Render("Password: ") + theme.HeroValue.Render(dots) + theme.CyanBold.Render(caret)
 		switch {
 		case strings.TrimSpace(req.ErrorText) != "":
-			statusLine = theme.Red.Render(ClipRunes(SanitizeText(req.ErrorText, ascii), iw, ascii))
+			errTxt := SanitizeText(strings.TrimSpace(req.ErrorText), ascii)
+			if theme.Mode != ModeColor && !strings.HasPrefix(errTxt, "! ") {
+				errTxt = "! " + errTxt
+			}
+			statusLine = theme.Red.Render(ClipRunes(errTxt, iw, ascii))
+		case strings.TrimSpace(req.HintText) != "":
+			statusLine = theme.Yellow.Render(ClipRunes(SanitizeText(strings.TrimSpace(req.HintText), ascii), iw, ascii))
 		case req.Attempt > 1:
 			statusLine = theme.Yellow.Render(ClipRunes(fmt.Sprintf("Incorrect password — try again (attempt %d of 3)", req.Attempt), iw, ascii))
 		default:
@@ -285,6 +292,10 @@ type modalBtnSpec struct {
 	accent bool
 }
 
+func isRightAlignedSingleBtn(id string) bool {
+	return strings.HasSuffix(id, ":cancel") || strings.HasSuffix(id, ":no") || strings.HasSuffix(id, ":close")
+}
+
 func renderModalButtonBar(btns []modalBtnSpec, iw int, theme Theme) (string, []HitBox) {
 	if len(btns) == 0 {
 		return "", nil
@@ -296,49 +307,92 @@ func renderModalButtonBar(btns []modalBtnSpec, iw int, theme Theme) (string, []H
 		widths[i] = lipgloss.Width(rendered[i])
 	}
 
-	// Place last button (Cancel) right-aligned when space permits; otherwise flow left-to-right.
-	sep := "  "
-	if len(btns) >= 2 {
-		leftParts := rendered[:len(btns)-1]
-		leftStr := strings.Join(leftParts, sep)
-		rightStr := rendered[len(btns)-1]
-		lw := lipgloss.Width(leftStr)
-		rw := widths[len(btns)-1]
-		if lw+rw+2 <= iw {
-			gap := iw - lw - rw
-			line := leftStr + strings.Repeat(" ", gap) + rightStr
-			hits := make([]HitBox, 0, len(btns))
-			x := 0
-			for i := 0; i < len(btns)-1; i++ {
-				hits = append(hits, HitBox{ID: btns[i].id, X: x, Y: 0, W: widths[i], H: 1})
-				x += widths[i] + len(sep)
-			}
-			hits = append(hits, HitBox{ID: btns[len(btns)-1].id, X: lw + gap, Y: 0, W: rw, H: 1})
-			return line, hits
-		}
-	}
-
-	var b strings.Builder
-	var hits []HitBox
-	x := 0
-	for i, seg := range rendered {
-		w := widths[i]
-		if i > 0 {
-			if x+len(sep)+w > iw {
-				break
-			}
-			b.WriteString(sep)
-			x += len(sep)
-		}
-		if x+w > iw {
-			seg = TruncateStyled(seg, maxInt(4, iw-x), theme.IsASCII())
+	if len(btns) == 1 {
+		seg := rendered[0]
+		w := widths[0]
+		if w > iw {
+			seg = TruncateStyled(seg, maxInt(4, iw), theme.IsASCII())
 			w = lipgloss.Width(seg)
 		}
-		b.WriteString(seg)
-		hits = append(hits, HitBox{ID: btns[i].id, X: x, Y: 0, W: w, H: 1})
-		x += w
+		if isRightAlignedSingleBtn(btns[0].id) && w < iw {
+			gap := iw - w
+			return strings.Repeat(" ", gap) + seg, []HitBox{{ID: btns[0].id, X: gap, Y: 0, W: w, H: 1}}
+		}
+		return seg, []HitBox{{ID: btns[0].id, X: 0, Y: 0, W: w, H: 1}}
 	}
-	return b.String(), hits
+
+	tryLayout := func(indices []int, sep string) (string, []HitBox, bool) {
+		n := len(indices)
+		if n < 2 {
+			return "", nil, false
+		}
+		leftParts := make([]string, n-1)
+		lw := 0
+		for i := 0; i < n-1; i++ {
+			idx := indices[i]
+			leftParts[i] = rendered[idx]
+			if i > 0 {
+				lw += len(sep)
+			}
+			lw += widths[idx]
+		}
+		rightIdx := indices[n-1]
+		rw := widths[rightIdx]
+		if lw+rw+len(sep) > iw {
+			return "", nil, false
+		}
+		gap := iw - lw - rw
+		line := strings.Join(leftParts, sep) + strings.Repeat(" ", gap) + rendered[rightIdx]
+		hits := make([]HitBox, 0, n)
+		x := 0
+		for i := 0; i < n-1; i++ {
+			idx := indices[i]
+			hits = append(hits, HitBox{ID: btns[idx].id, X: x, Y: 0, W: widths[idx], H: 1})
+			x += widths[idx] + len(sep)
+		}
+		hits = append(hits, HitBox{ID: btns[rightIdx].id, X: lw + gap, Y: 0, W: rw, H: 1})
+		return line, hits, true
+	}
+
+	kept := make([]int, len(btns))
+	for i := range btns {
+		kept[i] = i
+	}
+	for {
+		if line, hits, ok := tryLayout(kept, "  "); ok {
+			return line, hits
+		}
+		if line, hits, ok := tryLayout(kept, " "); ok {
+			return line, hits
+		}
+		if len(kept) <= 2 {
+			break
+		}
+		// Drop middle optional buttons before ever dropping the rightmost Cancel/Close button.
+		dropAt := len(kept) - 2
+		kept = append(kept[:dropAt], kept[dropAt+1:]...)
+	}
+
+	// Even [primary, rightmost] exceeds iw: truncate primary if room permits, always preserving rightmost.
+	lastIdx := len(btns) - 1
+	rightSeg := rendered[lastIdx]
+	rw := widths[lastIdx]
+	if rw+5 <= iw {
+		availLeft := iw - rw - 1
+		leftSeg := TruncateStyled(rendered[0], availLeft, theme.IsASCII())
+		lw := lipgloss.Width(leftSeg)
+		gap := maxInt(1, iw-lw-rw)
+		return leftSeg + strings.Repeat(" ", gap) + rightSeg, []HitBox{
+			{ID: btns[0].id, X: 0, Y: 0, W: lw, H: 1},
+			{ID: btns[lastIdx].id, X: lw + gap, Y: 0, W: rw, H: 1},
+		}
+	}
+	if rw > iw {
+		rightSeg = TruncateStyled(rightSeg, maxInt(4, iw), theme.IsASCII())
+		rw = lipgloss.Width(rightSeg)
+	}
+	gap := maxInt(0, iw-rw)
+	return strings.Repeat(" ", gap) + rightSeg, []HitBox{{ID: btns[lastIdx].id, X: gap, Y: 0, W: rw, H: 1}}
 }
 
 // RenderPromptModal renders any active confirmState as a centered floating popover card
@@ -347,9 +401,9 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 	ascii := theme.IsASCII()
 	ic := theme.Icons
 
-	mw := 62
-	if w < 64 {
-		mw = maxInt(28, w)
+	mw := 66
+	if w < 68 {
+		mw = maxInt(28, minInt(66, w))
 	} else if mw > w-4 {
 		mw = w - 4
 	}
@@ -403,7 +457,9 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		if !ascii {
 			prefix = ic.StatusWarn + " "
 		}
-		body = append(body, theme.Yellow.Render(ClipRunes(SanitizeText(prefix+warn, ascii), iw, ascii)))
+		for _, ln := range wrapText(prefix+warn, iw, ascii) {
+			body = append(body, theme.Yellow.Render(ln))
+		}
 	}
 
 	switch cs.kind {
@@ -460,6 +516,26 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		if ascii {
 			bullet = "- "
 		}
+		anyExplicitOpen := false
+		for _, t := range cs.targets {
+			if t.Open {
+				anyExplicitOpen = true
+				break
+			}
+		}
+		readyCount := len(cs.targets)
+		if anyExplicitOpen {
+			needQuit := 0
+			for _, t := range cs.targets {
+				if t.Open && t.Outdated {
+					needQuit++
+				}
+			}
+			if needQuit > 0 && needQuit < len(cs.targets) {
+				readyCount = len(cs.targets) - needQuit
+			}
+		}
+		hasOpenWarn := strings.TrimSpace(cs.openWarning) != ""
 		for i := 0; i < maxShow; i++ {
 			t := cs.targets[i]
 			nm := fallbackStr(t.AppName, t.Cask)
@@ -470,6 +546,9 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			if t.Outdated {
 				row += " " + theme.Yellow.Render("[outdated]")
 			}
+			if t.Open || (hasOpenWarn && !anyExplicitOpen && (cs.adoptPrimary.quitOpen || t.Outdated)) {
+				row += " " + theme.Yellow.Render("(open)")
+			}
 			body = append(body, TruncateStyled(row, iw, ascii))
 		}
 		if len(cs.targets) > maxShow {
@@ -479,17 +558,23 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			bdrS, bdrC = theme.BorderWarn, theme.BorderWarnC
 			addOpenWarning("Open apps will be quit and reopened during update")
 		} else {
+			if hasOpenWarn {
+				bdrS, bdrC = theme.BorderWarn, theme.BorderWarnC
+			}
 			addOpenWarning("")
 		}
 		addCmdLine("")
 		addAuthLine()
-		priLbl := "Approve"
+		priLbl := fmt.Sprintf("Approve %d", readyCount)
+		if len(cs.targets) == 0 {
+			priLbl = "Approve"
+		}
 		if cs.adoptPrimary.quitOpen {
 			priLbl = "Quit & reopen"
 		}
 		btns = append(btns, modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: priLbl, accent: true})
 		if cs.adoptAltKey == "u" {
-			btns = append(btns, modalBtnSpec{id: "confirm:alt", key: "u", label: "Quit+all"})
+			btns = append(btns, modalBtnSpec{id: "confirm:alt", key: "u", label: "Quit & all"})
 		} else if cs.adoptAltKey == "f" {
 			btns = append(btns, modalBtnSpec{id: "confirm:alt", key: "f", label: "Reinstall all"})
 		}
@@ -555,7 +640,9 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			note = "Backs up shared app, removes old cask, then installs replacement."
 			bdrS, bdrC = theme.BorderWarn, theme.BorderWarnC
 		}
-		body = append(body, theme.Dim.Render(ClipRunes(SanitizeText(note, ascii), iw, ascii)))
+		for _, ln := range wrapText(note, iw, ascii) {
+			body = append(body, theme.Dim.Render(ln))
+		}
 		addCmdLine("")
 		addAuthLine()
 		btns = append(btns,
@@ -570,15 +657,19 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			r := cs.rollbackRec
 			mech := "Cellar"
 			if r.Kind == "cask" {
-				mech = "APFS CoW"
+				mech = "APFS snapshot"
 			}
 			meta = mech
 			delta := fmt.Sprintf("%s  %s -> %s", r.Name, r.NewVer, r.OldVer)
 			body = append(body, ColorizeArrows(ClipRunes(SanitizeText(delta, ascii), iw, ascii), theme, theme.Bold))
 		} else if cs.prompt != "" {
-			body = append(body, theme.Bold.Render(ClipRunes(SanitizeText(cs.prompt, ascii), iw, ascii)))
+			for _, ln := range wrapText(cs.prompt, iw, ascii) {
+				body = append(body, theme.Bold.Render(ln))
+			}
 		}
-		body = append(body, theme.Dim.Render(ClipRunes("Restores offline snapshot safely without network access.", iw, ascii)))
+		for _, ln := range wrapText("Restores offline snapshot safely without network access.", iw, ascii) {
+			body = append(body, theme.Dim.Render(ln))
+		}
 		addAuthLine()
 		btns = append(btns,
 			modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: "Restore", accent: true},
@@ -592,9 +683,12 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		} else {
 			title = IconPrefix(ic.StatusRunning, "Confirm Step Retry")
 		}
-		if cs.trustTeamID {
+		showTeamIDWarn := cs.trustTeamID && !isReCheck
+		if showTeamIDWarn {
 			bdrS, bdrC = theme.BorderDanger, theme.BorderDangC
-			body = append(body, theme.RedBold.Render(ClipRunes("Signing identity changed! Verify vendor transfer first.", iw, ascii)))
+			for _, ln := range wrapText("Signing identity changed! Verify vendor transfer first.", iw, ascii) {
+				body = append(body, theme.RedBold.Render(ln))
+			}
 		}
 		if len(cs.stepIDs) > 0 {
 			meta = pluralStr(len(cs.stepIDs), "step", "steps")
@@ -604,18 +698,21 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 				bullet = "- "
 			}
 			for i := 0; i < maxShow; i++ {
-				body = append(body, "  "+theme.Subtle.Render(bullet)+theme.Bold.Render(SanitizeText(cs.stepIDs[i], ascii)))
+				row := "  " + theme.Subtle.Render(bullet) + theme.Bold.Render(ClipRunes(SanitizeText(cs.stepIDs[i], ascii), maxInt(10, iw-4), ascii))
+				body = append(body, TruncateStyled(row, iw, ascii))
 			}
 			if len(cs.stepIDs) > maxShow {
 				body = append(body, "  "+theme.Subtle.Render(fmt.Sprintf("+ %d more", len(cs.stepIDs)-maxShow)))
 			}
 		} else if cs.prompt != "" {
-			body = append(body, theme.Bold.Render(ClipRunes(SanitizeText(cs.prompt, ascii), iw, ascii)))
+			for _, ln := range wrapText(cs.prompt, iw, ascii) {
+				body = append(body, theme.Bold.Render(ln))
+			}
 		}
 		addCmdLine("")
 		addAuthLine()
 		priLbl := "Run now"
-		if cs.trustTeamID {
+		if showTeamIDWarn {
 			priLbl = "Trust & retry"
 		}
 		btns = append(btns, modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: priLbl, accent: true})
@@ -634,13 +731,16 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 				bullet = "- "
 			}
 			for i := 0; i < maxShow; i++ {
-				body = append(body, "  "+theme.Subtle.Render(bullet)+theme.Bold.Render(SanitizeText(cs.unpinTargets[i], ascii)))
+				row := "  " + theme.Subtle.Render(bullet) + theme.Bold.Render(ClipRunes(SanitizeText(cs.unpinTargets[i], ascii), maxInt(10, iw-4), ascii))
+				body = append(body, TruncateStyled(row, iw, ascii))
 			}
 			if len(cs.unpinTargets) > maxShow {
 				body = append(body, "  "+theme.Subtle.Render(fmt.Sprintf("+ %d more", len(cs.unpinTargets)-maxShow)))
 			}
 		} else if cs.prompt != "" {
-			body = append(body, theme.Bold.Render(ClipRunes(SanitizeText(cs.prompt, ascii), iw, ascii)))
+			for _, ln := range wrapText(cs.prompt, iw, ascii) {
+				body = append(body, theme.Bold.Render(ln))
+			}
 		}
 		fallbackCmd := ""
 		if len(cs.unpinTargets) > 0 {
@@ -660,9 +760,9 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		desc := "formula (brew pin)"
 		switch kind {
 		case "cask":
-			desc = "cask (toggle ignore_casks)"
+			desc = "cask (skip cask in future runs)"
 		case "app":
-			desc = "app (toggle ignore_apps)"
+			desc = "app (ignore app in audits)"
 		}
 		body = append(body, theme.Bold.Render(ClipRunes(SanitizeText(cs.pinPkg, ascii), iw, ascii)))
 		body = append(body, theme.Dim.Render(ClipRunes(SanitizeText("Target: "+desc, ascii), iw, ascii)))
@@ -677,7 +777,9 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		lbl := fallbackStr(cs.snoozeLabel, cs.snoozeKey)
 		meta = ClipRunes(SanitizeText(lbl, ascii), 20, ascii)
 		sub := "Hide " + SanitizeText(lbl, ascii) + " from active alerts (press [Z] anytime to view)."
-		body = append(body, theme.Dim.Render(ClipRunes(sub, iw, ascii)))
+		for _, ln := range wrapText(sub, iw, ascii) {
+			body = append(body, theme.Dim.Render(ln))
+		}
 		body = append(body, "")
 
 		type snzOpt struct {
@@ -701,7 +803,9 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		)
 		for i, o := range opts {
 			rowIdx := len(body)
-			line := "  " + theme.RenderKeyHint(o.key, o.label, i == 0) + "  " + theme.Dim.Render(ClipRunes(o.desc, maxInt(10, iw-14), ascii))
+			hintStr := theme.RenderKeyHint(o.key, PadRightRunes(o.label, 5, ascii), i == 0)
+			descW := maxInt(10, iw-2-lipgloss.Width(hintStr)-2)
+			line := "  " + hintStr + "  " + theme.Dim.Render(ClipRunes(o.desc, descW, ascii))
 			body = append(body, TruncateStyled(line, iw, ascii))
 			rowHits = append(rowHits, HitBox{ID: o.id, X: padLeft, Y: hdrRows + rowIdx, W: iw, H: 1})
 		}
@@ -719,10 +823,14 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			label string
 			desc  string
 		}
+		pickLbl := "Pick Steps…"
+		if ascii {
+			pickLbl = "Pick Steps..."
+		}
 		items := []menuItem{
 			{id: "run:update", key: "u", label: "Full Update", desc: "Run full parallel macup update"},
 			{id: "run:check", key: "c", label: "Dry-Run Check", desc: "Read-only check for available updates"},
-			{id: "run:picker", key: "i", label: "Pick Steps...", desc: "Choose steps interactively (-i)"},
+			{id: "run:picker", key: "i", label: pickLbl, desc: "Choose steps interactively (-i)"},
 		}
 		cur := cs.runMenuCur
 		if cur < 0 || cur >= len(items) {
@@ -730,7 +838,9 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		}
 		for i, it := range items {
 			rowIdx := len(body)
-			core := theme.RenderKeyHint(it.key, it.label, i == cur) + "  " + theme.Dim.Render(ClipRunes(it.desc, maxInt(10, iw-22), ascii))
+			hintStr := theme.RenderKeyHint(it.key, PadRightRunes(it.label, 14, ascii), i == cur)
+			descW := maxInt(10, iw-2-lipgloss.Width(hintStr)-2)
+			core := hintStr + "  " + theme.Dim.Render(ClipRunes(it.desc, descW, ascii))
 			if i == cur {
 				body = append(body, theme.RenderHighlightRow(iw, true, core))
 			} else {
@@ -754,6 +864,9 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 	}
 
 	footerLine, btnRelHits := renderModalButtonBar(btns, iw, theme)
+	if len(body) > 0 && body[len(body)-1] != "" {
+		body = append(body, "")
+	}
 	body = append(body, RenderHairline(theme, iw))
 	footerRowIdx := len(body)
 	body = append(body, footerLine)

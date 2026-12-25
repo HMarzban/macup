@@ -213,7 +213,14 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 			rowTag = ""
 			maxTitle = iw - 6
 		}
-		core := gs.Render(g) + " " + ClipRunes(SanitizeText(it.Title, ascii), maxTitle, ascii)
+		title := ClipRunes(SanitizeText(it.Title, ascii), maxTitle, ascii)
+		switch {
+		case it.Resolved || it.Snoozed:
+			title = m.theme.Dim.Render(title)
+		case it.Kind == AttnSparkle || it.Kind == AttnDeferred || it.Kind == AttnSecurity:
+			title = ColorizeArrows(title, m.theme, m.theme.Bold)
+		}
+		core := gs.Render(g) + " " + title
 		if rowTag != "" {
 			core = FitLineLeftRight(core, rowTag, maxInt(16, iw-2))
 		}
@@ -221,10 +228,10 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 			lines = append(lines, m.theme.RenderHighlightRow(iw, true, core))
 			lineToItem = append(lineToItem, i)
 			if it.TeamIDMismatch && !it.Resolved {
-				lines = append(lines, "    "+m.theme.RedBold.Render(ClipRunes(IconPrefix(ic.StatusFail, "SECURITY ROLLBACK — Signing identity changed"), iw-6, ascii)))
+				lines = append(lines, "    "+m.theme.RedBold.Render(ClipRunes(SanitizeText(IconPrefix(ic.StatusFail, "SECURITY ROLLBACK — Signing identity changed"), ascii), iw-6, ascii)))
 				lineToItem = append(lineToItem, i)
 			} else if it.BundleIDMismatch && !it.Resolved {
-				lines = append(lines, "    "+m.theme.RedBold.Render(ClipRunes(IconPrefix(ic.Blocked, "UPGRADE BLOCKED — On-disk app does not match this cask"), iw-6, ascii)))
+				lines = append(lines, "    "+m.theme.RedBold.Render(ClipRunes(SanitizeText(IconPrefix(ic.Blocked, "UPGRADE BLOCKED — On-disk app does not match this cask"), ascii), iw-6, ascii)))
 				lineToItem = append(lineToItem, i)
 			} else if it.HasKEV && !it.Resolved {
 				kevLbl := fmt.Sprintf("KEV ALERT — %s actively exploited", strings.Join(it.ActivelyExploitedCVEs[:minInt(2, len(it.ActivelyExploitedCVEs))], ", "))
@@ -236,7 +243,7 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 				lineToItem = append(lineToItem, i)
 			}
 			for _, hint := range it.recommendationLinesWithState(qState) {
-				lines = append(lines, "    "+m.theme.Cyan.Render(ClipRunes(hint, iw-6, ascii)))
+				lines = append(lines, "    "+m.theme.Cyan.Render(ClipRunes(SanitizeText(hint, ascii), iw-6, ascii)))
 				lineToItem = append(lineToItem, i)
 			}
 			detLines := wrapText(it.Detail, iw-6, ascii)
@@ -351,26 +358,27 @@ func (m ReportModel) renderAttentionTab(w, bodyH int) string {
 }
 
 func (m ReportModel) renderEmptyAttentionCard(w, viewH, bodyH int) string {
+	ascii := m.theme.IsASCII()
 	g, gs := m.theme.StatusGlyph(state.StatusOK)
 	var body []string
 	if m.digest.SnoozedAttn > 0 && !m.showSnoozed {
 		body = []string{
 			"",
-			"  " + gs.Render(g) + " " + m.theme.GreenBold.Render("No active issues — all remaining items are snoozed."),
+			"  " + gs.Render(g) + " " + m.theme.GreenBold.Render(SanitizeText("No active issues — all remaining items are snoozed.", ascii)),
 			"",
 			"  " + m.theme.Dim.Render(fmt.Sprintf("%d snoozed %s hidden. Press [Z] to show snoozed items.", m.digest.SnoozedAttn, pluralWord(m.digest.SnoozedAttn, "item", "items"))),
 		}
 	} else {
 		body = []string{
 			"",
-			"  " + gs.Render(g) + " " + m.theme.GreenBold.Render("Nothing needs attention — your Mac is spotless."),
+			"  " + gs.Render(g) + " " + m.theme.GreenBold.Render(SanitizeText("Nothing needs attention — your Mac is spotless.", ascii)),
 			"",
-			"  " + m.theme.Dim.Render("Run 'macup audit' anytime to check for unmanaged /Applications apps."),
+			"  " + m.theme.Dim.Render("Press [6] anytime to audit /Applications."),
 		}
 	}
 	meta := "0 issues"
 	if m.digest.SnoozedAttn > 0 {
-		meta = fmt.Sprintf("0 active · %d snoozed ([Z] show)", m.digest.SnoozedAttn)
+		meta = SanitizeText(fmt.Sprintf("0 active · %d snoozed", m.digest.SnoozedAttn), ascii)
 	}
 	return padToHeight(RenderTitledCard(IconPrefix(m.theme.Icons.TabAttention, "Attention queue"), meta, body, w, viewH, m.theme.Border, m.theme.BorderFg, m.theme), bodyH)
 }
@@ -502,18 +510,37 @@ func (m ReportModel) renderAttentionDetailPane(selItem AttentionItem, rightW, vi
 	rightLines = append(rightLines, secLines...)
 	if rec, ok := selItem.recommendationWithState(m.quarantineState()); ok && room >= 2 {
 		var recLines []string
+		bodyW := maxInt(12, rInner-2)
 		if rec.Advice != "" {
-			recLines = append(recLines, m.theme.Cyan.Render(ClipRunes(rec.Advice, rInner, ascii)))
+			for _, ln := range wrapText(rec.Advice, bodyW, ascii) {
+				recLines = append(recLines, "  "+m.theme.Cyan.Render(ln))
+			}
 		}
 		if rec.Impact != "" && rec.Impact != "unknown" {
-			recLines = append(recLines, m.theme.Subtle.Render("Impact: ")+m.theme.Dim.Render(ClipRunes(rec.Impact, maxInt(10, rInner-8), ascii)))
+			for i, ln := range wrapText("Impact: "+rec.Impact, bodyW, ascii) {
+				if i == 0 && strings.HasPrefix(ln, "Impact: ") {
+					recLines = append(recLines, "  "+m.theme.Subtle.Render("Impact: ")+m.theme.Dim.Render(strings.TrimPrefix(ln, "Impact: ")))
+				} else {
+					recLines = append(recLines, "  "+m.theme.Dim.Render(ln))
+				}
+			}
 		}
 		if rec.Rollback != "" {
-			recLines = append(recLines, m.theme.Subtle.Render("Rollback: ")+m.theme.Dim.Render(ClipRunes(rec.Rollback, maxInt(10, rInner-10), ascii)))
+			for i, ln := range wrapText("Rollback: "+rec.Rollback, bodyW, ascii) {
+				if i == 0 && strings.HasPrefix(ln, "Rollback: ") {
+					recLines = append(recLines, "  "+m.theme.Subtle.Render("Rollback: ")+m.theme.Dim.Render(strings.TrimPrefix(ln, "Rollback: ")))
+				} else {
+					recLines = append(recLines, "  "+m.theme.Dim.Render(ln))
+				}
+			}
 		}
 		if len(recLines) > 0 {
-			if room >= len(recLines)+2 {
-				rightLines = append(rightLines, "", m.theme.Subtle.Render("UPDATE PLAN"))
+			if room >= 3 {
+				maxRec := room - 2
+				if len(recLines) > maxRec {
+					recLines = recLines[:maxRec]
+				}
+				rightLines = append(rightLines, "", m.theme.LaneHdr.Render("UPDATE PLAN"))
 				rightLines = append(rightLines, recLines...)
 				room -= len(recLines) + 2
 			} else {
@@ -526,7 +553,7 @@ func (m ReportModel) renderAttentionDetailPane(selItem AttentionItem, rightW, vi
 	if room >= 3 && len(selItem.FixCommands) > 0 {
 		fix := wrapText(selItem.FixCommands[0], rInner-4, ascii)
 		if len(fix)+2 <= room {
-			rightLines = append(rightLines, "", m.theme.Subtle.Render("FIX COMMAND"))
+			rightLines = append(rightLines, "", m.theme.LaneHdr.Render("FIX COMMAND"))
 			for _, line := range fix {
 				rightLines = append(rightLines, "  "+m.theme.Cyan.Render("$ "+line))
 			}
@@ -620,9 +647,9 @@ func (m ReportModel) attentionDetailMetaLine(selItem AttentionItem, rInner int) 
 
 func (m ReportModel) attentionActionLines(selItem AttentionItem) []string {
 	plan := m.planForAttentionItem(selItem)
-	header := m.theme.Subtle.Render("QUICK ACTIONS")
+	header := m.theme.LaneHdr.Render("QUICK ACTIONS")
 	if _, ok := plan.Primary(); ok {
-		header += m.theme.Dim.Render("  (Enter runs primary)")
+		header += m.theme.Subtle.Render("  (Enter runs primary)")
 	}
 	lines := []string{header}
 	var ruleRow, utilRow []string

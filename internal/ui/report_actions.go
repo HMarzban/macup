@@ -135,35 +135,34 @@ const (
 )
 
 type confirmState struct {
-	kind           confirmKind
-	prompt         string
-	appName        string
-	appPath        string
-	cask           string
-	pkgKind        string // "cask" | "formula" | "app"
-	adoptPrimary   adoptExecOpts
-	adoptAltKey    string // "" | "u" | "f"
-	adoptAlt       adoptExecOpts
-	targets        []AdoptTarget
-	cachedTargets  []CachedUpgradeTarget
-	stepIDs        []string
-	altStepIDs     []string
-	trustTeamID    bool
-	pinGroup       string
-	pinKind        string
-	pinPkg         string
-	migrateOld     string
-	migrateNew     string
-	snoozeKey      string
-	snoozeLabel    string
-	snoozeVer      string
-	rollbackRec    *state.RollbackRecord
-	cmdPreview     string
-	authBadge      string
-	openWarning    string
-	runMenuCur     int
-	runMenuTouched bool
-	unpinTargets   []string
+	kind          confirmKind
+	prompt        string
+	appName       string
+	appPath       string
+	cask          string
+	pkgKind       string // "cask" | "formula" | "app"
+	adoptPrimary  adoptExecOpts
+	adoptAltKey   string // "" | "u" | "f"
+	adoptAlt      adoptExecOpts
+	targets       []AdoptTarget
+	cachedTargets []CachedUpgradeTarget
+	stepIDs       []string
+	altStepIDs    []string
+	trustTeamID   bool
+	pinGroup      string
+	pinKind       string
+	pinPkg        string
+	migrateOld    string
+	migrateNew    string
+	snoozeKey     string
+	snoozeLabel   string
+	snoozeVer     string
+	rollbackRec   *state.RollbackRecord
+	cmdPreview    string
+	authBadge     string
+	openWarning   string
+	runMenuCur    int
+	unpinTargets  []string
 }
 
 // A cask and a formula can share a token. Only a formula operation resolves
@@ -272,6 +271,8 @@ func (m *ReportModel) execRetryCmdWithTrust(stepIDs []string, trustTeamID bool) 
 }
 
 func (m *ReportModel) openRelaunchConfirm() {
+	m.searching = false
+	m.searchIn.Blur()
 	prompt := "Run macup again?  [u] update all  [c] check (dry-run)  [i] pick steps  [Esc] cancel"
 	cur := 1 // Default to Dry-Run Check on live reports
 	if m.isDryRun() {
@@ -279,10 +280,9 @@ func (m *ReportModel) openRelaunchConfirm() {
 		cur = 0 // Default to Full Update on dry-run reports
 	}
 	m.confirm = confirmState{
-		kind:           confirmRelaunch,
-		prompt:         prompt,
-		runMenuCur:     cur,
-		runMenuTouched: false,
+		kind:       confirmRelaunch,
+		prompt:     prompt,
+		runMenuCur: cur,
 	}
 }
 
@@ -324,10 +324,10 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.confirm = confirmState{}
 			return m, m.applySnoozeRule(c.snoozeKey, c.snoozeLabel, time.Now().Add(7*24*time.Hour), "")
 		case "2":
-			m.confirm = confirmState{}
 			if strings.TrimSpace(c.snoozeVer) == "" {
-				return m, m.applySnoozeRule(c.snoozeKey, c.snoozeLabel, time.Now().Add(7*24*time.Hour), "")
+				return m, nil
 			}
+			m.confirm = confirmState{}
 			return m, m.applySnoozeRule(c.snoozeKey, c.snoozeLabel, time.Time{}, c.snoozeVer)
 		case "3":
 			m.confirm = confirmState{}
@@ -347,18 +347,14 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "up", "k":
 			m.confirm.runMenuCur = (m.confirm.runMenuCur + 2) % 3
-			m.confirm.runMenuTouched = true
 			return m, nil
 		case "down", "j":
 			m.confirm.runMenuCur = (m.confirm.runMenuCur + 1) % 3
-			m.confirm.runMenuTouched = true
 			return m, nil
 		case "u", "U":
 			return m, m.requestRelaunch(RelaunchUpdate)
 		case "enter":
-			if m.isDryRun() || c.runMenuTouched {
-				return m, m.requestRelaunch(relaunchModeForIndex(c.runMenuCur))
-			}
+			return m, m.requestRelaunch(relaunchModeForIndex(c.runMenuCur))
 		case "c", "C":
 			return m, m.requestRelaunch(RelaunchCheck)
 		case "i", "I":
@@ -562,10 +558,13 @@ func (m ReportModel) applyTaskModalActionWithCmd(act taskModalAction, arg string
 		if m.taskModal == nil {
 			return m, nil, true
 		}
-		req := m.taskModal.req
+		req, ok, emptyMsg := narrowRetryTaskRequest(m.taskModal.req, m.taskModal.done)
 		m.taskModal.clearSecrets()
 		m.taskModal.releaseCtx()
 		m.taskModal = nil
+		if !ok {
+			return m, m.setToast(emptyMsg, false), true
+		}
 		return m, m.startTask(req), true
 	case taskActionRetryStep:
 		if m.taskModal != nil {
@@ -600,13 +599,16 @@ func (m *ReportModel) reconcileTaskOutcome(req TaskRequest, out *TaskOutcome) te
 	if out == nil {
 		return nil
 	}
+	cancelled := isTaskCancelled(m.taskModal, out)
 	targetRec := m.findTargetRunRecord(req.TargetRunStart)
 	isViewed := targetRec != nil && targetRec == m.rec
 	persistTarget := false
 
 	switch out.Kind {
 	case TaskRetry:
+		appliedN := 0
 		if out.Retry != nil && len(out.Retry.Records) > 0 && targetRec != nil {
+			appliedN = len(out.Retry.Records)
 			patchRunRecordForRetry(targetRec, out.Retry.Records)
 			if isViewed {
 				m.ensureLogsLoaded()
@@ -619,28 +621,35 @@ func (m *ReportModel) reconcileTaskOutcome(req TaskRequest, out *TaskOutcome) te
 					}
 				}
 				m.rebuildAllLogsFromSteps()
-				pastVerb, dryTag := "Retried", ""
-				if m.isDryRun() {
-					pastVerb, dryTag = "Re-checked", " (dry-run)"
-				}
-				if len(out.Retry.Records) == 1 {
-					nr := out.Retry.Records[0]
-					if nr.Status == state.StatusOK {
-						m.setPendingToast(fmt.Sprintf("✔ %s %s%s — ok (%s)", pastVerb, nr.ShortName, dryTag, FormatDur(nr.DurationSec)), false)
-					} else {
-						m.setPendingToast(fmt.Sprintf("! %s %s%s — %s (%s)", pastVerb, nr.ShortName, dryTag, nr.Status, nr.Summary), true)
+				if !cancelled {
+					pastVerb, dryTag := "Retried", ""
+					if m.isDryRun() {
+						pastVerb, dryTag = "Re-checked", " (dry-run)"
 					}
-				} else {
-					m.setPendingToast(fmt.Sprintf("✔ %s %d steps%s", pastVerb, len(out.Retry.Records), dryTag), false)
+					if len(out.Retry.Records) == 1 {
+						nr := out.Retry.Records[0]
+						if nr.Status == state.StatusOK {
+							m.setPendingToast(fmt.Sprintf("✔ %s %s%s — ok (%s)", pastVerb, nr.ShortName, dryTag, FormatDur(nr.DurationSec)), false)
+						} else {
+							m.setPendingToast(fmt.Sprintf("! %s %s%s — %s (%s)", pastVerb, nr.ShortName, dryTag, nr.Status, nr.Summary), true)
+						}
+					} else {
+						m.setPendingToast(fmt.Sprintf("✔ %s %s%s", pastVerb, pluralStr(len(out.Retry.Records), "step", "steps"), dryTag), false)
+					}
 				}
 			}
 			persistTarget = true
-		} else if out.Retry != nil && out.Retry.Err != nil {
+		} else if !cancelled && out.Retry != nil && out.Retry.Err != nil {
 			m.setPendingToast("Retry failed: "+out.Retry.Err.Error(), true)
+		}
+		if cancelled {
+			m.setCancelledToast("applied", appliedN)
 		}
 
 	case TaskUpgrade:
+		appliedN := 0
 		if out.Deferred != nil && out.Deferred.Err == nil {
+			appliedN++
 			if targetRec != nil {
 				markPackageResolvedOnRecord(targetRec, out.Deferred.Kind, out.Deferred.Cask)
 				persistTarget = true
@@ -650,6 +659,7 @@ func (m *ReportModel) reconcileTaskOutcome(req TaskRequest, out *TaskOutcome) te
 			}
 		}
 		if out.BatchCached != nil && len(out.BatchCached.Upgraded) > 0 {
+			appliedN += len(out.BatchCached.Upgraded)
 			for _, pkg := range out.BatchCached.Upgraded {
 				if targetRec != nil {
 					markPackageResolvedOnRecord(targetRec, pkg.Kind, pkg.Name)
@@ -660,9 +670,14 @@ func (m *ReportModel) reconcileTaskOutcome(req TaskRequest, out *TaskOutcome) te
 				}
 			}
 		}
+		if cancelled {
+			m.setCancelledToast("applied", appliedN)
+		}
 
 	case TaskMigrate:
+		appliedN := 0
 		if out.Migrate != nil && out.Migrate.Err == nil {
+			appliedN = 1
 			if targetRec != nil {
 				markPackageResolvedOnRecord(targetRec, out.Migrate.Kind, out.Migrate.OldPkg)
 				persistTarget = true
@@ -671,95 +686,18 @@ func (m *ReportModel) reconcileTaskOutcome(req TaskRequest, out *TaskOutcome) te
 				m.markPackageResolved(out.Migrate.Kind, out.Migrate.OldPkg, out.Migrate.Replacement)
 			}
 		}
+		if cancelled {
+			m.setCancelledToast("applied", appliedN)
+		}
+
+	case TaskRollback:
+		if cancelled {
+			m.setCancelledToast("applied", 0)
+		}
 
 	case TaskAdopt:
-		if out.Adopt != nil {
-			res := out.Adopt
-			if res.RunningApps != nil {
-				m.appsRunning = res.RunningApps
-			}
-			ao := res.Outcome
-			if ao.Cask == "" {
-				ao.Cask = res.Cask
-			}
-			if ao.AppName == "" {
-				ao.AppName = res.AppName
-			}
-			if ao.Status == "" {
-				if res.Err == nil {
-					ao.Status = AdoptStatusAdopted
-				} else {
-					ao.Status = AdoptStatusFailed
-					if ao.Reason == "" {
-						ao.Reason = res.Err.Error()
-					}
-				}
-			}
-			if ao.Status == AdoptStatusAdopted {
-				if targetRec != nil {
-					markCaskAdoptedOnRecord(targetRec, ao.Cask)
-					persistTarget = true
-				}
-				if isViewed {
-					ao = m.applyAdoptOutcome(ao, false, res.RunningApps == nil)
-				} else {
-					m.markAdoptedBookkeeping(ao.Cask)
-				}
-			} else {
-				ao = m.applyAdoptOutcome(ao, false, res.RunningApps == nil)
-			}
-			if txt, warn := m.formatSingleAdoptToast(res, ao); txt != "" {
-				m.setPendingToast(txt, warn)
-			}
-		}
-		if out.BatchAdopt != nil {
-			ba := out.BatchAdopt
-			if ba.RunningApps != nil {
-				m.appsRunning = ba.RunningApps
-			}
-			outcomes := ba.Outcomes
-			if len(outcomes) == 0 {
-				for _, ck := range ba.Adopted {
-					outcomes = append(outcomes, AdoptOutcome{Cask: ck, AppName: m.appNameForCask(ck), Status: AdoptStatusAdopted})
-				}
-				errReason := ""
-				if ba.Err != nil {
-					errReason = ba.Err.Error()
-				}
-				for _, ck := range ba.Failed {
-					outcomes = append(outcomes, AdoptOutcome{Cask: ck, AppName: m.appNameForCask(ck), Status: AdoptStatusFailed, Reason: errReason})
-				}
-			}
-			adoptedN := 0
-			var skippedOpen, disabled, failed []AdoptOutcome
-			for _, o := range outcomes {
-				if o.Status == AdoptStatusAdopted {
-					if targetRec != nil {
-						markCaskAdoptedOnRecord(targetRec, o.Cask)
-						persistTarget = true
-					}
-					if isViewed {
-						o = m.applyAdoptOutcome(o, true, ba.RunningApps == nil)
-					} else {
-						m.markAdoptedBookkeeping(o.Cask)
-					}
-				} else {
-					o = m.applyAdoptOutcome(o, true, ba.RunningApps == nil)
-				}
-				switch o.Status {
-				case AdoptStatusAdopted:
-					adoptedN++
-				case AdoptStatusSkippedOpen:
-					skippedOpen = append(skippedOpen, o)
-				case AdoptStatusDisabled:
-					disabled = append(disabled, o)
-				default:
-					failed = append(failed, o)
-				}
-			}
-			if txt, warn := formatBatchAdoptToast(adoptedN, skippedOpen, disabled, failed, ba.Err); txt != "" {
-				m.setPendingToast(txt, warn)
-			}
+		if m.reconcileAdoptOutcome(out, targetRec, isViewed, cancelled) {
+			persistTarget = true
 		}
 
 	case TaskUnpin:
@@ -767,6 +705,9 @@ func (m *ReportModel) reconcileTaskOutcome(req TaskRequest, out *TaskOutcome) te
 			if clearFormulaPinnedOnRecord(targetRec, out.Unpinned) {
 				persistTarget = true
 			}
+		}
+		if cancelled {
+			m.setCancelledToast("applied", 0)
 		}
 	}
 

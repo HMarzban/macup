@@ -118,7 +118,7 @@ func seedForTheme(name string) themeSeed {
 			brandDark: "#BB9AF7", accentDark: "#7DCFFF", okDark: "#73DACA", warnDark: "#E0AF68",
 			dangerDark: "#F7768E", parDark: "#C099FF", blueDark: "#7AA2F7",
 			mutedDark: "#A9B1D6", subtleDark: "#828BB8", textDark: "#F4F5FF",
-			pillActionFgDark: "#E2D4FF", pillOKBgDark: "#41A6B5", pillWarnBgDark: "#E0AF68", pillFailBgDark: "#DB4B6A",
+			pillActionFgDark: "#E2D4FF", pillOKBgDark: "#41A6B5", pillWarnBgDark: "#E0AF68", pillFailBgDark: "#C43356",
 			borderLight: "#9692B8", hairLight: "#C8C5DF", trackLight: "#BEBBD8",
 			brandLight: "#6B42C2", accentLight: "#0F6E9C", okLight: "#1A7F74",
 			warnLight: "#9A6712", dangerLight: "#BE2B50", parLight: "#7C3AED", surfTintLight: "#C4B5FD",
@@ -166,7 +166,7 @@ func seedForTheme(name string) themeSeed {
 			brandDark: "#FF9E64", accentDark: "#5CD4E8", okDark: "#4EE0A8", warnDark: "#FFC069",
 			dangerDark: "#FF6B94", parDark: "#D496FF", blueDark: "#7CB4FF",
 			mutedDark: "#B8AAB6", subtleDark: "#948394", textDark: "#FAF3EC",
-			pillActionFgDark: "#FFD0AD", pillOKBgDark: "#3DD9A6", pillWarnBgDark: "#F5A542", pillFailBgDark: "#E1356A",
+			pillActionFgDark: "#FFD0AD", pillOKBgDark: "#3DD9A6", pillWarnBgDark: "#F5A542", pillFailBgDark: "#C82258",
 			borderLight: "#B8A39A", hairLight: "#D6C6BE", trackLight: "#C8B9B2",
 			brandLight: "#C84B1E", accentLight: "#0369A1", okLight: "#047857",
 			warnLight: "#B45309", dangerLight: "#BE123C", parLight: "#7E22CE", surfTintLight: "#F5B895",
@@ -276,10 +276,22 @@ func mixRGB(a, b rgbColor, t float64) rgbColor {
 	}
 }
 
+func quantize8(c rgbColor) rgbColor {
+	return rgbColor{
+		r: math.Round(clamp01(c.r)*255) / 255.0,
+		g: math.Round(clamp01(c.g)*255) / 255.0,
+		b: math.Round(clamp01(c.b)*255) / 255.0,
+	}
+}
+
 // ensureContrast nudges candidate away from bg (toward warm ivory on dark bg, deep espresso on light bg)
-// until WCAG contrastRatio(out, bg) >= minRatio.
+// until WCAG contrastRatio(out, bg) >= minRatio even after 8-bit hex quantization.
 func ensureContrast(cand, bg rgbColor, minRatio float64, lightBg bool) rgbColor {
-	if contrastRatio(cand, bg) >= minRatio {
+	bgRef := bg
+	if bg.r >= 0 && bg.r <= 1 && bg.g >= 0 && bg.g <= 1 && bg.b >= 0 && bg.b <= 1 {
+		bgRef = quantize8(bg)
+	}
+	if contrastRatio(quantize8(cand), bgRef) >= minRatio {
 		return cand
 	}
 	anchor := mustHexRGB("#FFF4EC") // warm ivory lift on dark backgrounds
@@ -287,9 +299,9 @@ func ensureContrast(cand, bg rgbColor, minRatio float64, lightBg bool) rgbColor 
 		anchor = mustHexRGB("#1C1418") // deep warm ink on light backgrounds
 	}
 	lo, hi := 0.0, 1.0
-	for range 12 {
+	for range 14 {
 		mid := (lo + hi) / 2
-		if contrastRatio(mixRGB(cand, anchor, mid), bg) >= minRatio {
+		if contrastRatio(quantize8(mixRGB(cand, anchor, mid)), bgRef) >= minRatio {
 			hi = mid
 		} else {
 			lo = mid
@@ -487,7 +499,37 @@ func buildAdaptivePaletteNamed(bg rgbColor, themeName string) adaptivePalette {
 	seed := seedForTheme(themeName)
 	isLight := bg.relLuminance() > 0.35
 	if isLight {
+		white := mustHexRGB("#FFFFFF")
 		subtleLight := ensureContrast(mustHexRGB("#7D6B70"), bg, 3.6, true)
+
+		surfRow := mixRGB(bg, mustHexRGB(seed.surfTintLight), 0.30)
+		surfTab := mixRGB(bg, mustHexRGB(seed.surfTintLight), 0.36)
+		surfKey := mixRGB(bg, mustHexRGB(seed.borderLight), 0.28)
+		surfKeyAcc := mixRGB(bg, mustHexRGB(seed.surfTintLight), 0.40)
+		surfTag := mixRGB(bg, mustHexRGB(seed.borderLight), 0.26)
+		surfInfo := mixRGB(bg, mustHexRGB("#7DD3FC"), 0.25)
+		surfAction := mixRGB(bg, mustHexRGB(seed.surfTintLight), 0.32)
+		surfPar := mixRGB(bg, mustHexRGB("#D8B4FE"), 0.30)
+		surfOK := mixRGB(bg, mustHexRGB("#6EE7B7"), 0.28)
+		surfWarn := mixRGB(bg, mustHexRGB("#FCD34D"), 0.32)
+		surfDanger := mixRGB(bg, mustHexRGB("#FDA4AF"), 0.30)
+
+		brandCol := ensureContrast(ensureContrast(mustHexRGB(seed.brandLight), bg, 5.0, true), surfTab, 5.0, true)
+		keyCapAccFg := ensureContrast(ensureContrast(mustHexRGB(seed.brandLight), bg, 5.0, true), surfKeyAcc, 5.0, true)
+		pillActionFg := ensureContrast(ensureContrast(mustHexRGB(seed.brandLight), bg, 5.0, true), surfAction, 5.0, true)
+		successCol := ensureContrast(ensureContrast(mustHexRGB(seed.okLight), bg, 4.8, true), surfOK, 4.6, true)
+		warnCol := ensureContrast(ensureContrast(mustHexRGB(seed.warnLight), bg, 4.6, true), surfWarn, 4.6, true)
+		dangerCol := ensureContrast(ensureContrast(mustHexRGB(seed.dangerLight), bg, 5.0, true), surfDanger, 4.6, true)
+		parCol := ensureContrast(ensureContrast(mustHexRGB(seed.parLight), bg, 5.0, true), surfPar, 4.6, true)
+		mutedLight := ensureContrast(ensureContrast(mustHexRGB("#5C4F52"), bg, 5.2, true), surfTag, 4.6, true)
+		pillInfoFg := ensureContrast(mustHexRGB("#075985"), surfInfo, 4.6, true)
+		keyCapFg := ensureContrast(mustHexRGB("#291E21"), surfKey, 4.6, true)
+
+		pillOKBg := ensureContrast(mustHexRGB(seed.okLight), white, 4.6, true)
+		pillWarnBg := ensureContrast(mustHexRGB(seed.warnLight), white, 4.6, true)
+		pillFailBg := ensureContrast(mustHexRGB(seed.dangerLight), white, 4.6, true)
+		pillDryBg := ensureContrast(mustHexRGB(seed.brandLight), white, 4.6, true)
+
 		return adaptivePalette{
 			lightBg: true,
 
@@ -499,46 +541,46 @@ func buildAdaptivePaletteNamed(bg rgbColor, themeName string) adaptivePalette {
 			borderOK:     lipgloss.Color(ensureContrast(mustHexRGB(seed.okLight), bg, 4.5, true).hex()),
 			trackMuted:   lipgloss.Color(ensureContrast(mustHexRGB(seed.trackLight), bg, 1.8, true).hex()),
 
-			surfaceRow:    lipgloss.Color(mixRGB(bg, mustHexRGB(seed.surfTintLight), 0.30).hex()),
-			surfaceTab:    lipgloss.Color(mixRGB(bg, mustHexRGB(seed.surfTintLight), 0.36).hex()),
-			surfaceKey:    lipgloss.Color(mixRGB(bg, mustHexRGB(seed.borderLight), 0.28).hex()),
-			surfaceKeyAcc: lipgloss.Color(mixRGB(bg, mustHexRGB(seed.surfTintLight), 0.40).hex()),
-			surfaceTag:    lipgloss.Color(mixRGB(bg, mustHexRGB(seed.borderLight), 0.26).hex()),
-			surfaceInfo:   lipgloss.Color(mixRGB(bg, mustHexRGB("#7DD3FC"), 0.25).hex()),
-			surfaceAction: lipgloss.Color(mixRGB(bg, mustHexRGB(seed.surfTintLight), 0.32).hex()),
-			surfacePar:    lipgloss.Color(mixRGB(bg, mustHexRGB("#D8B4FE"), 0.30).hex()),
-			surfaceOK:     lipgloss.Color(mixRGB(bg, mustHexRGB("#6EE7B7"), 0.28).hex()),
-			surfaceWarn:   lipgloss.Color(mixRGB(bg, mustHexRGB("#FCD34D"), 0.32).hex()),
-			surfaceDanger: lipgloss.Color(mixRGB(bg, mustHexRGB("#FDA4AF"), 0.30).hex()),
+			surfaceRow:    lipgloss.Color(surfRow.hex()),
+			surfaceTab:    lipgloss.Color(surfTab.hex()),
+			surfaceKey:    lipgloss.Color(surfKey.hex()),
+			surfaceKeyAcc: lipgloss.Color(surfKeyAcc.hex()),
+			surfaceTag:    lipgloss.Color(surfTag.hex()),
+			surfaceInfo:   lipgloss.Color(surfInfo.hex()),
+			surfaceAction: lipgloss.Color(surfAction.hex()),
+			surfacePar:    lipgloss.Color(surfPar.hex()),
+			surfaceOK:     lipgloss.Color(surfOK.hex()),
+			surfaceWarn:   lipgloss.Color(surfWarn.hex()),
+			surfaceDanger: lipgloss.Color(surfDanger.hex()),
 
 			textPrimary:  lipgloss.Color("#1E1618"),
-			textMuted:    lipgloss.Color(ensureContrast(mustHexRGB("#5C4F52"), bg, 5.2, true).hex()),
+			textMuted:    lipgloss.Color(mutedLight.hex()),
 			textSubtle:   lipgloss.Color(subtleLight.hex()),
 			backdropDim:  lipgloss.Color(mixRGB(bg, subtleLight, 0.38).hex()),
 			backdropDeep: lipgloss.Color(mixRGB(bg, subtleLight, 0.18).hex()),
 
-			brand:    lipgloss.Color(ensureContrast(mustHexRGB(seed.brandLight), bg, 4.8, true).hex()),
+			brand:    lipgloss.Color(brandCol.hex()),
 			accent:   lipgloss.Color(ensureContrast(mustHexRGB(seed.accentLight), bg, 5.0, true).hex()),
-			success:  lipgloss.Color(ensureContrast(mustHexRGB(seed.okLight), bg, 4.8, true).hex()),
-			warning:  lipgloss.Color(ensureContrast(mustHexRGB(seed.warnLight), bg, 4.6, true).hex()),
-			danger:   lipgloss.Color(ensureContrast(mustHexRGB(seed.dangerLight), bg, 5.0, true).hex()),
-			parallel: lipgloss.Color(ensureContrast(mustHexRGB(seed.parLight), bg, 5.0, true).hex()),
+			success:  lipgloss.Color(successCol.hex()),
+			warning:  lipgloss.Color(warnCol.hex()),
+			danger:   lipgloss.Color(dangerCol.hex()),
+			parallel: lipgloss.Color(parCol.hex()),
 			blue:     lipgloss.Color(ensureContrast(mustHexRGB("#1D4ED8"), bg, 5.0, true).hex()),
 
 			pillOKFg:     lipgloss.Color("#FFFFFF"),
-			pillOKBg:     lipgloss.Color(seed.okLight),
+			pillOKBg:     lipgloss.Color(pillOKBg.hex()),
 			pillWarnFg:   lipgloss.Color("#FFFFFF"),
-			pillWarnBg:   lipgloss.Color(seed.warnLight),
+			pillWarnBg:   lipgloss.Color(pillWarnBg.hex()),
 			pillFailFg:   lipgloss.Color("#FFFFFF"),
-			pillFailBg:   lipgloss.Color(seed.dangerLight),
+			pillFailBg:   lipgloss.Color(pillFailBg.hex()),
 			pillDryFg:    lipgloss.Color("#FFFFFF"),
-			pillDryBg:    lipgloss.Color(seed.brandLight),
-			pillInfoFg:   lipgloss.Color("#075985"),
-			pillActionFg: lipgloss.Color(seed.brandLight),
-			pillParFg:    lipgloss.Color(seed.parLight),
-			pillDangerFg: lipgloss.Color(seed.dangerLight),
-			keyCapFg:     lipgloss.Color("#291E21"),
-			keyCapAccFg:  lipgloss.Color(seed.brandLight),
+			pillDryBg:    lipgloss.Color(pillDryBg.hex()),
+			pillInfoFg:   lipgloss.Color(pillInfoFg.hex()),
+			pillActionFg: lipgloss.Color(pillActionFg.hex()),
+			pillParFg:    lipgloss.Color(parCol.hex()),
+			pillDangerFg: lipgloss.Color(dangerCol.hex()),
+			keyCapFg:     lipgloss.Color(keyCapFg.hex()),
+			keyCapAccFg:  lipgloss.Color(keyCapAccFg.hex()),
 		}
 	}
 
@@ -559,24 +601,34 @@ func buildAdaptivePaletteNamed(bg rgbColor, themeName string) adaptivePalette {
 	surfWarn := ensureContrast(mixRGB(bg, mustHexRGB("#7D4A16"), 0.50), bg, 1.48, false)
 	surfDanger := ensureContrast(mixRGB(bg, mustHexRGB("#842442"), 0.50), bg, 1.48, false)
 
-	brandCol := ensureContrast(mustHexRGB(seed.brandDark), bg, 6.2, false)
+	white := mustHexRGB("#FFFFFF")
+	brandCol := ensureContrast(ensureContrast(mustHexRGB(seed.brandDark), bg, 6.2, false), surfTab, 4.6, false)
 	focusBdr := ensureContrast(mustHexRGB(seed.brandDark), bg, 6.2, false)
 	warnBdr := ensureContrast(mustHexRGB(seed.warnDark), bg, 6.4, false)
 	dangerBdr := ensureContrast(mustHexRGB(seed.dangerDark), bg, 4.8, false)
 	okBdr := ensureContrast(mustHexRGB(seed.okDark), bg, 6.8, false)
 	dataCyan := ensureContrast(mustHexRGB(seed.accentDark), bg, 6.8, false)
-	successCol := ensureContrast(mustHexRGB(seed.okDark), bg, 7.2, false)
-	warnCol := ensureContrast(mustHexRGB(seed.warnDark), bg, 7.5, false)
+	successCol := ensureContrast(ensureContrast(mustHexRGB(seed.okDark), bg, 7.2, false), surfOK, 4.6, false)
+	warnCol := ensureContrast(ensureContrast(mustHexRGB(seed.warnDark), bg, 7.5, false), surfWarn, 4.6, false)
 	dangerCol := ensureContrast(mustHexRGB(seed.dangerDark), bg, 5.2, false)
 	parCol := ensureContrast(mustHexRGB(seed.parDark), bg, 5.8, false)
 	blueCol := ensureContrast(mustHexRGB(seed.blueDark), bg, 6.0, false)
-	mutedTxt := ensureContrast(mustHexRGB(seed.mutedDark), bg, 5.5, false)
+	mutedTxt := ensureContrast(ensureContrast(mustHexRGB(seed.mutedDark), bg, 5.5, false), surfTag, 4.6, false)
 	subtleTxt := ensureContrast(mustHexRGB(seed.subtleDark), bg, 3.6, false)
 
 	pillOKFg := lipgloss.Color("#06261B")
+	pillWarnFg := lipgloss.Color("#261203")
 	if strings.EqualFold(themeName, "mono") {
 		pillOKFg = lipgloss.Color("#FFFFFF")
+		pillWarnFg = lipgloss.Color("#FFFFFF")
 	}
+	pillFailBg := ensureContrast(mustHexRGB(seed.pillFailBgDark), white, 4.6, true)
+	pillInfoFg := ensureContrast(mustHexRGB("#9CE8F5"), surfInfo, 4.6, false)
+	pillActionFg := ensureContrast(mustHexRGB(seed.pillActionFgDark), surfAction, 4.6, false)
+	pillParFg := ensureContrast(mustHexRGB("#E7C6FF"), surfPar, 4.6, false)
+	pillDangerFg := ensureContrast(mustHexRGB("#FFB3C6"), surfDanger, 4.6, false)
+	keyCapFg := ensureContrast(mustHexRGB("#E8DCE3"), surfKey, 4.6, false)
+	keyCapAccFg := ensureContrast(mustHexRGB(seed.pillActionFgDark), surfKeyAcc, 4.6, false)
 
 	return adaptivePalette{
 		lightBg: false,
@@ -605,7 +657,7 @@ func buildAdaptivePaletteNamed(bg rgbColor, themeName string) adaptivePalette {
 		textMuted:    lipgloss.Color(mutedTxt.hex()),
 		textSubtle:   lipgloss.Color(subtleTxt.hex()),
 		backdropDim:  lipgloss.Color(mixRGB(bg, subtleTxt, 0.38).hex()),
-		backdropDeep: lipgloss.Color(mixRGB(bg, subtleTxt, 0.18).hex()),
+		backdropDeep: lipgloss.Color(mixRGB(bg, subtleTxt, 0.24).hex()),
 
 		brand:    lipgloss.Color(brandCol.hex()),
 		accent:   lipgloss.Color(dataCyan.hex()),
@@ -617,17 +669,17 @@ func buildAdaptivePaletteNamed(bg rgbColor, themeName string) adaptivePalette {
 
 		pillOKFg:     pillOKFg,
 		pillOKBg:     lipgloss.Color(seed.pillOKBgDark),
-		pillWarnFg:   lipgloss.Color("#261203"),
+		pillWarnFg:   pillWarnFg,
 		pillWarnBg:   lipgloss.Color(seed.pillWarnBgDark),
 		pillFailFg:   lipgloss.Color("#FFFFFF"),
-		pillFailBg:   lipgloss.Color(seed.pillFailBgDark),
+		pillFailBg:   lipgloss.Color(pillFailBg.hex()),
 		pillDryFg:    lipgloss.Color("#140D0A"),
 		pillDryBg:    lipgloss.Color(seed.brandDark),
-		pillInfoFg:   lipgloss.Color("#9CE8F5"),
-		pillActionFg: lipgloss.Color(seed.pillActionFgDark),
-		pillParFg:    lipgloss.Color("#E7C6FF"),
-		pillDangerFg: lipgloss.Color("#FFB3C6"),
-		keyCapFg:     lipgloss.Color("#E8DCE3"),
-		keyCapAccFg:  lipgloss.Color(seed.pillActionFgDark),
+		pillInfoFg:   lipgloss.Color(pillInfoFg.hex()),
+		pillActionFg: lipgloss.Color(pillActionFg.hex()),
+		pillParFg:    lipgloss.Color(pillParFg.hex()),
+		pillDangerFg: lipgloss.Color(pillDangerFg.hex()),
+		keyCapFg:     lipgloss.Color(keyCapFg.hex()),
+		keyCapAccFg:  lipgloss.Color(keyCapAccFg.hex()),
 	}
 }

@@ -442,3 +442,226 @@ func TestPickerReturnForwardsWindowSizeToReport(t *testing.T) {
 		t.Fatalf("expected return from picker to forward WindowSizeMsg(144x44) to report, got phase=%v report=%dx%d", tm.phase, tm.report.width, tm.report.height)
 	}
 }
+
+func TestAuthBoxHintTextMonoErrorPrefixSpinnerGuardAndAnchor(t *testing.T) {
+	pw := NewPasswordBuf()
+
+	// 1. HintText shows amber guidance when ErrorText == "", and ErrorText takes precedence.
+	hintBox, hintHits := RenderAuthBox(AuthPromptReq{
+		Mode:     AuthPassword,
+		Reason:   "Adopting Arc",
+		HintText: "Enter password first",
+	}, pw, "", NewTheme(ModeColor))
+	if plain := ansi.Strip(hintBox); !strings.Contains(plain, "Enter password first") {
+		t.Fatalf("expected HintText rendered when ErrorText empty:\n%s", plain)
+	}
+	if len(strings.Split(hintBox, "\n")) != 10 {
+		t.Fatalf("expected fixed height 10 with HintText, got %d", len(strings.Split(hintBox, "\n")))
+	}
+
+	// 2. Non-color (ModeMono + ModeASCII) prefixes real ErrorText with "! ".
+	for _, tc := range []struct {
+		name  string
+		theme Theme
+	}{
+		{"mono", NewTheme(ModeMono)},
+		{"ascii", NewTheme(ModeASCII)},
+	} {
+		errBox, _ := RenderAuthBox(AuthPromptReq{
+			Mode:      AuthPassword,
+			Reason:    "Adopting Arc",
+			ErrorText: "Incorrect password",
+			HintText:  "Enter password first",
+		}, pw, "⠋", tc.theme)
+		plain := ansi.Strip(errBox)
+		if !strings.Contains(plain, "! Incorrect password") {
+			t.Errorf("%s: expected '! ' prefix on ErrorText:\n%s", tc.name, plain)
+		}
+		if strings.Contains(plain, "Enter password first") {
+			t.Errorf("%s: ErrorText must take precedence over HintText:\n%s", tc.name, plain)
+		}
+		if len(strings.Split(errBox, "\n")) != 10 {
+			t.Errorf("%s: expected fixed height 10, got %d", tc.name, len(strings.Split(errBox, "\n")))
+		}
+	}
+
+	// 3. ASCII spinner guard replaces "?" (from Braille input) and "" with "*".
+	for _, spin := range []string{"", "?", "⠋"} {
+		box, _ := RenderAuthBox(AuthPromptReq{Mode: AuthTouchID, Reason: "Touch ID check"}, pw, spin, NewTheme(ModeASCII))
+		if strings.Contains(box, "?  Waiting") {
+			t.Fatalf("ASCII AuthBox leaked '?' spinner for input %q:\n%s", spin, box)
+		}
+		if !strings.Contains(box, "*  Waiting") {
+			t.Fatalf("expected '*' fallback spinner for input %q:\n%s", spin, box)
+		}
+	}
+
+	// 4. Single Cancel button on TouchID / Verifying is right-aligned at the exact same X as Password mode.
+	findX := func(hits []HitBox, id string) int {
+		for _, hb := range hits {
+			if hb.ID == id {
+				return hb.X
+			}
+		}
+		return -1
+	}
+	_, touchHits := RenderAuthBox(AuthPromptReq{Mode: AuthTouchID, Reason: "Test"}, pw, "⠋", NewTheme(ModeColor))
+	_, verifyHits := RenderAuthBox(AuthPromptReq{Mode: AuthVerifying, Reason: "Test"}, pw, "⠋", NewTheme(ModeColor))
+	pwCancelX := findX(hintHits, "auth:cancel")
+	touchCancelX := findX(touchHits, "auth:cancel")
+	verifyCancelX := findX(verifyHits, "auth:cancel")
+	if pwCancelX <= 0 || touchCancelX != pwCancelX || verifyCancelX != pwCancelX {
+		t.Fatalf("expected auth:cancel anchored at identical X across morphs (pw=%d touch=%d verify=%d)", pwCancelX, touchCancelX, verifyCancelX)
+	}
+}
+
+func TestModalButtonBarFallbackDropsMiddleNeverDropsCancel(t *testing.T) {
+	theme := NewTheme(ModeColor)
+	btns := []modalBtnSpec{
+		{id: "task:retry", key: "r", label: "Retry", accent: true},
+		{id: "task:copy", key: "y", label: "Copy error"},
+		{id: "task:logs", key: "l", label: "Logs (120)"},
+		{id: "task:close", key: "Esc", label: "Close"},
+	}
+
+	// At tight width, middle optional buttons drop while rightmost Close + HitBox remain intact.
+	line, hits := renderModalButtonBar(btns, 30, theme)
+	if w := lipgloss.Width(line); w > 30 {
+		t.Fatalf("button bar overflowed iw=30: width=%d line=%q", w, ansi.Strip(line))
+	}
+	hasClose, hasRetry := false, false
+	for _, hb := range hits {
+		if hb.ID == "task:close" {
+			hasClose = true
+		}
+		if hb.ID == "task:retry" {
+			hasRetry = true
+		}
+	}
+	if !hasClose || !hasRetry {
+		t.Fatalf("expected primary + rightmost Close preserved at iw=30, hits=%+v line=%q", hits, ansi.Strip(line))
+	}
+
+	// 1-space separator fallback keeps all 3 buttons when 2-space would overflow by 1-2 cols.
+	three := []modalBtnSpec{
+		{id: "confirm:yes", key: "Enter/y", label: "Approve 3", accent: true},
+		{id: "confirm:alt", key: "u", label: "Quit & all"},
+		{id: "confirm:no", key: "Esc", label: "Cancel"},
+	}
+	wAll := lipgloss.Width(theme.RenderKeyHint(three[0].key, three[0].label, true)) +
+		lipgloss.Width(theme.RenderKeyHint(three[1].key, three[1].label, false)) +
+		lipgloss.Width(theme.RenderKeyHint(three[2].key, three[2].label, false))
+	line1, hits1 := renderModalButtonBar(three, wAll+2, theme)
+	if len(hits1) != 3 || lipgloss.Width(line1) > wAll+2 {
+		t.Fatalf("expected 1-space fallback to fit all 3 buttons in %d cols, got len=%d w=%d", wAll+2, len(hits1), lipgloss.Width(line1))
+	}
+
+	// Single non-cancel button stays left-aligned; single :no/:close/:cancel button right-aligns.
+	_, leftHits := renderModalButtonBar([]modalBtnSpec{{id: "task:logs", key: "l", label: "Logs (0)"}}, 50, theme)
+	if len(leftHits) != 1 || leftHits[0].X != 0 {
+		t.Fatalf("expected single task:logs left-aligned at X=0, got %+v", leftHits)
+	}
+	for _, id := range []string{"auth:cancel", "confirm:no", "task:close"} {
+		_, rHits := renderModalButtonBar([]modalBtnSpec{{id: id, key: "Esc", label: "Cancel"}}, 50, theme)
+		if len(rHits) != 1 || rHits[0].X+rHits[0].W != 50 {
+			t.Fatalf("expected single %s right-aligned flush to 50, got %+v", id, rHits)
+		}
+	}
+}
+
+func TestPromptModalPolishWidthWrapTerminologyDryRunAndBatchOpen(t *testing.T) {
+	origPrefs := ActiveUIPrefs()
+	t.Cleanup(func() { SetUIPrefs(origPrefs) })
+	theme := NewTheme(ModeColor)
+
+	// 1. Default width raised to 66 + blank row above hairline + Pick Steps… ellipsis.
+	relaunchBox, _ := RenderPromptModal(confirmState{kind: confirmRelaunch, runMenuCur: 0}, theme, 120)
+	rLines := strings.Split(relaunchBox, "\n")
+	if w := lipgloss.Width(rLines[0]); w != 66 {
+		t.Fatalf("expected default RenderPromptModal width 66, got %d", w)
+	}
+	rPlain := ansi.Strip(relaunchBox)
+	if !strings.Contains(rPlain, "Pick Steps…") {
+		t.Fatalf("expected Unicode ellipsis 'Pick Steps…':\n%s", rPlain)
+	}
+	// Verify all 3 relaunch descriptions align on the exact same start column.
+	var descCols []int
+	for _, ln := range rLines {
+		pl := ansi.Strip(ln)
+		for _, desc := range []string{"Run full parallel", "Read-only check", "Choose steps"} {
+			if idx := strings.Index(pl, desc); idx >= 0 {
+				descCols = append(descCols, lipgloss.Width(pl[:idx]))
+			}
+		}
+	}
+	if len(descCols) != 3 || descCols[0] != descCols[1] || descCols[1] != descCols[2] {
+		t.Fatalf("expected confirmRelaunch descriptions aligned on same column, got %v:\n%s", descCols, rPlain)
+	}
+
+	// 2. Terminology: APFS snapshot (not APFS CoW) + plain-English pin descriptions.
+	rbBox, _ := RenderPromptModal(confirmState{
+		kind: confirmRollback,
+		rollbackRec: &state.RollbackRecord{
+			Kind: "cask", Name: "raycast", OldVer: "1.80", NewVer: "1.81",
+		},
+	}, theme, 120)
+	rbPlain := ansi.Strip(rbBox)
+	if !strings.Contains(rbPlain, "APFS snapshot") || strings.Contains(rbPlain, "APFS CoW") {
+		t.Fatalf("expected 'APFS snapshot' (not 'APFS CoW') in confirmRollback:\n%s", rbPlain)
+	}
+	caskPinPlain := ansi.Strip(func() string {
+		b, _ := RenderPromptModal(confirmState{kind: confirmPin, pinKind: "cask", pinPkg: "arc"}, theme, 120)
+		return b
+	}())
+	if !strings.Contains(caskPinPlain, "skip cask in future runs") || strings.Contains(caskPinPlain, "ignore_casks") {
+		t.Fatalf("expected plain-English cask pin description:\n%s", caskPinPlain)
+	}
+	appPinPlain := ansi.Strip(func() string {
+		b, _ := RenderPromptModal(confirmState{kind: confirmPin, pinKind: "app", pinPkg: "Arc"}, theme, 120)
+		return b
+	}())
+	if !strings.Contains(appPinPlain, "ignore app in audits") || strings.Contains(appPinPlain, "ignore_apps") {
+		t.Fatalf("expected plain-English app pin description:\n%s", appPinPlain)
+	}
+
+	// 3. Dry-run re-check suppresses TeamID signing warning even if trustTeamID is set.
+	recheckBox, _ := RenderPromptModal(confirmState{
+		kind:        confirmRetry,
+		prompt:      "Re-check brew-casks now?",
+		stepIDs:     []string{"brew-casks"},
+		trustTeamID: true,
+	}, theme, 120)
+	recheckPlain := ansi.Strip(recheckBox)
+	if strings.Contains(recheckPlain, "Signing identity") || strings.Contains(recheckPlain, "Trust & retry") {
+		t.Fatalf("dry-run re-check must suppress TeamID signing warning:\n%s", recheckPlain)
+	}
+
+	// 4. confirmBatchAdopt tags open rows "(open)" and fits concise "Approve N" + "Quit & all" on spacious density.
+	SetUIPrefs(UIPrefs{Theme: origPrefs.Theme, Density: "spacious", BrandIcon: origPrefs.BrandIcon})
+	batchBox, batchHits := RenderPromptModal(confirmState{
+		kind: confirmBatchAdopt,
+		targets: []AdoptTarget{
+			{AppName: "Arc", Cask: "arc", Outdated: true, Open: true},
+			{AppName: "Slack", Cask: "slack", Outdated: false, Open: false},
+			{AppName: "Zed", Cask: "zed", Outdated: true, Open: false},
+		},
+		adoptAltKey: "u",
+		openWarning: "2 ready · 1 open — [y] ready only, [u] quit+update all",
+	}, theme, 120)
+	batchPlain := ansi.Strip(batchBox)
+	if !strings.Contains(batchPlain, "(open)") || !strings.Contains(batchPlain, "Approve 2") || !strings.Contains(batchPlain, "Quit & all") {
+		t.Fatalf("expected (open) tag, 'Approve 2', and 'Quit & all' in confirmBatchAdopt:\n%s", batchPlain)
+	}
+	if len(batchHits) != 3 {
+		t.Fatalf("expected all 3 buttons preserved on spacious density (no dropped [u]), got %+v", batchHits)
+	}
+
+	// 5. Long targets in confirmUnpin & confirmRetry clip cleanly without widening modal.
+	longTok := strings.Repeat("super-long-formula-name-", 5)
+	unpinBox, _ := RenderPromptModal(confirmState{kind: confirmUnpin, unpinTargets: []string{longTok}}, theme, 120)
+	for i, ln := range strings.Split(unpinBox, "\n") {
+		if w := lipgloss.Width(ln); w != 66 {
+			t.Fatalf("confirmUnpin row %d widened past 66 (got %d): %q", i, w, ansi.Strip(ln))
+		}
+	}
+}

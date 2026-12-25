@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -23,6 +25,7 @@ type AdoptTarget struct {
 	Cask     string
 	Path     string
 	Outdated bool
+	Open     bool
 }
 
 // AdoptOutcome describes the per-app result of a single or batch Homebrew Cask adoption.
@@ -267,12 +270,13 @@ func (m ReportModel) buildAppsApproveConfirm(apps []state.UnmanagedApp) (ReportM
 
 	n := len(targets)
 	needQuitN, openAnyN, outdatedN := 0, 0, 0
-	for _, t := range targets {
-		open := m.isTargetOpen(t.AppName, t.Path)
+	for i := range targets {
+		open := m.isTargetOpen(targets[i].AppName, targets[i].Path)
+		targets[i].Open = open
 		if open {
 			openAnyN++
 		}
-		if t.Outdated {
+		if targets[i].Outdated {
 			outdatedN++
 			if open {
 				needQuitN++
@@ -292,6 +296,7 @@ func (m ReportModel) buildAppsApproveConfirm(apps []state.UnmanagedApp) (ReportM
 	case needQuitN > 0:
 		cs.adoptAltKey = "u"
 		cs.adoptAlt = adoptExecOpts{quitOpen: true}
+		cs.openWarning = fmt.Sprintf("%d ready · %d open — [y] ready only, [u] quit+update all", readyN, needQuitN)
 		cs.prompt = formatBatchAdoptPrompt(fmt.Sprintf("Approve %d apps", n), fmt.Sprintf(" (%d open)", needQuitN), fmt.Sprintf("  [y] %d ready  [u] quit+update all  [n/Esc]", readyN), maxW)
 	case outdatedN == n:
 		cs.prompt = formatBatchAdoptPrompt(fmt.Sprintf("Update & adopt %d apps", n), "", "  [y] update all  [n/Esc]", maxW)
@@ -302,6 +307,11 @@ func (m ReportModel) buildAppsApproveConfirm(apps []state.UnmanagedApp) (ReportM
 	case outdatedN > 0:
 		cs.adoptAltKey = "u"
 		cs.adoptAlt = adoptExecOpts{force: true, quitOpen: true}
+		if closedN := n - openAnyN; closedN > 0 {
+			cs.openWarning = fmt.Sprintf("%d ready · %d open — [y] links safely", closedN, openAnyN)
+		} else {
+			cs.openWarning = fmt.Sprintf("%d open — [y] links safely", openAnyN)
+		}
 		cs.prompt = formatBatchAdoptPrompt(fmt.Sprintf("Approve %d apps", n), fmt.Sprintf(" (%d outdated)", outdatedN), "  [y] smart  [u] quit+reinstall all  [n/Esc]", maxW)
 	case openAnyN == 0:
 		cs.adoptAltKey = "f"
@@ -310,6 +320,11 @@ func (m ReportModel) buildAppsApproveConfirm(apps []state.UnmanagedApp) (ReportM
 	default:
 		cs.adoptAltKey = "u"
 		cs.adoptAlt = adoptExecOpts{force: true, quitOpen: true}
+		if closedN := n - openAnyN; closedN > 0 {
+			cs.openWarning = fmt.Sprintf("%d ready · %d open — [y] links safely", closedN, openAnyN)
+		} else {
+			cs.openWarning = fmt.Sprintf("%d open — [y] links safely", openAnyN)
+		}
 		cs.prompt = formatBatchAdoptPrompt(fmt.Sprintf("Adopt %d apps", n), fmt.Sprintf(" (%d open)", openAnyN), "  [y] link safely  [u] quit+reinstall  [n/Esc]", maxW)
 	}
 	m.confirm = cs
@@ -439,4 +454,227 @@ func formatBatchAdoptToast(adoptedN int, skippedOpen, disabled, failed []AdoptOu
 		}
 	}
 	return strings.Join(parts, " · "), true
+}
+
+func isTaskCancelled(modal *taskModalState, out *TaskOutcome) bool {
+	if modal != nil && modal.phase == PhaseCancelled {
+		return true
+	}
+	if out == nil {
+		return false
+	}
+	return errors.Is(out.Err, context.Canceled) ||
+		(out.Adopt != nil && errors.Is(out.Adopt.Err, context.Canceled)) ||
+		(out.BatchAdopt != nil && errors.Is(out.BatchAdopt.Err, context.Canceled)) ||
+		(out.Deferred != nil && errors.Is(out.Deferred.Err, context.Canceled)) ||
+		(out.BatchCached != nil && errors.Is(out.BatchCached.Err, context.Canceled)) ||
+		(out.Migrate != nil && errors.Is(out.Migrate.Err, context.Canceled)) ||
+		(out.Rollback != nil && errors.Is(out.Rollback.Err, context.Canceled)) ||
+		(out.Retry != nil && errors.Is(out.Retry.Err, context.Canceled))
+}
+
+func (m *ReportModel) setCancelledToast(verb string, count int) {
+	if count > 0 {
+		m.setPendingToast(fmt.Sprintf("Cancelled — %s %d before cancel", verb, count), false)
+		return
+	}
+	m.setPendingToast("Cancelled", false)
+}
+
+func (m *ReportModel) reconcileAdoptOutcome(out *TaskOutcome, targetRec *state.RunRecord, isViewed, cancelled bool) bool {
+	persistTarget := false
+	if out.Adopt != nil {
+		res := out.Adopt
+		if res.RunningApps != nil {
+			m.appsRunning = res.RunningApps
+		}
+		ao := res.Outcome
+		if ao.Cask == "" {
+			ao.Cask = res.Cask
+		}
+		if ao.AppName == "" {
+			ao.AppName = res.AppName
+		}
+		adoptCancelled := cancelled || errors.Is(res.Err, context.Canceled)
+		if ao.Status == "" {
+			if res.Err == nil && !adoptCancelled {
+				ao.Status = AdoptStatusAdopted
+			} else if !adoptCancelled {
+				ao.Status = AdoptStatusFailed
+				if ao.Reason == "" && res.Err != nil {
+					ao.Reason = res.Err.Error()
+				}
+			}
+		}
+		if ao.Status == AdoptStatusAdopted {
+			if targetRec != nil {
+				markCaskAdoptedOnRecord(targetRec, ao.Cask)
+				persistTarget = true
+			}
+			if isViewed {
+				ao = m.applyAdoptOutcome(ao, false, res.RunningApps == nil)
+			} else {
+				m.markAdoptedBookkeeping(ao.Cask)
+			}
+			if adoptCancelled {
+				m.setCancelledToast("approved", 1)
+			} else if txt, warn := m.formatSingleAdoptToast(res, ao); txt != "" {
+				m.setPendingToast(txt, warn)
+			}
+		} else if adoptCancelled {
+			m.setCancelledToast("approved", 0)
+		} else {
+			ao = m.applyAdoptOutcome(ao, false, res.RunningApps == nil)
+			if txt, warn := m.formatSingleAdoptToast(res, ao); txt != "" {
+				m.setPendingToast(txt, warn)
+			}
+		}
+	}
+	if out.BatchAdopt != nil {
+		ba := out.BatchAdopt
+		if ba.RunningApps != nil {
+			m.appsRunning = ba.RunningApps
+		}
+		batchCancelled := cancelled || errors.Is(ba.Err, context.Canceled)
+		outcomes := ba.Outcomes
+		if len(outcomes) == 0 {
+			for _, ck := range ba.Adopted {
+				outcomes = append(outcomes, AdoptOutcome{Cask: ck, AppName: m.appNameForCask(ck), Status: AdoptStatusAdopted})
+			}
+			if !batchCancelled {
+				errReason := ""
+				if ba.Err != nil {
+					errReason = ba.Err.Error()
+				}
+				for _, ck := range ba.Failed {
+					outcomes = append(outcomes, AdoptOutcome{Cask: ck, AppName: m.appNameForCask(ck), Status: AdoptStatusFailed, Reason: errReason})
+				}
+			}
+		} else if len(ba.Adopted) > 0 {
+			seen := make(map[string]bool, len(outcomes))
+			for _, o := range outcomes {
+				if o.Cask != "" {
+					seen[strings.ToLower(o.Cask)] = true
+				}
+			}
+			for _, ck := range ba.Adopted {
+				if ck != "" && !seen[strings.ToLower(ck)] {
+					outcomes = append(outcomes, AdoptOutcome{Cask: ck, AppName: m.appNameForCask(ck), Status: AdoptStatusAdopted})
+				}
+			}
+		}
+		adoptedN := 0
+		var skippedOpen, disabled, failed []AdoptOutcome
+		for _, o := range outcomes {
+			if o.Status == AdoptStatusAdopted {
+				if targetRec != nil {
+					markCaskAdoptedOnRecord(targetRec, o.Cask)
+					persistTarget = true
+				}
+				if isViewed {
+					o = m.applyAdoptOutcome(o, true, ba.RunningApps == nil)
+				} else {
+					m.markAdoptedBookkeeping(o.Cask)
+				}
+				adoptedN++
+				continue
+			}
+			if batchCancelled {
+				// Preserve m.appsSelected for all non-adopted items and never stamp
+				// unstarted/empty-status outcomes as failed.
+				if o.Status != "" {
+					wasSel := m.appsSelected[o.Cask]
+					o = m.applyAdoptOutcome(o, true, ba.RunningApps == nil)
+					if wasSel && o.Cask != "" {
+						if m.appsSelected == nil {
+							m.appsSelected = make(map[string]bool)
+						}
+						m.appsSelected[o.Cask] = true
+					}
+				}
+				continue
+			}
+			o = m.applyAdoptOutcome(o, true, ba.RunningApps == nil)
+			switch o.Status {
+			case AdoptStatusSkippedOpen:
+				skippedOpen = append(skippedOpen, o)
+			case AdoptStatusDisabled:
+				disabled = append(disabled, o)
+			default:
+				failed = append(failed, o)
+			}
+		}
+		if batchCancelled {
+			m.setCancelledToast("approved", adoptedN)
+		} else if txt, warn := formatBatchAdoptToast(adoptedN, skippedOpen, disabled, failed, ba.Err); txt != "" {
+			m.setPendingToast(txt, warn)
+		}
+	}
+	if out.Adopt == nil && out.BatchAdopt == nil && cancelled {
+		m.setCancelledToast("approved", 0)
+	}
+	return persistTarget
+}
+
+func cachedUpgradeCompositeKey(kind, name string) string {
+	return strings.ToLower(fallbackStr(strings.TrimSpace(kind), "cask")) + ":" + strings.ToLower(strings.TrimSpace(name))
+}
+
+func narrowRetryTaskRequest(req TaskRequest, out *TaskOutcome) (TaskRequest, bool, string) {
+	if out == nil {
+		return req, true, ""
+	}
+	switch req.Kind {
+	case TaskAdopt:
+		if out.BatchAdopt == nil || len(req.Targets) == 0 {
+			return req, true, ""
+		}
+		done := make(map[string]bool)
+		for _, ck := range out.BatchAdopt.Adopted {
+			if k := strings.ToLower(strings.TrimSpace(ck)); k != "" {
+				done[k] = true
+			}
+		}
+		for _, o := range out.BatchAdopt.Outcomes {
+			if o.Status == AdoptStatusAdopted || o.Status == AdoptStatusDisabled {
+				if k := strings.ToLower(strings.TrimSpace(o.Cask)); k != "" {
+					done[k] = true
+				}
+			}
+		}
+		var rem []AdoptTarget
+		for _, t := range req.Targets {
+			if !done[strings.ToLower(strings.TrimSpace(t.Cask))] {
+				rem = append(rem, t)
+			}
+		}
+		if len(rem) == 0 {
+			return req, false, "No retryable apps remaining"
+		}
+		req.Targets = rem
+		req.Title = "Approve " + pluralStr(len(rem), "app", "apps")
+		return req, true, ""
+
+	case TaskUpgrade:
+		if out.BatchCached == nil || len(req.CachedTargets) == 0 {
+			return req, true, ""
+		}
+		done := make(map[string]bool, len(out.BatchCached.Upgraded))
+		for _, u := range out.BatchCached.Upgraded {
+			done[cachedUpgradeCompositeKey(u.Kind, u.Name)] = true
+		}
+		var rem []CachedUpgradeTarget
+		for _, t := range req.CachedTargets {
+			if !done[cachedUpgradeCompositeKey(t.Kind, t.Name)] {
+				rem = append(rem, t)
+			}
+		}
+		if len(rem) == 0 {
+			return req, false, "No retryable updates remaining"
+		}
+		req.CachedTargets = rem
+		req.Title = "Apply " + pluralStr(len(rem), "cached update", "cached updates")
+		return req, true, ""
+	}
+	return req, true, ""
 }

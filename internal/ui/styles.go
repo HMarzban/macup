@@ -293,6 +293,16 @@ func (t Theme) RenderPill(text string, style lipgloss.Style) string {
 func (t Theme) RenderKeyHint(key, label string, accent bool) string {
 	k := SanitizeText(key, t.IsASCII())
 	l := SanitizeText(label, t.IsASCII())
+	if t.Mode == ModeMono {
+		capStr := t.Bold.Render("[" + k + "]")
+		if l == "" {
+			return capStr
+		}
+		if accent {
+			return capStr + " " + t.Bold.Render(l)
+		}
+		return capStr + " " + l
+	}
 	if t.Mode != ModeColor {
 		if l == "" {
 			return "[" + k + "]"

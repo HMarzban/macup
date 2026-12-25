@@ -182,7 +182,7 @@ func formatAppSource(a state.UnmanagedApp) string {
 	src := strings.ToLower(strings.TrimSpace(a.UpdateSource))
 	switch src {
 	case "brew-catalog":
-		return "brew-cat"
+		return "catalog"
 	case "", "none", "untracked":
 		return "untracked"
 	default:
@@ -265,8 +265,6 @@ func (m ReportModel) appsToolbarLayout(w int) appsToolbar {
 		} else {
 			cta = m.theme.RenderPill(fmt.Sprintf("Approve (%d)", selN), m.theme.PillOK)
 		}
-	} else if adoptableN > 0 && iw >= 78 {
-		cta = m.theme.Dim.Render(SanitizeText("Space select · a approve & update", ascii))
 	}
 
 	tb := appsToolbar{
@@ -554,7 +552,7 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 		if showSrc {
 			srcSty := m.theme.Subtle
 			switch srcRaw {
-			case "sparkle", "electron", "brew-cat":
+			case "sparkle", "electron", "catalog":
 				srcSty = m.theme.Dim
 			}
 			srcCell = srcSty.Render(PadRightRunes(SanitizeText(srcRaw, ascii), srcW, ascii))
@@ -684,19 +682,25 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 			raw := "Failed: " + fallbackStr(curOut.Reason, "adopt failed")
 			note = m.theme.Red.Render(ClipRunes(SanitizeText(raw, ascii), maxNoteW, ascii))
 		case isAppMDM(cur):
-			note = m.theme.Subtle.Render("Managed by MDM/IT (read-only)")
+			note = m.theme.Subtle.Render(ClipRunes("Managed by MDM/IT (read-only)", maxNoteW, ascii))
 		case cur.RosettaOnly && cur.ARM64CaskAvailable && cur.HomebrewCask != "":
-			if iw >= 64 {
-				note = m.theme.Cyan.Render(SanitizeText("native ARM64: macup adopt --force "+cur.HomebrewCask, ascii))
-			} else {
-				note = m.theme.Cyan.Render("ARM64 cask: [a] adopt")
+			raw := "ARM64 native cask — [a] adopt"
+			if iw < 64 {
+				raw = "ARM64 cask: [a] adopt"
 			}
+			note = m.theme.Cyan.Render(ClipRunes(SanitizeText(raw, ascii), maxNoteW, ascii))
 		case cur.RosettaOnly:
-			note = m.theme.Yellow.Render("Intel x86_64 binary (Rosetta 2)")
+			note = m.theme.Yellow.Render(ClipRunes("Intel x86_64 binary (Rosetta 2)", maxNoteW, ascii))
 		case cur.HomebrewCask != "":
-			note = m.theme.Dim.Render(SanitizeText("cask: "+cur.HomebrewCask+finderCue, ascii))
+			safeCue := SanitizeText(finderCue, ascii)
+			caskMax := maxInt(8, maxNoteW-lipgloss.Width("cask: ")-lipgloss.Width(safeCue))
+			caskTxt := ClipRunes(SanitizeText(cur.HomebrewCask, ascii), caskMax, ascii)
+			note = m.theme.Dim.Render(ClipRunes("cask: "+caskTxt+safeCue, maxNoteW, ascii))
 		default:
-			note = m.theme.Dim.Render(SanitizeText("source: "+formatAppSource(cur)+finderCue, ascii))
+			safeCue := SanitizeText(finderCue, ascii)
+			srcMax := maxInt(8, maxNoteW-lipgloss.Width("source: ")-lipgloss.Width(safeCue))
+			srcTxt := ClipRunes(SanitizeText(formatAppSource(cur), ascii), srcMax, ascii)
+			note = m.theme.Dim.Render(ClipRunes("source: "+srcTxt+safeCue, maxNoteW, ascii))
 		}
 		leftW := maxInt(14, iw-lipgloss.Width(note)-3)
 		left := m.theme.Subtle.Render("Path: ") + m.theme.Dim.Render(ClipRunes(SanitizeText(pathTxt, ascii), maxInt(8, leftW-6), ascii))

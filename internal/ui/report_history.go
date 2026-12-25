@@ -49,6 +49,7 @@ func (m *ReportModel) ensureHistoryLoadedCmd() tea.Cmd {
 // `[<]`/`[>]` baseline run stepping, vertical scroll, and `[s]` toggle to Machine Snapshot Drift.
 type HistoryDiffView struct {
 	SnapshotMode bool
+	NoSnapshot   bool
 	BaselineIdx  int // 1-based oldest run index in ComputeRunDiff(runs, 1, BaselineIdx)
 	Scroll       int
 	SnapLoading  bool
@@ -178,6 +179,7 @@ func (v HistoryDiffView) Render(runs []*state.RunRecord, w, bodyH int, theme The
 
 	var title, meta, modeLeft, modeRight string
 	var body []string
+	compact := iw < 76
 	if v.SnapshotMode {
 		title = IconPrefix(ic.TabChanges, "macup diff · Machine Snapshot Drift")
 		if v.SnapLoading {
@@ -187,8 +189,13 @@ func (v HistoryDiffView) Render(runs []*state.RunRecord, w, bodyH int, theme The
 		} else {
 			meta = "unavailable"
 		}
-		modeLeft = theme.CyanBold.Render("Snapshot Drift") + theme.Subtle.Render(SanitizeText("  ·  out-of-band machine delta", ascii))
-		modeRight = theme.RenderKeyHint("s", "Run Changelog", false) + "  " + theme.RenderKeyHint("d", "Runs", false)
+		if compact {
+			modeLeft = theme.CyanBold.Render("Snapshot Drift")
+			modeRight = theme.RenderKeyHint("s", "Changelog", false) + "  " + theme.RenderKeyHint("d", "Runs", false)
+		} else {
+			modeLeft = theme.CyanBold.Render("Snapshot Drift") + theme.Subtle.Render(SanitizeText("  ·  changes outside macup", ascii))
+			modeRight = theme.RenderKeyHint("s", "Run Changelog", false) + "  " + theme.RenderKeyHint("d", "Runs", false)
+		}
 		body = renderSnapshotDiffLines(v.SnapDiff, v.SnapLoading, v.SnapLoaded, v.SnapOK, iw, theme)
 	} else {
 		diff := state.ComputeRunDiff(runs, 1, toIdx)
@@ -204,10 +211,27 @@ func (v HistoryDiffView) Render(runs []*state.RunRecord, w, bodyH int, theme The
 			metaParts = append(metaParts, "-"+formatGB(-diff.NetDiskKiB))
 		}
 		meta = strings.Join(metaParts, " · ")
-		stepCue := fmt.Sprintf("Baseline: #1..#%d of %d", diff.ToRun, len(runs))
-		modeLeft = theme.Bold.Render(SanitizeText(stepCue, ascii)) + "  " + theme.RenderKeyHint("</>", "step", false)
-		modeRight = theme.RenderKeyHint("s", "Snapshot Drift", false) + "  " + theme.RenderKeyHint("d", "Runs", false)
+		if compact {
+			stepCue := fmt.Sprintf("#1..#%d of %d", diff.ToRun, len(runs))
+			modeLeft = theme.Bold.Render(SanitizeText(stepCue, ascii)) + " " + theme.RenderKeyHint("</>", "step", false)
+			if v.NoSnapshot {
+				modeRight = theme.RenderKeyHint("d", "Runs", false)
+			} else {
+				modeRight = theme.RenderKeyHint("s", "Snapshot", false) + "  " + theme.RenderKeyHint("d", "Runs", false)
+			}
+		} else {
+			stepCue := fmt.Sprintf("Baseline: #1..#%d of %d", diff.ToRun, len(runs))
+			modeLeft = theme.Bold.Render(SanitizeText(stepCue, ascii)) + "  " + theme.RenderKeyHint("</>", "step", false)
+			if v.NoSnapshot {
+				modeRight = theme.RenderKeyHint("d", "Runs", false)
+			} else {
+				modeRight = theme.RenderKeyHint("s", "Snapshot Drift", false) + "  " + theme.RenderKeyHint("d", "Runs", false)
+			}
+		}
 		body = buildFullRunDiffLines(diff, iw, theme)
+	}
+	if rw := lipgloss.Width(modeRight); lipgloss.Width(modeLeft)+rw+2 > iw {
+		modeLeft = TruncateStyled(modeLeft, maxInt(8, iw-rw-2), ascii)
 	}
 
 	scroll := clampScroll(v.Scroll, len(body), contentH)
@@ -227,8 +251,10 @@ func buildFullRunDiffLines(d state.RunDiff, iw int, theme Theme) []string {
 		return []string{"", "  " + theme.Dim.Render("No runs found in the requested window.")}
 	}
 	var lines []string
-	winTxt := fmt.Sprintf("Window: %s -> %s  ·  %d unique packages (%d total updates)",
-		d.FromTime.Format("Mon 02 Jan 15:04"), d.ToTime.Format("Mon 02 Jan 15:04"), d.UniqueItems, d.TotalUpdates)
+	winTxt := fmt.Sprintf("Window: %s -> %s  ·  %s (%s)",
+		d.FromTime.Format("Mon 02 Jan 15:04"), d.ToTime.Format("Mon 02 Jan 15:04"),
+		pluralStr(d.UniqueItems, "unique package", "unique packages"),
+		pluralStr(d.TotalUpdates, "total update", "total updates"))
 	lines = append(lines, theme.Dim.Render(ClipRunes(SanitizeText(winTxt, ascii), iw, ascii)), "")
 
 	if len(d.Groups) == 0 {
@@ -257,7 +283,7 @@ func buildFullRunDiffLines(d state.RunDiff, iw int, theme Theme) []string {
 	}
 
 	summaryBits := []string{
-		fmt.Sprintf("%d unique packages", d.UniqueItems),
+		pluralStr(d.UniqueItems, "unique package", "unique packages"),
 		fmt.Sprintf("runs #%d..#%d", d.FromRun, d.ToRun),
 	}
 	if d.TotalWarnings > 0 {
@@ -279,7 +305,7 @@ func renderSnapshotDiffLines(d state.SnapshotDiff, loading, loaded, ok bool, iw 
 		return []string{
 			"",
 			"  " + theme.Dim.Render("Machine snapshot drift needs at least two saved snapshots."),
-			"  " + theme.Subtle.Render("Run 'macup' or 'macup snapshot' twice to track out-of-band installs and removals."),
+			"  " + theme.Subtle.Render("Run 'macup' or 'macup snapshot' twice to track changes outside macup."),
 		}
 	}
 	var lines []string
@@ -289,7 +315,7 @@ func renderSnapshotDiffLines(d state.SnapshotDiff, loading, loaded, ok bool, iw 
 	lines = append(lines, theme.Dim.Render(ClipRunes(SanitizeText(winTxt, ascii), iw, ascii)), "")
 	if len(d.Sections) == 0 {
 		g, gs := theme.StatusGlyph(state.StatusOK)
-		lines = append(lines, "  "+gs.Render(g)+" "+theme.Green.Render("No out-of-band machine drift between the latest two snapshots."))
+		lines = append(lines, "  "+gs.Render(g)+" "+theme.Green.Render("No changes outside macup between the latest two snapshots."))
 		return lines
 	}
 	for si, sec := range d.Sections {
@@ -333,21 +359,11 @@ func (m ReportModel) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.histDiff.BaselineIdx < 1 && len(runs) > 0 {
 			m.histDiff.BaselineIdx = defaultDiffBaselineIdx(len(runs), m.histCursor)
 		}
-		prevScroll := m.histDiff.Scroll
 		closed, cmd := m.histDiff.HandleKey(msg, runs, ShellWidth(m.width), m.bodyHeight(), m.theme, m.actions.LoadSnapshotDiff)
 		if closed {
 			m.histDiffMode = false
 			m.syncHistoryScroll()
 			return m, nil
-		}
-		m.histScroll = m.histDiff.Scroll
-		if m.histDiff.Scroll != prevScroll && len(runs) > 0 {
-			listRows := maxInt(1, m.historyListInnerHeight(ShellWidth(m.width), m.bodyHeight())-2)
-			if m.histCursor < m.histScroll {
-				m.histCursor = minInt(len(runs)-1, m.histScroll)
-			} else if m.histCursor >= m.histScroll+listRows {
-				m.histCursor = maxInt(0, minInt(len(runs)-1, m.histScroll+listRows-1))
-			}
 		}
 		return m, cmd
 	}
@@ -358,13 +374,12 @@ func (m ReportModel) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	switch key {
 	case "d":
-		m.histDiffMode = !m.histDiffMode
-		if m.histDiffMode {
-			m.histDiff.Reset(runs, m.histCursor)
-			m.histScroll = 0
-		} else {
-			m.syncHistoryScroll()
+		if len(runs) < 2 {
+			return m, m.setToast("Need at least 2 saved runs to compare", false)
 		}
+		m.histDiffMode = true
+		m.histDiff.NoSnapshot = m.actions.LoadSnapshotDiff == nil
+		m.histDiff.Reset(runs, m.histCursor)
 	case "b":
 		m.openRollbackInspector("")
 	case "enter", " ":
@@ -477,6 +492,7 @@ func (m ReportModel) renderHistoryTab(w, bodyH int) string {
 
 	if m.histDiffMode {
 		dv := m.histDiff
+		dv.NoSnapshot = m.actions.LoadSnapshotDiff == nil
 		if dv.BaselineIdx < 1 {
 			dv.BaselineIdx = defaultDiffBaselineIdx(len(runs), m.histCursor)
 		}
@@ -491,15 +507,19 @@ func (m ReportModel) renderHistoryTab(w, bodyH int) string {
 	showSpeed := w >= 88
 	var hdrCols string
 	if showDisk && showSpeed {
-		hdrCols = "  #    WHEN              STATUS      DURATION     UPDATES    DISK"
+		hdrCols = "  #    WHEN              STATUS      DURATION      UPDATES   DISK"
 	} else if showDisk {
-		hdrCols = "  #    WHEN              STATUS      DUR     UPDATES    DISK"
+		hdrCols = "  #    WHEN              STATUS      DUR     UPDATES   DISK"
 	} else {
 		hdrCols = "  #    WHEN              STATUS      DUR     UPDATES"
 	}
 	var rows []string
-	diffBtn := m.theme.RenderKeyHint("d", "Changelog Diff", m.histDiffMode)
-	rows = append(rows, FitLineLeftRight(m.theme.Subtle.Render(hdrCols), diffBtn, iw))
+	if len(runs) >= 2 {
+		diffBtn := m.theme.RenderKeyHint("d", "Changelog Diff", m.histDiffMode)
+		rows = append(rows, FitLineLeftRight(m.theme.Subtle.Render(hdrCols), diffBtn, iw))
+	} else {
+		rows = append(rows, m.theme.Subtle.Render(hdrCols))
+	}
 	rows = append(rows, RenderHairline(m.theme, iw))
 
 	var runLines []string
@@ -544,11 +564,15 @@ func (m ReportModel) renderHistoryTab(w, bodyH int) string {
 		if showSpeed {
 			durPart += m.theme.Magenta.Render(PadRightRunes(spd, 6, ascii))
 		}
+		resLbl := r.Result
+		if resLbl == "interrupted" {
+			resLbl = "stopped"
+		}
 		core := fmt.Sprintf("%s %-16s  %s %-8s  %s  %s",
 			numCell,
 			r.Start.Format("Mon 02 Jan 15:04"),
 			gs.Render(g),
-			PadRightRunes(r.Result, 8, ascii),
+			PadRightRunes(resLbl, 8, ascii),
 			durPart,
 			updSty.Render(PadRightRunes(fmt.Sprintf("%d upd", r.TotalChanges), 9, ascii)),
 		)
@@ -572,7 +596,7 @@ func (m ReportModel) renderHistoryTab(w, bodyH int) string {
 	scroll := clampScroll(keepCursorVisible(m.histCursor, m.histScroll, maxListRows), len(runLines), maxListRows)
 	rows = append(rows, slicePlain(runLines, scroll, maxListRows)...)
 
-	histMeta := prependScrollRange(fmt.Sprintf("last %d runs · * loaded", len(runs)), scroll, maxListRows, len(runLines), m.theme)
+	histMeta := prependScrollRange(fmt.Sprintf("last %s · * loaded", pluralStr(len(runs), "run", "runs")), scroll, maxListRows, len(runLines), m.theme)
 	topCard := RenderTitledCard(IconPrefix(ic.TabHistory, "Run History"), histMeta, rows, w, listInnerH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme)
 	return padToHeight(topCard+"\n"+bottomCard, bodyH)
 }
