@@ -98,7 +98,7 @@ Both fleet commands accept `--json` and `--exit-code`. With `--exit-code`, a rev
 - **Network drop recovery:** Handles Wi-Fi, Personal Hotspot, VPN, and captive-portal interruptions with shared offline waits, automatic retries, `net` badges, and one-key `R` retry from the report.
 - **Guarded upgrades & offline rollback:** Defers open GUI apps (with zero-popup verified quit & reopen when you approve from the report), verifies app bundle identity before adopting or upgrading, skips MDM/root-owned, disabled, and incompatible macOS casks, keeps 7-day Homebrew backups and APFS app snapshots for eligible pure-`.app` casks, and rolls back failed launch or code-signing checks automatically. — [Rollback guide →](https://hmarzban.github.io/macup/docs/#rollback)
 - **Corporate Mac support:** Uses Workbrew wrappers, trusts `SSL_CERT_FILE` corporate CAs and live macOS proxies, skips MDM-managed apps, classifies proxy/403/SHA-256 errors, and includes a 13-check `macup doctor`. — [Work Macs & Doctor →](https://hmarzban.github.io/macup/docs/#corporate)
-- **Interactive TUI, security triage, release notes & scriptable CLI:** 7-tab terminal report with 6 adaptive themes (`macup settings`), security priority triage for outdated Homebrew CVEs and macOS KEV advisories (Apple SOFA v2), on-demand pre-update release notes (`n` on Changes, Attention, or Apps), clickable `macup.app` macOS notifications (`macup notify --test`), plus `--json`, `--md`, `--plain`, `--exit-code`, cached prompt badges, and SwiftBar/SketchyBar/Raycast scripts. — [Integrations →](https://hmarzban.github.io/macup/docs/#integrations)
+- **Interactive TUI, security triage, release notes & scriptable CLI:** 7-tab terminal report with 6 adaptive themes (`macup settings`), unified in-place popovers and live streaming task modals with inline Touch ID or password authentication, Attention `[f]` quick-fixes, security priority triage for Homebrew CVEs and macOS KEV advisories (Apple SOFA v2), on-demand release notes (`n`), clickable `macup.app` notifications (`macup notify --test`), plus `--json`, `--md`, `--plain`, `--exit-code`, prompt badges, and SwiftBar/SketchyBar/Raycast scripts. — [Integrations →](https://hmarzban.github.io/macup/docs/#integrations)
 
 ## Why `macup`?
 
@@ -225,7 +225,7 @@ Full guides, searchable CLI tables, and `config.toml` examples live at **[hmarzb
 - **Rollback scope:** Covers Homebrew formulae and eligible pure-`.app` casks only. Toolchains (`rustup`, `nvm`, `uv`, `sdkman`), `.pkg`/sudo installers, Mac App Store apps, and macOS updates do not create rollback snapshots.
 - **Autopilot tiers:** Steps default to manual-only (`safe-anytime`, `idle-only`, `manual-only`). `smart-apply` runs `safe-anytime` steps (plus `idle-only` when your Mac is idle/locked) and skips open GUI apps, `.pkg`/sudo/MDM/major-bump casks, MacPorts, and `[[custom_steps]]`.
 - **Privacy & security:** No CLI telemetry and no stored credentials. Uses an isolated owner-only working folder for subprocesses, owner-only symlink-safe state files, app developer-identity verification via `codesign`, `SSL_CERT_FILE` corporate CA trust with HTTPS clients that block local/private network redirects (`check_sparkle_updates = false` and `check_security_advisories = false` disable optional external feeds), automatic secret redaction in logs and webhooks, and CI security checks (`govulncheck`, CodeQL, OpenSSF Scorecard). See [SECURITY.md](SECURITY.md) for details.
-- **Gatekeeper / unsigned binary:** `macup` is not notarized with an Apple Developer ID, so the Homebrew cask removes `com.apple.quarantine` on install. To build the stable release from source, check out the `v6.3.0` tag and run `make test && make install`.
+- **Gatekeeper / unsigned binary:** `macup` is not notarized with an Apple Developer ID, so the Homebrew cask removes `com.apple.quarantine` on install. To build the stable release from source, check out the `v6.4.0` tag and run `make test && make install`.
 
 <details>
 <summary><strong>Verify release binaries &amp; uninstall</strong></summary>
@@ -239,7 +239,7 @@ Tagged releases are built in GitHub Actions with `CGO_ENABLED=0 -trimpath -build
 shasum -a 256 -c checksums.txt --ignore-missing
 
 # Verify SLSA Build Provenance attestation
-gh attestation verify macup-v6.3.0-darwin-all.tar.gz --repo HMarzban/macup
+gh attestation verify macup-v6.4.0-darwin-all.tar.gz --repo HMarzban/macup
 
 # Inspect every compiled-in Go module directly from the installed binary
 go version -m "$(command -v macup)"

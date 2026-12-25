@@ -6,43 +6,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [6.4.0] - 2026-12-25
+
 ### Added
 
-- **Unified In-Place Terminal Popovers:** Confirmations, snooze menus, run menus (`x`), Touch ID / password prompts, and live package operations now render as floating dimmed-backdrop modals inside the active terminal UI instead of dropping out of the alternate screen or wiping the report behind full-screen views.
-- **Foreground Streaming Task Modal:** Adopting apps, upgrading deferred or cached packages, migrating deprecated packages, restoring rollback snapshots, retrying failed steps, and unpinning blocking Homebrew formulae now stream progress live inside one floating modal with a dynamic phase stepper, folded untrusted-tap boilerplate, `[l]` expandable logs (up to 2,000 lines), and safe rollback interruption protection.
-- **Single-Session `x` Re-Run & Step Picker:** Pressing `x` from the interactive report (including standalone `macup report` / `macup last`) now transitions in-place to the Step Picker (`-i`) or a fresh Live DAG run and hot-swaps back into the report with reloaded configuration and clean exit-code and receipt tracking, without terminal flicker.
-- **Attention `[f]` Quick-Fixes:** Tab 3 now renders update advice, impact, and rollback notes inline and offers one-key `[f]` Quick-Fixes to unpin blocking or pinned Homebrew formulae (with a follow-up `[r]` step retry shortcut) and clear quarantine records in place.
-- **Upgraded In-Tab Workflows & Read-Only Providers View:** Tab 2 starts on the first updated item and fills sparse views with a verified-current grid and detail strip; global `e` jumps directly to the bottom of Tab 5 (`Logs`, with `y` to copy logs and a 4 MiB read cap, while external `$PAGER` remains available in the `:` palette); Tab 6 prioritizes `notes`, `filter`, `reveal`, and `rescan` at 118 columns; Tab 7 `d` expands to a full-height scrollable Run Diff (`<`/`>` baseline stepping) with an `[s]` Snapshot Drift toggle; and the `:` palette is now grouped into `Tabs`, `Control Planes`, and `Utilities`, adding a read-only `Providers` view showing all 65 providers and disabled reasons.
+- **Unified In-Place Terminal Popovers:** Confirmations, snooze menus, run menus (`x`), Touch ID and password prompts, and live package tasks now render as floating dimmed-backdrop modals inside the active terminal UI instead of dropping out of the alternate screen or replacing the report with full-screen views.
+- **Foreground Streaming Task Modal:** Adopting apps, upgrading deferred or cached packages, migrating deprecated packages, restoring rollback snapshots, retrying failed steps, and unpinning blocking Homebrew formulae now stream progress live inside a floating modal with a phase stepper, folded untrusted-tap output, `[l]` expandable logs (up to 2,000 lines), and rollback interruption protection.
+- **Single-Session `x` Re-Run & Step Picker:** Pressing `x` from the interactive report (including `macup report` and `macup last`) now transitions in place to the Step Picker (`-i`) or a fresh Live DAG run and returns to the report with reloaded configuration and updated exit-code and receipt tracking, without terminal flicker.
+- **Attention `[f]` Quick-Fixes:** Tab 3 now shows update guidance, impact, and rollback notes inline and offers one-key `[f]` quick-fixes to unpin blocking or pinned Homebrew formulae (with a follow-up `[r]` step retry shortcut) and clear quarantine records in place.
+- **Upgraded In-Tab Workflows & Read-Only Providers View:** Tab 2 starts on the first updated item and fills sparse views with a verified-current grid and detail strip; global `e` jumps directly to the bottom of Tab 5 (`Logs`, with `y` to copy logs and a 4 MiB read cap, while external `$PAGER` remains available in the `:` palette); Tab 6 prioritizes `notes`, `filter`, `reveal`, and `rescan` at 118 columns; Tab 7 `d` expands to a full-height scrollable Run Diff (`<`/`>` baseline stepping) with an `[s]` Snapshot Drift toggle; and the `:` palette is grouped into `Tabs`, `Control Planes`, and `Utilities`, adding a read-only `Providers` view showing all 65 providers and disabled reasons.
 
 ### Changed
 
 - Updated Go terminal UI dependencies (`bubbles` `v1.0.1`, `bubbletea` `v1.3.11`, `lipgloss` `v1.1.1`, `x/ansi` `v0.12.1`, `x/term` `v0.49.0`, `x/sys` `v0.51.0`) (`#5`).
 - Updated the GitHub Pages workflow artifact upload action (`actions/upload-pages-artifact` `v5.0.0` to `v5.0.1`) (`#6`).
-- Security advisory release dates now normalize to `YYYY-MM-DD` in Tab 3 and `macup plan` instead of showing raw ISO-8601 timestamps.
-- Interactive terminal runs now enter the Live DAG immediately instead of printing a raw pre-flight network wait to standard error (non-interactive `--plain`, `--json`, `--md`, and `--exit-code` modes keep the pre-flight check unchanged).
-- Improved WCAG AA contrast across all 6 Dark and Light themes (including `mono` warning pills and Light primary action buttons), aligned `NO_COLOR` keycap emphasis, and refined modal button bars so `[Esc] Cancel`/`Close` stays anchored and never drops on compact screens.
-- Pressing `Enter` in the `x` Run Menu now launches the highlighted read-only `Dry-Run Check` directly on live reports, and `Ctrl+C` cleanly cancels active search or palette text inputs first while exiting cleanly from non-typing overlays.
-
-### Fixed
-
-- Cancelling administrator authentication or an in-TUI task now renders an amber cancelled summary instead of a failure banner, preserves unselected/unstarted app checkboxes, reconciles already-completed items in partial batches, and narrows `[r]` batch retries to remaining unfinished items only.
-- Fixed Command Palette mouse hit-testing and scroll alignment across grouped sections, Tab 7 diff `Esc`/click handling and `80×24` toolbar/Autopilot border fit, Tab 6 `118`-column `[R] rescan` footer fit, Tab 5 wrapped-log bottom scrolling (`G`/`e`/`n`), Tab 4 `/` cursor clamping, Settings click-outside preview revert, accurate `1 day`/`7 days`/`30 days` Snooze toasts, Overview status tags, failed task stepper stage indicators, and upfront auth run-clock timing.
+- Security advisory release dates now format as `YYYY-MM-DD` in Tab 3 and `macup plan` instead of raw ISO-8601 timestamps.
+- Interactive terminal runs now enter the Live DAG immediately instead of printing a pre-flight network wait to standard error (non-interactive `--plain`, `--json`, `--md`, and `--exit-code` modes keep the pre-flight check unchanged).
+- Improved WCAG AA contrast across all 6 Dark and Light themes (including `mono` warning pills and Light primary action buttons), aligned `NO_COLOR` keycap emphasis, and anchored `[Esc] Cancel`/`Close` in modal button bars so it never drops on compact screens.
+- Pressing `Enter` in the `x` Run Menu now launches the highlighted read-only `Dry-Run Check` directly on live reports, and `Ctrl+C` cancels active search or palette text inputs first while exiting cleanly from non-typing overlays.
 
 ### Security
 
-- Interactive TUI administrator authentication now runs through a single open-pipe `sudo` session supporting native Touch ID and an in-memory zeroable password buffer (never storing passwords in immutable strings and never suspending the terminal UI), failing closed on mid-run escalation prompts and stopping the keepalive helper as soon as each live run or task finishes.
-- In-TUI rollback restores now run under an uninterruptible completion guard and exit join barrier so pressing `Ctrl+C` or closing the terminal cannot abort an in-flight bundle or Cellar restore mid-swap.
+- Interactive terminal administrator authentication now runs through a single `sudo` session supporting native Touch ID and an in-memory password buffer cleared immediately after use (never storing passwords in immutable strings and never suspending the terminal UI), failing closed on mid-run escalation prompts and stopping the keepalive helper as soon as each live run or task finishes.
+- In-TUI rollback restores now run under an uninterruptible completion guard and clean shutdown wait so pressing `Ctrl+C` or closing the terminal cannot abort an in-flight app bundle or Cellar restore mid-swap.
 - Formula unpin quick-fixes require a complete backtick-delimited command and validate every Homebrew package token before invoking `brew unpin --`.
 
 ### Fixed
 
+- Cancelling administrator authentication or an in-TUI task now shows an amber cancelled summary instead of a failure banner, preserves unselected or unstarted app checkboxes, reconciles already-completed items in partial batches, and limits `[r]` batch retries to remaining unfinished items only.
+- Fixed Command Palette mouse hit-testing and scroll alignment across grouped sections, Tab 7 diff `Esc`/click handling and `80×24` toolbar/Autopilot border fit, Tab 6 `118`-column `[R] rescan` footer fit, Tab 5 wrapped-log bottom scrolling (`G`/`e`/`n`), Tab 4 `/` cursor clamping, Settings click-outside preview revert, accurate `1 day`/`7 days`/`30 days` Snooze toasts, Overview status tags, failed task stepper stage indicators, and upfront authentication run-clock timing.
 - `macup settings` now validates subcommands, values, and extra arguments even with `--json`, returning exit code `2` on invalid input instead of silently printing current settings.
 - `macup adopt` and `macup snapshot` now reject unrecognized flags, subcommands, and extra arguments with exit code `2`; `macup snapshot list --plain` and `snapshot diff --plain` emit strictly 7-bit ASCII output.
-- `macup init --quick` now keeps valid dotfile symlinks pointing to an existing regular configuration file intact while still rejecting dangling symlinks, directory targets, and FIFOs.
+- `macup init --quick` now keeps valid dotfile symlinks pointing to an existing regular configuration file intact while still rejecting dangling symlinks, directory targets, and named pipes.
 - Interactive `sudo` prompts no longer hold the single-instance lock while waiting for Touch ID or a password, and abort cleanly if another run acquires the lock in the meantime.
-- Interactive `macup autopilot` now stops its `sudo` keepalive helper on exit, and all interactive terminal views now shut down cleanly on `SIGINT`/`SIGTERM`.
+- Interactive `macup autopilot` now stops its `sudo` keepalive helper on exit, and all interactive terminal views shut down cleanly on interrupt and termination signals.
 - Cross-volume Homebrew formula rollbacks now move displaced kegs via a hidden sibling path before cleanup (leaving the original keg untouched on failure), and rollback recovery unlinks an intermediate keg before restoring the original formula link.
-- Compressed HTTP feed downloads that hit the wire byte limit now report truncation accurately when partial reads are allowed and fail with a size-cap error otherwise, without masking genuinely corrupted gzip responses.
+- Compressed HTTP feed downloads that hit the download size limit now report truncation accurately when partial reads are allowed and fail with a size-cap error otherwise, without masking genuinely corrupted gzip responses.
+
+---
 
 ## [6.3.0] - 2026-12-24
 

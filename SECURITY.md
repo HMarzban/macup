@@ -34,8 +34,8 @@ Security fixes are released on the latest minor version of `macup`:
 
 | Version | Supported |
 |---|---|
-| `6.3.x` | Current supported release |
-| `< 6.3` | Upgrade to latest |
+| `6.4.x` | Current supported release |
+| `< 6.4` | Upgrade to latest |
 
 ## Reporting a Vulnerability
 

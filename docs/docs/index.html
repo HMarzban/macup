@@ -31,7 +31,7 @@
   <meta property="og:locale" content="en_US">
   <meta property="og:title" content="Documentation — macup Guide &amp; Reference">
   <meta property="og:description" content="Keep Homebrew, developer toolchains, and Mac apps up to date with one command. Start in 30 seconds, automate safely in the background, and undo broken updates offline.">
-  <meta property="og:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.3.0">
+  <meta property="og:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.4.0">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="macup supports 65 providers. 12 can run in the background, 29 require idle time, and 24 are manual.">
@@ -41,14 +41,14 @@
   <meta name="twitter:url" content="https://hmarzban.github.io/macup/docs/">
   <meta name="twitter:title" content="Documentation — macup Guide &amp; Reference">
   <meta name="twitter:description" content="Install macup in 30 seconds, enable silent background Autopilot, roll back broken updates offline, or look up any CLI command or config key.">
-  <meta name="twitter:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.3.0">
+  <meta name="twitter:image" content="https://hmarzban.github.io/macup/og-image.png?v=6.4.0">
 
   <!-- Typography & Shared Design System -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap">
-  <link rel="stylesheet" href="../styles.css?v=6.3.0">
-  <link rel="stylesheet" href="../docs.css?v=6.3.0">
+  <link rel="stylesheet" href="../styles.css?v=6.4.0">
+  <link rel="stylesheet" href="../docs.css?v=6.4.0">
 
   <!-- Pre-paint theme detection (zero flash, synced across Home, Docs & Changelog) -->
   <script>
@@ -74,9 +74,9 @@
         "@id": "https://hmarzban.github.io/macup/docs/#article",
         "url": "https://hmarzban.github.io/macup/docs/",
         "headline": "macup Documentation & Reference",
-        "description": "Guide to macup v6.3.0 covering quickstart installation, everyday usage, security advisories, ranked update plans, silent background Autopilot, offline rollback, menu bar, offline fleet reports, CLI commands, config.toml, corporate Mac readiness, and security.",
+        "description": "Guide to macup v6.4.0 covering quickstart installation, floating terminal popovers and live task modals, security advisories, ranked update plans, silent background Autopilot, offline rollback, menu bar, offline fleet reports, CLI commands, config.toml, corporate Mac readiness, and security.",
         "isPartOf": { "@id": "https://hmarzban.github.io/macup/#website" },
-        "dateModified": "2026-12-24",
+        "dateModified": "2026-12-25",
         "inLanguage": "en-US",
         "author": { "@id": "https://github.com/HMarzban#person" }
       },
@@ -102,7 +102,7 @@
       <a class="brand" href="../" aria-label="Back to macup home">
         <img class="brand__mark" src="../favicon.svg" width="28" height="28" alt="" aria-hidden="true">
         <span class="brand__name">macup</span>
-        <span class="brand__ver">v6.3</span>
+        <span class="brand__ver">v6.4</span>
       </a>
 
       <nav class="topnav" aria-label="Primary links">
@@ -227,7 +227,7 @@
         </nav>
 
         <div class="doc-sidebar__foot">
-          <a class="doc-sidebar__link" href="../changelog/#v6.3.0">Release Notes (v6.3.0) →</a>
+          <a class="doc-sidebar__link" href="../changelog/#v6.4.0">Release Notes (v6.4.0) →</a>
           <a class="doc-sidebar__link" href="https://github.com/HMarzban/macup/issues/new/choose" target="_blank" rel="noopener noreferrer">Report an issue or idea ↗</a>
         </div>
       </aside>
@@ -345,7 +345,7 @@ macup completion install</code></pre>
                   <span class="doc-code__lang">zsh · Atomic Apple Silicon-safe install to ~/.local/bin/macup</span>
                   <button type="button" class="doc-copy-code"><span class="doc-copy-code__label">Copy</span></button>
                 </div>
-                <pre><code>git clone --depth 1 --branch v6.3.0 https://github.com/HMarzban/macup.git
+                <pre><code>git clone --depth 1 --branch v6.4.0 https://github.com/HMarzban/macup.git
 cd macup
 make test
 make install</code></pre>
@@ -389,7 +389,7 @@ make install</code></pre>
           <div class="doc-disclosures">
             <details class="doc-disclosure">
               <summary>
-                <span>Requirements, Touch ID &amp; upgrading from v6.2</span>
+                <span>Requirements, Touch ID &amp; upgrading from v6.3</span>
                 <span class="doc-disclosure__meta">
                   <span class="doc-disclosure__match" hidden></span>
                   <svg class="doc-disclosure__chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
@@ -398,7 +398,7 @@ make install</code></pre>
               <div class="doc-disclosure__body">
                 <ul class="doc-bullets">
                   <li><strong>Platform:</strong> macOS on Apple Silicon (<code>arm64</code>) or Intel (<code>x86_64</code>). Opt-in Touch ID for <code>sudo</code> (<code>macup touchid --enable</code>) requires <strong>macOS 14 Sonoma+</strong> and always keeps password fallback.</li>
-                  <li><strong>Upgrading from v6.2:</strong> Run <code>macup</code> or <code>brew upgrade --cask macup</code>. Existing configuration, schedules, snoozes, and quarantine records carry over unchanged. Run <code>macup check</code> once to refresh cached results before using <code>macup plan</code> or collecting a fleet report, and check <code>macup rollback --list</code> after an interrupted upgrade. For safety, <code>macup</code> requires its state directory (<code>~/.local/share/macup</code>) to be a real directory rather than a symlink.</li>
+                  <li><strong>Upgrading from v6.3:</strong> Run <code>macup</code> or <code>brew upgrade --cask macup</code>. Existing configuration, schedules, snoozes, and quarantine records carry over unchanged. <code>macup init --quick</code> preserves valid dotfile symlinks pointing to an existing regular config file, while the state directory (<code>~/.local/share/macup</code>) remains a real directory rather than a symlink.</li>
                   <li><strong>Source builds on Apple Silicon:</strong> Always use <code>make install</code> rather than overwriting <code>~/.local/bin/macup</code> in place so macOS code-signature caching stays healthy.</li>
                 </ul>
               </div>
@@ -468,12 +468,12 @@ make install</code></pre>
             <div class="doc-strip-3__item">
               <span class="doc-strip__kicker">REVIEW</span>
               <h4 class="doc-strip__title">7-tab report</h4>
-              <p class="doc-strip__desc">Review changes, upgrade waiting apps, adopt unmanaged apps, pin packages, or undo upgrades — with mouse or keyboard.</p>
+              <p class="doc-strip__desc">Review changes, run floating popovers &amp; streaming tasks (with inline Touch ID or password auth), quick-fix Attention items, or undo upgrades — with mouse or keyboard.</p>
             </div>
           </div>
 
           <p class="doc-p">
-            Every screen shows only the shortcuts that work right now at the bottom. To start, remember just five keys: <kbd class="doc-keycap">1</kbd>–<kbd class="doc-keycap">7</kbd> switch tabs, <kbd class="doc-keycap">/</kbd> filters the current view, <kbd class="doc-keycap">P</kbd> / <kbd class="doc-keycap">S</kbd> open Autopilot &amp; Settings, <kbd class="doc-keycap">?</kbd> shows help, and <kbd class="doc-keycap">q</kbd> exits.
+            Confirmations, snooze menus, live package tasks, and <code>x</code> re-runs float over a dimmed backdrop inside one terminal session with click-outside dismiss and zero screen flicker. Every screen shows only the shortcuts that work right now at the bottom: <kbd class="doc-keycap">1</kbd>–<kbd class="doc-keycap">7</kbd> switch tabs, <kbd class="doc-keycap">/</kbd> filters the current view, <kbd class="doc-keycap">:</kbd> opens the grouped Command Palette, <kbd class="doc-keycap">P</kbd> / <kbd class="doc-keycap">S</kbd> open Autopilot &amp; Settings, <kbd class="doc-keycap">?</kbd> shows help, and <kbd class="doc-keycap">q</kbd> exits.
           </p>
 
           <div class="doc-disclosures">
@@ -513,17 +513,19 @@ make install</code></pre>
                   </thead>
                   <tbody>
                     <tr><td><kbd class="doc-keycap">1</kbd>–<kbd class="doc-keycap">7</kbd> · <kbd class="doc-keycap">Tab</kbd></td><td>Switch tabs (Overview, Changes, Attention, Steps, Logs, Apps, History) or click tabs directly</td></tr>
-                    <tr><td><kbd class="doc-keycap">P</kbd> · <kbd class="doc-keycap">S</kbd> · <kbd class="doc-keycap">D</kbd> · <kbd class="doc-keycap">:</kbd> · <kbd class="doc-keycap">?</kbd></td><td>Open Autopilot, Preferences &amp; Theme Studio, 13-Check Doctor Overlay, Command Palette, or Help</td></tr>
-                    <tr><td><kbd class="doc-keycap">/</kbd> · <kbd class="doc-keycap">Esc</kbd></td><td>Filter the active tab; <code>Esc</code> clears search, then selection, then returns to Overview</td></tr>
-                    <tr><td><kbd class="doc-keycap">u</kbd> · <kbd class="doc-keycap">U</kbd></td><td>Upgrade focused waiting app (quit → update from cache → reopen) or apply all cached updates</td></tr>
+                    <tr><td><kbd class="doc-keycap">P</kbd> · <kbd class="doc-keycap">S</kbd> · <kbd class="doc-keycap">D</kbd> · <kbd class="doc-keycap">:</kbd> · <kbd class="doc-keycap">?</kbd></td><td>Open Autopilot, Preferences &amp; Theme Studio, 13-Check Doctor Overlay, grouped Command Palette (<code>Tabs</code>, <code>Control Planes</code>, <code>Utilities</code> including read-only <code>Providers</code> &amp; external <code>$PAGER</code>), or Help</td></tr>
+                    <tr><td><kbd class="doc-keycap">/</kbd> · <kbd class="doc-keycap">Esc</kbd></td><td>Filter the active tab; <code>Esc</code> closes floating popovers (click-outside also dismisses), clears search or selection, then returns to Overview</td></tr>
+                    <tr><td><kbd class="doc-keycap">u</kbd> · <kbd class="doc-keycap">U</kbd></td><td>Upgrade focused waiting app (quit → update from cache → reopen) or apply all cached updates in a foreground streaming task modal with inline Touch ID / zeroable password auth</td></tr>
+                    <tr><td><kbd class="doc-keycap">f</kbd></td><td>Tab 3 Attention quick-fix: unpin blocking or pinned Homebrew formulae (with follow-up <kbd class="doc-keycap">r</kbd> step retry) or clear quarantine in place; in Tab 6 Apps, cycles filter (<kbd class="doc-keycap">f</kbd>/<kbd class="doc-keycap">F</kbd>)</td></tr>
                     <tr><td><kbd class="doc-keycap">n</kbd></td><td>Load Sparkle or GitHub release notes for the selected item in Changes, Attention, or Apps (fetched on demand and cached for 24 hours)</td></tr>
-                    <tr><td><kbd class="doc-keycap">z</kbd> · <kbd class="doc-keycap">Z</kbd></td><td>Snooze item (7 days or until next version) / toggle showing snoozed items</td></tr>
+                    <tr><td><kbd class="doc-keycap">z</kbd> · <kbd class="doc-keycap">Z</kbd></td><td>Snooze item via floating popover (1 day, 7 days, 30 days, or until next version) / toggle showing snoozed items</td></tr>
                     <tr><td><kbd class="doc-keycap">t</kbd> · <kbd class="doc-keycap">p</kbd></td><td>Cycle auto-policy (default → always-auto → manual-only) / pin or ignore package or app</td></tr>
-                    <tr><td><kbd class="doc-keycap">m</kbd> · <kbd class="doc-keycap">b</kbd></td><td>Migrate deprecated formula to replacement / open Offline Rollback Inspector</td></tr>
-                    <tr><td><kbd class="doc-keycap">Space</kbd> · <kbd class="doc-keycap">a</kbd> · <kbd class="doc-keycap">A</kbd> · <kbd class="doc-keycap">f</kbd></td><td>Multi-select unmanaged apps (excludes MDM and disabled casks), cycle filter (<kbd class="doc-keycap">f</kbd>/<kbd class="doc-keycap">F</kbd>), click Filter/Approve pills, and adopt or quit &amp; update open apps (<kbd class="doc-keycap">u</kbd>/<kbd class="doc-keycap">y</kbd>) with inline per-app outcomes</td></tr>
-                    <tr><td><kbd class="doc-keycap">r</kbd> · <kbd class="doc-keycap">R</kbd> · <kbd class="doc-keycap">x</kbd> · <kbd class="doc-keycap">d</kbd></td><td>Retry focused step (<kbd class="doc-keycap">r</kbd>), retry failed/network-dropped steps (<kbd class="doc-keycap">R</kbd> — read-only on dry-runs; skips security rollbacks &amp; open apps), or rescan Apps; <kbd class="doc-keycap">x</kbd> (or clicking the top-right <code>x run</code> / <code>x update</code> button) runs a fresh update, dry-run check, or Step Picker; <kbd class="doc-keycap">d</kbd> toggles Changelog Diff in History</td></tr>
-                    <tr><td><kbd class="doc-keycap">l</kbd> · <kbd class="doc-keycap">[</kbd> <kbd class="doc-keycap">]</kbd> · <kbd class="doc-keycap">e</kbd></td><td>Jump to step logs / cycle steps / open full redacted log in <code>$PAGER</code></td></tr>
-                    <tr><td><kbd class="doc-keycap">c</kbd> · <kbd class="doc-keycap">y</kbd> · <kbd class="doc-keycap">o</kbd> · <kbd class="doc-keycap">q</kbd></td><td>Copy Markdown report / copy fix command / reveal in Finder or open Software Update / quit</td></tr>
+                    <tr><td><kbd class="doc-keycap">m</kbd> · <kbd class="doc-keycap">b</kbd></td><td>Migrate deprecated formula to replacement / open Offline Rollback Inspector (in-TUI restores run under uninterruptible completion protection)</td></tr>
+                    <tr><td><kbd class="doc-keycap">Space</kbd> · <kbd class="doc-keycap">a</kbd> · <kbd class="doc-keycap">A</kbd></td><td>Multi-select unmanaged apps (excludes MDM and disabled casks), click Filter/Approve pills, and adopt or quit &amp; update open apps (<kbd class="doc-keycap">u</kbd>/<kbd class="doc-keycap">y</kbd>) in the streaming task modal with inline per-app outcomes</td></tr>
+                    <tr><td><kbd class="doc-keycap">r</kbd> · <kbd class="doc-keycap">R</kbd> · <kbd class="doc-keycap">x</kbd></td><td>Retry focused step (<kbd class="doc-keycap">r</kbd>), retry failed/unfinished steps (<kbd class="doc-keycap">R</kbd> — read-only on dry-runs; skips security rollbacks &amp; open apps), or rescan Apps; <kbd class="doc-keycap">x</kbd> (or top-right <code>x run</code>) opens the floating run menu and transitions in place to Step Picker or a fresh Live DAG run</td></tr>
+                    <tr><td><kbd class="doc-keycap">d</kbd> · <kbd class="doc-keycap">s</kbd></td><td>In Tab 7 History, <kbd class="doc-keycap">d</kbd> opens full-height scrollable Run Diff (<code>&lt;</code>/<code>&gt;</code> step baselines) and <kbd class="doc-keycap">s</kbd> toggles Snapshot Drift</td></tr>
+                    <tr><td><kbd class="doc-keycap">l</kbd> · <kbd class="doc-keycap">[</kbd> <kbd class="doc-keycap">]</kbd> · <kbd class="doc-keycap">e</kbd></td><td>Jump to step logs (<kbd class="doc-keycap">l</kbd> also expands live task modal logs up to 2,000 lines) / cycle steps / <kbd class="doc-keycap">e</kbd> jumps to the bottom of Tab 5 Logs (wrapped scrolling, 4 MiB cap, <kbd class="doc-keycap">y</kbd> to copy; external <code>$PAGER</code> is in <kbd class="doc-keycap">:</kbd>)</td></tr>
+                    <tr><td><kbd class="doc-keycap">c</kbd> · <kbd class="doc-keycap">y</kbd> · <kbd class="doc-keycap">o</kbd> · <kbd class="doc-keycap">q</kbd></td><td>Copy Markdown report / copy fix command or Tab 5 log / reveal in Finder or open Software Update / quit</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -1354,7 +1356,7 @@ update_cmd = "goose update"</code></pre>
     <span>Top</span>
   </button>
 
-  <script type="module" src="../docs.js?v=6.3.0"></script>
+  <script type="module" src="../docs.js?v=6.4.0"></script>
   <script data-goatcounter="https://macup.goatcounter.com/count" async src="https://gc.zgo.at/count.v5.js" crossorigin="anonymous" integrity="sha384-atnOLvQb9t+jTSipvd75X2yginT4PjVbqDdlJAmxMm+wYElFmeR6EmLP5bYeoRVQ"></script>
 </body>
 </html>

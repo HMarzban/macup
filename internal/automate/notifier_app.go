@@ -709,7 +709,7 @@ func buildNotifierInfoPlist(version string) string {
 		ver = strings.TrimSpace(stripXMLControlBytes(config.Version))
 	}
 	if ver == "" {
-		ver = "6.3.0"
+		ver = "6.4.0"
 	}
 	escVer := xmlEscape(ver)
 	escID := xmlEscape(NotifierBundleID)
