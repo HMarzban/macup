@@ -653,7 +653,11 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 		}
 		finderCue := ""
 		if cur.Path != "" {
-			finderCue = " · [o] Finder"
+			if ascii {
+				finderCue = " · [o] -> Finder"
+			} else {
+				finderCue = " · [o] ↗ Finder"
+			}
 		}
 		if m.canOpenReleaseNotes() {
 			finderCue += " · [n] notes"

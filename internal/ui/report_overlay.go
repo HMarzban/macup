@@ -23,6 +23,7 @@ const (
 	overlayRollback
 	overlayNotes
 	overlayArcade
+	overlayProviders
 )
 
 // setOverlay transitions ReportModel cleanly into ov, guaranteeing strict mutual exclusion
@@ -55,6 +56,8 @@ func (m ReportModel) renderActiveOverlay(w, bodyH int) (string, bool) {
 		return m.renderPaletteOverlay(w, bodyH), true
 	case overlayDoctor:
 		return m.renderDoctorOverlay(w, bodyH), true
+	case overlayProviders:
+		return m.providersOv.Render(w, bodyH, m.theme), true
 	case overlayHelp:
 		return m.renderHelpOverlay(w, bodyH), true
 	default:
@@ -141,6 +144,8 @@ func (m ReportModel) renderOverlayFooter(w int) (string, bool) {
 		}
 		left := FitKeyHints(hints, w-lipgloss.Width(right)-3)
 		return RenderShellFooter(m.theme, left, right, w), true
+	case overlayProviders:
+		return m.providersOv.RenderFooter(m.theme, w), true
 	case overlayHelp:
 		right := kh("Esc", "close")
 		left := FitKeyHints([]string{kh("↑/↓", "scroll"), kh("?", "toggle")}, w-lipgloss.Width(right)-3)
@@ -251,6 +256,16 @@ func (m ReportModel) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool)
 		case "ctrl+c":
 			m.quitting = true
 			return m, tea.Quit, true
+		}
+		return m, nil, true
+
+	case overlayProviders:
+		if msg.String() == "ctrl+c" {
+			m.quitting = true
+			return m, tea.Quit, true
+		}
+		if m.providersOv.HandleKey(msg) {
+			m.closeOverlay()
 		}
 		return m, nil, true
 
@@ -418,6 +433,8 @@ func (m ReportModel) handleOverlayMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd, b
 			return model, cmd, true
 		case overlayDoctor:
 			scrollOffset(&m.docScroll, m.doctorMaxScroll(), 8, wheelKey)
+		case overlayProviders:
+			m.providersOv.HandleKey(tea.KeyMsg{Type: keyType})
 		case overlayHelp:
 			scrollOffset(&m.helpScroll, m.helpMaxScroll(), 8, wheelKey)
 		}
@@ -537,7 +554,7 @@ func (m ReportModel) handleOverlayMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd, b
 			visIdx++
 		}
 		return m, nil, true
-	case overlayDoctor, overlayHelp:
+	case overlayDoctor, overlayHelp, overlayProviders:
 		return m, nil, true
 	}
 	return m, nil, true

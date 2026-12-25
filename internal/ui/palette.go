@@ -103,11 +103,18 @@ func RenderDoctorCard(rep DoctorReport, outerW int, theme Theme) string {
 }
 
 type paletteCmd struct {
-	id    string
-	icon  string
-	label string
-	hint  string
+	id      string
+	section string
+	icon    string
+	label   string
+	hint    string
 }
+
+const (
+	paletteSecTabs     = "Tabs 1–7"
+	paletteSecControls = "Control Planes"
+	paletteSecUtils    = "Utilities"
+)
 
 func defaultPaletteCmds(ic IconSet, dryRun, canRelaunch bool) []paletteCmd {
 	retryLbl := "Retry failed / network-dropped steps"
@@ -117,34 +124,35 @@ func defaultPaletteCmds(ic IconSet, dryRun, canRelaunch bool) []paletteCmd {
 		retryHint = "R · re-check"
 	}
 	cmds := []paletteCmd{
-		{id: "tab-1", icon: ic.TabOverview, label: "Jump to Tab 1: Overview Bento", hint: "1 · Overview"},
-		{id: "tab-2", icon: ic.TabChanges, label: "Jump to Tab 2: Changes & Verified Versions", hint: "2 · Changes"},
-		{id: "tab-3", icon: ic.TabAttention, label: "Jump to Tab 3: Attention Triage Queue", hint: "3 · Attention"},
-		{id: "tab-4", icon: ic.TabSteps, label: "Jump to Tab 4: Steps & Synchronized Waterfall", hint: "4 · Steps"},
-		{id: "tab-5", icon: ic.TabLogs, label: "Jump to Tab 5: Step-Scoped Logs", hint: "5 · Logs"},
-		{id: "tab-6", icon: ic.TabApps, label: "Jump to Tab 6: Apps Audit & Multi-Select Adopt", hint: "6 · macup audit"},
-		{id: "tab-7", icon: ic.TabHistory, label: "Jump to Tab 7: Run History & Changelog Diff", hint: "7 · macup history"},
+		{id: "tab-1", section: paletteSecTabs, icon: ic.TabOverview, label: "Jump to Tab 1: Overview Bento", hint: "1 · Overview"},
+		{id: "tab-2", section: paletteSecTabs, icon: ic.TabChanges, label: "Jump to Tab 2: Changes & Verified Versions", hint: "2 · Changes"},
+		{id: "tab-3", section: paletteSecTabs, icon: ic.TabAttention, label: "Jump to Tab 3: Attention Triage Queue", hint: "3 · Attention"},
+		{id: "tab-4", section: paletteSecTabs, icon: ic.TabSteps, label: "Jump to Tab 4: Steps & Synchronized Waterfall", hint: "4 · Steps"},
+		{id: "tab-5", section: paletteSecTabs, icon: ic.TabLogs, label: "Jump to Tab 5: Step-Scoped Logs", hint: "5 · Logs"},
+		{id: "tab-6", section: paletteSecTabs, icon: ic.TabApps, label: "Jump to Tab 6: Apps Audit & Multi-Select Adopt", hint: "6 · macup audit"},
+		{id: "tab-7", section: paletteSecTabs, icon: ic.TabHistory, label: "Jump to Tab 7: Run History & Changelog Diff", hint: "7 · macup history"},
 	}
 	if canRelaunch {
 		cmds = append(cmds,
-			paletteCmd{id: "run-update", icon: ic.StatusRunning, label: "Run full macup update now", hint: "x · update"},
-			paletteCmd{id: "run-check", icon: ic.Search, label: "Run read-only update check (dry-run)", hint: "x · check"},
-			paletteCmd{id: "run-picker", icon: ic.Palette, label: "Run interactive Step Picker (-i)", hint: "x · pick"},
+			paletteCmd{id: "run-update", section: paletteSecControls, icon: ic.StatusRunning, label: "Run full macup update now", hint: "x · update"},
+			paletteCmd{id: "run-check", section: paletteSecControls, icon: ic.Search, label: "Run read-only update check (dry-run)", hint: "x · check"},
+			paletteCmd{id: "run-picker", section: paletteSecControls, icon: ic.Palette, label: "Run interactive Step Picker (-i)", hint: "x · pick"},
 		)
 	}
 	return append(cmds,
-		paletteCmd{id: "autopilot", icon: ic.Autopilot, label: "Autopilot Control Plane (mode, pause, guards)", hint: "P · macup autopilot"},
-		paletteCmd{id: "rollback", icon: ic.Rollback, label: "Rollback & Version Inspector (Cellar / APFS)", hint: "b · macup rollback"},
-		paletteCmd{id: "settings", icon: ic.Brand, label: "Preferences & Theme Studio (themes, autopilot)", hint: "S · macup settings"},
-		paletteCmd{id: "diff-runs", icon: ic.TabChanges, label: "Open Multi-Run Changelog Diff (last runs)", hint: "d · History"},
-		paletteCmd{id: "doctor", icon: ic.Shield, label: "Run macup doctor (environment self-check)", hint: "D · macup doctor"},
-		paletteCmd{id: "rescan-apps", icon: ic.TabApps, label: "Refresh unmanaged /Applications & Sparkle scan", hint: "Apps tab"},
-		paletteCmd{id: "retry-all", icon: ic.StatusRunning, label: retryLbl, hint: retryHint},
-		paletteCmd{id: "copy-md", icon: ic.TabLogs, label: "Copy full Markdown report to clipboard", hint: "c · pbcopy"},
-		paletteCmd{id: "open-swu", icon: ic.Apple, label: "Open macOS Software Update settings", hint: "System Settings"},
-		paletteCmd{id: "open-pager", icon: ic.Terminal, label: "Open full run log in $PAGER (less)", hint: "e · pager"},
-		paletteCmd{id: "help", icon: ic.Palette, label: "Show keyboard shortcuts", hint: "? · help"},
-		paletteCmd{id: "quit", icon: ic.StatusFail, label: "Exit interactive report", hint: "q · quit"},
+		paletteCmd{id: "autopilot", section: paletteSecControls, icon: ic.Autopilot, label: "Autopilot Control Plane (mode, pause, guards)", hint: "P · macup autopilot"},
+		paletteCmd{id: "rollback", section: paletteSecControls, icon: ic.Rollback, label: "Rollback & Version Inspector (Cellar / APFS)", hint: "b · macup rollback"},
+		paletteCmd{id: "settings", section: paletteSecControls, icon: ic.Brand, label: "Preferences & Theme Studio (themes, autopilot)", hint: "S · macup settings"},
+		paletteCmd{id: "diff-runs", section: paletteSecControls, icon: ic.TabChanges, label: "Open Multi-Run Changelog Diff (last runs)", hint: "d · History"},
+		paletteCmd{id: "providers", section: paletteSecControls, icon: ic.TabSteps, label: "Providers Directory (active, dormant, disabled)", hint: "read-only"},
+		paletteCmd{id: "doctor", section: paletteSecControls, icon: ic.Shield, label: "Run macup doctor (environment self-check)", hint: "D · macup doctor"},
+		paletteCmd{id: "rescan-apps", section: paletteSecUtils, icon: ic.TabApps, label: "Refresh unmanaged /Applications & Sparkle scan", hint: "Apps tab"},
+		paletteCmd{id: "retry-all", section: paletteSecUtils, icon: ic.StatusRunning, label: retryLbl, hint: retryHint},
+		paletteCmd{id: "copy-md", section: paletteSecUtils, icon: ic.TabLogs, label: "Copy full Markdown report to clipboard", hint: "c · pbcopy"},
+		paletteCmd{id: "open-swu", section: paletteSecUtils, icon: ic.Apple, label: "Open macOS Software Update settings", hint: "System Settings"},
+		paletteCmd{id: "open-pager", section: paletteSecUtils, icon: ic.Terminal, label: "Open full run log in $PAGER (less)", hint: ": · $PAGER"},
+		paletteCmd{id: "help", section: paletteSecUtils, icon: ic.Palette, label: "Show keyboard shortcuts", hint: "? · help"},
+		paletteCmd{id: "quit", section: paletteSecUtils, icon: ic.StatusFail, label: "Exit interactive report", hint: "q · quit"},
 	)
 }
 
@@ -287,7 +295,16 @@ func (m ReportModel) executePaletteCmd(id string) (tea.Model, tea.Cmd) {
 		return m, m.launchArcade()
 	case "diff-runs":
 		m.histDiffMode = true
+		m.histDiff.Reset(m.histRuns, m.histCursor)
+		m.histScroll = 0
 		return m, m.switchTab(tabHistory)
+	case "providers":
+		if m.actions.LoadProviders == nil {
+			return m, m.setToast("Run 'macup providers' from your shell for provider status", false)
+		}
+		m.providersOv = NewProvidersOverlay(nil, true, m.theme)
+		m.setOverlay(overlayProviders)
+		return m, LoadProvidersCmd(m.actions.LoadProviders)
 	case "doctor":
 		return m, m.openDoctor()
 	case "rescan-apps":
@@ -301,7 +318,7 @@ func (m ReportModel) executePaletteCmd(id string) (tea.Model, tea.Cmd) {
 	case "open-swu":
 		return m, m.openSoftwareUpdateCmd()
 	case "open-pager":
-		return m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+		return m, m.openExternalPagerCmd()
 	case "help":
 		m.setOverlay(overlayHelp)
 		m.helpScroll = 0
@@ -330,15 +347,20 @@ func (m ReportModel) renderPaletteOverlay(w, bodyH int) string {
 	lines = append(lines, m.paletteIn.View())
 	lines = append(lines, RenderHairline(m.theme, iw))
 
+	unfiltered := strings.TrimSpace(m.paletteIn.Value()) == ""
 	maxRows := maxInt(4, bodyH-chromeH-4)
+	if unfiltered && maxRows > 6 {
+		maxRows -= 3 // reserve room for up to 3 section headers
+	}
 	scroll := keepCursorVisible(m.paletteCur, m.paletteScroll, maxRows)
 	end := minInt(len(cmds), scroll+maxRows)
-	unfiltered := strings.TrimSpace(m.paletteIn.Value()) == ""
+	prevSec := ""
 	for i := scroll; i < end; i++ {
 		c := cmds[i]
-		// Subtle section divider between Tab jumps (0..6) and Tool actions (7+) when unfiltered.
-		if unfiltered && i == 7 && i > scroll && len(lines) < maxRows+2 {
-			lines = append(lines, RenderHairline(m.theme, iw))
+		if unfiltered && c.section != "" && c.section != prevSec {
+			secLbl := strings.ToUpper(SanitizeText(c.section, ascii))
+			lines = append(lines, "  "+m.theme.LaneHdr.Render(secLbl))
+			prevSec = c.section
 		}
 		sel := i == m.paletteCur
 		lblSty := m.theme.Bold

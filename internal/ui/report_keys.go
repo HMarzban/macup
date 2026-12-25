@@ -151,21 +151,7 @@ func (m ReportModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.openExternalCmd()
 		}
 	case "e":
-		if m.rec.LogPath != "" {
-			pagerParts := strings.Fields(strings.TrimSpace(os.Getenv("PAGER")))
-			if len(pagerParts) == 0 {
-				pagerParts = []string{"less"}
-			}
-			pagerBin := pagerParts[0]
-			args := append([]string(nil), pagerParts[1:]...)
-			if len(args) == 0 && (pagerBin == "less" || strings.HasSuffix(pagerBin, "/less")) {
-				args = []string{"+G"}
-			}
-			args = append(args, "--", m.rec.LogPath)
-			return m, tea.ExecProcess(exec.Command(pagerBin, args...), func(err error) tea.Msg {
-				return pagerDoneMsg{err: err}
-			})
-		}
+		m.jumpToFullLogBottom()
 		return m, nil
 	case "x", "X":
 		if m.actions.CanRelaunch {
@@ -398,6 +384,10 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if _, ok := plan.Find("b"); ok {
 			m.openRollbackInspector(fallbackStr(it.PackageName, it.HomebrewCask))
 		}
+	case "f":
+		if _, ok := plan.Find("f"); ok {
+			return m, m.triggerAttentionQuickFix(it)
+		}
 	case "a":
 		if _, ok := plan.Find("a"); ok {
 			if len(m.appsRunning) == 0 {
@@ -613,8 +603,70 @@ func (m ReportModel) handleLogsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.logCurMatch = (m.logCurMatch + len(m.logMatchIdx) - 1) % len(m.logMatchIdx)
 			m.logScroll = minInt(maxOff, m.logMatchIdx[m.logCurMatch])
 		}
+	case "y":
+		return m, m.copyActiveLogsCmd()
 	}
 	return m, nil
+}
+
+func (m *ReportModel) jumpToFullLogBottom() {
+	if m.activeTab != tabLogs && m.query != "" {
+		m.query = ""
+		m.searchIn.SetValue("")
+		m.rebuildChangeRows()
+		m.clampAppsCursor()
+	}
+	m.ensureLogsLoaded()
+	m.activeTab = tabLogs
+	m.logStepIdx = 0
+	m.logSideScroll = 0
+	m.recomputeLogMatches()
+	viewH := maxInt(4, m.bodyHeight()-CardChromeRows(m.theme))
+	m.logScroll = maxInt(0, len(m.allLogs)-viewH)
+}
+
+func (m ReportModel) openExternalPagerCmd() tea.Cmd {
+	if m.rec.LogPath == "" {
+		return func() tea.Msg { return toastMsg{text: "No saved log file for this run", warn: true} }
+	}
+	pagerParts := strings.Fields(strings.TrimSpace(os.Getenv("PAGER")))
+	if len(pagerParts) == 0 {
+		pagerParts = []string{"less"}
+	}
+	pagerBin := pagerParts[0]
+	args := append([]string(nil), pagerParts[1:]...)
+	if len(args) == 0 && (pagerBin == "less" || strings.HasSuffix(pagerBin, "/less")) {
+		args = []string{"+G"}
+	}
+	args = append(args, "--", m.rec.LogPath)
+	return tea.ExecProcess(exec.Command(pagerBin, args...), func(err error) tea.Msg {
+		return pagerDoneMsg{err: err}
+	})
+}
+
+func (m ReportModel) copyActiveLogsCmd() tea.Cmd {
+	lines := m.currentLogLines()
+	q := strings.ToLower(strings.TrimSpace(m.query))
+	if q != "" {
+		var matched []string
+		for _, ln := range lines {
+			if strings.Contains(strings.ToLower(ln), q) {
+				matched = append(matched, ln)
+			}
+		}
+		lines = matched
+	}
+	if len(lines) == 0 {
+		return m.setToast("No log lines to copy", false)
+	}
+	scope := "all steps"
+	if m.logStepIdx > 0 && m.logStepIdx < len(m.logStepList) {
+		scope = m.logStepList[m.logStepIdx]
+	}
+	if q != "" {
+		scope += " (filtered)"
+	}
+	return copyToClipboardCmd(strings.Join(lines, "\n"), fmt.Sprintf("✔ Copied %d log lines (%s)", len(lines), scope))
 }
 
 // retryTargets partitions retryable AttentionItems into primary (fail/net) and all warn+fail step IDs,

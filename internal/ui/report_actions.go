@@ -79,6 +79,7 @@ type ProviderRow struct {
 
 // ReportActions injects executable callbacks from cmd/macup without coupling ui to providers/runner/automate.
 type ReportActions struct {
+	StartTask                    func(ctx context.Context, req TaskRequest) (*TaskHandle, error)
 	BuildAdoptExec               func(appName, cask, appPath string, force, quitOpen bool) (tea.ExecCommand, *AdoptExecResult)
 	BuildBatchAdoptExec          func(targets []AdoptTarget, forceAll, quitOpen bool) (tea.ExecCommand, *BatchAdoptExecResult)
 	BuildRetryExec               func(stepIDs []string, dryRun, trustTeamID bool) (tea.ExecCommand, *RetryExecResult)
@@ -141,6 +142,7 @@ const (
 	confirmRollback
 	confirmPin
 	confirmRelaunch
+	confirmUnpin
 )
 
 type confirmState struct {
@@ -261,6 +263,22 @@ func (m *ReportModel) execRetryCmd(stepIDs []string) tea.Cmd {
 }
 
 func (m *ReportModel) execRetryCmdWithTrust(stepIDs []string, trustTeamID bool) tea.Cmd {
+	if m.actions.StartTask != nil {
+		title := "Retry step"
+		if len(stepIDs) == 1 {
+			title = "Retry " + stepIDs[0]
+		} else if len(stepIDs) > 1 {
+			title = "Retry " + pluralStr(len(stepIDs), "step", "steps")
+		}
+		return m.startTask(TaskRequest{
+			Kind:           TaskRetry,
+			Title:          title,
+			StepIDs:        append([]string(nil), stepIDs...),
+			DryRun:         m.rec != nil && m.rec.DryRun,
+			TrustTeamID:    trustTeamID,
+			TargetRunStart: m.activeTaskRunStart(),
+		})
+	}
 	if m.actions.BuildRetryExec == nil {
 		return m.setToast("Retry action unavailable in this mode", true)
 	}
@@ -381,10 +399,21 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case confirmRetry, confirmRetryAll:
 			return m, m.execRetryCmdWithTrust(c.stepIDs, c.kind == confirmRetry && c.trustTeamID)
 		case confirmDeferredUpgrade:
+			kind := fallbackStr(c.pkgKind, "cask")
+			if m.actions.StartTask != nil {
+				lbl := fallbackStr(c.appName, c.cask)
+				return m, m.startTask(TaskRequest{
+					Kind:           TaskUpgrade,
+					Title:          "Upgrade " + lbl,
+					CachedTargets:  []CachedUpgradeTarget{{AppName: c.appName, Name: c.cask, Kind: kind}},
+					PkgKind:        kind,
+					TargetRunStart: m.activeTaskRunStart(),
+				})
+			}
 			if m.actions.BuildDeferredItemUpgradeExec == nil {
 				return m, m.setToast("Upgrade action unavailable in this mode", true)
 			}
-			execCmd, res := m.actions.BuildDeferredItemUpgradeExec(c.appName, c.cask, fallbackStr(c.pkgKind, "cask"))
+			execCmd, res := m.actions.BuildDeferredItemUpgradeExec(c.appName, c.cask, kind)
 			return m, tea.Exec(execCmd, func(err error) tea.Msg {
 				if err != nil && res.Err == nil {
 					res.Err = err
@@ -392,6 +421,14 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return deferredUpgradeDoneMsg{res: res}
 			})
 		case confirmBatchCached:
+			if m.actions.StartTask != nil {
+				return m, m.startTask(TaskRequest{
+					Kind:           TaskUpgrade,
+					Title:          "Apply " + pluralStr(len(c.cachedTargets), "cached update", "cached updates"),
+					CachedTargets:  append([]CachedUpgradeTarget(nil), c.cachedTargets...),
+					TargetRunStart: m.activeTaskRunStart(),
+				})
+			}
 			if m.actions.BuildBatchCachedExec == nil {
 				return m, m.setToast("Batch cached upgrade unavailable in this mode", true)
 			}
@@ -403,10 +440,21 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return batchCachedDoneMsg{res: res}
 			})
 		case confirmMigrate:
+			kind := fallbackStr(c.pkgKind, "formula")
+			if m.actions.StartTask != nil {
+				return m, m.startTask(TaskRequest{
+					Kind:           TaskMigrate,
+					Title:          "Migrate " + c.migrateOld + " -> " + c.migrateNew,
+					OldPkg:         c.migrateOld,
+					Replacement:    c.migrateNew,
+					PkgKind:        kind,
+					TargetRunStart: m.activeTaskRunStart(),
+				})
+			}
 			if m.actions.BuildMigrateExec == nil {
 				return m, m.setToast("Migrate action unavailable in this mode", true)
 			}
-			execCmd, res := m.actions.BuildMigrateExec(c.migrateOld, c.migrateNew, fallbackStr(c.pkgKind, "formula"))
+			execCmd, res := m.actions.BuildMigrateExec(c.migrateOld, c.migrateNew, kind)
 			return m, tea.Exec(execCmd, func(err error) tea.Msg {
 				if err != nil && res.Err == nil {
 					res.Err = err
@@ -414,7 +462,18 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return migrateDoneMsg{res: res}
 			})
 		case confirmRollback:
-			if m.actions.BuildRollbackExec == nil || c.rollbackRec == nil {
+			if c.rollbackRec == nil {
+				return m, m.setToast("Rollback action unavailable in this mode", true)
+			}
+			if m.actions.StartTask != nil {
+				return m, m.startTask(TaskRequest{
+					Kind:           TaskRollback,
+					Title:          "Rollback " + c.rollbackRec.Name,
+					RollbackRec:    c.rollbackRec,
+					TargetRunStart: m.activeTaskRunStart(),
+				})
+			}
+			if m.actions.BuildRollbackExec == nil {
 				return m, m.setToast("Rollback action unavailable in this mode", true)
 			}
 			execCmd, res := m.actions.BuildRollbackExec(c.rollbackRec)
@@ -423,6 +482,20 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					res.Err = err
 				}
 				return rollbackDoneMsg{res: res}
+			})
+		case confirmUnpin:
+			if len(c.unpinTargets) == 0 {
+				return m, m.setToast("No pinned formulae to unpin", true)
+			}
+			if m.actions.StartTask == nil {
+				return m, m.setToast("Run 'brew unpin "+strings.Join(c.unpinTargets, " ")+"' from your shell", false)
+			}
+			return m, m.startTask(TaskRequest{
+				Kind:           TaskUnpin,
+				Title:          "Unpin " + strings.Join(c.unpinTargets, ", "),
+				UnpinTokens:    append([]string(nil), c.unpinTargets...),
+				StepIDs:        append([]string(nil), c.stepIDs...),
+				TargetRunStart: m.activeTaskRunStart(),
 			})
 		case confirmPin:
 			if m.actions.PinItem == nil {
@@ -446,4 +519,352 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+func (m ReportModel) activeTaskRunStart() time.Time {
+	if m.viewingLatest && m.rec != nil && !m.rec.Start.IsZero() {
+		return m.rec.Start
+	}
+	if len(m.histRuns) > 0 && m.histRuns[0] != nil && !m.histRuns[0].Start.IsZero() {
+		return m.histRuns[0].Start
+	}
+	if m.rec != nil {
+		return m.rec.Start
+	}
+	return time.Time{}
+}
+
+func (m *ReportModel) startTask(req TaskRequest) tea.Cmd {
+	if m.actions.StartTask == nil {
+		return m.setToast("Action unavailable in this mode", true)
+	}
+	if req.TargetRunStart.IsZero() {
+		req.TargetRunStart = m.activeTaskRunStart()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	handle, err := m.actions.StartTask(ctx, req)
+	if err != nil || handle == nil {
+		cancel()
+		msg := "Failed to start task"
+		if err != nil {
+			msg = "Failed to start task: " + err.Error()
+		}
+		return m.setToast(msg, true)
+	}
+	m.taskSeq++
+	m.taskModal = newTaskModalState(m.taskSeq, req, handle, cancel)
+	return tea.Batch(
+		waitTaskEventCmd(m.taskModal.id, handle.Events),
+		taskSpinTickCmd(m.taskModal.id),
+	)
+}
+
+func (m ReportModel) handleTaskModalUpdate(msg tea.Msg) (ReportModel, tea.Cmd, bool) {
+	switch msg := msg.(type) {
+	case taskSpinTickMsg:
+		if m.taskModal != nil && msg.taskID == m.taskModal.id && m.taskModal.done == nil {
+			m.taskModal.spinFrame++
+			return m, taskSpinTickCmd(m.taskModal.id), true
+		}
+		return m, nil, true
+
+	case taskEventMsg:
+		if m.taskModal == nil || msg.taskID != m.taskModal.id {
+			return m, nil, true
+		}
+		m.taskModal.applyEvent(msg.ev, msg.closed, m.theme.IsASCII())
+		var cmds []tea.Cmd
+		if m.taskModal.done != nil && !m.taskModal.reconciled {
+			m.taskModal.reconciled = true
+			if rcmd := m.reconcileTaskOutcome(m.taskModal.req, m.taskModal.done); rcmd != nil {
+				cmds = append(cmds, rcmd)
+			}
+		}
+		if m.taskModal.done == nil && !msg.closed && m.taskModal.handle != nil {
+			cmds = append(cmds, waitTaskEventCmd(m.taskModal.id, m.taskModal.handle.Events))
+		}
+		return m, tea.Batch(cmds...), true
+
+	case tea.KeyMsg:
+		if m.taskModal == nil {
+			return m, nil, false
+		}
+		act, arg := m.taskModal.handleKey(msg, m.frameHeight())
+		return m.applyTaskModalActionWithCmd(act, arg)
+
+	case tea.MouseMsg:
+		if m.taskModal == nil {
+			return m, nil, false
+		}
+		act, arg := m.taskModal.handleMouse(msg, m.theme, ShellWidth(m.width), m.frameHeight(), ShellMarginCols(m.width))
+		return m.applyTaskModalActionWithCmd(act, arg)
+	}
+	return m, nil, false
+}
+
+func (m ReportModel) applyTaskModalActionWithCmd(act taskModalAction, arg string) (ReportModel, tea.Cmd, bool) {
+	switch act {
+	case taskActionClose:
+		if m.taskModal != nil {
+			m.taskModal.clearSecrets()
+			m.taskModal.releaseCtx()
+			m.taskModal = nil
+		}
+		return m, nil, true
+	case taskActionRetry:
+		if m.taskModal == nil {
+			return m, nil, true
+		}
+		req := m.taskModal.req
+		m.taskModal.clearSecrets()
+		m.taskModal.releaseCtx()
+		m.taskModal = nil
+		return m, m.startTask(req), true
+	case taskActionRetryStep:
+		if m.taskModal != nil {
+			m.taskModal.clearSecrets()
+			m.taskModal.releaseCtx()
+			m.taskModal = nil
+		}
+		return m, m.execRetryCmd([]string{arg}), true
+	case taskActionCopyError:
+		return m, copyToClipboardCmd(arg, "✔ Copied error details to clipboard"), true
+	default:
+		return m, nil, true
+	}
+}
+
+func (m *ReportModel) findTargetRunRecord(targetStart time.Time) *state.RunRecord {
+	if targetStart.IsZero() {
+		return m.rec
+	}
+	if m.rec != nil && m.rec.Start.Equal(targetStart) {
+		return m.rec
+	}
+	for _, r := range m.histRuns {
+		if r != nil && r.Start.Equal(targetStart) {
+			return r
+		}
+	}
+	return nil
+}
+
+func (m *ReportModel) reconcileTaskOutcome(req TaskRequest, out *TaskOutcome) tea.Cmd {
+	if out == nil {
+		return nil
+	}
+	targetRec := m.findTargetRunRecord(req.TargetRunStart)
+	isViewed := targetRec != nil && targetRec == m.rec
+	persistTarget := false
+
+	switch out.Kind {
+	case TaskRetry:
+		if out.Retry != nil && len(out.Retry.Records) > 0 && targetRec != nil {
+			patchRunRecordForRetry(targetRec, out.Retry.Records)
+			if isViewed {
+				if m.logsByStep == nil {
+					m.logsByStep = make(map[string][]string)
+				}
+				for _, nr := range out.Retry.Records {
+					if len(nr.LogLines) > 0 {
+						m.logsByStep[nr.ID] = append([]string(nil), nr.LogLines...)
+					}
+				}
+				m.rebuildAllLogsFromSteps()
+			}
+			persistTarget = true
+		}
+
+	case TaskUpgrade:
+		if out.Deferred != nil && out.Deferred.Err == nil {
+			if targetRec != nil {
+				markPackageResolvedOnRecord(targetRec, out.Deferred.Kind, out.Deferred.Cask)
+				persistTarget = true
+			}
+			if isViewed {
+				m.markPackageResolved(out.Deferred.Kind, out.Deferred.Cask, "")
+			}
+		}
+		if out.BatchCached != nil && len(out.BatchCached.Upgraded) > 0 {
+			for _, pkg := range out.BatchCached.Upgraded {
+				if targetRec != nil {
+					markPackageResolvedOnRecord(targetRec, pkg.Kind, pkg.Name)
+					persistTarget = true
+				}
+				if isViewed {
+					m.markPackageResolved(pkg.Kind, pkg.Name, "")
+				}
+			}
+		}
+
+	case TaskMigrate:
+		if out.Migrate != nil && out.Migrate.Err == nil {
+			if targetRec != nil {
+				markPackageResolvedOnRecord(targetRec, out.Migrate.Kind, out.Migrate.OldPkg)
+				persistTarget = true
+			}
+			if isViewed {
+				m.markPackageResolved(out.Migrate.Kind, out.Migrate.OldPkg, out.Migrate.Replacement)
+			}
+		}
+
+	case TaskAdopt:
+		if out.Adopt != nil {
+			res := out.Adopt
+			if res.RunningApps != nil {
+				m.appsRunning = res.RunningApps
+			}
+			ao := res.Outcome
+			if ao.Cask == "" {
+				ao.Cask = res.Cask
+			}
+			if ao.AppName == "" {
+				ao.AppName = res.AppName
+			}
+			if ao.Status == "" {
+				if res.Err == nil {
+					ao.Status = AdoptStatusAdopted
+				} else {
+					ao.Status = AdoptStatusFailed
+				}
+			}
+			if ao.Status == AdoptStatusAdopted {
+				if targetRec != nil {
+					markCaskAdoptedOnRecord(targetRec, ao.Cask)
+					persistTarget = true
+				}
+				if isViewed {
+					m.applyAdoptOutcome(ao, false, res.RunningApps == nil)
+				} else {
+					m.markAdoptedBookkeeping(ao.Cask)
+				}
+			} else {
+				m.applyAdoptOutcome(ao, false, res.RunningApps == nil)
+			}
+		}
+		if out.BatchAdopt != nil {
+			ba := out.BatchAdopt
+			if ba.RunningApps != nil {
+				m.appsRunning = ba.RunningApps
+			}
+			outcomes := ba.Outcomes
+			if len(outcomes) == 0 {
+				for _, ck := range ba.Adopted {
+					outcomes = append(outcomes, AdoptOutcome{Cask: ck, AppName: m.appNameForCask(ck), Status: AdoptStatusAdopted})
+				}
+			}
+			for _, o := range outcomes {
+				if o.Status == AdoptStatusAdopted {
+					if targetRec != nil {
+						markCaskAdoptedOnRecord(targetRec, o.Cask)
+						persistTarget = true
+					}
+					if isViewed {
+						m.applyAdoptOutcome(o, true, ba.RunningApps == nil)
+					} else {
+						m.markAdoptedBookkeeping(o.Cask)
+					}
+				} else {
+					m.applyAdoptOutcome(o, true, ba.RunningApps == nil)
+				}
+			}
+		}
+	}
+
+	if persistTarget && m.actions.PersistRun != nil && targetRec != nil {
+		m.actions.PersistRun(targetRec)
+	}
+	return m.reconcilePostExecCmd()
+}
+
+func (m *ReportModel) markAdoptedBookkeeping(cask string) {
+	if cask == "" {
+		return
+	}
+	if m.appsAdopted == nil {
+		m.appsAdopted = make(map[string]bool)
+	}
+	m.appsAdopted[cask] = true
+	delete(m.appsSelected, cask)
+	delete(m.appsOutcomes, cask)
+}
+
+func patchRunRecordForRetry(rec *state.RunRecord, records []state.StepRecord) {
+	byID := make(map[string]state.StepRecord, len(records))
+	for _, nr := range records {
+		byID[nr.ID] = nr
+	}
+	for i, old := range rec.Steps {
+		if nr, ok := byID[old.ID]; ok {
+			nr.Index = old.Index
+			nr.Lane = old.Lane
+			rec.Steps[i] = nr
+		}
+	}
+	rec.Warnings = []string{}
+	rec.Failures = []string{}
+	rec.TotalChanges = 0
+	for _, st := range rec.Steps {
+		rec.TotalChanges += len(st.Changes)
+		for _, p := range st.Problems {
+			if p.Severity == state.StatusFail {
+				rec.Failures = append(rec.Failures, p.Message)
+			} else if p.Severity == state.StatusWarn {
+				rec.Warnings = append(rec.Warnings, p.Message)
+			}
+		}
+	}
+	switch {
+	case len(rec.Failures) > 0:
+		rec.Result = "failed"
+	case len(rec.Warnings) > 0:
+		rec.Result = "warnings"
+	default:
+		rec.Result = "ok"
+	}
+}
+
+func markPackageResolvedOnRecord(rec *state.RunRecord, kind, pkg string) {
+	if rec == nil || pkg == "" || (kind != "formula" && kind != "cask") {
+		return
+	}
+	matches := func(name string) bool {
+		if strings.EqualFold(name, pkg) {
+			return true
+		}
+		return kind == "formula" && (!strings.Contains(name, "/") || !strings.Contains(pkg, "/")) &&
+			triage.NormalizeFormulaKey(name) == triage.NormalizeFormulaKey(pkg)
+	}
+	for si := range rec.Steps {
+		step := &rec.Steps[si]
+		var kept []state.DeferredCask
+		for _, dc := range step.DeferredCasks {
+			if dc.EffectiveKind() != kind || !matches(dc.Cask) {
+				kept = append(kept, dc)
+			}
+		}
+		step.DeferredCasks = kept
+		if kind == "formula" {
+			for vi := range step.FormulaVulns {
+				if matches(step.FormulaVulns[vi].Formula) {
+					step.FormulaVulns[vi].ResolvedInRun = true
+				}
+			}
+		}
+	}
+}
+
+func markCaskAdoptedOnRecord(rec *state.RunRecord, cask string) {
+	if rec == nil || cask == "" {
+		return
+	}
+	for si := range rec.Steps {
+		var kept []state.SparkleUpdate
+		for _, sp := range rec.Steps[si].SparkleUpdates {
+			if sp.HomebrewCask != cask {
+				kept = append(kept, sp)
+			}
+		}
+		rec.Steps[si].SparkleUpdates = kept
+	}
 }

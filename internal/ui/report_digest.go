@@ -3,7 +3,9 @@ package ui
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -74,6 +76,8 @@ type AttentionItem struct {
 	HasKEV                bool               // actively exploited vulnerability (CISA KEV)
 	HasHighCVE            bool               // unresolved HIGH/CRITICAL formula CVE or macOS CVE set
 	Pinned                bool               // vulnerable formula is pinned by user
+	Quarantined           bool               // version quarantined after rollback/failure
+	UnpinTargets          []string           // validated tokens from Homebrew `brew unpin ...` guidance
 	AdvisoryOnly          bool               // macOS SOFA KEV surfaced when softwareupdate hid the update (MDM)
 	Snoozed               bool
 	SnoozeNote            string
@@ -105,7 +109,7 @@ func (it AttentionItem) canDirectUpgrade() bool {
 }
 
 func (it AttentionItem) cachedReady() bool {
-	return it.Kind == AttnDeferred && it.Cached && !it.Snoozed && it.canDirectUpgrade()
+	return it.Kind == AttnDeferred && it.Cached && !it.Snoozed && !it.Quarantined && it.canDirectUpgrade()
 }
 
 type HealthRow struct {
@@ -566,7 +570,7 @@ func appendMacOSAttention(dst []AttentionItem, st state.StepRecord, nextID func(
 			HasKEV:                len(u.ActivelyExploitedCVEs) > 0,
 			HasHighCVE:            u.CVECount > 0,
 			AdvisoryURL:           u.AdvisoryURL,
-			ReleaseDate:           u.ReleaseDate,
+			ReleaseDate:           state.NormalizeISODate(u.ReleaseDate),
 			FixCommands:           fixCmds,
 		})
 	}
@@ -669,6 +673,7 @@ func appendDeferredAttention(dst []AttentionItem, st state.StepRecord, nextID fu
 			NewVer:           dc.New,
 			Blocked:          blocked,
 			Cached:           dc.Cached && !blocked,
+			Quarantined:      slices.Contains(dc.RiskTags, state.TagQuarantined),
 			NeedsSudo:        dc.NeedsSudo,
 			RiskTier:         dc.RiskTier,
 			RiskTags:         dc.RiskTags,
@@ -696,6 +701,17 @@ func appendStepDiagnosticAttention(secFails, fails, warns []AttentionItem, st st
 		return secFails, fails, warns
 	}
 	fixes := collectFixes(st)
+	unpinTargets := ParseBrewUnpinTargets(st.LogLines)
+	hasExplicitUnpin := false
+	if len(unpinTargets) > 0 {
+		for _, p := range st.Problems {
+			if strings.Contains(strings.ToLower(p.Message), "unpin") {
+				hasExplicitUnpin = true
+				break
+			}
+		}
+	}
+	unpinAttached := false
 	for _, p := range st.Problems {
 		low := strings.ToLower(p.Message)
 		if p.Severity == state.StatusWarn && len(st.DeferredCasks) > 0 && strings.Contains(low, "deferred") {
@@ -715,6 +731,15 @@ func appendStepDiagnosticAttention(secFails, fails, warns []AttentionItem, st st
 				cleanMsg = strings.TrimSpace(cleanMsg[len(pfx):])
 			}
 		}
+		itemFixes := fixes
+		var itemUnpin []string
+		if len(unpinTargets) > 0 && ((hasExplicitUnpin && strings.Contains(low, "unpin")) || (!hasExplicitUnpin && !unpinAttached && p.Severity == state.StatusFail)) {
+			itemUnpin = append([]string(nil), unpinTargets...)
+			unpinAttached = true
+			if len(itemFixes) == 0 {
+				itemFixes = []string{"brew unpin " + strings.Join(itemUnpin, " ")}
+			}
+		}
 		item := AttentionItem{
 			ID:             nextID(string(p.Severity)),
 			Severity:       p.Severity,
@@ -726,7 +751,8 @@ func appendStepDiagnosticAttention(secFails, fails, warns []AttentionItem, st st
 			TeamIDMismatch: teamMismatch,
 			AutoRolledBack: rolledBack,
 			ErrorTag:       errTag,
-			FixCommands:    fixes,
+			UnpinTargets:   itemUnpin,
+			FixCommands:    itemFixes,
 		}
 		if teamMismatch {
 			item.Kind = AttnFail
@@ -741,6 +767,42 @@ func appendStepDiagnosticAttention(secFails, fails, warns []AttentionItem, st st
 		}
 	}
 	return secFails, fails, warns
+}
+
+// ParseBrewUnpinTargets extracts validated Homebrew formula tokens from full step log lines
+// matching Homebrew's "You must `brew unpin <tok1> [tok2...]`" diagnostic. Requires a closing
+// backtick (rejecting truncated problem summaries) and fails closed if any token is invalid.
+func ParseBrewUnpinTargets(lines []string) []string {
+	const marker = "you must `brew unpin "
+	var out []string
+	seen := make(map[string]bool)
+	for _, line := range lines {
+		idx := strings.Index(strings.ToLower(line), marker)
+		if idx < 0 {
+			continue
+		}
+		rest := line[idx+len(marker):]
+		closeIdx := strings.IndexByte(rest, '`')
+		if closeIdx <= 0 {
+			continue
+		}
+		fields := strings.Fields(rest[:closeIdx])
+		if len(fields) == 0 {
+			return nil
+		}
+		for _, tok := range fields {
+			if !state.IsValidBrewToken(tok) {
+				return nil
+			}
+		}
+		for _, tok := range fields {
+			if !seen[tok] {
+				seen[tok] = true
+				out = append(out, tok)
+			}
+		}
+	}
+	return out
 }
 
 func isNetworkProblem(p state.Problem) bool {
@@ -832,6 +894,8 @@ func extractProblemPackageToken(msg string) string {
 	return ""
 }
 
+const maxStepLogReadBytes = 4 << 20 // 4 MiB cap on saved run log reads
+
 // LoadStepLogsFromFile lazily parses `[stepID] <line>` entries from a saved run log
 // so Tab 5 (Logs) works identically on historical `macup report` / `macup --last` sessions.
 func LoadStepLogsFromFile(logPath string) (all []string, byStep map[string][]string) {
@@ -845,13 +909,16 @@ func LoadStepLogsFromFile(logPath string) (all []string, byStep map[string][]str
 	}
 	defer f.Close()
 
-	sc := bufio.NewScanner(f)
+	lr := &io.LimitedReader{R: f, N: maxStepLogReadBytes}
+	sc := bufio.NewScanner(lr)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	hitCard := false
 	for sc.Scan() {
 		line := sc.Text()
 		// Stop before the appended static ASCII report card at the bottom of the log.
 		trimL := strings.TrimLeft(line, " ")
 		if strings.HasPrefix(trimL, "+- macup ") || strings.HasPrefix(trimL, "+--") || strings.HasPrefix(trimL, "╭") {
+			hitCard = true
 			break
 		}
 		all = append(all, line)
@@ -860,6 +927,12 @@ func LoadStepLogsFromFile(logPath string) (all []string, byStep map[string][]str
 				stepID := line[1:closeIdx]
 				byStep[stepID] = append(byStep[stepID], line[closeIdx+2:])
 			}
+		}
+	}
+	if !hitCard && lr.N == 0 {
+		var probe [1]byte
+		if n, _ := f.Read(probe[:]); n > 0 {
+			all = append(all, "[macup] ... log truncated at 4 MiB cap (open : -> open-pager for full file)")
 		}
 	}
 	return all, byStep

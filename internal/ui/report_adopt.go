@@ -343,6 +343,17 @@ func (m ReportModel) dispatchAdoptConfirm(c confirmState, opts adoptExecOpts) (R
 }
 
 func (m *ReportModel) execSingleAdoptCmd(appName, cask, appPath string, force, quitOpen bool) tea.Cmd {
+	if m.actions.StartTask != nil {
+		lbl := fallbackStr(appName, cask)
+		return m.startTask(TaskRequest{
+			Kind:           TaskAdopt,
+			Title:          "Adopt " + lbl,
+			Targets:        []AdoptTarget{{AppName: appName, Cask: cask, Path: appPath}},
+			Force:          force,
+			QuitOpen:       quitOpen,
+			TargetRunStart: m.activeTaskRunStart(),
+		})
+	}
 	if m.actions.BuildAdoptExec == nil {
 		return m.setToast("Adopt action unavailable in this mode", true)
 	}
@@ -356,6 +367,16 @@ func (m *ReportModel) execSingleAdoptCmd(appName, cask, appPath string, force, q
 }
 
 func (m *ReportModel) execBatchAdoptCmd(targets []AdoptTarget, forceAll, quitOpen bool) tea.Cmd {
+	if m.actions.StartTask != nil {
+		return m.startTask(TaskRequest{
+			Kind:           TaskAdopt,
+			Title:          "Approve " + pluralStr(len(targets), "app", "apps"),
+			Targets:        append([]AdoptTarget(nil), targets...),
+			Force:          forceAll,
+			QuitOpen:       quitOpen,
+			TargetRunStart: m.activeTaskRunStart(),
+		})
+	}
 	if m.actions.BuildBatchAdoptExec == nil {
 		return m.setToast("Batch adopt action unavailable in this mode", true)
 	}

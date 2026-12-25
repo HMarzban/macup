@@ -82,6 +82,7 @@ type ReportModel struct {
 	rollbackFilter string
 	arcade         ArcadeGame
 	notes          notesModalState
+	providersOv    ProvidersOverlay
 	brandClicks    int
 	lastBrandTap   time.Time
 	quitting       bool
@@ -92,6 +93,8 @@ type ReportModel struct {
 	toastWarn bool
 	toastSeq  int
 	confirm   confirmState
+	taskModal *taskModalState
+	taskSeq   int
 	searching bool
 	searchIn  textinput.Model
 	query     string
@@ -148,6 +151,7 @@ type ReportModel struct {
 	histCursor   int
 	histScroll   int
 	histDiffMode bool
+	histDiff     HistoryDiffView
 }
 
 func NewReportModel(rec *state.RunRecord, theme Theme, width, height int, actions ReportActions) ReportModel {
@@ -244,7 +248,11 @@ func NewReportModel(rec *state.RunRecord, theme Theme, width, height int, action
 			m.appsRunning = running
 		}
 	}
+	m.hydrateAttentionQuarantine()
 	m.rebuildChangeRows()
+	if len(m.chgRows) > 1 && m.chgRows[0].isGroup && !m.chgRows[1].isGroup {
+		m.chgCursor = 1
+	}
 	return m
 }
 
@@ -315,23 +323,92 @@ func (m *ReportModel) launchArcade() tea.Cmd {
 	return m.arcade.tickCmd()
 }
 
-// reconcilePostExec reloads rules.json, refreshes Autopilot & Rollback snapshots, and
-// recomputes the digest after any external exec completes so on-disk mutations (such as
-// rollback auto-snoozes or quarantine clears) are never clobbered by stale in-memory state.
+// reconcilePostExec reloads rules.json, refreshes Rollback snapshots (re-anchoring cursor
+// by ID), and recomputes the digest. Use reconcilePostExecCmd when returning a tea.Cmd so
+// Autopilot.Refresh runs asynchronously off Update().
 func (m *ReportModel) reconcilePostExec() {
 	if m.actions.LoadRules != nil {
 		if rs := m.actions.LoadRules(); rs != nil {
 			m.rules = rs
 		}
 	}
-	if m.actions.Autopilot.Refresh != nil {
-		snap := m.actions.Autopilot.Refresh()
-		m.autopilotSnap = &snap
-	}
 	if m.actions.LoadRollbacks != nil && (m.overlay == overlayRollback || len(m.rollbackList) > 0) {
-		m.rollbackList, m.rollbackQuar = m.actions.LoadRollbacks()
+		m.reloadRollbacksReanchored()
 	}
 	m.refreshDigestPreserveResolved()
+}
+
+func (m *ReportModel) reloadRollbacksReanchored() {
+	if m.actions.LoadRollbacks == nil {
+		return
+	}
+	var anchorID string
+	if old := m.filteredRollbacks(); m.rollbackCur >= 0 && m.rollbackCur < len(old) && old[m.rollbackCur] != nil {
+		anchorID = old[m.rollbackCur].ID
+	}
+	m.rollbackList, m.rollbackQuar = m.actions.LoadRollbacks()
+	recs := m.filteredRollbacks()
+	if anchorID != "" {
+		for i, r := range recs {
+			if r != nil && r.ID == anchorID {
+				m.rollbackCur = i
+				return
+			}
+		}
+	}
+	if m.rollbackCur >= len(recs) {
+		m.rollbackCur = maxInt(0, len(recs)-1)
+	}
+}
+
+func (m *ReportModel) rebuildAllLogsFromSteps() {
+	if m.rec == nil {
+		return
+	}
+	var all []string
+	for _, st := range m.rec.Steps {
+		lines := m.logsByStep[st.ID]
+		if len(lines) == 0 && len(st.LogLines) > 0 {
+			lines = st.LogLines
+		}
+		for _, ln := range lines {
+			all = append(all, "["+st.ID+"] "+ln)
+		}
+	}
+	m.allLogs = all
+	m.recomputeLogMatches()
+}
+
+// reconcilePostExecCmd reloads rules & rollback snapshots synchronously (re-anchoring
+// rollbackCur by ID), refreshes digest preserving resolved flags, and runs Autopilot.Refresh
+// asynchronously via tea.Cmd to avoid stalling Update().
+func (m *ReportModel) reconcilePostExecCmd() tea.Cmd {
+	m.reconcilePostExec()
+	if m.actions.Autopilot.Refresh != nil {
+		refreshFn := m.actions.Autopilot.Refresh
+		return func() tea.Msg {
+			return autopilotRefreshedMsg{snap: refreshFn()}
+		}
+	}
+	return nil
+}
+
+func (m *ReportModel) hydrateAttentionQuarantine() {
+	qState := m.quarantineState()
+	if qState == nil {
+		return
+	}
+	changed := false
+	for i := range m.digest.AttentionItems {
+		it := &m.digest.AttentionItems[i]
+		if !it.Quarantined && it.isQuarantinedWith(qState) {
+			it.Quarantined = true
+			changed = true
+		}
+	}
+	if changed {
+		m.recomputeUnresolved()
+	}
 }
 
 func (m *ReportModel) refreshDigestPreserveResolved() {
@@ -343,12 +420,16 @@ func (m *ReportModel) refreshDigestPreserveResolved() {
 		}
 	}
 	m.digest = DigestRunWithRules(m.rec, m.rules, time.Now())
+	qState := m.quarantineState()
 	for i := range m.digest.AttentionItems {
 		it := &m.digest.AttentionItems[i]
 		key := it.StepID + "\x00" + it.AppName + "\x00" + it.Title
 		if note, ok := resolved[key]; ok {
 			it.Resolved = true
 			it.ResolvedNote = note
+		}
+		if !it.Quarantined && it.isQuarantinedWith(qState) {
+			it.Quarantined = true
 		}
 	}
 	m.recomputeUnresolved()
@@ -470,7 +551,27 @@ func (m *ReportModel) setToastFor(text string, warn bool, d time.Duration) tea.C
 }
 
 func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.taskModal != nil {
+		switch msg.(type) {
+		case taskEventMsg, taskSpinTickMsg, tea.KeyMsg, tea.MouseMsg:
+			mod, cmd, _ := m.handleTaskModalUpdate(msg)
+			return mod, cmd
+		}
+	}
 	switch msg := msg.(type) {
+	case taskEventMsg, taskSpinTickMsg:
+		return m, nil
+
+	case autopilotRefreshedMsg:
+		cp := msg.snap
+		m.autopilotSnap = &cp
+		if m.overlay == overlayAutopilot {
+			apSnap := msg.snap
+			apSnap.Rules = m.ensureRules()
+			m.autopilotMod.snap = apSnap
+		}
+		return m, nil
+
 	case tea.WindowSizeMsg:
 		oldWidth := m.width
 		m.width = msg.Width
@@ -541,6 +642,14 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.histRuns = msg.runs
 		return m, nil
 
+	case SnapshotDiffLoadedMsg:
+		m.histDiff.ApplySnapshotLoaded(msg)
+		return m, nil
+
+	case ProvidersLoadedMsg:
+		m.providersOv.SetRows(msg.Rows)
+		return m, nil
+
 	case doctorLoadedMsg:
 		m.doctorLoading = false
 		m.doctorRep = msg.report
@@ -551,42 +660,17 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if len(msg.res.Records) > 0 {
-			byID := make(map[string]state.StepRecord)
+			patchRunRecordForRetry(m.rec, msg.res.Records)
+			if m.logsByStep == nil {
+				m.logsByStep = make(map[string][]string)
+			}
 			for _, nr := range msg.res.Records {
-				byID[nr.ID] = nr
-			}
-			for i, old := range m.rec.Steps {
-				if nr, ok := byID[old.ID]; ok {
-					nr.Index = old.Index
-					nr.Lane = old.Lane
-					m.rec.Steps[i] = nr
-					if len(nr.LogLines) > 0 {
-						m.logsByStep[nr.ID] = append([]string(nil), nr.LogLines...)
-					}
+				if len(nr.LogLines) > 0 {
+					m.logsByStep[nr.ID] = append([]string(nil), nr.LogLines...)
 				}
 			}
-			m.rec.Warnings = []string{}
-			m.rec.Failures = []string{}
-			m.rec.TotalChanges = 0
-			for _, st := range m.rec.Steps {
-				m.rec.TotalChanges += len(st.Changes)
-				for _, p := range st.Problems {
-					if p.Severity == state.StatusFail {
-						m.rec.Failures = append(m.rec.Failures, p.Message)
-					} else if p.Severity == state.StatusWarn {
-						m.rec.Warnings = append(m.rec.Warnings, p.Message)
-					}
-				}
-			}
-			switch {
-			case len(m.rec.Failures) > 0:
-				m.rec.Result = "failed"
-			case len(m.rec.Warnings) > 0:
-				m.rec.Result = "warnings"
-			default:
-				m.rec.Result = "ok"
-			}
-			m.reconcilePostExec()
+			m.rebuildAllLogsFromSteps()
+			recCmd := m.reconcilePostExecCmd()
 			if m.actions.PersistRun != nil && m.rec != nil {
 				m.actions.PersistRun(m.rec)
 			}
@@ -599,11 +683,11 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if len(msg.res.Records) == 1 {
 				nr := msg.res.Records[0]
 				if nr.Status == state.StatusOK {
-					return m, m.setToast(fmt.Sprintf("✔ %s %s%s — ok (%s)", pastVerb, nr.ShortName, dryTag, FormatDur(nr.DurationSec)), false)
+					return m, tea.Batch(recCmd, m.setToast(fmt.Sprintf("✔ %s %s%s — ok (%s)", pastVerb, nr.ShortName, dryTag, FormatDur(nr.DurationSec)), false))
 				}
-				return m, m.setToast(fmt.Sprintf("! %s %s%s — %s (%s)", pastVerb, nr.ShortName, dryTag, nr.Status, nr.Summary), true)
+				return m, tea.Batch(recCmd, m.setToast(fmt.Sprintf("! %s %s%s — %s (%s)", pastVerb, nr.ShortName, dryTag, nr.Status, nr.Summary), true))
 			}
-			return m, m.setToast(fmt.Sprintf("✔ %s %d steps%s", pastVerb, len(msg.res.Records), dryTag), false)
+			return m, tea.Batch(recCmd, m.setToast(fmt.Sprintf("✔ %s %d steps%s", pastVerb, len(msg.res.Records), dryTag), false))
 		}
 		if msg.res.Err != nil {
 			return m, m.setToast("Retry failed: "+msg.res.Err.Error(), true)
@@ -616,7 +700,7 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.res.Err == nil {
 			m.markPackageResolved(msg.res.Kind, msg.res.Cask, "")
-			m.reconcilePostExec()
+			recCmd := m.reconcilePostExecCmd()
 			if m.actions.PersistRun != nil && m.rec != nil {
 				m.actions.PersistRun(m.rec)
 			}
@@ -628,10 +712,10 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.res.Kind == "formula" {
 				kindLbl = "formula"
 			}
-			return m, m.setToast("✔ Upgraded "+kindLbl+" "+lbl, false)
+			return m, tea.Batch(recCmd, m.setToast("✔ Upgraded "+kindLbl+" "+lbl, false))
 		}
-		m.reconcilePostExec()
-		return m, m.setToast("Upgrade failed for "+msg.res.Cask+": "+msg.res.Err.Error(), true)
+		recCmd := m.reconcilePostExecCmd()
+		return m, tea.Batch(recCmd, m.setToast("Upgrade failed for "+msg.res.Cask+": "+msg.res.Err.Error(), true))
 
 	case batchCachedDoneMsg:
 		if msg.res == nil {
@@ -640,20 +724,20 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for _, pkg := range msg.res.Upgraded {
 			m.markPackageResolved(pkg.Kind, pkg.Name, "")
 		}
-		m.reconcilePostExec()
+		recCmd := m.reconcilePostExecCmd()
 		if len(msg.res.Upgraded) > 0 && m.actions.PersistRun != nil && m.rec != nil {
 			m.actions.PersistRun(m.rec)
 		}
 		if len(msg.res.Upgraded) > 0 && len(msg.res.Failed) == 0 {
-			return m, m.setToast(fmt.Sprintf("✔ Applied %d cached updates", len(msg.res.Upgraded)), false)
+			return m, tea.Batch(recCmd, m.setToast(fmt.Sprintf("✔ Applied %d cached updates", len(msg.res.Upgraded)), false))
 		}
 		if len(msg.res.Upgraded) > 0 {
-			return m, m.setToast(fmt.Sprintf("Applied %d; %d failed (%s)", len(msg.res.Upgraded), len(msg.res.Failed), strings.Join(msg.res.Failed, ", ")), true)
+			return m, tea.Batch(recCmd, m.setToast(fmt.Sprintf("Applied %d; %d failed (%s)", len(msg.res.Upgraded), len(msg.res.Failed), strings.Join(msg.res.Failed, ", ")), true))
 		}
 		if msg.res.Err != nil {
-			return m, m.setToast("Batch apply failed: "+msg.res.Err.Error(), true)
+			return m, tea.Batch(recCmd, m.setToast("Batch apply failed: "+msg.res.Err.Error(), true))
 		}
-		return m, m.setToast("No cached updates were applied", true)
+		return m, tea.Batch(recCmd, m.setToast("No cached updates were applied", true))
 
 	case migrateDoneMsg:
 		if msg.res == nil {
@@ -661,27 +745,27 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.res.Err == nil {
 			m.markPackageResolved(msg.res.Kind, msg.res.OldPkg, msg.res.Replacement)
-			m.reconcilePostExec()
+			recCmd := m.reconcilePostExecCmd()
 			if m.actions.PersistRun != nil && m.rec != nil {
 				m.actions.PersistRun(m.rec)
 			}
-			return m, m.setToast(fmt.Sprintf("✔ Migrated %s -> %s", msg.res.OldPkg, msg.res.Replacement), false)
+			return m, tea.Batch(recCmd, m.setToast(fmt.Sprintf("✔ Migrated %s -> %s", msg.res.OldPkg, msg.res.Replacement), false))
 		}
-		m.reconcilePostExec()
-		return m, m.setToast("Migration failed: "+msg.res.Err.Error(), true)
+		recCmd := m.reconcilePostExecCmd()
+		return m, tea.Batch(recCmd, m.setToast("Migration failed: "+msg.res.Err.Error(), true))
 
 	case rollbackDoneMsg:
 		if msg.res == nil {
 			return m, nil
 		}
-		m.reconcilePostExec()
+		recCmd := m.reconcilePostExecCmd()
 		if msg.res.Err == nil && msg.res.Record != nil {
-			return m, m.setToast(fmt.Sprintf("✔ Rolled back %s to %s", msg.res.Record.Name, msg.res.Record.OldVer), false)
+			return m, tea.Batch(recCmd, m.setToast(fmt.Sprintf("✔ Rolled back %s to %s", msg.res.Record.Name, msg.res.Record.OldVer), false))
 		}
 		if msg.res.Err != nil {
-			return m, m.setToast("Rollback failed: "+msg.res.Err.Error(), true)
+			return m, tea.Batch(recCmd, m.setToast("Rollback failed: "+msg.res.Err.Error(), true))
 		}
-		return m, nil
+		return m, recCmd
 
 	case pinDoneMsg:
 		if msg.err != nil {

@@ -3,6 +3,9 @@ package ui
 import (
 	"fmt"
 	"strings"
+
+	"github.com/HMarzban/macup/internal/state"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // AttentionAction describes one user-facing action available (or explicitly blocked)
@@ -13,7 +16,7 @@ import (
 // 4. Wide right-pane Quick Actions
 // 5. Bottom bar footer hints
 type AttentionAction struct {
-	Key         string // "b", "m", "u", "a", "r", "o", "n", "z", "t", "p", "y", "l"
+	Key         string // "b", "f", "m", "u", "a", "r", "o", "n", "z", "t", "p", "y", "l"
 	FooterLabel string // concise footer / narrow hint label
 	DetailLabel string // descriptive wide right-pane label
 	Primary     bool   // true for the single Enter/Space default action
@@ -195,6 +198,34 @@ func PlanAttentionActions(it AttentionItem, ctx AttentionPlanContext) AttentionP
 		})
 	}
 
+	// 5b. Quick-Fix [f]: Unpin blocking/pinned Homebrew formulae or clear quarantine.
+	if !it.Resolved {
+		switch {
+		case len(it.UnpinTargets) > 0:
+			lbl := formatUnpinLabel(it.UnpinTargets)
+			add(AttentionAction{
+				Key:         "f",
+				FooterLabel: "unpin",
+				DetailLabel: "Unpin " + lbl,
+				Primary:     !hasPrimary,
+			})
+		case it.Pinned && it.PackageName != "" && isPinOrPolicyKind(it):
+			add(AttentionAction{
+				Key:         "f",
+				FooterLabel: "unpin",
+				DetailLabel: fmt.Sprintf("Unpin '%s'", it.PackageName),
+				Primary:     !hasPrimary,
+			})
+		case it.Quarantined && it.upgradeRestriction() == "":
+			add(AttentionAction{
+				Key:         "f",
+				FooterLabel: "unquarantine",
+				DetailLabel: "Clear quarantine",
+				Primary:     false,
+			})
+		}
+	}
+
 	// 6. Step retry / trust-transfer retry [r].
 	if !it.Resolved && it.StepID != "" && ctx.CanRetry && (it.Kind == AttnFail || it.Kind == AttnWarn) {
 		fLbl := retryVerb
@@ -308,12 +339,86 @@ func PlanAttentionActions(it AttentionItem, ctx AttentionPlanContext) AttentionP
 	return plan
 }
 
+func formatUnpinLabel(targets []string) string {
+	if len(targets) <= 2 {
+		return strings.Join(targets, ", ")
+	}
+	return fmt.Sprintf("%s, %s +%d", targets[0], targets[1], len(targets)-2)
+}
+
 func (m ReportModel) planForAttentionItem(it AttentionItem) AttentionPlan {
+	if !it.Quarantined {
+		it.Quarantined = it.isQuarantinedWith(m.quarantineState())
+	}
 	return PlanAttentionActions(it, AttentionPlanContext{
-		CanRetry:     m.actions.BuildRetryExec != nil,
+		CanRetry:     m.actions.BuildRetryExec != nil || m.actions.StartTask != nil,
 		HasRollbacks: m.actions.LoadRollbacks != nil,
 		CanOpenNotes: m.canOpenReleaseNotes(),
 		DryRun:       m.isDryRun(),
 		RetryVerb:    m.retryVerb(),
 	})
+}
+
+func (m *ReportModel) triggerAttentionQuickFix(it AttentionItem) tea.Cmd {
+	var unpin []string
+	if len(it.UnpinTargets) > 0 {
+		unpin = append([]string(nil), it.UnpinTargets...)
+	} else if it.Pinned && it.PackageName != "" && isPinOrPolicyKind(it) {
+		unpin = []string{it.PackageName}
+	}
+	if len(unpin) > 0 {
+		for _, tok := range unpin {
+			if !state.IsValidBrewToken(tok) {
+				return m.setToast("Refused invalid Homebrew token in unpin request", true)
+			}
+		}
+		var stepIDs []string
+		if it.StepID != "" {
+			stepIDs = []string{it.StepID}
+		}
+		m.confirm = confirmState{
+			kind:         confirmUnpin,
+			unpinTargets: unpin,
+			stepIDs:      stepIDs,
+			cmdPreview:   "brew unpin -- " + strings.Join(unpin, " "),
+			authBadge:    "No sudo",
+			prompt:       fmt.Sprintf("Unpin %s?  [y] unpin now  [n/Esc] cancel", strings.Join(unpin, ", ")),
+		}
+		return nil
+	}
+	if !it.Quarantined {
+		it.Quarantined = it.isQuarantinedWith(m.quarantineState())
+	}
+	if it.Quarantined && it.upgradeRestriction() == "" {
+		if m.actions.ClearQuarantine == nil {
+			return m.setToast("Clear quarantine unavailable in this mode", true)
+		}
+		pkg := fallbackStr(it.PackageName, it.HomebrewCask)
+		qKey := it.RuleKey
+		if qKey == "" && pkg != "" {
+			qKey = state.RuleKey(fallbackStr(it.PackageKind, "cask"), pkg)
+		}
+		if err := m.actions.ClearQuarantine(qKey); err != nil {
+			return m.setToast("Clear quarantine failed: "+err.Error(), true)
+		}
+		if m.actions.LoadRollbacks != nil {
+			m.rollbackList, m.rollbackQuar = m.actions.LoadRollbacks()
+		}
+		if m.autopilotSnap != nil {
+			var kept []state.QuarantineEntry
+			for _, q := range m.autopilotSnap.Quarantined {
+				if !strings.EqualFold(q.Key, qKey) {
+					kept = append(kept, q)
+				}
+			}
+			m.autopilotSnap.Quarantined = kept
+		}
+		for i := range m.digest.AttentionItems {
+			if strings.EqualFold(m.digest.AttentionItems[i].RuleKey, qKey) {
+				m.digest.AttentionItems[i].Quarantined = false
+			}
+		}
+		return m.setToast("✔ Cleared quarantine for "+fallbackStr(pkg, qKey), false)
+	}
+	return nil
 }

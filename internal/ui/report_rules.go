@@ -232,7 +232,7 @@ func (m ReportModel) collectCachedTargets() []CachedUpgradeTarget {
 }
 
 func (m ReportModel) batchReadyCount() int {
-	if m.actions.BuildBatchCachedExec == nil {
+	if m.actions.StartTask == nil && m.actions.BuildBatchCachedExec == nil {
 		return 0
 	}
 	return len(m.collectCachedTargets())
@@ -243,7 +243,7 @@ func (m *ReportModel) triggerBatchCachedConfirm() tea.Cmd {
 	if len(targets) == 0 {
 		return m.setToast("No pre-fetched cached updates ready to apply", false)
 	}
-	if m.actions.BuildBatchCachedExec == nil {
+	if m.actions.StartTask == nil && m.actions.BuildBatchCachedExec == nil {
 		return m.setToast("Run 'macup' to apply cached updates", false)
 	}
 	m.confirm = confirmState{
@@ -260,7 +260,7 @@ func (m *ReportModel) triggerMigrateConfirm(it AttentionItem) tea.Cmd {
 	}
 	pkg := fallbackStr(it.PackageName, it.HomebrewCask)
 	kind := fallbackStr(it.PackageKind, "formula")
-	if m.actions.BuildMigrateExec == nil {
+	if m.actions.StartTask == nil && m.actions.BuildMigrateExec == nil {
 		if kind == "cask" {
 			return m.setToast("Open the interactive macup report to migrate this cask", false)
 		}
@@ -368,7 +368,7 @@ func (m ReportModel) handleRollbackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if !rec.CanRestore() {
 				return m, m.setToast("This snapshot is no longer available for restore", false)
 			}
-			if m.actions.BuildRollbackExec == nil {
+			if m.actions.StartTask == nil && m.actions.BuildRollbackExec == nil {
 				return m, m.setToast("Run 'macup rollback "+rec.Name+"' from your shell", false)
 			}
 			m.closeOverlay()

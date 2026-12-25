@@ -51,8 +51,12 @@ func (m ReportModel) View() string {
 	bottomBar := m.renderBaseBottomBar(w)
 	frame := topBar + "\n\n" + body + "\n\n" + bottomBar
 
-	// Layer 2: Floating modalPrompt dims the entire Layer 0+1 frame with BackdropDeep.
-	if m.confirm.kind != confirmNone {
+	// Layer 2: Foreground modalTask or floating modalPrompt dims the entire Layer 0+1 frame with BackdropDeep.
+	if m.taskModal != nil {
+		totalH := strings.Count(frame, "\n") + 1
+		fg, hits := RenderTaskModal(m.taskModal, m.theme, w, totalH)
+		frame, _ = compositeModalWithHits(frame, fg, hits, w, totalH, m.theme.BackdropDeep, ascii)
+	} else if m.confirm.kind != confirmNone {
 		totalH := strings.Count(frame, "\n") + 1
 		fg, hits := RenderPromptModal(m.confirm, m.theme, w)
 		frame, _ = compositeModalWithHits(frame, fg, hits, w, totalH, m.theme.BackdropDeep, ascii)
@@ -90,7 +94,7 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 		}
 	}
 
-	if attn := RenderAttentionCardEx(m.rec, m.digest, w, 2, 4, true, m.theme, m.actions.BuildRetryExec != nil); attn != "" {
+	if attn := RenderAttentionCardEx(m.rec, m.digest, w, 2, 4, true, m.theme, m.actions.StartTask != nil || m.actions.BuildRetryExec != nil); attn != "" {
 		blocks = append(blocks, attn)
 	} else if allClean {
 		g, gs := m.theme.StatusGlyph(state.StatusOK)
@@ -304,8 +308,70 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 		lines = append(lines, m.theme.Dim.Render("No changes match '"+m.query+"'. Press Esc to clear."))
 	}
 
-	scroll := keepCursorVisible(m.chgCursor, m.chgScroll, maxInt(1, viewH-1))
-	vis := slicePlain(lines, scroll, viewH)
+	showInspector := viewH >= 6 && len(m.chgRows) > 0
+	listViewH := viewH
+	if showInspector {
+		listViewH = viewH - 2
+	}
+
+	if len(m.chgRows) <= viewH-7 && len(m.digest.AllCurrent) > 0 && m.query == "" {
+		availGrid := listViewH - len(lines) - 3
+		if availGrid >= 1 {
+			lines = append(lines,
+				"",
+				RenderHairline(m.theme, iw),
+				m.theme.Subtle.Render(fmt.Sprintf("VERIFIED CURRENT (%d)", len(m.digest.AllCurrent))),
+			)
+			cols := 1
+			if w >= BPStandard {
+				cols = 2
+			}
+			colW := (iw - 2*(cols-1)) / cols
+			nameW := colW * 58 / 100
+			if nameW < 12 {
+				nameW = 12
+			}
+			verW := maxInt(8, colW-nameW-2)
+			totalRows := (len(m.digest.AllCurrent) + cols - 1) / cols
+			showRows := minInt(availGrid, totalRows)
+			truncated := totalRows > showRows
+			if truncated && showRows > 1 {
+				showRows--
+			}
+			shownItems := 0
+			for rIdx := 0; rIdx < showRows; rIdx++ {
+				var rowParts []string
+				for c := 0; c < cols; c++ {
+					idx := rIdx*cols + c
+					if idx >= len(m.digest.AllCurrent) {
+						break
+					}
+					cur := m.digest.AllCurrent[idx]
+					shownItems++
+					cell := m.theme.Dim.Render(PadRightRunes(SanitizeText(cur.Name, ascii), nameW, ascii)) +
+						"  " + m.theme.Subtle.Render(PadRightRunes(SanitizeText(cur.Version, ascii), verW, ascii))
+					rowParts = append(rowParts, PadRightStyled(cell, colW))
+				}
+				lines = append(lines, strings.Join(rowParts, "  "))
+			}
+			if truncated && len(m.digest.AllCurrent) > shownItems {
+				more := fmt.Sprintf("... +%d more verified", len(m.digest.AllCurrent)-shownItems)
+				if !ascii {
+					more = fmt.Sprintf("… +%d more verified", len(m.digest.AllCurrent)-shownItems)
+				}
+				lines = append(lines, m.theme.Subtle.Render(more))
+			}
+		}
+	}
+
+	scroll := keepCursorVisible(m.chgCursor, m.chgScroll, maxInt(1, listViewH-1))
+	vis := slicePlain(lines, scroll, listViewH)
+	if showInspector {
+		for len(vis) < listViewH {
+			vis = append(vis, "")
+		}
+		vis = append(vis, RenderHairline(m.theme, iw), m.renderChangesInspector(iw))
+	}
 	meta := fmt.Sprintf("%d updates", m.digest.TotalChanges)
 	chgMatchN := 0
 	for _, r := range m.chgRows {
@@ -320,10 +386,48 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 	} else if m.query != "" {
 		meta = fmt.Sprintf("%s %q · %d %s", IconPrefix(ic.Search, "filter:"), m.query, chgMatchN, pluralWord(chgMatchN, "match", "matches"))
 	} else {
-		meta = prependScrollRange(meta, scroll, viewH, len(lines), m.theme)
+		meta = prependScrollRange(meta, scroll, listViewH, len(lines), m.theme)
 	}
 	card := RenderTitledCard(IconPrefix(ic.TabChanges, "Changes"), meta, vis, w, viewH, bdrS, bdrC, m.theme)
 	return padToHeight(card, bodyH)
+}
+
+func (m ReportModel) renderChangesInspector(iw int) string {
+	ascii := m.theme.IsASCII()
+	cur := m.chgCursor
+	if cur < 0 || cur >= len(m.chgRows) {
+		return ""
+	}
+	r := m.chgRows[cur]
+	sep := " · "
+	if ascii {
+		sep = " | "
+	}
+	if r.isGroup {
+		txt := fmt.Sprintf("%s%s%s%s[Space] toggle group", r.group, sep, pluralStr(r.count, "update", "updates"), sep)
+		return m.theme.Subtle.Render(ClipRunes(SanitizeText(txt, ascii), iw, ascii))
+	}
+	var parts []string
+	if r.stepID != "" {
+		parts = append(parts, "Step: "+r.stepID)
+	}
+	pol := "default"
+	if k := changeKindForGroup(r.group); k != "" && m.rules != nil && r.change.Name != "" {
+		if p := string(m.rules.PolicyFor(state.RuleKey(k, r.change.Name))); p != "" {
+			pol = p
+		}
+	}
+	parts = append(parts, "Policy: "+pol)
+	if m.canOpenReleaseNotes() {
+		parts = append(parts, "[n] notes")
+	}
+	if m.actions.LoadRollbacks != nil && (r.group == "Homebrew formulae" || r.group == "Homebrew casks") {
+		parts = append(parts, "[b] rollback")
+	}
+	if r.stepID != "" {
+		parts = append(parts, "[l] logs")
+	}
+	return m.theme.Subtle.Render(ClipRunes(SanitizeText(strings.Join(parts, sep), ascii), iw, ascii))
 }
 
 func (m ReportModel) stepsListHeight(w, bodyH int) (wfH, listH int) {

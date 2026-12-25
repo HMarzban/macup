@@ -154,7 +154,7 @@ func mergeSecurityAttention(
 				outMacOS[i].AdvisoryURL = latestAdv.AdvisoryURL
 			}
 			if outMacOS[i].ReleaseDate == "" {
-				outMacOS[i].ReleaseDate = latestAdv.ReleaseDate
+				outMacOS[i].ReleaseDate = state.NormalizeISODate(latestAdv.ReleaseDate)
 			}
 			if len(outMacOS[i].ActivelyExploitedCVEs) > 0 {
 				outMacOS[i].HasKEV = true
@@ -190,7 +190,7 @@ func mergeSecurityAttention(
 				HasKEV:                true,
 				HasHighCVE:            latestAdv.UniqueCVECount > 0,
 				AdvisoryURL:           latestAdv.AdvisoryURL,
-				ReleaseDate:           latestAdv.ReleaseDate,
+				ReleaseDate:           state.NormalizeISODate(latestAdv.ReleaseDate),
 				FixCommands:           []string{"System Settings -> General -> Software Update"},
 			})
 		}
@@ -320,8 +320,8 @@ func renderDetailSecuritySection(it AttentionItem, rInner, viewH int, theme Them
 		}
 		if it.CVECount > 0 {
 			meta := pluralStr(it.CVECount, "CVE fixed", "CVEs fixed")
-			if it.ReleaseDate != "" {
-				meta += " · released " + it.ReleaseDate
+			if relDate := state.NormalizeISODate(it.ReleaseDate); relDate != "" {
+				meta += " · released " + relDate
 			}
 			lines = append(lines, "  "+theme.Dim.Render(ClipRunes(SanitizeText(meta, ascii), maxInt(10, rInner-2), ascii)))
 		}

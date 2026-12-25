@@ -282,7 +282,7 @@ func (m ReportModel) helpOverlayLines() []string {
 		"  PgUp/PgDn, g/G    Page scroll or jump to top / bottom",
 		"  Enter / Space     Inspect, primary action (Attention), expand drawer, or toggle selection",
 		"  /                 Live filter (Changes, Steps, Logs, Apps); Esc clears",
-		"  :                 Open fuzzy Command Palette (autopilot, rollback, settings, doctor, diff)",
+		"  :                 Open grouped Command Palette (autopilot, rollback, settings, providers, doctor)",
 		"  P                 Open Autopilot Control Plane (mode, pause/resume, live macOS guards)",
 		"  S                 Open Preferences & Theme Studio (6 themes, icons, density, autopilot)",
 		"  D                 Run macup doctor (environment, PATH, TLS & Workbrew self-check)",
@@ -290,6 +290,7 @@ func (m ReportModel) helpOverlayLines() []string {
 		"",
 		m.theme.LaneHdr.Render(IconPrefix(ic.Palette, "INTERACTIVE ACTIONS & SMART RULES")),
 		"  a / A             Adopt selected app(s) via Homebrew Cask (Attention, Apps) / select all",
+		"  f                 Quick-fix (Unpin / Clear quarantine in Attention) or cycle filter (Steps, Apps)",
 		"  u / U             Upgrade single deferred item / batch apply all N cached updates",
 		"  z / Z             Snooze item (7d or until next version) / toggle showing snoozed (Attention)",
 		"  t                 Cycle Autopilot trust policy (default -> always-auto -> manual-only)",
@@ -298,13 +299,13 @@ func (m ReportModel) helpOverlayLines() []string {
 		"  b                 Open Rollback & Version Inspector (Changes, Attention rollbacks, History, Autopilot)",
 		"  r / R             Retry (or dry-run re-check) step / smart-retry failed & net drops, or rescan Apps",
 		"  x                 Run macup again (update all, dry-run check, or Step Picker)",
-		"  d                 Toggle multi-run Changelog Diff (History tab)",
+		"  d                 Toggle full-height Run Changelog Diff & Snapshot Drift (History: </>, s)",
 		"  n                 View on-demand release notes for selected package/app (Changes, Attention, Apps)",
 		"  o                 Open Software Update, security advisory, Sparkle URL, or reveal App in Finder",
 		"  l                 Jump directly to the selected step's logs",
-		"  c / y             Copy full Markdown report / copy selected fix command",
-		"  e                 Open full log file in $PAGER (less)",
-		"  s / f             Sort (Steps) / filter (Steps, Apps); [ / ] switch step (Logs); E toggle all (Changes)",
+		"  c / y             Copy full Markdown report / copy selected fix command or Tab 5 logs",
+		"  e                 Jump to Tab 5 full run log scrolled to bottom ($PAGER via : palette)",
+		"  s                 Sort (Steps) or toggle Snapshot Drift (History diff); [ / ] step (Logs); E toggle all",
 		"  q / Ctrl+C        Exit report",
 	}
 }
@@ -545,8 +546,11 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 			hints = append(hints, kh("n/N", "match"))
 		}
 		hints = append(hints, kh("w", "wrap"))
-		if m.rec.LogPath != "" {
-			hints = append(hints, kh("e", "pager"))
+		if len(m.currentLogLines()) > 0 {
+			hints = append(hints, kh("y", "copy"))
+		}
+		if m.rec.LogPath != "" || len(m.allLogs) > 0 {
+			hints = append(hints, kh("e", "full log"))
 		}
 
 	case tabApps:
@@ -580,38 +584,40 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 				if curAdoptable {
 					hints = append(hints, kh("Space", "toggle"))
 				}
+				if hasAdoptable {
+					hints = append(hints, kh("A", "all"))
+				}
 				hints = append(hints, kh("Esc", "clear"))
 			} else {
 				if curAdoptable {
-					hints = append(hints, kh("Space", "select"), kha("a", "approve"))
+					hints = append(hints, kha("a", "approve"), kh("Space", "select"))
+				}
+				if hasCur && m.canOpenReleaseNotes() {
+					hints = append(hints, kh("n", "notes"))
+				}
+				hints = append(hints, kh("f", "filter"), kh("/", "search"))
+				if hasCur && curApp.Path != "" {
+					hints = append(hints, kh("o", "reveal"))
+				}
+				hints = append(hints, kh("R", "rescan"))
+				if hasCur && curApp.Outdated && !curMDM {
+					hints = append(hints, kh("z", "snooze"))
+				}
+				if hasCur && !curMDM {
+					hints = append(hints, kh("p", "ignore"))
+				}
+				if curAdoptable {
+					hints = append(hints, kh("t", "policy"))
 				}
 				if hasAdoptable {
 					hints = append(hints, kh("A", "all"))
 				}
 			}
-			if hasCur {
-				if curApp.Outdated && !curMDM {
-					hints = append(hints, kh("z", "snooze"))
-				}
-				if curAdoptable {
-					hints = append(hints, kh("t", "policy"))
-				}
-				if !curMDM {
-					hints = append(hints, kh("p", "ignore"))
-				}
-				if curApp.Path != "" {
-					hints = append(hints, kh("o", "reveal"))
-				}
-				if m.canOpenReleaseNotes() {
-					hints = append(hints, kh("n", "notes"))
-				}
-			}
-			hints = append(hints, kh("f", "filter"), kh("/", "search"), kh("R", "rescan"))
 		}
 
 	case tabHistory:
 		if m.histDiffMode {
-			hints = append(hints, kh("↑/↓", "scroll"), kh("d", "runs list"))
+			hints = append(hints, kh("↑/↓", "scroll"), kh("</>", "baseline"), kh("s", "snapshot"), kh("d", "runs list"))
 			if m.actions.LoadRollbacks != nil {
 				hints = append(hints, kh("b", "rollback"))
 			}

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -47,11 +48,12 @@ type AutopilotSnapshot struct {
 
 // AutopilotActions injects executable control callbacks from cmd/macup into AutopilotModel.
 type AutopilotActions struct {
-	Refresh     func() AutopilotSnapshot
-	SetMode     func(mode string) (string, error)
-	TogglePause func(pause bool) (string, error)
-	RunNow      func() (string, error)
-	FlushCached func() (tea.ExecCommand, *BatchCachedExecResult)
+	Refresh        func() AutopilotSnapshot
+	SetMode        func(mode string) (string, error)
+	TogglePause    func(pause bool) (string, error)
+	RunNow         func() (string, error)
+	FlushCached    func() (tea.ExecCommand, *BatchCachedExecResult)
+	StartFlushTask func(ctx context.Context) (*TaskHandle, error)
 }
 
 // AutopilotIntent signals overlay transitions requested by AutopilotModel inside ReportModel.
@@ -81,6 +83,8 @@ type AutopilotModel struct {
 	showArcade bool
 	arcade     ArcadeGame
 	brandTap   brandTapTracker
+	taskModal  *taskModalState
+	taskSeq    int
 }
 
 // NewAutopilotModel constructs the interactive Autopilot Control Plane.
@@ -265,8 +269,117 @@ func (a *AutopilotModel) HandleMouse(x, y, bodyTopY, w, bodyH int) (AutopilotInt
 
 type autopilotFlushDoneMsg struct{ res *BatchCachedExecResult }
 
+func (a *AutopilotModel) startFlushTask() tea.Cmd {
+	if a.actions.StartFlushTask == nil {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	handle, err := a.actions.StartFlushTask(ctx)
+	if err != nil || handle == nil {
+		cancel()
+		msg := "Failed to start cached flush"
+		if err != nil {
+			msg = "Flush failed: " + err.Error()
+		}
+		a.setStatus(msg, true)
+		return nil
+	}
+	a.taskSeq++
+	req := TaskRequest{
+		Kind:  TaskUpgrade,
+		Title: "Flush Cached Updates",
+	}
+	a.taskModal = newTaskModalState(a.taskSeq, req, handle, cancel)
+	return tea.Batch(
+		waitTaskEventCmd(a.taskModal.id, handle.Events),
+		taskSpinTickCmd(a.taskModal.id),
+	)
+}
+
+func (a AutopilotModel) frameHeight() int {
+	return maxInt(12, a.height-7) + 6
+}
+
+func (a AutopilotModel) applyAutopilotTaskAction(act taskModalAction, arg string) (AutopilotModel, tea.Cmd) {
+	switch act {
+	case taskActionClose:
+		if a.taskModal != nil {
+			a.taskModal.clearSecrets()
+			a.taskModal.releaseCtx()
+			a.taskModal = nil
+		}
+		return a, nil
+	case taskActionRetry:
+		if a.taskModal != nil {
+			a.taskModal.clearSecrets()
+			a.taskModal.releaseCtx()
+			a.taskModal = nil
+		}
+		return a, a.startFlushTask()
+	case taskActionCopyError:
+		return a, copyToClipboardCmd(arg, "✔ Copied error details to clipboard")
+	default:
+		return a, nil
+	}
+}
+
 func (a AutopilotModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if a.taskModal != nil {
+		switch msg := msg.(type) {
+		case taskSpinTickMsg:
+			if msg.taskID == a.taskModal.id && a.taskModal.done == nil {
+				a.taskModal.spinFrame++
+				return a, taskSpinTickCmd(a.taskModal.id)
+			}
+			return a, nil
+		case taskEventMsg:
+			if msg.taskID != a.taskModal.id {
+				return a, nil
+			}
+			a.taskModal.applyEvent(msg.ev, msg.closed, a.theme.IsASCII())
+			var cmds []tea.Cmd
+			if a.taskModal.done != nil && !a.taskModal.reconciled {
+				a.taskModal.reconciled = true
+				out := a.taskModal.done
+				switch {
+				case out.Err != nil:
+					a.setStatus("Flush failed: "+out.Err.Error(), true)
+				case out.BatchCached != nil && len(out.BatchCached.Upgraded) > 0:
+					a.setStatus(fmt.Sprintf("Applied %d cached updates", len(out.BatchCached.Upgraded)), false)
+				case strings.TrimSpace(out.Summary) != "":
+					a.setStatus(out.Summary, false)
+				default:
+					a.setStatus("Cached flush complete", false)
+				}
+				if a.actions.Refresh != nil {
+					refreshFn := a.actions.Refresh
+					cmds = append(cmds, func() tea.Msg {
+						next := refreshFn()
+						if next.Mode != "" {
+							next.Mode = config.NormalizeScheduleMode(next.Mode)
+						}
+						return autopilotRefreshedMsg{snap: next}
+					})
+				}
+			}
+			if a.taskModal.done == nil && !msg.closed && a.taskModal.handle != nil {
+				cmds = append(cmds, waitTaskEventCmd(a.taskModal.id, a.taskModal.handle.Events))
+			}
+			return a, tea.Batch(cmds...)
+		case tea.KeyMsg:
+			act, arg := a.taskModal.handleKey(msg, a.frameHeight())
+			return a.applyAutopilotTaskAction(act, arg)
+		case tea.MouseMsg:
+			act, arg := a.taskModal.handleMouse(msg, a.theme, ShellWidth(a.width), a.frameHeight(), ShellMarginCols(a.width))
+			return a.applyAutopilotTaskAction(act, arg)
+		}
+	}
 	switch msg := msg.(type) {
+	case taskEventMsg, taskSpinTickMsg:
+		return a, nil
+	case autopilotRefreshedMsg:
+		a.snap = msg.snap
+		return a, nil
 	case tea.WindowSizeMsg:
 		a.width = msg.Width
 		a.height = msg.Height
@@ -332,6 +445,9 @@ func (a AutopilotModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.quitting = true
 			return a, tea.Quit
 		case AutopilotFlushCached:
+			if a.actions.StartFlushTask != nil {
+				return a, a.startFlushTask()
+			}
 			if a.actions.FlushCached != nil {
 				cmd, res := a.actions.FlushCached()
 				if cmd != nil {
@@ -647,5 +763,11 @@ func (a AutopilotModel) View() string {
 	}
 	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
 	foot := RenderShellFooter(t, left, right, w)
-	return ShellMargin(top+"\n"+RenderRule(t, w)+"\n\n"+body+"\n\n"+foot, a.width)
+	frame := top + "\n" + RenderRule(t, w) + "\n\n" + body + "\n\n" + foot
+	if a.taskModal != nil {
+		totalH := strings.Count(frame, "\n") + 1
+		fg, hits := RenderTaskModal(a.taskModal, t, w, totalH)
+		frame, _ = compositeModalWithHits(frame, fg, hits, w, totalH, t.BackdropDeep, t.IsASCII())
+	}
+	return ShellMargin(frame, a.width)
 }

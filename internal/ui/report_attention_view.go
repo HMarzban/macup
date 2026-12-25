@@ -14,9 +14,9 @@ func (it AttentionItem) recommendationLines() []string {
 	return it.recommendationLinesWithState(nil)
 }
 
-func (it AttentionItem) recommendationLinesWithState(ds *state.DaemonState) []string {
+func (it AttentionItem) recommendationWithState(ds *state.DaemonState) (triage.Recommendation, bool) {
 	if it.Resolved || it.Snoozed || it.TeamIDMismatch || it.AutoRolledBack || it.upgradeRestriction() != "" {
-		return nil
+		return triage.Recommendation{}, false
 	}
 	kind := it.PackageKind
 	var ruleKeys []string
@@ -32,21 +32,58 @@ func (it AttentionItem) recommendationLinesWithState(ds *state.DaemonState) []st
 		ruleKeys = triage.CanonicalRuleKeys(triage.KindApp, it.AppName, it.HomebrewCask)
 	case AttnDeferred, AttnSecurity:
 		if kind == "" {
-			return nil
+			return triage.Recommendation{}, false
 		}
 		ruleKeys = triage.CanonicalRuleKeys(kind, it.PackageName, it.HomebrewCask)
 	default:
-		return nil
+		return triage.Recommendation{}, false
+	}
+	tags := it.RiskTags
+	if it.Quarantined {
+		tags = append(append([]state.RiskTag(nil), tags...), state.TagQuarantined)
 	}
 	r := triage.Recommend(triage.Item{
 		Kind: kind, Name: it.PackageName, OldVer: it.OldVer, NewVer: it.NewVer,
 		RuleKeys:    ruleKeys,
 		Installable: it.canDirectUpgrade(),
+		Cached:      it.Cached,
 		HasKEV:      it.HasKEV, HasHighCVE: it.HasHighCVE, Pinned: it.Pinned, AdvisoryOnly: it.AdvisoryOnly,
-		RiskTier: it.RiskTier, RiskTags: it.RiskTags, Policy: it.Policy, DependentsCount: it.DependentsCount,
+		RiskTier: it.RiskTier, RiskTags: tags, Policy: it.Policy, DependentsCount: it.DependentsCount,
 		NeedsSudo: it.NeedsSudo, Restart: it.Restart, Running: strings.Contains(strings.ToLower(it.Detail), "running"),
 	}, ds)
+	return r, true
+}
+
+func (it AttentionItem) recommendationLinesWithState(ds *state.DaemonState) []string {
+	r, ok := it.recommendationWithState(ds)
+	if !ok {
+		return nil
+	}
 	return []string{r.Advice, r.Rollback}
+}
+
+func (it AttentionItem) isQuarantinedWith(ds *state.DaemonState) bool {
+	if it.Quarantined {
+		return true
+	}
+	if ds == nil {
+		return false
+	}
+	var keys []string
+	if it.RuleKey != "" {
+		keys = append(keys, it.RuleKey)
+	}
+	if it.Kind == AttnSparkle {
+		keys = append(keys, triage.CanonicalRuleKeys(triage.KindApp, it.AppName, it.HomebrewCask)...)
+	} else if it.PackageKind != "" && it.PackageName != "" {
+		keys = append(keys, triage.CanonicalRuleKeys(it.PackageKind, it.PackageName, it.HomebrewCask)...)
+	}
+	for _, k := range keys {
+		if ds.IsQuarantined(k, it.NewVer) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m ReportModel) quarantineState() *state.DaemonState {
@@ -463,10 +500,27 @@ func (m ReportModel) renderAttentionDetailPane(selItem AttentionItem, rightW, vi
 		room -= n
 	}
 	rightLines = append(rightLines, secLines...)
-	if room >= 2 {
-		for _, hint := range selItem.recommendationLinesWithState(m.quarantineState()) {
-			rightLines = append(rightLines, m.theme.Cyan.Render(ClipRunes(hint, rInner, ascii)))
-			room--
+	if rec, ok := selItem.recommendationWithState(m.quarantineState()); ok && room >= 2 {
+		var recLines []string
+		if rec.Advice != "" {
+			recLines = append(recLines, m.theme.Cyan.Render(ClipRunes(rec.Advice, rInner, ascii)))
+		}
+		if rec.Impact != "" && rec.Impact != "unknown" {
+			recLines = append(recLines, m.theme.Subtle.Render("Impact: ")+m.theme.Dim.Render(ClipRunes(rec.Impact, maxInt(10, rInner-8), ascii)))
+		}
+		if rec.Rollback != "" {
+			recLines = append(recLines, m.theme.Subtle.Render("Rollback: ")+m.theme.Dim.Render(ClipRunes(rec.Rollback, maxInt(10, rInner-10), ascii)))
+		}
+		if len(recLines) > 0 {
+			if room >= len(recLines)+2 {
+				rightLines = append(rightLines, "", m.theme.Subtle.Render("UPDATE PLAN"))
+				rightLines = append(rightLines, recLines...)
+				room -= len(recLines) + 2
+			} else {
+				n := minInt(len(recLines), room)
+				rightLines = append(rightLines, recLines[:n]...)
+				room -= n
+			}
 		}
 	}
 	if room >= 3 && len(selItem.FixCommands) > 0 {
@@ -599,7 +653,11 @@ func (m ReportModel) attentionActionLines(selItem AttentionItem) []string {
 			if act.Key == "o" || act.Key == "n" {
 				appendBatchActions()
 			}
-			lines = append(lines, "  "+m.theme.RenderKeyHint(act.Key, act.DetailLabel, act.Primary))
+			lbl := act.DetailLabel
+			if act.Key == "o" && !m.theme.IsASCII() {
+				lbl += " ↗"
+			}
+			lines = append(lines, "  "+m.theme.RenderKeyHint(act.Key, lbl, act.Primary))
 		}
 	}
 	appendBatchActions()
