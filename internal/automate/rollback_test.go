@@ -681,7 +681,7 @@ func TestMoveDirCrossFSUsesPlainRpAndCleansPartialTarget(t *testing.T) {
 
 	// 2. EXDEV with failing cp must use `-Rp` (never `-c`), clean partial staging dir, and preserve src.
 	renameFn = func(oldpath, newpath string) error {
-		if oldpath == src {
+		if oldpath == src && newpath == dst {
 			return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: syscall.EXDEV}
 		}
 		return os.Rename(oldpath, newpath)

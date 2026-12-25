@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -41,6 +42,9 @@ func ReadBoundedBody(resp *http.Response, maxWireBytes, maxDecodedBytes int64, a
 	if isGzip {
 		gz, err := gzip.NewReader(wire)
 		if err != nil {
+			if wire.N == 0 && errors.Is(err, io.ErrUnexpectedEOF) {
+				return nil, true, fmt.Errorf("response exceeds size cap (wire=%d decoded=%d)", maxWireBytes, maxDecodedBytes)
+			}
 			return nil, false, err
 		}
 		gz.Multistream(false)
@@ -50,6 +54,15 @@ func ReadBoundedBody(resp *http.Response, maxWireBytes, maxDecodedBytes int64, a
 
 	data, err := io.ReadAll(io.LimitReader(reader, maxDecodedBytes+1))
 	if err != nil {
+		if isGzip && wire.N == 0 && errors.Is(err, io.ErrUnexpectedEOF) {
+			if !allowTruncate {
+				return nil, true, fmt.Errorf("response exceeds size cap (wire=%d decoded=%d)", maxWireBytes, maxDecodedBytes)
+			}
+			if int64(len(data)) > maxDecodedBytes {
+				data = data[:maxDecodedBytes]
+			}
+			return data, true, nil
+		}
 		return nil, false, err
 	}
 

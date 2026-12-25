@@ -11,6 +11,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Updated Go terminal UI dependencies (`bubbles` `v1.0.1`, `bubbletea` `v1.3.11`, `lipgloss` `v1.1.1`, `x/ansi` `v0.12.1`, `x/term` `v0.49.0`, `x/sys` `v0.51.0`) (`#5`).
 - Updated the GitHub Pages workflow artifact upload action (`actions/upload-pages-artifact` `v5.0.0` to `v5.0.1`) (`#6`).
 
+### Fixed
+
+- `macup settings` now validates subcommands, values, and extra arguments even with `--json`, returning exit code `2` on invalid input instead of silently printing current settings.
+- `macup adopt` and `macup snapshot` now reject unrecognized flags, subcommands, and extra arguments with exit code `2`; `macup snapshot list --plain` and `snapshot diff --plain` emit strictly 7-bit ASCII output.
+- `macup init --quick` now keeps valid dotfile symlinks pointing to an existing regular configuration file intact while still rejecting dangling symlinks, directory targets, and FIFOs.
+- Interactive `sudo` prompts no longer hold the single-instance lock while waiting for Touch ID or a password, and abort cleanly if another run acquires the lock in the meantime.
+- Interactive `macup autopilot` now stops its `sudo` keepalive helper on exit, and all interactive terminal views now shut down cleanly on `SIGINT`/`SIGTERM`.
+- Cross-volume Homebrew formula rollbacks now move displaced kegs via a hidden sibling path before cleanup (leaving the original keg untouched on failure), and rollback recovery unlinks an intermediate keg before restoring the original formula link.
+- Compressed HTTP feed downloads that hit the wire byte limit now report truncation accurately when partial reads are allowed and fail with a size-cap error otherwise, without masking genuinely corrupted gzip responses.
+
 ## [6.3.0] - 2026-12-24
 
 ### Added

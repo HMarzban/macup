@@ -203,6 +203,11 @@ func RollbackFormula(ctx context.Context, r runner.Runner, store *state.Store, b
 		}
 		currentOpt, _ := os.Readlink(opt)
 		if hadLink && (!isFormulaLinked(brewPrefix, token) || currentOpt != previousOpt) {
+			if isFormulaLinked(brewPrefix, token) {
+				if err := runBrew(recovery, "unlink"); err != nil {
+					cause = errors.Join(cause, fmt.Errorf("unlink intermediate keg: %w", err))
+				}
+			}
 			if err := runBrew(recovery, "link", "--overwrite"); err != nil {
 				cause = errors.Join(cause, fmt.Errorf("restore previous links: %w", err))
 			}
@@ -291,7 +296,13 @@ func moveDirCrossFS(ctx context.Context, r runner.Runner, src, dst string) error
 		_ = os.RemoveAll(tmpDst)
 		return fmt.Errorf("finalize cross-volume move: %w", err)
 	}
-	return os.RemoveAll(src)
+	trashSrc := filepath.Join(filepath.Dir(src), fmt.Sprintf(".%s.macup-trash-%d", filepath.Base(src), time.Now().UnixNano()))
+	if err := renameFn(src, trashSrc); err != nil {
+		_ = os.RemoveAll(dst)
+		return fmt.Errorf("hide moved source %s: %w", src, err)
+	}
+	_ = os.RemoveAll(trashSrc)
+	return nil
 }
 
 // HealStaleBrewLocks safely removes orphan Homebrew lock files ONLY after probing kernel

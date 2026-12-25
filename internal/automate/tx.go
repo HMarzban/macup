@@ -59,6 +59,56 @@ type TxManager struct {
 	rolledBack []string
 }
 
+// cloneForTick returns a fresh TxManager copying all config and hook fields
+// (never copying sync.Mutex fields mu/rbMu or rolledBack), binding tick-scoped
+// Store/DaemonState/Now, and filling zero Runner/BrewPrefix/BrewBin/RetentionDays/
+// GreedyCasks defaults from deps/cfg without mutating the receiver.
+func (tm *TxManager) cloneForTick(deps TickDeps, cfg *config.Config, ds *state.DaemonState, nowFn func() time.Time) *TxManager {
+	clone := &TxManager{}
+	if tm != nil {
+		clone.Store = tm.Store
+		clone.Runner = tm.Runner
+		clone.AppSys = tm.AppSys
+		clone.BrewPrefix = tm.BrewPrefix
+		clone.BrewBin = tm.BrewBin
+		clone.RetentionDays = tm.RetentionDays
+		clone.TrustTeamID = tm.TrustTeamID
+		clone.GreedyCasks = tm.GreedyCasks
+		clone.LookupCask = tm.LookupCask
+		clone.ValidateCask = tm.ValidateCask
+		clone.ValidateAdopt = tm.ValidateAdopt
+		clone.BrewExec = tm.BrewExec
+		clone.Now = tm.Now
+		clone.statfs = tm.statfs
+		clone.rename = tm.rename
+	}
+	if deps.Store != nil {
+		clone.Store = deps.Store
+	}
+	clone.DaemonState = ds
+	if nowFn != nil {
+		clone.Now = nowFn
+	}
+	if clone.Runner == nil {
+		clone.Runner = deps.Runner
+	}
+	if clone.BrewPrefix == "" {
+		clone.BrewPrefix = deps.BrewPrefix
+	}
+	if clone.BrewBin == "" {
+		clone.BrewBin = deps.BrewBin
+	}
+	if cfg != nil {
+		if clone.RetentionDays <= 0 {
+			clone.RetentionDays = cfg.Schedule.RollbackRetentionDays
+		}
+		if strings.TrimSpace(clone.GreedyCasks) == "" {
+			clone.GreedyCasks = cfg.GreedyCasks
+		}
+	}
+	return clone
+}
+
 // FormulaTarget describes one formula scheduled for transactional upgrade.
 type FormulaTarget struct {
 	Name   string

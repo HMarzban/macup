@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -265,7 +266,45 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 
 var scanUnmanagedAppsFn = providers.ScanUnmanagedApps
 
+type adoptSudoHooks struct {
+	valid   func() bool
+	isTTY   func() bool
+	prime   func(context.Context, io.Writer)
+	stop    func()
+	manager *runner.SudoManager
+}
+
+var newAdoptSudoFn = func(cfg *config.Config, ascii bool) adoptSudoHooks {
+	m := runner.NewSudoManager(cfg.PAMDir, cfg.BrewSudoReset, cfg.PreferTouchID, ascii)
+	return adoptSudoHooks{
+		valid:   m.Valid,
+		isTTY:   m.IsTTY,
+		prime:   m.Prime,
+		stop:    m.Stop,
+		manager: m,
+	}
+}
+
 func cmdAdopt(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, brew *providers.BrewEnv, fl cliFlags) int {
+	wantAll := false
+	wantForce := fl.force
+	wantTokens := make(map[string]bool)
+	if !fl.complete {
+		for _, a := range fl.subArgs {
+			switch {
+			case a == "--all":
+				wantAll = true
+			case a == "--force":
+				wantForce = true
+			case strings.HasPrefix(a, "-"):
+				fmt.Fprintf(os.Stderr, "macup adopt: unknown flag %q\n", a)
+				return 2
+			default:
+				wantTokens[strings.ToLower(a)] = true
+			}
+		}
+	}
+
 	if brew == nil {
 		fmt.Fprintln(os.Stderr, "macup: Homebrew not found")
 		return 1
@@ -286,20 +325,6 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, store *state.Store, r run
 			}
 		}
 		return 0
-	}
-
-	wantAll := false
-	wantForce := fl.force
-	wantTokens := make(map[string]bool)
-	for _, a := range fl.subArgs {
-		switch {
-		case a == "--all":
-			wantAll = true
-		case a == "--force":
-			wantForce = true
-		case !strings.HasPrefix(a, "-"):
-			wantTokens[strings.ToLower(a)] = true
-		}
 	}
 
 	var adoptable []state.UnmanagedApp
@@ -351,18 +376,40 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, store *state.Store, r run
 		fmt.Fprintf(os.Stderr, "macup adopt: %v\n", err)
 		return 3
 	}
-	defer releaseLock()
+	defer func() {
+		if releaseLock != nil {
+			releaseLock()
+		}
+	}()
 
-	sudoMgr := runner.NewSudoManager(cfg.PAMDir, cfg.BrewSudoReset, cfg.PreferTouchID, ascii)
-	if !sudoMgr.Valid() && !sudoMgr.IsTTY() {
-		fmt.Fprintln(os.Stderr, "macup adopt needs sudo in an interactive terminal (Homebrew adjusts /Applications ownership during --adopt).")
-		fmt.Fprintln(os.Stderr, "Run 'macup adopt <cask>...' or 'macup adopt --all' directly in your terminal.")
-		return 1
+	sudoOut := io.Writer(os.Stdout)
+	if fl.jsonOut || fl.md {
+		sudoOut = os.Stderr
 	}
-	sudoMgr.Prime(ctx, os.Stdout)
-	defer sudoMgr.Stop()
+	sudo := newAdoptSudoFn(cfg, ascii)
+	defer sudo.stop()
+	if !sudo.isTTY() {
+		if !sudo.valid() {
+			fmt.Fprintln(os.Stderr, "macup adopt needs sudo in an interactive terminal (Homebrew adjusts /Applications ownership during --adopt).")
+			fmt.Fprintln(os.Stderr, "Run 'macup adopt <cask>...' or 'macup adopt --all' directly in your terminal.")
+			return 1
+		}
+	} else {
+		releaseLock()
+		releaseLock = nil
+		sudo.prime(ctx, sudoOut)
+		if ctx.Err() != nil {
+			return 130
+		}
+		nextRelease, err := acquireExecLock(store)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "macup adopt: %v\n", err)
+			return 3
+		}
+		releaseLock = nextRelease
+	}
 
-	_, skipped, failed := runAdoptTargets(ctx, cfg, store, r, brew, adoptable, wantForce, sudoMgr, theme)
+	_, skipped, failed := runAdoptTargets(ctx, cfg, store, r, brew, adoptable, wantForce, sudo.manager, theme)
 	if skipped > 0 {
 		fmt.Printf("\n %s\n", theme.Dim.Render(fmt.Sprintf("%d skipped because the app is currently open; quit and re-run 'macup adopt <cask>'.", skipped)))
 	}
@@ -530,95 +577,103 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 	cols := termWidth()
 	w := ui.StaticWidth(cols)
 
-	if len(fl.subArgs) > 0 && fl.subArgs[0] == "list" {
-		files := store.ListSnapshotFiles()
-		if fl.jsonOut {
-			return printJSON(files)
-		}
-		var lines []string
-		if len(files) == 0 {
-			lines = append(lines, theme.Dim.Render("No archived snapshots yet. Run 'macup snapshot' to capture one."))
-		} else {
-			for i, f := range files {
-				lines = append(lines, fmt.Sprintf("  %s  %s", theme.Subtle.Render(fmt.Sprintf("#%d", i+1)), state.ShortPath(f)))
-			}
-			lines = append(lines, "", theme.Dim.Render("Compare any two: ")+theme.Cyan.Render("macup snapshot diff 1 2"))
-		}
-		fmt.Println()
-		fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Package, "macup snapshot list"), fmt.Sprintf("%d archived", len(files)), lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
-		return 0
-	}
-
-	if len(fl.subArgs) > 0 && fl.subArgs[0] == "diff" {
-		indices := [2]int{1, 2}
-		for i, arg := range fl.subArgs[1:] {
-			n, err := strconv.Atoi(arg)
-			if err != nil || n < 1 || i >= len(indices) {
-				fmt.Fprintln(os.Stderr, "macup snapshot diff: expected one or two positive snapshot numbers")
+	if len(fl.subArgs) > 0 {
+		switch fl.subArgs[0] {
+		case "list":
+			if len(fl.subArgs) > 1 {
+				fmt.Fprintf(os.Stderr, "macup snapshot list: unexpected extra arguments: %s\n", strings.Join(fl.subArgs[1:], " "))
 				return 2
 			}
-			indices[i] = n
-		}
-		nNew, nOld := indices[0], indices[1]
-		if nNew > nOld {
-			nNew, nOld = nOld, nNew
-		}
-		newer, err1 := store.LoadSnapshot(nNew)
-		older, err2 := store.LoadSnapshot(nOld)
-		if err1 != nil || err2 != nil {
+			files := store.ListSnapshotFiles()
 			if fl.jsonOut {
-				return printJSON(state.SnapshotDiff{})
+				return printJSON(files)
 			}
-			fmt.Println("Need at least 2 archived snapshots to diff (run 'macup snapshot' again after changes).")
+			var lines []string
+			if len(files) == 0 {
+				lines = append(lines, theme.Dim.Render("No archived snapshots yet. Run 'macup snapshot' to capture one."))
+			} else {
+				for i, f := range files {
+					lines = append(lines, fmt.Sprintf("  %s  %s", theme.Subtle.Render(fmt.Sprintf("#%d", i+1)), ui.SanitizeText(state.ShortPath(f), ascii)))
+				}
+				lines = append(lines, "", theme.Dim.Render("Compare any two: ")+theme.Cyan.Render("macup snapshot diff 1 2"))
+			}
+			fmt.Println()
+			fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Package, "macup snapshot list"), fmt.Sprintf("%d archived", len(files)), lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 			return 0
-		}
-		diff := state.ComputeSnapshotDiff(older, newer)
-		if fl.jsonOut {
-			return printJSON(diff)
-		}
-		if fl.md {
-			fmt.Printf("# macup snapshot diff (#%d -> #%d)\n\n", nOld, nNew)
-			fmt.Printf("- **Window:** %s → %s\n", diff.OlderAt.Format("2006-01-02 15:04"), diff.NewerAt.Format("2006-01-02 15:04"))
-			fmt.Printf("- **Delta:** +%d added, -%d removed, ~%d changed\n\n", diff.TotalAdded, diff.TotalRemoved, diff.TotalChanged)
-			for _, sec := range diff.Sections {
-				fmt.Printf("## %s\n", ui.EscapeMarkdown(sec.Category))
-				for _, a := range sec.Added {
-					fmt.Printf("- `+` %s\n", ui.EscapeMarkdown(a))
+		case "diff":
+			indices := [2]int{1, 2}
+			for i, arg := range fl.subArgs[1:] {
+				n, err := strconv.Atoi(arg)
+				if err != nil || n < 1 || i >= len(indices) {
+					fmt.Fprintln(os.Stderr, "macup snapshot diff: expected one or two positive snapshot numbers")
+					return 2
 				}
-				for _, rm := range sec.Removed {
-					fmt.Printf("- `-` %s\n", ui.EscapeMarkdown(rm))
-				}
-				for _, ch := range sec.Changed {
-					fmt.Printf("- `~` %s\n", ui.EscapeMarkdown(strings.ReplaceAll(ch, " -> ", " → ")))
-				}
-				fmt.Println()
+				indices[i] = n
 			}
+			nNew, nOld := indices[0], indices[1]
+			if nNew > nOld {
+				nNew, nOld = nOld, nNew
+			}
+			newer, err1 := store.LoadSnapshot(nNew)
+			older, err2 := store.LoadSnapshot(nOld)
+			if err1 != nil || err2 != nil {
+				if fl.jsonOut {
+					return printJSON(state.SnapshotDiff{})
+				}
+				fmt.Println("Need at least 2 archived snapshots to diff (run 'macup snapshot' again after changes).")
+				return 0
+			}
+			diff := state.ComputeSnapshotDiff(older, newer)
+			if fl.jsonOut {
+				return printJSON(diff)
+			}
+			if fl.md {
+				fmt.Printf("# macup snapshot diff (#%d -> #%d)\n\n", nOld, nNew)
+				fmt.Printf("- **Window:** %s → %s\n", diff.OlderAt.Format("2006-01-02 15:04"), diff.NewerAt.Format("2006-01-02 15:04"))
+				fmt.Printf("- **Delta:** +%d added, -%d removed, ~%d changed\n\n", diff.TotalAdded, diff.TotalRemoved, diff.TotalChanged)
+				for _, sec := range diff.Sections {
+					fmt.Printf("## %s\n", ui.EscapeMarkdown(sec.Category))
+					for _, a := range sec.Added {
+						fmt.Printf("- `+` %s\n", ui.EscapeMarkdown(a))
+					}
+					for _, rm := range sec.Removed {
+						fmt.Printf("- `-` %s\n", ui.EscapeMarkdown(rm))
+					}
+					for _, ch := range sec.Changed {
+						fmt.Printf("- `~` %s\n", ui.EscapeMarkdown(strings.ReplaceAll(ch, " -> ", " → ")))
+					}
+					fmt.Println()
+				}
+				return 0
+			}
+			var lines []string
+			if len(diff.Sections) == 0 {
+				g, gs := theme.StatusGlyph(state.StatusOK)
+				lines = append(lines, gs.Render(g)+" "+theme.Green.Render("No machine drift between snapshot #"+strconv.Itoa(nOld)+" and #"+strconv.Itoa(nNew)+"."))
+			} else {
+				for _, sec := range diff.Sections {
+					lines = append(lines, theme.LaneHdr.Render(strings.ToUpper(ui.SanitizeText(sec.Category, ascii))))
+					for _, a := range sec.Added {
+						lines = append(lines, "  "+theme.GreenBold.Render("+")+" "+ui.SanitizeText(a, ascii))
+					}
+					for _, rm := range sec.Removed {
+						lines = append(lines, "  "+theme.RedBold.Render("-")+" "+ui.SanitizeText(rm, ascii))
+					}
+					for _, ch := range sec.Changed {
+						lines = append(lines, "  "+theme.Cyan.Render("~")+" "+ui.ColorizeArrows(ui.SanitizeText(ch, ascii), theme, theme.Dim))
+					}
+					lines = append(lines, "")
+				}
+			}
+			meta := ui.SanitizeText(fmt.Sprintf("+%d -%d ~%d · %s -> %s", diff.TotalAdded, diff.TotalRemoved, diff.TotalChanged,
+				diff.OlderAt.Format("02 Jan 15:04"), diff.NewerAt.Format("02 Jan 15:04")), ascii)
+			fmt.Println()
+			fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.TabChanges, "macup snapshot diff"), meta, lines, w, 0, theme.BorderFocus, theme.BorderFocusC, theme), cols))
 			return 0
+		default:
+			fmt.Fprintf(os.Stderr, "macup snapshot: unknown argument %q (expected: snapshot [list | diff [A] [B]])\n", fl.subArgs[0])
+			return 2
 		}
-		var lines []string
-		if len(diff.Sections) == 0 {
-			g, gs := theme.StatusGlyph(state.StatusOK)
-			lines = append(lines, gs.Render(g)+" "+theme.Green.Render("No machine drift between snapshot #"+strconv.Itoa(nOld)+" and #"+strconv.Itoa(nNew)+"."))
-		} else {
-			for _, sec := range diff.Sections {
-				lines = append(lines, theme.LaneHdr.Render(strings.ToUpper(ui.SanitizeText(sec.Category, ascii))))
-				for _, a := range sec.Added {
-					lines = append(lines, "  "+theme.GreenBold.Render("+")+" "+ui.SanitizeText(a, ascii))
-				}
-				for _, rm := range sec.Removed {
-					lines = append(lines, "  "+theme.RedBold.Render("-")+" "+ui.SanitizeText(rm, ascii))
-				}
-				for _, ch := range sec.Changed {
-					lines = append(lines, "  "+theme.Cyan.Render("~")+" "+ui.ColorizeArrows(ui.SanitizeText(ch, ascii), theme, theme.Dim))
-				}
-				lines = append(lines, "")
-			}
-		}
-		meta := fmt.Sprintf("+%d -%d ~%d · %s -> %s", diff.TotalAdded, diff.TotalRemoved, diff.TotalChanged,
-			diff.OlderAt.Format("02 Jan 15:04"), diff.NewerAt.Format("02 Jan 15:04"))
-		fmt.Println()
-		fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.TabChanges, "macup snapshot diff"), meta, lines, w, 0, theme.BorderFocus, theme.BorderFocusC, theme), cols))
-		return 0
 	}
 
 	brewBin := ""
@@ -637,8 +692,8 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 		return printJSON(snap)
 	}
 	lines := []string{
-		theme.Dim.Render("JSON      ") + theme.Cyan.Render(state.ShortPath(store.SnapshotPath())),
-		theme.Dim.Render("Brewfile  ") + theme.Cyan.Render(state.ShortPath(store.BrewfilePath())),
+		theme.Dim.Render("JSON      ") + theme.Cyan.Render(ui.SanitizeText(state.ShortPath(store.SnapshotPath()), ascii)),
+		theme.Dim.Render("Brewfile  ") + theme.Cyan.Render(ui.SanitizeText(state.ShortPath(store.BrewfilePath()), ascii)),
 		theme.Dim.Render("Archive   ") + fmt.Sprintf("%d timestamped snapshots (compare: macup snapshot diff)", len(store.ListSnapshotFiles())),
 		theme.Dim.Render("Summary   ") + ui.SanitizeText(fmt.Sprintf("%d formulae · %d casks · %d MAS apps · %d unmanaged apps · %d Go tools",
 			len(snap.BrewFormulae), len(snap.BrewCasks), len(snap.MASApps), len(snap.UnmanagedApps), len(snap.GoBinaries)), ascii),

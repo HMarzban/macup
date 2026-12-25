@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/signal"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -195,6 +194,9 @@ func applyRelaunchFlags(fl *cliFlags, mode ui.RelaunchMode) {
 }
 
 func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, fl cliFlags) (int, ui.RelaunchMode) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	steps, catalog := providers.BuildSteps(ctx, cfg, execRunner, brew)
 
 	if fl.subcmd == "check" {
@@ -207,7 +209,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 	mode, iconRes, theme := resolveUI(cfg, fl)
 
 	// Select steps (--only, native -i Step Picker, or all).
-	selected, err := selectSteps(steps, catalog, estMap, host, macosVer, theme, fl)
+	selected, err := selectStepsWithContext(ctx, steps, catalog, estMap, host, macosVer, theme, fl)
 	if err != nil {
 		if errors.Is(err, errCancelled) {
 			fmt.Println("Cancelled.")
@@ -230,23 +232,15 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 	}
 
 	// Single-instance lock (skipped for read-only dry-run checks).
-	var lock *state.Lock
-	var lockOnce sync.Once
-	releaseLock := func() {
-		lockOnce.Do(func() {
-			if lock != nil {
-				lock.Release()
-			}
-		})
-	}
+	var lockGuard lockHolder
 	if !fl.dryRun {
-		lock, err = store.AcquireLock()
-		if err != nil {
+		if err := lockGuard.acquire(store); err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
 			return 3, ui.RelaunchNone
 		}
-		defer releaseLock()
+		defer lockGuard.releaseActive()
 	}
+	releaseLock := lockGuard.releaseActive
 
 	rules, err := store.LoadRules()
 	if err != nil {
@@ -274,11 +268,22 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		_ = config.SetTOMLBool(cfg.ConfigPath, "prefer_touchid", false)
 	})
 	if sudoNeeded {
-		sudoOut := os.Stdout
-		if fl.jsonOut || fl.md {
-			sudoOut = os.Stderr
+		if ctx.Err() != nil {
+			return 130, ui.RelaunchNone
 		}
-		sudoMgr.Prime(ctx, sudoOut)
+		if sudoIsTTYFn(sudoMgr) {
+			sudoOut := os.Stdout
+			if fl.jsonOut || fl.md {
+				sudoOut = os.Stderr
+			}
+			if err := lockGuard.releaseAroundPrime(ctx, store, sudoMgr, sudoOut); err != nil {
+				if ctx.Err() != nil {
+					return 130, ui.RelaunchNone
+				}
+				fmt.Fprintf(os.Stderr, "%v\n", err)
+				return 3, ui.RelaunchNone
+			}
+		}
 	}
 
 	runStart := time.Now()
@@ -451,15 +456,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 			AutoExit: autoExit,
 			Actions:  actions,
 		})
-		prog := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
-		sudoMgr.SetTUIHooks(
-			func() { _ = prog.ReleaseTerminal() },
-			func() { _ = prog.RestoreTerminal() },
-		)
-		finalModel, err := prog.Run()
-		if err != nil {
-			cancelRun()
-		}
+		finalModel, err := runLiveTUIProgram(ctx, model, sudoMgr, cancelRun, tea.WithAltScreen(), tea.WithMouseCellMotion())
 		// Drain any remaining engine events after TUI exit so engine.Execute can never block
 		// on a full event channel while winding down.
 		go func() {
@@ -472,6 +469,12 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 			relaunch = tm.RelaunchMode()
 			if tm.Result() != nil {
 				runRec = tm.Result()
+			}
+		}
+		if errors.Is(err, tea.ErrProgramKilled) || ctx.Err() != nil {
+			relaunch = ui.RelaunchNone
+			if runRec == nil {
+				return 130, ui.RelaunchNone
 			}
 		}
 	} else {
@@ -717,6 +720,27 @@ func preflightNetworkCheckWithTheme(ctx context.Context, r runner.Runner, select
 			}
 		}
 	}
+}
+
+func runLiveTUIProgram(ctx context.Context, model ui.TUIModel, sudoMgr *runner.SudoManager, cancelRun context.CancelFunc, opts ...tea.ProgramOption) (tea.Model, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	opts = append(append([]tea.ProgramOption(nil), opts...), tea.WithContext(ctx))
+	prog := tea.NewProgram(model, opts...)
+	if sudoMgr != nil {
+		sudoMgr.SetTUIHooks(
+			func() { _ = prog.ReleaseTerminal() },
+			func() { _ = prog.RestoreTerminal() },
+		)
+	}
+	finalModel, err := prog.Run()
+	if err != nil || ctx.Err() != nil {
+		if cancelRun != nil {
+			cancelRun()
+		}
+	}
+	return finalModel, err
 }
 
 func hasPendingDryRunUpdatesWithRules(rec *state.RunRecord, rules *state.RuleSet, includeSnoozed bool) bool {

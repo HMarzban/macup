@@ -56,6 +56,7 @@ type adoptCaskParams struct {
 	stdin           io.Reader
 	out             io.Writer
 	getBrewEnv      func() []string
+	getLockErr      func() error
 	versionMismatch *bool
 }
 
@@ -89,6 +90,11 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 			var env []string
 			if p.getBrewEnv != nil {
 				env = p.getBrewEnv()
+			}
+			if p.getLockErr != nil {
+				if err := p.getLockErr(); err != nil {
+					return err.Error(), 3, false
+				}
 			}
 			return capturedBrewExecFn(p.brew.Bin, p.neutralDir, env, p.stdin, out)(context.Background(), args, extraEnv)
 		}
@@ -171,6 +177,10 @@ func (b *batchAdoptExecCmd) Run() error {
 	_, _ = fmt.Fprintf(out, "\n==> Approving %d apps into Homebrew Cask (%s)…\n    Once approved, future 'macup' runs will automatically update them.\n\n", len(b.targets), modeLbl)
 
 	for _, t := range b.targets {
+		if err := sess.lockError(); err != nil {
+			b.res.Err = err
+			break
+		}
 		// Refresh running apps per cask (~5ms) to avoid mid-batch TOCTOU if user opens an app.
 		runningApps := appSys.DetectRunningApps(context.Background())
 		outcome := adoptSingleCask(adoptCaskParams{
@@ -186,6 +196,7 @@ func (b *batchAdoptExecCmd) Run() error {
 			stdin:       b.stdin,
 			out:         out,
 			getBrewEnv:  sess.brewEnv,
+			getLockErr:  sess.lockError,
 		})
 		b.res.Outcomes = append(b.res.Outcomes, outcome)
 		if outcome.Status == ui.AdoptStatusAdopted {
@@ -193,8 +204,15 @@ func (b *batchAdoptExecCmd) Run() error {
 		} else {
 			b.res.Failed = append(b.res.Failed, t.Cask)
 		}
+		if err := sess.lockError(); err != nil {
+			b.res.Err = err
+			break
+		}
 	}
 	sess.releaseLock()
+	if b.res.Err != nil {
+		return nil
+	}
 	if len(b.res.Failed) > 0 {
 		b.waitEnter(out, fmt.Sprintf("Finished (%d approved, %d skipped/failed). Press Enter to return to macup report…", len(b.res.Adopted), len(b.res.Failed)))
 	}
@@ -247,11 +265,17 @@ func (a *adoptExecCmd) Run() error {
 		stdin:           a.stdin,
 		out:             out,
 		getBrewEnv:      sess.brewEnv,
+		getLockErr:      sess.lockError,
 		versionMismatch: &versionMismatch,
 	})
 	a.res.Outcome = outcome
 	a.res.VersionMismatch = versionMismatch
 	sess.releaseLock()
+	if err := sess.lockError(); err != nil {
+		a.res.Err = err
+		a.res.Outcome = ui.AdoptOutcome{Cask: a.cask, AppName: a.appName, Status: ui.AdoptStatusFailed, Reason: sanitizeAdoptReason(err.Error())}
+		return nil
+	}
 	if outcome.Status != ui.AdoptStatusAdopted {
 		reason := outcome.Reason
 		if reason == "" {
@@ -454,8 +478,16 @@ func (b *batchCachedExecCmd) Run() error {
 
 	_, _ = fmt.Fprintf(out, "\n==> Applying %d pre-fetched cached updates…\n\n", len(b.targets))
 	p := sess.upgradeParams()
+	if err := sess.lockError(); err != nil {
+		b.res.Err = err
+		return nil
+	}
 
 	for _, t := range b.targets {
+		if err := sess.lockError(); err != nil {
+			b.res.Err = err
+			break
+		}
 		if !providers.IsValidBrewToken(t.Name) {
 			b.res.Failed = append(b.res.Failed, t.Name)
 			continue
@@ -474,12 +506,19 @@ func (b *batchCachedExecCmd) Run() error {
 			b.res.Upgraded = append(b.res.Upgraded, t)
 			_, _ = fmt.Fprintf(out, "✔ %s upgraded\n\n", t.Name)
 		}
+		if err := sess.lockError(); err != nil {
+			b.res.Err = err
+			break
+		}
 	}
 
 	if len(b.res.Upgraded) > 0 && b.store != nil {
 		_ = b.store.InvalidatePlan()
 	}
 	sess.releaseLock()
+	if b.res.Err != nil {
+		return nil
+	}
 	if len(b.res.Failed) > 0 {
 		b.waitEnter(out, fmt.Sprintf("Finished (%d applied, %d failed). Press Enter to return to macup…", len(b.res.Upgraded), len(b.res.Failed)))
 	}
@@ -514,12 +553,17 @@ func (m *migrateExecCmd) Run() error {
 	}
 	defer sess.cleanup()
 
+	brewExec := sess.brewExec()
+	if err := sess.lockError(); err != nil {
+		m.res.Err = err
+		return nil
+	}
 	tx := m.txManager(nil, false)
 	res := tx.Migrate(context.Background(), automate.MigrateReq{
 		OldPkg:      m.oldPkg,
 		Replacement: m.replacement,
 		Kind:        m.pkgKind,
-		BrewExec:    sess.brewExec(),
+		BrewExec:    brewExec,
 		Out:         out,
 	})
 	if res.Err != nil {

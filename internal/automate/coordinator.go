@@ -314,24 +314,7 @@ func (te *tickExec) applyReadyStagedCasks(ctx context.Context) (stagedApplied []
 
 func (te *tickExec) applyOneStagedCask(ctx context.Context, sc state.StagedCask) (applied, rb bool, err error) {
 	if te.deps.Tx != nil {
-		tx := &TxManager{
-			Store:         te.deps.Store,
-			Runner:        te.deps.Tx.Runner,
-			AppSys:        te.deps.Tx.AppSys,
-			BrewPrefix:    te.deps.Tx.BrewPrefix,
-			BrewBin:       te.deps.Tx.BrewBin,
-			RetentionDays: te.deps.Tx.RetentionDays,
-			DaemonState:   te.ds,
-			TrustTeamID:   te.deps.Tx.TrustTeamID,
-			GreedyCasks:   te.deps.Tx.GreedyCasks,
-			LookupCask:    te.deps.Tx.LookupCask,
-			ValidateCask:  te.deps.Tx.ValidateCask,
-			ValidateAdopt: te.deps.Tx.ValidateAdopt,
-			BrewExec:      te.deps.Tx.BrewExec,
-			Now:           te.nowFn,
-			statfs:        te.deps.Tx.statfs,
-			rename:        te.deps.Tx.rename,
-		}
+		tx := te.deps.Tx.cloneForTick(te.deps, te.cfg, te.ds, te.nowFn)
 		cres := tx.UpgradeCask(ctx, CaskUpgradeReq{
 			Token:                     sc.Token,
 			AppName:                   sc.AppName,

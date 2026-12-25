@@ -76,6 +76,101 @@ func TestReadBoundedBodyUncompressedWireCapAndEncodingChecks(t *testing.T) {
 	}
 }
 
+func TestReadBoundedBodyGzipWireCapAndCorruptStreams(t *testing.T) {
+	t.Parallel()
+
+	// Build a deterministic incompressible payload so its compressed gzip wire size
+	// reliably exceeds maxWireBytes while its decoded size stays below maxDecodedBytes.
+	raw := make([]byte, 8192)
+	var x uint32 = 0x12345678
+	for i := range raw {
+		x ^= x << 13
+		x ^= x >> 17
+		x ^= x << 5
+		raw[i] = byte(x)
+	}
+	gzWire := gzipPayload(t, raw)
+	if len(gzWire) <= 1024 {
+		t.Fatalf("test fixture compressed too small: %d bytes", len(gzWire))
+	}
+
+	// 1. Gzip exceeding maxWireBytes with allowTruncate=false -> trunc=true and size cap error.
+	respFail := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Encoding": []string{"gzip"}},
+		Body:       io.NopCloser(bytes.NewReader(gzWire)),
+	}
+	data, trunc, err := ReadBoundedBody(respFail, 512, 64*1024, false)
+	if data != nil || !trunc || err == nil || !strings.Contains(err.Error(), "exceeds size cap") {
+		t.Fatalf("gzip wire-cap allowTruncate=false: got len=%d trunc=%v err=%v", len(data), trunc, err)
+	}
+
+	// 2. Gzip exceeding maxWireBytes with allowTruncate=true -> trunc=true, decoded prefix, nil error.
+	respAllow := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Encoding": []string{"gzip"}},
+		Body:       io.NopCloser(bytes.NewReader(gzWire)),
+	}
+	prefix, trunc, err := ReadBoundedBody(respAllow, 1024, 64*1024, true)
+	if err != nil || !trunc || len(prefix) == 0 || !bytes.Equal(prefix, raw[:len(prefix)]) {
+		t.Fatalf("gzip wire-cap allowTruncate=true: got len=%d trunc=%v err=%v", len(prefix), trunc, err)
+	}
+
+	// 2b. Gzip exceeding maxWireBytes with allowTruncate=true clamps to maxDecodedBytes if needed.
+	respClamp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Encoding": []string{"gzip"}},
+		Body:       io.NopCloser(bytes.NewReader(gzWire)),
+	}
+	clamped, trunc, err := ReadBoundedBody(respClamp, 1024, 128, true)
+	if err != nil || !trunc || len(clamped) != 128 || !bytes.Equal(clamped, raw[:128]) {
+		t.Fatalf("gzip wire-cap clamp allowTruncate=true: got len=%d trunc=%v err=%v", len(clamped), trunc, err)
+	}
+
+	// 3. Giant gzip header (FCOMMENT > maxWireBytes) -> trunc=true and size cap error.
+	var hdrBuf bytes.Buffer
+	gzHdr := gzip.NewWriter(&hdrBuf)
+	gzHdr.Comment = strings.Repeat("C", 4096)
+	if _, err := gzHdr.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzHdr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, allow := range []bool{false, true} {
+		respHdr := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Encoding": []string{"gzip"}},
+			Body:       io.NopCloser(bytes.NewReader(hdrBuf.Bytes())),
+		}
+		if d, tr, herr := ReadBoundedBody(respHdr, 256, 64*1024, allow); d != nil || !tr || herr == nil || !strings.Contains(herr.Error(), "exceeds size cap") {
+			t.Fatalf("giant gzip header (allow=%v): got len=%d trunc=%v err=%v", allow, len(d), tr, herr)
+		}
+	}
+
+	// 4. Genuine corrupt/truncated gzip under wire cap (wire.N > 0) -> trunc=false and error.
+	shortTruncated := gzWire[:200]
+	for _, tc := range []struct {
+		name string
+		body []byte
+	}{
+		{"truncated_under_cap", shortTruncated},
+		{"bad_header_under_cap", []byte("not-a-gzip-stream")},
+		{"corrupt_deflate_under_cap", append(append([]byte(nil), gzWire[:12]...), 0xff, 0xff, 0xff, 0xff)},
+	} {
+		for _, allow := range []bool{false, true} {
+			respBad := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Encoding": []string{"gzip"}},
+				Body:       io.NopCloser(bytes.NewReader(tc.body)),
+			}
+			if d, tr, berr := ReadBoundedBody(respBad, 4096, 64*1024, allow); d != nil || tr || berr == nil {
+				t.Fatalf("%s (allow=%v): expected (nil, false, err), got len=%d trunc=%v err=%v", tc.name, allow, len(d), tr, berr)
+			}
+		}
+	}
+}
+
 type feedTransport func(*http.Request) (*http.Response, error)
 
 func (f feedTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

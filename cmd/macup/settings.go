@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/HMarzban/macup/internal/automate"
@@ -238,23 +241,34 @@ func cmdSettings(cfg *config.Config, fl cliFlags) int {
 	cols := termWidth()
 	w := ui.StaticWidth(cols)
 
-	if fl.jsonOut {
-		return printJSON(cur)
-	}
-
 	if len(fl.subArgs) > 0 {
 		sub := strings.ToLower(strings.TrimSpace(fl.subArgs[0]))
+		hasVal := len(fl.subArgs) >= 2
 		val := ""
-		if len(fl.subArgs) > 1 {
+		if hasVal {
 			val = strings.ToLower(strings.TrimSpace(fl.subArgs[1]))
 		}
 		switch sub {
 		case "show", "status":
+			if len(fl.subArgs) > 1 {
+				fmt.Fprintf(os.Stderr, "macup settings %s: unexpected extra arguments: %s\n", sub, strings.Join(fl.subArgs[1:], " "))
+				return 2
+			}
+			if fl.jsonOut {
+				return printJSON(cur)
+			}
 			fmt.Println()
 			fmt.Println(ui.ShellMargin(ui.RenderSettingsSummaryCard(cur, theme, w), cols))
 			return 0
 		case "theme":
-			if val == "" {
+			if len(fl.subArgs) > 2 {
+				fmt.Fprintf(os.Stderr, "macup settings %s: unexpected extra arguments: %s\n", sub, strings.Join(fl.subArgs[2:], " "))
+				return 2
+			}
+			if !hasVal {
+				if fl.jsonOut {
+					return printJSON(map[string]any{"key": "theme", "value": cfg.Theme, "valid": ui.ThemeNames})
+				}
 				printThemeList(cfg, mode == ui.ModeColor, theme, w, cols)
 				return 0
 			}
@@ -266,10 +280,21 @@ func cmdSettings(cfg *config.Config, fl cliFlags) int {
 				fmt.Fprintf(os.Stderr, "macup settings: %v\n", err)
 				return 1
 			}
+			cfg.Theme = val
+			if fl.jsonOut {
+				return printJSON(map[string]any{"key": "theme", "value": val, "config_path": cfg.ConfigPath, "ok": true})
+			}
 			fmt.Printf("Theme set to %q in %s\n", val, cfg.ConfigPath)
 			return 0
 		case "brand", "icon", "emblem":
-			if val == "" {
+			if len(fl.subArgs) > 2 {
+				fmt.Fprintf(os.Stderr, "macup settings %s: unexpected extra arguments: %s\n", sub, strings.Join(fl.subArgs[2:], " "))
+				return 2
+			}
+			if !hasVal {
+				if fl.jsonOut {
+					return printJSON(map[string]any{"key": "brand_icon", "value": cfg.BrandIcon, "valid": ui.BrandIconNames})
+				}
 				printBrandIconList(cfg, theme, w, cols)
 				return 0
 			}
@@ -281,10 +306,21 @@ func cmdSettings(cfg *config.Config, fl cliFlags) int {
 				fmt.Fprintf(os.Stderr, "macup settings: %v\n", err)
 				return 1
 			}
+			cfg.BrandIcon = val
+			if fl.jsonOut {
+				return printJSON(map[string]any{"key": "brand_icon", "value": val, "config_path": cfg.ConfigPath, "ok": true})
+			}
 			fmt.Printf("Brand icon set to %q in %s\n", val, cfg.ConfigPath)
 			return 0
 		case "icons":
-			if val == "" {
+			if len(fl.subArgs) > 2 {
+				fmt.Fprintf(os.Stderr, "macup settings %s: unexpected extra arguments: %s\n", sub, strings.Join(fl.subArgs[2:], " "))
+				return 2
+			}
+			if !hasVal {
+				if fl.jsonOut {
+					return printJSON(map[string]any{"key": "icons", "value": cfg.Icons, "valid": []string{"auto", "nerd", "unicode", "ascii"}})
+				}
 				fmt.Printf("Current icon tier: %s (valid: auto, nerd, unicode, ascii)\n", cfg.Icons)
 				return 0
 			}
@@ -296,10 +332,21 @@ func cmdSettings(cfg *config.Config, fl cliFlags) int {
 				fmt.Fprintf(os.Stderr, "macup settings: %v\n", err)
 				return 1
 			}
+			cfg.Icons = val
+			if fl.jsonOut {
+				return printJSON(map[string]any{"key": "icons", "value": val, "config_path": cfg.ConfigPath, "ok": true})
+			}
 			fmt.Printf("Icon tier set to %q in %s\n", val, cfg.ConfigPath)
 			return 0
 		case "density":
-			if val == "" {
+			if len(fl.subArgs) > 2 {
+				fmt.Fprintf(os.Stderr, "macup settings %s: unexpected extra arguments: %s\n", sub, strings.Join(fl.subArgs[2:], " "))
+				return 2
+			}
+			if !hasVal {
+				if fl.jsonOut {
+					return printJSON(map[string]any{"key": "ui_density", "value": cfg.UIDensity, "valid": ui.DensityNames})
+				}
 				fmt.Printf("Current layout density: %s (valid: %s)\n", cfg.UIDensity, strings.Join(ui.DensityNames, ", "))
 				return 0
 			}
@@ -311,10 +358,21 @@ func cmdSettings(cfg *config.Config, fl cliFlags) int {
 				fmt.Fprintf(os.Stderr, "macup settings: %v\n", err)
 				return 1
 			}
+			cfg.UIDensity = val
+			if fl.jsonOut {
+				return printJSON(map[string]any{"key": "ui_density", "value": val, "config_path": cfg.ConfigPath, "ok": true})
+			}
 			fmt.Printf("Layout density set to %q in %s\n", val, cfg.ConfigPath)
 			return 0
 		case "width":
-			if val == "" {
+			if len(fl.subArgs) > 2 {
+				fmt.Fprintf(os.Stderr, "macup settings %s: unexpected extra arguments: %s\n", sub, strings.Join(fl.subArgs[2:], " "))
+				return 2
+			}
+			if !hasVal {
+				if fl.jsonOut {
+					return printJSON(map[string]any{"key": "max_width", "value": cfg.MaxWidth})
+				}
 				if cfg.MaxWidth == 0 {
 					fmt.Println("Current max layout width: 0 (auto full width)")
 				} else {
@@ -334,9 +392,24 @@ func cmdSettings(cfg *config.Config, fl cliFlags) int {
 				fmt.Fprintf(os.Stderr, "macup settings: %v\n", err)
 				return 1
 			}
+			cfg.MaxWidth = n
+			if fl.jsonOut {
+				return printJSON(map[string]any{"key": "max_width", "value": n, "config_path": cfg.ConfigPath, "ok": true})
+			}
 			fmt.Printf("Max layout width set to %d in %s\n", n, cfg.ConfigPath)
 			return 0
 		case "font", "fonts":
+			if len(fl.subArgs) > 1 {
+				fmt.Fprintf(os.Stderr, "macup settings %s: unexpected extra arguments: %s\n", sub, strings.Join(fl.subArgs[1:], " "))
+				return 2
+			}
+			if fl.jsonOut {
+				return printJSON(map[string]any{
+					"terminal": cur.TerminalSummary,
+					"font":     cur.FontSummary,
+					"bg_hex":   cur.BgHex,
+				})
+			}
 			ascii := theme.IsASCII()
 			lines := []string{
 				ui.SanitizeText(fmt.Sprintf("%-18s  %s", "Detected Terminal", cur.TerminalSummary), ascii),
@@ -358,6 +431,10 @@ func cmdSettings(cfg *config.Config, fl cliFlags) int {
 		}
 	}
 
+	if fl.jsonOut {
+		return printJSON(cur)
+	}
+
 	isTTY := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 	if mode == ui.ModeASCII || fl.plain || !isTTY {
 		fmt.Println()
@@ -365,12 +442,28 @@ func cmdSettings(cfg *config.Config, fl cliFlags) int {
 		return 0
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return runSettingsTUI(ctx, cfg, cur, theme, tea.WithAltScreen(), tea.WithMouseCellMotion())
+}
+
+func runSettingsTUI(ctx context.Context, cfg *config.Config, cur ui.AppSettings, theme ui.Theme, extraOpts ...tea.ProgramOption) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return 0
+	}
 	execRunner := runner.NewExecRunner(nil)
 	sm := ui.NewSettingsModel(cur, theme, true, func(next ui.AppSettings) (string, error) {
-		return saveAppSettingsAndSync(context.Background(), execRunner, cfg, next)
+		return saveAppSettingsAndSync(ctx, execRunner, cfg, next)
 	})
-	prog := tea.NewProgram(sm, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	opts := append([]tea.ProgramOption{tea.WithContext(ctx)}, extraOpts...)
+	prog := tea.NewProgram(sm, opts...)
 	if _, err := prog.Run(); err != nil {
+		if errors.Is(err, tea.ErrProgramKilled) || ctx.Err() != nil {
+			return 0
+		}
 		fmt.Fprintf(os.Stderr, "macup settings: %v\n", err)
 		return 1
 	}

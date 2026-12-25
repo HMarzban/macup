@@ -31,7 +31,17 @@ func quickSetup(cfg *config.Config, fl cliFlags) int {
 			}
 			status = "created"
 		}
-	case err != nil || !info.Mode().IsRegular():
+	case err != nil:
+		fmt.Fprintln(os.Stderr, "macup init: expected a regular config file")
+		return 1
+	case info.Mode()&os.ModeSymlink != 0:
+		targetInfo, statErr := os.Stat(cfg.ConfigPath)
+		if statErr != nil || !targetInfo.Mode().IsRegular() {
+			fmt.Fprintln(os.Stderr, "macup init: config symlink must point to an existing regular file")
+			return 1
+		}
+		status = "kept"
+	case !info.Mode().IsRegular():
 		fmt.Fprintln(os.Stderr, "macup init: expected a regular config file")
 		return 1
 	}

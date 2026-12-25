@@ -211,10 +211,56 @@ func (e *execStreams) waitEnter(out io.Writer, prompt string) {
 	_, _ = bufio.NewReader(in).ReadString('\n')
 }
 
-func buildBrewActionEnv(cfg *config.Config, execRunner *runner.ExecRunner, sudoMgr *runner.SudoManager, out io.Writer) []string {
-	if sudoMgr != nil && !sudoMgr.Valid() {
-		sudoMgr.Prime(context.Background(), out)
+var (
+	sudoValidFn = func(s *runner.SudoManager) bool { return s != nil && s.Valid() }
+	sudoIsTTYFn = func(s *runner.SudoManager) bool { return s != nil && s.IsTTY() }
+	primeSudoFn = func(ctx context.Context, s *runner.SudoManager, out io.Writer) {
+		if s != nil {
+			s.Prime(ctx, out)
+		}
 	}
+)
+
+type lockHolder struct {
+	mu      sync.Mutex
+	release func()
+}
+
+func (h *lockHolder) acquire(store *state.Store) error {
+	rel, err := acquireExecLock(store)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	prev := h.release
+	h.release = rel
+	h.mu.Unlock()
+	if prev != nil {
+		prev()
+	}
+	return nil
+}
+
+func (h *lockHolder) releaseActive() {
+	h.mu.Lock()
+	rel := h.release
+	h.release = nil
+	h.mu.Unlock()
+	if rel != nil {
+		rel()
+	}
+}
+
+func (h *lockHolder) releaseAroundPrime(ctx context.Context, store *state.Store, sudoMgr *runner.SudoManager, out io.Writer) error {
+	h.releaseActive()
+	primeSudoFn(ctx, sudoMgr, out)
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return h.acquire(store)
+}
+
+func assembleBrewActionEnv(cfg *config.Config, execRunner *runner.ExecRunner, sudoMgr *runner.SudoManager) []string {
 	var env []string
 	if execRunner != nil {
 		if base := execRunner.BaseEnv(); len(base) > 0 {
@@ -225,7 +271,7 @@ func buildBrewActionEnv(cfg *config.Config, execRunner *runner.ExecRunner, sudoM
 	} else {
 		env = os.Environ()
 	}
-	if cfg != nil && sudoMgr != nil && sudoMgr.Valid() && !cfg.BrewSudoReset {
+	if cfg != nil && sudoMgr != nil && sudoValidFn(sudoMgr) && !cfg.BrewSudoReset {
 		env = append(env, "HOMEBREW_SUDO_CHECKED=1")
 	}
 	if cfg != nil && cfg.Schedule.RollbackRetentionDays > 0 {
@@ -260,6 +306,7 @@ type brewUpgradeParams struct {
 	brew       *providers.BrewEnv
 	neutralDir string
 	env        []string
+	lockErr    error
 	stdin      io.Reader
 	out        io.Writer
 }
@@ -388,6 +435,9 @@ func lookupCachedPkgVersions(store *state.Store, kind, name string) (oldVer, new
 }
 
 func upgradeManagedFormula(p brewUpgradeParams, name, oldVer, newVer string) error {
+	if p.lockErr != nil {
+		return p.lockErr
+	}
 	if oldVer == "" || newVer == "" {
 		o, n := lookupCachedPkgVersions(p.store, "formula", name)
 		if oldVer == "" {
@@ -424,6 +474,9 @@ func upgradeManagedFormula(p brewUpgradeParams, name, oldVer, newVer string) err
 }
 
 func upgradeManagedCask(p brewUpgradeParams, cask, appName, oldVer, newVer string) error {
+	if p.lockErr != nil {
+		return p.lockErr
+	}
 	if oldVer == "" || newVer == "" {
 		o, n := lookupCachedPkgVersions(p.store, "cask", cask)
 		if oldVer == "" {
@@ -518,6 +571,9 @@ type execActionSession struct {
 	base        *execActionBase
 	out         io.Writer
 	neutralDir  string
+	lock        lockHolder
+	lockErrMu   sync.Mutex
+	lockErr     error
 	releaseLock func()
 	cleanupDir  func()
 	envOnce     sync.Once
@@ -525,37 +581,62 @@ type execActionSession struct {
 }
 
 func (b *execActionBase) openSession(out io.Writer) (*execActionSession, error) {
-	releaseLock, err := acquireExecLock(b.store)
-	if err != nil {
+	s := &execActionSession{
+		base: b,
+		out:  out,
+	}
+	if err := s.lock.acquire(b.store); err != nil {
 		return nil, err
 	}
-	neutralDir, cleanupDir := runner.PrepareNeutralWorkDir(stateDirOf(b.cfg))
-	return &execActionSession{
-		base:        b,
-		out:         out,
-		neutralDir:  neutralDir,
-		releaseLock: releaseLock,
-		cleanupDir:  cleanupDir,
-	}, nil
+	s.neutralDir, s.cleanupDir = runner.PrepareNeutralWorkDir(stateDirOf(b.cfg))
+	s.releaseLock = s.lock.releaseActive
+	return s, nil
 }
 
 func (s *execActionSession) cleanup() {
-	s.cleanupDir()
-	s.releaseLock()
+	if s.cleanupDir != nil {
+		s.cleanupDir()
+	}
+	s.lock.releaseActive()
+}
+
+func (s *execActionSession) setLockError(err error) {
+	s.lockErrMu.Lock()
+	s.lockErr = err
+	s.lockErrMu.Unlock()
+}
+
+func (s *execActionSession) lockError() error {
+	s.lockErrMu.Lock()
+	defer s.lockErrMu.Unlock()
+	return s.lockErr
 }
 
 func (s *execActionSession) brewEnv() []string {
 	s.envOnce.Do(func() {
-		s.env = buildBrewActionEnv(s.base.cfg, s.base.execRunner, s.base.sudoMgr, s.out)
+		if s.base.sudoMgr != nil && sudoIsTTYFn(s.base.sudoMgr) {
+			if err := s.lock.releaseAroundPrime(context.Background(), s.base.store, s.base.sudoMgr, s.out); err != nil {
+				s.setLockError(err)
+				return
+			}
+		}
+		s.env = assembleBrewActionEnv(s.base.cfg, s.base.execRunner, s.base.sudoMgr)
 	})
 	return s.env
 }
 
 func (s *execActionSession) brewExec() automate.BrewExecFunc {
-	return capturedBrewExecFn(s.base.brew.Bin, s.neutralDir, s.brewEnv(), s.base.stdin, s.out)
+	env := s.brewEnv()
+	if err := s.lockError(); err != nil {
+		return func(_ context.Context, _ []string, _ []string) (string, int, bool) {
+			return err.Error(), 3, false
+		}
+	}
+	return capturedBrewExecFn(s.base.brew.Bin, s.neutralDir, env, s.base.stdin, s.out)
 }
 
 func (s *execActionSession) upgradeParams() brewUpgradeParams {
+	env := s.brewEnv()
 	return brewUpgradeParams{
 		cfg:        s.base.cfg,
 		store:      s.base.store,
@@ -563,7 +644,8 @@ func (s *execActionSession) upgradeParams() brewUpgradeParams {
 		appSys:     s.base.appSys,
 		brew:       s.base.brew,
 		neutralDir: s.neutralDir,
-		env:        s.brewEnv(),
+		env:        env,
+		lockErr:    s.lockError(),
 		stdin:      s.base.stdin,
 		out:        s.out,
 	}
@@ -582,6 +664,7 @@ type retryExecCmd struct {
 	dryRun        bool
 	trustTeamID   bool
 	res           *ui.RetryExecResult
+	parentCtx     context.Context
 	customizeOpts func(*engine.Options)
 }
 
@@ -612,17 +695,15 @@ func writeStyledRetryNet(w io.Writer, theme ui.Theme, p *plainNetPrinter, ns *en
 }
 
 func (r *retryExecCmd) Run() error {
-	releaseLock := func() {}
+	var lockGuard lockHolder
 	if !r.dryRun {
-		var err error
-		releaseLock, err = acquireExecLock(r.store)
-		if err != nil {
+		if err := lockGuard.acquire(r.store); err != nil {
 			if r.res != nil {
 				r.res.Err = err
 			}
 			return nil
 		}
-		defer releaseLock()
+		defer lockGuard.releaseActive()
 	}
 
 	out := r.outWriter()
@@ -656,7 +737,11 @@ func (r *retryExecCmd) Run() error {
 	neutralDir, cleanupNeutralDir := runner.PrepareNeutralWorkDir(stateDirOf(r.cfg))
 	defer cleanupNeutralDir()
 
-	retryCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	parentCtx := r.parentCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	retryCtx, stopSignals := signal.NotifyContext(parentCtx, os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
 	sel := make(map[string]bool, len(r.stepIDs))
@@ -675,8 +760,16 @@ func (r *retryExecCmd) Run() error {
 				break
 			}
 		}
-		if needsSudo && r.sudoMgr != nil && !r.sudoMgr.Valid() {
-			r.sudoMgr.Prime(retryCtx, out)
+		if needsSudo && r.sudoMgr != nil && sudoIsTTYFn(r.sudoMgr) {
+			if err := lockGuard.releaseAroundPrime(retryCtx, r.store, r.sudoMgr, out); err != nil {
+				if retryCtx.Err() != nil {
+					return nil
+				}
+				if r.res != nil {
+					r.res.Err = err
+				}
+				return nil
+			}
 		}
 	}
 
@@ -744,7 +837,7 @@ func (r *retryExecCmd) Run() error {
 	rec := engine.Execute(retryCtx, opts)
 	close(events)
 	<-evDone
-	releaseLock()
+	lockGuard.releaseActive()
 
 	anyFail := false
 	var doneRecs []state.StepRecord
@@ -822,6 +915,10 @@ func (d *deferredUpgradeExecCmd) Run() error {
 	defer sess.cleanup()
 
 	p := sess.upgradeParams()
+	if err := sess.lockError(); err != nil {
+		d.res.Err = err
+		return nil
+	}
 	_, _ = fmt.Fprintln(out)
 	oldVer, newVer := lookupCachedPkgVersions(d.store, d.pkgKind, d.cask)
 	// Deferred formulae MUST use `brew upgrade --formula` and never attempt quit/reopen on a CLI formula.

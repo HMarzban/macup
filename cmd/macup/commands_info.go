@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -216,12 +217,7 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 			fmt.Fprintf(os.Stderr, "macup report: unknown --tab %q (valid tabs: overview, changes, attention, steps, logs, apps, history)\n", fl.tab)
 			return 1, ui.RelaunchNone
 		}
-		prog := tea.NewProgram(rm, tea.WithAltScreen(), tea.WithMouseCellMotion())
-		finalModel, _ := prog.Run()
-		if fm, ok := finalModel.(ui.ReportModel); ok && fm.RelaunchMode() != ui.RelaunchNone {
-			return 0, fm.RelaunchMode()
-		}
-		return 0, ui.RelaunchNone
+		return runReportProgram(ctx, rm, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	}
 
 	liveRules, _ := store.LoadRules()
@@ -238,6 +234,25 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 		Rules:    liveRules,
 	})
 	fmt.Print(ui.ShellMargin(card, cols))
+	return 0, ui.RelaunchNone
+}
+
+func runReportProgram(ctx context.Context, rm ui.ReportModel, opts ...tea.ProgramOption) (int, ui.RelaunchMode) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return 0, ui.RelaunchNone
+	}
+	opts = append(append([]tea.ProgramOption(nil), opts...), tea.WithContext(ctx))
+	prog := tea.NewProgram(rm, opts...)
+	finalModel, err := prog.Run()
+	if errors.Is(err, tea.ErrProgramKilled) || ctx.Err() != nil {
+		return 0, ui.RelaunchNone
+	}
+	if fm, ok := finalModel.(ui.ReportModel); ok && fm.RelaunchMode() != ui.RelaunchNone {
+		return 0, fm.RelaunchMode()
+	}
 	return 0, ui.RelaunchNone
 }
 

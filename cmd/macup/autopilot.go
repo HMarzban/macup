@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -114,11 +116,28 @@ func cmdAutopilot(ctx context.Context, cfg *config.Config, store *state.Store, r
 	}
 
 	sudoMgr := runner.NewSudoManager(cfg.PAMDir, cfg.BrewSudoReset, cfg.PreferTouchID, false)
+	defer sudoMgr.Stop()
 	actions := buildAutopilotActions(ctx, cfg, store, r, brew, sudoMgr)
 	am := ui.NewAutopilotModel(snap, theme, true, actions)
-	prog := tea.NewProgram(am, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	return runAutopilotProgram(ctx, am, os.Stderr, tea.WithAltScreen(), tea.WithMouseCellMotion())
+}
+
+func runAutopilotProgram(ctx context.Context, am ui.AutopilotModel, stderr io.Writer, opts ...tea.ProgramOption) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return 0
+	}
+	opts = append(append([]tea.ProgramOption(nil), opts...), tea.WithContext(ctx))
+	prog := tea.NewProgram(am, opts...)
 	if _, err := prog.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "macup autopilot: %v\n", err)
+		if errors.Is(err, tea.ErrProgramKilled) || ctx.Err() != nil {
+			return 0
+		}
+		if stderr != nil {
+			fmt.Fprintf(stderr, "macup autopilot: %v\n", err)
+		}
 		return 1
 	}
 	return 0

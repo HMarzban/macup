@@ -321,8 +321,18 @@ func diagnoseMissingStep(tok string, steps []*engine.Step, catalog []providers.P
 }
 
 func selectSteps(steps []*engine.Step, catalog []providers.ProviderInfo, est map[string]int, host, macos string, theme ui.Theme, fl cliFlags) (map[string]bool, error) {
+	return selectStepsWithContext(context.Background(), steps, catalog, est, host, macos, theme, fl)
+}
+
+func selectStepsWithContext(ctx context.Context, steps []*engine.Step, catalog []providers.ProviderInfo, est map[string]int, host, macos string, theme ui.Theme, fl cliFlags) (map[string]bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if fl.only != "" {
 		return resolveOnlySteps(steps, catalog, fl.only)
+	}
+	if ctx.Err() != nil {
+		return nil, errCancelled
 	}
 	sel := make(map[string]bool, len(steps))
 
@@ -339,24 +349,41 @@ func selectSteps(steps []*engine.Step, catalog []providers.ProviderInfo, est map
 			Width:  w,
 			Height: h,
 		})
-		prog := tea.NewProgram(pm, tea.WithAltScreen(), tea.WithMouseCellMotion())
-		finalModel, err := prog.Run()
-		if err != nil {
-			return nil, err
-		}
-		if res, ok := finalModel.(ui.PickerModel); ok {
-			if res.Cancelled() || !res.Confirmed() {
-				return nil, errCancelled
-			}
-			return res.Selected(), nil
-		}
-		return nil, errCancelled
+		return runStepPicker(ctx, pm, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	}
 
 	for _, st := range steps {
 		sel[st.ID] = true
 	}
 	return sel, nil
+}
+
+func runStepPicker(ctx context.Context, pm ui.PickerModel, opts ...tea.ProgramOption) (map[string]bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil, errCancelled
+	}
+	opts = append(append([]tea.ProgramOption(nil), opts...), tea.WithContext(ctx))
+	prog := tea.NewProgram(pm, opts...)
+	finalModel, err := prog.Run()
+	if err != nil {
+		if errors.Is(err, tea.ErrProgramKilled) || ctx.Err() != nil {
+			return nil, errCancelled
+		}
+		return nil, err
+	}
+	if ctx.Err() != nil {
+		return nil, errCancelled
+	}
+	if res, ok := finalModel.(ui.PickerModel); ok {
+		if res.Cancelled() || !res.Confirmed() {
+			return nil, errCancelled
+		}
+		return res.Selected(), nil
+	}
+	return nil, errCancelled
 }
 
 func applyNetworkOptions(opts *engine.Options, r runner.Runner) {

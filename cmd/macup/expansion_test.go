@@ -308,11 +308,23 @@ func TestQuickSetupRejectsSymlinkAndFIFO(t *testing.T) {
 	if err := os.Symlink(orig, path); err != nil {
 		t.Fatal(err)
 	}
-	if code := runMain([]string{"init", "--quick"}); code == 0 {
-		t.Fatal("accepted linked config")
+	if code, out := captureStdout(t, func() int { return runMain([]string{"init", "--quick"}) }); code != 0 || !strings.Contains(out, "kept") {
+		t.Fatalf("expected valid dotfile symlink to be kept, got code=%d out=%q", code, out)
+	}
+	if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("valid symlink was replaced: info=%v err=%v", info, err)
 	}
 	if data, err := os.ReadFile(orig); err != nil || string(data) != "theme=\"mono\"\n" {
 		t.Fatalf("wrote through link: %q, %v", data, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "missing.toml"), path); err != nil {
+		t.Fatal(err)
+	}
+	if code := runMain([]string{"init", "--quick"}); code == 0 {
+		t.Fatal("accepted dangling symlink")
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
