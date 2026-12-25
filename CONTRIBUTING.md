@@ -18,15 +18,15 @@ make build
 
 ## Release checks on a test Mac
 
-Use a disposable macOS account with its own test packages. Keep a copy of the v6.2 configuration and state for comparison. Record the build, macOS version, architecture, times and observed results.
+Use a disposable macOS account with its own test packages. Keep a copy of the previous release's configuration and state for comparison. Record the build, macOS version, architecture, times and observed results.
 
 1. Build on the latest Go 1.26 patch. Run the checks in [AGENTS.md](AGENTS.md), including the race suite with loopback networking and the vulnerability scan with an online database.
-2. Start from a v6.2 configuration that includes a snooze, a quarantine and a disabled notification preference. Confirm `macup init --quick` leaves them intact. Compare `macup status --json`, `macup plan` and the report before and after a full check.
+2. Start from a previous-release configuration that includes a snooze, a quarantine and a disabled notification preference. Confirm `macup init --quick` leaves them intact. Compare `macup status --json`, `macup plan` and the report before and after a full check.
 3. In a logged-in desktop session, launch `macup menubar`. Exercise refresh, plan, check, report, Autopilot, rollback history and quit. Confirm each Terminal action opens only the selected command. Use `macup notify --test` to verify delivery and the click destination.
 4. Observe the test schedule for 48–72 hours. Include sleep and wake, an offline interval, a restricted prefetch window and a disabled schedule. Check history for duplicate work, lost snoozes, unexpected installs or repeated notifications. Remove the test schedule when finished.
 5. On disposable packages only, interrupt an upgrade and retry an offline restore. Check both the installed version and Homebrew records. Confirm that cleanup leaves failed recovery data available.
-6. Compare a representative full check and an idle scheduled run with v6.2 on the same machine. Record elapsed time, peak memory, CPU use and disk space retained by backups.
-7. Push a temporary pull-request branch (for example, `git push origin main:ci-v630`) to verify Go `1.26.x` CI and inspect the hosted CodeQL extraction log for Go type errors without triggering GitHub Pages (which deploys on pushes to `main`). Confirm the macOS packages were analyzed before pushing `main` and tagging the release.
+6. Compare a representative full check and an idle scheduled run with the previous release on the same machine. Record elapsed time, peak memory, CPU use and disk space retained by backups.
+7. Push a temporary pull-request branch (for example, `git push origin main:ci-release-check`) to verify Go `1.26.x` CI and inspect the hosted CodeQL extraction log for Go type errors without triggering GitHub Pages (which deploys on pushes to `main`). Confirm the macOS packages were analyzed before pushing `main` and tagging the release.
 
 The accelerated schedule test covers state transitions. Real scheduling, application launch and notification delivery require the desktop checks above.
 
