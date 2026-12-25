@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -690,7 +691,7 @@ func TestRelaunchConfirmKeysAndTUIModel(t *testing.T) {
 		t.Fatalf("Enter on dry-run confirm must trigger RelaunchUpdate, got relaunch=%v quitting=%v", rmDry.RelaunchMode(), rmDry.quitting)
 	}
 
-	// 5. TUIModel.RelaunchMode() returns RelaunchNone in phaseLive and delegates in phaseReport.
+	// 5. TUIModel.RelaunchMode() returns RelaunchNone in phaseLive and delegates in phaseReport (when StartRun == nil).
 	tm := NewTUIModel(TUIConfig{Theme: theme, Actions: ReportActions{CanRelaunch: true}})
 	if tm.RelaunchMode() != RelaunchNone {
 		t.Fatalf("expected phaseLive TUIModel.RelaunchMode() == RelaunchNone, got %v", tm.RelaunchMode())
@@ -702,6 +703,42 @@ func TestRelaunchConfirmKeysAndTUIModel(t *testing.T) {
 	tm = tmod.(TUIModel)
 	if tm.RelaunchMode() != RelaunchUpdate {
 		t.Fatalf("expected phaseReport TUIModel.RelaunchMode() == RelaunchUpdate, got %v", tm.RelaunchMode())
+	}
+
+	// 6. When StartRun != nil, TUIModel intercepts 'x' in-place (zero tea.Quit) and tracks LastLiveResult separately.
+	started := false
+	evCh := make(chan engine.Event, 1)
+	readyCh := make(chan *state.RunRecord, 1)
+	tmUnified := NewTUIModel(TUIConfig{
+		Theme:         theme,
+		InitialReport: dryRec,
+		Actions:       ReportActions{CanRelaunch: true},
+		StartRun: func(_ context.Context, req LiveRunRequest) (*LiveRunSession, error) {
+			started = true
+			return &LiveRunSession{
+				Steps:    []*engine.Step{{ID: "brew-update", ShortName: "Homebrew", Name: "Homebrew", Lane: state.LaneBrew}},
+				Selected: map[string]bool{"brew-update": true},
+				Events:   evCh,
+				ReadyCh:  readyCh,
+				DryRun:   req.DryRun,
+				Actions:  ReportActions{CanRelaunch: true},
+			}, nil
+		},
+	})
+	if tmUnified.LastLiveResult() != nil || !tmUnified.InReportPhase() {
+		t.Fatalf("standalone InitialReport must start in phaseReport with nil LastLiveResult")
+	}
+	var umod tea.Model = tmUnified
+	umod, _ = umod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	umod, ucmd := umod.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	tmUnified = umod.(TUIModel)
+	if !started || !tmUnified.InLivePhase() || tmUnified.quitting || tmUnified.RelaunchMode() != RelaunchNone || ucmd == nil {
+		t.Fatalf("expected in-place relaunch to enter phaseLive without quitting (started=%v live=%v quit=%v)", started, tmUnified.InLivePhase(), tmUnified.quitting)
+	}
+	umod, _ = umod.Update(RunReadyMsg{Run: liveRec, Seq: tmUnified.RunSeq()})
+	tmUnified = umod.(TUIModel)
+	if !tmUnified.InReportPhase() || tmUnified.LastLiveResult() != liveRec {
+		t.Fatalf("expected RunReadyMsg to return to phaseReport and record LastLiveResult")
 	}
 }
 

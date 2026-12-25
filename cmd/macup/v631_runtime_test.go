@@ -86,9 +86,9 @@ exit 0`)
 	return cfg, store, brew, callsLog
 }
 
-func TestExecActionSessionSudoPrimeLockPolicy(t *testing.T) {
-	t.Run("tty_cold_ticket_unlocks_primes_and_reacquires", func(t *testing.T) {
-		cfg, store, brew, _ := newIsolatedRuntimeFixture(t)
+func TestLockHolderSudoPrimeLockPolicy(t *testing.T) {
+	t.Run("releaseAroundPrime_unlocks_primes_and_reacquires", func(t *testing.T) {
+		cfg, store, _, _ := newIsolatedRuntimeFixture(t)
 		sudoMgr := runner.NewSudoManager(cfg.PAMDir, false, false, true)
 		defer sudoMgr.Stop()
 
@@ -108,22 +108,21 @@ func TestExecActionSessionSudoPrimeLockPolicy(t *testing.T) {
 			},
 		)
 
-		base := execActionBase{cfg: cfg, store: store, brew: brew, sudoMgr: sudoMgr}
-		sess, err := base.openSession(io.Discard)
-		if err != nil {
-			t.Fatalf("openSession: %v", err)
+		var lh lockHolder
+		if err := lh.acquire(store); err != nil {
+			t.Fatalf("acquire: %v", err)
 		}
-		assertLockHeld(t, store, "after openSession")
+		assertLockHeld(t, store, "after acquire")
 
-		env := sess.brewEnv()
+		if err := lh.releaseAroundPrime(context.Background(), store, sudoMgr, io.Discard); err != nil {
+			t.Fatalf("releaseAroundPrime: %v", err)
+		}
 		if !primeCalled || !lockWasFreeDuringPrime {
 			t.Fatalf("expected Prime with released lock (primeCalled=%v, lockFree=%v)", primeCalled, lockWasFreeDuringPrime)
 		}
-		if sess.lockError() != nil {
-			t.Fatalf("unexpected lockError: %v", sess.lockError())
-		}
-		assertLockHeld(t, store, "after brewEnv re-acquire")
+		assertLockHeld(t, store, "after releaseAroundPrime re-acquire")
 
+		env := assembleBrewActionEnv(cfg, nil, sudoMgr)
 		foundChecked := false
 		for _, kv := range env {
 			if kv == "HOMEBREW_SUDO_CHECKED=1" {
@@ -134,73 +133,12 @@ func TestExecActionSessionSudoPrimeLockPolicy(t *testing.T) {
 		if !foundChecked {
 			t.Fatalf("expected HOMEBREW_SUDO_CHECKED=1 after valid Prime, got env=%v", env)
 		}
-		sess.releaseLock()
-		assertLockFree(t, store, "after explicit sess.releaseLock")
-		sess.cleanup()
-		assertLockFree(t, store, "after sess.cleanup")
+		lh.releaseActive()
+		assertLockFree(t, store, "after releaseActive")
 	})
 
-	t.Run("tty_warm_ticket_still_unlocks_around_prime", func(t *testing.T) {
-		cfg, store, brew, _ := newIsolatedRuntimeFixture(t)
-		sudoMgr := runner.NewSudoManager(cfg.PAMDir, false, false, true)
-		defer sudoMgr.Stop()
-
-		lockFreeInPrime := false
-		stubSudoHooks(t,
-			func(*runner.SudoManager) bool { return true },
-			func(*runner.SudoManager) bool { return true },
-			func(_ context.Context, _ *runner.SudoManager, _ io.Writer) {
-				if probe, err := store.AcquireLock(); err == nil {
-					lockFreeInPrime = true
-					probe.Release()
-				}
-			},
-		)
-
-		base := execActionBase{cfg: cfg, store: store, brew: brew, sudoMgr: sudoMgr}
-		sess, err := base.openSession(io.Discard)
-		if err != nil {
-			t.Fatalf("openSession: %v", err)
-		}
-		defer sess.cleanup()
-
-		_ = sess.brewEnv()
-		if !lockFreeInPrime {
-			t.Fatal("warm-ticket TTY session must still unlock macup.lock around Prime")
-		}
-		assertLockHeld(t, store, "re-acquired after warm-ticket TTY Prime")
-	})
-
-	t.Run("non_tty_never_drops_lock_or_calls_prime", func(t *testing.T) {
-		cfg, store, brew, _ := newIsolatedRuntimeFixture(t)
-		sudoMgr := runner.NewSudoManager(cfg.PAMDir, false, false, true)
-		defer sudoMgr.Stop()
-
-		primeCalled := false
-		stubSudoHooks(t,
-			func(*runner.SudoManager) bool { return false },
-			func(*runner.SudoManager) bool { return true },
-			func(_ context.Context, _ *runner.SudoManager, _ io.Writer) {
-				primeCalled = true
-			},
-		)
-
-		base := execActionBase{cfg: cfg, store: store, brew: brew, sudoMgr: sudoMgr}
-		sess, err := base.openSession(io.Discard)
-		if err != nil {
-			t.Fatalf("openSession: %v", err)
-		}
-		defer sess.cleanup()
-
-		_ = sess.brewEnv()
-		if primeCalled {
-			t.Fatal("non-TTY session must not invoke Prime or drop macup.lock")
-		}
-		assertLockHeld(t, store, "non-TTY session keeps lock")
-	})
-
-	t.Run("reacquire_contention_fails_closed_without_sentinel_env", func(t *testing.T) {
-		cfg, store, brew, callsLog := newIsolatedRuntimeFixture(t)
+	t.Run("reacquire_contention_fails_closed", func(t *testing.T) {
+		cfg, store, _, _ := newIsolatedRuntimeFixture(t)
 		sudoMgr := runner.NewSudoManager(cfg.PAMDir, false, false, true)
 		defer sudoMgr.Stop()
 
@@ -222,103 +160,91 @@ func TestExecActionSessionSudoPrimeLockPolicy(t *testing.T) {
 			},
 		)
 
-		base := execActionBase{cfg: cfg, store: store, brew: brew, sudoMgr: sudoMgr}
-		sess, err := base.openSession(io.Discard)
-		if err != nil {
-			t.Fatalf("openSession: %v", err)
+		var lh lockHolder
+		if err := lh.acquire(store); err != nil {
+			t.Fatalf("acquire: %v", err)
 		}
-
-		env := sess.brewEnv()
-		if len(env) != 0 {
-			t.Fatalf("expected nil/empty env on lock loss (no sentinel env hack), got %v", env)
+		err := lh.releaseAroundPrime(context.Background(), store, sudoMgr, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "already running") {
+			t.Fatalf("expected lock contention error, got %v", err)
 		}
-		if sess.lockError() == nil || !strings.Contains(sess.lockError().Error(), "already running") {
-			t.Fatalf("expected lock contention error, got %v", sess.lockError())
-		}
-
-		outStr, code, _ := sess.brewExec()(context.Background(), []string{"upgrade"}, nil)
-		if code != 3 || !strings.Contains(outStr, "already running") {
-			t.Fatalf("brewExec() = (%q, %d), want exit 3 with contention message", outStr, code)
-		}
-
-		p := sess.upgradeParams()
-		if err := upgradeManagedFormula(p, "curl", "1.0", "2.0"); err == nil || !strings.Contains(err.Error(), "already running") {
-			t.Fatalf("upgradeManagedFormula() err = %v, want contention error", err)
-		}
-		if err := upgradeManagedCask(p, "iterm2", "iTerm", "1.0", "2.0"); err == nil || !strings.Contains(err.Error(), "already running") {
-			t.Fatalf("upgradeManagedCask() err = %v, want contention error", err)
-		}
-		if readFileText(callsLog) != "" {
-			t.Fatalf("expected brew not to run on lock contention, callsLog=%q", readFileText(callsLog))
-		}
-
-		sess.cleanup()
-		assertLockHeld(t, store, "competitor lock after sess.cleanup")
+		lh.releaseActive()
+		assertLockHeld(t, store, "competitor lock after releaseActive")
 		competitorLock.Release()
 		competitorLock = nil
 		assertLockFree(t, store, "after competitor release")
 	})
 
-	t.Run("concurrent_brewEnv_race_free", func(t *testing.T) {
-		cfg, store, brew, _ := newIsolatedRuntimeFixture(t)
-		sudoMgr := runner.NewSudoManager(cfg.PAMDir, false, false, true)
-		defer sudoMgr.Stop()
-
-		stubSudoHooks(t,
-			func(*runner.SudoManager) bool { return true },
-			func(*runner.SudoManager) bool { return false },
-			func(_ context.Context, _ *runner.SudoManager, _ io.Writer) {
-				time.Sleep(5 * time.Millisecond)
-			},
-		)
-
-		base := execActionBase{cfg: cfg, store: store, brew: brew, sudoMgr: sudoMgr}
-		sess, err := base.openSession(io.Discard)
-		if err != nil {
-			t.Fatalf("openSession: %v", err)
+	t.Run("concurrent_lockHolder_release_race_free", func(t *testing.T) {
+		_, store, _, _ := newIsolatedRuntimeFixture(t)
+		var lh lockHolder
+		if err := lh.acquire(store); err != nil {
+			t.Fatalf("acquire: %v", err)
 		}
-
 		var wg sync.WaitGroup
 		for i := 0; i < 4; i++ {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_ = sess.brewEnv()
-				_ = sess.lockError()
+				lh.releaseActive()
 			}()
 		}
 		wg.Wait()
-		sess.cleanup()
-		assertLockFree(t, store, "after concurrent brewEnv cleanup")
+		assertLockFree(t, store, "after concurrent releaseActive")
 	})
 }
 
 func TestBatchAdoptSingleAdoptAndBatchCachedAbortOnLockLoss(t *testing.T) {
-	t.Run("batch_adopt_with_quitOpen_aborts_after_target1_lock_loss_never_quitting_target2", func(t *testing.T) {
-		cfg, store, brew, callsLog := newIsolatedRuntimeFixture(t)
+	newContentionSudo := func(t *testing.T, cfg *config.Config, store *state.Store) (*runner.SudoManager, func(ev ui.TaskEvent, h *ui.TaskHandle), func()) {
+		t.Helper()
+		ticketFile := filepath.Join(t.TempDir(), "ticket")
+		fakeSudo, _ := writeFakeSudoScript(t, `
+if [ "$1" = "-n" ]; then
+  [ -f "`+ticketFile+`" ] && exit 0
+  exit 1
+fi
+printf "`+runner.SudoAuthSentinel+`\n" >&2
+IFS= read -r pw || exit 1
+touch "`+ticketFile+`"
+exit 0
+`)
 		sudoMgr := runner.NewSudoManager(cfg.PAMDir, false, false, true)
-		defer sudoMgr.Stop()
+		sudoMgr.SetExecPathForTesting(fakeSudo)
+		t.Cleanup(sudoMgr.Stop)
 
 		var competitor *state.Lock
-		t.Cleanup(func() {
+		cleanup := func() {
 			if competitor != nil {
 				competitor.Release()
+				competitor = nil
 			}
-		})
-		stubSudoHooks(t,
-			func(*runner.SudoManager) bool { return true },
-			func(*runner.SudoManager) bool { return false },
-			func(_ context.Context, _ *runner.SudoManager, _ io.Writer) {
+		}
+		t.Cleanup(cleanup)
+		onEv := func(ev ui.TaskEvent, h *ui.TaskHandle) {
+			if ev.NeedAuth != nil && ev.NeedAuth.Mode == ui.AuthPassword {
 				var err error
 				competitor, err = store.AcquireLock()
 				if err != nil {
-					t.Errorf("competitor failed to acquire lock during Prime: %v", err)
+					t.Errorf("competitor failed to acquire lock during auth: %v", err)
 				}
-			},
-		)
+				h.SendAuth(ui.AuthResponse{Password: []byte("ok")})
+			}
+		}
+		return sudoMgr, onEv, cleanup
+	}
 
-		// Target #2 is a running app with quitOpen=true; batch must abort on target #1 lock loss
-		// and NEVER touch or signal target #2.
+	cat := &providers.Brew7Catalog{
+		Casks: map[string]providers.Brew7CaskMeta{
+			"app-one": {Token: "app-one", NeedsSudo: true},
+			"app-two": {Token: "app-two", NeedsSudo: true},
+			"iterm2":  {Token: "iterm2", NeedsSudo: true},
+		},
+	}
+
+	t.Run("batch_adopt_with_quitOpen_aborts_on_upfront_lock_loss_never_quitting_targets", func(t *testing.T) {
+		cfg, store, brew, callsLog := newIsolatedRuntimeFixture(t)
+		sudoMgr, onEv, releaseCompetitor := newContentionSudo(t, cfg, store)
+
 		tmp := evalTempDir(t)
 		app2 := filepath.Join(tmp, "AppTwo.app")
 		_ = os.MkdirAll(filepath.Join(app2, "Contents", "MacOS"), 0o755)
@@ -343,157 +269,132 @@ func TestBatchAdoptSingleAdoptAndBatchCachedAbortOnLockLoss(t *testing.T) {
 			}
 		})
 
-		res := &ui.BatchAdoptExecResult{}
-		cmd := &batchAdoptExecCmd{
-			execActionBase: execActionBase{cfg: cfg, store: store, appSys: sys, brew: brew, sudoMgr: sudoMgr},
-			targets: []ui.AdoptTarget{
+		starter := startReportTask(execActionBase{
+			cfg: cfg, store: store, appSys: sys, brew: brew, sudoMgr: sudoMgr, catalog: cat,
+		}, nil, ui.NewTheme(ui.ModeASCII))
+		h, err := starter(context.Background(), ui.TaskRequest{
+			Kind:  ui.TaskAdopt,
+			Title: "Approve 2 apps",
+			Targets: []ui.AdoptTarget{
 				{AppName: "AppOne", Cask: "app-one"},
 				{AppName: "AppTwo", Cask: "app-two", Path: app2, Outdated: true},
 			},
-			quitOpen: true,
-			res:      res,
+			QuitOpen: true,
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		cmd.SetStdout(io.Discard)
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("batchAdoptExecCmd.Run error: %v", err)
+		var out *ui.TaskOutcome
+		for ev := range h.Events {
+			onEv(ev, h)
+			if ev.Done != nil {
+				c := *ev.Done
+				out = &c
+			}
 		}
-		if res.Err == nil || !strings.Contains(res.Err.Error(), "already running") {
-			t.Fatalf("batchAdoptExecCmd res.Err = %v, want lock contention error", res.Err)
-		}
-		if len(res.Outcomes) != 1 || res.Outcomes[0].Cask != "app-one" {
-			t.Fatalf("expected batch adopt to abort after target #1 only, got outcomes=%+v", res.Outcomes)
+		<-h.Done
+
+		if out == nil || out.BatchAdopt == nil || out.BatchAdopt.Err == nil || !strings.Contains(out.BatchAdopt.Err.Error(), "already running") {
+			t.Fatalf("batch adopt err = %+v, want lock contention error", out)
 		}
 		if len(signaled) != 0 {
-			t.Fatalf("target #2 running app must NEVER be signalled after lock loss, signaled=%v", signaled)
+			t.Fatalf("running app must NEVER be signalled after lock loss, signaled=%v", signaled)
 		}
 		if calls := readFileText(callsLog); calls != "" {
 			t.Fatalf("brew must NEVER run after lock loss, calls=%q", calls)
 		}
-		assertLockHeld(t, store, "competitor lock after batchAdoptExecCmd abort")
-		competitor.Release()
-		competitor = nil
+		assertLockHeld(t, store, "competitor lock after batch adopt abort")
+		releaseCompetitor()
 	})
 
 	t.Run("single_adopt_surfaces_lock_loss_on_res_err", func(t *testing.T) {
 		cfg, store, brew, callsLog := newIsolatedRuntimeFixture(t)
-		sudoMgr := runner.NewSudoManager(cfg.PAMDir, false, false, true)
-		defer sudoMgr.Stop()
+		sudoMgr, onEv, releaseCompetitor := newContentionSudo(t, cfg, store)
 
-		var competitor *state.Lock
-		t.Cleanup(func() {
-			if competitor != nil {
-				competitor.Release()
-			}
+		starter := startReportTask(execActionBase{
+			cfg: cfg, store: store, appSys: newStubAppSystem(t, nil), brew: brew, sudoMgr: sudoMgr, catalog: cat,
+		}, nil, ui.NewTheme(ui.ModeASCII))
+		h, err := starter(context.Background(), ui.TaskRequest{
+			Kind:    ui.TaskAdopt,
+			Title:   "Adopt AppOne",
+			Targets: []ui.AdoptTarget{{AppName: "AppOne", Cask: "app-one"}},
 		})
-		stubSudoHooks(t,
-			func(*runner.SudoManager) bool { return true },
-			func(*runner.SudoManager) bool { return false },
-			func(_ context.Context, _ *runner.SudoManager, _ io.Writer) {
-				var err error
-				competitor, err = store.AcquireLock()
-				if err != nil {
-					t.Errorf("competitor failed to acquire lock during Prime: %v", err)
-				}
-			},
-		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out *ui.TaskOutcome
+		for ev := range h.Events {
+			onEv(ev, h)
+			if ev.Done != nil {
+				c := *ev.Done
+				out = &c
+			}
+		}
+		<-h.Done
 
-		sys := newStubAppSystem(t, nil)
-		res := &ui.AdoptExecResult{AppName: "AppOne", Cask: "app-one"}
-		cmd := &adoptExecCmd{
-			execActionBase: execActionBase{cfg: cfg, store: store, appSys: sys, brew: brew, sudoMgr: sudoMgr},
-			appName:        "AppOne",
-			cask:           "app-one",
-			res:            res,
+		if out == nil || out.Adopt == nil || out.Adopt.Err == nil || !strings.Contains(out.Adopt.Err.Error(), "already running") {
+			t.Fatalf("adopt task err = %+v, want lock contention error", out)
 		}
-		cmd.SetStdout(io.Discard)
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("adoptExecCmd.Run error: %v", err)
-		}
-		if res.Err == nil || !strings.Contains(res.Err.Error(), "already running") {
-			t.Fatalf("adoptExecCmd res.Err = %v, want lock contention error", res.Err)
-		}
-		if res.Outcome.Status != ui.AdoptStatusFailed || !strings.Contains(res.Outcome.Reason, "already running") {
-			t.Fatalf("adoptExecCmd outcome = %+v, want failed with contention reason", res.Outcome)
+		if out.Adopt.Outcome.Status != ui.AdoptStatusFailed || !strings.Contains(out.Adopt.Outcome.Reason, "already running") {
+			t.Fatalf("adopt outcome = %+v, want failed with contention reason", out.Adopt.Outcome)
 		}
 		if calls := readFileText(callsLog); calls != "" {
 			t.Fatalf("brew must NEVER run after lock loss, calls=%q", calls)
 		}
-		competitor.Release()
-		competitor = nil
+		releaseCompetitor()
 	})
 
 	t.Run("batch_cached_aborts_immediately_on_lock_loss_never_touching_targets", func(t *testing.T) {
 		cfg, store, brew, callsLog := newIsolatedRuntimeFixture(t)
-		sudoMgr := runner.NewSudoManager(cfg.PAMDir, false, false, true)
-		defer sudoMgr.Stop()
+		sudoMgr, onEv, releaseCompetitor := newContentionSudo(t, cfg, store)
 
-		var competitor *state.Lock
-		t.Cleanup(func() {
-			if competitor != nil {
-				competitor.Release()
-			}
-		})
-		stubSudoHooks(t,
-			func(*runner.SudoManager) bool { return true },
-			func(*runner.SudoManager) bool { return false },
-			func(_ context.Context, _ *runner.SudoManager, _ io.Writer) {
-				var err error
-				competitor, err = store.AcquireLock()
-				if err != nil {
-					t.Errorf("competitor failed to acquire lock during Prime: %v", err)
-				}
-			},
-		)
-
-		res := &ui.BatchCachedExecResult{}
-		cmd := &batchCachedExecCmd{
-			execActionBase: execActionBase{cfg: cfg, store: store, brew: brew, sudoMgr: sudoMgr},
-			targets: []ui.CachedUpgradeTarget{
+		starter := startReportTask(execActionBase{
+			cfg: cfg, store: store, brew: brew, sudoMgr: sudoMgr, catalog: cat,
+		}, nil, ui.NewTheme(ui.ModeASCII))
+		h, err := starter(context.Background(), ui.TaskRequest{
+			Kind: ui.TaskUpgrade,
+			CachedTargets: []ui.CachedUpgradeTarget{
 				{Kind: "formula", Name: "jq"},
 				{Kind: "cask", Name: "iterm2", AppName: "iTerm"},
 			},
-			res: res,
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		cmd.SetStdout(io.Discard)
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("batchCachedExecCmd.Run error: %v", err)
+		var out *ui.TaskOutcome
+		for ev := range h.Events {
+			onEv(ev, h)
+			if ev.Done != nil {
+				c := *ev.Done
+				out = &c
+			}
 		}
-		if res.Err == nil || !strings.Contains(res.Err.Error(), "already running") {
-			t.Fatalf("batchCachedExecCmd res.Err = %v, want lock contention error", res.Err)
+		<-h.Done
+
+		if out == nil || out.BatchCached == nil || out.BatchCached.Err == nil || !strings.Contains(out.BatchCached.Err.Error(), "already running") {
+			t.Fatalf("batch cached err = %+v, want lock contention error", out)
 		}
-		if len(res.Upgraded) != 0 || len(res.Failed) != 0 {
-			t.Fatalf("expected zero targets executed on lock loss, upgraded=%v failed=%v", res.Upgraded, res.Failed)
+		if len(out.BatchCached.Upgraded) != 0 || len(out.BatchCached.Failed) != 0 {
+			t.Fatalf("expected zero targets executed on lock loss, upgraded=%v failed=%v", out.BatchCached.Upgraded, out.BatchCached.Failed)
 		}
 		if calls := readFileText(callsLog); calls != "" {
 			t.Fatalf("brew must NEVER run after lock loss, calls=%q", calls)
 		}
-		assertLockHeld(t, store, "competitor lock after batchCachedExecCmd abort")
-		competitor.Release()
-		competitor = nil
+		assertLockHeld(t, store, "competitor lock after batch cached abort")
+		releaseCompetitor()
 	})
 }
 
-func TestRetryExecCmdSudoPrimeLockPolicy(t *testing.T) {
-	t.Run("tty_warm_ticket_still_unlocks_and_reacquires", func(t *testing.T) {
+func TestRetryTaskSudoAuthLockPolicy(t *testing.T) {
+	t.Run("warm_ticket_keeps_lock_and_runs_step", func(t *testing.T) {
 		cfg, store, brew, _ := newIsolatedRuntimeFixture(t)
+		fakeSudo, _ := writeFakeSudoScript(t, "exit 0")
 		sudoMgr := runner.NewSudoManager(cfg.PAMDir, false, false, true)
+		sudoMgr.SetExecPathForTesting(fakeSudo)
 		defer sudoMgr.Stop()
 
-		lockFreeInPrime := false
 		lockHeldInStep := false
 		stepRan := false
-
-		stubSudoHooks(t,
-			func(*runner.SudoManager) bool { return true },
-			func(*runner.SudoManager) bool { return true },
-			func(_ context.Context, _ *runner.SudoManager, _ io.Writer) {
-				if probe, err := store.AcquireLock(); err == nil {
-					lockFreeInPrime = true
-					probe.Release()
-				}
-			},
-		)
-
 		step := &engine.Step{
 			ID:        "sudo-step",
 			Name:      "Sudo Step",
@@ -512,65 +413,44 @@ func TestRetryExecCmdSudoPrimeLockPolicy(t *testing.T) {
 			},
 		}
 
-		res := &ui.RetryExecResult{StepIDs: []string{"sudo-step"}}
-		cmd := &retryExecCmd{
-			cfg: cfg, store: store, brew: brew, allSteps: []*engine.Step{step},
-			sudoMgr: sudoMgr, theme: ui.NewTheme(ui.ModeASCII), stepIDs: []string{"sudo-step"}, res: res,
+		starter := startReportTask(execActionBase{
+			cfg: cfg, store: store, brew: brew, sudoMgr: sudoMgr,
+		}, []*engine.Step{step}, ui.NewTheme(ui.ModeASCII))
+		out, _, _ := runTaskToOutcome(t, starter, context.Background(), ui.TaskRequest{
+			Kind:    ui.TaskRetry,
+			StepIDs: []string{"sudo-step"},
+		})
+		if out.Err != nil || !stepRan || !lockHeldInStep {
+			t.Fatalf("unexpected result: out=%+v stepRan=%v lockHeldInStep=%v", out, stepRan, lockHeldInStep)
 		}
-		cmd.SetStdout(io.Discard)
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("retryExecCmd.Run error: %v", err)
-		}
-		if res.Err != nil || !lockFreeInPrime || !stepRan || !lockHeldInStep {
-			t.Fatalf("unexpected result: res.Err=%v lockFreeInPrime=%v stepRan=%v lockHeldInStep=%v", res.Err, lockFreeInPrime, stepRan, lockHeldInStep)
-		}
-		assertLockFree(t, store, "after retryExecCmd finishes")
+		assertLockFree(t, store, "after retry task finishes")
 	})
 
-	t.Run("non_tty_never_drops_lock_or_calls_prime", func(t *testing.T) {
+	t.Run("reacquire_contention_sets_retry_err_and_skips_step", func(t *testing.T) {
 		cfg, store, brew, _ := newIsolatedRuntimeFixture(t)
+		ticketFile := filepath.Join(t.TempDir(), "ticket")
+		fakeSudo, _ := writeFakeSudoScript(t, `
+if [ "$1" = "-n" ]; then
+  [ -f "`+ticketFile+`" ] && exit 0
+  exit 1
+fi
+printf "`+runner.SudoAuthSentinel+`\n" >&2
+IFS= read -r pw || exit 1
+touch "`+ticketFile+`"
+exit 0
+`)
 		sudoMgr := runner.NewSudoManager(cfg.PAMDir, false, false, true)
+		sudoMgr.SetExecPathForTesting(fakeSudo)
 		defer sudoMgr.Stop()
 
-		primeCalled := false
-		lockHeldInStep := false
-		stubSudoHooks(t,
-			func(*runner.SudoManager) bool { return false },
-			func(*runner.SudoManager) bool { return false },
-			func(_ context.Context, _ *runner.SudoManager, _ io.Writer) { primeCalled = true },
-		)
-
+		stepRan := false
 		step := &engine.Step{
 			ID: "sudo-step", Name: "Sudo Step", ShortName: "Sudo Step", Lane: state.LaneSystem, NeedsSudo: true, LocalOnly: true,
 			Run: func(_ context.Context, sc *engine.StepContext) {
-				if lk, err := store.AcquireLock(); err != nil {
-					lockHeldInStep = true
-				} else {
-					lk.Release()
-				}
+				stepRan = true
 				sc.OK("ok")
 			},
 		}
-
-		res := &ui.RetryExecResult{StepIDs: []string{"sudo-step"}}
-		cmd := &retryExecCmd{
-			cfg: cfg, store: store, brew: brew, allSteps: []*engine.Step{step},
-			sudoMgr: sudoMgr, theme: ui.NewTheme(ui.ModeASCII), stepIDs: []string{"sudo-step"}, res: res,
-		}
-		cmd.SetStdout(io.Discard)
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("retryExecCmd.Run error: %v", err)
-		}
-		if primeCalled || !lockHeldInStep {
-			t.Fatalf("non-TTY retryExecCmd must not call Prime or drop lock (primeCalled=%v lockHeldInStep=%v)", primeCalled, lockHeldInStep)
-		}
-		assertLockFree(t, store, "after non-TTY retryExecCmd")
-	})
-
-	t.Run("reacquire_contention_sets_res_err", func(t *testing.T) {
-		cfg, store, brew, _ := newIsolatedRuntimeFixture(t)
-		sudoMgr := runner.NewSudoManager(cfg.PAMDir, false, false, true)
-		defer sudoMgr.Stop()
 
 		var competitor *state.Lock
 		t.Cleanup(func() {
@@ -578,57 +458,51 @@ func TestRetryExecCmdSudoPrimeLockPolicy(t *testing.T) {
 				competitor.Release()
 			}
 		})
-		stubSudoHooks(t,
-			func(*runner.SudoManager) bool { return true },
-			func(*runner.SudoManager) bool { return false },
-			func(_ context.Context, _ *runner.SudoManager, _ io.Writer) {
-				var err error
+		starter := startReportTask(execActionBase{
+			cfg: cfg, store: store, brew: brew, sudoMgr: sudoMgr,
+		}, []*engine.Step{step}, ui.NewTheme(ui.ModeASCII))
+		h, err := starter(context.Background(), ui.TaskRequest{
+			Kind:    ui.TaskRetry,
+			StepIDs: []string{"sudo-step"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out *ui.TaskOutcome
+		for ev := range h.Events {
+			if ev.NeedAuth != nil && ev.NeedAuth.Mode == ui.AuthPassword {
 				competitor, err = store.AcquireLock()
 				if err != nil {
-					t.Errorf("competitor failed to acquire lock: %v", err)
+					t.Errorf("competitor AcquireLock: %v", err)
 				}
-			},
-		)
+				h.SendAuth(ui.AuthResponse{Password: []byte("ok")})
+			}
+			if ev.Done != nil {
+				c := *ev.Done
+				out = &c
+			}
+		}
+		<-h.Done
 
-		stepRan := false
-		step := &engine.Step{
-			ID: "sudo-step", Name: "Sudo Step", ShortName: "Sudo Step", Lane: state.LaneSystem, NeedsSudo: true, LocalOnly: true,
-			Run: func(_ context.Context, sc *engine.StepContext) {
-				stepRan = true
-				sc.OK("ok")
-			},
+		if out == nil || out.Retry == nil || out.Retry.Err == nil || !strings.Contains(out.Retry.Err.Error(), "already running") || stepRan {
+			t.Fatalf("expected contention error and step skipped (out=%+v, stepRan=%v)", out, stepRan)
 		}
-
-		res := &ui.RetryExecResult{StepIDs: []string{"sudo-step"}}
-		cmd := &retryExecCmd{
-			cfg: cfg, store: store, brew: brew, allSteps: []*engine.Step{step},
-			sudoMgr: sudoMgr, theme: ui.NewTheme(ui.ModeASCII), stepIDs: []string{"sudo-step"}, res: res,
-		}
-		cmd.SetStdout(io.Discard)
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("retryExecCmd.Run error: %v", err)
-		}
-		if res.Err == nil || !strings.Contains(res.Err.Error(), "already running") || stepRan {
-			t.Fatalf("expected contention error and step skipped (res.Err=%v, stepRan=%v)", res.Err, stepRan)
-		}
-		assertLockHeld(t, store, "competitor lock after retryExecCmd contention")
+		assertLockHeld(t, store, "competitor lock after retry contention")
 		competitor.Release()
 		competitor = nil
 	})
 
-	t.Run("ctx_cancelled_during_prime_aborts_cleanly", func(t *testing.T) {
+	t.Run("ctx_cancelled_during_auth_aborts_cleanly", func(t *testing.T) {
 		cfg, store, brew, _ := newIsolatedRuntimeFixture(t)
+		fakeSudo, _ := writeFakeSudoScript(t, `
+if [ "$1" = "-n" ]; then exit 1; fi
+printf "`+runner.SudoAuthSentinel+`\n" >&2
+IFS= read -r pw || exit 1
+exit 0
+`)
 		sudoMgr := runner.NewSudoManager(cfg.PAMDir, false, false, true)
+		sudoMgr.SetExecPathForTesting(fakeSudo)
 		defer sudoMgr.Stop()
-
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-
-		stubSudoHooks(t,
-			func(*runner.SudoManager) bool { return true },
-			func(*runner.SudoManager) bool { return false },
-			func(_ context.Context, _ *runner.SudoManager, _ io.Writer) { cancel() },
-		)
 
 		stepRan := false
 		step := &engine.Step{
@@ -639,19 +513,33 @@ func TestRetryExecCmdSudoPrimeLockPolicy(t *testing.T) {
 			},
 		}
 
-		res := &ui.RetryExecResult{StepIDs: []string{"sudo-step"}}
-		cmd := &retryExecCmd{
-			cfg: cfg, store: store, brew: brew, allSteps: []*engine.Step{step},
-			sudoMgr: sudoMgr, theme: ui.NewTheme(ui.ModeASCII), stepIDs: []string{"sudo-step"}, res: res, parentCtx: ctx,
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		starter := startReportTask(execActionBase{
+			cfg: cfg, store: store, brew: brew, sudoMgr: sudoMgr,
+		}, []*engine.Step{step}, ui.NewTheme(ui.ModeASCII))
+		h, err := starter(ctx, ui.TaskRequest{
+			Kind:    ui.TaskRetry,
+			StepIDs: []string{"sudo-step"},
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		cmd.SetStdout(io.Discard)
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("retryExecCmd.Run error: %v", err)
+		var out *ui.TaskOutcome
+		for ev := range h.Events {
+			if ev.NeedAuth != nil && ev.NeedAuth.Mode == ui.AuthPassword {
+				cancel()
+			}
+			if ev.Done != nil {
+				c := *ev.Done
+				out = &c
+			}
 		}
-		if res.Err != nil || stepRan {
-			t.Fatalf("expected clean abort without running step (res.Err=%v, stepRan=%v)", res.Err, stepRan)
+		<-h.Done
+		if out == nil || !errors.Is(out.Err, context.Canceled) || stepRan {
+			t.Fatalf("expected clean cancel without running step (out=%+v, stepRan=%v)", out, stepRan)
 		}
-		assertLockFree(t, store, "after retryExecCmd ctx cancel")
+		assertLockFree(t, store, "after retry ctx cancel")
 	})
 }
 

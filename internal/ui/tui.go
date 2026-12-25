@@ -12,7 +12,10 @@ import (
 )
 
 type engineEventMsg engine.Event
-type RunReadyMsg struct{ Run *state.RunRecord }
+type RunReadyMsg struct {
+	Run *state.RunRecord
+	Seq uint64
+}
 type tickMsg time.Time
 
 type filterMode int
@@ -74,26 +77,42 @@ type tuiPhase int
 const (
 	phaseLive tuiPhase = iota
 	phaseReport
+	phasePicker
 )
 
-// TUIModel is the unified two-phase Bubble Tea application:
-// Phase 1 (Live DAG Dashboard) -> seamlessly transitions in-place to
-// Phase 2 (Interactive 7-Tab Report Card) inside one alt-screen session!
+// TUIModel is the unified three-phase Bubble Tea application:
+// Phase Picker (macup -i / x -> i) <-> Phase Live (DAG Dashboard w/ inline Auth)
+// <-> Phase Report (Interactive 7-Tab Report Card) inside one alt-screen session.
 type TUIModel struct {
-	phase    tuiPhase
-	theme    Theme
-	spinner  spinner.Model
-	events   <-chan engine.Event
-	readyCh  <-chan *state.RunRecord
-	cancel   context.CancelFunc
-	runStart time.Time
-	host     string
-	macos    string
-	logShort string
-	dryRun   bool
-	parallel bool
-	estTotal int
-	actions  ReportActions
+	phase            tuiPhase
+	runSeq           uint64
+	theme            Theme
+	spinner          spinner.Model
+	events           <-chan engine.Event
+	readyCh          <-chan *state.RunRecord
+	authEvents       <-chan LiveAuthEvent
+	sendAuth         func(AuthResponse)
+	startFailed      <-chan error
+	engDone          <-chan struct{}
+	cancel           context.CancelFunc
+	startRun         LiveRunStarter
+	loadPicker       PickerLoader
+	picker           PickerModel
+	pickerFromReport bool
+	pickerCancelled  bool
+	pickerSteps      []*engine.Step
+	pickerEst        map[string]int
+	liveAuth         *AuthPromptReq
+	liveAuthPW       *PasswordBuf
+	startErr         error
+	runStart         time.Time
+	host             string
+	macos            string
+	logShort         string
+	dryRun           bool
+	parallel         bool
+	estTotal         int
+	actions          ReportActions
 
 	rows            []*stepRowState
 	rowByID         map[string]*stepRowState
@@ -118,27 +137,40 @@ type TUIModel struct {
 	netOfflineSince  time.Time
 	netReconnectedAt time.Time
 	runRec           *state.RunRecord
+	lastLiveRec      *state.RunRecord
+	hasReport        bool
 	report           ReportModel
 	quitting         bool
 }
 
 type TUIConfig struct {
-	Theme    Theme
-	Steps    []*engine.Step
-	Selected map[string]bool
-	Est      map[string]int
-	EstTotal int
-	Events   <-chan engine.Event
-	ReadyCh  <-chan *state.RunRecord
-	Cancel   context.CancelFunc
-	RunStart time.Time
-	Host     string
-	MacOS    string
-	LogShort string
-	DryRun   bool
-	Parallel bool
-	AutoExit bool
-	Actions  ReportActions
+	Theme         Theme
+	Steps         []*engine.Step
+	Selected      map[string]bool
+	Est           map[string]int
+	EstTotal      int
+	Events        <-chan engine.Event
+	ReadyCh       <-chan *state.RunRecord
+	AuthEvents    <-chan LiveAuthEvent
+	SendAuth      func(AuthResponse)
+	StartFailed   <-chan error
+	EngDone       <-chan struct{}
+	Cancel        context.CancelFunc
+	StartRun      LiveRunStarter
+	LoadPicker    PickerLoader
+	InitialReport *state.RunRecord
+	InitialTab    string
+	InitialPicker *PickerConfig
+	Width         int
+	Height        int
+	RunStart      time.Time
+	Host          string
+	MacOS         string
+	LogShort      string
+	DryRun        bool
+	Parallel      bool
+	AutoExit      bool
+	Actions       ReportActions
 }
 
 func NewTUIModel(cfg TUIConfig) TUIModel {
@@ -148,75 +180,70 @@ func NewTUIModel(cfg TUIConfig) TUIModel {
 		sp.Style = cfg.Theme.CyanBold
 	}
 
-	rows := make([]*stepRowState, 0, len(cfg.Steps))
-	byID := make(map[string]*stepRowState, len(cfg.Steps))
-	for i, st := range cfg.Steps {
-		status := state.StatusPending
-		summary := ""
-		if cfg.Selected != nil && !cfg.Selected[st.ID] {
-			status = state.StatusSkip
-			summary = "not selected"
-		}
-		r := &stepRowState{
-			Index:     i + 1,
-			ID:        st.ID,
-			ShortName: st.ShortName,
-			Name:      st.Name,
-			Lane:      st.Lane,
-			Status:    status,
-			Summary:   summary,
-			EstSec:    cfg.Est[st.ID],
-		}
-		rows = append(rows, r)
-		byID[st.ID] = r
+	w, h := cfg.Width, cfg.Height
+	if w <= 0 {
+		w = 100
+	}
+	if h <= 0 {
+		h = 36
 	}
 
-	return TUIModel{
-		phase:     phaseLive,
-		theme:     cfg.Theme,
-		spinner:   sp,
-		events:    cfg.Events,
-		readyCh:   cfg.ReadyCh,
-		cancel:    cfg.Cancel,
-		runStart:  cfg.RunStart,
-		host:      cfg.Host,
-		macos:     cfg.MacOS,
-		logShort:  cfg.LogShort,
-		dryRun:    cfg.DryRun,
-		parallel:  cfg.Parallel,
-		estTotal:  cfg.EstTotal,
-		actions:   cfg.Actions,
-		rows:      rows,
-		rowByID:   byID,
-		expanded:  make(map[string]bool),
-		logFollow: true,
-		autoExit:  cfg.AutoExit,
-		width:     100,
-		height:    36,
-	}
-}
+	rows, byID := buildStepRows(cfg.Steps, cfg.Selected, cfg.Est)
 
-func waitEvent(ch <-chan engine.Event) tea.Cmd {
-	return func() tea.Msg {
-		ev, ok := <-ch
-		if !ok {
-			return nil
+	m := TUIModel{
+		phase:       phaseLive,
+		runSeq:      1,
+		theme:       cfg.Theme,
+		spinner:     sp,
+		events:      cfg.Events,
+		readyCh:     cfg.ReadyCh,
+		authEvents:  cfg.AuthEvents,
+		sendAuth:    cfg.SendAuth,
+		startFailed: cfg.StartFailed,
+		engDone:     cfg.EngDone,
+		cancel:      cfg.Cancel,
+		startRun:    cfg.StartRun,
+		loadPicker:  cfg.LoadPicker,
+		pickerSteps: cfg.Steps,
+		pickerEst:   cfg.Est,
+		runStart:    cfg.RunStart,
+		host:        cfg.Host,
+		macos:       cfg.MacOS,
+		logShort:    cfg.LogShort,
+		dryRun:      cfg.DryRun,
+		parallel:    cfg.Parallel,
+		estTotal:    cfg.EstTotal,
+		actions:     cfg.Actions,
+		rows:        rows,
+		rowByID:     byID,
+		expanded:    make(map[string]bool),
+		logFollow:   true,
+		autoExit:    cfg.AutoExit,
+		width:       w,
+		height:      h,
+	}
+	if cfg.InitialReport != nil {
+		rm := NewReportModel(cfg.InitialReport, cfg.Theme, w, h, cfg.Actions)
+		if cfg.InitialTab != "" {
+			rm.SetInitialTab(cfg.InitialTab)
 		}
-		return engineEventMsg(ev)
-	}
-}
-
-func waitReady(ch <-chan *state.RunRecord) tea.Cmd {
-	if ch == nil {
-		return nil
-	}
-	return func() tea.Msg {
-		rec, ok := <-ch
-		if !ok || rec == nil {
-			return nil
+		m.phase = phaseReport
+		m.report = rm
+		m.runRec = cfg.InitialReport
+		m.hasReport = true
+		m.done = true
+	} else if cfg.InitialPicker != nil {
+		pc := *cfg.InitialPicker
+		if pc.Width <= 0 {
+			pc.Width = w
 		}
-		return RunReadyMsg{Run: rec}
+		if pc.Height <= 0 {
+			pc.Height = h
+		}
+		m.phase = phasePicker
+		m.picker = NewPickerModel(pc)
 	}
+	return m
 }
 
 func tickEvery() tea.Cmd {
@@ -226,7 +253,14 @@ func tickEvery() tea.Cmd {
 }
 
 func (m TUIModel) Init() tea.Cmd {
-	return tea.Batch(m.spinner.Tick, waitEvent(m.events), waitReady(m.readyCh), tickEvery())
+	switch m.phase {
+	case phaseReport:
+		return m.report.Init()
+	case phasePicker:
+		return m.picker.Init()
+	default:
+		return m.liveInitCmd()
+	}
 }
 
 func (m *TUIModel) clampCursor() {
@@ -244,6 +278,7 @@ func (m *TUIModel) clampCursor() {
 }
 
 func (m *TUIModel) cancelOrQuit() tea.Cmd {
+	m.clearLiveAuth()
 	if !m.done && !m.cancelling && m.cancel != nil {
 		m.cancelling = true
 		m.cancel()
@@ -257,6 +292,7 @@ func (m *TUIModel) cancelOrQuit() tea.Cmd {
 }
 
 func (m *TUIModel) finishToReport(rec *state.RunRecord) tea.Cmd {
+	m.clearLiveAuth()
 	m.done = true
 	m.finalizing = false
 	m.cancelling = false
@@ -264,6 +300,7 @@ func (m *TUIModel) finishToReport(rec *state.RunRecord) tea.Cmd {
 	m.netOffline = false
 	m.netCaptive = false
 	m.runRec = rec
+	m.lastLiveRec = rec
 	if m.runRec != nil {
 		for i := range m.runRec.Steps {
 			if r := m.rowByID[m.runRec.Steps[i].ID]; r != nil && len(m.runRec.Steps[i].LogLines) == 0 {
@@ -279,6 +316,7 @@ func (m *TUIModel) finishToReport(rec *state.RunRecord) tea.Cmd {
 		return tea.Quit
 	}
 	m.report = NewReportModel(m.runRec, m.theme, m.width, m.height, m.actions)
+	m.hasReport = true
 	// If the user was inspecting a step's full logs when the run finished, preserve context!
 	if m.fullLog {
 		vis := m.visibleRows()
@@ -291,18 +329,11 @@ func (m *TUIModel) finishToReport(rec *state.RunRecord) tea.Cmd {
 }
 
 func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.phase == phasePicker {
+		return m.updatePickerPhase(msg)
+	}
 	if m.phase == phaseReport {
-		if ws, ok := msg.(tea.WindowSizeMsg); ok {
-			m.width = ws.Width
-			m.height = ws.Height
-		}
-		rm, cmd := m.report.Update(msg)
-		m.report = rm.(ReportModel)
-		m.runRec = m.report.Record()
-		if m.report.quitting {
-			m.quitting = true
-		}
-		return m, cmd
+		return m.updateReportPhase(msg)
 	}
 
 	switch msg := msg.(type) {
@@ -312,7 +343,16 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.keepCursorVisible()
 		return m, nil
 
+	case RunStartFailedMsg:
+		return m.handleRunStartFailed(msg)
+
+	case liveAuthMsg:
+		return m.handleLiveAuthMsg(msg)
+
 	case tea.MouseMsg:
+		if m.liveAuth != nil {
+			return m.handleLiveAuthMouse(msg)
+		}
 		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelUp {
 			return m.Update(tea.KeyMsg{Type: tea.KeyUp})
 		}
@@ -350,138 +390,24 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tickEvery()
 
 	case RunReadyMsg:
+		if msg.Seq != 0 && msg.Seq != m.runSeq {
+			return m, nil
+		}
 		return m, m.finishToReport(msg.Run)
 
-	case engineEventMsg:
-		ev := engine.Event(msg)
-		switch ev.Kind {
-		case engine.EventNetworkState:
-			if ev.Network != nil {
-				doneN, selN := m.counts()
-				pct := 0
-				if selN > 0 {
-					pct = doneN * 100 / selN
-				}
-				switch ev.Network.Status {
-				case engine.NetworkReconnecting, engine.NetworkOffline, engine.NetworkCaptive:
-					m.netOffline = true
-					m.netCaptive = ev.Network.Status == engine.NetworkCaptive
-					m.netReconnectedAt = time.Time{}
-					if m.netOfflineSince.IsZero() {
-						m.netOfflineSince = time.Now()
-						if ev.Network.Elapsed > 0 {
-							m.netOfflineSince = m.netOfflineSince.Add(-ev.Network.Elapsed)
-						}
-					}
-					if m.theme.Mode == ModeColor {
-						EmitOSCProgress(os.Stdout, 4, pct)
-					}
-				case engine.NetworkOnline:
-					if m.netOffline || m.netCaptive {
-						m.netOffline = false
-						m.netCaptive = false
-						m.netOfflineSince = time.Time{}
-						m.netReconnectedAt = time.Now()
-						if m.theme.Mode == ModeColor {
-							EmitOSCProgress(os.Stdout, 1, pct)
-						}
-					}
-				}
-			}
-		case engine.EventStepStart:
-			if r := m.rowByID[ev.StepID]; r != nil {
-				r.Status = state.StatusRunning
-				r.StartedAt = time.Now()
-				r.Activity = "starting…"
-				r.Progress = nil
-				r.ActiveSince = nil
-				r.activeLabel = ""
-				r.clearTransient()
-			}
-			m.keepCursorVisible()
-		case engine.EventStepActivity:
-			if r := m.rowByID[ev.StepID]; r != nil {
-				r.Activity = ev.Activity
-				r.NetWaiting = ev.NetWaiting
-				if ev.NetWaiting {
-					if r.NetWaitSince.IsZero() {
-						r.NetWaitSince = time.Now()
-					}
-				} else {
-					r.NetWaitSince = time.Time{}
-				}
-				r.RetryAttempt = ev.RetryAttempt
-				r.RetryMax = ev.RetryMax
-				r.RetryCause = ev.RetryCause
-				if ev.RetryWaitSec > 0 {
-					r.RetryUntil = time.Now().Add(time.Duration(ev.RetryWaitSec) * time.Second)
-				} else {
-					r.RetryUntil = time.Time{}
-				}
-			}
-		case engine.EventStepProgress:
-			if r := m.rowByID[ev.StepID]; r != nil {
-				r.Progress = ev.Progress
-				if ev.Progress == nil || len(ev.Progress.Active) == 0 {
-					r.ActiveSince = nil
-					r.activeLabel = ""
-				} else {
-					if r.activeLabel != ev.Progress.Label {
-						r.ActiveSince = nil
-						r.activeLabel = ev.Progress.Label
-					}
-					now := time.Now()
-					next := make(map[string]time.Time, len(ev.Progress.Active))
-					for _, name := range ev.Progress.Active {
-						if ts, ok := r.ActiveSince[name]; ok {
-							next[name] = ts
-						} else {
-							next[name] = now
-						}
-					}
-					r.ActiveSince = next
-				}
-			}
-			m.keepCursorVisible()
-		case engine.EventStepLog:
-			if r := m.rowByID[ev.StepID]; r != nil {
-				r.LogLines = append(r.LogLines, ev.LogLine)
-				if len(r.LogLines) > 400 {
-					r.LogLines = r.LogLines[len(r.LogLines)-400:]
-				}
-			}
-		case engine.EventStepDone:
-			if r := m.rowByID[ev.StepID]; r != nil && ev.Record != nil {
-				r.Status = ev.Record.Status
-				r.Summary = ev.Record.Summary
-				r.Duration = ev.Record.DurationSec
-				r.Changes = len(ev.Record.Changes)
-				r.Problems = ev.Record.Problems
-				r.Progress = nil
-				r.ActiveSince = nil
-				r.clearTransient()
-			}
-			m.keepCursorVisible()
-			doneN, selN := m.counts()
-			if selN > 0 && m.theme.Mode == ModeColor {
-				oscState := 1
-				if m.netOffline || m.netCaptive {
-					oscState = 4
-				}
-				EmitOSCProgress(os.Stdout, oscState, doneN*100/selN)
-			}
-		case engine.EventRunDone:
-			if m.readyCh != nil {
-				m.done = true
-				m.runRec = ev.Run
-				m.finalizing = true
-				return m, nil
-			}
-			return m, m.finishToReport(ev.Run)
+	case seqEngineEventMsg:
+		if msg.seq != 0 && msg.seq != m.runSeq {
+			return m, nil
 		}
-		return m, waitEvent(m.events)
+		return m.applyEngineEvent(msg.ev)
+
+	case engineEventMsg:
+		return m.applyEngineEvent(engine.Event(msg))
 
 	case tea.KeyMsg:
+		if m.liveAuth != nil {
+			return m.handleLiveAuthKey(msg)
+		}
 		key := msg.String()
 
 		// Inline cancel confirmation gate (prevents accidental double-'q' abort from full-log!).
@@ -629,6 +555,136 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+func (m TUIModel) applyEngineEvent(ev engine.Event) (tea.Model, tea.Cmd) {
+	switch ev.Kind {
+	case engine.EventNetworkState:
+		if ev.Network != nil {
+			doneN, selN := m.counts()
+			pct := 0
+			if selN > 0 {
+				pct = doneN * 100 / selN
+			}
+			switch ev.Network.Status {
+			case engine.NetworkReconnecting, engine.NetworkOffline, engine.NetworkCaptive:
+				m.netOffline = true
+				m.netCaptive = ev.Network.Status == engine.NetworkCaptive
+				m.netReconnectedAt = time.Time{}
+				if m.netOfflineSince.IsZero() {
+					m.netOfflineSince = time.Now()
+					if ev.Network.Elapsed > 0 {
+						m.netOfflineSince = m.netOfflineSince.Add(-ev.Network.Elapsed)
+					}
+				}
+				if m.theme.Mode == ModeColor {
+					EmitOSCProgress(os.Stdout, 4, pct)
+				}
+			case engine.NetworkOnline:
+				if m.netOffline || m.netCaptive {
+					m.netOffline = false
+					m.netCaptive = false
+					m.netOfflineSince = time.Time{}
+					m.netReconnectedAt = time.Now()
+					if m.theme.Mode == ModeColor {
+						EmitOSCProgress(os.Stdout, 1, pct)
+					}
+				}
+			}
+		}
+	case engine.EventStepStart:
+		if r := m.rowByID[ev.StepID]; r != nil {
+			r.Status = state.StatusRunning
+			r.StartedAt = time.Now()
+			r.Activity = "starting…"
+			r.Progress = nil
+			r.ActiveSince = nil
+			r.activeLabel = ""
+			r.clearTransient()
+		}
+		m.keepCursorVisible()
+	case engine.EventStepActivity:
+		if r := m.rowByID[ev.StepID]; r != nil {
+			r.Activity = ev.Activity
+			r.NetWaiting = ev.NetWaiting
+			if ev.NetWaiting {
+				if r.NetWaitSince.IsZero() {
+					r.NetWaitSince = time.Now()
+				}
+			} else {
+				r.NetWaitSince = time.Time{}
+			}
+			r.RetryAttempt = ev.RetryAttempt
+			r.RetryMax = ev.RetryMax
+			r.RetryCause = ev.RetryCause
+			if ev.RetryWaitSec > 0 {
+				r.RetryUntil = time.Now().Add(time.Duration(ev.RetryWaitSec) * time.Second)
+			} else {
+				r.RetryUntil = time.Time{}
+			}
+		}
+	case engine.EventStepProgress:
+		if r := m.rowByID[ev.StepID]; r != nil {
+			r.Progress = ev.Progress
+			if ev.Progress == nil || len(ev.Progress.Active) == 0 {
+				r.ActiveSince = nil
+				r.activeLabel = ""
+			} else {
+				if r.activeLabel != ev.Progress.Label {
+					r.ActiveSince = nil
+					r.activeLabel = ev.Progress.Label
+				}
+				now := time.Now()
+				next := make(map[string]time.Time, len(ev.Progress.Active))
+				for _, name := range ev.Progress.Active {
+					if ts, ok := r.ActiveSince[name]; ok {
+						next[name] = ts
+					} else {
+						next[name] = now
+					}
+				}
+				r.ActiveSince = next
+			}
+		}
+		m.keepCursorVisible()
+	case engine.EventStepLog:
+		if r := m.rowByID[ev.StepID]; r != nil {
+			r.LogLines = append(r.LogLines, ev.LogLine)
+			if len(r.LogLines) > 400 {
+				r.LogLines = r.LogLines[len(r.LogLines)-400:]
+			}
+		}
+	case engine.EventStepDone:
+		if r := m.rowByID[ev.StepID]; r != nil && ev.Record != nil {
+			r.Status = ev.Record.Status
+			r.Summary = ev.Record.Summary
+			r.Duration = ev.Record.DurationSec
+			r.Changes = len(ev.Record.Changes)
+			r.Problems = ev.Record.Problems
+			r.Progress = nil
+			r.ActiveSince = nil
+			r.clearTransient()
+		}
+		m.keepCursorVisible()
+		doneN, selN := m.counts()
+		if selN > 0 && m.theme.Mode == ModeColor {
+			oscState := 1
+			if m.netOffline || m.netCaptive {
+				oscState = 4
+			}
+			EmitOSCProgress(os.Stdout, oscState, doneN*100/selN)
+		}
+	case engine.EventRunDone:
+		if m.readyCh != nil {
+			m.done = true
+			m.runRec = ev.Run
+			m.lastLiveRec = ev.Run
+			m.finalizing = true
+			return m, nil
+		}
+		return m, m.finishToReport(ev.Run)
+	}
+	return m, waitEventSeq(m.runSeq, m.events)
 }
 
 func (m TUIModel) visibleRows() []*stepRowState {

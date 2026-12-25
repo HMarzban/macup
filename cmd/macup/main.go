@@ -27,6 +27,11 @@ var (
 	preflightRouteCheck   = runner.CheckNetworkRoute
 	preflightPollInterval = 1500 * time.Millisecond
 	preflightGraceWait    = 15 * time.Second
+	isInteractiveTTYFn    = func() bool {
+		return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+	}
+	resolveUIFn     = resolveUI
+	runUnifiedTUIFn = runUnifiedTUI
 )
 
 func main() {
@@ -153,14 +158,8 @@ func runMain(args []string) int {
 		return cmdSnapshot(ctx, cfg, store, brew, execRunner, fl)
 	}
 	if fl.last || fl.subcmd == "last" || fl.subcmd == "report" {
-		code, relaunch := cmdLastOrReport(ctx, cfg, store, execRunner, brew, fl)
-		if relaunch == ui.RelaunchNone || ctx.Err() != nil {
-			return code
-		}
-		applyRelaunchFlags(&fl, relaunch)
-		if freshCfg, err := config.Load(); err == nil {
-			cfg = freshCfg
-		}
+		code, _ := cmdLastOrReport(ctx, cfg, store, execRunner, brew, fl)
+		return code
 	} else if fl.subcmd == "providers" || fl.list || fl.subcmd == "list" {
 		steps, catalog := providers.BuildSteps(ctx, cfg, execRunner, brew)
 		if fl.subcmd == "providers" {
@@ -169,16 +168,8 @@ func runMain(args []string) int {
 		return cmdList(cfg, steps, fl)
 	}
 
-	for {
-		code, relaunch := runInteractivePipeline(ctx, cfg, store, execRunner, brew, fl)
-		if relaunch == ui.RelaunchNone || ctx.Err() != nil {
-			return code
-		}
-		applyRelaunchFlags(&fl, relaunch)
-		if freshCfg, err := config.Load(); err == nil {
-			cfg = freshCfg
-		}
-	}
+	code, _ := runInteractivePipeline(ctx, cfg, store, execRunner, brew, fl)
+	return code
 }
 
 func applyRelaunchFlags(fl *cliFlags, mode ui.RelaunchMode) {
@@ -206,9 +197,35 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 	estMap := store.LoadEstimates()
 	host := readHostName()
 	macosVer := readMacOSVersion()
-	mode, iconRes, theme := resolveUI(cfg, fl)
+	mode, iconRes, theme := resolveUIFn(cfg, fl)
+	isInteractiveTTY := isInteractiveTTYFn()
+	useTUI := shouldUseUnifiedTUI(mode, fl, isInteractiveTTY)
 
-	// Select steps (--only, native -i Step Picker, or all).
+	if useTUI {
+		var selected map[string]bool
+		if fl.only != "" {
+			var err error
+			selected, err = resolveOnlySteps(steps, catalog, fl.only)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "macup: %v\n", err)
+				return 2, ui.RelaunchNone
+			}
+		}
+		code := runUnifiedTUIFn(ctx, cfg, store, execRunner, brew, unifiedTUIOptions{
+			StartInPicker: fl.interactive && fl.only == "",
+			Selected:      selected,
+			Fl:            fl,
+			Mode:          mode,
+			IconRes:       iconRes,
+			Theme:         theme,
+			Host:          host,
+			MacOS:         macosVer,
+		})
+		return code, ui.RelaunchNone
+	}
+
+	// Non-TUI path (--plain, --json, --md, --exit-code, --verbose, or non-TTY):
+	// keep step selection, raw-stderr preflight check, and plain event streaming intact.
 	selected, err := selectStepsWithContext(ctx, steps, catalog, estMap, host, macosVer, theme, fl)
 	if err != nil {
 		if errors.Is(err, errCancelled) {
@@ -219,7 +236,6 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		return 2, ui.RelaunchNone
 	}
 
-	isInteractiveTTY := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 	selectedSteps := make([]*engine.Step, 0, len(steps))
 	for _, st := range steps {
 		if selected[st.ID] {
@@ -248,7 +264,6 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		return 1, ui.RelaunchNone
 	}
 	ascii := mode == ui.ModeASCII
-	useTUI := mode != ui.ModeASCII && !fl.verbose && !fl.jsonOut && !fl.md && !fl.exitCode && isInteractiveTTY
 
 	// Sudo management: prime once upfront BEFORE starting the run clock/timeline
 	// so time spent on Touch ID or typing a password doesn't show up as idle dots!
@@ -429,62 +444,8 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		readyCh <- rec
 	}()
 
-	autoExit := cfg.AutoExit || fl.noStay || fl.exitCode
-	if fl.stayOpen || fl.interactive {
-		autoExit = false
-	}
-
-	openedReport := false
-	relaunch := ui.RelaunchNone
-	if useTUI {
-		actions := buildReportActions(cfg, store, execRunner, brew, steps, sudoMgr, shared, theme)
-		model := ui.NewTUIModel(ui.TUIConfig{
-			Theme:    theme,
-			Steps:    steps,
-			Selected: selected,
-			Est:      estMap,
-			EstTotal: estTotal,
-			Events:   events,
-			ReadyCh:  readyCh,
-			Cancel:   cancelRun,
-			RunStart: runStart,
-			Host:     host,
-			MacOS:    macosVer,
-			LogShort: state.ShortPath(logPath),
-			DryRun:   fl.dryRun,
-			Parallel: !fl.serial,
-			AutoExit: autoExit,
-			Actions:  actions,
-		})
-		finalModel, err := runLiveTUIProgram(ctx, model, sudoMgr, cancelRun, tea.WithAltScreen(), tea.WithMouseCellMotion())
-		// Drain any remaining engine events after TUI exit so engine.Execute can never block
-		// on a full event channel while winding down.
-		go func() {
-			for range events {
-			}
-		}()
-		<-engDone
-		if tm, ok := finalModel.(ui.TUIModel); ok {
-			openedReport = tm.OpenedReport()
-			relaunch = tm.RelaunchMode()
-			if tm.Result() != nil {
-				runRec = tm.Result()
-			}
-		}
-		if errors.Is(err, tea.ErrProgramKilled) || ctx.Err() != nil {
-			relaunch = ui.RelaunchNone
-			if runRec == nil {
-				return 130, ui.RelaunchNone
-			}
-		}
-	} else {
-		streamPlainEvents(events, steps, theme, fl.verbose, fl.jsonOut || fl.md)
-		<-engDone
-	}
-
-	if relaunch != ui.RelaunchNone {
-		return 0, relaunch
-	}
+	streamPlainEvents(events, steps, theme, fl.verbose, fl.jsonOut || fl.md)
+	<-engDone
 
 	if runRec == nil {
 		return 1, ui.RelaunchNone
@@ -500,16 +461,12 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 	case fl.md:
 		fmt.Print(ui.RenderReport(runRec, ui.ReportOptions{Width: 100, Mode: ui.ModeMD, Full: true}))
 	default:
-		cardMode := fl.cardMode
-		if openedReport && !fl.full && fl.cardMode == "auto" {
-			cardMode = "receipt" // cohesive compact scrollback receipt after exploring the Interactive Report!
-		}
 		card := ui.RenderReport(runRec, ui.ReportOptions{
 			Width:    ui.StaticWidth(cols),
 			Mode:     mode,
 			Icons:    iconRes.Effective,
 			Full:     fl.full,
-			CardMode: cardMode,
+			CardMode: fl.cardMode,
 			Rules:    rules,
 		})
 		fmt.Print("\n" + ui.ShellMargin(card, cols))
@@ -722,18 +679,12 @@ func preflightNetworkCheckWithTheme(ctx context.Context, r runner.Runner, select
 	}
 }
 
-func runLiveTUIProgram(ctx context.Context, model ui.TUIModel, sudoMgr *runner.SudoManager, cancelRun context.CancelFunc, opts ...tea.ProgramOption) (tea.Model, error) {
+func runLiveTUIProgram(ctx context.Context, model ui.TUIModel, _ *runner.SudoManager, cancelRun context.CancelFunc, opts ...tea.ProgramOption) (tea.Model, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	opts = append(append([]tea.ProgramOption(nil), opts...), tea.WithContext(ctx))
 	prog := tea.NewProgram(model, opts...)
-	if sudoMgr != nil {
-		sudoMgr.SetTUIHooks(
-			func() { _ = prog.ReleaseTerminal() },
-			func() { _ = prog.RestoreTerminal() },
-		)
-	}
 	finalModel, err := prog.Run()
 	if err != nil || ctx.Err() != nil {
 		if cancelRun != nil {

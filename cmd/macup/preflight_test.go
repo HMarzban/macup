@@ -560,22 +560,16 @@ func TestRollbackHooksTransientFailureSkipsQuarantineStrike(t *testing.T) {
 	}
 }
 
-type funcReader func([]byte) (int, error)
-
-func (f funcReader) Read(p []byte) (int, error) { return f(p) }
-
-func TestRetryExecCmdDryRunLockNeutralDirAndNetEvents(t *testing.T) {
-	t.Run("buildReportActions_propagates_dryRun", func(t *testing.T) {
+func TestRetryTaskDryRunLockNeutralDirAndNetEvents(t *testing.T) {
+	t.Run("buildReportActions_wires_StartTask", func(t *testing.T) {
 		tmp := t.TempDir()
 		store := state.NewStore(tmp, tmp, 5, 5)
 		actions := buildReportActions(nil, store, nil, nil, nil, nil, nil)
-		cmdDry, _ := actions.BuildRetryExec([]string{"rust"}, true, false)
-		if rc, ok := cmdDry.(*retryExecCmd); !ok || !rc.dryRun || rc.trustTeamID {
-			t.Fatalf("expected BuildRetryExec(..., true, false) to produce dryRun=true retryExecCmd, got %#v", cmdDry)
+		if actions.StartTask == nil {
+			t.Fatal("expected buildReportActions to wire StartTask")
 		}
-		cmdLive, _ := actions.BuildRetryExec([]string{"rust"}, false, true)
-		if rc, ok := cmdLive.(*retryExecCmd); !ok || rc.dryRun || !rc.trustTeamID {
-			t.Fatalf("expected BuildRetryExec(..., false, true) to produce dryRun=false trustTeamID=true retryExecCmd, got %#v", cmdLive)
+		if actions.Autopilot.StartFlushTask == nil {
+			t.Fatal("expected buildReportActions to wire Autopilot.StartFlushTask")
 		}
 	})
 
@@ -612,7 +606,7 @@ func TestRetryExecCmdDryRunLockNeutralDirAndNetEvents(t *testing.T) {
 			ID:        "rust",
 			ShortName: "Rust & Cargo",
 			Lane:      state.LaneToolchains,
-			NeedsSudo: true, // verifies dry-run never primes sudo
+			NeedsSudo: true, // verifies dry-run never prompts sudo
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				gotDryRun = sc.DryRun
 				gotSudoNil = sc.Sudo == nil
@@ -627,33 +621,28 @@ func TestRetryExecCmdDryRunLockNeutralDirAndNetEvents(t *testing.T) {
 			},
 		}}
 
-		res := &ui.RetryExecResult{StepIDs: []string{"rust"}}
-		cmd := &retryExecCmd{
-			cfg:      cfg,
-			store:    store,
-			allSteps: steps,
-			sudoMgr:  sudoMgr,
-			stepIDs:  []string{"rust"},
-			dryRun:   true,
-			res:      res,
-			customizeOpts: func(opts *engine.Options) {
-				gotNetMaxWait = opts.NetworkMaxWait
-			},
+		prevHook := retryCustomizeOptsHook
+		retryCustomizeOptsHook = func(opts *engine.Options) {
+			gotNetMaxWait = opts.NetworkMaxWait
 		}
-		var outBuf bytes.Buffer
-		cmd.SetStdout(&outBuf)
+		t.Cleanup(func() { retryCustomizeOptsHook = prevHook })
 
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("dry-run retryExecCmd.Run returned error: %v", err)
+		starter := startReportTask(execActionBase{
+			cfg: cfg, store: store, sudoMgr: sudoMgr,
+		}, steps, ui.NewTheme(ui.ModeASCII))
+		out, _, logs := runTaskToOutcome(t, starter, context.Background(), ui.TaskRequest{
+			Kind:    ui.TaskRetry,
+			StepIDs: []string{"rust"},
+			DryRun:  true,
+		})
+		if out.Err != nil || out.Retry == nil || out.Retry.Err != nil {
+			t.Fatalf("dry-run retry err: out=%+v", out)
 		}
-		if res.Err != nil {
-			t.Fatalf("dry-run res.Err = %v, want nil", res.Err)
+		if len(out.Retry.Records) != 1 || out.Retry.Records[0].Status != state.StatusOK {
+			t.Fatalf("unexpected dry-run records: %+v", out.Retry.Records)
 		}
-		if len(res.Records) != 1 || res.Records[0].Status != state.StatusOK {
-			t.Fatalf("unexpected dry-run records: %+v", res.Records)
-		}
-		if !strings.Contains(outBuf.String(), "==> Re-checking rust (dry-run)") {
-			t.Fatalf("expected dry-run header in stdout, got %q", outBuf.String())
+		if !strings.Contains(logs, "Re-checking rust (dry-run)") {
+			t.Fatalf("expected dry-run header in logs, got %q", logs)
 		}
 		if !gotDryRun || !gotSudoNil || gotTrustTeamID || gotKeepRollback {
 			t.Fatalf("dry-run fidelity failed: dryRun=%v sudoNil=%v trustTeamID=%v keepRollback=%v",
@@ -691,33 +680,20 @@ func TestRetryExecCmdDryRunLockNeutralDirAndNetEvents(t *testing.T) {
 			},
 		}}
 
-		res := &ui.RetryExecResult{StepIDs: []string{"rust"}}
-		cmd := &retryExecCmd{
-			cfg:      cfg,
-			store:    store,
-			allSteps: steps,
-			stepIDs:  []string{"rust"},
-			dryRun:   false,
-			res:      res,
-		}
-		var outBuf bytes.Buffer
-		cmd.SetStdout(&outBuf)
-		cmd.SetStdin(funcReader(func([]byte) (int, error) {
-			t.Error("waitEnter must not be called when AcquireLock fails")
-			return 0, io.EOF
-		}))
-
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("expected nil return from Run() on lock failure, got %v", err)
-		}
-		if res.Err == nil {
-			t.Fatal("expected res.Err != nil when macup.lock is already held")
+		starter := startReportTask(execActionBase{cfg: cfg, store: store}, steps, ui.NewTheme(ui.ModeASCII))
+		out, _, _ := runTaskToOutcome(t, starter, context.Background(), ui.TaskRequest{
+			Kind:    ui.TaskRetry,
+			StepIDs: []string{"rust"},
+			DryRun:  false,
+		})
+		if out.Err == nil || out.Retry == nil || out.Retry.Err == nil {
+			t.Fatal("expected Retry.Err != nil when macup.lock is already held")
 		}
 		if stepRan.Load() {
 			t.Fatal("expected zero step execution when macup.lock is already held")
 		}
-		if len(res.Records) != 0 {
-			t.Fatalf("expected zero records on lock contention, got %+v", res.Records)
+		if len(out.Retry.Records) != 0 {
+			t.Fatalf("expected zero records on lock contention, got %+v", out.Retry.Records)
 		}
 	})
 
@@ -769,47 +745,27 @@ func TestRetryExecCmdDryRunLockNeutralDirAndNetEvents(t *testing.T) {
 			},
 		}}
 
-		res := &ui.RetryExecResult{StepIDs: []string{"rust"}}
-		cmd := &retryExecCmd{
-			cfg:        cfg,
-			store:      store,
-			execRunner: execRunner,
-			allSteps:   steps,
-			sudoMgr:    sudoMgr,
-			stepIDs:    []string{"rust"},
-			dryRun:     false,
-			res:        res,
-			customizeOpts: func(opts *engine.Options) {
-				opts.CheckRoute = func(context.Context) (bool, string) { return false, "no active route" }
-				opts.CheckCaptive = nil
-				opts.NetworkMaxWait = 15 * time.Millisecond
-			},
+		prevHook := retryCustomizeOptsHook
+		retryCustomizeOptsHook = func(opts *engine.Options) {
+			opts.CheckRoute = func(context.Context) (bool, string) { return false, "no active route" }
+			opts.CheckCaptive = nil
+			opts.NetworkMaxWait = 15 * time.Millisecond
 		}
-		var outBuf bytes.Buffer
-		cmd.SetStdout(&outBuf)
+		t.Cleanup(func() { retryCustomizeOptsHook = prevHook })
 
-		var lockReleasedBeforeEnter atomic.Bool
-		var stdinReadDone atomic.Bool
-		cmd.SetStdin(funcReader(func(p []byte) (int, error) {
-			if stdinReadDone.Swap(true) {
-				return 0, io.EOF
-			}
-			if l, lockErr := store.AcquireLock(); lockErr == nil {
-				lockReleasedBeforeEnter.Store(true)
-				l.Release()
-			}
-			n := copy(p, "\n")
-			return n, nil
-		}))
-
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("live retryExecCmd.Run returned error: %v", err)
+		starter := startReportTask(execActionBase{
+			cfg: cfg, store: store, execRunner: execRunner, sudoMgr: sudoMgr,
+		}, steps, ui.NewTheme(ui.ModeASCII))
+		out, _, logs := runTaskToOutcome(t, starter, context.Background(), ui.TaskRequest{
+			Kind:    ui.TaskRetry,
+			StepIDs: []string{"rust"},
+			DryRun:  false,
+		})
+		if out.Err != nil || out.Retry == nil || out.Retry.Err != nil {
+			t.Fatalf("live retry err: %+v", out)
 		}
-		if res.Err != nil {
-			t.Fatalf("live res.Err = %v, want nil", res.Err)
-		}
-		if len(res.Records) != 1 || res.Records[0].Status != state.StatusWarn {
-			t.Fatalf("unexpected live records: %+v", res.Records)
+		if len(out.Retry.Records) != 1 || out.Retry.Records[0].Status != state.StatusWarn {
+			t.Fatalf("unexpected live records: %+v", out.Retry.Records)
 		}
 		if gotDryRun || !gotSudoMatch || !gotStoreMatch || !gotKeepRollback {
 			t.Fatalf("live mode options mismatch: dryRun=%v sudoMatch=%v storeMatch=%v keepRollback=%v",
@@ -821,37 +777,22 @@ func TestRetryExecCmdDryRunLockNeutralDirAndNetEvents(t *testing.T) {
 		if !lockHeldDuringStep {
 			t.Fatal("expected macup.lock to be held during live retry step execution")
 		}
-		if !lockReleasedBeforeEnter.Load() {
-			t.Fatal("expected macup.lock to be released BEFORE waitEnter prompt")
-		}
 		if l, lockErr := store.AcquireLock(); lockErr != nil {
-			t.Fatalf("expected macup.lock to be released after Run(), got %v", lockErr)
+			t.Fatalf("expected macup.lock to be released after task Done, got %v", lockErr)
 		} else {
 			l.Release()
 		}
 		if waitOutcome != engine.GateStillOffline {
 			t.Fatalf("expected GateStillOffline, got %v", waitOutcome)
 		}
-
-		out := outBuf.String()
-		if !strings.Contains(out, "==> Retrying rust") {
-			t.Fatalf("expected live header in stdout, got %q", out)
+		if !strings.Contains(logs, "Retrying rust") {
+			t.Fatalf("expected live header in logs, got %q", logs)
 		}
-		if !strings.Contains(out, " -- [NET] offline - waiting for network route...") {
-			t.Fatalf("expected [NET] offline line in stdout, got:\n%s", out)
+		if !strings.Contains(logs, "[NET] offline - waiting for network route...") {
+			t.Fatalf("expected [NET] offline line in logs, got:\n%s", logs)
 		}
-		if !strings.Contains(out, " !! [NET] still offline after ") {
-			t.Fatalf("expected [NET] exhaustion line in stdout, got:\n%s", out)
-		}
-		netLines := 0
-		for _, line := range strings.Split(out, "\n") {
-			if strings.Contains(line, "[NET]") {
-				netLines++
-				assertPure7BitASCII(t, "retry [NET] line", line)
-			}
-		}
-		if netLines < 2 {
-			t.Fatalf("expected at least 2 [NET] lines, got %d in:\n%s", netLines, out)
+		if !strings.Contains(logs, "[NET] still offline after ") {
+			t.Fatalf("expected [NET] exhaustion line in logs, got:\n%s", logs)
 		}
 	})
 }
@@ -904,7 +845,7 @@ func TestPreflightStyledCountdownAndRetrySummary(t *testing.T) {
 		}
 	})
 
-	t.Run("styled_retryExecCmd_header_and_summary", func(t *testing.T) {
+	t.Run("styled_retryTask_header_and_summary", func(t *testing.T) {
 		tmp := t.TempDir()
 		cfg := config.Default()
 		cfg.StateDir = tmp
@@ -919,21 +860,17 @@ func TestPreflightStyledCountdownAndRetrySummary(t *testing.T) {
 		}
 		theme := ui.NewThemeWithIcons(ui.ModeColor, ui.IconUnicode)
 		actions := buildReportActions(cfg, store, nil, nil, []*engine.Step{st}, nil, nil, theme)
-		execCmd, res := actions.BuildRetryExec([]string{"rust"}, true, false)
-		var outBuf bytes.Buffer
-		execCmd.SetStdout(&outBuf)
-		execCmd.SetStderr(&outBuf)
-		execCmd.SetStdin(strings.NewReader(""))
-		if err := execCmd.Run(); err != nil {
-			t.Fatalf("styled dry-run retryExecCmd error: %v", err)
+		out, _, logs := runTaskToOutcome(t, actions.StartTask, context.Background(), ui.TaskRequest{
+			Kind:    ui.TaskRetry,
+			StepIDs: []string{"rust"},
+			DryRun:  true,
+		})
+		if out.Err != nil || out.Retry == nil || out.Retry.Err != nil || len(out.Retry.Records) != 1 {
+			t.Fatalf("unexpected retry outcome: %+v", out)
 		}
-		if res.Err != nil || len(res.Records) != 1 {
-			t.Fatalf("unexpected res: %+v", res)
-		}
-		out := outBuf.String()
-		for _, want := range []string{"DRY RUN", "Re-checking rust", "Rust", "up to date"} {
-			if !strings.Contains(out, want) {
-				t.Errorf("styled retryExecCmd output missing %q:\n%s", want, out)
+		for _, want := range []string{"Re-checking rust (dry-run)", "Rust", "up to date"} {
+			if !strings.Contains(logs, want) {
+				t.Errorf("styled retry task logs missing %q:\n%s", want, logs)
 			}
 		}
 	})

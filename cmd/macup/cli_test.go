@@ -312,4 +312,10 @@ func TestApplyRelaunchFlags(t *testing.T) {
 	if !actions.CanRelaunch {
 		t.Fatal("buildReportActions must set CanRelaunch=true")
 	}
+	if !shouldUseUnifiedTUI(ui.ModeColor, cliFlags{subcmd: "run"}, true) {
+		t.Fatal("expected color TTY run to use unified TUI")
+	}
+	if shouldUseUnifiedTUI(ui.ModeASCII, cliFlags{subcmd: "run", plain: true}, true) {
+		t.Fatal("expected --plain ASCII mode to bypass unified TUI")
+	}
 }

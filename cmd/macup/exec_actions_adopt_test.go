@@ -114,27 +114,23 @@ func TestAdoptSingleAndBatchScenarios(t *testing.T) {
 				return "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\n", nil
 			}
 		})
-		res := &ui.BatchAdoptExecResult{}
 		cfg := config.Default()
 		cfg.StateDir = t.TempDir()
-		cmd := &batchAdoptExecCmd{
-			execActionBase: execActionBase{
-				cfg:    cfg,
-				store:  state.NewStore(cfg.StateDir, cfg.StateDir, 5, 5),
-				appSys: sys,
-				brew:   &providers.BrewEnv{Bin: brewBin},
-			},
-			targets:  []ui.AdoptTarget{{AppName: "Google Chrome", Cask: "google-chrome", Outdated: true}},
-			quitOpen: false,
-			res:      res,
-		}
-		cmd.SetStdin(strings.NewReader("\n"))
-		cmd.SetStdout(&bytes.Buffer{})
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("Run() err: %v", err)
-		}
-		if len(res.Outcomes) != 1 || res.Outcomes[0].Status != ui.AdoptStatusSkippedOpen || res.Outcomes[0].ManualClose {
-			t.Fatalf("expected AdoptStatusSkippedOpen with ManualClose=false, got %+v", res.Outcomes)
+		starter := startReportTask(execActionBase{
+			cfg:    cfg,
+			store:  state.NewStore(cfg.StateDir, cfg.StateDir, 5, 5),
+			appSys: sys,
+			brew:   &providers.BrewEnv{Bin: brewBin},
+		}, nil, ui.NewTheme(ui.ModeASCII))
+		out, _, _ := runTaskToOutcome(t, starter, context.Background(), ui.TaskRequest{
+			Kind:     ui.TaskAdopt,
+			Title:    "Approve 1 app",
+			Targets:  []ui.AdoptTarget{{AppName: "Google Chrome", Cask: "google-chrome", Outdated: true}},
+			QuitOpen: false,
+		})
+		res := out.BatchAdopt
+		if res == nil || len(res.Outcomes) != 1 || res.Outcomes[0].Status != ui.AdoptStatusSkippedOpen || res.Outcomes[0].ManualClose {
+			t.Fatalf("expected AdoptStatusSkippedOpen with ManualClose=false, got %+v", res)
 		}
 		if calls := readFileText(callsLog); calls != "" {
 			t.Fatalf("brew must NEVER be invoked when skipping open app, got %q", calls)
@@ -197,29 +193,23 @@ func TestAdoptSingleAndBatchScenarios(t *testing.T) {
 		cfg := config.Default()
 		cfg.StateDir = t.TempDir()
 		cfg.Schedule.RollbackRetentionDays = 7
-		res := &ui.AdoptExecResult{AppName: "Stats", Cask: "stats"}
-		cmd := &adoptExecCmd{
-			execActionBase: execActionBase{
-				cfg:        cfg,
-				store:      state.NewStore(cfg.StateDir, cfg.StateDir, 5, 5),
-				execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin", "MACUP_TEST_ENV=1"}),
-				appSys:     sys,
-				brew:       &providers.BrewEnv{Bin: brewBin},
-			},
-			appName:  "Stats",
-			cask:     "stats",
-			appPath:  appPath,
-			force:    true,
-			quitOpen: true,
-			res:      res,
-		}
-		cmd.SetStdin(strings.NewReader("\n"))
-		cmd.SetStdout(&bytes.Buffer{})
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("Run() err: %v", err)
-		}
-		if res.Err != nil || res.Outcome.Status != ui.AdoptStatusAdopted {
-			t.Fatalf("expected adopted outcome, got err=%v outcome=%+v", res.Err, res.Outcome)
+		starter := startReportTask(execActionBase{
+			cfg:        cfg,
+			store:      state.NewStore(cfg.StateDir, cfg.StateDir, 5, 5),
+			execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin", "MACUP_TEST_ENV=1"}),
+			appSys:     sys,
+			brew:       &providers.BrewEnv{Bin: brewBin},
+		}, nil, ui.NewTheme(ui.ModeASCII))
+		out, _, _ := runTaskToOutcome(t, starter, context.Background(), ui.TaskRequest{
+			Kind:     ui.TaskAdopt,
+			Title:    "Adopt Stats",
+			Targets:  []ui.AdoptTarget{{AppName: "Stats", Cask: "stats", Path: appPath}},
+			Force:    true,
+			QuitOpen: true,
+		})
+		res := out.Adopt
+		if res == nil || res.Err != nil || res.Outcome.Status != ui.AdoptStatusAdopted {
+			t.Fatalf("expected adopted outcome, got out=%+v res=%+v", out, res)
 		}
 		if len(signaled) != 1 || signaled[0] != 8101 {
 			t.Fatalf("expected SIGTERM to 8101, got %v", signaled)
@@ -255,20 +245,19 @@ func TestAdoptSingleAndBatchScenarios(t *testing.T) {
 
 		cfg := config.Default()
 		cfg.StateDir = t.TempDir()
-		res := &ui.AdoptExecResult{AppName: "Stubborn", Cask: "stubborn"}
-		cmd := &adoptExecCmd{
-			execActionBase: execActionBase{cfg: cfg, appSys: sys, brew: &providers.BrewEnv{Bin: brewBin}},
-			appName:        "Stubborn",
-			cask:           "stubborn",
-			force:          true,
-			quitOpen:       true,
-			res:            res,
-		}
-		cmd.SetStdin(strings.NewReader("\n"))
-		cmd.SetStdout(&bytes.Buffer{})
-		_ = cmd.Run()
-		if res.Outcome.Status != ui.AdoptStatusSkippedOpen || !res.Outcome.ManualClose || res.Err == nil {
-			t.Fatalf("expected SkippedOpen + ManualClose=true + non-nil Err, got outcome=%+v err=%v", res.Outcome, res.Err)
+		starter := startReportTask(execActionBase{
+			cfg: cfg, appSys: sys, brew: &providers.BrewEnv{Bin: brewBin},
+		}, nil, ui.NewTheme(ui.ModeASCII))
+		out, _, _ := runTaskToOutcome(t, starter, context.Background(), ui.TaskRequest{
+			Kind:     ui.TaskAdopt,
+			Title:    "Adopt Stubborn",
+			Targets:  []ui.AdoptTarget{{AppName: "Stubborn", Cask: "stubborn"}},
+			Force:    true,
+			QuitOpen: true,
+		})
+		res := out.Adopt
+		if res == nil || res.Outcome.Status != ui.AdoptStatusSkippedOpen || !res.Outcome.ManualClose || res.Err == nil {
+			t.Fatalf("expected SkippedOpen + ManualClose=true + non-nil Err, got outcome=%+v err=%v", res, out.Err)
 		}
 		if calls := readFileText(callsLog); calls != "" {
 			t.Fatalf("brew must be refused when app does not exit, got %q", calls)
@@ -480,36 +469,37 @@ exit 1
 		brewEnv := &providers.BrewEnv{Bin: brewBin}
 
 		base := execActionBase{cfg: cfg, store: store, appSys: sys, brew: brewEnv}
-		aRes := &ui.AdoptExecResult{AppName: "Stats", Cask: "stats"}
-		aCmd := &adoptExecCmd{execActionBase: base, appName: "Stats", cask: "stats", res: aRes}
-		aCmd.SetStdout(&bytes.Buffer{})
-		_ = aCmd.Run()
-		if aRes.Err == nil || !strings.Contains(aRes.Err.Error(), "already running") {
-			t.Fatalf("adoptExecCmd expected lock error, got %v", aRes.Err)
+		starter := startReportTask(base, nil, ui.NewTheme(ui.ModeASCII))
+
+		aOut, _, _ := runTaskToOutcome(t, starter, context.Background(), ui.TaskRequest{
+			Kind: ui.TaskAdopt, Title: "Adopt Stats",
+			Targets: []ui.AdoptTarget{{AppName: "Stats", Cask: "stats"}},
+		})
+		if aOut.Adopt == nil || aOut.Adopt.Err == nil || !strings.Contains(aOut.Adopt.Err.Error(), "already running") {
+			t.Fatalf("adopt task expected lock error, got %+v", aOut)
 		}
 
-		dRes := &ui.DeferredUpgradeExecResult{AppName: "Stats", Cask: "stats", Kind: "cask"}
-		dCmd := &deferredUpgradeExecCmd{execActionBase: base, appName: "Stats", cask: "stats", pkgKind: "cask", res: dRes}
-		dCmd.SetStdout(&bytes.Buffer{})
-		_ = dCmd.Run()
-		if dRes.Err == nil || !strings.Contains(dRes.Err.Error(), "already running") {
-			t.Fatalf("deferredUpgradeExecCmd expected lock error, got %v", dRes.Err)
+		dOut, _, _ := runTaskToOutcome(t, starter, context.Background(), ui.TaskRequest{
+			Kind: ui.TaskUpgrade, PkgKind: "cask",
+			CachedTargets: []ui.CachedUpgradeTarget{{AppName: "Stats", Name: "stats", Kind: "cask"}},
+		})
+		if dOut.Deferred == nil || dOut.Deferred.Err == nil || !strings.Contains(dOut.Deferred.Err.Error(), "already running") {
+			t.Fatalf("deferred upgrade task expected lock error, got %+v", dOut)
 		}
 
-		bRes := &ui.BatchCachedExecResult{}
-		bCmd := &batchCachedExecCmd{execActionBase: base, targets: []ui.CachedUpgradeTarget{{Name: "jq", Kind: "formula"}}, res: bRes}
-		bCmd.SetStdout(&bytes.Buffer{})
-		_ = bCmd.Run()
-		if bRes.Err == nil || !strings.Contains(bRes.Err.Error(), "already running") {
-			t.Fatalf("batchCachedExecCmd expected lock error, got %v", bRes.Err)
+		bOut, _, _ := runTaskToOutcome(t, starter, context.Background(), ui.TaskRequest{
+			Kind:          ui.TaskUpgrade,
+			CachedTargets: []ui.CachedUpgradeTarget{{Name: "jq", Kind: "formula"}},
+		})
+		if bOut.BatchCached == nil || bOut.BatchCached.Err == nil || !strings.Contains(bOut.BatchCached.Err.Error(), "already running") {
+			t.Fatalf("batch cached task expected lock error, got %+v", bOut)
 		}
 
-		mRes := &ui.MigrateExecResult{OldPkg: "oldpkg", Replacement: "newpkg", Kind: "formula"}
-		mCmd := &migrateExecCmd{execActionBase: base, oldPkg: "oldpkg", replacement: "newpkg", pkgKind: "formula", res: mRes}
-		mCmd.SetStdout(&bytes.Buffer{})
-		_ = mCmd.Run()
-		if mRes.Err == nil || !strings.Contains(mRes.Err.Error(), "already running") {
-			t.Fatalf("migrateExecCmd expected lock error, got %v", mRes.Err)
+		mOut, _, _ := runTaskToOutcome(t, starter, context.Background(), ui.TaskRequest{
+			Kind: ui.TaskMigrate, OldPkg: "oldpkg", Replacement: "newpkg", PkgKind: "formula",
+		})
+		if mOut.Migrate == nil || mOut.Migrate.Err == nil || !strings.Contains(mOut.Migrate.Err.Error(), "already running") {
+			t.Fatalf("migrate task expected lock error, got %+v", mOut)
 		}
 
 		prevScan := scanUnmanagedAppsFn
@@ -602,7 +592,7 @@ func TestDeferredBatchCachedAndCmdAdoptParity(t *testing.T) {
 		t.Fatal("buildReportActions must wire DetectRunningApps")
 	}
 
-	// 2. deferredUpgradeExecCmd & batchCachedExecCmd refuse brew on quit timeout AND surface triage.Summary on 403.
+	// 2. deferred & batch cached tasks refuse brew on quit timeout AND surface triage.Summary on 403.
 	brewBin, callsLog := writeFakeBrew(t, "exit 0")
 	busySys := newStubAppSystem(t, func(ops *stubAppOpts) {
 		ops.pollTimeout = 10 * time.Millisecond
@@ -614,41 +604,38 @@ func TestDeferredBatchCachedAndCmdAdoptParity(t *testing.T) {
 	cfg := config.Default()
 	cfg.StateDir = t.TempDir()
 
-	busyBase := execActionBase{cfg: cfg, appSys: busySys, brew: &providers.BrewEnv{Bin: brewBin}}
-	dRes := &ui.DeferredUpgradeExecResult{AppName: "BusyApp", Cask: "busy-app", Kind: "cask"}
-	dCmd := &deferredUpgradeExecCmd{execActionBase: busyBase, appName: "BusyApp", cask: "busy-app", pkgKind: "cask", res: dRes}
-	dCmd.SetStdin(strings.NewReader("\n"))
-	dCmd.SetStdout(&bytes.Buffer{})
-	_ = dCmd.Run()
-	if dRes.Err == nil || !strings.Contains(dRes.Err.Error(), "still running") {
-		t.Fatalf("expected deferredUpgradeExecCmd refusal error, got %v", dRes.Err)
+	busyStarter := startReportTask(execActionBase{cfg: cfg, appSys: busySys, brew: &providers.BrewEnv{Bin: brewBin}}, nil, ui.NewTheme(ui.ModeASCII))
+	dOut, _, _ := runTaskToOutcome(t, busyStarter, context.Background(), ui.TaskRequest{
+		Kind: ui.TaskUpgrade, PkgKind: "cask",
+		CachedTargets: []ui.CachedUpgradeTarget{{AppName: "BusyApp", Name: "busy-app", Kind: "cask"}},
+	})
+	if dOut.Deferred == nil || dOut.Deferred.Err == nil || !strings.Contains(dOut.Deferred.Err.Error(), "still running") {
+		t.Fatalf("expected deferred upgrade refusal error, got %+v", dOut)
 	}
 
-	bRes := &ui.BatchCachedExecResult{}
-	bCmd := &batchCachedExecCmd{execActionBase: busyBase, targets: []ui.CachedUpgradeTarget{{AppName: "BusyApp", Name: "busy-app", Kind: "cask"}}, res: bRes}
-	bCmd.SetStdin(strings.NewReader("\n"))
-	bCmd.SetStdout(&bytes.Buffer{})
-	_ = bCmd.Run()
-	if len(bRes.Failed) != 1 || bRes.Failed[0] != "busy-app" {
-		t.Fatalf("expected batchCachedExecCmd to record busy-app failed on quit timeout, got %+v", bRes)
+	bOut, _, _ := runTaskToOutcome(t, busyStarter, context.Background(), ui.TaskRequest{
+		Kind:          ui.TaskUpgrade,
+		CachedTargets: []ui.CachedUpgradeTarget{{AppName: "BusyApp", Name: "busy-app", Kind: "cask"}},
+	})
+	if bOut.BatchCached == nil || len(bOut.BatchCached.Failed) != 1 || bOut.BatchCached.Failed[0] != "busy-app" {
+		t.Fatalf("expected batch cached task to record busy-app failed on quit timeout, got %+v", bOut)
 	}
 	if calls := readFileText(callsLog); calls != "" {
 		t.Fatalf("brew upgrade must NEVER run when app refused to quit, got %q", calls)
 	}
 
-	// Triaged 403 error replaces raw "exit status 1" on deferredUpgradeExecCmd.
+	// Triaged 403 error replaces raw "exit status 1" on deferred upgrade task.
 	brew403, _ := writeFakeBrew(t, `echo "curl: (22) The requested URL returned error: 403" >&2; exit 1`)
-	d403 := &ui.DeferredUpgradeExecResult{AppName: "ClosedApp", Cask: "closed-app", Kind: "cask"}
-	dCmd403 := &deferredUpgradeExecCmd{execActionBase: execActionBase{cfg: cfg, appSys: newStubAppSystem(t, nil), brew: &providers.BrewEnv{Bin: brew403}}, appName: "ClosedApp", cask: "closed-app", pkgKind: "cask", res: d403}
-	dCmd403.SetStdin(strings.NewReader("\n"))
-	var d403Out bytes.Buffer
-	dCmd403.SetStdout(&d403Out)
-	_ = dCmd403.Run()
-	if d403.Err == nil || !strings.Contains(d403.Err.Error(), "403") {
-		t.Fatalf("expected triaged 403 summary in Err, got %v", d403.Err)
+	starter403 := startReportTask(execActionBase{cfg: cfg, appSys: newStubAppSystem(t, nil), brew: &providers.BrewEnv{Bin: brew403}}, nil, ui.NewTheme(ui.ModeASCII))
+	d403Out, _, d403Logs := runTaskToOutcome(t, starter403, context.Background(), ui.TaskRequest{
+		Kind: ui.TaskUpgrade, PkgKind: "cask",
+		CachedTargets: []ui.CachedUpgradeTarget{{AppName: "ClosedApp", Name: "closed-app", Kind: "cask"}},
+	})
+	if d403Out.Deferred == nil || d403Out.Deferred.Err == nil || !strings.Contains(d403Out.Deferred.Err.Error(), "403") {
+		t.Fatalf("expected triaged 403 summary in Err, got %+v", d403Out)
 	}
-	if strings.Contains(d403Out.String(), "Quitting") {
-		t.Fatalf("closed app must NOT print Quitting, got:\n%s", d403Out.String())
+	if strings.Contains(d403Logs, "Quitting") {
+		t.Fatalf("closed app must NOT print Quitting, got:\n%s", d403Logs)
 	}
 
 	// 3. CLI runAdoptTargets: per-cask DetectRunningApps refresh, disabled/403 triage, secret redaction, and InvalidatePlan.

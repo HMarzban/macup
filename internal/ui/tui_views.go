@@ -44,10 +44,26 @@ func (m TUIModel) View() string {
 	if m.quitting {
 		return ""
 	}
+	if m.phase == phasePicker {
+		return m.picker.View()
+	}
 	if m.phase == phaseReport {
 		return m.report.View()
 	}
 
+	frame := m.renderLiveBaseFrame()
+	if m.liveAuth != nil {
+		w := ShellWidth(m.width)
+		totalH := strings.Count(frame, "\n") + 1
+		req := *m.liveAuth
+		req.PhaseLive = true
+		fg, hits := RenderAuthBox(req, m.liveAuthPW, m.spinner.View(), m.theme)
+		frame, _ = compositeModalWithHits(frame, fg, hits, w, totalH, m.theme.BackdropDeep, m.theme.IsASCII())
+	}
+	return ShellMargin(frame, m.width)
+}
+
+func (m TUIModel) renderLiveBaseFrame() string {
 	ascii := m.theme.IsASCII()
 	ic := m.theme.Icons
 	w := ShellWidth(m.width)
@@ -231,7 +247,7 @@ func (m TUIModel) View() string {
 		}
 		b.WriteString(RenderTitledCard(title, meta, logView, w, cardInnerH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme))
 		b.WriteString("\n\n" + m.footerBar(w))
-		return ShellMargin(b.String(), m.width)
+		return b.String()
 	}
 
 	// Wide desktop split (>=130 cols): 60% Live DAG | 40% Live Step Log Inspector!
@@ -244,7 +260,7 @@ func (m TUIModel) View() string {
 		b.WriteString(dagCard)
 	}
 	b.WriteString("\n\n" + m.footerBar(w))
-	return ShellMargin(b.String(), m.width)
+	return b.String()
 }
 
 type dagRenderedLine struct {

@@ -207,17 +207,17 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 		term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 
 	if canInteractive {
-		sudoMgr := runner.NewSudoManager(cfg.PAMDir, cfg.BrewSudoReset, cfg.PreferTouchID, false)
-		defer sudoMgr.Stop()
-		actions := buildReportActions(cfg, store, execRunner, brew, nil, sudoMgr, nil, theme)
-		actions.Standalone = true
-		tw, th, _ := term.GetSize(int(os.Stdout.Fd()))
-		rm := ui.NewReportModel(rec, theme, tw, th, actions)
-		if fl.tab != "" && !rm.SetInitialTab(fl.tab) {
-			fmt.Fprintf(os.Stderr, "macup report: unknown --tab %q (valid tabs: overview, changes, attention, steps, logs, apps, history)\n", fl.tab)
-			return 1, ui.RelaunchNone
-		}
-		return runReportProgram(ctx, rm, tea.WithAltScreen(), tea.WithMouseCellMotion())
+		code := runUnifiedTUI(ctx, cfg, store, execRunner, brew, unifiedTUIOptions{
+			InitialReport: rec,
+			InitialTab:    fl.tab,
+			Fl:            fl,
+			Mode:          mode,
+			IconRes:       iconRes,
+			Theme:         theme,
+			Host:          readHostName(),
+			MacOS:         readMacOSVersion(),
+		})
+		return code, ui.RelaunchNone
 	}
 
 	liveRules, _ := store.LoadRules()

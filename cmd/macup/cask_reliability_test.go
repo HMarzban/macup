@@ -220,7 +220,7 @@ func TestManualRollbackLocksAndAutoSnoozesCask(t *testing.T) {
 	brew := &providers.BrewEnv{Bin: "/usr/bin/true", Prefix: filepath.Join(tmp, "brew")}
 	execR := runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"})
 
-	// 1. Holding macup.lock MUST block both cmdRollback and rollbackExecCmd.
+	// 1. Holding macup.lock MUST block both cmdRollback and TaskRollback.
 	lock, err := store.AcquireLock()
 	if err != nil {
 		t.Fatal(err)
@@ -228,12 +228,10 @@ func TestManualRollbackLocksAndAutoSnoozesCask(t *testing.T) {
 	if rc := cmdRollback(context.Background(), cfg, store, execR, brew, cliFlags{subcmd: "rollback", plain: true, subArgs: []string{"demoapp"}}); rc == 0 {
 		t.Fatalf("expected cmdRollback to fail while macup.lock is held")
 	}
-	rbRes := &ui.RollbackExecResult{Record: rec}
-	rbCmd := &rollbackExecCmd{execActionBase: execActionBase{cfg: cfg, store: store, execRunner: execR, brew: brew}, rec: rec, res: rbRes}
-	rbCmd.SetStdout(&bytes.Buffer{})
-	_ = rbCmd.Run()
-	if rbRes.Err == nil {
-		t.Fatalf("expected rollbackExecCmd to fail while macup.lock is held")
+	rbStarter := startReportTask(execActionBase{cfg: cfg, store: store, execRunner: execR, brew: brew}, nil, ui.NewTheme(ui.ModeASCII))
+	rbOut, _, _ := runTaskToOutcome(t, rbStarter, context.Background(), ui.TaskRequest{Kind: ui.TaskRollback, RollbackRec: rec})
+	if rbOut.Rollback == nil || rbOut.Rollback.Err == nil {
+		t.Fatalf("expected rollback task to fail while macup.lock is held")
 	}
 	lock.Release()
 
@@ -283,26 +281,22 @@ exit 1
 		ops.psComm = func(context.Context) (string, error) { return "", nil }
 	})
 
-	res := &ui.MigrateExecResult{OldPkg: "old-shared", Replacement: "new-shared", Kind: "cask"}
-	cmd := &migrateExecCmd{
-		execActionBase: execActionBase{
-			cfg:        cfg,
-			store:      store,
-			execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
-			appSys:     sys,
-			brew:       &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix},
-		},
-		oldPkg:      "old-shared",
-		replacement: "new-shared",
-		pkgKind:     "cask",
-		res:         res,
-	}
-	cmd.SetStdin(strings.NewReader("\n"))
-	cmd.SetStdout(&bytes.Buffer{})
-	_ = cmd.Run()
-
-	if res.Err == nil || !strings.Contains(res.Err.Error(), "restored") {
-		t.Fatalf("expected failure with APFS CoW restore message, got %v", res.Err)
+	mStarter := startReportTask(execActionBase{
+		cfg:        cfg,
+		store:      store,
+		execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
+		appSys:     sys,
+		brew:       &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix},
+	}, nil, ui.NewTheme(ui.ModeASCII))
+	mOut, _, _ := runTaskToOutcome(t, mStarter, context.Background(), ui.TaskRequest{
+		Kind:        ui.TaskMigrate,
+		OldPkg:      "old-shared",
+		Replacement: "new-shared",
+		PkgKind:     "cask",
+	})
+	res := mOut.Migrate
+	if res == nil || res.Err == nil || !strings.Contains(res.Err.Error(), "restored") {
+		t.Fatalf("expected failure with APFS CoW restore message, got %+v", mOut)
 	}
 	calls := readFileText(callsLog)
 	uninstIdx := strings.Index(calls, "ARGS=uninstall --cask -- old-shared")
@@ -515,26 +509,22 @@ func TestMigrateSameAppRestoresOnPartialUninstallFailure(t *testing.T) {
 		ops.psComm = func(context.Context) (string, error) { return "", nil }
 	})
 
-	res := &ui.MigrateExecResult{OldPkg: "old-partial", Replacement: "new-partial", Kind: "cask"}
-	cmd := &migrateExecCmd{
-		execActionBase: execActionBase{
-			cfg:        cfg,
-			store:      store,
-			execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
-			appSys:     sys,
-			brew:       &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix},
-		},
-		oldPkg:      "old-partial",
-		replacement: "new-partial",
-		pkgKind:     "cask",
-		res:         res,
-	}
-	cmd.SetStdin(strings.NewReader("\n"))
-	cmd.SetStdout(&bytes.Buffer{})
-	_ = cmd.Run()
-
-	if res.Err == nil || !strings.Contains(res.Err.Error(), "restored") {
-		t.Fatalf("expected partial uninstall failure to restore PartialApp.app, got %v", res.Err)
+	mStarter := startReportTask(execActionBase{
+		cfg:        cfg,
+		store:      store,
+		execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
+		appSys:     sys,
+		brew:       &providers.BrewEnv{Bin: brewBin, Prefix: brewPrefix},
+	}, nil, ui.NewTheme(ui.ModeASCII))
+	mOut, _, _ := runTaskToOutcome(t, mStarter, context.Background(), ui.TaskRequest{
+		Kind:        ui.TaskMigrate,
+		OldPkg:      "old-partial",
+		Replacement: "new-partial",
+		PkgKind:     "cask",
+	})
+	res := mOut.Migrate
+	if res == nil || res.Err == nil || !strings.Contains(res.Err.Error(), "restored") {
+		t.Fatalf("expected partial uninstall failure to restore PartialApp.app, got %+v", mOut)
 	}
 	if _, err := os.Stat(filepath.Join(appPath, "Contents", "Info.plist")); err != nil {
 		t.Fatalf("expected PartialApp.app restored after partial uninstall failure: %v", err)

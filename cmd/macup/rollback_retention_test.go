@@ -12,6 +12,7 @@ import (
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/ui"
 )
 
 func TestRollbackRestorePreviewOutput(t *testing.T) {
@@ -209,11 +210,10 @@ func TestRollbackRejectsAmbiguousOrStaleSelection(t *testing.T) {
 	if err := store.SaveRollback(rec); err != nil {
 		t.Fatal(err)
 	}
-	cmd := &rollbackExecCmd{execActionBase: execActionBase{cfg: cfg, store: store, brew: brew}, rec: selected}
-	cmd.SetStdin(strings.NewReader("\n"))
-	cmd.SetStdout(&strings.Builder{})
-	if err := cmd.Run(); err != nil || cmd.res.Err == nil {
-		t.Errorf("stale report was not rejected: %v, %+v", err, cmd.res)
+	rbStarter := startReportTask(execActionBase{cfg: cfg, store: store, brew: brew}, nil, ui.NewTheme(ui.ModeASCII))
+	rbOut, _, _ := runTaskToOutcome(t, rbStarter, context.Background(), ui.TaskRequest{Kind: ui.TaskRollback, RollbackRec: selected})
+	if rbOut.Rollback == nil || rbOut.Rollback.Err == nil {
+		t.Errorf("stale report was not rejected: %+v", rbOut)
 	}
 	if _, err := os.Stat(filepath.Join(brew.Prefix, "Cellar", "jq", "2")); err != nil {
 		t.Error("stale rollback moved a keg")
@@ -234,14 +234,13 @@ func TestRollbackSelectionSurvivesTimezoneChange(t *testing.T) {
 	if err := store.SaveRollback(rec); err != nil {
 		t.Fatal(err)
 	}
-	cmd := &rollbackExecCmd{execActionBase: execActionBase{cfg: cfg, store: store, brew: brew}, rec: store.ListRollbacks()[0]}
-	cmd.SetStdin(strings.NewReader("\n"))
-	var out strings.Builder
-	cmd.SetStdout(&out)
-	if err := cmd.Run(); err != nil || cmd.res.Err != nil || cmd.rec.Status != "rolled_back" {
-		t.Fatalf("valid selection refused: %v, %+v", err, cmd.res)
+	chosen := store.ListRollbacks()[0]
+	rbStarter := startReportTask(execActionBase{cfg: cfg, store: store, brew: brew}, nil, ui.NewTheme(ui.ModeASCII))
+	rbOut, _, outLogs := runTaskToOutcome(t, rbStarter, context.Background(), ui.TaskRequest{Kind: ui.TaskRollback, RollbackRec: chosen})
+	if rbOut.Err != nil || rbOut.Rollback == nil || rbOut.Rollback.Err != nil || chosen.Status != "rolled_back" {
+		t.Fatalf("valid selection refused: %+v", rbOut)
 	}
-	if !strings.Contains(out.String(), "could not pin") || strings.Contains(out.String(), "Pinned jq") {
-		t.Fatalf("unavailable pin misreported: %q", out.String())
+	if !strings.Contains(outLogs, "could not pin") || strings.Contains(outLogs, "Pinned jq") {
+		t.Fatalf("unavailable pin misreported: %q", outLogs)
 	}
 }

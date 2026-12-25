@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -16,7 +15,6 @@ import (
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
-	tea "github.com/charmbracelet/bubbletea"
 )
 
 func resolveAppSys(sys *automate.MacAppSystem, r runner.Runner) *automate.MacAppSystem {
@@ -43,6 +41,7 @@ func sanitizeAdoptReason(s string) string {
 }
 
 type adoptCaskParams struct {
+	ctx             context.Context
 	brew            *providers.BrewEnv
 	store           *state.Store
 	execRunner      runner.Runner
@@ -53,7 +52,7 @@ type adoptCaskParams struct {
 	quitOpen        bool
 	runningApps     automate.RunningSet
 	neutralDir      string
-	stdin           io.Reader
+	onLine          func(string)
 	out             io.Writer
 	getBrewEnv      func() []string
 	getLockErr      func() error
@@ -61,6 +60,10 @@ type adoptCaskParams struct {
 }
 
 func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
+	ctx := p.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	t := p.target
 	out := p.out
 	if out == nil {
@@ -86,7 +89,7 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 	tx := newCLITxManager(nil, p.store, p.execRunner, p.appSys, p.brew, p.catalog, false)
 	var brewExec automate.BrewExecFunc
 	if p.brew != nil {
-		brewExec = func(_ context.Context, args, extraEnv []string) (string, int, bool) {
+		brewExec = func(callCtx context.Context, args, extraEnv []string) (string, int, bool) {
 			var env []string
 			if p.getBrewEnv != nil {
 				env = p.getBrewEnv()
@@ -96,12 +99,15 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 					return err.Error(), 3, false
 				}
 			}
-			return capturedBrewExecFn(p.brew.Bin, p.neutralDir, env, p.stdin, out)(context.Background(), args, extraEnv)
+			if callCtx == nil {
+				callCtx = ctx
+			}
+			return streamingBrewExecFn(p.execRunner, p.brew.Bin, p.neutralDir, env, p.onLine, out)(callCtx, args, extraEnv)
 		}
 	}
 
 	runningCopy := p.runningApps
-	res := tx.AdoptCask(context.Background(), automate.AdoptReq{
+	res := tx.AdoptCask(ctx, automate.AdoptReq{
 		Token:                     t.Cask,
 		AppName:                   t.AppName,
 		AppPath:                   t.Path,
@@ -139,152 +145,6 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 		_, _ = fmt.Fprintf(out, "✘ %s failed: %s\n\n", displayName, reason)
 		return ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusFailed, Reason: reason}
 	}
-}
-
-type batchAdoptExecCmd struct {
-	execActionBase
-	targets  []ui.AdoptTarget
-	forceAll bool
-	quitOpen bool
-	res      *ui.BatchAdoptExecResult
-}
-
-func (b *batchAdoptExecCmd) Run() error {
-	if b.res == nil {
-		b.res = &ui.BatchAdoptExecResult{}
-	}
-	appSys := b.resolvedAppSys()
-	defer func() { b.res.RunningApps = appSys.DetectRunningApps(context.Background()).RawKeys() }()
-
-	out := b.outWriter()
-	if b.brew == nil {
-		b.res.Err = errors.New("Homebrew not found")
-		return b.res.Err
-	}
-	sess, err := b.openSession(out)
-	if err != nil {
-		b.res.Err = err
-		return nil
-	}
-	defer sess.cleanup()
-
-	modeLbl := "smart update + adopt"
-	if b.forceAll {
-		modeLbl = "force update + adopt all"
-	} else if b.quitOpen {
-		modeLbl = "quit + update + adopt"
-	}
-	_, _ = fmt.Fprintf(out, "\n==> Approving %d apps into Homebrew Cask (%s)…\n    Once approved, future 'macup' runs will automatically update them.\n\n", len(b.targets), modeLbl)
-
-	for _, t := range b.targets {
-		if err := sess.lockError(); err != nil {
-			b.res.Err = err
-			break
-		}
-		// Refresh running apps per cask (~5ms) to avoid mid-batch TOCTOU if user opens an app.
-		runningApps := appSys.DetectRunningApps(context.Background())
-		outcome := adoptSingleCask(adoptCaskParams{
-			brew:        b.brew,
-			store:       b.store,
-			execRunner:  b.execRunner,
-			appSys:      appSys,
-			target:      t,
-			forceAll:    b.forceAll,
-			quitOpen:    b.quitOpen,
-			runningApps: runningApps,
-			neutralDir:  sess.neutralDir,
-			stdin:       b.stdin,
-			out:         out,
-			getBrewEnv:  sess.brewEnv,
-			getLockErr:  sess.lockError,
-		})
-		b.res.Outcomes = append(b.res.Outcomes, outcome)
-		if outcome.Status == ui.AdoptStatusAdopted {
-			b.res.Adopted = append(b.res.Adopted, t.Cask)
-		} else {
-			b.res.Failed = append(b.res.Failed, t.Cask)
-		}
-		if err := sess.lockError(); err != nil {
-			b.res.Err = err
-			break
-		}
-	}
-	sess.releaseLock()
-	if b.res.Err != nil {
-		return nil
-	}
-	if len(b.res.Failed) > 0 {
-		b.waitEnter(out, fmt.Sprintf("Finished (%d approved, %d skipped/failed). Press Enter to return to macup report…", len(b.res.Adopted), len(b.res.Failed)))
-	}
-	return nil
-}
-
-type adoptExecCmd struct {
-	execActionBase
-	appName  string
-	cask     string
-	appPath  string
-	force    bool
-	quitOpen bool
-	res      *ui.AdoptExecResult
-}
-
-func (a *adoptExecCmd) Run() error {
-	if a.res == nil {
-		a.res = &ui.AdoptExecResult{AppName: a.appName, Cask: a.cask}
-	}
-	appSys := a.resolvedAppSys()
-	defer func() { a.res.RunningApps = appSys.DetectRunningApps(context.Background()).RawKeys() }()
-
-	out := a.outWriter()
-	if a.brew == nil {
-		a.res.Err = errors.New("Homebrew not found")
-		a.res.Outcome = ui.AdoptOutcome{Cask: a.cask, AppName: a.appName, Status: ui.AdoptStatusFailed, Reason: "Homebrew not found"}
-		return a.res.Err
-	}
-	sess, err := a.openSession(out)
-	if err != nil {
-		a.res.Err = err
-		a.res.Outcome = ui.AdoptOutcome{Cask: a.cask, AppName: a.appName, Status: ui.AdoptStatusFailed, Reason: sanitizeAdoptReason(err.Error())}
-		return nil
-	}
-	defer sess.cleanup()
-
-	runningApps := appSys.DetectRunningApps(context.Background())
-	var versionMismatch bool
-	outcome := adoptSingleCask(adoptCaskParams{
-		brew:            a.brew,
-		store:           a.store,
-		execRunner:      a.execRunner,
-		appSys:          appSys,
-		target:          ui.AdoptTarget{AppName: a.appName, Cask: a.cask, Path: a.appPath},
-		forceAll:        a.force,
-		quitOpen:        a.quitOpen,
-		runningApps:     runningApps,
-		neutralDir:      sess.neutralDir,
-		stdin:           a.stdin,
-		out:             out,
-		getBrewEnv:      sess.brewEnv,
-		getLockErr:      sess.lockError,
-		versionMismatch: &versionMismatch,
-	})
-	a.res.Outcome = outcome
-	a.res.VersionMismatch = versionMismatch
-	sess.releaseLock()
-	if err := sess.lockError(); err != nil {
-		a.res.Err = err
-		a.res.Outcome = ui.AdoptOutcome{Cask: a.cask, AppName: a.appName, Status: ui.AdoptStatusFailed, Reason: sanitizeAdoptReason(err.Error())}
-		return nil
-	}
-	if outcome.Status != ui.AdoptStatusAdopted {
-		reason := outcome.Reason
-		if reason == "" {
-			reason = outcome.Status
-		}
-		a.res.Err = errors.New(reason)
-		a.waitEnter(out, fmt.Sprintf("\nPress Enter to return to macup report… (%s)", reason))
-	}
-	return nil
 }
 
 // pinItemAction enforces a strict kind allowlist ("formula" | "cask" | "app") and token validation
@@ -339,8 +199,8 @@ func pinItemAction(cfg *config.Config, execRunner runner.Runner, brew *providers
 	}
 }
 
-// wireAutopilotReportActions attaches all Smart Rules, Autopilot Control Plane,
-// Rollback Inspector, Batch Cached Flush, and Migration callbacks to ReportActions.
+// wireAutopilotReportActions attaches Smart Rules, Autopilot Control Plane,
+// Rollback Inspector, Pin, and Quarantine callbacks to ReportActions.
 func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, sudoMgr *runner.SudoManager) {
 	if actions == nil {
 		return
@@ -350,43 +210,6 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 		snap := buildAutopilotSnapshot(pctx, cfg, store, execRunner)
 		pcancel()
 		actions.PreloadedAutopilot = &snap
-	}
-
-	base := execActionBase{cfg: cfg, store: store, execRunner: execRunner, brew: brew, sudoMgr: sudoMgr}
-
-	actions.BuildDeferredItemUpgradeExec = func(appName, pkg, kind string) (tea.ExecCommand, *ui.DeferredUpgradeExecResult) {
-		k := strings.ToLower(strings.TrimSpace(kind))
-		if k == "" {
-			k = "cask"
-		}
-		res := &ui.DeferredUpgradeExecResult{AppName: appName, Cask: pkg, Kind: k}
-		cmd := &deferredUpgradeExecCmd{
-			execActionBase: base,
-			appName:        appName, cask: pkg, pkgKind: k, res: res,
-		}
-		return cmd, res
-	}
-
-	actions.BuildBatchCachedExec = func(targets []ui.CachedUpgradeTarget) (tea.ExecCommand, *ui.BatchCachedExecResult) {
-		res := &ui.BatchCachedExecResult{}
-		cmd := &batchCachedExecCmd{
-			execActionBase: base,
-			targets:        append([]ui.CachedUpgradeTarget(nil), targets...), res: res,
-		}
-		return cmd, res
-	}
-
-	actions.BuildMigrateExec = func(oldPkg, replacement, kind string) (tea.ExecCommand, *ui.MigrateExecResult) {
-		k := strings.ToLower(strings.TrimSpace(kind))
-		if k == "" {
-			k = "formula"
-		}
-		res := &ui.MigrateExecResult{OldPkg: oldPkg, Replacement: replacement, Kind: k}
-		cmd := &migrateExecCmd{
-			execActionBase: base,
-			oldPkg:         oldPkg, replacement: replacement, pkgKind: k, res: res,
-		}
-		return cmd, res
 	}
 
 	actions.PinItem = func(kind, name string) (string, error) {
@@ -436,15 +259,6 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 		return store.ListRollbacks(), ds.ActiveQuarantined(time.Now())
 	}
 
-	actions.BuildRollbackExec = func(rec *state.RollbackRecord) (tea.ExecCommand, *ui.RollbackExecResult) {
-		res := &ui.RollbackExecResult{Record: rec}
-		cmd := &rollbackExecCmd{
-			execActionBase: base,
-			rec:            rec, res: res,
-		}
-		return cmd, res
-	}
-
 	actions.ClearQuarantine = func(key string) error {
 		if store == nil {
 			return errors.New("state store unavailable")
@@ -454,183 +268,441 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 	}
 }
 
-type batchCachedExecCmd struct {
-	execActionBase
-	targets []ui.CachedUpgradeTarget
-	res     *ui.BatchCachedExecResult
+func runTaskAdopt(
+	ctx context.Context,
+	base execActionBase,
+	lock *lockHolder,
+	neutralDir string,
+	req ui.TaskRequest,
+	pump *taskEventPump,
+	authCh <-chan ui.AuthResponse,
+) (*ui.TaskOutcome, ui.TaskPhase) {
+	out := &ui.TaskOutcome{Kind: ui.TaskAdopt}
+	isSingle := len(req.Targets) == 1 && !strings.HasPrefix(req.Title, "Approve ")
+	appSys := base.resolvedAppSys()
+
+	failAdopt := func(err error, phase ui.TaskPhase) (*ui.TaskOutcome, ui.TaskPhase) {
+		out.Err = err
+		running := appSys.DetectRunningApps(context.Background()).RawKeys()
+		if isSingle {
+			t := req.Targets[0]
+			out.Adopt = &ui.AdoptExecResult{
+				AppName:     t.AppName,
+				Cask:        t.Cask,
+				Err:         err,
+				RunningApps: running,
+				Outcome:     ui.AdoptOutcome{Cask: t.Cask, AppName: t.AppName, Status: ui.AdoptStatusFailed, Reason: sanitizeAdoptReason(err.Error())},
+			}
+		} else {
+			out.BatchAdopt = &ui.BatchAdoptExecResult{Err: err, RunningApps: running}
+		}
+		return out, phase
+	}
+
+	if len(req.Targets) == 0 {
+		return failAdopt(errors.New("no apps selected to adopt"), ui.PhaseFailed)
+	}
+	if base.brew == nil {
+		return failAdopt(errors.New("Homebrew not found"), ui.PhaseFailed)
+	}
+	if err := lock.acquire(base.store); err != nil {
+		return failAdopt(err, ui.PhaseFailed)
+	}
+
+	// Upfront sudo auth STRICTLY BEFORE QuitAndVerify / BackupCaskCoW / item 1.
+	if base.sudoMgr != nil && needsSudoForTask(req, base.catalog, base.brew) {
+		if err := runUpfrontTaskAuth(ctx, base.sudoMgr, lock, base.store, "Administrator permission required for cask adoption", pump.EmitImmediate, authCh); err != nil {
+			phase := ui.PhaseFailed
+			if errors.Is(err, context.Canceled) {
+				phase = ui.PhaseCancelled
+			}
+			return failAdopt(err, phase)
+		}
+	}
+
+	env := taskBrewBaseEnv(base.cfg, base.execRunner, base.sudoMgr, ctx)
+	r := resolveTaskRunner(base.execRunner)
+	w := pump.Writer()
+
+	if isSingle {
+		t := req.Targets[0]
+		pump.SetProgress(ui.PhaseFetch, 1, 1, fallbackStr(t.AppName, t.Cask), "Adopting "+t.Cask)
+		runningApps := appSys.DetectRunningApps(ctx)
+		var versionMismatch bool
+		outcome := adoptSingleCask(adoptCaskParams{
+			ctx:             ctx,
+			brew:            base.brew,
+			store:           base.store,
+			execRunner:      r,
+			appSys:          appSys,
+			catalog:         base.catalog,
+			target:          t,
+			forceAll:        req.Force,
+			quitOpen:        req.QuitOpen,
+			runningApps:     runningApps,
+			neutralDir:      neutralDir,
+			onLine:          pump.PushLine,
+			out:             w,
+			getBrewEnv:      func() []string { return env },
+			versionMismatch: &versionMismatch,
+		})
+		res := &ui.AdoptExecResult{
+			AppName:         t.AppName,
+			Cask:            t.Cask,
+			Outcome:         outcome,
+			VersionMismatch: versionMismatch,
+			RunningApps:     appSys.DetectRunningApps(context.Background()).RawKeys(),
+		}
+		out.Adopt = res
+		if ctx.Err() != nil {
+			res.Err = ctx.Err()
+			out.Err = ctx.Err()
+			return out, ui.PhaseCancelled
+		}
+		if outcome.Status != ui.AdoptStatusAdopted {
+			reason := fallbackStr(outcome.Reason, outcome.Status)
+			res.Err = errors.New(reason)
+			out.Err = res.Err
+			return out, ui.PhaseFailed
+		}
+		if base.store != nil {
+			_ = base.store.InvalidatePlan()
+			reconcilePendingPackages(base.store, []ui.CachedUpgradeTarget{{Kind: "cask", Name: t.Cask, AppName: t.AppName}}, time.Now())
+		}
+		out.Summary = "Adopted " + fallbackStr(t.AppName, t.Cask)
+		return out, ui.PhaseDone
+	}
+
+	ba := &ui.BatchAdoptExecResult{}
+	out.BatchAdopt = ba
+	var adoptedTargets []ui.CachedUpgradeTarget
+	for i, t := range req.Targets {
+		if ctx.Err() != nil {
+			ba.Err = ctx.Err()
+			out.Err = ctx.Err()
+			ba.RunningApps = appSys.DetectRunningApps(context.Background()).RawKeys()
+			return out, ui.PhaseCancelled
+		}
+		pump.SetProgress(ui.PhaseFetch, i+1, len(req.Targets), fallbackStr(t.AppName, t.Cask), "Adopting "+t.Cask)
+		runningApps := appSys.DetectRunningApps(ctx)
+		outcome := adoptSingleCask(adoptCaskParams{
+			ctx:         ctx,
+			brew:        base.brew,
+			store:       base.store,
+			execRunner:  r,
+			appSys:      appSys,
+			catalog:     base.catalog,
+			target:      t,
+			forceAll:    req.Force,
+			quitOpen:    req.QuitOpen,
+			runningApps: runningApps,
+			neutralDir:  neutralDir,
+			onLine:      pump.PushLine,
+			out:         w,
+			getBrewEnv:  func() []string { return env },
+		})
+		ba.Outcomes = append(ba.Outcomes, outcome)
+		if outcome.Status == ui.AdoptStatusAdopted {
+			ba.Adopted = append(ba.Adopted, t.Cask)
+			adoptedTargets = append(adoptedTargets, ui.CachedUpgradeTarget{Kind: "cask", Name: t.Cask, AppName: t.AppName})
+		} else {
+			ba.Failed = append(ba.Failed, t.Cask)
+		}
+	}
+	if len(adoptedTargets) > 0 && base.store != nil {
+		_ = base.store.InvalidatePlan()
+		reconcilePendingPackages(base.store, adoptedTargets, time.Now())
+	}
+	ba.RunningApps = appSys.DetectRunningApps(context.Background()).RawKeys()
+	if len(ba.Failed) > 0 {
+		out.Summary = fmt.Sprintf("Approved %d, %d skipped/failed", len(ba.Adopted), len(ba.Failed))
+		out.Err = fmt.Errorf("%d app(s) could not be adopted", len(ba.Failed))
+		return out, ui.PhaseFailed
+	}
+	out.Summary = fmt.Sprintf("Approved %d apps into Homebrew Cask", len(ba.Adopted))
+	return out, ui.PhaseDone
 }
 
-func (b *batchCachedExecCmd) Run() error {
-	if b.res == nil {
-		b.res = &ui.BatchCachedExecResult{}
-	}
-	out := b.outWriter()
-	if b.brew == nil {
-		b.res.Err = errors.New("Homebrew not found")
-		return b.res.Err
-	}
-	sess, err := b.openSession(out)
-	if err != nil {
-		b.res.Err = err
-		return nil
-	}
-	defer sess.cleanup()
+func runTaskUpgrade(
+	ctx context.Context,
+	base execActionBase,
+	lock *lockHolder,
+	neutralDir string,
+	req ui.TaskRequest,
+	pump *taskEventPump,
+	authCh <-chan ui.AuthResponse,
+) (*ui.TaskOutcome, ui.TaskPhase) {
+	out := &ui.TaskOutcome{Kind: ui.TaskUpgrade}
+	isSingleDeferred := req.PkgKind != "" && len(req.CachedTargets) == 1
 
-	_, _ = fmt.Fprintf(out, "\n==> Applying %d pre-fetched cached updates…\n\n", len(b.targets))
-	p := sess.upgradeParams()
-	if err := sess.lockError(); err != nil {
-		b.res.Err = err
-		return nil
-	}
-
-	for _, t := range b.targets {
-		if err := sess.lockError(); err != nil {
-			b.res.Err = err
-			break
-		}
-		if !providers.IsValidBrewToken(t.Name) {
-			b.res.Failed = append(b.res.Failed, t.Name)
-			continue
-		}
-		oldVer, newVer := lookupCachedPkgVersions(b.store, t.Kind, t.Name)
-		var uerr error
-		if strings.EqualFold(strings.TrimSpace(t.Kind), "formula") {
-			uerr = upgradeManagedFormula(p, t.Name, oldVer, newVer)
+	failUpgrade := func(err error, phase ui.TaskPhase) (*ui.TaskOutcome, ui.TaskPhase) {
+		out.Err = err
+		if isSingleDeferred {
+			t := req.CachedTargets[0]
+			out.Deferred = &ui.DeferredUpgradeExecResult{AppName: t.AppName, Cask: t.Name, Kind: fallbackStr(req.PkgKind, t.Kind), Err: err}
 		} else {
-			uerr = upgradeManagedCask(p, t.Name, t.AppName, oldVer, newVer)
+			out.BatchCached = &ui.BatchCachedExecResult{Err: err}
+		}
+		return out, phase
+	}
+
+	if len(req.CachedTargets) == 0 {
+		return failUpgrade(errors.New("no packages selected to upgrade"), ui.PhaseFailed)
+	}
+	for _, t := range req.CachedTargets {
+		if !state.IsValidBrewToken(t.Name) {
+			return failUpgrade(fmt.Errorf("invalid package token %q", t.Name), ui.PhaseFailed)
+		}
+	}
+	if base.brew == nil {
+		return failUpgrade(errors.New("Homebrew not found"), ui.PhaseFailed)
+	}
+	if err := lock.acquire(base.store); err != nil {
+		return failUpgrade(err, ui.PhaseFailed)
+	}
+
+	// Upfront sudo auth STRICTLY BEFORE QuitAndVerify / BackupCaskCoW / item 1.
+	if base.sudoMgr != nil && needsSudoForTask(req, base.catalog, base.brew) {
+		if err := runUpfrontTaskAuth(ctx, base.sudoMgr, lock, base.store, "Administrator permission required for cask upgrade", pump.EmitImmediate, authCh); err != nil {
+			phase := ui.PhaseFailed
+			if errors.Is(err, context.Canceled) {
+				phase = ui.PhaseCancelled
+			}
+			return failUpgrade(err, phase)
+		}
+	}
+
+	env := taskBrewBaseEnv(base.cfg, base.execRunner, base.sudoMgr, ctx)
+	r := resolveTaskRunner(base.execRunner)
+	w := pump.Writer()
+	params := brewUpgradeParams{
+		ctx:        ctx,
+		cfg:        base.cfg,
+		store:      base.store,
+		execRunner: r,
+		appSys:     base.appSys,
+		brew:       base.brew,
+		neutralDir: neutralDir,
+		env:        env,
+		onLine:     pump.PushLine,
+		out:        w,
+	}
+
+	if isSingleDeferred {
+		t := req.CachedTargets[0]
+		kind := strings.ToLower(strings.TrimSpace(fallbackStr(req.PkgKind, t.Kind)))
+		if kind == "" {
+			kind = "cask"
+		}
+		pump.SetProgress(ui.PhaseFetch, 1, 1, fallbackStr(t.AppName, t.Name), "Upgrading "+t.Name)
+		oldVer, newVer := lookupCachedPkgVersions(base.store, kind, t.Name)
+		var uerr error
+		if kind == "formula" {
+			uerr = upgradeManagedFormula(params, t.Name, oldVer, newVer)
+		} else {
+			uerr = upgradeManagedCask(params, t.Name, t.AppName, oldVer, newVer)
+		}
+		res := &ui.DeferredUpgradeExecResult{AppName: t.AppName, Cask: t.Name, Kind: kind, Err: uerr}
+		out.Deferred = res
+		if ctx.Err() != nil {
+			res.Err = ctx.Err()
+			out.Err = ctx.Err()
+			return out, ui.PhaseCancelled
 		}
 		if uerr != nil {
-			b.res.Failed = append(b.res.Failed, t.Name)
-			_, _ = fmt.Fprintf(out, "✘ %s failed: %v\n\n", t.Name, uerr)
+			out.Err = uerr
+			return out, ui.PhaseFailed
+		}
+		if base.store != nil {
+			_ = base.store.InvalidatePlan()
+			reconcilePendingPackages(base.store, []ui.CachedUpgradeTarget{{Kind: kind, Name: t.Name, AppName: t.AppName}}, time.Now())
+		}
+		out.Summary = "Upgraded " + fallbackStr(t.AppName, t.Name)
+		return out, ui.PhaseDone
+	}
+
+	bc := &ui.BatchCachedExecResult{}
+	out.BatchCached = bc
+	for i, t := range req.CachedTargets {
+		if ctx.Err() != nil {
+			bc.Err = ctx.Err()
+			out.Err = ctx.Err()
+			return out, ui.PhaseCancelled
+		}
+		kind := strings.ToLower(strings.TrimSpace(t.Kind))
+		if kind == "" {
+			kind = "cask"
+		}
+		pump.SetProgress(ui.PhaseFetch, i+1, len(req.CachedTargets), fallbackStr(t.AppName, t.Name), "Upgrading "+t.Name)
+		oldVer, newVer := lookupCachedPkgVersions(base.store, kind, t.Name)
+		var uerr error
+		if kind == "formula" {
+			uerr = upgradeManagedFormula(params, t.Name, oldVer, newVer)
 		} else {
-			b.res.Upgraded = append(b.res.Upgraded, t)
-			_, _ = fmt.Fprintf(out, "✔ %s upgraded\n\n", t.Name)
+			uerr = upgradeManagedCask(params, t.Name, t.AppName, oldVer, newVer)
 		}
-		if err := sess.lockError(); err != nil {
-			b.res.Err = err
-			break
+		if uerr != nil {
+			bc.Failed = append(bc.Failed, t.Name)
+			pump.PushLine(fmt.Sprintf("Failed %s: %v", t.Name, uerr))
+		} else {
+			bc.Upgraded = append(bc.Upgraded, t)
 		}
 	}
-
-	if len(b.res.Upgraded) > 0 && b.store != nil {
-		_ = b.store.InvalidatePlan()
+	if len(bc.Upgraded) > 0 && base.store != nil {
+		_ = base.store.InvalidatePlan()
+		reconcilePendingPackages(base.store, bc.Upgraded, time.Now())
 	}
-	sess.releaseLock()
-	if b.res.Err != nil {
-		return nil
+	if len(bc.Failed) > 0 {
+		out.Summary = fmt.Sprintf("Applied %d, %d failed", len(bc.Upgraded), len(bc.Failed))
+		out.Err = fmt.Errorf("%d package(s) failed to upgrade", len(bc.Failed))
+		return out, ui.PhaseFailed
 	}
-	if len(b.res.Failed) > 0 {
-		b.waitEnter(out, fmt.Sprintf("Finished (%d applied, %d failed). Press Enter to return to macup…", len(b.res.Upgraded), len(b.res.Failed)))
-	}
-	return nil
+	out.Summary = fmt.Sprintf("Applied %d cached updates", len(bc.Upgraded))
+	return out, ui.PhaseDone
 }
 
-type migrateExecCmd struct {
-	execActionBase
-	oldPkg      string
-	replacement string
-	pkgKind     string
-	res         *ui.MigrateExecResult
-}
+func runTaskMigrate(
+	ctx context.Context,
+	base execActionBase,
+	lock *lockHolder,
+	neutralDir string,
+	req ui.TaskRequest,
+	pump *taskEventPump,
+	authCh <-chan ui.AuthResponse,
+) (*ui.TaskOutcome, ui.TaskPhase) {
+	kind := strings.ToLower(strings.TrimSpace(req.PkgKind))
+	if kind == "" {
+		kind = "formula"
+	}
+	mres := &ui.MigrateExecResult{OldPkg: req.OldPkg, Replacement: req.Replacement, Kind: kind}
+	out := &ui.TaskOutcome{Kind: ui.TaskMigrate, Migrate: mres}
 
-func (m *migrateExecCmd) Run() error {
-	if m.res == nil {
-		m.res = &ui.MigrateExecResult{OldPkg: m.oldPkg, Replacement: m.replacement, Kind: m.pkgKind}
+	if base.brew == nil {
+		mres.Err = errors.New("Homebrew not found")
+		out.Err = mres.Err
+		return out, ui.PhaseFailed
 	}
-	out := m.outWriter()
-	if m.brew == nil {
-		m.res.Err = errors.New("Homebrew not found")
-		return m.res.Err
+	if !state.IsValidBrewToken(req.OldPkg) || !state.IsValidBrewToken(req.Replacement) {
+		mres.Err = fmt.Errorf("invalid migration package token (%q -> %q)", req.OldPkg, req.Replacement)
+		out.Err = mres.Err
+		return out, ui.PhaseFailed
 	}
-	if !providers.IsValidBrewToken(m.replacement) || !providers.IsValidBrewToken(m.oldPkg) {
-		m.res.Err = fmt.Errorf("invalid migration package token (%q -> %q)", m.oldPkg, m.replacement)
-		return m.res.Err
+	if err := lock.acquire(base.store); err != nil {
+		mres.Err = err
+		out.Err = err
+		return out, ui.PhaseFailed
 	}
-	sess, err := m.openSession(out)
-	if err != nil {
-		m.res.Err = err
-		return nil
-	}
-	defer sess.cleanup()
 
-	brewExec := sess.brewExec()
-	if err := sess.lockError(); err != nil {
-		m.res.Err = err
-		return nil
+	if base.sudoMgr != nil && needsSudoForTask(req, base.catalog, base.brew) {
+		if err := runUpfrontTaskAuth(ctx, base.sudoMgr, lock, base.store, "Administrator permission required for cask migration", pump.EmitImmediate, authCh); err != nil {
+			mres.Err = err
+			out.Err = err
+			if errors.Is(err, context.Canceled) {
+				return out, ui.PhaseCancelled
+			}
+			return out, ui.PhaseFailed
+		}
 	}
-	tx := m.txManager(nil, false)
-	res := tx.Migrate(context.Background(), automate.MigrateReq{
-		OldPkg:      m.oldPkg,
-		Replacement: m.replacement,
-		Kind:        m.pkgKind,
-		BrewExec:    brewExec,
-		Out:         out,
+
+	pump.SetProgress(ui.PhaseInstall, 1, 1, req.OldPkg+" -> "+req.Replacement, "Migrating "+req.OldPkg+" -> "+req.Replacement)
+	env := taskBrewBaseEnv(base.cfg, base.execRunner, base.sudoMgr, ctx)
+	r := resolveTaskRunner(base.execRunner)
+	w := pump.Writer()
+	tx := newCLITxManager(base.cfg, base.store, r, base.appSys, base.brew, base.catalog, false)
+	res := tx.Migrate(ctx, automate.MigrateReq{
+		OldPkg:      req.OldPkg,
+		Replacement: req.Replacement,
+		Kind:        kind,
+		BrewExec:    streamingBrewExecFn(r, base.brew.Bin, neutralDir, env, pump.PushLine, w),
+		Out:         w,
 	})
 	if res.Err != nil {
-		m.res.Err = res.Err
-		sess.releaseLock()
-		m.waitEnter(out, fmt.Sprintf("\n✘ %v\nPress Enter to return to macup report…", m.res.Err))
-		return nil
+		mres.Err = res.Err
+		out.Err = res.Err
+		if ctx.Err() != nil {
+			return out, ui.PhaseCancelled
+		}
+		return out, ui.PhaseFailed
 	}
-	_, _ = fmt.Fprintf(out, "\n✔ Migrated %s -> %s\n", m.oldPkg, m.replacement)
-	return nil
+	if base.store != nil {
+		_ = base.store.InvalidatePlan()
+		reconcilePendingPackages(base.store, []ui.CachedUpgradeTarget{{Kind: kind, Name: req.OldPkg}}, time.Now())
+	}
+	out.Summary = fmt.Sprintf("Migrated %s -> %s", req.OldPkg, req.Replacement)
+	return out, ui.PhaseDone
 }
 
-type rollbackExecCmd struct {
-	execActionBase
-	rec *state.RollbackRecord
-	res *ui.RollbackExecResult
-}
+func runTaskRollback(
+	ctx context.Context,
+	base execActionBase,
+	lock *lockHolder,
+	req ui.TaskRequest,
+	pump *taskEventPump,
+) (*ui.TaskOutcome, ui.TaskPhase) {
+	rbRes := &ui.RollbackExecResult{Record: req.RollbackRec}
+	out := &ui.TaskOutcome{Kind: ui.TaskRollback, Rollback: rbRes}
 
-func (rb *rollbackExecCmd) Run() error {
-	if rb.res == nil {
-		rb.res = &ui.RollbackExecResult{Record: rb.rec}
+	if req.RollbackRec == nil || base.store == nil {
+		rbRes.Err = errors.New("invalid rollback record")
+		out.Err = rbRes.Err
+		return out, ui.PhaseFailed
 	}
-	out := rb.outWriter()
-	if rb.rec == nil || rb.store == nil {
-		rb.res.Err = errors.New("invalid rollback record")
-		return rb.res.Err
+	if base.brew == nil {
+		rbRes.Err = errors.New("Homebrew not found")
+		out.Err = rbRes.Err
+		return out, ui.PhaseFailed
 	}
-	if rb.brew == nil {
-		rb.res.Err = errors.New("Homebrew not found")
-		return rb.res.Err
+	if err := lock.acquire(base.store); err != nil {
+		rbRes.Err = err
+		out.Err = err
+		return out, ui.PhaseFailed
 	}
-	releaseLock, lockErr := acquireExecLock(rb.store)
-	if lockErr != nil {
-		rb.res.Err = lockErr
-		return nil
+	if !base.store.IsCurrentRollback(req.RollbackRec) {
+		rbRes.Err = errors.New("snapshot changed or is no longer available. Reopen rollback history")
+		out.Err = rbRes.Err
+		return out, ui.PhaseFailed
 	}
-	defer releaseLock()
-	if !rb.store.IsCurrentRollback(rb.rec) {
-		rb.res.Err = errors.New("snapshot changed or is no longer available. Reopen rollback history")
-		return nil
-	}
-	name := state.SanitizeSingleLine(rb.rec.Name)
-	_, _ = fmt.Fprintf(out, "\n==> Restoring %s %s (%s -> %s) offline…\n\n", rb.rec.Kind, name, state.SanitizeSingleLine(rb.rec.NewVer), state.SanitizeSingleLine(rb.rec.OldVer))
-	tx := rb.txManager(nil, false)
-	res := tx.Rollback(context.Background(), automate.RollbackReq{
-		Record:         rb.rec,
+
+	name := state.SanitizeSingleLine(req.RollbackRec.Name)
+	pump.EmitImmediate(ui.TaskEvent{
+		Phase:           ui.PhaseInstall,
+		ItemIndex:       1,
+		ItemTotal:       1,
+		ItemLabel:       name,
+		StatusLine:      fmt.Sprintf("Restoring %s (%s -> %s) offline...", name, state.SanitizeSingleLine(req.RollbackRec.NewVer), state.SanitizeSingleLine(req.RollbackRec.OldVer)),
+		Uninterruptible: true,
+	})
+	pump.SetUninterruptible(true)
+
+	// Guard rollback with context.WithoutCancel (3m ceiling) so Ctrl+C/SIGTERM cannot
+	// tear down an in-flight APFS CoW swap or Cellar relink.
+	rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackSafeTimeout)
+	defer rbCancel()
+
+	r := resolveTaskRunner(base.execRunner)
+	w := pump.Writer()
+	tx := newCLITxManager(base.cfg, base.store, r, base.appSys, base.brew, base.catalog, false)
+	res := tx.Rollback(rbCtx, automate.RollbackReq{
+		Record:         req.RollbackRec,
 		ForceIfRunning: false,
 		PinFormula:     true,
 		SnoozeCask:     true,
-		Out:            out,
+		Out:            w,
 	})
 	if res.Err != nil {
-		rb.res.Err = res.Err
-		releaseLock()
-		rb.waitEnter(out, fmt.Sprintf("\n✘ Rollback failed: %s\nPress Enter to return to macup report…", state.SanitizeSingleLine(res.Err.Error())))
-		return nil
+		rbRes.Err = res.Err
+		out.Err = res.Err
+		return out, ui.PhaseFailed
 	}
-	_, _ = fmt.Fprintf(out, "✔ Restored %s to %s\n", name, state.SanitizeSingleLine(rb.rec.OldVer))
-	if rb.rec.Error != "" {
-		_, _ = fmt.Fprintln(out, state.SanitizeSingleLine(rb.rec.Error))
-	} else if rb.rec.Kind == "formula" {
-		_, _ = fmt.Fprintf(out, "  Pinned %s in Homebrew so future upgrades skip the broken version.\n", name)
+	if req.RollbackRec.Error != "" {
+		pump.PushLine(state.SanitizeSingleLine(req.RollbackRec.Error))
+	} else if req.RollbackRec.Kind == "formula" {
+		pump.PushLine(fmt.Sprintf("Pinned %s in Homebrew so future upgrades skip the broken version.", name))
 	} else if res.SnoozedCask {
-		_, _ = fmt.Fprintf(out, "  Snoozed %s %s so future runs skip the broken version.\n", name, state.SanitizeSingleLine(rb.rec.NewVer))
+		pump.PushLine(fmt.Sprintf("Snoozed %s %s so future runs skip the broken version.", name, state.SanitizeSingleLine(req.RollbackRec.NewVer)))
 	}
-	if _, statErr := os.Stdout.Stat(); statErr == nil {
-		time.Sleep(600 * time.Millisecond)
-	}
-	return nil
+	note := fmt.Sprintf("Rolled back %s to %s", name, state.SanitizeSingleLine(req.RollbackRec.OldVer))
+	_ = automate.RecordRollbackPending(base.store, nil, note, time.Now())
+	out.Summary = fmt.Sprintf("Restored %s to %s", name, state.SanitizeSingleLine(req.RollbackRec.OldVer))
+	return out, ui.PhaseDone
 }

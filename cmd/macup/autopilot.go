@@ -192,18 +192,7 @@ func buildAutopilotActions(ctx context.Context, cfg *config.Config, store *state
 			}
 			return "Triggered background Autopilot pass", nil
 		},
-		FlushCached: func() (tea.ExecCommand, *ui.BatchCachedExecResult) {
-			targets := collectCachedTargetsFromStore(store, brew)
-			if len(targets) == 0 {
-				return nil, nil
-			}
-			res := &ui.BatchCachedExecResult{}
-			cmd := &batchCachedExecCmd{
-				execActionBase: execActionBase{cfg: cfg, store: store, execRunner: r, brew: brew, sudoMgr: sudoMgr},
-				targets:        targets, res: res,
-			}
-			return cmd, res
-		},
+		StartFlushTask: startAutopilotFlushTask(cfg, store, r, brew, sudoMgr),
 	}
 }
 
