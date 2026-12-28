@@ -381,7 +381,7 @@ printf 'Warning: The following taps are not trusted:\n  meta/fb\n  corp/internal
 printf '==> Fetching anydesk\n'
 i=1
 while [ "$i" -le 500 ]; do
-  printf '######## 42.5%%\r'
+  printf '######## 42.5%%%%\r'
   i=$((i + 1))
 done
 printf '\n==> Downloading with token %s\n'

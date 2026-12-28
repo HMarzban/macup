@@ -523,16 +523,16 @@ func scanCRorLF(data []byte, atEOF bool) (advance int, token []byte, err error) 
 	if atEOF && len(data) == 0 {
 		return 0, nil, nil
 	}
-	for i := 0; i < len(data); i++ {
-		if data[i] == '\n' {
-			return i + 1, data[:i], nil
+	lf := bytes.IndexByte(data, '\n')
+	cr := bytes.IndexByte(data, '\r')
+	if lf >= 0 && (cr < 0 || lf < cr) {
+		return lf + 1, data[:lf], nil
+	}
+	if cr >= 0 {
+		if cr+1 < len(data) && data[cr+1] == '\n' {
+			return cr + 2, data[:cr], nil
 		}
-		if data[i] == '\r' {
-			if i+1 < len(data) && data[i+1] == '\n' {
-				return i + 2, data[:i], nil
-			}
-			return i + 1, data[:i], nil
-		}
+		return cr + 1, data[:cr], nil
 	}
 	if atEOF {
 		return len(data), data, nil
