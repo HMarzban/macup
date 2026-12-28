@@ -62,7 +62,7 @@ macup -i                        # Choose which steps to run
 
 Quick setup leaves existing settings, shell files, Touch ID, and scheduling alone. The guided wizard is still available with `macup init`.
 
-**Upgrading from v6.2.** Keep your existing configuration, schedule, snoozes, and quarantine records. Run `macup check` once to refresh older results before reviewing a plan or collecting a fleet report. Check `macup rollback --list` after an interrupted upgrade. A failed restore can remain available for retry beyond the normal retention period. If macup reports a new Homebrew receipt after restoring an app, check the named cask before retrying.
+**Upgrading from v6.2 or v6.3.** Keep your existing configuration, schedule, snoozes, and quarantine records (`macup init --quick` preserves valid dotfile symlinks to regular config files). If upgrading from v6.2, run `macup check` once to refresh cached results before reviewing a plan or collecting a fleet report. Check `macup rollback --list` after an interrupted upgrade; a failed restore stays available for retry beyond the normal retention period, and macup flags any new Homebrew receipt found after restoring an app.
 
 **Update plan.** `macup plan` groups cached findings by security urgency, items to review, and routine updates. Each entry shows risk, impact, and what rollback would require. For example, a security fix that changes a major version still warrants a compatibility check. Run `macup rollback --list` to see actual backups. Snoozed and blocked items stay out of the plan. Use `macup plan --json` or the `recommendations` field in `macup status --json` for scripts. A full `macup check` refreshes the cache. A filtered check or `check --exit-code` leaves it alone.
 

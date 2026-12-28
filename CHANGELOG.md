@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [6.4.0] - 2026-12-25
+## [6.4.0] - 2026-12-28
 
 ### Added
 
@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- Updated Go terminal UI dependencies (`bubbles` `v1.0.1`, `bubbletea` `v1.3.11`, `lipgloss` `v1.1.1`, `x/ansi` `v0.12.1`, `x/term` `v0.49.0`, `x/sys` `v0.51.0`) (`#5`).
+- Updated Go terminal UI dependencies (`bubbles` `v1.0.1`, `bubbletea` `v1.3.11`, `lipgloss` `v1.1.1`, `x/ansi` `v0.12.2`, `x/term` `v0.49.0`, `x/sys` `v0.51.0`) (`#5`, `#7`).
 - Updated the GitHub Pages workflow artifact upload action (`actions/upload-pages-artifact` `v5.0.0` to `v5.0.1`) (`#6`).
 - Security advisory release dates now format as `YYYY-MM-DD` in Tab 3 and `macup plan` instead of raw ISO-8601 timestamps.
 - Interactive terminal runs now enter the Live DAG immediately instead of printing a pre-flight network wait to standard error (non-interactive `--plain`, `--json`, `--md`, and `--exit-code` modes keep the pre-flight check unchanged).

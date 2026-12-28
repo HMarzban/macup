@@ -4,11 +4,11 @@ Canonical project memory for engineers and AI agents working on `macup` (`github
 
 ---
 
-## 1. Current State & Release Status (as of 2026-12-25)
+## 1. Current State & Release Status (as of 2026-12-28)
 
 - **Language / Toolchain:** Go `1.26.0` minimum in `go.mod` (`module github.com/HMarzban/macup`); CI/Release compile on latest patched Go `1.26.x` with `GOTOOLCHAIN: local`, macOS (`arm64` & `amd64`), `CGO_ENABLED=0`.
-- **Latest Public Release:** `v6.3.0` (`2026-12-24`, `99207eb`) at `https://github.com/HMarzban/macup` and `https://hmarzban.github.io/macup/` (see Section 4 & `CHANGELOG.md`). Remote `origin/main` is at `9f787be` (`0` open PRs/issues, `main` sole remote branch). Local `main` (`v6.4.0` release-ready, unpushed, installed locally as `macup 6.4.0` at `~/.local/bin/macup`) holds version `6.4.0`, the unified in-place TUI popovers + Option A polish pack, updated `CHANGELOG.md`/`README.md`/`SECURITY.md`, SwiftBar `v6.4.0`, and verified 3-page `docs/` Pages portal — ready for `HOMEBREW_TAP_TOKEN` rotation, pre-push CI/CodeQL check, and `v6.4.0` tag.
-- **Distribution Channels & Upstream PRs (as of 2026-12-25):**
+- **Latest Public Release:** `v6.3.0` (`2026-12-24`, `99207eb`) at `https://github.com/HMarzban/macup` and `https://hmarzban.github.io/macup/` (see Section 4 & `CHANGELOG.md`). Remote `origin/main` is at `594770f` (`#7`, `x/ansi v0.12.2`, `0` open PRs/issues, `main` sole remote branch). Local `main` (`v6.4.0` release-ready, unpushed, installed locally as `macup 6.4.0` at `~/.local/bin/macup`) holds version `6.4.0`, PR `#7` deps, the unified in-place TUI popovers + Option A polish pack, updated `CHANGELOG.md`/`README.md`/`SECURITY.md` (`2026-12-28`), SwiftBar `v6.4.0`, fresh symmetric `v6.4.0` Dark/Light `docs/preview*.png` pairs, and verified 3-page `docs/` Pages portal — ready for `HOMEBREW_TAP_TOKEN` rotation, pre-push CI/CodeQL check, and `v6.4.0` tag.
+- **Distribution Channels & Upstream PRs (as of 2026-12-28):**
   - **Live:** Homebrew Cask (`brew install HMarzban/tap/macup`), **`aqua` & `mise`** (`aquaproj/aqua-registry#65432`: `aqua g -i HMarzban/macup` / `mise use -g aqua:HMarzban/macup`), `go install github.com/HMarzban/macup/cmd/macup@latest` (unpinned), GitHub Releases (SLSA L3), and GitHub Pages (`/` · `/docs/` · `/changelog/`).
   - **Open Upstream PRs:** MacPorts (`macports/macports-ports#37622`, `sysutils/macup/Portfile` bumped to `6.3.0` at `c5bc4379b6e`, `OPEN`/`MERGEABLE`, CI `51700342299` `action_required` awaiting maintainer approval), `toolleeo/awesome-cli-apps-in-a-csv#742` (`OPEN`/`MERGEABLE`). Merged lists: `jaywcjlove/awesome-mac#5217`, `serhii-londar/open-source-mac-os-apps#2694`.
 - **Shipped in `v6.3.0` (`99207eb`) & Post-Release Wrap-Up (`2026-12-25`):**
