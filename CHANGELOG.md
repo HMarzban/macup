@@ -42,6 +42,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Interactive `macup autopilot` now stops its `sudo` keepalive helper on exit, and all interactive terminal views shut down cleanly on interrupt and termination signals.
 - Cross-volume Homebrew formula rollbacks now move displaced kegs via a hidden sibling path before cleanup (leaving the original keg untouched on failure), and rollback recovery unlinks an intermediate keg before restoring the original formula link.
 - Compressed HTTP feed downloads that hit the download size limit now report truncation accurately when partial reads are allowed and fail with a size-cap error otherwise, without masking genuinely corrupted gzip responses.
+- Buffered subprocess line streaming so slow log handlers cannot trip the post-exit wait deadline on cleanly completed commands, fast-discarded raw progress-meter redraws before secret-redaction scans, and vectorized line splitting for large single-line command output.
 
 ---
 

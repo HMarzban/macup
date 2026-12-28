@@ -30,3 +30,5 @@ Canonical business terms for `macup`. Every design, CLI message, report, and cod
     - *Boundary:* Advisory only; reads cached results without mutating packages or authorizing unattended installs.
 14. **Team Policy & Offline Fleet Report** — A local `[team]` policy (`prefetch_only`, scan-age limit, security-finding threshold) and sanitized per-device JSON summary aggregated offline via standard input.
     - *Boundary:* Omits hostnames, paths, and package names, never uploads automatically, and counts snoozed security findings toward policy thresholds.
+15. **In-Place Popover & Foreground Task Modal** — A floating dimmed-backdrop modal rendered directly over the active terminal screen (confirmations, snooze menus, `x` run menu, Settings, Palette, Providers, and the foreground streaming task runner with inline open-pipe Touch ID or zeroed-memory password authentication).
+    - *Boundary:* Never drops out of the alternate screen (`ReleaseTerminal` / action `tea.Exec` forbidden), runs rollbacks under an uninterruptible completion guard, and narrows batch retries strictly to unfinished items.

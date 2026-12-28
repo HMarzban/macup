@@ -188,11 +188,11 @@
         <div>
           <div class="cl-jump-menu__group">Filter by category</div>
           <div class="cl-filters" role="group" aria-label="Mobile category filter">
-            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">182</span></button>
+            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">183</span></button>
             <button type="button" class="cl-filter" data-category="added" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>Added</span><span class="cl-filter__count" data-count-for="added">100</span></button>
             <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">26</span></button>
             <button type="button" class="cl-filter" data-category="security" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>Security</span><span class="cl-filter__count" data-count-for="security">18</span></button>
-            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">38</span></button>
+            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">39</span></button>
           </div>
         </div>
         <div>
@@ -240,11 +240,11 @@
         <div class="cl-sidebar__group">
           <span class="cl-sidebar__label">Filter</span>
           <div class="cl-filters" role="group" aria-label="Filter by change category">
-            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">182</span></button>
+            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">183</span></button>
             <button type="button" class="cl-filter" data-category="added" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>Added</span><span class="cl-filter__count" data-count-for="added">100</span></button>
             <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">26</span></button>
             <button type="button" class="cl-filter" data-category="security" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>Security</span><span class="cl-filter__count" data-count-for="security">18</span></button>
-            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">38</span></button>
+            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">39</span></button>
           </div>
         </div>
 
@@ -341,7 +341,7 @@
               <button type="button" class="release__stat" data-filter-cat="added"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>5 Added</span></button>
               <button type="button" class="release__stat" data-filter-cat="changed"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>6 Changed</span></button>
               <button type="button" class="release__stat" data-filter-cat="security"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>3 Security</span></button>
-              <button type="button" class="release__stat" data-filter-cat="fixed"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>9 Fixed</span></button>
+              <button type="button" class="release__stat" data-filter-cat="fixed"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>10 Fixed</span></button>
             </div>
           </header>
 
@@ -387,7 +387,7 @@
             <section class="cl-section" data-section="fixed">
               <div class="cl-section__head">
                 <span class="cl-badge cl-badge--fixed">Fixed</span>
-                <span class="cl-section__count">9 items</span>
+                <span class="cl-section__count">10 items</span>
               </div>
               <ul class="cl-list">
                 <li class="cl-item">Cancelling administrator authentication or an in-TUI task renders an amber cancelled summary instead of a failure banner, preserves unselected or unstarted app checkboxes, reconciles already-completed items in partial batches, and narrows <code>[r]</code> batch retries to remaining unfinished items only.</li>
@@ -399,6 +399,7 @@
                 <li class="cl-item">Interactive <code>macup autopilot</code> stops its <code>sudo</code> keepalive helper on exit, and all interactive terminal views shut down cleanly on <code>SIGINT</code>/<code>SIGTERM</code>.</li>
                 <li class="cl-item">Cross-volume Homebrew formula rollbacks move displaced kegs via a hidden sibling path before cleanup (leaving the original keg untouched on failure), and rollback recovery unlinks an intermediate keg before restoring the original formula link.</li>
                 <li class="cl-item">Compressed HTTP feed downloads that hit the wire byte limit report truncation accurately when partial reads are allowed and fail with a size-cap error otherwise, without masking genuinely corrupted gzip responses.</li>
+                <li class="cl-item">Buffered subprocess line streaming so slow log handlers cannot trip the post-exit wait deadline on cleanly completed commands, fast-discarded raw progress-meter redraws before secret-redaction scans, and vectorized line splitting for large single-line command output.</li>
               </ul>
             </section>
           </div>
