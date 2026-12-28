@@ -258,10 +258,29 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 
 	// Stream combined stdout+stderr line by line (splitting on \r or \n), capped at 4 MiB in memory.
 	// Reset stall timer on any raw read bytes so progress output without newlines stays alive.
+	// Buffer OnLine delivery so slow line handlers cannot stall os/exec's io.Copy past cmd.WaitDelay.
+	var (
+		lineCh     chan string
+		onLineDone chan struct{}
+	)
+	if spec.OnLine != nil {
+		lineCh = make(chan string, 4096)
+		onLineDone = make(chan struct{})
+		go func() {
+			defer close(onLineDone)
+			for line := range lineCh {
+				spec.OnLine(line)
+			}
+		}()
+	}
+
 	var buf bytes.Buffer
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
+		if lineCh != nil {
+			defer close(lineCh)
+		}
 		var src io.Reader = pr
 		if useStall {
 			src = &stallResetReader{r: pr, ch: stallReset}
@@ -281,8 +300,8 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 					buf.WriteByte('\n')
 				}
 			}
-			if spec.OnLine != nil {
-				spec.OnLine(line)
+			if lineCh != nil {
+				lineCh <- line
 			}
 		}
 		if sc.Err() != nil {
@@ -296,6 +315,9 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 	_ = pw.Close()
 	<-readDone
 	_ = pr.Close()
+	if onLineDone != nil {
+		<-onLineDone
+	}
 
 	watchMu.Lock()
 	to := timedOut

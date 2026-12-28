@@ -43,3 +43,24 @@ func TestShellQuote(t *testing.T) {
 		}
 	}
 }
+
+func TestExecRunnerSlowOnLineDoesNotTriggerWaitDelay(t *testing.T) {
+	r := NewExecRunner(nil)
+	var lines []string
+	// Child emits 16 lines and exits 0 immediately; OnLine spends ~2.4s total (> 2s WaitDelay).
+	// A slow OnLine consumer must never cause cmd.Wait() to abort with exec.ErrWaitDelay (exit 1).
+	res := r.Run(context.Background(), CmdSpec{
+		Name: "/bin/sh",
+		Args: []string{"-c", `i=1; while [ "$i" -le 16 ]; do printf 'line-%d\n' "$i"; i=$((i+1)); done; exit 0`},
+		OnLine: func(line string) {
+			time.Sleep(150 * time.Millisecond)
+			lines = append(lines, line)
+		},
+	})
+	if res.ExitCode != 0 || res.Err != nil {
+		t.Fatalf("expected clean exit 0 despite slow OnLine, got exit=%d err=%v", res.ExitCode, res.Err)
+	}
+	if len(lines) != 16 || lines[0] != "line-1" || lines[15] != "line-16" {
+		t.Fatalf("expected all 16 lines delivered in order before Run returns, got %d lines: %v", len(lines), lines)
+	}
+}

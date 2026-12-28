@@ -199,9 +199,19 @@ func (p *taskEventPump) SetProgress(phase ui.TaskPhase, idx, total int, label, s
 }
 
 func (p *taskEventPump) PushLine(raw string) {
-	redacted := runner.RedactSecrets(raw)
-	sanitized := ui.SanitizeText(redacted, p.ascii)
-	trimmed := strings.TrimSpace(sanitized)
+	// Fast-path discard pure \r curl/brew progress meter redraws before running
+	// 14 secret redaction regexes; discarded lines are never stored or displayed.
+	sanRaw := ui.SanitizeText(raw, p.ascii)
+	trimRaw := strings.TrimSpace(sanRaw)
+	if trimRaw != "" && curlProgressRe.MatchString(trimRaw) {
+		return
+	}
+
+	var sanitized, trimmed string
+	if trimRaw != "" {
+		sanitized = ui.SanitizeText(runner.RedactSecrets(raw), p.ascii)
+		trimmed = strings.TrimSpace(sanitized)
+	}
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -231,11 +241,6 @@ func (p *taskEventPump) PushLine(raw string) {
 			return
 		}
 		p.inTapWarning = false
-	}
-
-	// Fold \r curl / brew meter redraws so they never spam LogLines or StatusLine.
-	if curlProgressRe.MatchString(trimmed) {
-		return
 	}
 
 	p.bufLogs = append(p.bufLogs, trimmed)
