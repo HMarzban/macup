@@ -58,3 +58,17 @@ func TestManualFormulaRollbackSaysItPinned(t *testing.T) {
 		})
 	}
 }
+
+// A formula snapshot is Homebrew's own old keg, which Homebrew may delete.
+func TestRollbackListDisclosesThatFormulaSnapshotsCanDisappear(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Default()
+	cfg.StateDir, cfg.LogDir = tmp, tmp
+	store := state.NewStore(tmp, tmp, 10, 10)
+	code, out := captureStdout(t, func() int {
+		return cmdRollback(t.Context(), cfg, store, nil, nil, cliFlags{subcmd: "rollback", list: true, plain: true})
+	})
+	if code != 0 || !strings.Contains(out, "brew cleanup") {
+		t.Fatalf("limit not disclosed (code=%d):\n%s", code, out)
+	}
+}

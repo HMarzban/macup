@@ -38,6 +38,7 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 			"--no-pin                Do not pin restored formula after rollback",
 			"",
 			"Scope: " + rollbackScopeHint,
+			"Limit: " + rollbackLimitHint,
 		}
 	case "status":
 		title = "macup status"
