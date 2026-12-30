@@ -11,6 +11,7 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/triage"
 	"github.com/HMarzban/macup/internal/ui"
+	"golang.org/x/term"
 )
 
 type statusSnapshot struct {
@@ -141,12 +142,16 @@ func printStatusPrompt(proj *triage.Projection, lastRollbackNote string, plain b
 	return 0
 }
 
+// greetingOnTerminal reports whether someone can see the greeting. Hidden shells
+// also source .zshrc and must not use it up.
+var greetingOnTerminal = func() bool { return term.IsTerminal(int(os.Stdout.Fd())) }
+
 func printStatusGreeting(store *state.Store, p *state.PendingStatus, rules *state.RuleSet, ds *state.DaemonState, now time.Time, fl cliFlags, warning string) int {
 	line, hash := automate.BuildGreetingLine(p, rules, ds, now, fl.plain, warning)
 	if line == "" {
 		return 0
 	}
-	if hash != "" && !fl.dryRun {
+	if hash != "" && !fl.dryRun && greetingOnTerminal() {
 		show := false
 		err := store.UpdateDaemonState(func(current *state.DaemonState) {
 			if current.LastGreetingHash != hash {
