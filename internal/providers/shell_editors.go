@@ -449,6 +449,8 @@ func editorExtensionsStep() *engine.Step {
 		ShortName: "Editor extensions",
 		Lane:      state.LaneToolchains,
 		Autonomy:  engine.AutonomyIdleOnly,
+		// The editors' CLIs run from their app bundles and would defer the upgrade.
+		WaitForAnyOutdatedCask: true,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateEditorExtensions {
 				sc.Note("Skipped (update_editor_extensions = false)")
