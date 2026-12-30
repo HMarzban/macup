@@ -200,6 +200,13 @@ func uvStep() *engine.Step {
 			}
 			if sc.DryRun {
 				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "uv", Args: []string{"tool", "list"}, Timeout: 15 * time.Second})
+				if !probeSucceeded(res) {
+					sc.MarkIncomplete()
+					sc.Warn("Could not list the installed uv tools: " + firstErrorLine(res.Output, res.ExitCode))
+					sc.AddFix("uv tool list")
+					sc.SetHeadline("check failed (dry-run)")
+					return
+				}
 				sc.OK("uv tools checked (dry-run)")
 				sc.SetHeadline(fmt.Sprintf("%d uv tools installed", countNonIndented(res.Output)))
 				return
@@ -307,7 +314,14 @@ func pipxStep() *engine.Step {
 				sc.SetHeadline("not installed")
 				return
 			}
-			before := pipxVersions(ctx, sc.Runner)
+			before, listed := pipxVersions(ctx, sc.Runner)
+			if !listed {
+				sc.MarkIncomplete()
+				sc.Warn("Could not list the installed pipx packages")
+				sc.AddFix("pipx list")
+				sc.SetHeadline("check failed")
+				return
+			}
 			if len(before) == 0 {
 				sc.OK("No pipx packages installed")
 				sc.SetHeadline("none installed")
@@ -332,7 +346,14 @@ func pipxStep() *engine.Step {
 					return
 				}
 			}
-			after := pipxVersions(ctx, sc.Runner)
+			after, listed := pipxVersions(ctx, sc.Runner)
+			if !listed {
+				sc.MarkIncomplete()
+				sc.Warn("Could not verify the pipx package versions after the upgrade")
+				sc.AddFix("pipx list")
+				sc.SetHeadline("upgrade unverified")
+				return
+			}
 			var updated []string
 			for name, newV := range after {
 				oldV := before[name]
@@ -354,12 +375,13 @@ func pipxStep() *engine.Step {
 	}
 }
 
-func pipxVersions(ctx context.Context, r runner.Runner) map[string]string {
-	res := r.Run(ctx, runner.CmdSpec{Name: "pipx", Args: []string{"list", "--json"}, Timeout: 15 * time.Second})
-	out := make(map[string]string)
-	start := strings.IndexByte(res.Output, '{')
+// pipxVersions returns the installed packages; ok is false when pipx did not
+// say, which is not the same as having none.
+func pipxVersions(ctx context.Context, r runner.Runner) (map[string]string, bool) {
+	res := r.Run(ctx, runner.CmdSpec{Name: "pipx", Args: []string{"list", "--json"}, Timeout: 15 * time.Second, SeparateStreams: true})
+	start := strings.IndexByte(res.Stdout, '{')
 	if start < 0 {
-		return out
+		return nil, false
 	}
 	var parsed struct {
 		Venvs map[string]struct {
@@ -370,10 +392,13 @@ func pipxVersions(ctx context.Context, r runner.Runner) map[string]string {
 			} `json:"metadata"`
 		} `json:"venvs"`
 	}
-	if json.Unmarshal([]byte(res.Output[start:]), &parsed) == nil {
-		for k, v := range parsed.Venvs {
-			out[k] = v.Metadata.MainPackage.PackageVersion
-		}
+	if json.Unmarshal([]byte(res.Stdout[start:]), &parsed) != nil {
+		return nil, false
 	}
-	return out
+	out := make(map[string]string, len(parsed.Venvs))
+	for k, v := range parsed.Venvs {
+		out[k] = v.Metadata.MainPackage.PackageVersion
+	}
+	// pipx exits non-zero for a broken environment but still lists the rest.
+	return out, len(out) > 0 || probeSucceeded(res)
 }

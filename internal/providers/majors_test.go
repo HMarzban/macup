@@ -200,3 +200,20 @@ func TestCrossesMajor(t *testing.T) {
 		}
 	}
 }
+
+func toolRunDry(t *testing.T, st *engine.Step, bin string, replies map[string]runner.Result) (state.StepRecord, []string) {
+	t.Helper()
+	isolateEcosystemEnv(t)
+	var calls []string
+	r := fnRunner(bin, "/opt/fake/bin/"+bin, func(spec runner.CmdSpec) runner.Result {
+		line := strings.Join(spec.Args, " ")
+		calls = append(calls, line)
+		for prefix, res := range replies {
+			if strings.HasPrefix(line, prefix) {
+				return res
+			}
+		}
+		return runner.Result{}
+	})
+	return execStep(t, st, r, true), calls
+}
