@@ -1,7 +1,9 @@
 package providers
 
 import (
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -9,18 +11,25 @@ import (
 	"github.com/HMarzban/macup/internal/runner"
 )
 
-// Homebrew leaves formulae of untrusted taps out of `outdated` without a word.
-func TestUntrustedTapMakesTheCheckIncomplete(t *testing.T) {
-	untrusted := "Warning: The following taps are not trusted:\n  lab/toys\n\nTrust installed formulae from these taps with:\n  brew trust --formula lab/toys/toyuv\n\nUntap them with:\n  brew untap lab/toys\n"
+// Homebrew leaves packages it does not trust out of `outdated` without a word,
+// and `brew doctor` says nothing when the rest of the tap is trusted.
+func TestUntrustedTapPackagesMakeTheCheckIncomplete(t *testing.T) {
 	for name, tc := range map[string]struct {
-		doctor     string
-		exit       int
-		incomplete bool
+		formulae, casks string
+		untrusted       []string
+		fixes           []string
 	}{
-		"installed from an untrusted tap": {untrusted, 1, true},
-		"nothing installed from it":       {"Warning: The following taps are not trusted:\n  lab/toys\n\nUntap them with:\n  brew untap lab/toys\n", 1, false},
-		"all trusted":                     {"", 0, false},
-		"older Homebrew":                  {"Error: Unknown check: check_untrusted_taps", 1, false},
+		"one of several in a trusted tap": {
+			formulae: "git\nlab/toys/ok\nlab/toys/hidden\n", untrusted: []string{"lab/toys/hidden"},
+			fixes: []string{"brew trust --formula lab/toys/hidden"},
+		},
+		"whole tap and a cask": {
+			formulae: "lab/toys/a\nlab/toys/b\n", casks: "lab/toys/app\n",
+			untrusted: []string{"lab/toys/a", "lab/toys/b", "lab/toys/app"},
+			fixes:     []string{"brew trust --formula lab/toys/a lab/toys/b", "brew trust --cask lab/toys/app"},
+		},
+		"all trusted":      {formulae: "lab/toys/ok\n"},
+		"no tap installed": {formulae: "git\njq\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			isolateEcosystemEnv(t)
@@ -31,21 +40,38 @@ func TestUntrustedTapMakesTheCheckIncomplete(t *testing.T) {
 				DryRun: true,
 				Config: cfg,
 				Runner: &ecoMockRunner{allFound: true, runFn: func(spec runner.CmdSpec) runner.Result {
-					switch {
-					case len(spec.Args) > 0 && spec.Args[0] == "outdated":
+					switch spec.Args[0] {
+					case "outdated":
 						return runner.Result{Output: `{"formulae":[],"casks":[]}`, Stdout: `{"formulae":[],"casks":[]}`}
-					case len(spec.Args) > 1 && spec.Args[0] == "doctor" && spec.Args[1] == "check_untrusted_taps":
-						return runner.Result{ExitCode: tc.exit, Output: tc.doctor}
+					case "list":
+						out := tc.formulae
+						if slices.Contains(spec.Args, "--cask") {
+							out = tc.casks
+						}
+						return runner.Result{Output: out, Stdout: out}
+					case "info":
+						kind := strings.TrimPrefix(spec.Args[2], "--")
+						for _, n := range spec.Args[slices.Index(spec.Args, "--")+1:] {
+							if slices.Contains(tc.untrusted, n) {
+								return runner.Result{ExitCode: 1, Output: "Error: Refusing to load " + kind + " " + n + " from untrusted tap lab/toys.\nRun `brew trust`"}
+							}
+						}
 					}
 					return runner.Result{}
 				}},
 			})
 			step := rec.Steps[0]
-			if step.Incomplete != tc.incomplete {
+			if step.Incomplete != (len(tc.untrusted) > 0) {
 				t.Fatalf("incomplete = %v: %+v", step.Incomplete, step)
 			}
-			if tc.incomplete && (len(step.Problems) == 0 || !strings.Contains(strings.Join(step.FixHints, "\n"), "brew trust --formula lab/toys/toyuv")) {
-				t.Fatalf("no warning or fix: %+v %v", step.Problems, step.FixHints)
+			hints := strings.Join(step.FixHints, "\n")
+			for _, fix := range tc.fixes {
+				if !strings.Contains(hints, fix) {
+					t.Fatalf("missing %q in %q", fix, hints)
+				}
+			}
+			if len(tc.untrusted) > 0 && !strings.Contains(fmt.Sprint(step.Problems), tc.untrusted[0]) {
+				t.Fatalf("warning does not name the package: %v", step.Problems)
 			}
 		})
 	}

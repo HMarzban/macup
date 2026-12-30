@@ -2,6 +2,8 @@ package providers
 
 import (
 	"context"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -9,31 +11,70 @@ import (
 	"github.com/HMarzban/macup/internal/runner"
 )
 
-// warnUntrustedTaps marks the check incomplete when installed packages come from
-// a tap Homebrew does not trust: `brew outdated` leaves them out without saying so.
+var reUntrustedPackage = regexp.MustCompile(`Refusing to load (?:formula|cask) (\S+) from untrusted tap`)
+
+// maxUntrustedNamed bounds how many packages are looked up one refusal at a time.
+const maxUntrustedNamed = 20
+
+// warnUntrustedTaps marks the check incomplete when Homebrew ignores installed
+// packages: `brew outdated` leaves them out without saying so.
 func warnUntrustedTaps(ctx context.Context, sc *engine.StepContext, brew *BrewEnv) {
-	res := sc.Runner.Run(ctx, runner.CmdSpec{
-		Name:    brew.Bin,
-		Args:    []string{"doctor", "check_untrusted_taps"},
-		Env:     []string{"SUDO_ASKPASS=/usr/bin/false", "HOMEBREW_NO_COLOR=1"},
-		Timeout: 30 * time.Second,
-	})
-	// Homebrew suggests `brew trust` only when something installed is affected.
-	if !strings.Contains(res.Output, "taps are not trusted") {
-		return
-	}
-	var fixes []string
-	for _, line := range strings.Split(res.Output, "\n") {
-		if line = strings.TrimSpace(line); strings.HasPrefix(line, "brew trust ") {
-			fixes = append(fixes, line)
+	var names, fixes []string
+	for _, kind := range []string{"formula", "cask"} {
+		if hidden := untrustedInstalled(ctx, sc, brew, "--"+kind); len(hidden) > 0 {
+			names = append(names, hidden...)
+			fixes = append(fixes, "brew trust --"+kind+" "+strings.Join(hidden, " "))
 		}
 	}
-	if len(fixes) == 0 {
+	if len(names) == 0 {
 		return
 	}
 	sc.MarkIncomplete()
-	sc.Warn("Updates for packages from untrusted Homebrew taps are not listed or installed")
+	sc.Warn("Homebrew ignores packages from untrusted taps, so their updates are not listed or installed: " + strings.Join(names, ", "))
 	for _, fix := range fixes {
 		sc.AddFix(fix)
 	}
+}
+
+// untrustedInstalled returns the installed tap packages Homebrew refuses to load.
+// Asking about them does not run their code.
+func untrustedInstalled(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, kind string) (hidden []string) {
+	run := func(args ...string) runner.Result {
+		return sc.Runner.Run(ctx, runner.CmdSpec{
+			Name:            brew.Bin,
+			Args:            args,
+			Env:             []string{"SUDO_ASKPASS=/usr/bin/false", "HOMEBREW_NO_COLOR=1"},
+			Timeout:         30 * time.Second,
+			SeparateStreams: args[0] == "list",
+		})
+	}
+	list := run("list", kind, "--full-name")
+	if list.ExitCode != 0 {
+		return nil
+	}
+	out := list.Stdout
+	if out == "" {
+		out = list.Output
+	}
+	// Only tap packages have a slash in their full name.
+	var names []string
+	for _, name := range strings.Fields(out) {
+		if strings.Count(name, "/") == 2 && IsValidBrewToken(name) {
+			names = append(names, name)
+		}
+	}
+	for len(names) > 0 && len(hidden) < maxUntrustedNamed {
+		res := run(append([]string{"info", "--json=v2", kind, "--"}, names...)...)
+		m := reUntrustedPackage.FindStringSubmatch(res.Output)
+		if res.ExitCode == 0 || m == nil {
+			break
+		}
+		i := slices.Index(names, m[1])
+		if i < 0 {
+			break
+		}
+		names = slices.Delete(names, i, i+1)
+		hidden = append(hidden, m[1])
+	}
+	return hidden
 }
