@@ -460,13 +460,11 @@ func buildCustomStep(cs config.CustomStep) *engine.Step {
 				before = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "/bin/bash", Args: []string{"-c", cs.VersionCmd}, Dir: workDir, Timeout: 10 * time.Second}).Output)
 			}
 			if sc.DryRun {
-				sc.OK(fmt.Sprintf("%s ready (dry-run%s)", name, func() string {
-					if before != "" {
-						return ", on " + before
-					}
-					return ""
-				}()))
-				sc.SetHeadline(fallbackStr(before, "ready") + " (dry-run)")
+				// The update command did not run, so the check knows nothing.
+				sc.NotChecked()
+				if before != "" {
+					sc.SetHeadline(before + " (dry-run)")
+				}
 				return
 			}
 			res := sc.RunCmd(ctx, runner.CmdSpec{Name: "/bin/bash", Args: []string{"-c", cs.UpdateCmd}, Dir: workDir, Timeout: timeout})
