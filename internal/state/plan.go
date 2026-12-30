@@ -104,7 +104,7 @@ func (s *Store) LoadPlan() (*PrefetchPlan, error) {
 		return nil, err
 	}
 	if p.SchemaVersion < 0 || p.SchemaVersion > 1 {
-		return nil, fmt.Errorf("unsupported plan version %d", p.SchemaVersion)
+		return nil, &FileError{s.PlanPath(), fmt.Errorf("unsupported plan version %d", p.SchemaVersion)}
 	}
 	return &p, nil
 }

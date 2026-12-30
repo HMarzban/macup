@@ -203,7 +203,7 @@ func (s *Store) LoadRules() (*RuleSet, error) {
 		return NewRuleSet(), err
 	}
 	if r.SchemaVersion < 0 || r.SchemaVersion > 1 {
-		return NewRuleSet(), fmt.Errorf("unsupported rules version %d", r.SchemaVersion)
+		return NewRuleSet(), &FileError{s.RulesPath(), fmt.Errorf("unsupported rules version %d", r.SchemaVersion)}
 	}
 	if r.SchemaVersion == 0 {
 		r.SchemaVersion = 1

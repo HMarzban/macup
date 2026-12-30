@@ -163,7 +163,7 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 	if listMode {
 		ds, err := store.LoadDaemonState()
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "macup rollback: cannot read quarantine state")
+			fmt.Fprintln(os.Stderr, "macup rollback:", err)
 			return 1
 		}
 		quarantined := ds.ActiveQuarantined(now)

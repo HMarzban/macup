@@ -233,7 +233,7 @@ func (s *Store) LoadDaemonState() (*DaemonState, error) {
 		return NewDaemonState(), err
 	}
 	if d.SchemaVersion < 0 || d.SchemaVersion > 1 {
-		return NewDaemonState(), fmt.Errorf("unsupported daemon state version %d", d.SchemaVersion)
+		return NewDaemonState(), &FileError{s.DaemonStatePath(), fmt.Errorf("unsupported daemon state version %d", d.SchemaVersion)}
 	}
 	if d.SchemaVersion == 0 {
 		d.SchemaVersion = 1

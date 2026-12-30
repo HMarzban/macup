@@ -261,7 +261,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 
 	rules, err := store.LoadRules()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "macup: cannot read update rules")
+		fmt.Fprintln(os.Stderr, "macup:", err)
 		return 1, ui.RelaunchNone
 	}
 	ascii := mode == ui.ModeASCII

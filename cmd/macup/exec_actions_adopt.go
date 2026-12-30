@@ -237,7 +237,7 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 		defer lock.Release()
 		rs, err := store.LoadRules()
 		if err != nil {
-			return errors.New("cannot read existing update rules")
+			return err
 		}
 		if err := edit(rs); err != nil {
 			return err

@@ -30,12 +30,19 @@ type Store struct {
 func readStateObject(path string, dst any) error {
 	data, err := ReadSafeFile(filepath.Dir(path), filepath.Base(path), 8<<20)
 	if err != nil {
-		return err
+		// Callers test for a missing file with os.IsNotExist, which does not unwrap.
+		if os.IsNotExist(err) {
+			return err
+		}
+		return &FileError{path, err}
 	}
 	if data = bytes.TrimSpace(data); len(data) == 0 || data[0] != '{' {
-		return fmt.Errorf("invalid %s: expected an object", filepath.Base(path))
+		return &FileError{path, errors.New("expected a JSON object")}
 	}
-	return json.Unmarshal(data, dst)
+	if err := json.Unmarshal(data, dst); err != nil {
+		return &FileError{path, err}
+	}
+	return nil
 }
 
 func NewStore(stateDir, logDir string, runsKeep, logsKeep int) *Store {

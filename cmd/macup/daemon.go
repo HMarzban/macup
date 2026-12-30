@@ -22,11 +22,11 @@ func explainDaemonPolicy(ctx context.Context, cfg *config.Config, store *state.S
 	now := time.Now()
 	rules, err := store.LoadRules()
 	if err != nil {
-		return nil, fmt.Errorf("cannot read rules.json")
+		return nil, err
 	}
 	ds, err := store.LoadDaemonState()
 	if err != nil {
-		return nil, fmt.Errorf("cannot read daemon-state.json")
+		return nil, err
 	}
 
 	decisions, err := providers.ExplainBrewPolicy(ctx, cfg, store, r, brew, rules, ds, now)

@@ -200,6 +200,18 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 		},
 		// 6. State, Snapshot, Lock & APFS CoW readiness (strictly read-only)
 		func() ui.DoctorCheck {
+			if bad := store.CheckStateFiles(); len(bad) > 0 {
+				causes := make([]string, len(bad))
+				for i, err := range bad {
+					causes[i] = err.Error()
+				}
+				return ui.DoctorCheck{
+					Name:   "State & snapshot",
+					Status: state.StatusFail,
+					Detail: strings.Join(causes, "; "),
+					Fix:    "Repair the named file, or move it aside to start it fresh",
+				}
+			}
 			runs := store.ListRunFiles()
 			snapAge := "not generated yet"
 			if info, err := os.Stat(store.SnapshotPath()); err == nil {

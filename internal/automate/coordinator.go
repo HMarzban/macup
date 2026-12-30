@@ -2,6 +2,7 @@ package automate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -150,10 +151,7 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 	rules, rulesErr := deps.Store.LoadRules()
 	if dsErr != nil || rulesErr != nil {
 		res.ExitCode = 1
-		res.SkippedReason = "cannot read daemon-state.json"
-		if rulesErr != nil {
-			res.SkippedReason = "cannot read rules.json"
-		}
+		res.SkippedReason = errors.Join(rulesErr, dsErr).Error()
 		_, _ = fmt.Fprintf(logW, "[%s] macup daemon: %s\n", now.Format(time.RFC3339), res.SkippedReason)
 		return res
 	}

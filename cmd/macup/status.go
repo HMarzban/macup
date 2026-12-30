@@ -107,7 +107,7 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	ds, err := store.LoadDaemonState()
 	if err != nil {
 		if !fl.greeting {
-			fmt.Fprintln(os.Stderr, "macup status: cannot read quarantine state")
+			fmt.Fprintln(os.Stderr, "macup status:", err)
 		}
 		return 1
 	}

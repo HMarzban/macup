@@ -442,7 +442,7 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 	rules, err := runStore.LoadRules()
 	if err != nil {
 		lockGuard.releaseActive()
-		return nil, fmt.Errorf("macup: cannot read update rules")
+		return nil, fmt.Errorf("macup: %w", err)
 	}
 
 	runStart := time.Now()
