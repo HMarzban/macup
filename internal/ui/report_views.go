@@ -122,6 +122,9 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 		}
 		if m.autopilotSnap != nil && (m.autopilotSnap.Installed || m.autopilotSnap.Mode != "off") {
 			apTxt := "autopilot " + m.autopilotSnap.Mode
+			if !m.autopilotSnap.Installed {
+				apTxt = "autopilot not set up"
+			}
 			if m.autopilotSnap.Paused {
 				apTxt = "autopilot paused"
 			}

@@ -116,12 +116,16 @@ func TestReportRuleEditsAcrossSessions(t *testing.T) {
 		return report
 	}
 	first, second := openReport(), openReport()
-	cycle := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}}
+	// [t] opens the policy chooser; the digit picks 1 auto, 2 manual, 3 default.
+	choose := func(m tea.Model, digit rune) (tea.Model, tea.Cmd) {
+		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+		return m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{digit}})
+	}
 	lock, err := store.AcquireLock()
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, _ = first.Update(cycle)
+	first, _ = choose(first, '1')
 	lock.Release()
 	if _, err := os.Stat(store.RulesPath()); !os.IsNotExist(err) {
 		t.Fatalf("report wrote through active run lock: %v", err)
@@ -134,19 +138,19 @@ func TestReportRuleEditsAcrossSessions(t *testing.T) {
 	if err := store.SaveRules(other); err != nil {
 		t.Fatal(err)
 	}
-	first, _ = first.Update(cycle)
+	first, _ = choose(first, '1')
 	got := actions.LoadRules()
 	if got.PolicyFor("cask:slack") != state.PolicyAlwaysAuto || got.PolicyFor("formula:jq") != state.PolicyManualOnly ||
 		!got.IsSnoozed("cask:broken", "2", time.Now()) {
-		t.Fatalf("retry skipped a cycle or lost an unrelated rule: %+v", got)
+		t.Fatalf("retry lost the choice or lost an unrelated rule: %+v", got)
 	}
-	// A stale cycle from default must not overwrite the first report's manual-only choice.
-	_, _ = first.Update(cycle)
-	second, _ = second.Update(cycle)
+	// A stale choice from default must not overwrite the first report's manual-only one.
+	_, _ = choose(first, '2')
+	second, _ = choose(second, '1')
 	if got := actions.LoadRules().PolicyFor("cask:slack"); got != state.PolicyManualOnly {
 		t.Fatalf("stale policy edit won: %s", got)
 	}
-	_, _ = second.Update(cycle)
+	_, _ = choose(second, '3')
 	if got := actions.LoadRules().PolicyFor("cask:slack"); got != state.PolicyDefault {
 		t.Fatalf("conflicting report did not reload current policy: %s", got)
 	}

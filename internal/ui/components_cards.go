@@ -98,6 +98,12 @@ func RenderAutopilotPulseStrip(rec *state.RunRecord, snap *AutopilotSnapshot, ca
 		}
 	}
 
+	// A configured mode with no background agent is not doing anything.
+	unset := snap != nil && !snap.Installed && mode != "off"
+	if unset {
+		mode, paused, guardReason, nextRun = "not set up", false, "", ""
+	}
+
 	bdrSty, bdrCol := theme.Border, theme.BorderFg
 	leadIcon := ic.Autopilot
 	leadSty := theme.CyanBold

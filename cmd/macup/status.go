@@ -340,11 +340,18 @@ func printStatusCard(cfg *config.Config, fl cliFlags, s *statusSnapshot) int {
 		Projection:  s.proj,
 		Refresh:     s.refresh,
 		Mode:        s.mode,
-		AgentActive: s.mode != "off",
+		AgentActive: s.mode != "off" && agentInstalled(),
 		NextRun:     s.nextStr,
 		Now:         s.now,
 	}, theme, w)
 	fmt.Println()
 	fmt.Println(ui.ShellMargin(card, cols))
 	return 0
+}
+
+// agentInstalled reports whether the background agent's plist exists, without
+// asking launchd: status has to stay instant.
+func agentInstalled() bool {
+	_, err := os.Stat(automate.PlistPath())
+	return err == nil
 }
