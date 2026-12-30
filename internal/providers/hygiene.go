@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -344,12 +345,12 @@ func ScanRosettaGoBinaries(ctx context.Context, r runner.Runner, cfg *config.Con
 	if gobin == "" {
 		return nil
 	}
-	tools, err := discoverGoBinaries(gobin, cfg)
+	tools, localBuilds, err := discoverGoBinaries(gobin, cfg)
 	if err != nil {
 		return nil
 	}
 	var found []string
-	for _, t := range tools {
+	for _, t := range slices.Concat(tools, localBuilds) {
 		if t.Arch == "amd64" || t.Arch == "x86_64" {
 			found = append(found, t.Binary)
 		}
