@@ -392,7 +392,7 @@ func computeRunVerdict(d *RunDigest, rec *state.RunRecord) {
 func buildDigestHealthRows(d *RunDigest, rec *state.RunRecord, hSeen []string) {
 	if rec.DiskAfterKiB > 0 {
 		t := formatGB(rec.DiskAfterKiB) + " free"
-		if rec.DiskBeforeKiB > 0 {
+		if rec.DiskBeforeKiB > 0 && !rec.DryRun {
 			diff := rec.DiskAfterKiB - rec.DiskBeforeKiB
 			if diff >= 51200 {
 				t += " (+" + formatGB(diff) + ")"
@@ -408,7 +408,7 @@ func buildDigestHealthRows(d *RunDigest, rec *state.RunRecord, hSeen []string) {
 		if v := d.HealthMap["freed"]; v != "" {
 			reclaimed = append(reclaimed, "clean "+v)
 		}
-		if len(reclaimed) > 0 {
+		if len(reclaimed) > 0 && !rec.DryRun {
 			d.HealthRows = append(d.HealthRows, HealthRow{Label: "Freed", Val: strings.Join(reclaimed, " · "), Kind: "g"})
 		}
 	}

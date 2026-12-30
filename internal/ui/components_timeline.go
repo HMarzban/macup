@@ -236,23 +236,23 @@ func BuildSlowestLines(rec *state.RunRecord, d RunDigest, innerW int, full bool,
 		if s.DurationSec > int(float64(s.EstSec)*1.5) && s.DurationSec-s.EstSec >= 30 {
 			hasAnyDelta = true
 			sh := "▲slow"
-			lg := "usual " + est + " · ▲ slower"
+			lg := "est. " + est + " · ▲ slower"
 			if ascii {
 				sh = "+slow"
-				lg = "usual " + est + " | +slower"
+				lg = "est. " + est + " | +slower"
 			}
 			deltas[i] = deltaInfo{short: sh, long: lg, style: theme.Yellow}
 		} else if s.DurationSec*2 < s.EstSec && s.EstSec-s.DurationSec >= 30 {
 			hasAnyDelta = true
 			sh := "▼fast"
-			lg := "usual " + est + " · ▼ faster"
+			lg := "est. " + est + " · ▼ faster"
 			if ascii {
 				sh = "-fast"
-				lg = "usual " + est + " | -faster"
+				lg = "est. " + est + " | -faster"
 			}
 			deltas[i] = deltaInfo{short: sh, long: lg, style: theme.Green}
 		} else {
-			deltas[i] = deltaInfo{long: "usual " + est, style: theme.Dim}
+			deltas[i] = deltaInfo{long: "est. " + est, style: theme.Dim}
 		}
 	}
 

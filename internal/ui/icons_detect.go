@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -514,8 +515,14 @@ func scanInstalledNerdFonts(probe *TerminalProbe, rep *TerminalIconReport) {
 	}
 }
 
+var postScriptNerdFont = regexp.MustCompile(`[A-Za-z0-9](NF|NFM|NFP)($|[-_ ])`)
+
 // ContainsNerdFontName reports whether a font family or file stem clearly identifies a Nerd Font.
 func ContainsNerdFontName(s string) bool {
+	// Terminals store PostScript names, such as "MesloLGSNFM-Regular".
+	if postScriptNerdFont.MatchString(s) {
+		return true
+	}
 	low := strings.ToLower(strings.TrimSpace(s))
 	if low == "" {
 		return false

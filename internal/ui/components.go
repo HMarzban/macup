@@ -245,7 +245,7 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 		durSubParts = append(durSubParts, FormatDur(d.StepSumSec)+" work")
 	}
 	if est := FormatEst(rec.EstTotalSec); est != "" {
-		durSubParts = append(durSubParts, "usual "+est)
+		durSubParts = append(durSubParts, "est. "+est)
 	} else if !rec.Parallel {
 		durSubParts = append(durSubParts, "serial run")
 	}
@@ -264,6 +264,9 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 	netKiB := rec.DiskAfterKiB - rec.DiskBeforeKiB
 	brewFreed := d.HealthMap["brewfreed"]
 	hkFreed := d.HealthMap["freed"]
+	if rec.DryRun { // nothing was removed, so any change is not from this run
+		netKiB, brewFreed, hkFreed = 0, "", ""
+	}
 	switch {
 	case rec.DiskBeforeKiB > 0 && rec.DiskAfterKiB > 0 && netKiB >= 51200:
 		spaceVal = theme.GreenBold.Render("+" + formatGB(netKiB) + " freed")

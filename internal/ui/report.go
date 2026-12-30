@@ -354,9 +354,18 @@ func wrapText(s string, width int, ascii bool) []string {
 	}
 	var lines []string
 	r := []rune(s)
-	for len(r) > width {
-		cut := width
-		for i := width; i >= width/3; i-- {
+	for lipgloss.Width(string(r)) > width {
+		// Count columns, not characters: CJK and emoji are two wide.
+		fit, cols := 0, 0
+		for fit < len(r) {
+			cw := lipgloss.Width(string(r[fit]))
+			if cols+cw > width {
+				break
+			}
+			fit, cols = fit+1, cols+cw
+		}
+		cut := fit
+		for i := fit; i >= width/3 && i < len(r); i-- {
 			if r[i] == ' ' {
 				cut = i
 				break
