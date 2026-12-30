@@ -512,10 +512,10 @@ func TestRollbackHooksTransientFailureSkipsQuarantineStrike(t *testing.T) {
 	if count, err := store.PruneRollbacks(expired, false); err != nil || count != 0 {
 		t.Fatalf("an unchecked upgrade lost its snapshot to age: pruned %d, err=%v", count, err)
 	}
-	// The app still is the saved version and passes, so the copy is not needed.
+	// The app passes, so the record is settled and its copy expires like any other.
 	tx.Reconcile(baseCtx)
-	if _, err := os.Stat(records[0].BackupPath); !os.IsNotExist(err) || len(store.ListRollbacks()) != 0 {
-		t.Fatalf("checked snapshot still present: %v", err)
+	if got := store.ListRollbacks(); len(got) != 1 || got[0].Status != "active" || !got[0].ExpiresAt.After(time.Now()) {
+		t.Fatalf("checked snapshot not settled: %+v", got)
 	}
 	if q, ok := ds.Quarantine[state.RuleKey("cask", "demoapp")]; ok || q.FailCount != 0 {
 		t.Fatalf("expected transient cask (with CoW) failure to skip strike, got %+v", q)

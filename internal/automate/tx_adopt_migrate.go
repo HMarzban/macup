@@ -137,6 +137,7 @@ func (tm *TxManager) replacementBackup(ctx context.Context, token, path string) 
 	rec.TeamIDBefore = before.TeamID
 	rec.BundleIDBefore = before.BundleID
 	rec.SignedBefore, rec.TrustedBefore = before.Valid, before.GatekeeperOK
+	rec.OwnRemoval = true // adopting and migrating change what Homebrew lists
 	if err = ctx.Err(); err == nil {
 		err = tm.Store.SaveRollback(rec)
 	}

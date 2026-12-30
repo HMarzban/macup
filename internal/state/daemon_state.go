@@ -293,7 +293,7 @@ type RollbackRecord struct {
 	TrustedBefore  bool      `json:"trusted_before,omitempty"` // passed Gatekeeper before the change
 	Status         string    `json:"status"`                   // "intent" | "active" | "rolled_back" | "failed" | "pruned"
 	Error          string    `json:"error,omitempty"`
-	Recheck        bool      `json:"recheck,omitempty"` // failed: health checks alone can settle it
+	OwnRemoval     bool      `json:"own_removal,omitempty"` // cask: macup's change took it off Homebrew's list
 	ExpiresAt      time.Time `json:"expires_at"`
 	filePath       string    // actual on-disk manifest filename (for exact deletion in PruneExpiredRollbacks)
 }
@@ -310,13 +310,6 @@ func (rec *RollbackRecord) Unverified() bool {
 
 // RestoreFailedInfix joins why macup restored an app and why the restore failed.
 const RestoreFailedInfix = "; rollback failed: "
-
-// Rechecks reports whether health checks alone can settle a record. A failed
-// rollback the user asked for stays open until one succeeds. 6.4.0 left no
-// mark, so of its failed records only a restore macup started is certain.
-func (rec *RollbackRecord) Rechecks() bool {
-	return rec != nil && (rec.Status != "failed" || rec.Recheck || strings.Contains(rec.Error, RestoreFailedInfix))
-}
 
 // CanRestore excludes completed history from manual recovery and keg protection.
 func (rec *RollbackRecord) CanRestore() bool {
@@ -500,7 +493,7 @@ func (s *Store) canPruneRollback(rec *RollbackRecord, now time.Time) bool {
 
 // PruneExpiredRollbacks removes expired or pruned rollback manifests, their CoW backup directories,
 // and aged quarantined kegs (>14 days) safely without following symlinks.
-// Intact "failed" rollbacks are preserved until manually resolved so recovery backups are never lost.
+// Intact "failed" and unchecked records are preserved until settled so recovery backups are never lost.
 func (s *Store) PruneExpiredRollbacks(now time.Time) int {
 	pruned, _ := s.PruneRollbacks(now, false)
 	return pruned

@@ -109,8 +109,8 @@ func TestReconcileKeepsTheSnapshotOfAMissingApp(t *testing.T) {
 		got := tx.Reconcile(t.Context())
 		records := tx.Store.ListRollbacks()
 		if !missing {
-			if len(records) != 0 {
-				t.Fatalf("unchanged app kept a record: %+v", records[0])
+			if records[0].Status != "active" {
+				t.Fatalf("unchanged app left unsettled: %+v", records[0])
 			}
 			continue
 		}

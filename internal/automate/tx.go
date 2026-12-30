@@ -365,7 +365,8 @@ func (tm *TxManager) restoreCask(ctx context.Context, rec *state.RollbackRecord)
 			rec.Status = "failed"
 			rec.Error = err.Error()
 		}
-		rec.Recheck = true // macup asked for this restore, so its checks can settle it
+		// An app and cask already gone now were not removed by the user.
+		rec.OwnRemoval = rec.OwnRemoval || caskUninstalled(tm.BrewPrefix, rec)
 		_ = tm.Store.SaveRollback(rec)
 	}
 	return err
@@ -803,7 +804,7 @@ func (tm *TxManager) Rollback(ctx context.Context, req RollbackReq) RollbackResu
 		snooze = installed == "" || installed != bundleVersions(filepath.Join(req.Record.BackupPath, req.Record.AppName))
 	}
 
-	activate := func() {}
+	finish := func(error) {}
 	if req.Record.Kind == "cask" {
 		if version, newer := updatedSince(req.Record); newer {
 			if !req.ForceIfRunning {
@@ -812,7 +813,7 @@ func (tm *TxManager) Rollback(ctx context.Context, req RollbackReq) RollbackResu
 				return res
 			}
 			var err error
-			if activate, err = tm.keepDisplacedCask(rbCtx, req.Record, version); err != nil {
+			if finish, err = tm.keepDisplacedCask(rbCtx, req.Record, version); err != nil {
 				res.Err = err
 				return res
 			}
@@ -827,15 +828,11 @@ func (tm *TxManager) Rollback(ctx context.Context, req RollbackReq) RollbackResu
 		err = RollbackFormula(rbCtx, tm.Runner, tm.Store, tm.BrewPrefix, tm.BrewBin, req.Record, req.PinFormula)
 	}
 	tm.rbMu.Unlock()
+	finish(err)
 	if err != nil {
-		if req.Record.Status == "failed" && req.Record.Recheck {
-			req.Record.Recheck = false // only a rollback answers what the user asked for
-			_ = tm.Store.SaveRollback(req.Record)
-		}
 		res.Err = err
 		return res
 	}
-	activate()
 
 	if req.Record.Kind == "cask" {
 		_ = tm.Store.InvalidatePlan()

@@ -366,9 +366,12 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 	}
 	targetApp := filepath.Join(absAppDir, rec.AppName)
 	if err := restoreCaskFiles(ctx, r, brewPrefix, rec, targetApp, checkClosed); err != nil {
-		rec.Status = "failed"
-		rec.Error = err.Error()
-		_ = store.SaveRollback(rec)
+		// A refusal or failure that leaves the app usable records nothing. A
+		// damaged app must keep this copy until a check or a rollback.
+		if !IsAppBundleIntact(targetApp) {
+			rec.Status, rec.Error = "failed", err.Error()
+			_ = store.SaveRollback(rec)
+		}
 		return err
 	}
 

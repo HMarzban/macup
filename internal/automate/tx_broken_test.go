@@ -61,7 +61,7 @@ func TestReconcileForgetsAnUninstalledCask(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := tx.Reconcile(t.Context()); len(got) != 0 {
+	if got := tx.Reconcile(t.Context()); len(got) != 1 || got[0].Problem || tx.Store.ListRollbacks()[0].Status != "active" {
 		t.Fatalf("got %+v", got)
 	}
 	if got := UnsettledCasks(tx.Store, tx.BrewPrefix, false); len(got) != 0 {

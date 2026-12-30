@@ -37,8 +37,9 @@ func updatedSince(rec *state.RollbackRecord) (string, bool) {
 }
 
 // keepDisplacedCask snapshots the newer app a forced rollback is about to replace.
-// The returned function activates that snapshot once the restore has happened.
-func (tm *TxManager) keepDisplacedCask(ctx context.Context, rec *state.RollbackRecord, version string) (func(), error) {
+// The returned function takes the restore's result: it activates that snapshot,
+// or drops it when the restore failed and left the app as it was.
+func (tm *TxManager) keepDisplacedCask(ctx context.Context, rec *state.RollbackRecord, version string) (func(error), error) {
 	app := filepath.Join(rec.AppDir, rec.AppName)
 	var kept *state.RollbackRecord
 	var err error
@@ -48,5 +49,13 @@ func (tm *TxManager) keepDisplacedCask(ctx context.Context, rec *state.RollbackR
 	if err != nil {
 		return nil, fmt.Errorf("cannot keep a copy of %s %s: %w", rec.Name, version, err)
 	}
-	return func() { _ = MarkRollbackActive(tm.Store, kept) }, nil
+	displaced := bundleVersions(app)
+	return func(restoreErr error) {
+		switch {
+		case restoreErr == nil:
+			_ = MarkRollbackActive(tm.Store, kept)
+		case IsAppBundleIntact(app) && bundleVersions(app) == displaced:
+			tm.cleanupRollbackRecord(kept)
+		}
+	}, nil
 }
