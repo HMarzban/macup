@@ -61,7 +61,7 @@ type AttentionItem struct {
 	IsCLT                 bool               // Command Line Tools for Xcode
 	Blocked               bool               // triage restriction, including tag-only requirements
 	MinMacOS              string             // normalized e.g. "macOS 26+" from depends_on :macos
-	MDMManaged            bool               // Enterprise MDM / root-owned app/cask
+	MDMManaged            bool               // app or cask under device management
 	AutoRolledBack        bool               // automatically rolled back after failed verify
 	TeamIDMismatch        bool               // codesign TeamID or CFBundleIdentifier changed post-upgrade
 	BundleIDMismatch      bool               // pre-upgrade on-disk app BundleID contradicts Homebrew cask metadata
@@ -94,6 +94,8 @@ func (it AttentionItem) upgradeRestriction() string {
 		return "on-disk app Bundle ID does not match this cask"
 	case it.MinMacOS != "":
 		return "requires " + it.MinMacOS
+	case slices.Contains(it.RiskTags, state.TagRootOwned):
+		return "owned by root; update it with an administrator account"
 	case it.Blocked:
 		return "package is unavailable for this Mac"
 	default:

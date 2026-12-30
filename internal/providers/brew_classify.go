@@ -61,7 +61,7 @@ type ClassifiedBrewItem struct {
 	SkipDetail    string
 	Snoozed       bool
 	MajorBump     bool
-	IsMDM         bool
+	RootOwned     bool
 	FormulaMeta   Brew7FormulaMeta
 	CaskMeta      Brew7CaskMeta
 	HasCaskMeta   bool
@@ -262,8 +262,8 @@ func classifyOutdatedCask(in BrewClassifyInput, sched config.ScheduleConfig, gre
 		}
 	}
 
-	// 4. MDM / root-owned bundle guard.
-	item.IsMDM = !meta.NeedsSudo && appName != "" && automate.IsMDMOrRootOwnedApp(bundlePath)
+	// 4. Root-owned bundle guard.
+	item.RootOwned = !meta.NeedsSudo && appName != "" && appNeedsAdmin(bundlePath)
 	item.Snoozed = in.Rules != nil && in.Rules.IsSnoozed(state.RuleKey("cask", c.Name), newV, now)
 
 	// 5. Greedy flag resolution.
@@ -282,9 +282,9 @@ func classifyOutdatedCask(in BrewClassifyInput, sched config.ScheduleConfig, gre
 		Kind:        "cask",
 		OldVer:      oldV,
 		NewVer:      newV,
-		NeedsSudo:   meta.NeedsSudo || item.IsMDM,
+		NeedsSudo:   meta.NeedsSudo || item.RootOwned,
 		RunningApp:  runningApp != "",
-		PureAppSafe: meta.PureAppSafe && !item.IsMDM,
+		PureAppSafe: meta.PureAppSafe && !item.RootOwned,
 		Deprecated:  meta.Deprecated,
 		Disabled:    meta.Disabled,
 		Replacement: meta.Replacement,
@@ -293,9 +293,9 @@ func classifyOutdatedCask(in BrewClassifyInput, sched config.ScheduleConfig, gre
 		Daemon:      in.Daemon,
 		Now:         now,
 	})
-	if item.IsMDM {
-		item.Policy.Assessment.Tags = append(append([]state.RiskTag(nil), item.Policy.Assessment.Tags...), state.TagMDMManaged)
-		item.Policy.Explanation = "MDM / root-owned app — excluded from automatic modification"
+	if item.RootOwned {
+		item.Policy.Assessment.Tags = append(append([]state.RiskTag(nil), item.Policy.Assessment.Tags...), state.TagRootOwned)
+		item.Policy.Explanation = rootOwnedReason
 		item.Policy.Assessment.Reason = item.Policy.Explanation
 		item.Policy.Assessment.SafeForAuto = false
 		if item.Policy.Action == automate.ActionAutoApply {
@@ -420,8 +420,10 @@ func ValidateStagedCaskPolicy(
 	if idErr := ValidateCaskBundleIdentity(cat, sc.Token, stagedPath); idErr != nil {
 		return false, idErr.Error()
 	}
-	if stagedPath != "" && automate.IsMDMOrRootOwnedApp(stagedPath) {
-		return false, "MDM / root-owned app"
+	if stagedPath != "" && appNeedsAdmin(stagedPath) {
+		return false, rootOwnedReason
 	}
 	return true, ""
 }
+
+const rootOwnedReason = "app is owned by root; update it with an administrator account"

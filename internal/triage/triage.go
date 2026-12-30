@@ -230,7 +230,7 @@ func brewRestrictions(tags []state.RiskTag) (blocked, isMDM, isBundleMismatch bo
 		switch tag {
 		case state.TagMDMManaged:
 			isMDM = true
-		case state.TagMinMacOS, state.TagDisabled:
+		case state.TagMinMacOS, state.TagDisabled, state.TagRootOwned:
 			blocked = true
 		case state.TagBundleIDMismatch:
 			isBundleMismatch = true

@@ -34,6 +34,7 @@ const (
 	TagQuarantined      RiskTag = "quarantined"
 	TagMinMacOS         RiskTag = "min-macos"
 	TagMDMManaged       RiskTag = "mdm-managed"
+	TagRootOwned        RiskTag = "root-owned" // only an administrator can change the app
 	TagBundleIDMismatch RiskTag = "bundle-id-mismatch"
 )
 

@@ -120,15 +120,15 @@ func deferSafeModeCasks(ctx context.Context, sc *engine.StepContext, brew *BrewE
 				continue
 			}
 		}
-		isMDM := !meta.NeedsSudo && appName != "" && automate.IsMDMOrRootOwnedApp(bundlePath)
+		rootOwned := !meta.NeedsSudo && appName != "" && appNeedsAdmin(bundlePath)
 		in := engine.PolicyCheckInput{
 			Kind:        "cask",
 			Name:        c.Name,
 			OldVer:      oldV,
 			NewVer:      newV,
-			NeedsSudo:   meta.NeedsSudo || isMDM,
+			NeedsSudo:   meta.NeedsSudo || rootOwned,
 			RunningApp:  runningApp != "",
-			SafeCask:    meta.PureAppSafe && !isMDM,
+			SafeCask:    meta.PureAppSafe && !rootOwned,
 			Deprecated:  meta.Deprecated,
 			Disabled:    meta.Disabled,
 			Replacement: meta.Replacement,
@@ -136,12 +136,12 @@ func deferSafeModeCasks(ctx context.Context, sc *engine.StepContext, brew *BrewE
 		assessment := sc.AssessUpdate(in)
 		reason := fallbackStr(assessment.Reason, "GUI cask pre-fetched (smart-apply)")
 		tags := assessment.Tags
-		if isMDM {
-			reason = "MDM / root-owned app — excluded from automatic modification"
-			tags = append(append([]state.RiskTag(nil), tags...), state.TagMDMManaged)
+		if rootOwned {
+			reason = rootOwnedReason
+			tags = append(append([]state.RiskTag(nil), tags...), state.TagRootOwned)
 		}
 		// SafeAutoApply marks pure-.app non-sudo casks eligible for daemon app-quit hysteresis apply.
-		safeStage := meta.PureAppSafe && !meta.NeedsSudo && !isMDM && !meta.Disabled && !meta.Deprecated
+		safeStage := meta.PureAppSafe && !meta.NeedsSudo && !rootOwned && !meta.Disabled && !meta.Deprecated
 		if safeStage {
 			in.RunningApp = false
 			safeStage = sc.AssessUpdate(in).SafeForAuto
@@ -155,7 +155,7 @@ func deferSafeModeCasks(ctx context.Context, sc *engine.StepContext, brew *BrewE
 			New:           newV,
 			Reason:        reason,
 			Cached:        !fetchFailSet[c.Name],
-			NeedsSudo:     meta.NeedsSudo || isMDM,
+			NeedsSudo:     meta.NeedsSudo || rootOwned,
 			SafeAutoApply: safeStage,
 			RiskTier:      assessment.Tier,
 			RiskTags:      tags,
@@ -269,17 +269,17 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 			}
 		}
 		bundlePath := resolveInstalledCaskBundlePath(brew, c.Name, appName)
-		if !sudoCasks[c.Name] && appName != "" && automate.IsMDMOrRootOwnedApp(bundlePath) {
+		if !sudoCasks[c.Name] && appName != "" && appNeedsAdmin(bundlePath) {
 			deferBrewPkg(sc, tr, state.DeferredCask{
 				Cask:     c.Name,
 				Kind:     "cask",
 				AppName:  strings.TrimSuffix(appName, ".app"),
 				Old:      oldV,
 				New:      newV,
-				Reason:   "MDM / root-owned app — excluded from automatic modification",
+				Reason:   rootOwnedReason,
 				Cached:   !fetchFailSet[c.Name],
-				RiskTags: []state.RiskTag{state.TagMDMManaged},
-			}, fmt.Sprintf("Skipped MDM/root-owned cask %s (%s)", c.Name, appName), "")
+				RiskTags: []state.RiskTag{state.TagRootOwned},
+			}, fmt.Sprintf("Skipped root-owned cask %s (%s)", c.Name, appName), "")
 			continue
 		}
 		// Prevent silently downgrading self-updating apps (Discord, Chrome, Slack, VS Code, Plex)
