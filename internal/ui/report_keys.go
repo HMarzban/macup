@@ -271,12 +271,8 @@ func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	bodyH := m.bodyHeight()
 	if m.digest.TotalChanges == 0 {
 		viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
-		totalLines := 2
-		if n := len(m.digest.AllCurrent); n > 0 {
-			cols := changesZeroCols(ShellWidth(m.width))
-			totalLines = 3 + (n+cols-1)/cols
-		}
-		maxOff := maxInt(0, totalLines-viewH)
+		lines, _ := m.changesZeroLines(ShellWidth(m.width))
+		maxOff := maxInt(0, len(lines)-viewH)
 		if scrollOffset(&m.chgScroll, maxOff, 8, key) {
 			return m, nil
 		}

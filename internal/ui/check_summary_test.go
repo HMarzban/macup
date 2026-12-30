@@ -7,6 +7,7 @@ import (
 
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/charmbracelet/lipgloss"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -151,5 +152,20 @@ func TestCheckChangesTabOffersScrolling(t *testing.T) {
 	m.activeTab = tabChanges
 	if foot := ansi.Strip(m.renderBaseBottomBar(ShellWidth(m.width))); !strings.Contains(foot, "scroll") {
 		t.Fatalf("a list longer than the screen has no scroll hint: %q", foot)
+	}
+}
+
+func TestCheckChangesTabScrolls(t *testing.T) {
+	var m tea.Model = NewReportModel(checkRecord(), NewTheme(ModeColor), 80, 12, ReportActions{})
+	rm := m.(ReportModel)
+	rm.activeTab = tabChanges
+	before := ansi.Strip(rm.View())
+	after := ansi.Strip(press(t, rm, "down", "down", "down").View())
+	if before == after {
+		t.Fatalf("down does not move the list:\n%s", after)
+	}
+	end := ansi.Strip(press(t, rm, "G").View())
+	if !strings.Contains(end, "Next:") {
+		t.Fatalf("the end of the list is unreachable:\n%s", end)
 	}
 }

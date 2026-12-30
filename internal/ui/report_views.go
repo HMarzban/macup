@@ -249,6 +249,46 @@ func (m ReportModel) changesListViewH(bodyH int) int {
 	return viewH
 }
 
+// changesZeroLines is the Changes tab of a run that applied nothing. Drawing
+// and scrolling both use it, so the list can be scrolled to its end.
+func (m ReportModel) changesZeroLines(w int) ([]string, string) {
+	ascii := m.theme.IsASCII()
+	ic := m.theme.Icons
+	iw := CardInnerWidth(w, m.theme)
+	lines := []string{m.theme.Dim.Render(emptyChangesText(m.rec.DryRun)), ""}
+	title := "Changes & Verified Versions"
+	if m.digest.Stop != nil {
+		lines = append(m.digest.Stop.lines(iw, m.theme), "")
+		title = "Stopped"
+	}
+	if m.digest.Check != nil {
+		lines = append(m.digest.Check.lines(iw, m.theme), "")
+		title = "Available updates"
+	}
+	if len(m.digest.AllCurrent) > 0 {
+		lines = append(lines, m.theme.LaneHdr.Render(IconPrefix(ic.Shield, "VERIFIED CURRENT VERSIONS")))
+		cols := changesZeroCols(w)
+		colW := (iw - 2*(cols-1)) / cols
+		nameW := colW * 58 / 100
+		if nameW < 14 {
+			nameW = 14
+		}
+		verW := maxInt(8, colW-nameW-2)
+		for i := 0; i < len(m.digest.AllCurrent); i += cols {
+			var rowParts []string
+			for c := 0; c < cols && i+c < len(m.digest.AllCurrent); c++ {
+				cur := m.digest.AllCurrent[i+c]
+				cleanName := SanitizeText(cur.Name, ascii)
+				cell := m.theme.Bold.Render(PadRightRunes(IconPrefix(ic.Group(cleanName), cleanName), nameW, ascii)) +
+					"  " + m.theme.Dim.Render(PadRightRunes(SanitizeText(cur.Version, ascii), verW, ascii))
+				rowParts = append(rowParts, PadRightStyled(cell, colW))
+			}
+			lines = append(lines, strings.Join(rowParts, "  "))
+		}
+	}
+	return lines, title
+}
+
 func (m ReportModel) renderChangesTab(w, bodyH int) string {
 	ascii := m.theme.IsASCII()
 	ic := m.theme.Icons
@@ -256,37 +296,7 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 	viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
 
 	if m.digest.TotalChanges == 0 {
-		lines := []string{m.theme.Dim.Render(emptyChangesText(m.rec.DryRun)), ""}
-		title := "Changes & Verified Versions"
-		if m.digest.Stop != nil {
-			lines = append(m.digest.Stop.lines(iw, m.theme), "")
-			title = "Stopped"
-		}
-		if m.digest.Check != nil {
-			lines = append(m.digest.Check.lines(iw, m.theme), "")
-			title = "Available updates"
-		}
-		if len(m.digest.AllCurrent) > 0 {
-			lines = append(lines, m.theme.LaneHdr.Render(IconPrefix(ic.Shield, "VERIFIED CURRENT VERSIONS")))
-			cols := changesZeroCols(w)
-			colW := (iw - 2*(cols-1)) / cols
-			nameW := colW * 58 / 100
-			if nameW < 14 {
-				nameW = 14
-			}
-			verW := maxInt(8, colW-nameW-2)
-			for i := 0; i < len(m.digest.AllCurrent); i += cols {
-				var rowParts []string
-				for c := 0; c < cols && i+c < len(m.digest.AllCurrent); c++ {
-					cur := m.digest.AllCurrent[i+c]
-					cleanName := SanitizeText(cur.Name, ascii)
-					cell := m.theme.Bold.Render(PadRightRunes(IconPrefix(ic.Group(cleanName), cleanName), nameW, ascii)) +
-						"  " + m.theme.Dim.Render(PadRightRunes(SanitizeText(cur.Version, ascii), verW, ascii))
-					rowParts = append(rowParts, PadRightStyled(cell, colW))
-				}
-				lines = append(lines, strings.Join(rowParts, "  "))
-			}
-		}
+		lines, title := m.changesZeroLines(w)
 		scroll := clampScroll(m.chgScroll, len(lines), viewH)
 		meta := fmt.Sprintf("0 updates · %d verified", len(m.digest.AllCurrent))
 		if m.digest.Check != nil {
