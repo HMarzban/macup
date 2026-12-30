@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HMarzban/macup/internal/automate"
@@ -177,6 +178,10 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 	}
 
 	hooks := &daemonHooks{cfg: cfg, store: store, runner: execRunner}
+	// Held only once a tick has work, so an idle tick stays free of subprocesses.
+	stopAwake := func() {}
+	holdAwake := sync.OnceFunc(func() { stopAwake = keepAwake() })
+	defer func() { stopAwake() }()
 	start := time.Now()
 	tickRes := automate.RunTick(ctx, automate.TickDeps{
 		Config:      cfg,
@@ -189,7 +194,10 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 		BrewPrefix:  brewPrefix,
 		BrewBin:     brewBin,
 		AcquireLock: true,
-		BeforeApply: hooks.beforeApply,
+		BeforeApply: func(c context.Context) error {
+			holdAwake()
+			return hooks.beforeApply(c)
+		},
 		ApplyProxyEnv: func(proxyEnv []string) {
 			applyProxyEnv(execRunner, proxyEnv)
 		},
@@ -198,11 +206,13 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 		},
 		IsCoWEligible: isCoWEligible,
 		RunPrefetch: func(c context.Context, rules *state.RuleSet) automate.TickPrefetchResult {
+			holdAwake()
 			pfPending, plan := providers.RunPrefetchPlan(c, cfg, execRunner, brew, rules)
 			noteBrewMissing(store, pfPending, brew)
 			return automate.TickPrefetchResult{Pending: pfPending, Plan: plan}
 		},
 		RunSmartApply: func(c context.Context, rules *state.RuleSet, ds *state.DaemonState, guard automate.GuardResult, evicted map[string]bool, now time.Time) automate.TickSmartApplyResult {
+			holdAwake()
 			return runDaemonSmartApply(c, cfg, store, execRunner, brew, rules, ds, guard, isCoWEligible, evicted, now, hooks)
 		},
 	})
