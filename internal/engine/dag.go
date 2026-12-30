@@ -171,6 +171,7 @@ type Options struct {
 	CheckCaptive       CaptiveProbeFunc
 	OnNetworkRecovered func()
 	NetworkMaxWait     time.Duration
+	adminSteps         int // selected steps that need sudo, set by Execute
 }
 
 // Execute runs the selected steps according to their DAG dependencies,
@@ -253,6 +254,9 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 		}
 		records[i] = r
 		recByID[st.ID] = r
+		if st.NeedsSudo && r.Status == state.StatusPending {
+			opts.adminSteps++
+		}
 	}
 
 	var logMu sync.Mutex
@@ -630,6 +634,7 @@ func runStep(ctx context.Context, st *Step, rec *state.StepRecord, opts Options,
 		NeutralDir:       opts.NeutralDir,
 		PreserveCWD:      st.PreserveCWD,
 		NetworkGate:      opts.NetworkGate,
+		OtherAdminSteps:  opts.adminSteps > 1 || (opts.adminSteps == 1 && !st.NeedsSudo),
 		rec:              rec,
 		emit:             emit,
 		logWrite:         writeLog,

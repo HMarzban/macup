@@ -1,9 +1,11 @@
 package providers
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/HMarzban/macup/internal/automate"
@@ -228,6 +230,14 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 	}
 
 	sudoCasks := resolveSudoCasks(ctx, sc.Runner, brew.Bin, toInstall, cat)
+	// Casks that need sudo go last, one after another, and the ticket is dropped
+	// after them: it is shared with anything else on this terminal.
+	slices.SortStableFunc(toInstall, func(a, b brewPkg) int {
+		return cmp.Compare(btoi(sudoCasks[a.Name]), btoi(sudoCasks[b.Name]))
+	})
+	if len(sudoCasks) > 0 && !sc.OtherAdminSteps && sc.Sudo != nil {
+		defer sc.Sudo.Stop()
+	}
 	greedyFlag := brewGreedyFlag(sc.Config.GreedyCasks)
 	tx := newBrewTxManager(sc, brew, cat)
 
@@ -382,6 +392,13 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 			}
 		}
 	}
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // FirstCaskAppName returns the primary .app bundle name for a Homebrew cask token.

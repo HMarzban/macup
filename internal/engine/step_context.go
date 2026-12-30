@@ -18,10 +18,12 @@ import (
 
 // StepContext is passed to a step implementation to record structured outputs and run commands.
 type StepContext struct {
-	Config           *config.Config
-	Runner           runner.Runner
-	Feeds            *runner.FeedClient
-	Sudo             *runner.SudoManager
+	Config *config.Config
+	Runner runner.Runner
+	Feeds  *runner.FeedClient
+	Sudo   *runner.SudoManager
+	// OtherAdminSteps says another step of this run also needs the sudo ticket.
+	OtherAdminSteps  bool
 	Shared           *SharedState
 	Store            *state.Store
 	Plan             *state.PrefetchPlan
