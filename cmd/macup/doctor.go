@@ -71,6 +71,14 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 				}
 			}
 			compPath, compSh, compOK := findShellCompletion()
+			if stale, shell, ok := staleShellCompletion(); ok && dups == 0 {
+				return ui.DoctorCheck{
+					Name:   "PATH & completions",
+					Status: state.StatusWarn,
+					Detail: fmt.Sprintf("%s completion at %s is from another macup version and is used instead of the current one", shell, state.ShortPath(stale)),
+					Fix:    "macup completion install " + shell,
+				}
+			}
 			switch {
 			case dups == 0 && compOK:
 				return ui.DoctorCheck{

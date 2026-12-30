@@ -578,6 +578,26 @@ func findShellCompletion() (path string, shellName string, ok bool) {
 	return "", "", false
 }
 
+// staleShellCompletion returns the first copy in the home folder that differs
+// from this version's script. `completion install` copies never update.
+func staleShellCompletion() (path, shellName string, ok bool) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", "", false
+	}
+	for _, c := range []struct{ rel, shell, script string }{
+		{".zsh/completions/_macup", "zsh", zshCompletionScript},
+		{".local/share/bash-completion/completions/macup", "bash", bashCompletionScript},
+		{".config/fish/completions/macup.fish", "fish", fishCompletionScript},
+	} {
+		p := filepath.Join(home, c.rel)
+		if data, err := os.ReadFile(p); err == nil && string(data) != c.script {
+			return p, c.shell, true
+		}
+	}
+	return "", "", false
+}
+
 // installShellCompletion writes the completion file for zsh, bash, or fish and returns
 // the destination path, any profile update note, and any error.
 func installShellCompletion(targetShell string) (destPath string, rcNote string, err error) {
