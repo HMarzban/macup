@@ -41,6 +41,17 @@ func isExecutableRegularFile(p string) bool {
 func FindBrew(cfg *config.Config, r runner.Runner) (*BrewEnv, []string, error) {
 	bin := strings.TrimSpace(cfg.BrewBin)
 	isWorkbrew := false
+	if configured := bin; configured != "" {
+		if !strings.Contains(bin, "/") {
+			if p, err := r.LookPath(bin); err == nil {
+				bin = p
+			}
+		}
+		// Never guess another brew for a mistyped setting.
+		if !isExecutableRegularFile(bin) {
+			return nil, nil, fmt.Errorf("brew_bin %+q is not an executable file", configured)
+		}
+	}
 	if bin == "" {
 		if wrapper := strings.TrimSpace(os.Getenv("HOMEBREW_FORCE_BREW_WRAPPER")); wrapper != "" && isExecutableRegularFile(wrapper) {
 			bin = wrapper

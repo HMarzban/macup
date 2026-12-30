@@ -166,6 +166,10 @@ func runMain(args []string) int {
 		return cmdList(cfg, steps, fl)
 	}
 
+	if brewErr != nil {
+		// The run still covers other tools, so say what is missing.
+		fmt.Fprintf(os.Stderr, "macup: %v; Homebrew steps are skipped\n", brewErr)
+	}
 	code, _ := runInteractivePipeline(ctx, cfg, store, execRunner, brew, fl)
 	return code
 }
