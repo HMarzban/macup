@@ -530,7 +530,7 @@ func (s *Store) ListSnapshotFiles() []string {
 			files = append(files, filepath.Join(s.SnapshotsDir(), e.Name()))
 		}
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(files)))
+	sortNewestFirst(files, "generated_at")
 	return files
 }
 

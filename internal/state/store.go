@@ -238,7 +238,7 @@ func (s *Store) ListRunFiles() []string {
 			files = append(files, filepath.Join(s.RunsDir, e.Name()))
 		}
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(files)))
+	sortNewestFirst(files, "start")
 	return files
 }
 
