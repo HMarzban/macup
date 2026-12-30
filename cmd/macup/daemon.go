@@ -176,6 +176,7 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 		return automate.IsCaskSafeForCoWBackup(appPath, store.RollbacksDir())
 	}
 
+	hooks := &daemonHooks{cfg: cfg, store: store, runner: execRunner}
 	tickRes := automate.RunTick(ctx, automate.TickDeps{
 		Config:      cfg,
 		Store:       store,
@@ -187,6 +188,7 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 		BrewPrefix:  brewPrefix,
 		BrewBin:     brewBin,
 		AcquireLock: true,
+		BeforeApply: hooks.beforeApply,
 		ApplyProxyEnv: func(proxyEnv []string) {
 			applyDaemonProxyEnv(execRunner, proxyEnv)
 		},
@@ -199,9 +201,10 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 			return automate.TickPrefetchResult{Pending: pfPending, Plan: plan}
 		},
 		RunSmartApply: func(c context.Context, rules *state.RuleSet, ds *state.DaemonState, guard automate.GuardResult, evicted map[string]bool, now time.Time) automate.TickSmartApplyResult {
-			return runDaemonSmartApply(c, cfg, store, execRunner, brew, rules, ds, guard, isCoWEligible, evicted, now)
+			return runDaemonSmartApply(c, cfg, store, execRunner, brew, rules, ds, guard, isCoWEligible, evicted, now, hooks)
 		},
 	})
+	hooks.close(context.Background())
 	return tickRes.ExitCode
 }
 
@@ -217,6 +220,7 @@ func runDaemonSmartApply(
 	isCoWEligible func(tok, appName string) (bool, string),
 	evictedThisTick map[string]bool,
 	now time.Time,
+	hooks *daemonHooks,
 ) automate.TickSmartApplyResult {
 	steps, _ := providers.BuildStepsForMode(ctx, cfg, execRunner, brew, true)
 	sel := make(map[string]bool, len(steps))
@@ -349,7 +353,7 @@ func runDaemonSmartApply(
 	}
 	if rec.TotalChanges > 0 || (!netAborted && len(rec.Failures) > 0) || len(rolledBack) > 0 || newSecAlert {
 		persistRunRecord(store, rec, true)
-		runPostHooks(ctx, cfg, execRunner, rec)
+		hooks.report(ctx, rec)
 	}
 	fmt.Printf("[%s] macup daemon smart-apply complete: %d updated, %d pending, %d rolled back\n",
 		time.Now().Format(time.RFC3339), rec.TotalChanges, pending.TotalPending, len(rolledBack))

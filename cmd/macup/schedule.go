@@ -354,53 +354,6 @@ func buildAutopilotSnapshot(ctx context.Context, cfg *config.Config, store *stat
 	}
 }
 
-func runPreHooks(ctx context.Context, cfg *config.Config, r runner.Runner, host string) {
-	if strings.TrimSpace(cfg.Hooks.PreRun) == "" {
-		return
-	}
-	if err := runner.RunShellHook(ctx, r, cfg.Hooks.PreRun, runner.HookPayload{
-		Event:   "pre_run",
-		Version: config.Version,
-		Host:    host,
-	}); err != nil {
-		fmt.Fprintf(os.Stderr, "macup: pre_run hook warning: %s\n", runner.RedactSecrets(err.Error()))
-	}
-}
-
-func runPostHooks(ctx context.Context, cfg *config.Config, r runner.Runner, rec *state.RunRecord) {
-	if rec == nil {
-		return
-	}
-	payload := runner.HookPayload{
-		Event:       "post_run",
-		Version:     rec.Version,
-		Host:        rec.Host,
-		Result:      rec.Result,
-		DurationSec: rec.DurationSec,
-		Changes:     rec.TotalChanges,
-		Warnings:    rec.Warnings,
-		Failures:    rec.Failures,
-		LogPath:     rec.LogPath,
-	}
-	if strings.TrimSpace(cfg.Hooks.PostRun) != "" {
-		if err := runner.RunShellHook(ctx, r, cfg.Hooks.PostRun, payload); err != nil {
-			fmt.Fprintf(os.Stderr, "macup: post_run hook warning: %s\n", runner.RedactSecrets(err.Error()))
-		}
-	}
-	if len(rec.Failures) > 0 && strings.TrimSpace(cfg.Hooks.OnFailure) != "" {
-		failPayload := payload
-		failPayload.Event = "on_failure"
-		if err := runner.RunShellHook(ctx, r, cfg.Hooks.OnFailure, failPayload); err != nil {
-			fmt.Fprintf(os.Stderr, "macup: on_failure hook warning: %s\n", runner.RedactSecrets(err.Error()))
-		}
-	}
-	if strings.TrimSpace(cfg.Hooks.WebhookURL) != "" {
-		if err := runner.SendWebhookWithFormat(ctx, cfg.Hooks.WebhookURL, cfg.Hooks.WebhookFormat, payload); err != nil {
-			fmt.Fprintf(os.Stderr, "macup: webhook warning: %s\n", runner.RedactSecrets(err.Error()))
-		}
-	}
-}
-
 func parseEveryHours(s string) int {
 	s = strings.TrimSpace(strings.ToLower(s))
 	for _, suf := range []string{"hrs", "hr", "h"} {

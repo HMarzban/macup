@@ -56,6 +56,10 @@ type TickDeps struct {
 	RunPrefetch   func(ctx context.Context, rules *state.RuleSet) TickPrefetchResult
 	RunSmartApply func(ctx context.Context, rules *state.RuleSet, ds *state.DaemonState, guard GuardResult, evictedThisTick map[string]bool, now time.Time) TickSmartApplyResult
 
+	// BeforeApply runs once, ahead of the first change a tick makes (the pre_run
+	// hook). An error blocks every change for this tick.
+	BeforeApply func(ctx context.Context) error
+
 	// Nil-defaulted test hooks.
 	Now        func() time.Time
 	EvalGuards func(ctx context.Context, r runner.Runner, sc config.ScheduleConfig) GuardResult
@@ -73,6 +77,7 @@ type TickResult struct {
 	EvictedStaged  []string
 	RanHygiene     bool
 	Notified       bool
+	BlockedBy      error // BeforeApply's error, when it stopped this tick's changes
 	ExitCode       int
 }
 
@@ -88,6 +93,27 @@ type tickExec struct {
 	guard               GuardResult
 	res                 *TickResult
 	stagedFailedNoEvict bool
+	askedToApply        bool
+}
+
+// mayApply asks BeforeApply before the first change. A refusal backs off, so a
+// broken hook is not run again on every tick.
+func (te *tickExec) mayApply(ctx context.Context) bool {
+	if te.askedToApply {
+		return te.res.BlockedBy == nil
+	}
+	te.askedToApply = true
+	if te.deps.BeforeApply == nil {
+		return true
+	}
+	err := te.deps.BeforeApply(ctx)
+	if err == nil {
+		return true
+	}
+	te.res.BlockedBy, te.res.ExitCode = err, 1
+	delay := te.ds.RecordBackoff(te.nowFn(), "pre_run hook failed", false)
+	_, _ = fmt.Fprintf(te.logW, "[%s] macup daemon: pre_run hook failed, nothing was changed (backoff %s)\n", te.nowFn().Format(time.RFC3339), delay)
+	return false
 }
 
 // RunTick executes one complete autonomous daemon fast-tick:
@@ -216,6 +242,7 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 	}
 
 	stagedApplied, rolledBackAll, evictedThisTick := te.applyReadyStagedCasks(ctx)
+	res.StagedApplied, res.RolledBack = stagedApplied, rolledBackAll
 	pending, rolledBackAll, failuresAll, abortEarly := te.runDueTickScan(ctx, scanDue, prevPending, stagedApplied, rolledBackAll, evictedThisTick)
 	if abortEarly {
 		return finish()
@@ -225,7 +252,11 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 	res.StagedApplied = stagedApplied
 	res.RolledBack = rolledBackAll
 	sort.Strings(res.EvictedStaged)
-	interrupted := res.NetworkAborted || res.ExitCode != 0
+	// A blocked tick changed and scanned nothing, so the cached check still holds.
+	interrupted := res.NetworkAborted || (res.ExitCode != 0 && res.BlockedBy == nil)
+	if res.BlockedBy != nil {
+		failuresAll = append(failuresAll, "pre_run hook failed")
+	}
 	if interrupted || (!res.RanSmartApply && (len(stagedApplied) > 0 || len(rolledBackAll) > 0)) {
 		if pending == nil {
 			pending = &state.PendingStatus{Mode: daemonMode}
@@ -286,6 +317,9 @@ func (te *tickExec) applyReadyStagedCasks(ctx context.Context) (stagedApplied []
 			}
 		}
 
+		if !te.mayApply(ctx) {
+			break
+		}
 		applied, rb, aerr := te.applyOneStagedCask(ctx, sc)
 		// If the cask was removed from ds.StagedCasks during apply (applied, rolled back,
 		// skipped on-disk, quarantined, or CoW-evicted), block same-tick re-staging.
@@ -395,6 +429,9 @@ func (te *tickExec) runDueTickScan(ctx context.Context, scanDue bool, prevPendin
 		}
 	}
 
+	if !te.mayApply(ctx) {
+		return pending, rolledBack, nil, false
+	}
 	te.res.RanSmartApply = true
 	saRes := te.deps.RunSmartApply(ctx, te.rules, te.ds, te.guard, evictedThisTick, te.now)
 	if len(saRes.DeferredCasks) > 0 {
@@ -485,7 +522,7 @@ func (te *tickExec) runTickHygieneAndNotify(ctx context.Context, pending *state.
 		}
 	}
 
-	keepBackoff := te.stagedFailedNoEvict && !te.res.RanPrefetch && !te.res.RanSmartApply
+	keepBackoff := te.res.BlockedBy != nil || (te.stagedFailedNoEvict && !te.res.RanPrefetch && !te.res.RanSmartApply)
 	if pending == nil {
 		if !interrupted && !keepBackoff {
 			te.ds.ResetBackoff()

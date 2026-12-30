@@ -584,8 +584,9 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 		case <-runCtx.Done():
 		}
 
+		var hookErr error
 		if !req.DryRun {
-			runPreHooks(runCtx, runCfg, h.execRunner, h.opts.Host)
+			hookErr = runPreHooks(runCtx, runCfg, h.execRunner, h.opts.Host)
 		}
 		plan, _ := runStore.LoadPlan()
 		netMaxWait := time.Duration(0)
@@ -617,7 +618,12 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 			NetworkMaxWait:   netMaxWait,
 		}
 		applyNetworkOptions(&opts, h.execRunner)
-		rec := h.executeEngine(runCtx, opts)
+		var rec *state.RunRecord
+		if hookErr != nil {
+			rec = preRunFailureRecord(runCtx, execStart, len(steps), hookErr)
+		} else {
+			rec = h.executeEngine(runCtx, opts)
+		}
 		close(events)
 
 		if rec == nil {
@@ -641,7 +647,7 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 		rec.PasswordMaybe = pwMaybe
 		rec.RebootNotice = detectRebootNotice(logPath)
 
-		if !req.DryRun && runCfg.AutoSnapshot && rec.Result != "interrupted" && rec.SelectedSteps == rec.TotalSteps {
+		if !req.DryRun && hookErr == nil && runCfg.AutoSnapshot && rec.Result != "interrupted" && rec.SelectedSteps == rec.TotalSteps {
 			brewBin, brewPrefix := "", ""
 			if h.brew != nil {
 				brewBin = h.brew.Bin
@@ -665,7 +671,10 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 		)
 		syncOpts := automate.SyncOpts{Disabled: automate.DisabledSources(runCfg), NetworkAborted: netAborted}
 		if !req.DryRun {
-			_, runProj, cacheErr = automate.SyncPendingFromRun(runStore, rec, rules, "manual", false, nowDone, syncOpts)
+			// A run pre_run stopped checked nothing, so the cache stays as it is.
+			if hookErr == nil {
+				_, runProj, cacheErr = automate.SyncPendingFromRun(runStore, rec, rules, "manual", false, nowDone, syncOpts)
+			}
 			if rec.Result != "interrupted" {
 				runPostHooks(context.Background(), runCfg, h.execRunner, rec)
 			}

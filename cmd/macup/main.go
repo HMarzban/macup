@@ -341,8 +341,9 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 	go func() {
 		defer close(engDone)
 		defer close(readyCh)
+		var hookErr error
 		if !fl.dryRun {
-			runPreHooks(runCtx, cfg, execRunner, host)
+			hookErr = runPreHooks(runCtx, cfg, execRunner, host)
 		}
 		plan, _ := store.LoadPlan()
 		netMaxWait := time.Duration(0)
@@ -374,7 +375,12 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 			NetworkMaxWait:   netMaxWait,
 		}
 		applyNetworkOptions(&opts, execRunner)
-		rec := engine.Execute(runCtx, opts)
+		var rec *state.RunRecord
+		if hookErr != nil {
+			rec = preRunFailureRecord(runCtx, runStart, len(steps), hookErr)
+		} else {
+			rec = engine.Execute(runCtx, opts)
+		}
 		close(events)
 
 		// Enrich, snapshot, persist, and release macup.lock BEFORE handing off to Interactive Report!
@@ -396,7 +402,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		rec.PasswordMaybe = pwMaybe
 		rec.RebootNotice = detectRebootNotice(logPath)
 
-		if !fl.dryRun && cfg.AutoSnapshot && rec.Result != "interrupted" && rec.SelectedSteps == rec.TotalSteps {
+		if !fl.dryRun && hookErr == nil && cfg.AutoSnapshot && rec.Result != "interrupted" && rec.SelectedSteps == rec.TotalSteps {
 			brewBin, brewPrefix := "", ""
 			if brew != nil {
 				brewBin = brew.Bin
@@ -417,7 +423,10 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		var runProj *triage.Projection
 		syncOpts := automate.SyncOpts{Disabled: automate.DisabledSources(cfg), NetworkAborted: netAborted}
 		if !fl.dryRun {
-			_, runProj, cacheErr = automate.SyncPendingFromRun(store, rec, rules, "manual", false, nowDone, syncOpts)
+			// A run pre_run stopped checked nothing, so the cache stays as it is.
+			if hookErr == nil {
+				_, runProj, cacheErr = automate.SyncPendingFromRun(store, rec, rules, "manual", false, nowDone, syncOpts)
+			}
 			if rec.Result != "interrupted" {
 				runPostHooks(context.Background(), cfg, execRunner, rec)
 			}
