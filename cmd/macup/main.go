@@ -52,7 +52,11 @@ func runMain(args []string) int {
 		if fl.subcmd != "" && printSubcmdUsage(fl.subcmd, theme) {
 			return 0
 		}
-		printUsage(mode, theme)
+		if fl.helpAll {
+			printAllUsage(mode, theme)
+		} else {
+			printUsage(mode, theme)
+		}
 		return 0
 	}
 	if fl.version {
@@ -427,6 +431,9 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 			captureRunSnapshot(store, rec, cfg, brew, neutralDir, host, macosVer, shared.GetUnmanagedApps())
 		}
 
+		if !fl.dryRun {
+			markSkippedWrapUp(cfg, rec)
+		}
 		netAborted, _ := shared.NetworkAborted()
 		summaryASCII := persistRunRecord(store, rec, !fl.dryRun)
 		nowDone := time.Now()

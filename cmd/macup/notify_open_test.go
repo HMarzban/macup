@@ -285,7 +285,7 @@ func TestBashTabCompletionAndPrintUsageOpen(t *testing.T) {
 	}
 
 	_, asciiHelp := captureStdout(t, func() int {
-		printUsage(ui.ModeASCII, ui.NewTheme(ui.ModeASCII))
+		printAllUsage(ui.ModeASCII, ui.NewTheme(ui.ModeASCII))
 		return 0
 	})
 	assertPure7BitASCII(t, "printUsage ASCII", asciiHelp)
@@ -294,7 +294,7 @@ func TestBashTabCompletionAndPrintUsageOpen(t *testing.T) {
 	}
 
 	_, styledHelp := captureStdout(t, func() int {
-		printUsage(ui.ModeColor, ui.NewTheme(ui.ModeColor))
+		printAllUsage(ui.ModeColor, ui.NewTheme(ui.ModeColor))
 		return 0
 	})
 	if !strings.Contains(styledHelp, "open [macup://<route>]") {

@@ -313,9 +313,20 @@ func renderSnapshotDiffLines(d state.SnapshotDiff, loading, loaded, ok bool, iw 
 		d.OlderAt.Format("Mon 02 Jan 15:04"), d.NewerAt.Format("Mon 02 Jan 15:04"),
 		d.TotalAdded, d.TotalRemoved, d.TotalChanged)
 	lines = append(lines, theme.Dim.Render(ClipRunes(SanitizeText(winTxt, ascii), iw, ascii)), "")
+	if len(d.Skipped) > 0 {
+		note := "Not compared, one snapshot could not read: " + strings.Join(d.Skipped, ", ")
+		for _, ln := range wrapText(SanitizeText(note, ascii), maxInt(20, iw-2), ascii) {
+			lines = append(lines, "  "+theme.Yellow.Render(ln))
+		}
+		lines = append(lines, "")
+	}
 	if len(d.Sections) == 0 {
 		g, gs := theme.StatusGlyph(state.StatusOK)
-		lines = append(lines, "  "+gs.Render(g)+" "+theme.Green.Render("No changes outside macup between the latest two snapshots."))
+		msg := "No changes outside macup between the latest two snapshots."
+		if len(d.Skipped) > 0 {
+			msg = "No changes in the sections that could be compared."
+		}
+		lines = append(lines, "  "+gs.Render(g)+" "+theme.Green.Render(msg))
 		return lines
 	}
 	for si, sec := range d.Sections {
@@ -418,7 +429,7 @@ func (m *ReportModel) loadRunIntoReport(rec *state.RunRecord, isLatest bool, run
 	m.chgStepMap = make(map[string]string)
 	for _, st := range rec.Steps {
 		for _, ch := range st.Changes {
-			m.chgStepMap[ch.Group+"\x00"+ch.Display] = st.ID
+			m.chgStepMap[ch.Group+"\x00"+markedDisplay(ch)] = st.ID
 		}
 	}
 	m.rebuildChangeRows()

@@ -226,6 +226,9 @@ type StepRecord struct {
 	Advisory       *SourceStatus   `json:"advisory,omitempty"`
 	FailedPackages []FailedPackage `json:"failed_packages,omitempty"`
 	LogLines       []string        `json:"-"`
+	// Set when the user stopped the run while this step was changing things.
+	Unknown    []string `json:"unknown,omitempty"`     // being changed at that moment
+	NotStarted []string `json:"not_started,omitempty"` // not attempted
 }
 
 // AutonomousSummary tracks silent updates, staged casks, and self-healing rollbacks
@@ -263,6 +266,7 @@ type RunRecord struct {
 	PasswordCount int                `json:"pw_count"`
 	PasswordMaybe []string           `json:"pw_maybe,omitempty"`
 	InterruptedIn []string           `json:"interrupted_in,omitempty"`
+	NotRun        []string           `json:"not_run,omitempty"` // wrap-up work a stopped run skipped
 	RebootNotice  string             `json:"reboot_notice,omitempty"`
 	DiskBeforeKiB int64              `json:"disk_before_kib,omitempty"`
 	DiskAfterKiB  int64              `json:"disk_after_kib,omitempty"`

@@ -48,7 +48,11 @@ func BuildWaterfallLines(rec *state.RunRecord, innerW int, highlightStepID strin
 	} else if ascii {
 		fullCh, halfCh, parCh, emptyCh = "=", "-", "#", "."
 	}
-
+	// Warnings and failures keep their own shape, so color is not the only sign.
+	warnCh, failCh := "╍", "╳"
+	if ascii {
+		warnCh, failCh = "!", "x"
+	}
 	usedOK, usedPar, usedWarn, usedFail := false, false, false, false
 	var lines []string
 
@@ -116,16 +120,10 @@ func BuildWaterfallLines(rec *state.RunRecord, innerW int, highlightStepID strin
 			switch {
 			case worst == state.StatusFail:
 				usedFail = true
-				if ascii {
-					ch = "x"
-				}
-				bar.WriteString(theme.Red.Render(ch))
+				bar.WriteString(theme.Red.Render(failCh))
 			case worst == state.StatusWarn:
 				usedWarn = true
-				if ascii {
-					ch = "!"
-				}
-				bar.WriteString(theme.Yellow.Render(ch))
+				bar.WriteString(theme.Yellow.Render(warnCh))
 			case activeN >= 2 && rec.Parallel:
 				usedPar = true
 				if isHighlighted {
@@ -195,18 +193,10 @@ func BuildWaterfallLines(rec *state.RunRecord, innerW int, highlightStepID strin
 		keyParts = append(keyParts, theme.Magenta.Render(parCh)+" "+theme.Subtle.Render("parallel"))
 	}
 	if usedWarn {
-		wCh := fullCh
-		if ascii {
-			wCh = "!"
-		}
-		keyParts = append(keyParts, theme.Yellow.Render(wCh)+" "+theme.Subtle.Render("warn"))
+		keyParts = append(keyParts, theme.Yellow.Render(warnCh)+" "+theme.Subtle.Render("warn"))
 	}
 	if usedFail {
-		fCh := fullCh
-		if ascii {
-			fCh = "x"
-		}
-		keyParts = append(keyParts, theme.Red.Render(fCh)+" "+theme.Subtle.Render("fail"))
+		keyParts = append(keyParts, theme.Red.Render(failCh)+" "+theme.Subtle.Render("fail"))
 	}
 	if len(keyParts) > 0 {
 		lines = append(lines, strings.Repeat(" ", laneW+2)+strings.Join(keyParts, "  "))
@@ -246,23 +236,23 @@ func BuildSlowestLines(rec *state.RunRecord, d RunDigest, innerW int, full bool,
 		if s.DurationSec > int(float64(s.EstSec)*1.5) && s.DurationSec-s.EstSec >= 30 {
 			hasAnyDelta = true
 			sh := "▲slow"
-			lg := "usual " + est + " · ▲ slower"
+			lg := "est. " + est + " · ▲ slower"
 			if ascii {
 				sh = "+slow"
-				lg = "usual " + est + " | +slower"
+				lg = "est. " + est + " | +slower"
 			}
 			deltas[i] = deltaInfo{short: sh, long: lg, style: theme.Yellow}
 		} else if s.DurationSec*2 < s.EstSec && s.EstSec-s.DurationSec >= 30 {
 			hasAnyDelta = true
 			sh := "▼fast"
-			lg := "usual " + est + " · ▼ faster"
+			lg := "est. " + est + " · ▼ faster"
 			if ascii {
 				sh = "-fast"
-				lg = "usual " + est + " | -faster"
+				lg = "est. " + est + " | -faster"
 			}
 			deltas[i] = deltaInfo{short: sh, long: lg, style: theme.Green}
 		} else {
-			deltas[i] = deltaInfo{long: "usual " + est, style: theme.Dim}
+			deltas[i] = deltaInfo{long: "est. " + est, style: theme.Dim}
 		}
 	}
 
@@ -497,6 +487,13 @@ func RenderScrollbackReceipt(rec *state.RunRecord, d RunDigest, outerW int, them
 		pre := PadRightRunes(IconPrefix(theme.Icons.KPIUpdates, fmt.Sprintf("Updated (%d)", d.TotalChanges)), lblW, ascii)
 		one := oneLineItems(iw-lipgloss.Width(pre), flat, ascii)
 		body = append(body, theme.Bold.Render(pre)+ColorizeArrows(one, theme, lipgloss.NewStyle()))
+		if d.Stop != nil {
+			body = append(body, theme.Yellow.Render(d.Stop.receiptLine(iw, ascii)))
+		}
+	} else if d.Check != nil {
+		body = append(body, theme.Dim.Render(d.Check.receiptLine(iw, ascii)))
+	} else if d.Stop != nil {
+		body = append(body, theme.Dim.Render(d.Stop.receiptLine(iw, ascii)))
 	} else {
 		body = append(body, theme.Dim.Render(emptyChangesText(rec.DryRun)))
 	}

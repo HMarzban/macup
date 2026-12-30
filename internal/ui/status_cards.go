@@ -31,7 +31,7 @@ func RenderAutopilotCard(snap AutopilotSnapshot, theme Theme, w int) string {
 	)
 	if snap.Cadence != "" {
 		sched := snap.Cadence
-		if snap.NextRun != "" && !snap.Paused && snap.Mode != "off" {
+		if snap.NextRun != "" && snap.Installed && !snap.Paused && snap.Mode != "off" {
 			sched += " · next " + snap.NextRun
 		}
 		lines = append(lines, theme.Dim.Render("Schedule    ")+SanitizeText(sched, ascii))
@@ -93,9 +93,15 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 	mode := config.NormalizeScheduleMode(fallbackStr(p.Mode, in.Mode))
 
 	var lines []string
+	if !in.AgentActive && mode != "off" {
+		mode, in.NextRun = "not set up", ""
+	}
 	meta := mode
+	if mode == "not set up" {
+		meta = "Autopilot not set up"
+	}
 	if !p.CheckedAt.IsZero() {
-		meta = mode + " · " + HumanAge(now.Sub(p.CheckedAt)) + " ago"
+		meta += " · " + HumanAge(now.Sub(p.CheckedAt)) + " ago"
 	}
 
 	if p.CheckedAt.IsZero() && !p.HasAutonomousActivity() {
@@ -200,9 +206,7 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 			if bd.PinnedCVE > 0 {
 				parts = append(parts, fmt.Sprintf("%d pinned CVE", bd.PinnedCVE))
 			}
-			if bd.Other > 0 {
-				parts = append(parts, fmt.Sprintf("%d App Store/other", bd.Other))
-			}
+			parts = append(parts, otherParts(proj)...)
 			avail := theme.YellowB.Render(fmt.Sprintf("%d available", bd.Total))
 			if len(parts) > 0 {
 				avail += theme.Dim.Render(" (" + strings.Join(parts, ", ") + ")")

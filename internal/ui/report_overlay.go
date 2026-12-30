@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/HMarzban/macup/internal/config"
@@ -96,6 +97,9 @@ func (m ReportModel) renderOverlayFooter(w int) (string, bool) {
 			pauseLbl = "resume"
 		}
 		hints := []string{kha("m/←→", "mode")}
+		if m.autopilotMod.modeCursor != "" {
+			hints = append(hints, kha("Enter", "apply"))
+		}
 		if config.NormalizeScheduleMode(snap.Mode) != "off" {
 			hints = append(hints, kh("p", pauseLbl))
 			if m.actions.Autopilot.RunNow != nil {
@@ -103,7 +107,7 @@ func (m ReportModel) renderOverlayFooter(w int) (string, bool) {
 			}
 		}
 		hints = append(hints, kh("g", "guards"))
-		if m.batchReadyCount() > 0 {
+		if m.actions.StartTask != nil && len(m.collectCachedTargets()) > 0 {
 			hints = append(hints, kha("U", "apply"))
 		}
 		hints = append(hints, kh("S", "settings"))
@@ -348,7 +352,7 @@ func (m ReportModel) activePromptRect(w int) ModalRect {
 		return ModalRect{}
 	}
 	totalH := m.frameHeight()
-	fg, hits := RenderPromptModal(m.confirm, m.theme, w)
+	fg, hits := RenderPromptModal(m.promptState(), m.theme, w)
 	fgLines := strings.Split(fg, "\n")
 	fgW := minInt(w, maxVisualWidth(fgLines))
 	fgH := minInt(totalH, len(fgLines))
@@ -378,7 +382,17 @@ func (m ReportModel) handlePromptMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd, bo
 		m.confirm = confirmState{}
 		return m, nil, true
 	}
+	if row, ok := strings.CutPrefix(id, "review:"); ok && row != "toggle" {
+		if n, err := strconv.Atoi(row); err == nil {
+			m.confirm.reviewCur = n
+			m.confirm.reviewKey("space")
+		}
+		return m, nil, true
+	}
 	switch id {
+	case "review:toggle":
+		m.confirm.reviewKey("space")
+		return m, nil, true
 	case "confirm:no":
 		m.confirm = confirmState{}
 		return m, nil, true
@@ -404,6 +418,14 @@ func (m ReportModel) handlePromptMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd, bo
 		return m, m.requestRelaunch(RelaunchCheck), true
 	case "run:picker":
 		return m, m.requestRelaunch(RelaunchPicker), true
+	case "policy:auto", "policy:manual", "policy:default":
+		for _, c := range policyChoices {
+			if c.opt.id == id {
+				mod, cmd := m.handlePolicyKey(m.confirm, c.opt.key)
+				return mod, cmd, true
+			}
+		}
+		return m, nil, true
 	case "snooze:7d":
 		mod, cmd := m.handleConfirmKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
 		return mod, cmd, true

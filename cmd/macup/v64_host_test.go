@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -231,6 +232,7 @@ func TestTUIModelInPlaceRelaunchLifecycle(t *testing.T) {
 	failNextRun = true
 	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
 	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	tm = mod.(ui.TUIModel)
 	if !tm.InReportPhase() || tm.LastLiveResult() != newLiveRec {
 		t.Fatal("failed StartRun must stay in phaseReport and preserve previous LastLiveResult")
@@ -561,6 +563,7 @@ func TestStandaloneReportReceiptAndExitCodeUsesLastLiveRec(t *testing.T) {
 		var mod tea.Model = m
 		mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
 		mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
+		mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 		tm := mod.(ui.TUIModel)
 		if !tm.InLivePhase() {
 			t.Fatalf("expected phaseLive after x -> u")
@@ -757,7 +760,10 @@ func TestAutopilotProgramDrainsActiveTaskBeforeExit(t *testing.T) {
 	defer cancel()
 
 	am := ui.NewAutopilotModel(snap, ui.NewThemeWithIcons(ui.ModeASCII, ui.IconASCII), true, ui.AutopilotActions{
-		StartFlushTask: func(_ context.Context) (*ui.TaskHandle, error) {
+		FlushCandidates: func() []ui.CachedUpgradeTarget {
+			return []ui.CachedUpgradeTarget{{Kind: "cask", Name: "cursor"}}
+		},
+		StartFlushTask: func(_ context.Context, _ []ui.CachedUpgradeTarget) (*ui.TaskHandle, error) {
 			close(started)
 			go func() {
 				for i := 0; i < 6; i++ {
@@ -777,8 +783,17 @@ func TestAutopilotProgramDrainsActiveTaskBeforeExit(t *testing.T) {
 		cancel()
 	}()
 
+	// Two keystrokes must arrive separately: open the dialog, then confirm.
+	keys, typed := io.Pipe()
+	defer func() { _ = typed.Close() }()
+	go func() {
+		_, _ = typed.Write([]byte("U"))
+		time.Sleep(50 * time.Millisecond)
+		_, _ = typed.Write([]byte("y"))
+	}()
+
 	var out, errBuf bytes.Buffer
-	code := runAutopilotProgram(ctx, am, &errBuf, tea.WithInput(bytes.NewBufferString("U")), tea.WithOutput(&out))
+	code := runAutopilotProgram(ctx, am, &errBuf, tea.WithInput(keys), tea.WithOutput(&out))
 	if code != 0 {
 		t.Fatalf("runAutopilotProgram exit = %d (stderr=%q), want 0", code, errBuf.String())
 	}
@@ -887,6 +902,7 @@ func TestTUIHostAuditRegressionsMultiRunInterruptAndAuthExit(t *testing.T) {
 			// Launch Run #2 in-place via x -> u and exit TUI while Run #2 is still in phaseLive.
 			mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
 			mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
+			mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 			<-run2Entered
 			return mod, nil
 		}

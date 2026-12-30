@@ -18,18 +18,6 @@ const (
 	PolicyManualOnly AutoPolicy = "manual-only"
 )
 
-// NextPolicy cycles AutoPolicy in deterministic TUI order: default -> always-auto -> manual-only -> default.
-func NextPolicy(p AutoPolicy) AutoPolicy {
-	switch p {
-	case PolicyAlwaysAuto:
-		return PolicyManualOnly
-	case PolicyManualOnly:
-		return PolicyDefault
-	default:
-		return PolicyAlwaysAuto
-	}
-}
-
 // SnoozeRule temporarily suppresses an actionable item from Attention, status, prompt, greeting, and notifications.
 type SnoozeRule struct {
 	Key           string    `json:"key"`                      // canonical "kind:name" (e.g. "cask:slack", "formula:node")

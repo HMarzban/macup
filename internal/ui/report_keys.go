@@ -196,18 +196,23 @@ func (m ReportModel) buildDeferredConfirm(it AttentionItem) (confirmState, bool)
 	if kind == "formula" {
 		cmd = "brew upgrade " + pkg
 	}
+	target := targetFromAttention(it)
 	openWarn := ""
 	if kind == "cask" && it.AppName != "" {
-		openWarn = it.AppName + " will be quit and reopened if running"
+		openWarn = it.AppName + " will quit and reopen if it is running"
+		if target.Running {
+			openWarn = it.AppName + " is running: it will quit and reopen"
+		}
 	}
 	return confirmState{
-		kind:        confirmDeferredUpgrade,
-		appName:     it.AppName,
-		cask:        pkg,
-		pkgKind:     kind,
-		openWarning: openWarn,
-		cmdPreview:  cmd,
-		prompt:      it.upgradeLabel() + "?  [y] upgrade now  [n/Esc] cancel",
+		kind:          confirmDeferredUpgrade,
+		cachedTargets: []CachedUpgradeTarget{target},
+		appName:       it.AppName,
+		cask:          pkg,
+		pkgKind:       kind,
+		openWarning:   openWarn,
+		cmdPreview:    cmd,
+		prompt:        it.upgradeLabel() + "?  [y] upgrade now  [n/Esc] cancel",
 	}, true
 }
 
@@ -266,12 +271,8 @@ func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	bodyH := m.bodyHeight()
 	if m.digest.TotalChanges == 0 {
 		viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
-		totalLines := 2
-		if n := len(m.digest.AllCurrent); n > 0 {
-			cols := changesZeroCols(ShellWidth(m.width))
-			totalLines = 3 + (n+cols-1)/cols
-		}
-		maxOff := maxInt(0, totalLines-viewH)
+		lines, _ := m.changesZeroLines(ShellWidth(m.width))
+		maxOff := maxInt(0, len(lines)-viewH)
 		if scrollOffset(&m.chgScroll, maxOff, 8, key) {
 			return m, nil
 		}
@@ -328,7 +329,7 @@ func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if kind == "" || r.change.Name == "" {
 				return m, m.setToast("Auto-policy is available on Homebrew formulae and casks", true)
 			}
-			return m, m.cyclePolicyAction(kind, r.change.Name, r.change.Name)
+			return m, m.openPolicyChooser(kind, r.change.Name, r.change.Name)
 		}
 	case "b":
 		filterPkg := ""
@@ -454,7 +455,7 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		pkg := fallbackStr(it.PackageName, fallbackStr(it.HomebrewCask, it.AppName))
 		kind := fallbackStr(it.PackageKind, "pkg")
-		return m, m.cyclePolicyAction(kind, pkg, fallbackStr(it.AppName, pkg))
+		return m, m.openPolicyChooser(kind, pkg, fallbackStr(it.AppName, pkg))
 	case "p":
 		if _, ok := plan.Find("p"); !ok {
 			return m, m.setToast("Nothing pin-able selected", true)
@@ -487,8 +488,7 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.jumpToStepLogs(it.StepID)
 		}
 	case "y":
-		if len(it.FixCommands) > 0 {
-			cmd := it.FixCommands[0]
+		if cmd := firstCommand(it.FixCommands); cmd != "" {
 			return m, copyToClipboardCmd(cmd, "✔ Copied fix command: "+cmd)
 		}
 	}
@@ -756,7 +756,7 @@ func (m ReportModel) retryTargets() (primary, allWarnFail []string, netOnly bool
 }
 
 func (m ReportModel) isDryRun() bool {
-	return m.rec != nil && m.rec.DryRun
+	return m.checkSession || (m.rec != nil && m.rec.DryRun)
 }
 
 func (m ReportModel) retryVerb() string {
@@ -866,13 +866,7 @@ func (m *ReportModel) triggerRetryAllConfirm(showEmptyToast bool) tea.Cmd {
 }
 
 func (m ReportModel) openSoftwareUpdateCmd() tea.Cmd {
-	return func() tea.Msg {
-		cmd := exec.Command("/usr/bin/open", "--", "x-apple.systempreferences:com.apple.Software-Update-Settings.extension")
-		if cmd.Start() == nil {
-			go func() { _ = cmd.Wait() }()
-		}
-		return toastMsg{text: "Opened macOS Software Update"}
-	}
+	return openCmd("Opened macOS Software Update", "--", "x-apple.systempreferences:com.apple.Software-Update-Settings.extension")
 }
 
 func isSafeExternalHTTPSURL(raw string) (string, bool) {
@@ -891,13 +885,7 @@ func (m ReportModel) openExternalCmd() tea.Cmd {
 				}
 			}
 			lbl := SanitizeText(fallbackStr(it.PackageName, it.Title), true)
-			return func() tea.Msg {
-				cmd := exec.Command("/usr/bin/open", "--", safeURL)
-				if cmd.Start() == nil {
-					go func() { _ = cmd.Wait() }()
-				}
-				return toastMsg{text: "Opened security advisory for " + lbl}
-			}
+			return openCmd("Opened security advisory for "+lbl, "--", safeURL)
 		}
 		if it.Kind == AttnSparkle && it.DownloadURL != "" {
 			safeURL, ok := isSafeExternalHTTPSURL(it.DownloadURL)
@@ -907,13 +895,7 @@ func (m ReportModel) openExternalCmd() tea.Cmd {
 				}
 			}
 			appName := SanitizeText(it.AppName, true)
-			return func() tea.Msg {
-				cmd := exec.Command("/usr/bin/open", "--", safeURL)
-				if cmd.Start() == nil {
-					go func() { _ = cmd.Wait() }()
-				}
-				return toastMsg{text: "Opened download link for " + appName}
-			}
+			return openCmd("Opened download link for "+appName, "--", safeURL)
 		}
 	}
 	if m.activeTab == tabApps {
@@ -923,13 +905,7 @@ func (m ReportModel) openExternalCmd() tea.Cmd {
 			if a.Path != "" {
 				p := a.Path
 				name := SanitizeText(a.Name, true)
-				return func() tea.Msg {
-					cmd := exec.Command("/usr/bin/open", "-R", "--", p)
-					if cmd.Start() == nil {
-						go func() { _ = cmd.Wait() }()
-					}
-					return toastMsg{text: "Revealed " + name + " in Finder"}
-				}
+				return openCmd("Revealed "+name+" in Finder", "-R", "--", p)
 			}
 		}
 	}

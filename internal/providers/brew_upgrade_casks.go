@@ -252,8 +252,16 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 	greedyFlag := brewGreedyFlag(sc.Config.GreedyCasks)
 	tx := newBrewTxManager(sc, brew, cat)
 
-	for _, c := range toInstall {
+	var needAdmin []string
+	defer func() {
+		if n := len(needAdmin); n > 0 {
+			sc.Warn(fmt.Sprintf("Skipped %s admin: %s",
+				plural(n, "app that needs", "apps that need"), strings.Join(needAdmin, ", ")))
+		}
+	}()
+	for i, c := range toInstall {
 		if ctx.Err() != nil {
+			sc.RecordStopped(nil, brewNames(toInstall[i:]))
 			return
 		}
 		oldV, newV, _ := FormatBrewVersionBump(c.Installed, c.Current)
@@ -309,6 +317,16 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 			gf = greedyFlag
 		}
 		isSudo := sudoCasks[c.Name]
+		if isSudo && sudoRefused(ctx, sc) {
+			// Not attempted, so neither a failure nor a strike.
+			deferBrewPkg(sc, tr, state.DeferredCask{
+				Cask: c.Name, Kind: "cask", AppName: strings.TrimSuffix(appName, ".app"),
+				Old: oldV, New: newV, Reason: "needs your admin password",
+				Cached: !fetchFailSet[c.Name], NeedsSudo: true,
+			}, "", "")
+			needAdmin = append(needAdmin, c.Name)
+			continue
+		}
 		noTermForSudo := false
 		var brewExec automate.BrewExecFunc
 		if isSudo {
@@ -401,6 +419,8 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 				fixArgs = append(fixArgs, "--", c.Name)
 				sc.AddFix(fallbackStr(res.ErrorTriage.FixHint, "brew "+strings.Join(fixArgs, " ")))
 			}
+		default:
+			sc.RecordStopped([]string{c.Name}, nil) // stopped while brew was changing it
 		}
 	}
 }

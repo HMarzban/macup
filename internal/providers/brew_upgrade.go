@@ -210,6 +210,7 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				sc.Warn(fmt.Sprintf("Download failed for %s; retried during install", strings.Join(fetchFailed, ", ")))
 			}
 			if ctx.Err() != nil {
+				sc.RecordStopped(nil, brewNames(formulae, casks))
 				return
 			}
 
@@ -240,7 +241,9 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 			}
 
 			// 3. Casks (safe-mode deferral w/ rich risk & PureAppSafe metadata / running-app guard / local sudo detection).
-			if len(casks) > 0 && ctx.Err() == nil {
+			if ctx.Err() != nil {
+				sc.RecordStopped(nil, brewNames(casks))
+			} else if len(casks) > 0 {
 				upgradeBrewCasks(ctx, sc, brew, casks, cat, fetchFailSet, tr)
 			}
 
@@ -499,6 +502,7 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 	}
 
 	tx := newBrewTxManager(sc, brew, cat)
+	watch := newFormulaWatch(targets)
 	res := tx.UpgradeFormulae(ctx, automate.FormulaUpgradeReq{
 		Targets:          targets,
 		Batch:            sc.Config.BatchBrewFormulae && len(targets) > 1,
@@ -509,7 +513,7 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 		RequireRollback:  sc.SafeMode,
 		QueryPlan:        automate.BrewDryRunPlan(sc.Runner, brew.Bin, sc.NeutralWorkDir(), upgradeEnv),
 		BrewExec: func(c context.Context, args, env []string) (string, int, bool) {
-			r := sc.RunMutation(c, runner.CmdSpec{Name: brew.Bin, Args: args, Env: env})
+			r := sc.RunMutation(c, runner.CmdSpec{Name: brew.Bin, Args: args, Env: env, OnLine: watch.line})
 			return r.Output, r.ExitCode, r.TimedOut
 		},
 		BatchBrewExec: func(c context.Context, args, env []string) (string, int, bool) {
@@ -521,7 +525,8 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 			count := countFinishedFormulae(names, func(done int, name string) {
 				sc.SetProgress(engine.Progress{Current: before + done, Total: tr.total, Label: "Upgrading formulae", Active: []string{name}})
 			})
-			r := sc.RunMutation(c, runner.CmdSpec{Name: brew.Bin, Args: args, Env: env, OnLine: count})
+			both := func(line string) { watch.line(line); count(line) }
+			r := sc.RunMutation(c, runner.CmdSpec{Name: brew.Bin, Args: args, Env: env, OnLine: both})
 			return r.Output, r.ExitCode, r.TimedOut
 		},
 		QueryStillOutdated: func(c context.Context) (map[string]bool, error) {
@@ -581,6 +586,11 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 			sc.Warn(o.ErrorTriage.Summary)
 			sc.AddFix(fallbackStr(o.ErrorTriage.FixHint, "brew upgrade --formula "+f.Name))
 		}
+	}
+	if ctx.Err() != nil {
+		recordStoppedFormulae(ctx, sc, brew, targets, res, watch, func(name string) {
+			finalizeFormulaUpgrade(sc, pkgByName[name], cat, graph, tr, false, "")
+		})
 	}
 }
 

@@ -487,14 +487,14 @@ func wrapTaskStarterWithHostCtx(
 
 func wrapFlushStarterWithHostCtx(
 	hostCtx context.Context,
-	fn func(context.Context) (*ui.TaskHandle, error),
-) func(context.Context) (*ui.TaskHandle, error) {
+	fn func(context.Context, []ui.CachedUpgradeTarget) (*ui.TaskHandle, error),
+) func(context.Context, []ui.CachedUpgradeTarget) (*ui.TaskHandle, error) {
 	if fn == nil || hostCtx == nil {
 		return fn
 	}
-	return func(callCtx context.Context) (*ui.TaskHandle, error) {
+	return func(callCtx context.Context, targets []ui.CachedUpgradeTarget) (*ui.TaskHandle, error) {
 		boundCtx, cancel := deriveBoundTaskContext(hostCtx, callCtx)
-		handle, err := fn(boundCtx)
+		handle, err := fn(boundCtx, targets)
 		if err != nil {
 			cancel()
 			return nil, err

@@ -37,18 +37,14 @@ type DeferredUpgradeExecResult struct {
 	Err     error
 }
 
-// CachedUpgradeTarget identifies one pre-fetched cached cask or formula for batch apply ([U]).
-type CachedUpgradeTarget struct {
-	AppName string
-	Name    string
-	Kind    string // "cask" | "formula"
-}
-
 // BatchCachedExecResult captures the outcome of batch-applying cached updates ([U]).
 type BatchCachedExecResult struct {
 	Upgraded []CachedUpgradeTarget
 	Failed   []string
 	Err      error
+	// Set when the user stopped the batch.
+	Unknown    []string // being upgraded at that moment
+	NotStarted []string
 }
 
 // MigrateExecResult captures the outcome of migrating a deprecated package to its replacement ([m]).
@@ -93,6 +89,7 @@ type ReportActions struct {
 	LoadHistory           func() []*state.RunRecord
 	RunDoctor             func() DoctorReport
 	PersistRun            func(rec *state.RunRecord)
+	RecordAction          func(rec *state.RunRecord) // save a change that belongs to no run
 	LoadSettings          func() AppSettings
 	SaveSettings          func(AppSettings) (string, error)
 	HasReleaseNotesTarget func(state.ReleaseNoteRequest) bool
@@ -101,6 +98,7 @@ type ReportActions struct {
 	LoadSnapshotDiff      func() (state.SnapshotDiff, bool)
 	PreloadedApps         []state.UnmanagedApp
 	ScheduleHint          string // optional background schedule summary for All-Clean banner
+	ConfigNotice          string // shown for a few seconds when the report opens
 	Standalone            bool   // true when opened via `macup report` / `macup last`
 	CanRelaunch           bool   // true when host loop can relaunch a fresh Live DAG / check / Step Picker
 }
@@ -128,10 +126,12 @@ const (
 	confirmBatchCached
 	confirmMigrate
 	confirmSnooze
+	confirmPolicy
 	confirmRollback
 	confirmPin
 	confirmRelaunch
 	confirmUnpin
+	confirmUpdateAll
 )
 
 type confirmState struct {
@@ -145,7 +145,11 @@ type confirmState struct {
 	adoptAltKey   string // "" | "u" | "f"
 	adoptAlt      adoptExecOpts
 	targets       []AdoptTarget
+	checkNote     bool // the session is a check: say the change is real
+	securityFix   bool // the rollback removes a security fix
+	olderRun      string
 	cachedTargets []CachedUpgradeTarget
+	reviewCur     int // selected row in the batch checklist
 	stepIDs       []string
 	altStepIDs    []string
 	trustTeamID   bool
@@ -157,6 +161,7 @@ type confirmState struct {
 	snoozeKey     string
 	snoozeLabel   string
 	snoozeVer     string
+	policyNow     state.AutoPolicy
 	rollbackRec   *state.RollbackRecord
 	cmdPreview    string
 	authBadge     string
@@ -202,6 +207,7 @@ func (m *ReportModel) markPackageResolved(kind, pkg, replacement string) {
 			}
 		}
 		step.DeferredCasks = kept
+		clearFailedPackageOnRecord(m.rec, step, matches, kind)
 		if kind == "formula" {
 			for vi := range step.FormulaVulns {
 				if matches(step.FormulaVulns[vi].Formula) {
@@ -234,6 +240,9 @@ func (m *ReportModel) recomputeUnresolved() {
 		m.digest.VerdictStatus = state.StatusWarn
 		m.digest.VerdictText = pluralStr(n, "action", "actions")
 		m.digest.VerdictPillText = strings.ToUpper(m.digest.VerdictText)
+	} else if m.digest.Incomplete {
+		m.digest.VerdictStatus, m.digest.VerdictText = state.StatusWarn, partialVerdict(m.rec)
+		m.digest.VerdictPillText = partialPill(m.digest.VerdictText)
 	} else {
 		m.digest.VerdictStatus = state.StatusOK
 		if m.rec.DryRun {
@@ -264,7 +273,7 @@ func (m *ReportModel) execRetryCmdWithTrust(stepIDs []string, trustTeamID bool) 
 		Kind:           TaskRetry,
 		Title:          title,
 		StepIDs:        append([]string(nil), stepIDs...),
-		DryRun:         m.rec != nil && m.rec.DryRun,
+		DryRun:         m.isDryRun(),
 		TrustTeamID:    trustTeamID,
 		TargetRunStart: m.activeTaskRunStart(),
 	})
@@ -274,15 +283,13 @@ func (m *ReportModel) openRelaunchConfirm() {
 	m.searching = false
 	m.searchIn.Blur()
 	prompt := "Run macup again?  [u] update all  [c] check (dry-run)  [i] pick steps  [Esc] cancel"
-	cur := 1 // Default to Dry-Run Check on live reports
 	if m.isDryRun() {
-		prompt = "Run macup now?  [u/Enter] update all  [c] re-check  [i] pick steps  [Esc] cancel"
-		cur = 0 // Default to Full Update on dry-run reports
+		prompt = "Run macup now?  [u] update all  [c] re-check  [i] pick steps  [Esc] cancel"
 	}
 	m.confirm = confirmState{
 		kind:       confirmRelaunch,
 		prompt:     prompt,
-		runMenuCur: cur,
+		runMenuCur: 1, // the highlighted choice is always the read-only one
 	}
 }
 
@@ -300,6 +307,15 @@ func relaunchModeForIndex(idx int) RelaunchMode {
 }
 
 func (m *ReportModel) requestRelaunch(mode RelaunchMode) tea.Cmd {
+	// Updating everything is the largest batch there is, so it asks for y first.
+	if mode == RelaunchUpdate && m.confirm.kind != confirmUpdateAll {
+		scope := "Runs every step."
+		if r := m.rec; r != nil && r.SelectedSteps < r.TotalSteps {
+			scope = fmt.Sprintf("Runs all %d steps. This run covered %d.", r.TotalSteps, r.SelectedSteps)
+		}
+		m.confirm = confirmState{kind: confirmUpdateAll, prompt: scope}
+		return nil
+	}
 	m.confirm = confirmState{}
 	m.relaunch = mode
 	m.quitting = true
@@ -339,6 +355,10 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if c.kind == confirmPolicy {
+		return m.handlePolicyKey(c, key)
+	}
+
 	// Floating Run Menu popover: ↑/↓ + Enter, direct [u]/[c]/[i], [Esc] cancel
 	if c.kind == confirmRelaunch {
 		switch key {
@@ -363,11 +383,25 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if c.reviewKey(key) {
+		m.confirm = c
+		return m, nil
+	}
+
 	switch key {
 	case "esc", "n", "N":
 		m.confirm = confirmState{}
 		return m, nil
 	case "y", "Y", "enter":
+		if key == "enter" && c.needsExplicitYes() {
+			return m, nil
+		}
+		if c.kind == confirmBatchCached && len(includedTargets(c.cachedTargets)) == 0 {
+			return m, nil
+		}
+		if c.kind == confirmUpdateAll {
+			return m, m.requestRelaunch(RelaunchUpdate)
+		}
 		m.confirm = confirmState{}
 		switch c.kind {
 		case confirmAdopt, confirmBatchAdopt:
@@ -380,10 +414,14 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			kind := fallbackStr(c.pkgKind, "cask")
 			lbl := fallbackStr(c.appName, c.cask)
+			target := CachedUpgradeTarget{AppName: c.appName, Name: c.cask, Kind: kind}
+			if len(c.cachedTargets) == 1 {
+				target.OldVer, target.NewVer = c.cachedTargets[0].OldVer, c.cachedTargets[0].NewVer
+			}
 			return m, m.startTask(TaskRequest{
 				Kind:           TaskUpgrade,
 				Title:          "Upgrade " + lbl,
-				CachedTargets:  []CachedUpgradeTarget{{AppName: c.appName, Name: c.cask, Kind: kind}},
+				CachedTargets:  []CachedUpgradeTarget{target},
 				PkgKind:        kind,
 				TargetRunStart: m.activeTaskRunStart(),
 			})
@@ -391,10 +429,11 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.actions.StartTask == nil {
 				return m, m.setToast("Batch cached upgrade unavailable in this mode", true)
 			}
+			targets := includedTargets(c.cachedTargets)
 			return m, m.startTask(TaskRequest{
 				Kind:           TaskUpgrade,
-				Title:          "Apply " + pluralStr(len(c.cachedTargets), "cached update", "cached updates"),
-				CachedTargets:  append([]CachedUpgradeTarget(nil), c.cachedTargets...),
+				Title:          "Apply " + pluralStr(len(targets), "cached update", "cached updates"),
+				CachedTargets:  targets,
 				TargetRunStart: m.activeTaskRunStart(),
 			})
 		case confirmMigrate:
@@ -711,6 +750,10 @@ func (m *ReportModel) reconcileTaskOutcome(req TaskRequest, out *TaskOutcome) te
 		}
 	}
 
+	// After the cases above: they redraw the viewed run before it gains rows.
+	if m.recordApplied(targetRec, appliedChanges(req, out)) {
+		persistTarget = true
+	}
 	if persistTarget && m.actions.PersistRun != nil && targetRec != nil {
 		m.actions.PersistRun(targetRec)
 	}
@@ -764,6 +807,7 @@ func patchRunRecordForRetry(rec *state.RunRecord, records []state.StepRecord) {
 			}
 		}
 	}
+	rec.PromoteFailedOperations()
 	switch {
 	case len(rec.Failures) > 0:
 		rec.Result = "failed"
@@ -794,6 +838,7 @@ func markPackageResolvedOnRecord(rec *state.RunRecord, kind, pkg string) {
 			}
 		}
 		step.DeferredCasks = kept
+		clearFailedPackageOnRecord(rec, step, matches, kind)
 		if kind == "formula" {
 			for vi := range step.FormulaVulns {
 				if matches(step.FormulaVulns[vi].Formula) {
@@ -864,4 +909,14 @@ func markCaskAdoptedOnRecord(rec *state.RunRecord, cask string) {
 			}
 		}
 	}
+}
+
+// promptState is the open dialog as it should be drawn in this session.
+func (m ReportModel) promptState() confirmState {
+	c := m.confirm
+	c.checkNote = m.isDryRun()
+	if !m.viewingLatest && m.rec != nil {
+		c.olderRun = m.rec.Start.Format("2 Jan 15:04")
+	}
+	return c
 }

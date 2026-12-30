@@ -361,7 +361,7 @@ func printStatusCard(cfg *config.Config, fl cliFlags, s *statusSnapshot) int {
 		Projection:  s.proj,
 		Refresh:     s.refresh,
 		Mode:        s.mode,
-		AgentActive: s.mode != "off",
+		AgentActive: s.mode != "off" && agentInstalled(),
 		NextRun:     s.nextStr,
 		Now:         s.now,
 	}, theme, w)
@@ -382,4 +382,11 @@ func printStatusCard(cfg *config.Config, fl cliFlags, s *statusSnapshot) int {
 // is verified to fix.
 func unverifiedAdvisoryNote(names []string) string {
 	return strings.Join(names, ", ") + " (upgrading is not verified to fix the advisory)"
+}
+
+// agentInstalled reports whether the background agent's plist exists, without
+// asking launchd: status has to stay instant.
+func agentInstalled() bool {
+	_, err := os.Stat(automate.PlistPath())
+	return err == nil
 }

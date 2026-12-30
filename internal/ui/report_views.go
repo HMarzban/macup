@@ -58,7 +58,7 @@ func (m ReportModel) View() string {
 		frame, _ = compositeModalWithHits(frame, fg, hits, w, totalH, m.theme.BackdropDeep, ascii)
 	} else if m.confirm.kind != confirmNone {
 		totalH := strings.Count(frame, "\n") + 1
-		fg, hits := RenderPromptModal(m.confirm, m.theme, w)
+		fg, hits := RenderPromptModal(m.promptState(), m.theme, w)
 		frame, _ = compositeModalWithHits(frame, fg, hits, w, totalH, m.theme.BackdropDeep, ascii)
 	}
 
@@ -81,17 +81,26 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 	ic := m.theme.Icons
 	ascii := m.theme.IsASCII()
 	var blocks []string
-	blocks = append(blocks, RenderKPIStripOnly(m.rec, m.digest, w, m.theme))
+	if m.digest.Stop != nil {
+		// What a stop left behind is the answer, so it goes where the tiles go.
+		blocks = append(blocks, renderStopCard(m.digest, w, m.theme))
+	} else if m.height < shortTerminalRows {
+		blocks = append(blocks, renderKPILine(m.rec, m.digest, w, m.theme))
+	} else {
+		blocks = append(blocks, RenderKPIStripOnly(m.rec, m.digest, w, m.theme))
+	}
 
 	allClean := !m.rec.DryRun && m.rec.SelectedSteps == m.rec.TotalSteps &&
 		m.digest.VerdictStatus == state.StatusOK && m.digest.TotalChanges == 0 && m.digest.SnoozedAttn == 0 &&
 		(len(m.digest.AllCurrent) > 0 || m.digest.HealthMap["Homebrew"] == "0 outdated")
 
 	// Compact 3-row Overview Autopilot Pulse (0 rows when off & manual; merged into All-Clean banner when spotless!).
+	pulse := ""
 	if !allClean {
-		if pulse := RenderAutopilotPulseStrip(m.rec, m.autopilotSnap, m.batchReadyCount(), w, m.theme); pulse != "" {
-			blocks = append(blocks, pulse)
-		}
+		pulse = RenderAutopilotPulseStrip(m.rec, m.autopilotSnap, m.batchReadyCount(), w, m.theme)
+	}
+	if pulse != "" && m.height >= shortTerminalRows {
+		blocks = append(blocks, pulse)
 	}
 
 	if attn := RenderAttentionCardEx(m.rec, m.digest, w, 2, 3, true, m.theme, m.actions.StartTask != nil); attn != "" {
@@ -113,6 +122,9 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 		}
 		if m.autopilotSnap != nil && (m.autopilotSnap.Installed || m.autopilotSnap.Mode != "off") {
 			apTxt := "autopilot " + m.autopilotSnap.Mode
+			if !m.autopilotSnap.Installed {
+				apTxt = "autopilot not set up"
+			}
 			if m.autopilotSnap.Paused {
 				apTxt = "autopilot paused"
 			}
@@ -136,7 +148,14 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 		blocks = append(blocks, RenderTitledCard("", "", []string{line}, w, 1, m.theme.BorderOK, m.theme.BorderOKC, m.theme))
 	}
 
+	if pulse != "" && m.height < shortTerminalRows {
+		blocks = append(blocks, pulse) // after the items, not above them
+	}
+
 	chgMeta := "0 applied"
+	if m.digest.Check != nil {
+		chgMeta = "[2]"
+	}
 	if m.digest.TotalChanges > 0 {
 		if m.theme.Mode == ModeColor {
 			chgMeta = m.theme.Dim.Render(pluralStr(m.digest.TotalChanges, "update", "updates")) + "  " + m.theme.Cyan.Render("[2]")
@@ -156,6 +175,11 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 			rLines := BuildHealthLines(m.digest, CardInnerWidth(w, m.theme), m.theme)
 			blocks = append(blocks, RenderTitledCard(IconPrefix(ic.KPIHealth, "System health"), hlMeta, rLines, w, 0, m.theme.Border, m.theme.BorderFg, m.theme))
 		}
+	} else if m.digest.Stop != nil {
+		if len(m.digest.HealthRows) > 0 {
+			rLines := BuildHealthLines(m.digest, CardInnerWidth(w, m.theme), m.theme)
+			blocks = append(blocks, RenderTitledCard(IconPrefix(ic.KPIHealth, "System health"), hlMeta, rLines, w, 0, m.theme.Border, m.theme.BorderFg, m.theme))
+		}
 	} else if w >= BPStandard && len(m.digest.HealthRows) > 0 {
 		leftW := (w - BentoGap) * 56 / 100
 		rightW := w - BentoGap - leftW
@@ -163,13 +187,13 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 		rLines := BuildHealthLines(m.digest, CardInnerWidth(rightW, m.theme), m.theme)
 		h := maxInt(len(lLines), len(rLines))
 		blocks = append(blocks, lipgloss.JoinHorizontal(lipgloss.Top,
-			RenderTitledCard(IconPrefix(ic.TabChanges, "What changed"), chgMeta, lLines, leftW, h, m.theme.Border, m.theme.BorderFg, m.theme),
+			RenderTitledCard(IconPrefix(ic.TabChanges, m.changesCardTitle()), chgMeta, lLines, leftW, h, m.theme.Border, m.theme.BorderFg, m.theme),
 			strings.Repeat(" ", BentoGap),
 			RenderTitledCard(IconPrefix(ic.KPIHealth, "System health"), hlMeta, rLines, rightW, h, m.theme.Border, m.theme.BorderFg, m.theme),
 		))
 	} else {
 		lLines := BuildWhatChangedLinesEx(m.rec, m.digest, CardInnerWidth(w, m.theme), false, 6, true, m.theme)
-		blocks = append(blocks, RenderTitledCard(IconPrefix(ic.TabChanges, "What changed"), chgMeta, lLines, w, 0, m.theme.Border, m.theme.BorderFg, m.theme))
+		blocks = append(blocks, RenderTitledCard(IconPrefix(ic.TabChanges, m.changesCardTitle()), chgMeta, lLines, w, 0, m.theme.Border, m.theme.BorderFg, m.theme))
 		if len(m.digest.HealthRows) > 0 {
 			rLines := BuildHealthLines(m.digest, CardInnerWidth(w, m.theme), m.theme)
 			blocks = append(blocks, RenderTitledCard(IconPrefix(ic.KPIHealth, "System health"), hlMeta, rLines, w, 0, m.theme.Border, m.theme.BorderFg, m.theme))
@@ -225,6 +249,46 @@ func (m ReportModel) changesListViewH(bodyH int) int {
 	return viewH
 }
 
+// changesZeroLines is the Changes tab of a run that applied nothing. Drawing
+// and scrolling both use it, so the list can be scrolled to its end.
+func (m ReportModel) changesZeroLines(w int) ([]string, string) {
+	ascii := m.theme.IsASCII()
+	ic := m.theme.Icons
+	iw := CardInnerWidth(w, m.theme)
+	lines := []string{m.theme.Dim.Render(emptyChangesText(m.rec.DryRun)), ""}
+	title := "Changes & Verified Versions"
+	if m.digest.Stop != nil {
+		lines = append(m.digest.Stop.lines(iw, m.theme), "")
+		title = "Stopped"
+	}
+	if m.digest.Check != nil {
+		lines = append(m.digest.Check.lines(iw, m.theme), "")
+		title = "Available updates"
+	}
+	if len(m.digest.AllCurrent) > 0 {
+		lines = append(lines, m.theme.LaneHdr.Render(IconPrefix(ic.Shield, "VERIFIED CURRENT VERSIONS")))
+		cols := changesZeroCols(w)
+		colW := (iw - 2*(cols-1)) / cols
+		nameW := colW * 58 / 100
+		if nameW < 14 {
+			nameW = 14
+		}
+		verW := maxInt(8, colW-nameW-2)
+		for i := 0; i < len(m.digest.AllCurrent); i += cols {
+			var rowParts []string
+			for c := 0; c < cols && i+c < len(m.digest.AllCurrent); c++ {
+				cur := m.digest.AllCurrent[i+c]
+				cleanName := SanitizeText(cur.Name, ascii)
+				cell := m.theme.Bold.Render(PadRightRunes(IconPrefix(ic.Group(cleanName), cleanName), nameW, ascii)) +
+					"  " + m.theme.Dim.Render(PadRightRunes(SanitizeText(cur.Version, ascii), verW, ascii))
+				rowParts = append(rowParts, PadRightStyled(cell, colW))
+			}
+			lines = append(lines, strings.Join(rowParts, "  "))
+		}
+	}
+	return lines, title
+}
+
 func (m ReportModel) renderChangesTab(w, bodyH int) string {
 	ascii := m.theme.IsASCII()
 	ic := m.theme.Icons
@@ -232,31 +296,17 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 	viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
 
 	if m.digest.TotalChanges == 0 {
-		lines := []string{m.theme.Dim.Render(emptyChangesText(m.rec.DryRun)), ""}
-		if len(m.digest.AllCurrent) > 0 {
-			lines = append(lines, m.theme.LaneHdr.Render(IconPrefix(ic.Shield, "VERIFIED CURRENT VERSIONS")))
-			cols := changesZeroCols(w)
-			colW := (iw - 2*(cols-1)) / cols
-			nameW := colW * 58 / 100
-			if nameW < 14 {
-				nameW = 14
-			}
-			verW := maxInt(8, colW-nameW-2)
-			for i := 0; i < len(m.digest.AllCurrent); i += cols {
-				var rowParts []string
-				for c := 0; c < cols && i+c < len(m.digest.AllCurrent); c++ {
-					cur := m.digest.AllCurrent[i+c]
-					cleanName := SanitizeText(cur.Name, ascii)
-					cell := m.theme.Bold.Render(PadRightRunes(IconPrefix(ic.Group(cleanName), cleanName), nameW, ascii)) +
-						"  " + m.theme.Dim.Render(PadRightRunes(SanitizeText(cur.Version, ascii), verW, ascii))
-					rowParts = append(rowParts, PadRightStyled(cell, colW))
-				}
-				lines = append(lines, strings.Join(rowParts, "  "))
-			}
-		}
+		lines, title := m.changesZeroLines(w)
 		scroll := clampScroll(m.chgScroll, len(lines), viewH)
-		meta := prependScrollRange(fmt.Sprintf("0 updates · %d verified", len(m.digest.AllCurrent)), scroll, viewH, len(lines), m.theme)
-		card := RenderTitledCard(IconPrefix(ic.TabChanges, "Changes & Verified Versions"), meta, slicePlain(lines, scroll, viewH), w, viewH, m.theme.Border, m.theme.BorderFg, m.theme)
+		meta := fmt.Sprintf("0 updates · %d verified", len(m.digest.AllCurrent))
+		if m.digest.Check != nil {
+			meta = fmt.Sprintf("%d available · nothing changed", m.digest.Check.total)
+		}
+		if m.digest.Stop != nil {
+			meta = "run was stopped"
+		}
+		meta = prependScrollRange(meta, scroll, viewH, len(lines), m.theme)
+		card := RenderTitledCard(IconPrefix(ic.TabChanges, title), meta, slicePlain(lines, scroll, viewH), w, viewH, m.theme.Border, m.theme.BorderFg, m.theme)
 		return padToHeight(card, bodyH)
 	}
 
@@ -434,7 +484,11 @@ func (m ReportModel) renderChangesInspector(iw int) string {
 		}
 		parts = append(parts, "Policy: "+pol)
 		if m.actions.LoadRollbacks != nil {
-			parts = append(parts, "Rollback: available")
+			state := "Rollback: no snapshot"
+			if m.hasSnapshot(k, r.change.Name) {
+				state = "Rollback: available"
+			}
+			parts = append(parts, state)
 		}
 	} else if r.group != "" {
 		parts = append(parts, "Group: "+r.group)

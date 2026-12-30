@@ -171,15 +171,15 @@ func TestV63SecurityMergeQueueOrderingAndUnifiedSeverityLadder(t *testing.T) {
 	}
 
 	// Verify exact priority ordering:
-	// [0] team-id! (secFails) -> [1] macOS KEV (kevItems) -> [2] ordinary fail -> [3..4] curl/jq CVEs -> [5] raycast deferred
+	// [0] macOS KEV (exploited) -> [1] team-id! (secFails) -> [2] ordinary fail -> [3..4] curl/jq CVEs -> [5] raycast deferred
 	if len(d.AttentionItems) != 6 {
 		t.Fatalf("expected 6 attention items, got %d: %+v", len(d.AttentionItems), d.AttentionItems)
 	}
-	if !d.AttentionItems[0].TeamIDMismatch {
-		t.Fatalf("item[0] should be team-id!, got %+v", d.AttentionItems[0])
+	if !d.AttentionItems[0].HasKEV {
+		t.Fatalf("item[0] should be KEV, got %+v", d.AttentionItems[0])
 	}
-	if !d.AttentionItems[1].HasKEV {
-		t.Fatalf("item[1] should be KEV, got %+v", d.AttentionItems[1])
+	if !d.AttentionItems[1].TeamIDMismatch {
+		t.Fatalf("item[1] should be team-id!, got %+v", d.AttentionItems[1])
 	}
 	if d.AttentionItems[2].Kind != AttnFail || d.AttentionItems[2].TeamIDMismatch {
 		t.Fatalf("item[2] should be ordinary fail, got %+v", d.AttentionItems[2])
@@ -193,11 +193,11 @@ func TestV63SecurityMergeQueueOrderingAndUnifiedSeverityLadder(t *testing.T) {
 
 	// Verify Unified Severity Ladder tags & strict <= 1 pill/row!
 	m := NewReportModel(rec, NewTheme(ModeColor), 120, 32, ReportActions{})
-	if got := ansi.Strip(m.attentionRowTag(d.AttentionItems[0])); !strings.Contains(got, "team-id!") {
-		t.Fatalf("tag[0] = %q, want team-id!", got)
+	if got := ansi.Strip(m.attentionRowTag(d.AttentionItems[0])); !strings.Contains(got, "KEV") {
+		t.Fatalf("tag[0] = %q, want KEV", got)
 	}
-	if got := ansi.Strip(m.attentionRowTag(d.AttentionItems[1])); !strings.Contains(got, "KEV") {
-		t.Fatalf("tag[1] = %q, want KEV", got)
+	if got := ansi.Strip(m.attentionRowTag(d.AttentionItems[1])); !strings.Contains(got, "team-id!") {
+		t.Fatalf("tag[1] = %q, want team-id!", got)
 	}
 	if got := ansi.Strip(m.attentionRowTag(curlItem)); !strings.Contains(got, "CVE") || strings.Contains(got, "cached") {
 		t.Fatalf("CVE must beat cached with <=1 pill; got %q", got)

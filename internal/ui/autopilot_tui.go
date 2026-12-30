@@ -48,11 +48,14 @@ type AutopilotSnapshot struct {
 
 // AutopilotActions injects executable control callbacks from cmd/macup into AutopilotModel.
 type AutopilotActions struct {
-	Refresh        func() AutopilotSnapshot
-	SetMode        func(mode string) (string, error)
-	TogglePause    func(pause bool) (string, error)
-	RunNow         func() (string, error)
-	StartFlushTask func(ctx context.Context) (*TaskHandle, error)
+	Refresh     func() AutopilotSnapshot
+	SetMode     func(mode string) (string, error)
+	TogglePause func(pause bool) (string, error)
+	RunNow      func() (string, error)
+	// FlushCandidates lists the downloaded updates to confirm; StartFlushTask
+	// applies only the ones the user kept.
+	FlushCandidates func() []CachedUpgradeTarget
+	StartFlushTask  func(ctx context.Context, targets []CachedUpgradeTarget) (*TaskHandle, error)
 }
 
 // AutopilotIntent signals overlay transitions requested by AutopilotModel inside ReportModel.
@@ -84,6 +87,13 @@ type AutopilotModel struct {
 	brandTap   brandTapTracker
 	taskModal  *taskModalState
 	taskSeq    int
+	review     confirmState // open batch dialog, kind confirmNone when closed
+	flushable  bool         // downloaded updates are waiting
+	// checkSession marks an overlay opened from a check report.
+	checkSession bool
+
+	modeCursor  string // highlighted mode, "" when on the current one
+	confirmMode string // mode waiting for y
 }
 
 // NewAutopilotModel constructs the interactive Autopilot Control Plane.
@@ -100,6 +110,7 @@ func NewAutopilotModel(snap AutopilotSnapshot, theme Theme, standalone bool, act
 		standalone: standalone,
 		width:      118,
 		height:     36,
+		flushable:  standalone && hasFlushCandidates(actions),
 	}
 }
 
@@ -129,7 +140,12 @@ func (a *AutopilotModel) refresh() {
 			next.Mode = config.NormalizeScheduleMode(next.Mode)
 		}
 		a.snap = next
+		a.flushable = a.standalone && hasFlushCandidates(a.actions)
 	}
+}
+
+func hasFlushCandidates(actions AutopilotActions) bool {
+	return actions.StartFlushTask != nil && actions.FlushCandidates != nil && len(actions.FlushCandidates()) > 0
 }
 
 func (a *AutopilotModel) applyMode(target string) {
@@ -156,11 +172,6 @@ func (a *AutopilotModel) applyMode(target string) {
 	}
 	a.snap.Mode = target
 	a.setStatus("Autopilot mode set to "+target, false)
-}
-
-func (a *AutopilotModel) cycleMode(dir int) {
-	next := cycleSlice(autopilotModes, a.snap.Mode, dir)
-	a.applyMode(next)
 }
 
 func (a *AutopilotModel) togglePause() {
@@ -193,24 +204,16 @@ func (a *AutopilotModel) togglePause() {
 
 // HandleKey processes keys in both standalone and overlay modes.
 func (a *AutopilotModel) HandleKey(msg tea.KeyMsg) (AutopilotIntent, string) {
+	before := a.statusMsg
+	if a.handleModeKey(msg.String()) {
+		if a.statusMsg == before {
+			return AutopilotNone, ""
+		}
+		return AutopilotNone, a.statusMsg
+	}
 	switch msg.String() {
 	case "esc", "q", "ctrl+c":
 		return AutopilotClose, ""
-	case "m", "right", "l":
-		a.cycleMode(1)
-		return AutopilotNone, a.statusMsg
-	case "left", "h":
-		a.cycleMode(-1)
-		return AutopilotNone, a.statusMsg
-	case "1":
-		a.applyMode("off")
-		return AutopilotNone, a.statusMsg
-	case "2":
-		a.applyMode("prefetch")
-		return AutopilotNone, a.statusMsg
-	case "3":
-		a.applyMode("smart-apply")
-		return AutopilotNone, a.statusMsg
 	case "p", " ":
 		a.togglePause()
 		return AutopilotNone, a.statusMsg
@@ -266,7 +269,7 @@ func (a *AutopilotModel) HandleMouse(x, y, bodyTopY, w, bodyH int) (AutopilotInt
 		for _, mName := range autopilotModes {
 			segW := lipgloss.Width(a.theme.RenderPill(mName, a.theme.PillTag))
 			if innerX >= pos && innerX < pos+segW {
-				a.applyMode(mName)
+				a.chooseMode(mName)
 				return AutopilotNone, a.statusMsg
 			}
 			pos += segW + 1
@@ -275,12 +278,42 @@ func (a *AutopilotModel) HandleMouse(x, y, bodyTopY, w, bodyH int) (AutopilotInt
 	return AutopilotNone, ""
 }
 
-func (a *AutopilotModel) startFlushTask() tea.Cmd {
+// openReview asks before applying: the same dialog and rules as the report.
+func (a *AutopilotModel) openReview() {
+	var targets []CachedUpgradeTarget
+	if a.actions.StartFlushTask != nil && a.actions.FlushCandidates != nil {
+		targets = a.actions.FlushCandidates()
+	}
+	if len(targets) == 0 {
+		a.setStatus("No cached updates ready to apply", false)
+		return
+	}
+	a.review = confirmState{kind: confirmBatchCached, cachedTargets: targets}
+}
+
+func (a AutopilotModel) handleReviewKey(key string) (tea.Model, tea.Cmd) {
+	switch {
+	case a.review.reviewKey(key):
+	case key == "esc" || key == "n" || key == "N" || key == "q":
+		a.review = confirmState{}
+	case key == "y" || key == "Y":
+		if targets := includedTargets(a.review.cachedTargets); len(targets) > 0 {
+			a.review = confirmState{}
+			return a, a.startFlushTask(targets)
+		}
+	case key == "ctrl+c":
+		a.quitting = true
+		return a, tea.Quit
+	}
+	return a, nil
+}
+
+func (a *AutopilotModel) startFlushTask(targets []CachedUpgradeTarget) tea.Cmd {
 	if a.actions.StartFlushTask == nil {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	handle, err := a.actions.StartFlushTask(ctx)
+	handle, err := a.actions.StartFlushTask(ctx, targets)
 	if err != nil || handle == nil {
 		cancel()
 		msg := "Failed to apply cached updates"
@@ -292,8 +325,9 @@ func (a *AutopilotModel) startFlushTask() tea.Cmd {
 	}
 	a.taskSeq++
 	req := TaskRequest{
-		Kind:  TaskUpgrade,
-		Title: "Apply Cached Updates",
+		Kind:          TaskUpgrade,
+		Title:         "Apply Cached Updates",
+		CachedTargets: targets,
 	}
 	a.taskModal = newTaskModalState(a.taskSeq, req, handle, cancel)
 	return tea.Batch(
@@ -316,12 +350,14 @@ func (a AutopilotModel) applyAutopilotTaskAction(act taskModalAction, arg string
 		}
 		return a, nil
 	case taskActionRetry:
+		var targets []CachedUpgradeTarget
 		if a.taskModal != nil {
+			targets = a.taskModal.req.CachedTargets
 			a.taskModal.clearSecrets()
 			a.taskModal.releaseCtx()
 			a.taskModal = nil
 		}
-		return a, a.startFlushTask()
+		return a, a.startFlushTask(targets)
 	case taskActionCopyError:
 		return a, copyToClipboardCmd(arg, "✔ Copied error details to clipboard")
 	default:
@@ -438,16 +474,16 @@ func (a AutopilotModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return a, nil
 		}
+		if a.review.kind != confirmNone {
+			return a.handleReviewKey(msg.String())
+		}
 		intent, _ := a.HandleKey(msg)
 		switch intent {
 		case AutopilotClose:
 			a.quitting = true
 			return a, tea.Quit
 		case AutopilotFlushCached:
-			if a.actions.StartFlushTask != nil {
-				return a, a.startFlushTask()
-			}
-			a.setStatus("No cached updates ready to apply", false)
+			a.openReview()
 		}
 	}
 	return a, nil
@@ -467,7 +503,7 @@ func autopilotModeDesc(mode string) string {
 	case "smart-apply":
 		return "Auto-applies low-risk CLI & stages pure-.app casks (5m after quit)."
 	default:
-		return "Zero-mutation pre-warm — caches updates for ~8s interactive runs."
+		return "Downloads updates ahead of time. Installs nothing."
 	}
 }
 
@@ -505,16 +541,23 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 	var modeSegs []string
 	for _, mName := range autopilotModes {
 		active := strings.EqualFold(a.snap.Mode, mName)
+		cursor := a.modeCursor == mName || a.confirmMode == mName
 		if t.Mode == ModeColor {
-			if active {
+			switch {
+			case cursor:
+				modeSegs = append(modeSegs, t.RenderPill(mName, t.PillInfo.Underline(true)))
+			case active:
 				modeSegs = append(modeSegs, t.RenderPill(mName, t.PillAction))
-			} else {
+			default:
 				modeSegs = append(modeSegs, t.RenderPill(mName, t.PillTag))
 			}
 		} else {
-			if active {
+			switch {
+			case cursor:
+				modeSegs = append(modeSegs, ">"+mName+"<")
+			case active:
 				modeSegs = append(modeSegs, "["+strings.ToUpper(mName)+"]")
-			} else {
+			default:
 				modeSegs = append(modeSegs, " "+mName+" ")
 			}
 		}
@@ -527,7 +570,13 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 	}
 	lines = append(lines, FitLineLeftRight(strings.Join(modeSegs, " "), statusPill, iw))
 	modeDescIdx := len(lines)
-	lines = append(lines, t.Dim.Render(ClipRunes(SanitizeText(autopilotModeDesc(a.snap.Mode), ascii), iw, ascii)))
+	if help, asking := a.modeHelpLine(); asking {
+		for _, l := range wrapText(help, iw, ascii) {
+			lines = append(lines, t.YellowB.Render(l))
+		}
+	} else {
+		lines = append(lines, t.Dim.Render(ClipRunes(SanitizeText(help, ascii), iw, ascii)))
+	}
 
 	// Cadence & schedule telemetry line (fit cleanly within iw with zero mid-word clipping on 78-col)
 	var schedBits []string
@@ -625,8 +674,8 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 	lines = append(lines, RenderHairline(t, iw))
 	stagedHdr := IconPrefix(ic.Cached, "STAGED QUEUE & RULES")
 	stagedRight := t.Subtle.Render(fmt.Sprintf("%d staged", len(a.snap.Staged)))
-	if len(a.snap.Staged) >= 2 && t.Mode == ModeColor && (!a.standalone || a.actions.StartFlushTask != nil) {
-		stagedRight = t.RenderKeyHint("U", fmt.Sprintf("apply %d", len(a.snap.Staged)), true)
+	if len(a.snap.Staged) >= 2 && t.Mode == ModeColor && (!a.standalone || a.flushable) {
+		stagedRight = t.RenderKeyHint("U", "apply", true)
 	}
 	lines = append(lines, FitLineLeftRight(t.LaneHdr.Render(stagedHdr), stagedRight, iw))
 
@@ -698,6 +747,9 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 	// On compact viewports (80x24 -> bodyH <= 16), drop non-essential dividers and secondary
 	// copy before RenderTitledCard so the Rollback scope note and bottom border never clip.
 	if bodyH <= 16 {
+		if a.modeCursor != "" || a.confirmMode != "" {
+			modeDescIdx = -1 // the question or the Enter hint must stay
+		}
 		maxBody := maxInt(1, bodyH-CardChromeRows(t))
 		dropAt := func(idx int) {
 			if idx < 0 || idx >= len(lines) || len(lines) <= maxBody {
@@ -777,6 +829,9 @@ func (a AutopilotModel) View() string {
 		pauseLbl = "resume"
 	}
 	hints := []string{kha("m/←→", "mode")}
+	if a.modeCursor != "" {
+		hints = append(hints, kha("Enter", "apply"))
+	}
 	if config.NormalizeScheduleMode(a.snap.Mode) != "off" {
 		hints = append(hints, kh("p", pauseLbl))
 		if a.actions.RunNow != nil {
@@ -784,12 +839,19 @@ func (a AutopilotModel) View() string {
 		}
 	}
 	hints = append(hints, kh("g", "guards"))
-	if len(a.snap.Staged) > 0 && a.actions.StartFlushTask != nil {
+	if a.flushable {
 		hints = append(hints, kha("U", "apply"))
 	}
 	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
 	foot := RenderShellFooter(t, left, right, w)
 	frame := top + "\n" + RenderRule(t, w) + "\n\n" + body + "\n\n" + foot
+	if a.taskModal == nil && a.review.kind != confirmNone {
+		totalH := max(strings.Count(frame, "\n")+1, a.height-2)
+		review := a.review
+		review.checkNote = a.checkSession
+		fg, hits := RenderPromptModal(review, t, w)
+		frame, _ = compositeModalWithHits(frame, fg, hits, w, totalH, t.BackdropDeep, t.IsASCII())
+	}
 	if a.taskModal != nil {
 		totalH := strings.Count(frame, "\n") + 1
 		fg, hits := RenderTaskModal(a.taskModal, t, w, totalH)

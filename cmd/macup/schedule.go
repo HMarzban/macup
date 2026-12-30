@@ -364,7 +364,9 @@ func buildAutopilotSnapshot(ctx context.Context, cfg *config.Config, store *stat
 	var staged []state.StagedCask
 	if ds != nil {
 		for _, sc := range ds.StagedCasks {
-			staged = append(staged, sc)
+			if !goneSince(pending, "cask", sc.Token, sc.StagedAt) {
+				staged = append(staged, sc)
+			}
 		}
 		sort.Slice(staged, func(i, j int) bool { return staged[i].Token < staged[j].Token })
 	}

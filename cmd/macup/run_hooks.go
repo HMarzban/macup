@@ -51,6 +51,20 @@ func preRunFailureRecord(ctx context.Context, start time.Time, totalSteps int, e
 	return rec
 }
 
+// markSkippedWrapUp records what a stopped run would otherwise have done at the
+// end, so the report can say it did not happen.
+func markSkippedWrapUp(cfg *config.Config, rec *state.RunRecord) {
+	if rec.Result != "interrupted" {
+		return
+	}
+	if cfg.AutoSnapshot && rec.SelectedSteps == rec.TotalSteps {
+		rec.NotRun = append(rec.NotRun, "snapshot")
+	}
+	if strings.TrimSpace(cfg.Hooks.PostRun) != "" {
+		rec.NotRun = append(rec.NotRun, "post_run hook")
+	}
+}
+
 func runPostHooks(ctx context.Context, cfg *config.Config, r runner.Runner, rec *state.RunRecord) {
 	if rec == nil {
 		return

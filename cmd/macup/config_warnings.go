@@ -34,6 +34,23 @@ func printConfigWarnings(w io.Writer, cfg *config.Config) {
 	}
 }
 
+// configNotice is shown when a report opens, because the warnings printed
+// before the full-screen view are hidden by it.
+func configNotice(cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	n := len(configWarnings(cfg))
+	if n == 0 {
+		return ""
+	}
+	verb := "has"
+	if n > 1 {
+		verb = "have"
+	}
+	return fmt.Sprintf("config.toml: %s %s no effect. Press D for details.", settingsCount(n), verb)
+}
+
 // configDoctorCheck reports whether config.toml parses and takes effect.
 func configDoctorCheck(cfg *config.Config) ui.DoctorCheck {
 	check := ui.DoctorCheck{Name: "Config (config.toml)", Status: state.StatusOK}

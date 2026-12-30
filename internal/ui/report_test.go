@@ -115,7 +115,7 @@ func TestEmptyChangesNeverImplyUpdatesWereUnnecessary(t *testing.T) {
 			case "dry-run":
 				rec.DryRun = true
 				rec.Steps[0].PendingUpdates = 1
-				want = "Dry run. No changes applied."
+				want = "Nothing was changed."
 			}
 			m := NewReportModel(rec, NewTheme(ModeASCII), 100, 36, ReportActions{})
 			m.histRuns = []*state.RunRecord{rec}

@@ -510,6 +510,27 @@ func (m PickerModel) activePresetName() string {
 	return ""
 }
 
+// skippedSudoNote names what the no-sudo preset left out. Homebrew upgrade is
+// one step for formulae and apps, so leaving it out also skips formulae.
+func (m PickerModel) skippedSudoNote(w int) string {
+	if m.activePresetName() != "Fast no-sudo" {
+		return ""
+	}
+	var names []string
+	note := ""
+	for _, st := range m.steps {
+		if st.NeedsSudo {
+			names = append(names, st.ShortName)
+		}
+		if st.ID == "brew-upgrade" && st.NeedsSudo {
+			note = "Formulae are not upgraded. "
+		}
+	}
+	note += "Skipped, may need a password: " + strings.Join(names, ", ")
+	ascii := m.theme.IsASCII()
+	return m.theme.Yellow.Render(ClipRunes(SanitizeText(note, ascii), w, ascii))
+}
+
 func (m *PickerModel) syncScroll() {
 	bodyH := m.height - 8
 	if bodyH < 8 {
@@ -819,7 +840,7 @@ func (m PickerModel) View() string {
 			}
 			if sudoN > 0 {
 				subBits = append(subBits, m.theme.Green.Render(IconPrefix(ic.TouchID, "Touch ID/sudo")))
-			} else if selN > 0 {
+			} else if selN > 0 && m.activePresetName() != "Fast no-sudo" {
 				subBits = append(subBits, m.theme.Green.Render("no sudo"))
 			}
 			if preset := m.activePresetName(); preset != "" {
@@ -847,7 +868,7 @@ func (m PickerModel) View() string {
 		runPill = m.theme.RenderPill(fmt.Sprintf("Enter  %s %d %s", verb, selN, pluralWord(selN, "Step", "Steps")), m.theme.PillOK)
 	}
 	b.WriteString(FitLineLeftRight(leftSub, runPill, w))
-	b.WriteString("\n" + RenderRule(m.theme, w) + "\n\n")
+	b.WriteString("\n" + RenderRule(m.theme, w) + "\n" + m.skippedSudoNote(w) + "\n")
 
 	bodyH := m.height - 8
 	if bodyH < 8 {
@@ -874,11 +895,14 @@ func (m PickerModel) View() string {
 			kh("↑/↓", "move"), kh("←/→", "lane"), kh("Space", "toggle"),
 			kh("/", "filter"),
 			kh(fmt.Sprintf("1–%d", max1(laneMax)), "lane"),
-			kh("f", "no-sudo"), kh("b/t", "brew/tools"), kh("a/n", "all/none"), kh("q", "cancel"),
+			kh("f", "no-sudo"), kh("b/t", "brew/tools"), kh("a/n", "all/none"),
 		)
 	}
-	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
-	b.WriteString(RenderShellFooter(m.theme, left, right, w))
+	quit := ""
+	if !m.searching {
+		quit = kh("q", "cancel")
+	}
+	b.WriteString(renderHintFooter(m.theme, hints, quit, []string{right}, w))
 	return ShellMargin(b.String(), m.width)
 }
 

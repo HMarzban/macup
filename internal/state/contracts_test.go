@@ -142,8 +142,8 @@ func TestRuleSetLifecycleAndPersistence(t *testing.T) {
 	if loaded.IsSnoozed(kNode, "26.1.0", now) {
 		t.Fatal("expected version snooze to lift when version changes")
 	}
-	if loaded.PolicyFor(kNode) != PolicyManualOnly || NextPolicy(PolicyDefault) != PolicyAlwaysAuto || NextPolicy(PolicyAlwaysAuto) != PolicyManualOnly || NextPolicy(PolicyManualOnly) != PolicyDefault {
-		t.Fatal("policy roundtrip or NextPolicy cycle mismatch")
+	if loaded.PolicyFor(kNode) != PolicyManualOnly {
+		t.Fatal("policy roundtrip mismatch")
 	}
 	sn, autoC, manC := loaded.ActiveCounts(now)
 	if sn != 2 || autoC != 1 || manC != 1 {

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -20,6 +22,39 @@ const rollbackScopeHint = "Offline rollback covers Homebrew formulae and eligibl
 
 // Formula snapshots are Homebrew's own old kegs, so the 7 days are not guaranteed.
 const rollbackLimitHint = "A formula snapshot is lost if brew cleanup or a later upgrade removes the old version."
+
+// markUnavailableSnapshots returns copies of records with those that can no
+// longer be restored marked, and why. Nothing is saved.
+func markUnavailableSnapshots(prefix string, records []*state.RollbackRecord) ([]*state.RollbackRecord, map[string]string) {
+	reasons := map[string]string{}
+	shown := slices.Clone(records)
+	for i, rec := range shown {
+		if reason := automate.SnapshotUnavailableReason(prefix, rec); reason != "" {
+			reasons[rec.ID] = reason
+			marked := *rec
+			marked.Status = "unavailable"
+			shown[i] = &marked
+		}
+	}
+	return shown, reasons
+}
+
+// confirmRollbackLast asks before rollback --last restores a package. Only an
+// explicit yes counts.
+func confirmRollbackLast(rec *state.RollbackRecord, pin bool, in io.Reader, out io.Writer) bool {
+	note := ""
+	switch {
+	case rec.Kind == "formula" && pin:
+		note = " It will be pinned."
+	case rec.Kind == "cask":
+		note = " This version of the update will then be skipped."
+	}
+	_, _ = fmt.Fprintf(out, "Restore %s %s -> %s?%s [y/N] ", state.SanitizeSingleLine(rec.Name),
+		state.SanitizeSingleLine(rec.NewVer), state.SanitizeSingleLine(rec.OldVer), note)
+	answer, _ := bufio.NewReader(in).ReadString('\n')
+	answer = strings.ToLower(strings.TrimSpace(answer))
+	return answer == "y" || answer == "yes"
+}
 
 // Clearing quarantine must not race a scheduled run that checkpoints its own map.
 func clearQuarantine(store *state.Store, keys ...string) (bool, error) {
@@ -175,16 +210,7 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 		if brew != nil {
 			prefix = brew.Prefix
 		}
-		unavailable := map[string]string{}
-		shown := slices.Clone(records)
-		for i, rec := range shown {
-			if reason := automate.SnapshotUnavailableReason(prefix, rec); reason != "" {
-				unavailable[rec.ID] = reason
-				marked := *rec
-				marked.Status = "unavailable"
-				shown[i] = &marked
-			}
-		}
+		shown, unavailable := markUnavailableSnapshots(prefix, records)
 		if fl.jsonOut {
 			return printJSON(map[string]any{
 				"snapshots":   records,
@@ -257,6 +283,13 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 	if brew == nil {
 		fmt.Fprintln(os.Stderr, "macup rollback: Homebrew not found")
 		return 1
+	}
+
+	// --last picks the package for you, so say which one before restoring it.
+	// Scripts keep working: nothing is asked without a terminal.
+	if lastMode && !fl.yes && !fl.jsonOut && isInteractiveTTYFn() && !confirmRollbackLast(target, !noPin, os.Stdin, os.Stdout) {
+		fmt.Println("Nothing was changed.")
+		return 0
 	}
 
 	tx := newCLITxManager(cfg, store, r, nil, brew, nil, false)

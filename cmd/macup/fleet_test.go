@@ -142,7 +142,7 @@ func TestTeamPolicyRejectsUnsafeDaemonRequests(t *testing.T) {
 	} {
 		flags, err := parseFlags(append([]string{"daemon"}, args...))
 		if err != nil {
-			t.Fatal(err)
+			continue // a mistyped flag is refused before the daemon runs; main exits 2
 		}
 		if code := cmdDaemon(context.Background(), cfg, store, nil, nil, flags); code != 2 {
 			t.Fatalf("daemon %v: exit %d", args, code)

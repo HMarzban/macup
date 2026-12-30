@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
 	"strings"
 	"time"
 
@@ -200,66 +199,9 @@ func buildAutopilotActions(ctx context.Context, cfg *config.Config, store *state
 			}
 			return "Triggered background Autopilot pass", nil
 		},
-		StartFlushTask: startAutopilotFlushTask(ctx, cfg, store, r, brew, sudoMgr, themeOpt...),
+		FlushCandidates: func() []ui.CachedUpgradeTarget { return collectCachedTargetsFromStore(store, brew) },
+		StartFlushTask:  startAutopilotFlushTask(ctx, cfg, store, r, brew, sudoMgr, themeOpt...),
 	}
-}
-
-func collectCachedTargetsFromStore(store *state.Store, brew *providers.BrewEnv) []ui.CachedUpgradeTarget {
-	if store == nil {
-		return nil
-	}
-	var cat *providers.Brew7Catalog
-	byKey := make(map[string]ui.CachedUpgradeTarget)
-	add := func(kind, name, app string) {
-		k := strings.ToLower(strings.TrimSpace(kind))
-		if k != "formula" && k != "cask" {
-			return
-		}
-		n := strings.TrimSpace(name)
-		if n == "" {
-			return
-		}
-		if k == "cask" && app == "" && brew != nil {
-			if cat == nil {
-				cat = providers.LoadBrew7Catalog()
-			}
-			app = strings.TrimSuffix(providers.FirstCaskAppName(cat, brew, n), ".app")
-		}
-		key := k + ":" + strings.ToLower(n)
-		cur, exists := byKey[key]
-		if !exists {
-			byKey[key] = ui.CachedUpgradeTarget{Kind: k, Name: n, AppName: app}
-		} else if cur.AppName == "" && app != "" {
-			cur.AppName = app
-			byKey[key] = cur
-		}
-	}
-	if plan, _ := store.LoadPlan(); plan != nil && len(plan.Fetched) > 0 {
-		for rawKey, ok := range plan.Fetched {
-			if !ok {
-				continue
-			}
-			kind, name, found := strings.Cut(rawKey, ":")
-			if found {
-				add(kind, name, "")
-			}
-		}
-	}
-	if ds, _ := store.LoadDaemonState(); ds != nil {
-		for _, sc := range ds.StagedCasks {
-			add("cask", sc.Token, automate.TrimAppSuffix(sc.AppName))
-		}
-	}
-	keys := make([]string, 0, len(byKey))
-	for k := range byKey {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	out := make([]ui.CachedUpgradeTarget, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, byKey[k])
-	}
-	return out
 }
 
 func renderExplainPolicyCard(decisions []automate.PolicyDecision, cfg *config.Config, theme ui.Theme, w int) string {

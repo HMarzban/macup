@@ -556,7 +556,10 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 				sudoMgr.StartKeepalive(runCtx)
 			} else {
 				lockGuard.releaseActive()
-				_ = runLiveInTUIAuth(runCtx, h.tuiClosed, sudoMgr, "Administrator access for macOS / cask updates", authEvents, authRespCh)
+				granted := runLiveInTUIAuth(runCtx, h.tuiClosed, sudoMgr, "Administrator access for macOS / cask updates", authEvents, authRespCh)
+				if !granted && runCtx.Err() == nil && !isClosed(h.tuiClosed) {
+					sudoMgr.MarkDeclined()
+				}
 				if runCtx.Err() != nil || isClosed(h.tuiClosed) {
 					close(events)
 					if !isClosed(h.tuiClosed) {
@@ -671,6 +674,9 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 			captureRunSnapshot(runStore, rec, runCfg, h.brew, neutralDir, h.opts.Host, h.opts.MacOS, shared.GetUnmanagedApps())
 		}
 
+		if !req.DryRun {
+			markSkippedWrapUp(runCfg, rec)
+		}
 		netAborted, _ := shared.NetworkAborted()
 		summaryASCII := persistRunRecord(runStore, rec, !req.DryRun)
 		nowDone := time.Now()

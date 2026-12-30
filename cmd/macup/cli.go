@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -54,6 +55,7 @@ type cliFlags struct {
 	prune          bool
 	unquarantine   string
 	force          bool
+	yes            bool // answer a rollback --last question with yes
 	includeSnoozed bool
 	exitCode       bool
 	since          string
@@ -62,6 +64,7 @@ type cliFlags struct {
 	complete       bool
 	version        bool
 	help           bool
+	helpAll        bool // "macup help all"
 }
 
 var errCancelled = errors.New("cancelled")
@@ -718,6 +721,8 @@ func parseFlags(args []string) (cliFlags, error) {
 				return fl, fmt.Errorf("--unquarantine requires a package name")
 			}
 			fl.unquarantine = strings.TrimSpace(val)
+		case arg == "--yes" || arg == "-y":
+			fl.yes = true
 		case arg == "--force":
 			fl.force = true
 		case arg == "--include-snoozed":
@@ -736,10 +741,18 @@ func parseFlags(args []string) (cliFlags, error) {
 			fl.version = true
 		case arg == "-h" || arg == "--help" || (arg == "help" && fl.subcmd == ""):
 			fl.help = true
+		case arg == "all" && fl.help && fl.subcmd == "":
+			fl.helpAll = true
 		default:
-			if subcmdsAcceptingArgs[fl.subcmd] {
+			name, _, _ := strings.Cut(arg, "=")
+			switch {
+			case isFlagArg(arg) && !slices.Contains(subArgFlags[fl.subcmd], name):
+				return fl, unknownFlag(fl.subcmd, arg)
+			case subcmdsAcceptingArgs[fl.subcmd]:
 				fl.subArgs = append(fl.subArgs, arg)
-			} else {
+			case fl.subcmd == "":
+				return fl, unknownCommand(arg, knownSubcmds)
+			default:
 				return fl, fmt.Errorf("unknown option %q", arg)
 			}
 		}

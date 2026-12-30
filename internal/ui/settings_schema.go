@@ -31,7 +31,9 @@ type AppSettings struct {
 	NotifyPolicy          string // "actionable" | "critical" | "weekly" | "off"
 	QuietStart            string // e.g. "22:00"
 	QuietEnd              string // e.g. "08:00"
-	MinBatteryPct         int    // 20 | 30 | 40 | 50 | 60
+	DailyAt               string // "HH:MM" when the schedule is a daily time
+	DailyReplaced         bool   // an interval was chosen instead of DailyAt
+	MinBatteryPct         int    // 0 (off) | 20 | 30 | 40 | 50 | 60
 
 	// Performance & Policies
 	MaxParallelSteps int
@@ -67,6 +69,10 @@ func AppSettingsFromConfig(cfg *config.Config) AppSettings {
 	} else if det.BuiltinNerd {
 		fontSum = det.Terminal + " built-in Nerd Font symbols"
 	}
+	daily := ""
+	if h, m := cfg.Schedule.Hour, cfg.Schedule.Minute; h >= 0 && h <= 23 {
+		daily = fmt.Sprintf("%02d:%02d", h, max(0, min(m, 59)))
+	}
 	return AppSettings{
 		Theme:                 cfg.Theme,
 		BrandIcon:             cfg.BrandIcon,
@@ -82,6 +88,7 @@ func AppSettingsFromConfig(cfg *config.Config) AppSettings {
 		Notify:                cfg.Notify,
 		ScheduleMode:          config.NormalizeScheduleMode(cfg.Schedule.Mode),
 		ScheduleIntervalHours: cfg.Schedule.IntervalHours,
+		DailyAt:               daily,
 		NotifyPolicy:          config.NormalizeNotifyPolicy(cfg.Schedule.NotifyPolicy),
 		QuietStart:            fallbackStr(cfg.Schedule.QuietStart, "22:00"),
 		QuietEnd:              fallbackStr(cfg.Schedule.QuietEnd, "08:00"),
@@ -96,6 +103,15 @@ func AppSettingsFromConfig(cfg *config.Config) AppSettings {
 		BgHex:                 bg.hex(),
 		ConfigPath:            cfg.ConfigPath,
 	}
+}
+
+// cadence is how often the background check runs. A daily time wins over the
+// interval until an interval is chosen.
+func (a AppSettings) cadence() string {
+	if a.DailyAt != "" && !a.DailyReplaced {
+		return "daily at " + a.DailyAt
+	}
+	return fmt.Sprintf("every %dh", a.ScheduleIntervalHours)
 }
 
 type settingRow struct {
@@ -115,7 +131,7 @@ func settingsSchema() []settingRow {
 		{id: "max_width", section: "APPEARANCE & PERSONALIZATION", label: "Max Layout Width", desc: "0 (auto) uses your full terminal width up to 220 cols; cap at 100–160 for ultrawide monitors.", hint: "←/→ cycle width cap"},
 		{id: "font_info", section: "APPEARANCE & PERSONALIZATION", label: "Terminal & Font", desc: "Font family & size are controlled by your terminal (iTerm2: ⌘+/⌘-, Ghostty: font-size in config). Run 'macup icons setup' for Symbols Nerd Font.", hint: "info · live detected"},
 
-		{id: "sched_mode", section: "AUTOPILOT & NOTIFICATIONS", label: "Autopilot Mode", desc: "off = manual only; prefetch = zero-mutation cache pre-warm; smart-apply = silent safe CLI + app-quit cask apply.", hint: "←/→ cycle mode"},
+		{id: "sched_mode", section: "AUTOPILOT & NOTIFICATIONS", label: "Autopilot Mode", desc: "off: manual only. prefetch: download ahead, install nothing. smart-apply: install safe updates. Saving a new mode adds or removes the background agent.", hint: "←/→ cycle mode"},
 		{id: "sched_cadence", section: "AUTOPILOT & NOTIFICATIONS", label: "Autopilot Cadence", desc: "Interval between background Autopilot checks when on a periodic schedule.", hint: "←/→ adjust 2h..24h"},
 		{id: "notify_policy", section: "AUTOPILOT & NOTIFICATIONS", label: "Notification Policy", desc: "actionable = unsnoozed updates; critical = macOS/failures/rollbacks only; weekly = digest; off = silent.", hint: "←/→ cycle policy"},
 		{id: "quiet_hours", section: "AUTOPILOT & NOTIFICATIONS", label: "Quiet Hours", desc: "Suppress background Notification Center alerts during overnight quiet window.", hint: "←/→ cycle window"},
@@ -124,7 +140,7 @@ func settingsSchema() []settingRow {
 		{id: "defer_running", section: "SAFETY & BEHAVIOR", label: "Protect Running Apps", desc: "Pre-fetch outdated GUI casks into cache and defer install when the app is open.", hint: "Space toggle"},
 		{id: "defer_major_casks", section: "SAFETY & BEHAVIOR", label: "Defer Major Casks", desc: "Defer major-version GUI cask upgrades (may include breaking changes or paid upgrades) for manual review.", hint: "Space toggle"},
 		{id: "touchid", section: "SAFETY & BEHAVIOR", label: "Touch ID for Sudo", desc: "Use macOS Touch ID first with password fallback for privileged cask installs.", hint: "Space toggle"},
-		{id: "sparkle", section: "SAFETY & BEHAVIOR", label: "Audit /Applications", desc: "Scan unmanaged /Applications apps and check Sparkle/Electron/Brew feeds for updates.", hint: "Space toggle"},
+		{id: "sparkle", section: "SAFETY & BEHAVIOR", label: "App update feeds", desc: "Check Sparkle, Electron and Homebrew feeds for apps outside Homebrew. The app scan has its own key: audit_unmanaged_apps.", hint: "Space toggle"},
 		{id: "retry", section: "SAFETY & BEHAVIOR", label: "Auto-Retry Transient", desc: "Auto-retry transient network, HTTP 429/5xx, or Brew lock errors with jittered backoff & offline route-recovery wait.", hint: "Space toggle"},
 		{id: "orphans", section: "SAFETY & BEHAVIOR", label: "Auto-Remove Orphans", desc: "Run 'brew autoremove' during parallel housekeeping to prune unused dependencies.", hint: "Space toggle"},
 		{id: "notify", section: "SAFETY & BEHAVIOR", label: "Desktop Notifications", desc: "Send macOS Notification Center summaries after interactive runs complete.", hint: "Space toggle"},
@@ -154,8 +170,8 @@ func RenderSettingsSummaryCard(cur AppSettings, theme Theme, w int) string {
 		SanitizeText(fmt.Sprintf("%-22s  %s", "Icons", cur.Icons), ascii),
 		SanitizeText(fmt.Sprintf("%-22s  %s  ·  max width: %s", "Layout Density", cur.UIDensity, mw), ascii),
 		SanitizeText(fmt.Sprintf("%-22s  %s · %s · bg %s", "Terminal & Font", fallbackStr(cur.TerminalSummary, "unknown"), cur.FontSummary, cur.BgHex), ascii),
-		SanitizeText(fmt.Sprintf("%-22s  mode=%s  cadence=every %dh  notify=%s  quiet=%s  min_batt=%d%%",
-			"Autopilot", fallbackStr(cur.ScheduleMode, "prefetch"), cur.ScheduleIntervalHours, fallbackStr(cur.NotifyPolicy, "actionable"), quiet, cur.MinBatteryPct), ascii),
+		SanitizeText(fmt.Sprintf("%-22s  mode=%s  cadence=%s  notify=%s  quiet=%s  min_batt=%d%%",
+			"Autopilot", fallbackStr(cur.ScheduleMode, "prefetch"), cur.cadence(), fallbackStr(cur.NotifyPolicy, "actionable"), quiet, cur.MinBatteryPct), ascii),
 		SanitizeText(fmt.Sprintf("%-22s  defer_running=%v  defer_major_casks=%v  touchid=%v  sparkle=%v  retry=%v  orphans=%v  notify=%v",
 			"Safety & Behavior", cur.DeferRunningApps, cur.DeferMajorCasks, cur.PreferTouchID, cur.CheckSparkleUpdates, cur.AutoRetryTransient, cur.AutoRemoveOrphans, cur.Notify), ascii),
 		SanitizeText(fmt.Sprintf("%-22s  parallel=%d  fetch_jobs=%d  greedy=%s  node=%s  nvm_prune=%v",

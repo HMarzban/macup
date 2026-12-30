@@ -192,7 +192,7 @@ func TestNotificationEngine(t *testing.T) {
 	d1 := DecideNotification(NotifyInput{
 		Policy: "actionable", QuietStart: "22:00", QuietEnd: "08:00", Now: t14, ActionableItems: items, AutoAppliedCount: 3,
 	})
-	if !d1.Send || d1.Hash == "" || !strings.Contains(d1.Subtitle, "3 auto-updated") || d1.DeepLink != "macup://attention" {
+	if !d1.Send || d1.Hash == "" || !strings.Contains(d1.Subtitle, "3 auto-updated") || d1.DeepLink != "macup://plan" {
 		t.Fatalf("expected send on first actionable pass, got %+v", d1)
 	}
 	d2 := DecideNotification(NotifyInput{

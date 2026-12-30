@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/HMarzban/macup/internal/state"
@@ -246,6 +247,9 @@ func (m ReportModel) renderTopBar(w int) string {
 	pillSty := verdictPillStyle(m.rec.DryRun, m.digest.VerdictStatus, m.theme)
 
 	var extraParts []string
+	if m.isDryRun() {
+		extraParts = append(extraParts, m.theme.RenderPill("DRY RUN", m.theme.PillDryTag))
+	}
 	if !m.viewingLatest && m.viewingRunNum > 1 {
 		extraParts = append(extraParts, m.theme.RenderPill(fmt.Sprintf("RUN #%d", m.viewingRunNum), m.theme.PillDryTag))
 	}
@@ -293,7 +297,7 @@ func (m ReportModel) helpOverlayLines() []string {
 		"  f               Quick-fix (Unpin / Clear quarantine) or filter",
 		"  u / U           Upgrade deferred item / apply cached batch",
 		"  z / Z           Snooze item (7d / next ver) / show snoozed",
-		"  t               Cycle Autopilot policy (default/auto/manual)",
+		"  t               Choose Autopilot policy (auto/manual/default)",
 		"  p               Pin/ignore formula, cask, or app (Tabs 2,3,6)",
 		"  m               Migrate deprecated package -> replacement",
 		"  b               Open Rollback & Version Inspector",
@@ -354,6 +358,15 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 	kh := func(k, l string) string { return m.theme.RenderKeyHint(k, l, false) }
 	kha := func(k, l string) string { return m.theme.RenderKeyHint(k, l, true) }
 
+	// A message outranks the hints of whatever is open, for its few seconds.
+	if m.toastText != "" {
+		sty := m.theme.ToastOK
+		if m.toastWarn {
+			sty = m.theme.ToastWarn
+		}
+		return RenderShellFooter(m.theme, sty.Render(ClipRunes(SanitizeText(m.toastText, ascii), w, ascii)), "", w)
+	}
+
 	// Overlay-specific keycap footers so bottom bar NEVER shows stale tab hints!
 	if ovFooter, ok := m.renderOverlayFooter(w); ok {
 		return ovFooter
@@ -363,13 +376,6 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 		right := kh("Esc", "clear")
 		left := FitKeyHints([]string{kha("Enter", "apply filter"), kh("type", "live search")}, w-lipgloss.Width(right)-3)
 		return RenderShellFooter(m.theme, left, right, w)
-	}
-	if m.toastText != "" {
-		sty := m.theme.ToastOK
-		if m.toastWarn {
-			sty = m.theme.ToastWarn
-		}
-		return RenderShellFooter(m.theme, sty.Render(ClipRunes(SanitizeText(m.toastText, ascii), w, ascii)), "", w)
 	}
 
 	exitLbl := "exit"
@@ -393,7 +399,8 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 		}
 		for _, it := range m.visibleAttentionItems() {
 			if it.canDirectUpgrade() && !it.Snoozed {
-				hints = append(hints, kh("u", "upgrade"))
+				target := fallbackStr(it.AppName, fallbackStr(it.PackageName, it.HomebrewCask))
+				hints = append(hints, kh("u", "upgrade "+ClipRunes(target, 18, m.theme.IsASCII())))
 				break
 			}
 		}
@@ -414,7 +421,7 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 
 	case tabChanges:
 		if m.digest.TotalChanges == 0 {
-			if len(m.digest.AllCurrent) > 0 {
+			if len(m.digest.AllCurrent) > 0 || m.digest.Check != nil {
 				hints = append(hints, kh("↑/↓", "scroll"))
 			}
 			if m.actions.LoadRollbacks != nil {
@@ -644,9 +651,9 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 			hints = append(hints, kh("q", exitLbl))
 		}
 	}
-	right := kha(":", "palette") + "   " + kh("?", "help")
-	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
-	return RenderShellFooter(m.theme, left, right, w)
+	quit := kh("q", exitLbl)
+	hints = slices.DeleteFunc(hints, func(h string) bool { return h == quit })
+	return renderHintFooter(m.theme, hints, quit, []string{kha(":", "palette"), kh("?", "help")}, w)
 }
 
 func sliceViewport(lines []string, scroll, height int, theme Theme) string {

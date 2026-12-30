@@ -318,7 +318,7 @@ func PlanAttentionActions(it AttentionItem, ctx AttentionPlanContext) AttentionP
 	}
 
 	// 10. Copy fix command [y].
-	if len(it.FixCommands) > 0 && !seen["y"] {
+	if firstCommand(it.FixCommands) != "" && !seen["y"] {
 		add(AttentionAction{
 			Key:         "y",
 			FooterLabel: "copy cmd",

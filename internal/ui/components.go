@@ -208,7 +208,16 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 	if rec.DryRun {
 		upSub = "no changes made"
 	}
-	if d.TotalChanges > 0 {
+	if d.Stop != nil {
+		upSub = "stopped part way"
+		if d.TotalChanges == 0 && !d.Stop.untouched() {
+			upVal = theme.CyanBold.Render("unfinished")
+		}
+	}
+	if d.TotalChanges == 0 && d.Check != nil && d.Check.total > 0 {
+		upVal = theme.CyanBold.Render(fmt.Sprintf("%d available", d.Check.total))
+	}
+	if d.TotalChanges > 0 && d.Stop == nil {
 		upSub = fmt.Sprintf("%s · %d current", pluralStr(len(d.Groups), "group", "groups"), len(d.AllCurrent))
 	} else if len(d.AllCurrent) > 0 {
 		upSub = fmt.Sprintf("%d tools verified current", len(d.AllCurrent))
@@ -236,7 +245,7 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 		durSubParts = append(durSubParts, FormatDur(d.StepSumSec)+" work")
 	}
 	if est := FormatEst(rec.EstTotalSec); est != "" {
-		durSubParts = append(durSubParts, "usual "+est)
+		durSubParts = append(durSubParts, "est. "+est)
 	} else if !rec.Parallel {
 		durSubParts = append(durSubParts, "serial run")
 	}
@@ -255,6 +264,9 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 	netKiB := rec.DiskAfterKiB - rec.DiskBeforeKiB
 	brewFreed := d.HealthMap["brewfreed"]
 	hkFreed := d.HealthMap["freed"]
+	if rec.DryRun { // nothing was removed, so any change is not from this run
+		netKiB, brewFreed, hkFreed = 0, "", ""
+	}
 	switch {
 	case rec.DiskBeforeKiB > 0 && rec.DiskAfterKiB > 0 && netKiB >= 51200:
 		spaceVal = theme.GreenBold.Render("+" + formatGB(netKiB) + " freed")
@@ -336,6 +348,23 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 
 // RenderHeroAndKPI draws the unified top Hero Masthead + 4-column (wide) or 2x2 (narrow) KPI strip.
 func RenderHeroAndKPI(rec *state.RunRecord, d RunDigest, outerW int, theme Theme) string {
+	lines := heroLines(rec, d, outerW, theme)
+	// KPI Strip
+	lines = append(lines, renderKPIGrid(rec, d, maxInt(outerW, 20), true, theme))
+	return strings.Join(lines, "\n")
+}
+
+// renderHero is the masthead on its own, closed at the bottom.
+func renderHero(rec *state.RunRecord, d RunDigest, outerW int, theme Theme) string {
+	bl, br, h := "╰", "╯", "─"
+	if theme.IsASCII() {
+		bl, br, h = "+", "+", "-"
+	}
+	bottom := theme.Border.Render(bl + strings.Repeat(h, maxInt(outerW, 20)-2) + br)
+	return strings.Join(append(heroLines(rec, d, outerW, theme), bottom), "\n")
+}
+
+func heroLines(rec *state.RunRecord, d RunDigest, outerW int, theme Theme) []string {
 	if rec == nil {
 		rec = &state.RunRecord{}
 	}
@@ -407,10 +436,7 @@ func RenderHeroAndKPI(rec *state.RunRecord, d RunDigest, outerW int, theme Theme
 	}
 	leftHero := verdictPill + "  " + theme.Dim.Render(ClipRunes(cntStr, maxInt(cntAvail, 10), ascii))
 	lines = append(lines, bdr.Render(v)+" "+FitLineLeftRight(leftHero, parPill, innerW)+" "+bdr.Render(v))
-
-	// KPI Strip
-	lines = append(lines, renderKPIGrid(rec, d, outerW, true, theme))
-	return strings.Join(lines, "\n")
+	return lines
 }
 
 // RenderKPIStripOnly renders 4 distinct rounded KPI tiles side-by-side (>=94 cols) or as a
@@ -598,7 +624,7 @@ func pluralWord(n int, s, p string) string {
 // An empty change list also occurs when an update was deferred or a run stopped.
 func emptyChangesText(dryRun bool) string {
 	if dryRun {
-		return "Dry run. No changes applied."
+		return "Dry run. Nothing was changed."
 	}
 	return "No updates recorded."
 }
@@ -618,7 +644,11 @@ func BuildWhatChangedLinesEx(rec *state.RunRecord, d RunDigest, innerW int, full
 	if ascii {
 		lw = 13
 	}
-	if d.TotalChanges == 0 {
+	if d.Stop != nil {
+		lines = append(lines, d.Stop.lines(innerW, theme)...)
+	} else if d.TotalChanges == 0 && d.Check != nil {
+		lines = append(lines, d.Check.lines(innerW, theme)...)
+	} else if len(d.Groups) == 0 {
 		lines = append(lines, theme.Dim.Render(emptyChangesText(rec.DryRun)))
 	} else {
 		for _, g := range d.Groups {

@@ -804,7 +804,7 @@ func TestRetryTaskDryRunLockNeutralDirAndNetEvents(t *testing.T) {
 
 func TestHelpUsageDocumentsForceAndStaysPlainASCII(t *testing.T) {
 	_, plainOut := captureStdout(t, func() int {
-		printUsage(ui.ModeASCII, ui.NewTheme(ui.ModeASCII))
+		printAllUsage(ui.ModeASCII, ui.NewTheme(ui.ModeASCII))
 		return 0
 	})
 	if !strings.Contains(plainOut, "--force") {
@@ -813,7 +813,7 @@ func TestHelpUsageDocumentsForceAndStaysPlainASCII(t *testing.T) {
 	assertPure7BitASCII(t, "printUsage --plain", plainOut)
 
 	_, colorOut := captureStdout(t, func() int {
-		printUsage(ui.ModeColor, ui.NewTheme(ui.ModeColor))
+		printAllUsage(ui.ModeColor, ui.NewTheme(ui.ModeColor))
 		return 0
 	})
 	if !strings.Contains(colorOut, "--force") {

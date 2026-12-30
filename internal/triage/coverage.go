@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/HMarzban/macup/internal/state"
 )
@@ -32,6 +33,19 @@ func (p *Projection) SecurityUnverified() bool {
 		p.Sources[state.SourceMacOSSecurity].State == state.SourceFailed
 }
 
+// FailedSourceNote is one line about a source that did not complete. A list
+// that is only incomplete is not called a failed check.
+func FailedSourceNote(source string, s state.SourceStatus) string {
+	reason := state.ToASCIIPlain(s.Reason)
+	switch {
+	case reason == "":
+		return SourceLabel(source) + " failed"
+	case strings.HasSuffix(reason, listIncomplete):
+		return reason
+	}
+	return SourceLabel(source) + " failed: " + reason
+}
+
 // CoverageNotes lists, in plain ASCII, what the cached results do not cover.
 func (p *Projection) CoverageNotes() []string {
 	if p == nil {
@@ -41,10 +55,7 @@ func (p *Projection) CoverageNotes() []string {
 	for _, name := range slices.Sorted(maps.Keys(p.Sources)) {
 		s := p.Sources[name]
 		if s.State == state.SourceFailed {
-			note := SourceLabel(name) + " failed"
-			if reason := state.ToASCIIPlain(s.Reason); reason != "" {
-				note += ": " + reason
-			}
+			note := FailedSourceNote(name, s)
 			if s.CheckedAt.IsZero() {
 				note += " (never completed)"
 			} else {

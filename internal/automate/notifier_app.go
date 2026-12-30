@@ -45,6 +45,8 @@ type Notification struct {
 	Subtitle string
 	Body     string
 	DeepLink string
+	// Transient banners (the test one) leave a real alert's click target alone.
+	Transient bool
 }
 
 // NotifierConfig controls where the native macup.app notification helper and
@@ -72,6 +74,7 @@ type deepLinkRouteSpec struct {
 
 // deepLinkRoutes is the single source of truth for allowlisted macup:// routes,
 // their CLI arguments, and whether they launch a full-screen interactive TUI.
+// No route may start an upgrade: any web page or app can open a macup:// URL.
 var deepLinkRoutes = map[string]deepLinkRouteSpec{
 	"":          {canonical: "report", args: []string{"report"}, interactive: true},
 	"report":    {canonical: "report", args: []string{"report"}, interactive: true},
@@ -88,7 +91,6 @@ var deepLinkRoutes = map[string]deepLinkRouteSpec{
 	"plan":      {canonical: "plan", args: []string{"plan"}, interactive: false},
 	"status":    {canonical: "status", args: []string{"status"}, interactive: false},
 	"settings":  {canonical: "settings", args: []string{"settings"}, interactive: true},
-	"run":       {canonical: "run", args: []string{"run"}, interactive: true},
 	"check":     {canonical: "check", args: []string{"check"}, interactive: true},
 }
 

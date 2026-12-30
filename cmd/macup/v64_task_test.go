@@ -636,7 +636,7 @@ func TestTaskRunnerRollbackSetsUninterruptibleAndDirectPendingReconcile(t *testi
 			t.Fatal(err)
 		}
 		flushFn := startAutopilotFlushTask(context.Background(), cfg, store, runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}), brew, nil)
-		handle, err := flushFn(context.Background())
+		handle, err := flushFn(context.Background(), collectCachedTargetsFromStore(store, brew))
 		if err != nil {
 			t.Fatalf("startAutopilotFlushTask err: %v", err)
 		}

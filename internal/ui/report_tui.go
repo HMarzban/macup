@@ -9,6 +9,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
+// configNoticeTime is long enough to read one sentence.
+const configNoticeTime = 8 * time.Second
+
 type reportTab int
 
 const (
@@ -58,6 +61,8 @@ type ReportModel struct {
 	rules         *state.RuleSet
 	autopilotSnap *AutopilotSnapshot
 	viewingLatest bool
+	// checkSession: opened by a check, so it stays one while older runs are viewed.
+	checkSession  bool
 	viewingRunNum int // 1-based index when viewing a historical run from Tab 7
 
 	width  int
@@ -88,15 +93,16 @@ type ReportModel struct {
 	relaunch       RelaunchMode
 
 	// Toast & inline confirmation & search
-	toastText string
-	toastWarn bool
-	toastSeq  int
-	confirm   confirmState
-	taskModal *taskModalState
-	taskSeq   int
-	searching bool
-	searchIn  textinput.Model
-	query     string
+	toastText  string
+	toastWarn  bool
+	toastSeq   int
+	openFailed string // what the last failed open was, for [y]
+	confirm    confirmState
+	taskModal  *taskModalState
+	taskSeq    int
+	searching  bool
+	searchIn   textinput.Model
+	query      string
 
 	// Tab 1: Overview scroll
 	overScroll int
@@ -134,6 +140,7 @@ type ReportModel struct {
 
 	// Tab 6: Apps Audit & Multi-Select Adopt
 	appsLoaded   bool
+	appsScanned  bool // false: an empty list says nothing about the Mac
 	appsLoading  bool
 	appsList     []state.UnmanagedApp
 	appsRunning  map[string]bool
@@ -195,7 +202,7 @@ func NewReportModel(rec *state.RunRecord, theme Theme, width, height int, action
 	stepMap := make(map[string]string)
 	for _, st := range rec.Steps {
 		for _, ch := range st.Changes {
-			stepMap[ch.Group+"\x00"+ch.Display] = st.ID
+			stepMap[ch.Group+"\x00"+markedDisplay(ch)] = st.ID
 		}
 	}
 
@@ -222,6 +229,7 @@ func NewReportModel(rec *state.RunRecord, theme Theme, width, height int, action
 		rules:         rules,
 		autopilotSnap: apSnap,
 		viewingLatest: true,
+		checkSession:  rec.DryRun,
 		viewingRunNum: 1,
 		width:         width,
 		height:        height,
@@ -252,11 +260,22 @@ func NewReportModel(rec *state.RunRecord, theme Theme, width, height int, action
 	if len(m.chgRows) > 1 && m.chgRows[0].isGroup && !m.chgRows[1].isGroup {
 		m.chgCursor = 1
 	}
+	if actions.ConfigNotice != "" {
+		m.toastSeq++
+		m.toastText, m.toastWarn = actions.ConfigNotice, true
+	}
 	return m
 }
 
 func (m ReportModel) Init() tea.Cmd {
-	return m.ensureHistoryLoadedCmd()
+	load := m.ensureHistoryLoadedCmd()
+	if m.actions.ConfigNotice == "" {
+		return load
+	}
+	seq := m.toastSeq
+	return tea.Batch(load, tea.Tick(configNoticeTime, func(time.Time) tea.Msg {
+		return toastClearMsg{seq: seq}
+	}))
 }
 
 // RelaunchMode reports any post-exit full-TUI relaunch requested via `x` or the Command Palette.
@@ -435,7 +454,7 @@ func (m *ReportModel) refreshDigestPreserveResolved() {
 	m.chgStepMap = make(map[string]string)
 	for _, st := range m.rec.Steps {
 		for _, ch := range st.Changes {
-			m.chgStepMap[ch.Group+"\x00"+ch.Display] = st.ID
+			m.chgStepMap[ch.Group+"\x00"+markedDisplay(ch)] = st.ID
 		}
 	}
 	m.rebuildChangeRows()
@@ -617,6 +636,9 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		return m.handleMouse(msg)
 
+	case openFailedMsg:
+		m.openFailed = msg.target
+		return m, m.setToast(openFailedText, true)
 	case toastClearMsg:
 		if msg.seq == m.toastSeq {
 			m.toastText = ""
@@ -632,7 +654,7 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case appsLoadedMsg:
 		m.appsLoading = false
-		m.appsLoaded = true
+		m.appsLoaded, m.appsScanned = true, true
 		m.appsList = msg.apps
 		m.appsOutcomes = make(map[string]AdoptOutcome)
 		if msg.running != nil {
@@ -710,6 +732,12 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
+		if target := m.openFailed; target != "" {
+			m.openFailed = ""
+			if msg.String() == "y" {
+				return m, copyToClipboardCmd(target, "✔ Copied the address")
+			}
+		}
 		if model, cmd, handled := m.handleOverlayKey(msg); handled {
 			return model, cmd
 		}

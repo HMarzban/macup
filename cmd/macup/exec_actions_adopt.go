@@ -256,7 +256,11 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 			return nil, nil
 		}
 		ds, _ := store.LoadDaemonState()
-		return store.ListRollbacks(), ds.ActiveQuarantined(time.Now())
+		records := store.ListRollbacks()
+		if brew != nil {
+			records, _ = markUnavailableSnapshots(brew.Prefix, records)
+		}
+		return records, ds.ActiveQuarantined(time.Now())
 	}
 
 	actions.ClearQuarantine = func(key string) error {
@@ -439,7 +443,7 @@ func runTaskAdopt(
 		return out, ui.PhaseCancelled
 	}
 	if len(ba.Failed) > 0 {
-		out.Summary = fmt.Sprintf("Approved %d, %d skipped/failed", len(ba.Adopted), len(ba.Failed))
+		out.Summary = partialSummary("Approved", len(ba.Adopted), ba.Failed)
 		out.Err = fmt.Errorf("%d app(s) could not be adopted", len(ba.Failed))
 		return out, ui.PhaseFailed
 	}
@@ -543,6 +547,7 @@ func runTaskUpgrade(
 		if ctx.Err() != nil {
 			res.Err = ctx.Err()
 			out.Err = ctx.Err()
+			out.Summary = "Stopped. " + t.Name + " may be part way through. Run: macup check"
 			return out, ui.PhaseCancelled
 		}
 		out.Err = uerr
@@ -558,6 +563,7 @@ func runTaskUpgrade(
 	out.BatchCached = bc
 	for i, t := range req.CachedTargets {
 		if ctx.Err() != nil {
+			bc.NotStarted = append(bc.NotStarted, targetTokens(req.CachedTargets[i:])...)
 			break
 		}
 		kind := strings.ToLower(strings.TrimSpace(t.Kind))
@@ -573,7 +579,9 @@ func runTaskUpgrade(
 			uerr = upgradeManagedCask(params, t.Name, t.AppName, oldVer, newVer)
 		}
 		if uerr != nil {
-			if ctx.Err() == nil {
+			if ctx.Err() != nil {
+				bc.Unknown = append(bc.Unknown, t.Name)
+			} else {
 				bc.Failed = append(bc.Failed, t.Name)
 				pump.PushLine(fmt.Sprintf("Failed %s: %v", t.Name, uerr))
 			}
@@ -588,10 +596,12 @@ func runTaskUpgrade(
 	if ctx.Err() != nil {
 		bc.Err = ctx.Err()
 		out.Err = ctx.Err()
+		out.Summary = stoppedBatchSummary(bc)
+		pump.PushLine(out.Summary)
 		return out, ui.PhaseCancelled
 	}
 	if len(bc.Failed) > 0 {
-		out.Summary = fmt.Sprintf("Applied %d, %d failed", len(bc.Upgraded), len(bc.Failed))
+		out.Summary = partialSummary("Applied", len(bc.Upgraded), bc.Failed)
 		out.Err = fmt.Errorf("%d package(s) failed to upgrade", len(bc.Failed))
 		return out, ui.PhaseFailed
 	}
@@ -746,4 +756,35 @@ func runTaskRollback(
 	_ = automate.RecordRollbackPending(base.store, nil, note, time.Now())
 	out.Summary = fmt.Sprintf("Restored %s to %s", name, state.SanitizeSingleLine(req.RollbackRec.OldVer))
 	return out, ui.PhaseDone
+}
+
+func targetTokens(targets []ui.CachedUpgradeTarget) []string {
+	names := make([]string, 0, len(targets))
+	for _, t := range targets {
+		names = append(names, t.Name)
+	}
+	return names
+}
+
+// partialSummary names what a partly successful batch could not do.
+func partialSummary(verb string, done int, failed []string) string {
+	names := failed
+	more := ""
+	if len(names) > 3 {
+		more = fmt.Sprintf(", +%d more (see the log)", len(names)-3)
+		names = names[:3]
+	}
+	return fmt.Sprintf("%s %d, %d failed: %s%s", verb, done, len(failed), strings.Join(names, ", "), more)
+}
+
+// stoppedBatchSummary says what a stopped batch apply left behind.
+func stoppedBatchSummary(bc *ui.BatchCachedExecResult) string {
+	list := func(names []string) string {
+		if len(names) == 0 {
+			return "none"
+		}
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("Stopped. Upgraded: %s. State unknown: %s. Not started: %s.",
+		list(targetTokens(bc.Upgraded)), list(bc.Unknown), list(bc.NotStarted))
 }

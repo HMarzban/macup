@@ -26,7 +26,7 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 		}
 	case "rollback":
 		title = "macup rollback"
-		usage = "macup rollback [pkg|--list|--last|--prune|--unquarantine <pkg>] [--dry-run] [--force] [--no-pin] [--json|--plain]"
+		usage = "macup rollback [pkg|--list|--last|--prune|--unquarantine <pkg>] [--dry-run] [--force] [--no-pin] [--yes] [--json|--plain]"
 		rows = []string{
 			"--list                  List reversible formula keg & APFS CoW cask snapshots + quarantined packages",
 			"<pkg>                   Restore the latest reversible snapshot for <pkg> offline",
@@ -36,6 +36,7 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 			"--unquarantine <pkg>    Clear 3-strike quarantine so Autopilot retries <pkg> again",
 			"--force                 Cask rollback even if the app is running or was updated since",
 			"--no-pin                Do not pin restored formula after rollback",
+			"--yes                   With --last, restore without asking",
 			"",
 			"Scope: " + rollbackScopeHint,
 			"Limit: " + rollbackLimitHint,
@@ -224,7 +225,36 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 			"macup://check           Run a fresh update check",
 			"macup://attention       Open the 7-tab report directly on Tab 3 Attention",
 			"macup://report          Open the latest 7-tab report (also changes, steps, logs, apps, history)",
-			"macup://rollback        Open offline rollback inspector (also autopilot, doctor, settings, status, run)",
+			"macup://rollback        Open offline rollback inspector (also autopilot, doctor, settings, status)",
+		}
+	case "report", "last":
+		title = "macup report"
+		usage = "macup report [N] [--tab NAME] [--full|--compact] [--md|--json|--plain]"
+		rows = []string{
+			"(default)               Open the report of the last run (1); N counts back from it",
+			"last [N]                The same, by another name",
+			"--tab NAME              overview, changes, attention, steps, logs, apps or history",
+		}
+	case "daemon":
+		title = "macup daemon"
+		usage = "macup daemon [--explain] [--mode off|prefetch|smart-apply] [--json|--plain]"
+		rows = []string{
+			"(default)               Run one background pass now, as the launchd agent does",
+			"--explain               Say what a pass would do for each package, without doing it",
+			"Turn background work on or off with: macup autopilot",
+		}
+	case "history":
+		title = "macup history"
+		usage = "macup history [--json|--plain]"
+		rows = []string{
+			"(default)               List recent runs; open one with: macup report N",
+		}
+	case "completion":
+		title = "macup completion"
+		usage = "macup completion [zsh|bash|fish|install]"
+		rows = []string{
+			"zsh | bash | fish       Print the completion script",
+			"install [shell]         Write it where your shell looks for it",
 		}
 	default:
 		return false
@@ -249,7 +279,8 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 	return true
 }
 
-func printUsage(mode ui.RenderMode, theme ui.Theme) {
+// printAllUsage lists every command and option.
+func printAllUsage(mode ui.RenderMode, theme ui.Theme) {
 	if mode == ui.ModeASCII {
 		fmt.Printf(`macup %s - fast, parallel, auto-discovering Mac update orchestrator
 

@@ -42,6 +42,7 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 	actions := ui.ReportActions{
 		PreloadedApps: preloaded,
 		ScheduleHint:  schedHint,
+		ConfigNotice:  configNotice(cfg),
 		CanRelaunch:   true,
 		StartTask:     startReportTask(base, allSteps, theme),
 		ScanApps: func(force bool) []state.UnmanagedApp {
@@ -65,6 +66,9 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 			if err := persistRunAndSyncPending(store, rec, time.Now(), automate.DisabledSources(cfg)...); err != nil {
 				fmt.Fprintln(os.Stderr, "macup: could not refresh cached status and plan")
 			}
+		},
+		RecordAction: func(rec *state.RunRecord) {
+			persistRunRecord(store, rec, true)
 		},
 		HasReleaseNotesTarget: providers.HasReleaseNotesTarget,
 		FetchReleaseNotes: func(ctx context.Context, req state.ReleaseNoteRequest) state.ReleaseNoteResult {

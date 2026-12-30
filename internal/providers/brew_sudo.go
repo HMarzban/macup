@@ -36,3 +36,12 @@ func primeSudoForCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEn
 		s.StartKeepalive(ctx)
 	}
 }
+
+// sudoRefused asks for the password a cask needs and reports that the user said
+// no. With nowhere to ask, the cask is attempted and reports that itself.
+func sudoRefused(ctx context.Context, sc *engine.StepContext) bool {
+	if sc.Sudo == nil || !(sc.Sudo.IsTTY() || sc.Sudo.InTUIMode()) {
+		return false
+	}
+	return !sc.Sudo.RefreshIfNeeded(ctx, os.Stdout) && sc.Sudo.Declined() && ctx.Err() == nil
+}

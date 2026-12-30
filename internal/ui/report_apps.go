@@ -382,7 +382,7 @@ func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if a.HomebrewCask != "" {
 				kind, name = "cask", a.HomebrewCask
 			}
-			return m, m.cyclePolicyAction(kind, name, a.Name)
+			return m, m.openPolicyChooser(kind, name, a.Name)
 		}
 	case "z":
 		if m.appsCursor >= 0 && m.appsCursor < len(apps) {
@@ -632,6 +632,9 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 	}
 	if len(rowLines) == 0 {
 		msg := "  All /Applications apps are managed by Homebrew or App Store."
+		if !m.appsScanned && len(m.appsList) == 0 {
+			msg = "  Not scanned in this view. Run: macup audit"
+		}
 		if len(m.appsList) > 0 {
 			if m.query != "" {
 				msg = fmt.Sprintf("  No apps match %q under filter '%s'. Press Esc to clear or f to switch.", m.query, m.appsFilter.label())
