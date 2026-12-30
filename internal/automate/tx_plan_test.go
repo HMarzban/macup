@@ -235,3 +235,35 @@ func writeSmokeBin(t *testing.T, tx *TxManager, name, version string) {
 		t.Fatal(err)
 	}
 }
+
+// Homebrew upgrades a dependency along with its dependent without touching the
+// dependency's other dependents, so a skipped formula can still be changed.
+func TestUpgradeFormulaeDoesNotCallAChangedFormulaSkipped(t *testing.T) {
+	tx := newFormulaTx(t, "lib", "app", "held")
+	plans := map[string][]string{"lib": {"lib", "held"}, "app": {"app", "lib"}, "app lib": {"app", "lib", "held"}, "lib app": {"lib", "held", "app"}}
+	res := tx.UpgradeFormulae(t.Context(), FormulaUpgradeReq{
+		Targets: []FormulaTarget{{Name: "lib", OldVer: "1.0", NewVer: "2.0"}, {Name: "app", OldVer: "1.0", NewVer: "2.0"}},
+		Held:    map[string]string{"held": "snoozed"},
+		QueryPlan: func(_ context.Context, names []string) (out []FormulaTarget, _ error) {
+			for _, n := range plans[strings.Join(names, " ")] {
+				out = append(out, FormulaTarget{Name: n, OldVer: "1.0", NewVer: "2.0"})
+			}
+			return out, nil
+		},
+		BrewExec: func(context.Context, []string, []string) (string, int, bool) {
+			installTestKeg(t, tx, "app", "2.0")
+			installTestKeg(t, tx, "lib", "2.0")
+			return "", 0, false
+		},
+	})
+	if len(res.Dropped) != 0 {
+		t.Fatalf("an upgraded formula is listed as skipped: %+v", res.Dropped)
+	}
+	changed := map[string]bool{}
+	for _, o := range res.Outcomes {
+		changed[o.Name] = o.Upgraded
+	}
+	if !changed["app"] || !changed["lib"] {
+		t.Fatalf("outcomes = %+v", res.Outcomes)
+	}
+}

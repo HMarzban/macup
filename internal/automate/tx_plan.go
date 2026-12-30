@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -195,7 +196,13 @@ func (tm *TxManager) planFormulae(ctx context.Context, req FormulaUpgradeReq) (k
 		}
 		return nil, nil, dropped
 	}
-	return keep, planExtras(plan, keep), dropped
+	// A skipped target can still arrive as a dependency of a kept one. It is
+	// then upgraded, recorded and verified with the extras, not skipped.
+	extras = planExtras(plan, keep)
+	dropped = slices.DeleteFunc(dropped, func(d DroppedTarget) bool {
+		return slices.ContainsFunc(extras, func(e FormulaTarget) bool { return formulaKey(e.Name) == formulaKey(d.Name) })
+	})
+	return keep, extras, dropped
 }
 
 // verifyExtraFormulae health-checks the formulae Homebrew changed without being named.
