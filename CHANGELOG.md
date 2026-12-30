@@ -6,6 +6,84 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [6.5.0] - Unreleased
+
+### Behaviour changes to check when upgrading
+
+- **Held packages can delay other updates.** A formula is now skipped when upgrading it would also move a formula that is deferred, manual-only, snoozed or quarantined.
+- **More versions wait for review.** A version that cannot be read (such as `r3108` or `latest`), a pre-release, and a move from 0.x to 1.x are no longer applied unattended unless an always-auto rule allows it.
+- **Smart-apply holds more major upgrades:** uv and pipx tools, mise tools, GitHub CLI extensions, npm itself and Google Cloud SDK, unless `auto_apply_major = true`. When a tool cannot say what is outdated, nothing in it is upgraded unattended.
+- **A failed `pre_run` hook stops the run** before anything is changed. It also stops a background change.
+- **Failed upgrades and custom commands exit `1`** and run `on_failure`.
+- **Unknown commands and flags exit `2`** with a suggestion. A mistyped flag was accepted before.
+- **More commands can exit `1`.** `macup snapshot` does when packages from untrusted taps are left out of the Brewfile. `macup report N` and `macup report --last N` (N above 1) do when that run does not exist.
+- **The prompt badge can show `?`.** With nothing to upgrade it shows `?`, not an empty string, when no check has run, the last one is older than 24 hours (`max_check_age_hours`) or it was partial.
+- **Closed apps stay closed.** Raycast and container engines are only reopened when this run's cask upgrade quit them. Remote container engines are not started, changed or pruned.
+- **`macup://run` is removed.** No link can start an upgrade.
+- **More changes ask first.** Batch, major, migrate and rollback confirmations need `y`, not Enter. `macup rollback --last` asks at a terminal; `--yes` skips the question.
+- **A pinned nvm default stays.** macup rewrites the `default` alias only when it is unset or already follows `node_channel`.
+- **Config mistakes are reported.** Unknown keys, keys in the wrong table and invalid values warn. An unrecognized `schedule.mode` now means `off`, not `prefetch`. One key written in two letter cases now stops the config from loading.
+- **An unrecognized environment switch keeps the configured value** and is reported. Before, it meant `false`.
+- **aqua and mise users:** run `macup schedule install` again so the background agent follows upgrades. It now refuses to install a launcher that cannot start.
+
+### Added
+
+- `macup check` and the report list every waiting update with old and new versions, major and running-app warnings, what was not checked, and the next commands.
+- One confirmation checklist for downloaded updates, in the report and in `macup autopilot`, with versions, major bumps, dependents, apps that will quit and password needs.
+- After a stopped run, each package is reported as upgraded, unknown or not started.
+- `macup doctor` reports unfinished upgrades and rollbacks, the size of rollback backups, untrusted taps, a stale completion file, the owner of an unwritable Homebrew, and a missing or outdated agent binary.
+- `macup status` and `macup plan` say which sources the last check did not cover, how old each failed one is, and how many formulae the CVE check cannot cover.
+- `t` in the report opens a rule chooser for the selected package.
+- `macup help all` prints every command and option; `macup --help` is now one screen.
+- Running under `go install` from an untagged commit shows `+unreleased` with the commit.
+
+### Changed
+
+- A check says "not checked" for tools it only detects, instead of reporting them as OK.
+- Items are ordered by urgency: exploited flaws, failures, high security fixes, restart, warnings, deferred updates. Terminals under 30 rows show items before tiles.
+- In Autopilot, arrow keys highlight a mode and Enter applies it. Turning on smart-apply or installing the agent also needs `y`.
+- A formula that fails its health check is rolled back and quarantined but no longer pinned. Pins left by earlier versions are reported with the command that releases them. A manual rollback still pins and now says so.
+- A formula version that failed its health check is skipped in interactive runs too. Other quarantined versions are retried there, and the run says so.
+- Unattended formula upgrades are skipped when a rollback record cannot be saved.
+- Homebrew pinned casks are skipped and left out of outdated counts.
+- Root-owned apps are checked for updates and marked as needing an administrator, instead of being labelled MDM-managed. They are still not offered for adoption.
+- Custom steps in the `wrapup` lane now run. They were listed and then dropped.
+- Settings only touches the background agent when you change the Autopilot mode.
+- Manual runs, checks and `macup doctor` use the proxy from System Settings, as the background agent already did.
+- A live run keeps the Mac awake, as does a background pass with work to do. A live run warns when free disk space is under `min_free_disk_gb`.
+- The background upgrade time limit grows with the number of outdated packages, up to two hours.
+- `init` defaults to No for changes to the system, and Ctrl+C or Ctrl+D stops setup.
+- Environment switches accept `on`, `off`, `yes`, `no`, `true`, `false`, `1` and `0`. Any other value keeps the current setting and is reported.
+- History and snapshots are ordered by when they happened, so a time zone or clock change does not reorder them.
+- Background runs have their own log limit and no longer push out manual run logs.
+- The Homebrew cask lists what to remove before uninstalling and supports `brew uninstall --zap`.
+- Releases are built and tested without write access, uploaded as a draft, attested, published, and only then added to the Homebrew tap.
+- Documentation now states SLSA build level 2, and states the limits of rollback, CVE checks and provider testing.
+
+### Fixed
+
+- **Homebrew:** Final check waits for the upgrade to finish and no longer suggests a raw `brew upgrade`. Interrupted upgrades are verified on the next run. A cask upgrade that left an app damaged is reported. Updates hidden by untrusted taps are flagged instead of reading as up to date.
+- **Rollback:** Rolling back a cask no longer discards a later update without `--force`. Rolling back a forced adoption removes the receipt it created. Snapshots of apps an upgrade never changed are dropped. Old snapshots expire after any saved run. Rolled-back updates are no longer reported as installed.
+- **Adopt:** An older cask is never forced over a newer installed app.
+- **Reporting:** A partial, interrupted or failed run no longer erases earlier findings. Failed upgrades stay listed with their reason. Snapshots say which parts could not be read and exit `1`. A stale or partial cache shows `?` in the prompt badge instead of nothing.
+- **Providers:** Local Go builds are not replaced. npm warns when it blocked an install script. pnpm 11 global packages are detected. rustup 1.29 results are read. The removed `elan update` command is no longer run. Neovim plugins are updated, not synced, so unlisted plugins are kept. Supabase upgrades respect pins, snoozes and rollback.
+- **App checks:** Beta, non-macOS and incompatible Sparkle releases are ignored, build numbers are compared with build numbers, and a failing feed keeps the last known update instead of reading as latest.
+- **Network and locks:** One offline wait no longer blocks later steps after the network returns. An orphaned `brew` keeps the run lock. Lock and password refusals no longer count toward quarantine.
+- **Background agent:** Alerts raised in quiet hours are sent afterwards. Apps installed from the queue are recorded and summarized. A failed enable no longer leaves a half-configured schedule.
+- **Terminal:** Closing the window cancels like Ctrl+C. Ctrl+C at the password prompt exits. Enter no longer confirms stopping a run. Fix commands are one per line and copy only the command. Messages show above open overlays.
+- **Commands:** `macup rollback --last` and Changes only offer snapshots that exist. A missing run number exits `1`, and empty history prints valid Markdown and JSON. Shell completion, the login greeting, fleet summaries with one bad report, and a symlinked `config.toml` are handled correctly.
+
+### Security
+
+- The CVE check merges records for one CVE and takes the highest severity. It no longer drops serious advisories; ones whose fix cannot be confirmed are listed as "fix unverified". Counts can be higher than in 6.4.0.
+- `sudo` is requested only when something needs it, casks that need it are upgraded last, and the ticket is revoked when the run ends.
+- A declined password skips the admin casks. It is not asked again for each one and does not count as a failed upgrade.
+- Enabling Touch ID for `sudo` needs an explicit yes.
+- Redaction also covers JSON keys, secret command flags, values with spaces and `hf_` tokens.
+- Webhook messages write your home folder as `~`.
+
+---
+
 ## [6.4.0] - 2026-12-28
 
 ### Added

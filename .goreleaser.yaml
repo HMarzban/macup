@@ -72,8 +72,8 @@ homebrew_casks:
       owner: HMarzban
       name: homebrew-tap
       branch: main
-      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
-    skip_upload: '{{ if index .Env "HOMEBREW_TAP_TOKEN" }}auto{{ else }}true{{ end }}'
+    # The release workflow pushes the generated cask after the release is public.
+    skip_upload: true
     directory: Casks
     homepage: "https://github.com/HMarzban/macup"
     description: "Parallel macOS updater for Homebrew, toolchains, editors, and apps with Autopilot and rollback"

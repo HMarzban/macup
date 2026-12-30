@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # <xbar.title>macup Status</xbar.title>
-# <xbar.version>v6.4.0</xbar.version>
+# <xbar.version>v6.5.0</xbar.version>
 # <xbar.desc>Show cached macup status in the menu bar</xbar.desc>
 # <swiftbar.hideRunInTerminal>false</swiftbar.hideRunInTerminal>
 

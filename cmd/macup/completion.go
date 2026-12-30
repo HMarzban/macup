@@ -180,6 +180,7 @@ _macup() {
             '--unquarantine[Clear 3-strike quarantine for a package]:package:' \
             '--force[Allow cask rollback even if app is running]' \
             '--no-pin[Do not pin restored formula after rollback]' \
+            '(-y --yes)'{-y,--yes}'[With --last, restore without asking]' \
             '(-n --dry-run)'{-n,--dry-run}'[Preview offline rollback without mutating]' \
             '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
           ;;
@@ -365,7 +366,7 @@ _macup_complete() {
       COMPREPLY=( $(compgen -W "off prefetch smart-apply pause resume run-now status --explain --json --plain" -- "$cur") )
       ;;
     rollback)
-      COMPREPLY=( $(compgen -W "--list --last --prune --unquarantine --force --no-pin --dry-run --json --md --plain" -- "$cur") )
+      COMPREPLY=( $(compgen -W "--list --last --prune --unquarantine --force --no-pin --yes --dry-run --json --md --plain" -- "$cur") )
       ;;
     schedule)
       COMPREPLY=( $(compgen -W "status install pause resume uninstall run-now --mode --every --at --json --plain" -- "$cur") )
@@ -509,6 +510,7 @@ complete -c macup -n "__fish_seen_subcommand_from pin unpin" -l go -d "Target Go
 complete -c macup -n "__fish_seen_subcommand_from pin unpin" -l mas -d "Target Mac App Store ID"
 complete -c macup -n "__fish_seen_subcommand_from providers" -l active -d "Show only active providers on this Mac"
 complete -c macup -n "__fish_seen_subcommand_from rollback" -l no-pin -d "Do not pin restored formula after rollback"
+complete -c macup -n "__fish_seen_subcommand_from rollback" -s y -l yes -d "With --last, restore without asking"
 complete -c macup -n "__fish_seen_subcommand_from report last; and not __fish_seen_subcommand_from fleet" -l tab -d "Open report on specific tab" -xa "overview changes attention steps logs apps history"
 complete -c macup -n "__fish_seen_subcommand_from notify" -a "status setup test"
 complete -c macup -n "__fish_seen_subcommand_from notify" -l test -d "Send a test macOS notification banner"

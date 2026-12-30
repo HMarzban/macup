@@ -4,18 +4,20 @@ Canonical project memory for engineers and AI agents working on `macup` (`github
 
 ---
 
-## 1. Current State & Release Status (as of 2026-12-28)
+## 1. Current State & Release Status (as of 2026-12-30)
+
+- **Prepared, not released:** `v6.5.0` is on `release/v6.5.0` plus a docs/version branch; not merged, tagged or published. At tag time: date `CHANGELOG.md`, the changelog page, the landing release dialog, `llms.txt` and `SECURITY.md`; move the "Latest" badge. Pages deploys on merge to `main`, so tag right after. `docs/preview*.png`, `og-image.png`, `demo.gif`/`demo.mp4` still show `6.4.0`.
 
 - **Language / Toolchain:** Go `1.26.0` minimum in `go.mod` (`module github.com/HMarzban/macup`); CI/Release compile on latest patched Go `1.26.x` with `GOTOOLCHAIN: local`, macOS (`arm64` & `amd64`), `CGO_ENABLED=0`.
-- **Latest Public Release:** `v6.4.0` (`2026-12-28`, `83b7af3`) at `https://github.com/HMarzban/macup` and `https://hmarzban.github.io/macup/` (see Section 4 & `CHANGELOG.md`). Remote `origin/main` is synced cleanly (`0` open PRs/issues, `main` sole remote branch); CI `52308032387` / `52316158955`, CodeQL `52308032424`, OpenSSF Scorecard `52308032365` / `52316158864`, Pages `52305057145`, Release `52309790740` (SLSA L3 verified), Homebrew Tap `1c601c5`, and local `/opt/homebrew/bin/macup` + `~/.local/bin/macup` (`6.4.0`, `83b7af3`) are all green.
+- **Latest Public Release:** `v6.4.0` (`2026-12-28`, `83b7af3`) at `https://github.com/HMarzban/macup` and `https://hmarzban.github.io/macup/` (see Section 4 & `CHANGELOG.md`). Remote `origin/main` is synced cleanly (`0` open PRs/issues, `main` sole remote branch); CI `52308032387` / `52316158955`, CodeQL `52308032424`, OpenSSF Scorecard `52308032365` / `52316158864`, Pages `52305057145`, Release `52309790740` (provenance verified; this is SLSA L2, not L3), Homebrew Tap `1c601c5`, and local `/opt/homebrew/bin/macup` + `~/.local/bin/macup` (`6.4.0`, `83b7af3`) are all green.
 - **Distribution Channels & Upstream PRs (as of 2026-12-28):**
-  - **Live:** Homebrew Cask (`brew install HMarzban/tap/macup`, `v6.4.0` at `1c601c5`), **`aqua` & `mise`** (`aquaproj/aqua-registry#65432`: `aqua g -i HMarzban/macup` / `mise use -g aqua:HMarzban/macup`), `go install github.com/HMarzban/macup/cmd/macup@latest` (unpinned), GitHub Releases (SLSA L3), and GitHub Pages (`/` · `/docs/` · `/changelog/`).
+  - **Live:** Homebrew Cask (`brew install HMarzban/tap/macup`, `v6.4.0` at `1c601c5`), **`aqua` & `mise`** (`aquaproj/aqua-registry#65432`: `aqua g -i HMarzban/macup` / `mise use -g aqua:HMarzban/macup`), `go install github.com/HMarzban/macup/cmd/macup@latest` (unpinned), GitHub Releases (SLSA L2 provenance), and GitHub Pages (`/` · `/docs/` · `/changelog/`).
   - **Open Upstream PRs:** MacPorts (`macports/macports-ports#37622`, `sysutils/macup/Portfile` bumped to `6.4.0` at `616a6506`, `OPEN`), `toolleeo/awesome-cli-apps-in-a-csv#742` (`OPEN`/`MERGEABLE`). Merged lists: `jaywcjlove/awesome-mac#5217`, `serhii-londar/open-source-mac-os-apps#2694`.
 - **Shipped in `v6.4.0` (`83b7af3`, `2026-12-28`):**
   - Unified in-place dimmed-backdrop TUI popovers (`overlay_compose.go`, `action_modals.go`), foreground streaming task modal (`task_modal*.go`, `task_runner.go`), open-pipe in-TUI `sudo` auth with Touch ID + zeroable `[]byte` password buffer (`task_auth.go`, `runner/sudo.go`), single-session `x` re-run & Step Picker (`tui_host.go`), Attention `[f]` formula-unpin & quarantine quick-fixes, upgraded Tab 2–7 workflows + read-only 65-provider `Providers` view, WCAG AA contrast across all 6 Dark/Light themes, `v6.3.1` Tier B CLI/lock/rollback/gzip fixes (`9c466a1`), buffered `OnLine` pipe-drain (`WaitDelay` fix) + vectorized `bytes.IndexByte` `scanCRorLF` (`9175f61`, `83b7af3`), Dependabot `#5`/`#6`/`#7` (`x/ansi v0.12.2`), and fresh symmetric `v6.4.0` Dark/Light `docs/preview*.png` pairs.
 - **Deferred Backlog & Operational Follow-Ups:**
   - **Tokens:** `HOMEBREW_TAP_TOKEN` rotated `2026-12-28` (no expiration; old `macup-homebrew-tap-release` superseded) and `MACUP_TRAFFIC_TOKEN` (`macup-analytics-reader` on `HMarzban/macup-analytics`) confirmed no expiration (daily runs green as of `2026-12-28`).
-  - **Deferred to `v6.5.0`:** `[b]` background task minimization, full `internal/ui` -> `triage.Projection` cleanup, per-subcommand flag sets.
+  - **Deferred past `v6.5.0`:** `[b]` background task minimization, full `internal/ui` -> `triage.Projection` cleanup, per-subcommand flag sets.
   - **Community Gates:** `r/commandline` opens **`2026-12-29`** (`Note/launch-kit.md` refreshed to `v6.4.0`), Show HN (hold until `HMarzban` karma `> 1`).
 - **Local-Only Folder (`Note/`):** Strictly gitignored (`.gitignore`). Holds local marketing/ops log (`Note/README.md`), launch/HN copy, X threads, packaging recipes, and preview archives. **Never `git add Note/`.**
 
@@ -38,7 +40,7 @@ docs/                    GitHub Pages 3-page site: landing page (index.html, sty
                          SEO/GEO (robots.txt, sitemap.xml, llms.txt), Retina preview*.png pairs, and
                          zero-RAM menu-bar scripts (docs/integrations/: SwiftBar, SketchyBar, Raycast)
 .github/                 Node 24 SHA-pinned workflows with permissions: {} and GOTOOLCHAIN: local —
-                         ci.yml, release.yml (GoReleaser + govulncheck + thinned go version -m + SLSA),
+                         ci.yml, release.yml (build read-only → attested draft → publish → tap),
                          pages.yml, codeql.yml, scorecard.yml, dependabot.yml, issue/PR templates
 internal/                (9 flat packages — DAG: triage->state; ui has ZERO providers/runner/automate)
   automate/              MacAppSystem/RunningSet (macapp.go, process.go — FUS & case-insensitive TCC),
@@ -103,10 +105,11 @@ internal/                (9 flat packages — DAG: triage->state; ui has ZERO pr
 ## 4. Major Milestones (Summary — Full History in `CHANGELOG.md`)
 
 - **v4.0.0 – v5.0.0:** Go rewrite, 5-lane DAG, Bubble Tea Step Picker (`-i`), 7-Tab Report, Fuzzy Palette (`:`), Touch ID `sudo_local`, Brew 7 JWS, Sparkle audit/adopt, `doctor`, `diff`, `pin`/`unpin`, `launchd` schedule, `snapshot`, webhooks.
-- **v6.0.0 – v6.1.1:** Full Autopilot Engine, pure-Go `internal/plist`, `CellarGraph`, `PrefetchPlan`, APFS CoW + Cellar rollback & 3-strike quarantine, Control Plane (`P`), Rollback Inspector (`b`), Smart Rules, Theme Studio (`S`), `LC_RPATH` + `TeamID`/`BundleID` guard, `depends_on :macos`, 13-check `doctor` (`D`), `check --exit-code`, `status --json` v2, `touchid --disable`, Go `1.26.x` CI/Release + SLSA L3 + CodeQL + Scorecard + fuzzing + 3-page Pages portal.
+- **v6.0.0 – v6.1.1:** Full Autopilot Engine, pure-Go `internal/plist`, `CellarGraph`, `PrefetchPlan`, APFS CoW + Cellar rollback & 3-strike quarantine, Control Plane (`P`), Rollback Inspector (`b`), Smart Rules, Theme Studio (`S`), `LC_RPATH` + `TeamID`/`BundleID` guard, `depends_on :macos`, 13-check `doctor` (`D`), `check --exit-code`, `status --json` v2, `touchid --disable`, Go `1.26.x` CI/Release + SLSA provenance + CodeQL + Scorecard + fuzzing + 3-page Pages portal.
 - **v6.2.0 (`2026-12-06`):** 65 providers + 3-tier Autonomy matrix, flaky-network `NetworkGate`, corporate CA/proxy/PAC/neutral-CWD, native `macup.app` + `macup://` deeplinks, verified quit/reopen adoption, Bundle-ID-first cask identity matching, APFS CoW stage-first swaps, and 4-expert pre-release red-team hardening.
 - **v6.3.0 (`2026-12-24`):** Security Priority Triage (`brew vulns` + Apple SOFA v2), On-Demand Release Notes (`n` modal), Waves 0–6 Source-of-Truth Engine Consolidation (`internal/triage`, `MacAppSystem`, `os.Root` `safefile`, `FeedClient`, `TxManager`, `ClassifyBrewOutdated`, `RunTick`, `PlanAttentionActions`, `activeOverlay`), plus `init --quick`, `plan` (`triage.Recommend`), foreground `menubar`, offline `fleet`/`[team]` policy, and `aqua`/`mise` support.
 - **v6.4.0 (`2026-12-28`):** Unified single-session in-place TUI popovers (`CompositeModal`), foreground streaming task modal with open-pipe Touch ID/zeroable-buffer `sudo` auth & uninterruptible rollback guard, single-session `x` relaunch/Step Picker, Attention `[f]` quick-fixes, upgraded Tab 2–7 workflows + 65-provider `Providers` view, WCAG AA contrast across all 6 Dark/Light themes, `v6.3.1` Tier B CLI/lock/rollback/gzip fixes, buffered `OnLine` (`WaitDelay`) + vectorized `scanCRorLF` hardening, Dependabot `#5`/`#6`/`#7`, and refreshed symmetric `v6.4.0` Dark/Light Pages previews.
+- **v6.5.0 (prepared):** State-of-`macup` and UX review fixes: held-formula closure, stricter version holds, confirmations needing `y`, honest check coverage, rollback/CVE/Autopilot fixes, four-job release pipeline, and docs that state testing and rollback limits.
 
 ---
 

@@ -1,5 +1,9 @@
 name: Release
 
+# build (read-only) -> draft + attest -> verify + publish -> Homebrew cask.
+# Nothing is public until the publish job, and the tap changes only after it.
+# No job restores a shared cache.
+
 on:
   push:
     tags:
@@ -7,16 +11,18 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  release:
-    name: GoReleaser (macOS arm64, amd64 & universal)
+  build:
+    name: Test and build (read-only)
     runs-on: macos-latest
     env:
       GOTOOLCHAIN: local
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,7 +35,7 @@ jobs:
         with:
           go-version: "1.26.x"
           check-latest: true
-          cache: true
+          cache: false
 
       - name: Record resolved Go toolchain
         run: |
@@ -42,7 +48,7 @@ jobs:
             echo "- \`GOTOOLCHAIN=$(go env GOTOOLCHAIN)\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Vet, vuln check, test, and generate completions (no release tokens in env)
+      - name: Vet, vuln check, test, and generate completions
         run: |
           go vet ./...
           go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
@@ -59,18 +65,15 @@ jobs:
           "${RUNNER_TEMP}/macup-gen" completion bash > completions/macup.bash
           "${RUNNER_TEMP}/macup-gen" completion fish > completions/macup.fish
 
-      - name: Run GoReleaser
+      - name: Build archives and cask with GoReleaser (nothing is published)
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
           version: "v2.20.3"
           # The universal binary uses the order in which target builds finish.
-          args: release --clean --parallelism 1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          args: release --clean --skip=publish --parallelism 1
 
-      - name: Audit shipped release binary toolchain
+      - name: Audit built release binary toolchain
         run: |
           uni="$(find dist -maxdepth 3 -path '*_darwin_all/macup' -type f | head -n 1)"
           if [ -z "$uni" ]; then
@@ -80,9 +83,118 @@ jobs:
           lipo -thin arm64 "$uni" -output "${RUNNER_TEMP}/release-arm64"
           go version -m "${RUNNER_TEMP}/release-arm64"
 
-      - name: Attest release artifacts (SLSA Build Provenance)
+      - name: Check checksums and cask
+        run: |
+          cd dist
+          shasum -a 256 -c checksums.txt
+          sum="$(awk '/darwin-all\.tar\.gz$/ {print $1}' checksums.txt)"
+          if [ -z "$sum" ] || ! grep -q "sha256 \"$sum\"" homebrew/Casks/macup.rb; then
+            echo "::error::The cask checksum does not match checksums.txt"
+            exit 1
+          fi
+
+      - name: Hand the build to the release jobs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            dist/*.tar.gz
+            dist/checksums.txt
+            dist/CHANGELOG.md
+            dist/homebrew/Casks/macup.rb
+          if-no-files-found: error
+          retention-days: 5
+
+  draft:
+    name: Draft release and attest
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Get the build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+
+      - name: Check checksums
+        run: cd release && sha256sum -c checksums.txt
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # A re-run replaces its own draft and never touches a public release.
+          if state="$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [ "$state" != "true" ]; then
+              echo "::error::$GITHUB_REF_NAME is already published"
+              exit 1
+            fi
+            gh release delete "$GITHUB_REF_NAME" --yes
+          fi
+          extra=()
+          case "$GITHUB_REF_NAME" in *-*) extra+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes-file release/CHANGELOG.md "${extra[@]}" \
+            release/*.tar.gz release/checksums.txt
+
+      - name: Attest release artifacts (build provenance)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            dist/*.tar.gz
-            dist/checksums.txt
+            release/*.tar.gz
+            release/checksums.txt
+
+  publish:
+    name: Verify and publish
+    needs: draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      attestations: read
+    steps:
+      - name: Verify the uploaded files against their attestations, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --dir published
+          for f in published/*; do
+            gh attestation verify "$f" --repo "$GH_REPO" \
+              --signer-workflow "$GH_REPO/.github/workflows/release.yml"
+          done
+          latest=(--latest)
+          case "$GITHUB_REF_NAME" in *-*) latest=() ;; esac
+          gh release edit "$GITHUB_REF_NAME" --draft=false "${latest[@]}"
+
+  cask:
+    name: Update the Homebrew tap
+    needs: publish
+    # Pre-releases do not reach the tap.
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Get the build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+
+      - name: Commit the cask to the tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP_FILE: repos/HMarzban/homebrew-tap/contents/Casks/macup.rb
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::HOMEBREW_TAP_TOKEN is not set; the release is public but the tap is unchanged"
+            exit 1
+          fi
+          sha="$(gh api "$TAP_FILE?ref=main" --jq .sha)"
+          gh api -X PUT "$TAP_FILE" -f branch=main -f sha="$sha" \
+            -f message="Brew cask update for macup version $GITHUB_REF_NAME" \
+            -f content="$(base64 -w0 release/homebrew/Casks/macup.rb)"
