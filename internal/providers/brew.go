@@ -301,6 +301,7 @@ func brewUpdateStep(brew *BrewEnv) *engine.Step {
 				if sc.Plan.IsBrewFresh(now, CurrentPlanFingerprint(sc.Config, brew), 30*time.Minute) {
 					if out, err := ParseBrewOutdatedJSON(string(sc.Plan.BrewOutdated)); err == nil && out != nil {
 						nf, nc := publishOutdated(sc, out)
+						warnUntrustedTaps(ctx, sc, brew)
 						sc.Shared.SetExtra("brew_plan_reused", "1")
 						ageMin := int(now.Sub(sc.Plan.GeneratedAt).Minutes())
 						sc.OK(fmt.Sprintf("Reused fresh prefetch plan (%dm ago): %d formulae, %d casks", ageMin, nf, nc))
@@ -318,6 +319,7 @@ func brewUpdateStep(brew *BrewEnv) *engine.Step {
 					return
 				}
 				nf, nc := publishOutdated(sc, out)
+				warnUntrustedTaps(ctx, sc, brew)
 				sc.OK(fmt.Sprintf("Planned %d formulae, %d casks", nf, nc))
 				sc.SetHeadline(fmt.Sprintf("%d formulae, %d casks outdated (dry-run)", nf, nc))
 				return
@@ -368,6 +370,7 @@ func brewUpdateStep(brew *BrewEnv) *engine.Step {
 			sc.SetActivity("checking outdated formulae and casks…")
 			if out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, sc.Config.GreedyCasks); err == nil {
 				publishOutdated(sc, out)
+				warnUntrustedTaps(ctx, sc, brew)
 			}
 
 			if len(parts) > 0 {
