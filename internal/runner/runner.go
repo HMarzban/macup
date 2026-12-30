@@ -242,7 +242,7 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 				timedOut = true
 				stalled = true
 				watchMu.Unlock()
-				killProcessGroup(cmd.Process.Pid, !spec.AttachTTY, doneCh)
+				killProcessGroup(cmd, !spec.AttachTTY, doneCh)
 				return
 			case <-runCtx.Done():
 				watchMu.Lock()
@@ -250,7 +250,7 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 					timedOut = true
 				}
 				watchMu.Unlock()
-				killProcessGroup(cmd.Process.Pid, !spec.AttachTTY, doneCh)
+				killProcessGroup(cmd, !spec.AttachTTY, doneCh)
 				return
 			}
 		}
@@ -407,7 +407,7 @@ func runSeparateStreams(runCtx context.Context, cmd *exec.Cmd, spec CmdSpec, max
 				timedOut = true
 				stalled = true
 				watchMu.Unlock()
-				killProcessGroup(cmd.Process.Pid, !spec.AttachTTY, doneCh)
+				killProcessGroup(cmd, !spec.AttachTTY, doneCh)
 				return
 			case <-runCtx.Done():
 				watchMu.Lock()
@@ -415,7 +415,7 @@ func runSeparateStreams(runCtx context.Context, cmd *exec.Cmd, spec CmdSpec, max
 					timedOut = true
 				}
 				watchMu.Unlock()
-				killProcessGroup(cmd.Process.Pid, !spec.AttachTTY, doneCh)
+				killProcessGroup(cmd, !spec.AttachTTY, doneCh)
 				return
 			}
 		}
@@ -480,33 +480,41 @@ func exitStatus(waitErr error, timedOut bool) (int, error) {
 // killProcessGroup asks the child (or its whole group) to stop and forces it
 // after a grace period. A group can outlive its leader, so for a group the direct
 // child exiting is not enough. doneCh closes once the child has been reaped.
-func killProcessGroup(pid int, isGroup bool, doneCh <-chan struct{}) {
-	target := pid
+func killProcessGroup(cmd *exec.Cmd, isGroup bool, doneCh <-chan struct{}) {
+	target := cmd.Process.Pid
 	if isGroup {
-		target = -pid
+		target = -target
 	}
-	_ = syscall.Kill(target, syscall.SIGTERM)
-	grace := time.NewTimer(3 * time.Second)
-	defer grace.Stop()
+	signals := []syscall.Signal{syscall.SIGTERM}
+	// brew runs helpers in their own process groups, out of reach of a group
+	// signal. On SIGINT it stops them itself.
+	if filepath.Base(cmd.Path) == "brew" {
+		signals = []syscall.Signal{syscall.SIGINT, syscall.SIGTERM}
+	}
 	poll := time.NewTicker(50 * time.Millisecond)
 	defer poll.Stop()
 	reaped := false
-	for {
-		select {
-		case <-doneCh:
-			if !isGroup {
+	for _, sig := range signals {
+		_ = syscall.Kill(target, sig)
+		grace := time.After(3 * time.Second)
+	wait:
+		for {
+			select {
+			case <-doneCh:
+				if !isGroup {
+					return
+				}
+				reaped, doneCh = true, nil
+			case <-poll.C:
+			case <-grace:
+				break wait
+			}
+			if reaped && errors.Is(syscall.Kill(target, 0), syscall.ESRCH) {
 				return
 			}
-			reaped, doneCh = true, nil
-		case <-poll.C:
-		case <-grace.C:
-			_ = syscall.Kill(target, syscall.SIGKILL)
-			return
-		}
-		if reaped && errors.Is(syscall.Kill(target, 0), syscall.ESRCH) {
-			return
 		}
 	}
+	_ = syscall.Kill(target, syscall.SIGKILL)
 }
 
 func scanCRorLF(data []byte, atEOF bool) (advance int, token []byte, err error) {
