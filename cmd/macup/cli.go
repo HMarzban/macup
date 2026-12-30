@@ -817,6 +817,11 @@ func parseFlags(args []string) (cliFlags, error) {
 			return fl, fmt.Errorf("%s cannot be combined with %s", name, fl.subcmd)
 		}
 	}
+	if !fl.help {
+		if err := checkOperands(fl); err != nil {
+			return fl, err
+		}
+	}
 	return fl, nil
 }
 
