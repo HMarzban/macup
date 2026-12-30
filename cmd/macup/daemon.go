@@ -199,6 +199,7 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 		IsCoWEligible: isCoWEligible,
 		RunPrefetch: func(c context.Context, rules *state.RuleSet) automate.TickPrefetchResult {
 			pfPending, plan := providers.RunPrefetchPlan(c, cfg, execRunner, brew, rules)
+			noteBrewMissing(store, pfPending, brew)
 			return automate.TickPrefetchResult{Pending: pfPending, Plan: plan}
 		},
 		RunSmartApply: func(c context.Context, rules *state.RuleSet, ds *state.DaemonState, guard automate.GuardResult, evicted map[string]bool, now time.Time) automate.TickSmartApplyResult {
@@ -330,6 +331,7 @@ func runDaemonSmartApply(
 
 	proj := triage.FromRun(rec, rules, now)
 	pending := proj.ToPendingStatus(triage.PendingOpts{Mode: "smart-apply", CheckedAt: now})
+	noteBrewMissing(store, pending, brew)
 	if len(autoApplied) > 0 {
 		pending.LastAutonomousAt = now
 		pending.AutoAppliedRecent = autoApplied
@@ -361,6 +363,32 @@ func runDaemonSmartApply(
 		RolledBack:    rolledBack,
 		NetworkAbort:  netAborted,
 		CaptivePortal: netCaptive,
+	}
+}
+
+// noteBrewMissing marks cached Homebrew results as unchecked when this pass
+// could not find the Homebrew that produced them.
+func noteBrewMissing(store *state.Store, fresh *state.PendingStatus, brew *providers.BrewEnv) {
+	if brew != nil || fresh == nil {
+		return
+	}
+	prev, err := store.LoadPending()
+	if err != nil || prev == nil {
+		return
+	}
+	found := false
+	for _, source := range []string{state.SourceHomebrew, state.SourceHomebrewSecurity} {
+		if st := prev.Sources[source].State; st == "" || st == state.SourceNotChecked {
+			continue
+		}
+		if fresh.Sources == nil {
+			fresh.Sources = map[string]state.SourceStatus{}
+		}
+		fresh.Sources[source] = state.SourceStatus{State: state.SourceFailed, Reason: "Homebrew was not found by the background agent"}
+		fresh.Incomplete, found = true, true
+	}
+	if found {
+		fmt.Println("macup daemon: Homebrew was not found, its updates were not checked")
 	}
 }
 
