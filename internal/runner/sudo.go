@@ -632,11 +632,13 @@ func (s *SudoManager) Prime(ctx context.Context, out io.Writer) {
 		} else if s.preferTouchID && !s.TouchIDOn() && s.isLocalSession() {
 			if ok, _ := SupportsSudoLocal(); ok {
 				// Sudo ticket is already warm — offer 1-key Touch ID setup so future runs default to Touch ID!
-				_, _ = fmt.Fprintf(out, "Enable Touch ID as default for sudo (password as fallback)? [Y/n] ")
+				// It edits /etc/pam.d, so only an explicit yes does it. Enter is a no; end
+				// of input is no answer and saves nothing.
+				_, _ = fmt.Fprintf(out, "Enable Touch ID as default for sudo (password as fallback)? [y/N] ")
 				rd := bufio.NewReader(os.Stdin)
-				ans, _ := rd.ReadString('\n')
+				ans, readErr := rd.ReadString('\n')
 				ans = strings.TrimSpace(strings.ToLower(ans))
-				if ans == "" || ans == "y" || ans == "yes" {
+				if ans == "y" || ans == "yes" {
 					if err := EnableTouchID(ctx, s.pamDir, out); err == nil {
 						okMark := "✔"
 						if s.ascii {
@@ -646,7 +648,7 @@ func (s *SudoManager) Prime(ctx context.Context, out io.Writer) {
 					} else {
 						_, _ = fmt.Fprintf(out, "Couldn't enable Touch ID automatically (%v); run 'macup touchid --enable' later.\n", err)
 					}
-				} else {
+				} else if ans != "" || readErr == nil {
 					s.mu.Lock()
 					cb := s.onDeclineTouchID
 					s.mu.Unlock()
