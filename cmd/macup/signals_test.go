@@ -31,7 +31,7 @@ func TestHangupMidRunStopsChildAndExitsCleanly(t *testing.T) {
 	terminated := filepath.Join(dir, "terminated")
 	brewBin, _ := writeFakeBrew(t, fmt.Sprintf(`case "$1" in
   update)
-    trap ': > %q; exit 143' TERM
+    trap ': > %q; exit 143' INT TERM
     : > %q
     i=0; while [ $i -lt 200 ]; do /bin/sleep 0.1; i=$((i+1)); done ;;
   outdated) printf '{"formulae":[],"casks":[]}\n' ;;
