@@ -114,7 +114,7 @@ func TestNodeCheckCoverage(t *testing.T) {
 			if strings.HasPrefix(tc.name, "nvm/") {
 				step = nvmStep()
 				mkFile(t, filepath.Join(cfg.NVMDir, "nvm.sh"), "#!/bin/bash\n", 0o644)
-				mkFile(t, filepath.Join(cfg.NVMDir, "alias/default"), current, 0o644)
+				mkFile(t, filepath.Join(cfg.NVMDir, "alias/default"), "lts/*", 0o644)
 				mkExec(t, filepath.Join(cfg.NVMDir, "versions/node", current, "bin/node"))
 			}
 			shared := engine.NewSharedState()

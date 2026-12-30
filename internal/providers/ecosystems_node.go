@@ -384,7 +384,7 @@ func npmGlobalStep(brew *BrewEnv) *engine.Step {
 	}
 }
 
-func hasFNMNodeVersions() bool {
+func fnmVersionDirs() []string {
 	var dirs []string
 	if fnmDir := strings.TrimSpace(os.Getenv("FNM_DIR")); fnmDir != "" && filepath.IsAbs(fnmDir) {
 		dirs = append(dirs, filepath.Join(fnmDir, "node-versions"))
@@ -396,7 +396,23 @@ func hasFNMNodeVersions() bool {
 			filepath.Join(home, ".fnm", "node-versions"),
 		)
 	}
-	for _, d := range dirs {
+	return dirs
+}
+
+// fnmGlobalPackages lists the user's global packages of one fnm Node version.
+func fnmGlobalPackages(version string) []string {
+	if !IsValidNodeVersion(version) {
+		return nil
+	}
+	var out []string
+	for _, d := range fnmVersionDirs() {
+		out = append(out, globalNodePackages(filepath.Join(d, version, "installation", "lib", "node_modules"))...)
+	}
+	return out
+}
+
+func hasFNMNodeVersions() bool {
+	for _, d := range fnmVersionDirs() {
 		if hasNonHiddenSubdir(d) {
 			return true
 		}
@@ -567,6 +583,21 @@ func fnmStep() *engine.Step {
 						target = m
 						break
 					}
+				}
+			}
+
+			// fnm default is always an explicit version and fnm cannot move global
+			// packages, so it only moves when nothing would be left behind.
+			if IsValidNodeVersion(target) && before != "" && before != target {
+				have := fnmGlobalPackages(target)
+				lost := slices.DeleteFunc(fnmGlobalPackages(before), func(n string) bool { return slices.Contains(have, n) })
+				if len(lost) > 0 {
+					sc.Note(fmt.Sprintf("Installed Node %s; default stays on %s because global packages would be left behind: %s",
+						target, before, strings.Join(lost, ", ")))
+					sc.OK("Node (fnm) default left on " + before)
+					sc.AddCurrent("Node (fnm)", before)
+					sc.SetHeadline(fmt.Sprintf("%s installed; default kept on %s", target, before))
+					return
 				}
 			}
 
