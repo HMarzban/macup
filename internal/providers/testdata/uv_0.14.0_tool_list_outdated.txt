@@ -1,0 +1,6 @@
+chardet v3.0.4 [latest: 7.8.0]
+- chardetect
+pycowsay v0.0.0.1 [latest: 0.0.0.2]
+- pycowsay
+pyfiglet v0.8.post1 [latest: 1.0.4]
+- pyfiglet

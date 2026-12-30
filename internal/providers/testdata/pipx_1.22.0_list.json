@@ -1,0 +1,152 @@
+{
+    "pipx_spec_version": "0.1",
+    "venvs": {
+        "chardet": {
+            "metadata": {
+                "backend": "uv",
+                "environment": "chardet",
+                "exposure_enabled": true,
+                "injected_packages": {},
+                "main_package": {
+                    "app_paths": [
+                        {
+                            "__Path__": "/tmp/fixture/pipxhome/venvs/chardet/bin/chardetect",
+                            "__type__": "Path"
+                        }
+                    ],
+                    "app_paths_of_dependencies": {},
+                    "apps": [
+                        "chardetect"
+                    ],
+                    "apps_of_dependencies": [],
+                    "completion_paths": [],
+                    "completion_paths_of_dependencies": {},
+                    "completions": [],
+                    "completions_of_dependencies": [],
+                    "cooldown_days": null,
+                    "expected_apps": [],
+                    "include_apps": true,
+                    "include_dependencies": false,
+                    "include_resources_from": [],
+                    "lock_file": null,
+                    "man_pages": [],
+                    "man_pages_of_dependencies": [],
+                    "man_paths": [],
+                    "man_paths_of_dependencies": {},
+                    "package": "chardet",
+                    "package_or_url": "chardet==3.0.4",
+                    "package_version": "3.0.4",
+                    "pinned": false,
+                    "pip_args": [],
+                    "preinstall_packages": [],
+                    "suffix": ""
+                },
+                "pipx_metadata_version": "0.13",
+                "python_version": "Python 3.15.3",
+                "source_interpreter": {
+                    "__Path__": "/opt/homebrew/opt/python@3.15/bin/python3.15",
+                    "__type__": "Path"
+                },
+                "venv_args": []
+            }
+        },
+        "pycowsay": {
+            "metadata": {
+                "backend": "uv",
+                "environment": "pycowsay",
+                "exposure_enabled": true,
+                "injected_packages": {},
+                "main_package": {
+                    "app_paths": [
+                        {
+                            "__Path__": "/tmp/fixture/pipxhome/venvs/pycowsay/bin/pycowsay",
+                            "__type__": "Path"
+                        }
+                    ],
+                    "app_paths_of_dependencies": {},
+                    "apps": [
+                        "pycowsay"
+                    ],
+                    "apps_of_dependencies": [],
+                    "completion_paths": [],
+                    "completion_paths_of_dependencies": {},
+                    "completions": [],
+                    "completions_of_dependencies": [],
+                    "cooldown_days": null,
+                    "expected_apps": [],
+                    "include_apps": true,
+                    "include_dependencies": false,
+                    "include_resources_from": [],
+                    "lock_file": null,
+                    "man_pages": [],
+                    "man_pages_of_dependencies": [],
+                    "man_paths": [],
+                    "man_paths_of_dependencies": {},
+                    "package": "pycowsay",
+                    "package_or_url": "pycowsay==0.0.0.1",
+                    "package_version": "0.0.0.1",
+                    "pinned": false,
+                    "pip_args": [],
+                    "preinstall_packages": [],
+                    "suffix": ""
+                },
+                "pipx_metadata_version": "0.13",
+                "python_version": "Python 3.15.3",
+                "source_interpreter": {
+                    "__Path__": "/opt/homebrew/opt/python@3.15/bin/python3.15",
+                    "__type__": "Path"
+                },
+                "venv_args": []
+            }
+        },
+        "pyfiglet": {
+            "metadata": {
+                "backend": "uv",
+                "environment": "pyfiglet",
+                "exposure_enabled": true,
+                "injected_packages": {},
+                "main_package": {
+                    "app_paths": [
+                        {
+                            "__Path__": "/tmp/fixture/pipxhome/venvs/pyfiglet/bin/pyfiglet",
+                            "__type__": "Path"
+                        }
+                    ],
+                    "app_paths_of_dependencies": {},
+                    "apps": [
+                        "pyfiglet"
+                    ],
+                    "apps_of_dependencies": [],
+                    "completion_paths": [],
+                    "completion_paths_of_dependencies": {},
+                    "completions": [],
+                    "completions_of_dependencies": [],
+                    "cooldown_days": null,
+                    "expected_apps": [],
+                    "include_apps": true,
+                    "include_dependencies": false,
+                    "include_resources_from": [],
+                    "lock_file": null,
+                    "man_pages": [],
+                    "man_pages_of_dependencies": [],
+                    "man_paths": [],
+                    "man_paths_of_dependencies": {},
+                    "package": "pyfiglet",
+                    "package_or_url": "pyfiglet==0.8.post1",
+                    "package_version": "0.8.post1",
+                    "pinned": false,
+                    "pip_args": [],
+                    "preinstall_packages": [],
+                    "suffix": ""
+                },
+                "pipx_metadata_version": "0.13",
+                "python_version": "Python 3.15.3",
+                "source_interpreter": {
+                    "__Path__": "/opt/homebrew/opt/python@3.15/bin/python3.15",
+                    "__type__": "Path"
+                },
+                "venv_args": []
+            }
+        }
+    }
+}
