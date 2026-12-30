@@ -300,7 +300,9 @@ func carryNVMGlobals(sc *engine.StepContext, nvmNetCmd func(string, time.Duratio
 	}
 	sc.SetActivity(fmt.Sprintf("reinstalling global packages for Node %s…", to))
 	res := nvmNetCmd(`nvm use "$3" >/dev/null && export PATH="$NVM_DIR/versions/node/$3/bin:$PATH" && hash -r && nvm reinstall-packages "$4"`, 600*time.Second, to, from)
-	warnBlockedScripts(sc, res.Output)
+	warnBlockedScripts(sc, res.Output, "nvm use "+to+" && npm",
+		filepath.Join(sc.Config.NVMDir, "versions", "node", to, "lib", "node_modules"),
+		func(string) bool { return true })
 	if still := missingGlobals(nvmDir, from, to); len(still) > 0 {
 		return still
 	}
@@ -393,6 +395,3 @@ func FindSupersededNvmVersions(nvmDir, keepVer string) []string {
 	sort.Strings(old)
 	return old
 }
-
-// warnBlockedScripts is filled in with the npm 12 handling.
-func warnBlockedScripts(sc *engine.StepContext, out string) {}

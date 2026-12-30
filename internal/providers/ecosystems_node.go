@@ -367,6 +367,8 @@ func npmGlobalStep(brew *BrewEnv) *engine.Step {
 				}
 
 				after := readNPMGlobalVersions(act.target.nodeModulesDir, act.target.brewPrefix)
+				warnBlockedScripts(sc, res.Output, runner.ShellQuote(act.target.npmBin), act.target.nodeModulesDir,
+					func(pkg string) bool { return act.before[pkg] != after[pkg] })
 				u, c := diffPackageVersions(sc, "npm global", act.pkgs, act.before, after, nil)
 				updated = append(updated, u...)
 				currentCount += c
