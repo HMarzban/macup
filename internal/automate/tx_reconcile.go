@@ -37,9 +37,9 @@ func brewLockHeld(brewPrefix, name, kind string) bool {
 }
 
 // Reconcile checks every upgrade that ended before macup could verify it: a
-// record still marked "intent". A cask found broken stays "failed" and is
-// checked again every run until the app is healthy or rolled back. The caller
-// must hold the macup run lock.
+// record still marked "intent", or one an interrupt left unverified. A cask
+// found broken stays "failed" and is checked again every run until the app is
+// healthy or rolled back. The caller must hold the macup run lock.
 func (tm *TxManager) Reconcile(ctx context.Context) []Reconciled {
 	if tm == nil || tm.Store == nil || tm.Runner == nil || tm.BrewPrefix == "" {
 		return nil
@@ -50,7 +50,7 @@ func (tm *TxManager) Reconcile(ctx context.Context) []Reconciled {
 		if ctx.Err() != nil {
 			break
 		}
-		if rec.Status != "intent" && (rec.Kind != "cask" || rec.Status != "failed") {
+		if rec.Status != "intent" && !rec.Unverified() && (rec.Kind != "cask" || rec.Status != "failed") {
 			continue
 		}
 		if rec.Kind == "cask" {
@@ -79,7 +79,13 @@ func (tm *TxManager) reconcileFormula(ctx context.Context, rec *state.RollbackRe
 	if token == "" || brewLockHeld(tm.BrewPrefix, token, "formula") {
 		return nil
 	}
-	switch current := DetectCurrentFormulaVersion(tm.BrewPrefix, token); current {
+	current := DetectCurrentFormulaVersion(tm.BrewPrefix, token)
+	// An unverified record may be the only way back: keep it unless the new
+	// version is the one installed.
+	if rec.Status == "failed" && (current != rec.NewVer || current == rec.OldVer) {
+		return nil
+	}
+	switch current {
 	case rec.OldVer:
 		tm.cleanupRollbackRecord(rec) // brew changed nothing
 		return nil

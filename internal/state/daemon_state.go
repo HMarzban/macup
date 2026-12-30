@@ -294,6 +294,16 @@ type RollbackRecord struct {
 	filePath       string    // actual on-disk manifest filename (for exact deletion in PruneExpiredRollbacks)
 }
 
+// UnverifiedUpgradePrefix starts the reason kept for an upgrade that ended
+// before macup could check it.
+const UnverifiedUpgradePrefix = "Could not verify the upgrade of "
+
+// Unverified reports a record for an upgrade that was never checked, as opposed
+// to one that was checked and failed.
+func (rec *RollbackRecord) Unverified() bool {
+	return rec != nil && rec.Status == "failed" && strings.HasPrefix(rec.Error, UnverifiedUpgradePrefix)
+}
+
 // CanRestore excludes completed history from manual recovery and keg protection.
 func (rec *RollbackRecord) CanRestore() bool {
 	return rec != nil && (rec.Status == "active" || rec.Status == "intent" || rec.Status == "failed")

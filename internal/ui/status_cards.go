@@ -114,8 +114,12 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 				bdr, col = theme.BorderDanger, theme.BorderDangC
 			}
 		}
+		none := "No update check cached yet."
+		if p.Incomplete {
+			none = "No update check has finished yet."
+		}
 		lines = append(lines,
-			theme.Dim.Render("No update check cached yet."),
+			theme.Dim.Render(none),
 			"",
 			theme.Dim.Render("Check now          ")+theme.Cyan.Render("macup check"),
 			theme.Dim.Render("Enable Autopilot   ")+theme.Cyan.Render("macup autopilot"),

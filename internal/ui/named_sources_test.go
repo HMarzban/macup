@@ -43,3 +43,13 @@ func TestRecomputingKeepsPartialResults(t *testing.T) {
 		t.Errorf("verdict became %q", rm.digest.VerdictText)
 	}
 }
+
+// A first run that was interrupted left findings behind, but no finished check.
+func TestStatusCardSaysNoCheckFinished(t *testing.T) {
+	card := stripANSI(RenderStatusCard(StatusCardInput{
+		Pending: &state.PendingStatus{Mode: "off", Incomplete: true}, Mode: "off",
+	}, NewTheme(ModeASCII), 100))
+	if !strings.Contains(card, "No update check has finished yet.") {
+		t.Errorf("card:\n%s", card)
+	}
+}

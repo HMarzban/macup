@@ -34,6 +34,10 @@ func markUnavailableSnapshots(prefix string, records []*state.RollbackRecord) ([
 			marked := *rec
 			marked.Status = "unavailable"
 			shown[i] = &marked
+		} else if rec.Unverified() {
+			marked := *rec
+			marked.Status = "unverified"
+			shown[i] = &marked
 		}
 	}
 	return shown, reasons
