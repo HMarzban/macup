@@ -192,11 +192,7 @@ func checkNotes(p *triage.Projection, rec *state.RunRecord) []string {
 	var notes []string
 	add := func(source string) {
 		if s := p.Sources[source]; s.State == state.SourceFailed {
-			note := triage.SourceLabel(source) + " failed"
-			if s.Reason != "" {
-				note += ": " + s.Reason
-			}
-			notes = append(notes, note)
+			notes = append(notes, triage.FailedSourceNote(source, s))
 		}
 	}
 	listed := func(stepID string) bool {

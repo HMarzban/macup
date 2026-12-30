@@ -120,6 +120,8 @@ func sourcesFromRun(rec *state.RunRecord, now time.Time) map[string]state.Source
 	return out
 }
 
+const listIncomplete = "the list may be incomplete"
+
 // homebrewListGap explains why the outdated list cannot be fully trusted, or
 // returns "" when the update step completed.
 func homebrewListGap(rec *state.RunRecord) string {
@@ -133,7 +135,7 @@ func homebrewListGap(rec *state.RunRecord) string {
 		if commandFailed {
 			return "brew update failed; the list may be out of date"
 		}
-		return "Homebrew reported a problem; the list may be incomplete"
+		return "Homebrew reported a problem; " + listIncomplete
 	}
 	return ""
 }
