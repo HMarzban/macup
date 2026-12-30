@@ -3,6 +3,7 @@ package providers
 import (
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -215,5 +216,27 @@ func TestToolboxAndroidStudioIsToolboxOwned(t *testing.T) {
 	}
 	if isJetBrainsToolboxApp(app, "com.google.Chrome", home, true) {
 		t.Error("another Google app is not Toolbox-owned")
+	}
+}
+
+// Appcasts that append each release put the newest item last.
+func TestLongOrLargeAppcastIsReadToTheEnd(t *testing.T) {
+	old := make([]string, 0, 400)
+	for i := range 400 {
+		old = append(old, enclosure("1."+strconv.Itoa(i), strconv.Itoa(100+i)))
+	}
+	notes := `<description>` + strings.Repeat("x", 100<<10) + `</description>`
+	large := make([]string, 0, 32)
+	for i := range 30 {
+		large = append(large, notes+enclosure("1."+strconv.Itoa(i), strconv.Itoa(100+i)))
+	}
+	for name, items := range map[string][]string{"400 items": old, "3 MiB": large} {
+		t.Run(name, func(t *testing.T) {
+			feed := appcast(append(items, enclosure("9.0", "9000"))...)
+			a := auditApp(t, "Long", "1.0", "100", map[string]string{testAppcastURL: feed})
+			if a.Latest != "9.0" || !a.Outdated || a.CheckFailed {
+				t.Errorf("latest=%q outdated=%v failed=%v, want 9.0 from the last item", a.Latest, a.Outdated, a.CheckFailed)
+			}
+		})
 	}
 }

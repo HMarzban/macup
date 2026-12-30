@@ -499,12 +499,12 @@ func sparkleLangAttr(attrs []xml.Attr) string {
 	return ""
 }
 
-// parseSparkleItemsBounded streams Sparkle RSS XML with strict depth/token/item/byte bounds.
+// parseSparkleItemsBounded streams Sparkle RSS XML with strict depth/token/byte
+// bounds. Every item is read: many feeds append, so the newest comes last.
 func parseSparkleItemsBounded(xmlData []byte) []sparkleParsedItem {
 	const (
 		maxDepth      = 32
-		maxTokens     = 50_000
-		maxItems      = 100
+		maxTokens     = 2_000_000
 		maxLangs      = 16
 		maxFieldBytes = 4 * 1024
 		maxDescBytes  = 256 * 1024
@@ -541,9 +541,6 @@ func parseSparkleItemsBounded(xmlData []byte) []sparkleParsedItem {
 			}
 			local := strings.ToLower(t.Name.Local)
 			if cur == nil && local == "item" {
-				if len(items) >= maxItems {
-					return items
-				}
 				cur = &sparkleParsedItem{}
 				itemDepth = depth
 				continue
@@ -674,8 +671,14 @@ func parseSparkleFeedMeta(xmlData []byte, macosVer string) (version, downloadURL
 	return rel.Version, rel.DownloadURL, rel.NotesURL
 }
 
+// Appcasts with full release history and inline notes run to several MiB.
+const (
+	sparkleMaxWireBytes = 8 << 20
+	sparkleMaxBytes     = 16 << 20
+)
+
 func fetchSparkleLatestCached(ctx context.Context, feeds *runner.FeedClient, fc *FeedCache, feedURL, macosVer string) (feedRelease, bool, bool) {
-	return fetchCachedFeedMeta(ctx, feeds, fc, feedURL, 2*1024*1024, 4*1024*1024, func(body []byte) feedRelease {
+	return fetchCachedFeedMeta(ctx, feeds, fc, feedURL, sparkleMaxWireBytes, sparkleMaxBytes, func(body []byte) feedRelease {
 		return parseSparkleRelease(body, macosVer)
 	})
 }
