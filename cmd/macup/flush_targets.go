@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -66,12 +67,18 @@ func collectCachedTargetsFromStore(store *state.Store, brew *providers.BrewEnv) 
 	if plan != nil {
 		for rawKey, ok := range plan.Fetched {
 			if kind, name, found := strings.Cut(rawKey, ":"); ok && found {
+				if goneSince(pending, kind, name, plan.GeneratedAt) {
+					dropped[state.RuleKey(kind, name)] = true
+				}
 				add(kind, name, "")
 			}
 		}
 	}
 	if ds != nil {
 		for _, sc := range ds.StagedCasks {
+			if goneSince(pending, "cask", sc.Token, sc.StagedAt) {
+				dropped[state.RuleKey("cask", sc.Token)] = true
+			}
 			add("cask", sc.Token, automate.TrimAppSuffix(sc.AppName))
 			fill("cask", sc.Token, sc.OldVer, sc.NewVer)
 		}
@@ -141,4 +148,20 @@ func collectCachedTargetsFromStore(store *state.Store, brew *providers.BrewEnv) 
 	}
 	rules, _ := store.LoadRules()
 	return ui.ReviewTargets(cands, rules, time.Now())
+}
+
+// goneSince reports that a check made after a download no longer lists the
+// package, so it was upgraded or removed in the meantime.
+func goneSince(p *state.PendingStatus, kind, name string, downloaded time.Time) bool {
+	if p == nil {
+		return false
+	}
+	src := p.Sources[state.SourceHomebrew]
+	if src.State != state.SourceOK || !src.CheckedAt.After(downloaded) {
+		return false
+	}
+	key := state.RuleKey(kind, name)
+	return !slices.ContainsFunc(p.Entries, func(e state.PendingEntry) bool {
+		return state.RuleKey(e.Kind, e.Name) == key
+	})
 }
