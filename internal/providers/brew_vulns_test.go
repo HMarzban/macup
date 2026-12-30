@@ -46,7 +46,7 @@ func TestBrewVulnsExitCode1WithNoisyStderrAndTokenHygiene(t *testing.T) {
 			}
 			// Verify `--` precedes formula operands and tap/invalid tokens were stripped.
 			argsStr := strings.Join(spec.Args, " ")
-			if !strings.Contains(argsStr, "vulns --fix-available --json -- curl openssl@3") {
+			if !strings.Contains(argsStr, "vulns --json -- curl openssl@3") {
 				t.Errorf("unexpected args: %q", argsStr)
 			}
 			return runner.Result{
@@ -165,8 +165,8 @@ func TestBrewVulnsRetainsHighestFixableAdvisories(t *testing.T) {
 	}{
 		{"critical after display limit", [][]brewVulnsItem{append(many, critical)}, 25, state.SeverityCritical, false},
 		{"critical in later row", [][]brewVulnsItem{{low}, {critical}}, 2, state.SeverityCritical, false},
-		{"low fix and unfixed critical", [][]brewVulnsItem{{low, {ID: critical.ID, Severity: critical.Severity}}}, 1, state.SeverityLow, true},
-		{"blank fix version", [][]brewVulnsItem{{{ID: critical.ID, Severity: critical.Severity, FixedVersions: []string{" "}}, low}}, 1, state.SeverityLow, true},
+		{"low fix and unfixed critical", [][]brewVulnsItem{{low, {ID: critical.ID, Severity: critical.Severity}}}, 2, state.SeverityLow, true},
+		{"blank fix version", [][]brewVulnsItem{{{ID: critical.ID, Severity: critical.Severity, FixedVersions: []string{" "}}, low}}, 2, state.SeverityLow, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resp := brewVulnsJSON{Checked: 1, Complete: true}
@@ -197,7 +197,7 @@ func TestBrewVulnsPreservesEarlierChunksOnPolicyFailure(t *testing.T) {
 		outdated[i] = BrewOutdatedFormula{Name: fmt.Sprintf("pkg%03d", i), CurrentVersion: "1.8"}
 	}
 	stub := &vulnsStubRunner{handler: func(spec runner.CmdSpec) runner.Result {
-		if len(spec.Args) < 5 || spec.Args[4] != "pkg000" {
+		if len(spec.Args) < 4 || spec.Args[3] != "pkg000" {
 			return runner.Result{ExitCode: 2, Stderr: "Workbrew policy blocked"}
 		}
 		return runner.Result{ExitCode: 1, Stdout: fmt.Sprintf(`{"checked":%d,"complete":true,"findings":[{"formula":"pkg000","vulnerabilities":[{"id":"CVE-2026-3333","severity":"HIGH","fixed_versions":["1.8"]}]}]}`, brewVulnsChunkSize)}

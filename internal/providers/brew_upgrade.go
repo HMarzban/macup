@@ -79,6 +79,9 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 					if unavailable {
 						sc.MarkIncomplete()
 					}
+					if note := unverifiedFixNote(scannedVulns); note != "" {
+						sc.Note(note)
+					}
 				}()
 			}
 			waitVulns := func() map[string]state.FormulaVuln {

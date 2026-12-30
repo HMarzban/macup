@@ -238,6 +238,9 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 				markAborted()
 			}
 			vulnsWg.Wait()
+			if note := unverifiedFixNote(brewStep.FormulaVulns); note != "" {
+				brewStep.Notes = append(brewStep.Notes, note)
+			}
 			brewStep.Incomplete = brewStep.Incomplete || unavailable
 			for i := range brewStep.DeferredCasks {
 				dc := &brewStep.DeferredCasks[i]
