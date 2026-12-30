@@ -490,6 +490,7 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 		IsNetworkAborted: scNetworkAbortedFn(sc),
 		ExtraEnv:         upgradeEnv,
 		Held:             held,
+		RequireRollback:  sc.SafeMode,
 		QueryPlan:        automate.BrewDryRunPlan(sc.Runner, brew.Bin, sc.NeutralWorkDir(), upgradeEnv),
 		BrewExec: func(c context.Context, args, env []string) (string, int, bool) {
 			r := sc.RunMutation(c, runner.CmdSpec{Name: brew.Bin, Args: args, Env: env})

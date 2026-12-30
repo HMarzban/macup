@@ -132,6 +132,8 @@ type FormulaUpgradeReq struct {
 	// QueryPlan would change one are dropped instead of upgraded.
 	Held      map[string]string
 	QueryPlan FormulaPlanFunc
+	// RequireRollback drops the upgrade when no rollback record can be saved.
+	RequireRollback bool
 }
 
 // FormulaOutcome captures the verified outcome of one formula in UpgradeFormulae.
@@ -495,8 +497,21 @@ func (tm *TxManager) UpgradeFormulae(ctx context.Context, req FormulaUpgradeReq)
 	// target, or an unnamed package, while upgrading an earlier one.
 	intents := make(map[string]formulaIntent, len(targets)+len(extras))
 	if ctx.Err() == nil {
+		unrecorded := make(map[string]error)
 		for _, t := range append(append([]FormulaTarget(nil), targets...), extras...) {
-			intents[t.Name] = tm.captureFormulaUpgradeIntent(t, req.OnLog)
+			intent, err := tm.captureFormulaUpgradeIntent(t, req.OnLog)
+			intents[t.Name] = intent
+			if err != nil {
+				unrecorded[t.Name] = err
+			}
+		}
+		if req.RequireRollback && len(unrecorded) > 0 {
+			var refused []DroppedTarget
+			targets, refused = tm.dropUnrecorded(targets, extras, intents, unrecorded)
+			result.Dropped = append(result.Dropped, refused...)
+			if len(targets) == 0 {
+				return result
+			}
 		}
 	}
 	finish := func(outcomes []FormulaOutcome) FormulaUpgradeResult {
@@ -579,23 +594,51 @@ func (tm *TxManager) unverifiedFormulaBatch(targets []FormulaTarget, intents map
 	return result
 }
 
-func (tm *TxManager) captureFormulaUpgradeIntent(t FormulaTarget, onLog func(string)) formulaIntent {
+// dropUnrecorded removes the targets that have no rollback record. A missing
+// record for a package Homebrew would change on the side drops every target.
+func (tm *TxManager) dropUnrecorded(targets, extras []FormulaTarget, intents map[string]formulaIntent, unrecorded map[string]error) (keep []FormulaTarget, dropped []DroppedTarget) {
+	var extraErr error
+	for _, t := range extras {
+		if err := unrecorded[t.Name]; err != nil {
+			extraErr = fmt.Errorf("%s: %w", t.Name, err)
+		}
+	}
+	for _, t := range targets {
+		err := unrecorded[t.Name]
+		if err == nil {
+			err = extraErr
+		}
+		if err == nil {
+			keep = append(keep, t)
+			continue
+		}
+		dropped = append(dropped, DroppedTarget{FormulaTarget: t, Reason: "could not save a rollback record: " + err.Error()})
+	}
+	if len(keep) == 0 {
+		for _, intent := range intents {
+			tm.cleanupRollbackRecord(intent.record)
+		}
+	}
+	return keep, dropped
+}
+
+func (tm *TxManager) captureFormulaUpgradeIntent(t FormulaTarget, onLog func(string)) (formulaIntent, error) {
 	if tm.Store == nil || tm.BrewPrefix == "" {
-		return formulaIntent{}
+		return formulaIntent{}, nil
 	}
 	token := RollbackFormulaToken(t.Name)
 	if token == "" {
-		return formulaIntent{}
+		return formulaIntent{}, nil
 	}
 	rec, err := CaptureFormulaIntent(tm.Store, tm.BrewPrefix, t.Name, t.NewVer, tm.retentionDays(), tm.now())
 	if err != nil {
 		if onLog != nil {
-			onLog(fmt.Sprintf("   pre-upgrade intent warning for %s: %v", t.Name, err))
+			onLog(fmt.Sprintf("   no rollback record for %s, so it cannot be rolled back: %v", t.Name, err))
 		}
-		return formulaIntent{}
+		return formulaIntent{}, err
 	}
 	opt, kegs := tm.formulaInstallation(token)
-	return formulaIntent{record: rec, opt: opt, kegs: kegs}
+	return formulaIntent{record: rec, opt: opt, kegs: kegs}, nil
 }
 
 func (tm *TxManager) verifyUpgradedFormula(ctx context.Context, t FormulaTarget, intent formulaIntent) FormulaOutcome {
@@ -680,7 +723,7 @@ func (tm *TxManager) upgradeSingleFormula(ctx context.Context, req FormulaUpgrad
 		req.OnProgress(t.Name, label)
 	}
 	if intent.record == nil {
-		intent = tm.captureFormulaUpgradeIntent(t, req.OnLog)
+		intent, _ = tm.captureFormulaUpgradeIntent(t, req.OnLog)
 	}
 	if ctx.Err() != nil {
 		return tm.unverifiedFormulaOutcome(t, intent, ctx.Err())

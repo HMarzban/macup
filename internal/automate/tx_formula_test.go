@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -284,5 +285,27 @@ func TestFormulaIntentWriteFailureCannotVerifyPreviousVersion(t *testing.T) {
 	})
 	if warnings == 0 || len(res.Outcomes) != 1 || res.Outcomes[0].Err == nil || res.Outcomes[0].Upgraded || len(tx.DaemonState.Quarantine) != 0 {
 		t.Fatalf("no-op reported success without intent (warnings=%d): %+v", warnings, res)
+	}
+}
+
+// Nobody is watching an unattended run, so no rollback record means no upgrade.
+func TestUnattendedFormulaUpgradeNeedsARollbackRecord(t *testing.T) {
+	tx := newFormulaTx(t, "alpha")
+	if err := os.WriteFile(tx.Store.RollbacksDir(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := tx.UpgradeFormulae(t.Context(), FormulaUpgradeReq{
+		Targets:         []FormulaTarget{{Name: "alpha", OldVer: "1.0", NewVer: "2.0"}},
+		RequireRollback: true,
+		BrewExec: func(context.Context, []string, []string) (string, int, bool) {
+			t.Fatal("brew ran without a rollback record")
+			return "", 1, false
+		},
+	})
+	if len(res.Outcomes) != 0 || len(res.Dropped) != 1 || !strings.Contains(res.Dropped[0].Reason, "rollback record") {
+		t.Fatalf("result = %+v", res)
+	}
+	if len(tx.DaemonState.Quarantine) != 0 {
+		t.Fatal("a disk problem counted against the formula")
 	}
 }

@@ -422,6 +422,7 @@ func upgradeManagedFormula(p brewUpgradeParams, name, oldVer, newVer string) err
 		BrewExec:         streamingBrewExecFn(p.execRunner, p.brew.Bin, p.neutralDir, p.env, p.onLine, out),
 		Held:             automate.StoredFormulaHolds(p.store, append([]string{name}, p.selected...)),
 		QueryPlan:        automate.BrewDryRunPlan(resolveTaskRunner(p.execRunner), p.brew.Bin, p.neutralDir, p.env),
+		OnLog:            func(msg string) { _, _ = fmt.Fprintln(out, msg) },
 	})
 	if len(res.Dropped) > 0 {
 		_, _ = fmt.Fprintf(out, "==> Skipped %s: %s\n", name, res.Dropped[0].Reason)
