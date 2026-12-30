@@ -196,7 +196,7 @@ func TestRenderPromptModalCoversAllConfirmKindsAndAuthBadge(t *testing.T) {
 				adoptAltKey: "u",
 				authBadge:   "Ticket warm",
 			},
-			wantSubs: []string{"Arc", "Slack", "Raycast", "Blender", "+ 2 more", "Ticket warm"},
+			wantSubs: []string{"Arc", "Slack", "Raycast", "Blender", "Zed", "Docker", "Ticket warm"},
 			wantIDs:  []string{"confirm:yes", "confirm:alt", "confirm:no"},
 		},
 		{

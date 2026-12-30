@@ -536,9 +536,21 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			}
 		}
 		hasOpenWarn := strings.TrimSpace(cs.openWarning) != ""
-		for i := 0; i < maxShow; i++ {
+		// Every app being approved is named; past four they share lines.
+		var packed []string
+		for i := 0; i < len(cs.targets); i++ {
 			t := cs.targets[i]
 			nm := fallbackStr(t.AppName, t.Cask)
+			if len(cs.targets) > maxShow {
+				if t.Outdated {
+					nm += " [outdated]"
+				}
+				if t.Open || (hasOpenWarn && !anyExplicitOpen && (cs.adoptPrimary.quitOpen || t.Outdated)) {
+					nm += " (open)"
+				}
+				packed = append(packed, SanitizeText(nm, ascii))
+				continue
+			}
 			row := "  " + theme.Subtle.Render(bullet) + theme.Bold.Render(SanitizeText(nm, ascii))
 			if t.Cask != "" && !strings.EqualFold(t.Cask, nm) {
 				row += " " + theme.Dim.Render("("+SanitizeText(t.Cask, ascii)+")")
@@ -551,8 +563,8 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			}
 			body = append(body, TruncateStyled(row, iw, ascii))
 		}
-		if len(cs.targets) > maxShow {
-			body = append(body, "  "+theme.Subtle.Render(fmt.Sprintf("+ %d more", len(cs.targets)-maxShow)))
+		for _, ln := range packCSV(packed, iw-2, ascii) {
+			body = append(body, "  "+ln)
 		}
 		if cs.adoptPrimary.quitOpen {
 			bdrS, bdrC = theme.BorderWarn, theme.BorderWarnC
