@@ -14,13 +14,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **More versions wait for review.** A version that cannot be read (such as `r3108` or `latest`), a pre-release, and a move from 0.x to 1.x are no longer applied unattended unless an always-auto rule allows it.
 - **Smart-apply holds more major upgrades:** uv and pipx tools, mise tools, GitHub CLI extensions, npm itself and Google Cloud SDK, unless `auto_apply_major = true`. When a tool cannot say what is outdated, nothing in it is upgraded unattended.
 - **A failed `pre_run` hook stops the run** before anything is changed. It also stops a background change.
-- **Failed upgrades and custom commands exit `1`** and run `on_failure`.
+- **Failed upgrades and custom commands exit `1`** and run `on_failure`. This includes a failed App Store or npm global update, also while offline; npm global failures show as one item.
 - **Unknown commands and flags exit `2`** with a suggestion. A mistyped flag was accepted before.
 - **More commands can exit `1`.** `macup snapshot` does when packages from untrusted taps are left out of the Brewfile. `macup report N` and `macup report --last N` (N above 1) do when that run does not exist.
 - **The prompt badge can show `?`.** With nothing to upgrade it shows `?`, not an empty string, when no check has run, the last one is older than 24 hours (`max_check_age_hours`) or it was partial.
 - **Closed apps stay closed.** Raycast and container engines are only reopened when this run's cask upgrade quit them. Remote container engines are not started, changed or pruned.
 - **`macup://run` is removed.** No link can start an upgrade.
-- **More changes ask first.** Batch, major, migrate and rollback confirmations need `y`, not Enter. `macup rollback --last` asks at a terminal; `--yes` skips the question.
+- **More changes ask first.** Batch, major, migrate and rollback confirmations need `y`, not Enter, and so does any change to an app that is open. `macup rollback --last` asks at a terminal; `--yes` skips the question.
 - **A pinned nvm default stays.** macup rewrites the `default` alias only when it is unset or already follows `node_channel`.
 - **Config mistakes are reported.** Unknown keys, keys in the wrong table and invalid values warn. An unrecognized `schedule.mode` now means `off`, not `prefetch`. One key written in two letter cases now stops the config from loading.
 - **An unrecognized environment switch keeps the configured value** and is reported. Before, it meant `false`.

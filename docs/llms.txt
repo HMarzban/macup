@@ -25,7 +25,7 @@ Behaviour changes to check when upgrading:
 - Unreadable versions, pre-releases and 0.x to 1.x moves wait for review; `smart-apply` holds more major upgrades.
 - A failed `pre_run` hook stops the run; failed upgrades and custom commands exit `1`; unknown commands and flags exit `2`.
 - Closed apps and container engines are not reopened; `macup://run` is removed.
-- Batch, major, migrate and rollback confirmations need `y`; `macup rollback --last` asks at a terminal unless `--yes` is passed.
+- Batch, major, migrate and rollback confirmations, and any change to an open app, need `y`; `macup rollback --last` asks at a terminal unless `--yes` is passed.
 - An unrecognized `schedule.mode` means `off`; an unrecognized environment switch keeps the configured value; one config key in two letter cases is an error.
 
 Also new: `macup check` lists every waiting update and what was not checked, one confirmation checklist for downloaded updates, a rule chooser on `t`, and many fixes to rollback, reporting, the CVE check and the background agent. See the [changelog](https://hmarzban.github.io/macup/changelog/#v6.5.0).
