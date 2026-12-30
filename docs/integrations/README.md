@@ -8,8 +8,8 @@ Use these lightweight scripts to add `macup` to your macOS menu bar or launcher 
 
 | Integration | File | Notes |
 | :--- | :--- | :--- |
-| **SwiftBar** | [`macup.15m.sh`](macup.15m.sh) | Copy into your SwiftBar plugins folder (`chmod +x`) |
-| **SketchyBar** | [`sketchybar_macup.sh`](sketchybar_macup.sh) | Wire to a SketchyBar item with `update_freq=300` |
+| **SwiftBar** | [`macup.15m.sh`](macup.15m.sh) | Copy into your SwiftBar plugins folder (`chmod +x`). **Run macup** starts an update |
+| **SketchyBar** | [`sketchybar_macup.sh`](sketchybar_macup.sh) | Wire to a SketchyBar item with `update_freq=300` (`chmod +x`). The example `click_script` starts an update |
 | **Raycast** | [`raycast-macup-status.sh`](raycast-macup-status.sh) | Add to Raycast Script Commands (`chmod +x`) |
 
 ## Reading `macup status --json` (schema version 2)
@@ -48,4 +48,4 @@ SwiftBar and SketchyBar display `?` for a warning without a count and `!` when s
 }
 ```
 
-Version 6.3 adds security counts, an optional `security` summary, `age_warning`, and `recommendations`. Scripts can ignore unfamiliar fields. A warning with an empty badge can indicate a missing, partial, or stale check. Run `macup check` to refresh the cache.
+Version 6.3 adds security counts, an optional `security` summary, `age_warning`, and `recommendations`. Scripts can ignore unfamiliar fields. Version 6.5 makes `prompt_badge` `?` when nothing is waiting and the last check is missing, partial, or stale. Run `macup check` to refresh the cache.
