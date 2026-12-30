@@ -37,6 +37,9 @@ func printConfigWarnings(w io.Writer, cfg *config.Config) {
 // configNotice is shown when a report opens, because the warnings printed
 // before the full-screen view are hidden by it.
 func configNotice(cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
 	n := len(configWarnings(cfg))
 	if n == 0 {
 		return ""

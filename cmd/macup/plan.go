@@ -55,6 +55,7 @@ func cmdPlan(cfg *config.Config, store *state.Store, fl cliFlags) int {
 			"age_warning":     ageReason,
 			"incomplete":      proj.Incomplete,
 			"recommendations": items,
+			"coverage":        append([]string{}, proj.CoverageNotes()...),
 			"snoozed":         len(proj.Snoozed()),
 		})
 	}
@@ -68,6 +69,9 @@ func cmdPlan(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	}
 	if proj.Incomplete {
 		fmt.Println("Partial results. Run macup check for a full plan.")
+	}
+	for _, note := range proj.CoverageNotes() {
+		fmt.Println("Not covered: " + note)
 	}
 	for _, r := range items {
 		version := ""
