@@ -114,6 +114,9 @@ type FormulaTarget struct {
 	Name   string
 	OldVer string
 	NewVer string
+	// Dependent marks a plan entry Homebrew listed only as a dependent: its dry
+	// run does not expand that formula's own dependencies.
+	Dependent bool
 }
 
 // FormulaUpgradeReq configures TxManager.UpgradeFormulae.

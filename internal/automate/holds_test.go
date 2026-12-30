@@ -46,3 +46,26 @@ func TestStoredFormulaHolds(t *testing.T) {
 		t.Fatalf("a selected formula must not be held: %v", got)
 	}
 }
+
+// A quarantine covers the version that failed, not the ones released after it.
+func TestStoredFormulaHoldsLiftQuarantineForANewerVersion(t *testing.T) {
+	tmp := t.TempDir()
+	store := state.NewStore(tmp, tmp, 5, 5)
+	ds := state.NewDaemonState()
+	ds.RecordStrike(state.RuleKey("formula", "fixed"), "2.0", "crashed", true, time.Now())
+	ds.RecordStrike(state.RuleKey("formula", "stillbad"), "2.0", "crashed", true, time.Now())
+	if err := store.SaveDaemonState(ds); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SavePending(&state.PendingStatus{Entries: []state.PendingEntry{
+		{Kind: "formula", Name: "fixed", Version: "2.1"},
+		{Kind: "formula", Name: "stillbad", Version: "2.0"},
+		{Kind: "cask", Name: "stillbad", Version: "3.0"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	got := StoredFormulaHolds(store, nil)
+	if len(got) != 1 || got["stillbad"] != "quarantined" {
+		t.Fatalf("holds = %v, want only stillbad", got)
+	}
+}

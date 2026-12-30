@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -217,7 +218,6 @@ type brewUpgradeParams struct {
 	lockErr    error
 	onLine     func(string)
 	out        io.Writer
-	selected   []string // formulae the user chose in this request
 }
 
 func newCLITxManager(
@@ -373,54 +373,106 @@ func lookupCachedPkgVersions(store *state.Store, kind, name string) (oldVer, new
 	return oldVer, newVer
 }
 
+// errNotStarted marks a formula that a stop left untouched.
+var errNotStarted = errors.New("not started")
+
 func upgradeManagedFormula(p brewUpgradeParams, name, oldVer, newVer string) error {
+	return upgradeManagedFormulae(p, []automate.FormulaTarget{{Name: name, OldVer: oldVer, NewVer: newVer}}, nil)[name]
+}
+
+// upgradeManagedFormulae upgrades the chosen formulae in one transaction, so
+// everything Homebrew would change is planned and recorded before any of them
+// changes. It returns the failures by name.
+func upgradeManagedFormulae(p brewUpgradeParams, targets []automate.FormulaTarget, onStart func(name string)) map[string]error {
+	errs := make(map[string]error)
 	if p.lockErr != nil {
-		return p.lockErr
+		for _, t := range targets {
+			errs[t.Name] = p.lockErr
+		}
+		return errs
 	}
 	ctx := p.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if oldVer == "" || newVer == "" {
-		o, n := lookupCachedPkgVersions(p.store, "formula", name)
-		if oldVer == "" {
-			oldVer = o
-		}
-		if newVer == "" {
-			newVer = n
+	targets = slices.Clone(targets)
+	names := make([]string, len(targets))
+	for i := range targets {
+		t := &targets[i]
+		names[i] = t.Name
+		if t.OldVer == "" || t.NewVer == "" {
+			o, n := lookupCachedPkgVersions(p.store, "formula", t.Name)
+			t.OldVer, t.NewVer = fallbackStr(t.OldVer, o), fallbackStr(t.NewVer, n)
 		}
 	}
 	out := p.out
 	if out == nil {
 		out = io.Discard
 	}
-	_, _ = fmt.Fprintf(out, "==> Upgrading formula %s\n", name)
+	current := func(name string) string {
+		if p.brew == nil {
+			return ""
+		}
+		return automate.DetectCurrentFormulaVersion(p.brew.Prefix, automate.BrewShortToken(name))
+	}
+	before := make(map[string]string, len(names))
+	for _, name := range names {
+		before[name] = current(name)
+	}
+	started := make(map[string]bool)
 	tx := newCLITxManager(p.cfg, p.store, p.execRunner, p.appSys, p.brew, nil, false)
 	res := tx.UpgradeFormulae(ctx, automate.FormulaUpgradeReq{
-		Targets:          []automate.FormulaTarget{{Name: name, OldVer: oldVer, NewVer: newVer}},
+		Targets:          targets,
 		KeepRollbackKegs: p.cfg != nil && p.cfg.Schedule.RollbackRetentionDays > 0,
 		BrewExec:         streamingBrewExecFn(p.execRunner, p.brew.Bin, p.neutralDir, p.env, p.onLine, out),
-		Held:             automate.StoredFormulaHolds(p.store, append([]string{name}, p.selected...)),
+		Held:             automate.StoredFormulaHolds(p.store, names),
 		QueryPlan:        automate.BrewDryRunPlan(resolveTaskRunner(p.execRunner), p.brew.Bin, p.neutralDir, p.env),
-		OnLog:            func(msg string) { _, _ = fmt.Fprintln(out, msg) },
+		OnProgress: func(name, _ string) {
+			started[name] = true
+			_, _ = fmt.Fprintf(out, "==> Upgrading formula %s\n", name)
+			if onStart != nil {
+				onStart(name)
+			}
+		},
+		OnLog: func(msg string) { _, _ = fmt.Fprintln(out, msg) },
 	})
-	if len(res.Dropped) > 0 {
-		_, _ = fmt.Fprintf(out, "==> Skipped %s: %s\n", name, res.Dropped[0].Reason)
-		return errors.New(res.Dropped[0].Reason)
+
+	key := func(name string) string { return strings.ToLower(automate.BrewShortToken(name)) }
+	skipped := make(map[string]string)
+	for _, d := range res.Dropped {
+		skipped[key(d.Name)] = d.Reason
 	}
-	if len(res.Outcomes) == 0 {
-		return nil
+	unclaimed := make(map[string]automate.FormulaOutcome)
+	for _, o := range res.Outcomes {
+		unclaimed[key(o.Name)] = o
 	}
-	o := res.Outcomes[0]
-	if o.RolledBack {
-		note := o.RollbackNote
-		if note == "" {
-			note = "post-upgrade verification failed; rolled back offline"
+	for _, t := range targets {
+		o, ran := unclaimed[key(t.Name)]
+		delete(unclaimed, key(t.Name))
+		reason, dropped := skipped[key(t.Name)]
+		switch {
+		case dropped:
+			_, _ = fmt.Fprintf(out, "==> Skipped %s: %s\n", t.Name, reason)
+			errs[t.Name] = errors.New(reason)
+		case ctx.Err() != nil && !started[t.Name] && current(t.Name) == before[t.Name]:
+			errs[t.Name] = fmt.Errorf("%w: %w", errNotStarted, ctx.Err())
+		case !ran:
+			errs[t.Name] = fmt.Errorf("Homebrew did not change %s", t.Name)
+		case o.RolledBack:
+			note := fallbackStr(o.RollbackNote, "post-upgrade verification failed; rolled back offline")
+			_, _ = fmt.Fprintf(out, "==> Rolled back %s: %s\n", t.Name, note)
+			errs[t.Name] = errors.New(note)
+		case o.Err != nil:
+			errs[t.Name] = o.Err
 		}
-		_, _ = fmt.Fprintf(out, "==> Rolled back %s: %s\n", name, note)
-		return errors.New(note)
 	}
-	return o.Err
+	// Homebrew changes more than was chosen; say when one of those went wrong.
+	for _, o := range res.Outcomes {
+		if _, extra := unclaimed[key(o.Name)]; extra && o.Err != nil {
+			_, _ = fmt.Fprintf(out, "==> %s, changed along with your selection: %v\n", o.Name, o.Err)
+		}
+	}
+	return errs
 }
 
 func upgradeManagedCask(p brewUpgradeParams, cask, appName, oldVer, newVer string) error {

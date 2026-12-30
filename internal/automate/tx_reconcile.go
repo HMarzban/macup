@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 
 	"github.com/HMarzban/macup/internal/state"
@@ -118,8 +117,8 @@ func (tm *TxManager) reconcileCask(ctx context.Context, rec *state.RollbackRecor
 	if v.HardFailure {
 		return broken(v.FailureReason)
 	}
-	oldMain, _, _ := strings.Cut(rec.OldVer, ",")
-	if version := readBundleVersion(app); version != "" && (version == rec.OldVer || version == oldMain) {
+	// Version and build both: a cask can ship a new build under the same version.
+	if current := bundleVersions(app); current != "" && current == bundleVersions(filepath.Join(rec.BackupPath, rec.AppName)) {
 		tm.cleanupRollbackRecord(rec)
 		return nil
 	}

@@ -122,3 +122,38 @@ func TestReconcileKeepsTheSnapshotOfAMissingApp(t *testing.T) {
 		}
 	}
 }
+
+// A cask can ship a new build under the same short version (1.2,100 -> 1.2,101).
+func TestReconcileKeepsTheSnapshotOfANewBuild(t *testing.T) {
+	tx, app := newFaultCaskTx(t)
+	setBuild := func(build string) {
+		t.Helper()
+		path := filepath.Join(app, "Contents", "Info.plist")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		head, _, _ := strings.Cut(string(data), "  <key>CFBundleVersion</key>")
+		head, _, _ = strings.Cut(head, "</dict></plist>")
+		plist := head + "  <key>CFBundleVersion</key><string>" + build + "</string>\n</dict></plist>"
+		if err := os.WriteFile(path, []byte(plist), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setBuild("100")
+	rec, err := BackupCaskCoW(t.Context(), tx.Runner, tx.Store, tx.BrewPrefix, "demo", app, "1.0,100", "1.0,101", 7, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	setBuild("101")
+
+	tx.Reconcile(t.Context())
+
+	records := tx.Store.ListRollbacks()
+	if len(records) != 1 || records[0].Status != "active" {
+		t.Fatalf("records = %+v", records)
+	}
+	if _, err := os.Stat(filepath.Join(rec.BackupPath, "Demo.app")); err != nil {
+		t.Fatal(err)
+	}
+}
