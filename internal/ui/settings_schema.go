@@ -31,7 +31,9 @@ type AppSettings struct {
 	NotifyPolicy          string // "actionable" | "critical" | "weekly" | "off"
 	QuietStart            string // e.g. "22:00"
 	QuietEnd              string // e.g. "08:00"
-	MinBatteryPct         int    // 20 | 30 | 40 | 50 | 60
+	DailyAt               string // "HH:MM" when the schedule is a daily time
+	DailyReplaced         bool   // an interval was chosen instead of DailyAt
+	MinBatteryPct         int    // 0 (off) | 20 | 30 | 40 | 50 | 60
 
 	// Performance & Policies
 	MaxParallelSteps int
@@ -67,6 +69,10 @@ func AppSettingsFromConfig(cfg *config.Config) AppSettings {
 	} else if det.BuiltinNerd {
 		fontSum = det.Terminal + " built-in Nerd Font symbols"
 	}
+	daily := ""
+	if h, m := cfg.Schedule.Hour, cfg.Schedule.Minute; h >= 0 && h <= 23 {
+		daily = fmt.Sprintf("%02d:%02d", h, max(0, min(m, 59)))
+	}
 	return AppSettings{
 		Theme:                 cfg.Theme,
 		BrandIcon:             cfg.BrandIcon,
@@ -82,6 +88,7 @@ func AppSettingsFromConfig(cfg *config.Config) AppSettings {
 		Notify:                cfg.Notify,
 		ScheduleMode:          config.NormalizeScheduleMode(cfg.Schedule.Mode),
 		ScheduleIntervalHours: cfg.Schedule.IntervalHours,
+		DailyAt:               daily,
 		NotifyPolicy:          config.NormalizeNotifyPolicy(cfg.Schedule.NotifyPolicy),
 		QuietStart:            fallbackStr(cfg.Schedule.QuietStart, "22:00"),
 		QuietEnd:              fallbackStr(cfg.Schedule.QuietEnd, "08:00"),
@@ -96,6 +103,15 @@ func AppSettingsFromConfig(cfg *config.Config) AppSettings {
 		BgHex:                 bg.hex(),
 		ConfigPath:            cfg.ConfigPath,
 	}
+}
+
+// cadence is how often the background check runs. A daily time wins over the
+// interval until an interval is chosen.
+func (a AppSettings) cadence() string {
+	if a.DailyAt != "" && !a.DailyReplaced {
+		return "daily at " + a.DailyAt
+	}
+	return fmt.Sprintf("every %dh", a.ScheduleIntervalHours)
 }
 
 type settingRow struct {
@@ -154,8 +170,8 @@ func RenderSettingsSummaryCard(cur AppSettings, theme Theme, w int) string {
 		SanitizeText(fmt.Sprintf("%-22s  %s", "Icons", cur.Icons), ascii),
 		SanitizeText(fmt.Sprintf("%-22s  %s  ·  max width: %s", "Layout Density", cur.UIDensity, mw), ascii),
 		SanitizeText(fmt.Sprintf("%-22s  %s · %s · bg %s", "Terminal & Font", fallbackStr(cur.TerminalSummary, "unknown"), cur.FontSummary, cur.BgHex), ascii),
-		SanitizeText(fmt.Sprintf("%-22s  mode=%s  cadence=every %dh  notify=%s  quiet=%s  min_batt=%d%%",
-			"Autopilot", fallbackStr(cur.ScheduleMode, "prefetch"), cur.ScheduleIntervalHours, fallbackStr(cur.NotifyPolicy, "actionable"), quiet, cur.MinBatteryPct), ascii),
+		SanitizeText(fmt.Sprintf("%-22s  mode=%s  cadence=%s  notify=%s  quiet=%s  min_batt=%d%%",
+			"Autopilot", fallbackStr(cur.ScheduleMode, "prefetch"), cur.cadence(), fallbackStr(cur.NotifyPolicy, "actionable"), quiet, cur.MinBatteryPct), ascii),
 		SanitizeText(fmt.Sprintf("%-22s  defer_running=%v  defer_major_casks=%v  touchid=%v  sparkle=%v  retry=%v  orphans=%v  notify=%v",
 			"Safety & Behavior", cur.DeferRunningApps, cur.DeferMajorCasks, cur.PreferTouchID, cur.CheckSparkleUpdates, cur.AutoRetryTransient, cur.AutoRemoveOrphans, cur.Notify), ascii),
 		SanitizeText(fmt.Sprintf("%-22s  parallel=%d  fetch_jobs=%d  greedy=%s  node=%s  nvm_prune=%v",

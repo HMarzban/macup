@@ -101,7 +101,7 @@ func saveAppSettings(cfg *config.Config, s ui.AppSettings) error {
 		}
 		cfg.Schedule.Mode = normMode
 	}
-	if s.ScheduleIntervalHours > 0 && cfg.Schedule.IntervalHours != s.ScheduleIntervalHours {
+	if s.ScheduleIntervalHours > 0 && (cfg.Schedule.IntervalHours != s.ScheduleIntervalHours || s.DailyReplaced) {
 		if err := config.SetTOMLSectionInt(p, "schedule", "interval_hours", s.ScheduleIntervalHours); err != nil {
 			return err
 		}
@@ -138,7 +138,7 @@ func saveAppSettings(cfg *config.Config, s ui.AppSettings) error {
 		}
 		cfg.Schedule.QuietEnd = s.QuietEnd
 	}
-	if s.MinBatteryPct > 0 && cfg.Schedule.MinBatteryPct != s.MinBatteryPct {
+	if s.MinBatteryPct >= 0 && cfg.Schedule.MinBatteryPct != s.MinBatteryPct {
 		if err := config.SetTOMLSectionInt(p, "schedule", "min_battery_pct", s.MinBatteryPct); err != nil {
 			return err
 		}
