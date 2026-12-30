@@ -277,7 +277,7 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			osStep.Incomplete = !plan.MacOSChecked
 			if cfg.CheckSecurityAdvisories {
 				var unavailable bool
-				osStep.MacOSAdvisory, unavailable = checkMacOSSecurityAdvisory(ctx, feeds, "", gate.HasOutageFailure())
+				osStep.MacOSAdvisory, unavailable, _ = checkMacOSSecurityAdvisory(ctx, feeds, "", gate.HasOutageFailure())
 				osStep.Incomplete = osStep.Incomplete || unavailable
 			}
 		})

@@ -217,3 +217,10 @@ func longestPrefixReply(replies map[string]runner.Result, line string) runner.Re
 	}
 	return out
 }
+
+// executeSteps runs one step with a given runner and feeds.
+func executeSteps(t *testing.T, st *engine.Step, cfg *config.Config, r runner.Runner, feeds *runner.FeedClient) (state.StepRecord, *state.RunRecord) {
+	t.Helper()
+	run := engine.Execute(t.Context(), engine.Options{Steps: []*engine.Step{st}, Runner: r, Config: cfg, Feeds: feeds})
+	return run.Steps[0], run
+}

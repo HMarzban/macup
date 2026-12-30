@@ -22,6 +22,9 @@ const (
 	sofaHTTPTimeout     = 6 * time.Second
 	sofaMaxWireBytes    = 2 * 1024 * 1024
 	sofaMaxDecodedBytes = 4 * 1024 * 1024
+	// Apple patches its supported releases every few weeks; a train this far
+	// behind the newest one in the feed has stopped receiving fixes.
+	sofaSupportGap = 180 * 24 * time.Hour
 )
 
 type sofaV2Feed struct {
@@ -183,13 +186,13 @@ func checkMacOSSecurityAdvisory(
 	feeds *runner.FeedClient,
 	currentMacOS string,
 	offline bool,
-) (adv *state.MacOSSecurityAdvisory, unavailable bool) {
+) (adv *state.MacOSSecurityAdvisory, unavailable, unsupported bool) {
 	if strings.TrimSpace(currentMacOS) == "" {
 		currentMacOS = currentMacOSFullVersion()
 	}
 	curNums, _, ok := parseMacOSVersion(currentMacOS)
 	if !ok {
-		return nil, true
+		return nil, true, false
 	}
 	if feeds == nil {
 		feeds = runner.NewFeedClient(runner.FeedClientOptions{
@@ -215,11 +218,11 @@ func checkMacOSSecurityAdvisory(
 		},
 	})
 	if err != nil {
-		return nil, true
+		return nil, true, false
 	}
 	var feed sofaV2Feed
 	if json.Unmarshal(res.Body, &feed) != nil {
-		return nil, true
+		return nil, true, false
 	}
 	var train *sofaOSVersion
 	for i := range feed.OSVersions {
@@ -230,11 +233,31 @@ func checkMacOSSecurityAdvisory(
 			break
 		}
 	}
+	newest, oldestMajor := sofaFeedRange(&feed)
 	if train == nil {
-		return nil, true
+		// Below every train in a full feed means Apple dropped it long ago.
+		if len(feed.OSVersions) >= 3 && curNums[0] < oldestMajor {
+			return nil, res.Stale, true
+		}
+		return nil, true, false
 	}
+	released, err := time.Parse(time.RFC3339, train.Latest.ReleaseDate)
+	unsupported = err == nil && newest.Sub(released) > sofaSupportGap
 	adv, incomplete := matchSOFATrain(train, currentMacOS)
-	return adv, res.Stale || incomplete
+	return adv, res.Stale || incomplete, unsupported
+}
+
+// sofaFeedRange returns the newest release date in the feed and its oldest major.
+func sofaFeedRange(feed *sofaV2Feed) (newest time.Time, oldestMajor int) {
+	for _, v := range feed.OSVersions {
+		if t, err := time.Parse(time.RFC3339, v.Latest.ReleaseDate); err == nil && t.After(newest) {
+			newest = t
+		}
+		if nums, _, ok := parseMacOSVersion(v.Latest.ProductVersion); ok && (oldestMajor == 0 || nums[0] < oldestMajor) {
+			oldestMajor = nums[0]
+		}
+	}
+	return newest, oldestMajor
 }
 
 // matchSOFATrain deduplicates CVEs and actively exploited CVEs across unpatched releases.
