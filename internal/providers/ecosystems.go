@@ -30,8 +30,11 @@ func hasPNPMGlobalDeps() bool {
 		)
 	}
 	for _, base := range bases {
+		// pnpm 10 and older keep one project per store version; pnpm 11 and newer
+		// give every global install its own directory under v<n>.
 		matches, _ := filepath.Glob(filepath.Join(base, "*", "package.json"))
-		for _, m := range matches {
+		isolated, _ := filepath.Glob(filepath.Join(base, "v*", "*", "package.json"))
+		for _, m := range append(matches, isolated...) {
 			if hasJSONObjectKey(m, "dependencies") {
 				return true
 			}
