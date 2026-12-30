@@ -56,7 +56,7 @@ type runProjector struct {
 	advStepName string
 }
 
-func applyRule(it *Item, rules *state.RuleSet, now time.Time, kind, target, altCask, version string, blocked, extraSnoozed bool) {
+func applyRule(it *Item, rules *state.RuleSet, now time.Time, kind, target, altCask, version string, blocked bool) {
 	keys := CanonicalRuleKeys(kind, target, altCask)
 	snoozed, note, pol := CheckRule(rules, keys, version, now)
 	it.RuleKey = firstKey(keys)
@@ -67,15 +67,15 @@ func applyRule(it *Item, rules *state.RuleSet, now time.Time, kind, target, altC
 	switch {
 	case blocked:
 		it.Disposition = DispBlocked
-	case snoozed || extraSnoozed:
+	case snoozed:
 		it.Disposition = DispSnoozed
 	default:
 		it.Disposition = DispActionable
 	}
 }
 
-func (p *runProjector) appendWithRule(it Item, kind, target, altCask, version string, blocked, extraSnoozed bool) int {
-	applyRule(&it, p.rules, p.now, kind, target, altCask, version, blocked, extraSnoozed)
+func (p *runProjector) appendWithRule(it Item, kind, target, altCask, version string, blocked bool) int {
+	applyRule(&it, p.rules, p.now, kind, target, altCask, version, blocked)
 	idx := len(p.pr.Items)
 	p.pr.Items = append(p.pr.Items, it)
 	return idx
@@ -208,7 +208,7 @@ func (p *runProjector) collectMacOS(st state.StepRecord, stepName string) int {
 			IsCLT:                 isCLT,
 			Label:                 state.ToASCIIPlain(u.Label),
 			AppName:               state.ToASCIIPlain(u.Name),
-		}, kind, ruleTarget, "", u.Version, false, false)
+		}, kind, ruleTarget, "", u.Version, false)
 	}
 	return len(st.MacOSUpdates)
 }
@@ -230,7 +230,7 @@ func (p *runProjector) collectSparkle(st state.StepRecord, stepName string) int 
 			FeedURL:         safeAdvisoryURL(sp.FeedURL),
 			ReleaseNotesURL: safeAdvisoryURL(sp.ReleaseNotesURL),
 			DownloadURL:     safeAdvisoryURL(sp.DownloadURL),
-		}, KindApp, sp.AppName, sp.HomebrewCask, sp.Latest, false, false)
+		}, KindApp, sp.AppName, sp.HomebrewCask, sp.Latest, false)
 	}
 	return len(st.SparkleUpdates)
 }
@@ -241,7 +241,6 @@ func (p *runProjector) collectDeferred(st state.StepRecord, stepName string) int
 		dc = DeferredWithImpact(dc, st.BrewImpact)
 		pkgKind := dc.EffectiveKind()
 		blocked, isMDM, isBundleMismatch := IsBlockedDeferred(dc)
-		snoozedByReason := strings.Contains(strings.ToLower(dc.Reason), "snoozed")
 		hasHighCVE := dc.SecuritySeverity == state.SeverityHigh || dc.SecuritySeverity == state.SeverityCritical
 		major := state.IsMajorBump(dc.Old, dc.New)
 		running := slices.Contains(dc.RiskTags, state.TagRunningApp) || strings.Contains(strings.ToLower(dc.Reason), "running")
@@ -283,7 +282,7 @@ func (p *runProjector) collectDeferred(st state.StepRecord, stepName string) int
 			DependentsCount:  dc.DependentsCount,
 			Failed:           slices.Contains(dc.RiskTags, state.TagQuarantined),
 			FailReason:       quarantineReason(dc.RiskTags, reason),
-		}, pkgKind, dc.Cask, "", dc.New, blocked, snoozedByReason)
+		}, pkgKind, dc.Cask, "", dc.New, blocked)
 
 		normKey := NormalizeFormulaKey(dc.Cask)
 		if pkgKind == KindFormula {
@@ -359,7 +358,7 @@ func (p *runProjector) collectDryRunBrewDetails(st state.StepRecord, stepName st
 			Critical:         major,
 			Installable:      !blocked,
 			Major:            major,
-		}, kind, name, "", newV, blocked, false)
+		}, kind, name, "", newV, blocked)
 		if kind == KindFormula {
 			p.formulaIdx[normKey] = append(p.formulaIdx[normKey], idx)
 		} else {
@@ -428,7 +427,7 @@ func (p *runProjector) collectFailed(st state.StepRecord, stepName string) int {
 			Installable: true,
 			Failed:      true,
 			FailReason:  reason,
-		}, f.Kind, name, "", f.NewVer, false, false)
+		}, f.Kind, name, "", f.NewVer, false)
 		switch f.Kind {
 		case KindFormula:
 			p.formulaIdx[NormalizeFormulaKey(name)] = append(p.formulaIdx[NormalizeFormulaKey(name)], idx)
@@ -535,7 +534,7 @@ func (p *runProjector) collectFormulaVulns() {
 				SecurityCVEs:     cves,
 				SecurityVulns:    append([]state.VulnEntry(nil), fv.Vulnerabilities...),
 				AdvisoryURL:      advURL,
-			}, KindFormula, fv.Formula, "", fv.FixedInVersion, false, false)
+			}, KindFormula, fv.Formula, "", fv.FixedInVersion, false)
 		}
 	}
 }
@@ -616,7 +615,7 @@ func (p *runProjector) collectAdvisoryOnlyMacOS() {
 		ActivelyExploitedCVEs: kevs,
 		AdvisoryURL:           safeAdvisoryURL(p.latestAdv.AdvisoryURL),
 		ReleaseDate:           state.ToASCIIPlain(p.latestAdv.ReleaseDate),
-	}, KindMacOS, ver, "", ver, false, false)
+	}, KindMacOS, ver, "", ver, false)
 }
 
 func cutBrewDetailPrefix(det string) (kind, rest string, ok bool) {
