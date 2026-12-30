@@ -35,7 +35,7 @@ _macup_only_steps() {
     id="${${=line}[2]}"
     [[ -n "$id" && "$id" != -* ]] && ids+=("$id")
   done < <(macup --list --plain 2>/dev/null)
-  _values -s , "step" -- "${ids[@]}"
+  _values -s , "step" "${ids[@]}"
 }
 
 _macup_adoptable_casks() {
@@ -155,7 +155,8 @@ _macup() {
             'uninstall:Remove LaunchAgent plist and stop background runs'
             'run-now:Trigger an immediate background pass via launchctl'
           )
-          _describe -t sched-sub 'schedule action' sub
+          _arguments '--mode[Schedule mode]:mode:(off prefetch smart-apply)' '--every[Scan every N hours]:interval:(4h 6h 12h)' \
+            '--at[Daily time, 24h HH:MM]:time:' '--json[JSON]' '--plain[ASCII]' '1:schedule action:{_describe -t sched-sub "schedule action" sub}'
           ;;
         autopilot)
           local -a sub
