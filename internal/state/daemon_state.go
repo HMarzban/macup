@@ -287,9 +287,13 @@ type RollbackRecord struct {
 	TeamIDAfter    string    `json:"team_id_after,omitempty"`
 	BundleIDBefore string    `json:"bundle_id_before,omitempty"`
 	BundleIDAfter  string    `json:"bundle_id_after,omitempty"`
-	NewReceipt     bool      `json:"new_receipt,omitempty"` // the Caskroom entry did not exist before
-	Status         string    `json:"status"`                // "intent" | "active" | "rolled_back" | "failed" | "pruned"
+	NewReceipt     bool      `json:"new_receipt,omitempty"`    // the Caskroom entry did not exist before
+	BrewPrefix     string    `json:"brew_prefix,omitempty"`    // Homebrew prefix the change was made in
+	SignedBefore   bool      `json:"signed_before,omitempty"`  // passed codesign before the change
+	TrustedBefore  bool      `json:"trusted_before,omitempty"` // passed Gatekeeper before the change
+	Status         string    `json:"status"`                   // "intent" | "active" | "rolled_back" | "failed" | "pruned"
 	Error          string    `json:"error,omitempty"`
+	Recheck        bool      `json:"recheck,omitempty"` // failed: health checks alone can settle it
 	ExpiresAt      time.Time `json:"expires_at"`
 	filePath       string    // actual on-disk manifest filename (for exact deletion in PruneExpiredRollbacks)
 }
@@ -302,6 +306,16 @@ const UnverifiedUpgradePrefix = "Could not verify the upgrade of "
 // to one that was checked and failed.
 func (rec *RollbackRecord) Unverified() bool {
 	return rec != nil && rec.Status == "failed" && strings.HasPrefix(rec.Error, UnverifiedUpgradePrefix)
+}
+
+// RestoreFailedInfix joins why macup restored an app and why the restore failed.
+const RestoreFailedInfix = "; rollback failed: "
+
+// Rechecks reports whether health checks alone can settle a record. A failed
+// rollback the user asked for stays open until one succeeds. 6.4.0 left no
+// mark, so of its failed records only a restore macup started is certain.
+func (rec *RollbackRecord) Rechecks() bool {
+	return rec != nil && (rec.Status != "failed" || rec.Recheck || strings.Contains(rec.Error, RestoreFailedInfix))
 }
 
 // CanRestore excludes completed history from manual recovery and keg protection.
@@ -466,10 +480,9 @@ func (s *Store) canPruneRollback(rec *RollbackRecord, now time.Time) bool {
 	if rec.ExpiresAt.IsZero() || !now.After(rec.ExpiresAt) {
 		return false
 	}
-	// An unverified cask whose app is gone may be the only copy left.
-	unverifiedAndGone := rec.Status == "intent" && rec.Kind == "cask" && rec.AppDir != "" &&
-		filepath.IsLocal(rec.AppName) && !fileExists(filepath.Join(rec.AppDir, rec.AppName, "Contents", "Info.plist"))
-	if rec.Status != "failed" && !unverifiedAndGone {
+	// Only a health check can tell whether an unchecked cask still needs its copy.
+	unchecked := rec.Status == "intent" && rec.Kind == "cask" && rec.AppDir != "" && filepath.IsLocal(rec.AppName)
+	if rec.Status != "failed" && !unchecked {
 		return true
 	}
 	if rec.Kind == "formula" {
@@ -592,9 +605,4 @@ func sanitizeFilename(s string) string {
 		return "pkg"
 	}
 	return b.String()
-}
-
-func fileExists(path string) bool {
-	_, err := os.Lstat(path)
-	return err == nil
 }

@@ -15,7 +15,12 @@ func unsettledCask(rec *state.RollbackRecord) bool {
 }
 
 // caskUninstalled reports an app the user has removed, together with its cask.
+// brewPrefix is "" when it is not known, which never counts as removed; a prefix
+// saved with the record is preferred.
 func caskUninstalled(brewPrefix string, rec *state.RollbackRecord) bool {
+	if rec.BrewPrefix != "" {
+		brewPrefix = rec.BrewPrefix
+	}
 	gone := func(path string) bool {
 		_, err := os.Lstat(path)
 		return os.IsNotExist(err)
@@ -51,6 +56,9 @@ func UnsettledCasks(store *state.Store, brewPrefix string, runActive bool) []sta
 		case !IsAppBundleIntact(filepath.Join(rec.AppDir, rec.AppName)):
 			alert.Critical = true
 			alert.Message = rec.AppName + " is missing or damaged after an upgrade"
+			alert.Fix = caskRepair(rec)
+		case !rec.Rechecks():
+			alert.Message = "the rollback of " + rec.AppName + " did not finish"
 			alert.Fix = caskRepair(rec)
 		default:
 			alert.Message = "the upgrade of " + rec.AppName + " has not been verified"

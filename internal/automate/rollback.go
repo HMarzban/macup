@@ -265,6 +265,7 @@ func BackupCaskCoW(ctx context.Context, r runner.Runner, store *state.Store, bre
 		OldVer:         oldVer,
 		NewVer:         newVer,
 		BackupPath:     backupDir,
+		BrewPrefix:     brewPrefix,
 		BundleIDBefore: bundleID,
 		Status:         "intent",
 		ExpiresAt:      now.Add(time.Duration(retentionDays) * 24 * time.Hour),

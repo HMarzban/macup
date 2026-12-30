@@ -47,15 +47,16 @@ func CaptureFormulaIntent(store *state.Store, brewPrefix, name, newVer string, r
 	}
 	wasLinked := isFormulaLinked(brewPrefix, token)
 	rec := &state.RollbackRecord{
-		Timestamp: now,
-		Kind:      "formula",
-		Name:      name,
-		OldVer:    oldVer,
-		NewVer:    newVer,
-		WasLinked: wasLinked,
-		KegOnly:   !wasLinked,
-		Status:    "intent",
-		ExpiresAt: now.Add(time.Duration(retentionDays) * 24 * time.Hour),
+		Timestamp:  now,
+		Kind:       "formula",
+		Name:       name,
+		OldVer:     oldVer,
+		NewVer:     newVer,
+		WasLinked:  wasLinked,
+		KegOnly:    !wasLinked,
+		BrewPrefix: brewPrefix,
+		Status:     "intent",
+		ExpiresAt:  now.Add(time.Duration(retentionDays) * 24 * time.Hour),
 	}
 	if err := store.SaveRollback(rec); err != nil {
 		return nil, err
