@@ -450,7 +450,7 @@ func TestCaskroomFailuresKeepAppAndMetadataTogether(t *testing.T) {
 					t.Fatalf("expected app %s, got %q (%v)", want, data, err)
 				}
 			}
-			if err := RollbackCask(ctx, restoreRunner, tx.Store, tx.BrewPrefix, "", rec, true); err == nil || rec.Status != "failed" {
+			if err := RollbackCask(ctx, restoreRunner, tx.Store, tx.BrewPrefix, "", rec, true); err == nil || rec.Status != "intent" {
 				t.Fatalf("expected retryable failure, got %v status=%s", err, rec.Status)
 			}
 			checkVersions("2.0")

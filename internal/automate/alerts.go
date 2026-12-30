@@ -3,6 +3,8 @@ package automate
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/HMarzban/macup/internal/state"
 )
@@ -14,27 +16,39 @@ func unsettledCask(rec *state.RollbackRecord) bool {
 		!protectedUserPath(rec.AppDir)
 }
 
-// caskUninstalled reports an app the user has removed, together with its cask.
-// brewPrefix is "" when it is not known, which never counts as removed; a prefix
-// saved with the record is preferred.
+// caskUninstalled reports an app the user has removed: it is gone and Homebrew
+// no longer lists its cask. Without a Caskroom to ask, nothing is known; a
+// prefix saved with the record is preferred to brewPrefix, which may be "".
 func caskUninstalled(brewPrefix string, rec *state.RollbackRecord) bool {
 	if rec.BrewPrefix != "" {
 		brewPrefix = rec.BrewPrefix
+	}
+	if brewPrefix == "" || rec.OwnRemoval {
+		return false
 	}
 	gone := func(path string) bool {
 		_, err := os.Lstat(path)
 		return os.IsNotExist(err)
 	}
-	return brewPrefix != "" && gone(filepath.Join(rec.AppDir, rec.AppName)) &&
-		gone(filepath.Join(brewPrefix, "Caskroom", rec.Name))
+	caskroom := filepath.Join(brewPrefix, "Caskroom")
+	info, err := os.Stat(caskroom)
+	return err == nil && info.IsDir() && gone(filepath.Join(rec.AppDir, rec.AppName)) &&
+		gone(filepath.Join(caskroom, rec.Name))
 }
 
-// caskRepair is the command that brings the app back.
-func caskRepair(rec *state.RollbackRecord) string {
-	if _, err := os.Lstat(filepath.Join(rec.BackupPath, rec.AppName)); err != nil || rec.BackupPath == "" {
-		return "brew reinstall --cask " + rec.Name
+// caskRepair is the command that brings the app back. records are newest first:
+// `macup rollback` restores the first it can by that name, so it is offered only
+// when that is rec and its copy is there.
+func caskRepair(records []*state.RollbackRecord, rec *state.RollbackRecord) string {
+	i := slices.IndexFunc(records, func(r *state.RollbackRecord) bool {
+		return r.CanRestore() && strings.EqualFold(r.Name, rec.Name)
+	})
+	if i >= 0 && records[i].ID == rec.ID && rec.BackupPath != "" {
+		if _, err := os.Lstat(filepath.Join(rec.BackupPath, rec.AppName)); err == nil {
+			return "macup rollback " + rec.Name
+		}
 	}
-	return "macup rollback " + rec.Name
+	return "brew reinstall --cask " + rec.Name
 }
 
 // UnsettledCasks lists the apps an earlier upgrade left damaged or unverified.
@@ -46,23 +60,20 @@ func UnsettledCasks(store *state.Store, brewPrefix string, runActive bool) []sta
 	}
 	var out []state.Alert
 	seen := make(map[string]bool)
-	for _, rec := range store.ListRollbacks() {
+	records := store.ListRollbacks()
+	for _, rec := range records {
 		if !unsettledCask(rec) || seen[rec.Name] || (rec.Status == "intent" && runActive) || caskUninstalled(brewPrefix, rec) {
 			continue
 		}
 		seen[rec.Name] = true
 		alert := state.Alert{Kind: "cask", Name: rec.Name}
-		switch {
-		case !IsAppBundleIntact(filepath.Join(rec.AppDir, rec.AppName)):
-			alert.Critical = true
-			alert.Message = rec.AppName + " is missing or damaged after an upgrade"
-			alert.Fix = caskRepair(rec)
-		case !rec.Rechecks():
-			alert.Message = "the rollback of " + rec.AppName + " did not finish"
-			alert.Fix = caskRepair(rec)
-		default:
+		if IsAppBundleIntact(filepath.Join(rec.AppDir, rec.AppName)) {
 			alert.Message = "the upgrade of " + rec.AppName + " has not been verified"
 			alert.Fix = "macup --only brew-upgrade"
+		} else {
+			alert.Critical = true
+			alert.Message = rec.AppName + " is missing or damaged after an upgrade"
+			alert.Fix = caskRepair(records, rec)
 		}
 		out = append(out, alert)
 	}

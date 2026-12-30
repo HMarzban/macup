@@ -71,3 +71,23 @@ func TestRollbackDoesNotSilentlyDiscardALaterUpdate(t *testing.T) {
 		})
 	}
 }
+
+// Nothing in a damaged app is worth keeping, so restoring it needs no --force,
+// which could not copy it aside anyway.
+func TestRollbackRepairsADamagedNewerApp(t *testing.T) {
+	tx, app := newFaultCaskTx(t)
+	rec, err := BackupCaskCoW(t.Context(), tx.Runner, tx.Store, tx.BrewPrefix, "demo", app, "1.0", "2.0", 7, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTxTestApp(t, app, "Demo", "com.example.demo", "3.0")
+	if err := os.Remove(filepath.Join(app, "Contents", "MacOS", "Demo")); err != nil {
+		t.Fatal(err)
+	}
+	if res := tx.Rollback(t.Context(), RollbackReq{Record: rec}); res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	if !IsAppBundleIntact(app) || bundleVersions(app) != "1.0" {
+		t.Fatalf("not restored: %q", bundleVersions(app))
+	}
+}

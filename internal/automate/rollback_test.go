@@ -574,8 +574,8 @@ func TestRollbackCaskValidatesStagedBundleBeforeSwap(t *testing.T) {
 					return runner.Result{TimedOut: true}, true
 				})
 			}
-			if err := RollbackCask(t.Context(), r, tx.Store, tx.BrewPrefix, "", rec, true); err == nil || rec.Status != "failed" {
-				t.Fatalf("expected a failed restore, got %v status=%s", err, rec.Status)
+			if err := RollbackCask(t.Context(), r, tx.Store, tx.BrewPrefix, "", rec, true); err == nil || rec.Status != "intent" {
+				t.Fatalf("expected a failed restore that leaves the record as it was, got %v status=%s", err, rec.Status)
 			}
 			if data, err := os.ReadFile(filepath.Join(app, "Contents", "Info.plist")); err != nil || !strings.Contains(string(data), "<string>2.0</string>") {
 				t.Fatalf("live app changed: %s %v", data, err)

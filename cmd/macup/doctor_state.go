@@ -147,6 +147,12 @@ func rollbackHealth(store *state.Store, brewPrefix, appDir string, busy bool) (n
 	if len(failed) > 0 {
 		problems = append(problems, "rollback needs attention: "+strings.Join(failed, ", "))
 		fix = "macup rollback " + failed[0]
+		// For a cask, say what status says: a sound app only needs its check.
+		for _, a := range automate.UnsettledCasks(store, brewPrefix, busy) {
+			if a.Name == failed[0] {
+				fix = a.Fix
+			}
+		}
 	}
 	return note, problems, fix
 }
