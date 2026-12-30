@@ -288,13 +288,10 @@ func BuildStepsForMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 		upIDs = append(upIDs, st.ID)
 	}
 
-	// Custom wrap-up steps run after the updates and, unless they ask to follow
-	// it, before housekeeping.
+	// Custom wrap-up steps run after the updates and before housekeeping.
 	updates := slices.Clone(upIDs)
 	for _, st := range wrapup {
-		if !slices.Contains(st.DependsOn, "housekeeping") && !slices.Contains(st.DependsOn, "final-check") {
-			upIDs = append(upIDs, st.ID)
-		}
+		upIDs = append(upIDs, st.ID)
 		st.DependsOn = append(slices.Clone(st.DependsOn), updates...)
 		active = append(active, st)
 	}
