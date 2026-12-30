@@ -34,7 +34,7 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 			"--prune                 Delete expired snapshots while keeping retryable failed restores",
 			"-n, --dry-run           Preview a restore, cleanup or quarantine change without applying it",
 			"--unquarantine <pkg>    Clear 3-strike quarantine so Autopilot retries <pkg> again",
-			"--force                 Allow cask rollback even if the target app is currently running",
+			"--force                 Cask rollback even if the app is running or was updated since",
 			"--no-pin                Do not pin restored formula after rollback",
 			"",
 			"Scope: " + rollbackScopeHint,

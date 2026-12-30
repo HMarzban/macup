@@ -745,6 +745,22 @@ func (tm *TxManager) Rollback(ctx context.Context, req RollbackReq) RollbackResu
 		snooze = installed == "" || installed != bundleVersions(filepath.Join(req.Record.BackupPath, req.Record.AppName))
 	}
 
+	activate := func() {}
+	if req.Record.Kind == "cask" {
+		if version, newer := updatedSince(req.Record); newer {
+			if !req.ForceIfRunning {
+				res.Err = fmt.Errorf("%s %s is newer than what this snapshot's upgrade installed; to go back to %s anyway run: macup rollback %s --force",
+					req.Record.Name, version, req.Record.OldVer, req.Record.Name)
+				return res
+			}
+			var err error
+			if activate, err = tm.keepDisplacedCask(rbCtx, req.Record, version); err != nil {
+				res.Err = err
+				return res
+			}
+		}
+	}
+
 	var err error
 	tm.rbMu.Lock()
 	if req.Record.Kind == "cask" {
@@ -757,6 +773,7 @@ func (tm *TxManager) Rollback(ctx context.Context, req RollbackReq) RollbackResu
 		res.Err = err
 		return res
 	}
+	activate()
 
 	if req.Record.Kind == "cask" {
 		_ = tm.Store.InvalidatePlan()

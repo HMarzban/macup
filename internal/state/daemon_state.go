@@ -279,6 +279,7 @@ type RollbackRecord struct {
 	AppDir         string    `json:"app_dir,omitempty"` // resolved parent dir (/Applications, ~/Applications, or --appdir)
 	OldVer         string    `json:"old_ver"`
 	NewVer         string    `json:"new_ver"`
+	Installed      string    `json:"installed,omitempty"` // cask: "version build" the app had once the change finished
 	WasLinked      bool      `json:"was_linked,omitempty"`
 	KegOnly        bool      `json:"keg_only,omitempty"`
 	BackupPath     string    `json:"backup_path,omitempty"` // APFS CoW cask backup directory

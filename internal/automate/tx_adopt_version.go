@@ -40,6 +40,21 @@ func (v adoptVersions) refusal() string {
 	if v.cask == "" {
 		return fmt.Sprintf("could not read Homebrew's version; installed %s was not replaced", installed)
 	}
+	order, ok := v.order()
+	switch {
+	case !ok:
+		return fmt.Sprintf("installed %s and Homebrew's %s cannot be ordered; the app was not replaced", installed, v.cask)
+	case order < 0:
+		return ""
+	case order > 0:
+		return fmt.Sprintf("installed %s is newer than Homebrew's %s; the app was not replaced", installed, v.cask)
+	}
+	return fmt.Sprintf("installed %s matches Homebrew's %s; the app was not replaced", installed, v.cask)
+}
+
+// order compares the installed app with the cask version ("main" or "main,build");
+// ok is false when the two cannot be ordered.
+func (v adoptVersions) order() (int, bool) {
 	caskMain, caskBuild, _ := strings.Cut(v.cask, ",")
 	primary := v.short
 	if primary == "" {
@@ -61,15 +76,7 @@ func (v adoptVersions) refusal() string {
 			order = have - want
 		}
 	}
-	switch {
-	case !ok:
-		return fmt.Sprintf("installed %s and Homebrew's %s cannot be ordered; the app was not replaced", installed, v.cask)
-	case order < 0:
-		return ""
-	case order > 0:
-		return fmt.Sprintf("installed %s is newer than Homebrew's %s; the app was not replaced", installed, v.cask)
-	}
-	return fmt.Sprintf("installed %s matches Homebrew's %s; the app was not replaced", installed, v.cask)
+	return order, ok
 }
 
 func (tm *TxManager) adoptVersions(ctx context.Context, token, path string) adoptVersions {
