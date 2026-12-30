@@ -274,7 +274,7 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 		}()
 	}
 
-	var buf bytes.Buffer
+	buf := cappedCapture{max: maxCapturedBytes}
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
@@ -290,16 +290,8 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 		sc.Split(scanCRorLF)
 		for sc.Scan() {
 			line := sc.Text()
-			if buf.Len() < maxCapturedBytes {
-				remain := maxCapturedBytes - buf.Len()
-				if len(line)+1 <= remain {
-					buf.WriteString(line)
-					buf.WriteByte('\n')
-				} else if remain > 1 {
-					buf.WriteString(line[:remain-1])
-					buf.WriteByte('\n')
-				}
-			}
+			_, _ = buf.Write([]byte(line))
+			_, _ = buf.Write([]byte{'\n'})
 			if lineCh != nil {
 				lineCh <- line
 			}
@@ -334,14 +326,13 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 	}
 }
 
-// cappedResetWriter captures raw bytes up to maxBytes while ALWAYS returning len(p), nil
-// so os/exec pipe copy goroutines can never block or deadlock when a subprocess overflows.
+// cappedResetWriter captures one stream, and the interleaved log, within their
+// caps while ALWAYS returning len(p), nil so os/exec pipe copy goroutines can
+// never block or deadlock when a subprocess overflows.
 type cappedResetWriter struct {
 	mu       *sync.Mutex
-	buf      bytes.Buffer
-	combined *bytes.Buffer
-	maxBytes int
-	maxComb  int
+	buf      cappedCapture
+	combined *cappedCapture
 	stallCh  chan struct{}
 }
 
@@ -355,24 +346,10 @@ func (w *cappedResetWriter) Write(p []byte) (int, error) {
 		default:
 		}
 	}
-	if w.buf.Len() < w.maxBytes {
-		rem := w.maxBytes - w.buf.Len()
-		if len(p) <= rem {
-			_, _ = w.buf.Write(p)
-		} else {
-			_, _ = w.buf.Write(p[:rem])
-		}
-	}
+	_, _ = w.buf.Write(p)
 	if w.combined != nil && w.mu != nil {
 		w.mu.Lock()
-		if w.combined.Len() < w.maxComb {
-			rem := w.maxComb - w.combined.Len()
-			if len(p) <= rem {
-				_, _ = w.combined.Write(p)
-			} else {
-				_, _ = w.combined.Write(p[:rem])
-			}
-		}
+		_, _ = w.combined.Write(p)
 		w.mu.Unlock()
 	}
 	return len(p), nil
@@ -387,9 +364,9 @@ func runSeparateStreams(runCtx context.Context, cmd *exec.Cmd, spec CmdSpec, max
 	}
 
 	var combMu sync.Mutex
-	var combined bytes.Buffer
-	outW := &cappedResetWriter{mu: &combMu, combined: &combined, maxBytes: maxStdout, maxComb: maxStdout, stallCh: stallCh}
-	errW := &cappedResetWriter{mu: &combMu, combined: &combined, maxBytes: maxStderr, maxComb: maxStdout, stallCh: stallCh}
+	combined := cappedCapture{max: maxStdout}
+	outW := &cappedResetWriter{mu: &combMu, combined: &combined, buf: cappedCapture{max: maxStdout}, stallCh: stallCh}
+	errW := &cappedResetWriter{mu: &combMu, combined: &combined, buf: cappedCapture{max: maxStderr}, stallCh: stallCh}
 	cmd.Stdout = outW
 	cmd.Stderr = errW
 
