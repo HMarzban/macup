@@ -403,13 +403,13 @@ func TestCaptureSnapshotGoBinPriorityAndHelpers(t *testing.T) {
 	_ = os.MkdirAll(corruptDir, 0o700)
 	_ = os.WriteFile(filepath.Join(emptyDir, "extensions.json"), []byte("[]"), 0o600)
 	_ = os.WriteFile(filepath.Join(corruptDir, "extensions.json"), []byte("{not-json"), 0o600)
-	if n, ok := readSnapshotEditorExtCount(tmpHome, ".empty-ed/extensions"); !ok || n != 0 {
-		t.Errorf("empty extensions.json = (%d, %v), want (0, true)", n, ok)
+	if exts, ok := readSnapshotEditorExts(tmpHome, ".empty-ed/extensions"); !ok || len(exts) != 0 {
+		t.Errorf("empty extensions.json = (%v, %v), want (none, true)", exts, ok)
 	}
-	if _, ok := readSnapshotEditorExtCount(tmpHome, ".corrupt-ed/extensions"); ok {
+	if _, ok := readSnapshotEditorExts(tmpHome, ".corrupt-ed/extensions"); ok {
 		t.Errorf("corrupt extensions.json should return ok=false")
 	}
-	if _, ok := readSnapshotEditorExtCount(tmpHome, ".missing-ed/extensions"); ok {
+	if _, ok := readSnapshotEditorExts(tmpHome, ".missing-ed/extensions"); ok {
 		t.Errorf("missing extensions.json should return ok=false")
 	}
 }

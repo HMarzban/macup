@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,7 +34,9 @@ type MachineSnapshot struct {
 	GoBinaries    []string       `json:"go_binaries,omitempty"`
 	EditorExts    map[string]int `json:"editor_extensions_count,omitempty"`
 	UnmanagedApps []UnmanagedApp `json:"unmanaged_apps,omitempty"`
-	LocalBinaries []string       `json:"local_binaries,omitempty"`
+	// EditorExtList holds "id version" per editor, so a swap is visible in a diff.
+	EditorExtList map[string][]string `json:"editor_extensions,omitempty"`
+	LocalBinaries []string            `json:"local_binaries,omitempty"`
 	// Failed names the sections that could not be read. Their lists are not
 	// evidence that anything was removed.
 	Failed []string `json:"failed_sections,omitempty"`
@@ -154,6 +157,7 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 		Host:          host,
 		MacOS:         macos,
 		EditorExts:    make(map[string]int),
+		EditorExtList: make(map[string][]string),
 		UnmanagedApps: unmanaged,
 	}
 	if brewBin != "" {
@@ -339,13 +343,23 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 			mu.Unlock()
 		})
 	}
+	record := func(bin string, lines []string) {
+		if len(lines) == 0 {
+			return
+		}
+		sort.Strings(lines)
+		mu.Lock()
+		defer mu.Unlock()
+		snap.EditorExts[bin] = len(lines)
+		snap.EditorExtList[bin] = lines
+	}
 	for _, ed := range KnownEditors {
-		if count, ok := readSnapshotEditorExtCount(home, ed.ExtDir); ok {
-			if count > 0 {
-				mu.Lock()
-				snap.EditorExts[ed.Bin] = count
-				mu.Unlock()
+		if entries, ok := readSnapshotEditorExts(home, ed.ExtDir); ok {
+			lines := make([]string, len(entries))
+			for i, e := range entries {
+				lines[i] = strings.TrimSpace(e.ID + " " + e.Version)
 			}
+			record(ed.Bin, lines)
 			continue
 		}
 		edPath, err := lookPathAbs(ed.Bin)
@@ -353,11 +367,12 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 			continue
 		}
 		runAsync(func() {
-			if exts := runLines(sectionEditors, edPath, "--list-extensions"); len(exts) > 0 {
-				mu.Lock()
-				snap.EditorExts[ed.Bin] = len(exts)
-				mu.Unlock()
+			lines := runLines(sectionEditors, edPath, "--list-extensions", "--show-versions")
+			for i, l := range lines {
+				id, version, _ := strings.Cut(l, "@")
+				lines[i] = strings.TrimSpace(strings.ToLower(id) + " " + version)
 			}
+			record(ed.Bin, lines)
 		})
 	}
 
@@ -473,15 +488,12 @@ func resolveSnapshotGoBinDir(home, goBin string, runOutput func(string, ...strin
 	return ""
 }
 
-func readSnapshotEditorExtCount(home, extDirRel string) (int, bool) {
+func readSnapshotEditorExts(home, extDirRel string) ([]EditorExtEntry, bool) {
 	if home == "" || extDirRel == "" {
-		return 0, false
+		return nil, false
 	}
 	entries, err := ReadEditorExtensionsJSON(filepath.Join(home, filepath.FromSlash(extDirRel), "extensions.json"))
-	if err != nil {
-		return 0, false
-	}
-	return len(entries), true
+	return entries, err == nil
 }
 
 func scanCaskroomVersions(caskroom string) []string {
@@ -618,7 +630,7 @@ func ComputeSnapshotDiff(older, newer *MachineSnapshot) SnapshotDiff {
 	addSec(diffSetLines(sectionCargo, older.CargoCrates, newer.CargoCrates))
 	addSec(diffSetLines(sectionUV, older.UVTools, newer.UVTools))
 	addSec(diffSetLines(sectionPipx, older.PipxPackages, newer.PipxPackages))
-	addSec(diffEditorExts(sectionEditors, older.EditorExts, newer.EditorExts))
+	addSec(diffEditorExts(sectionEditors, older, newer))
 	addSec(diffUnmanagedApps("Unmanaged /Applications", older.UnmanagedApps, newer.UnmanagedApps))
 	addSec(diffSetLines("Local binaries (~/.local/bin)", older.LocalBinaries, newer.LocalBinaries))
 	return d
@@ -650,14 +662,34 @@ func diffKeyValueMap(cat string, om, nm map[string]string) SnapshotSectionDiff {
 	return sec
 }
 
-func diffEditorExts(cat string, oldMap, newMap map[string]int) SnapshotSectionDiff {
-	om := make(map[string]string, len(oldMap))
-	for k, v := range oldMap {
-		om[k] = strconv.Itoa(v)
+// diffEditorExts compares ids and versions when both snapshots list them, and
+// only counts when one comes from a release that stored no list.
+func diffEditorExts(cat string, older, newer *MachineSnapshot) SnapshotSectionDiff {
+	om := make(map[string]string)
+	nm := make(map[string]string)
+	side := func(m map[string]string, snap *MachineSnapshot, editor string, listed bool) {
+		if !listed {
+			if n, ok := snap.EditorExts[editor]; ok {
+				m[editor] = strconv.Itoa(n)
+			}
+			return
+		}
+		for _, line := range snap.EditorExtList[editor] {
+			id, version, _ := strings.Cut(line, " ")
+			m[editor+":"+id] = version
+		}
 	}
-	nm := make(map[string]string, len(newMap))
-	for k, v := range newMap {
-		nm[k] = strconv.Itoa(v)
+	editors := maps.Clone(older.EditorExts)
+	if editors == nil {
+		editors = make(map[string]int)
+	}
+	maps.Copy(editors, newer.EditorExts)
+	for editor := range editors {
+		// An editor missing on one side has an empty list there, not an unknown one.
+		known := func(s *MachineSnapshot) bool { return s.EditorExtList[editor] != nil || s.EditorExts[editor] == 0 }
+		listed := known(older) && known(newer)
+		side(om, older, editor, listed)
+		side(nm, newer, editor, listed)
 	}
 	return diffKeyValueMap(cat, om, nm)
 }
