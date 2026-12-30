@@ -264,9 +264,10 @@ func TestSmartRulesFormulaBug3AndAutopilotRollbackOverlays(t *testing.T) {
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	rm = mod.(ReportModel)
 
-	// Tab 3 Attention: 't' cycles AutoPolicy, 'z' + '1' snoozes node for 7d, 'Z' reveals snoozed, 'z' unsnoozes!
+	// Tab 3 Attention: 't' opens the policy chooser, 'z' + '1' snoozes node for 7d, 'Z' reveals snoozed, 'z' unsnoozes!
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
 	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
 	rm = mod.(ReportModel)
 	if rules.PolicyFor("formula:node") != state.PolicyAlwaysAuto || savedCount < 1 {
 		t.Fatalf("expected 't' to set formula:node -> always-auto, got %q (saved=%d)", rules.PolicyFor("formula:node"), savedCount)

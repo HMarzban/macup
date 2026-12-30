@@ -382,7 +382,7 @@ func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if a.HomebrewCask != "" {
 				kind, name = "cask", a.HomebrewCask
 			}
-			return m, m.cyclePolicyAction(kind, name, a.Name)
+			return m, m.openPolicyChooser(kind, name, a.Name)
 		}
 	case "z":
 		if m.appsCursor >= 0 && m.appsCursor < len(apps) {

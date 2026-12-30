@@ -297,7 +297,7 @@ func (m ReportModel) helpOverlayLines() []string {
 		"  f               Quick-fix (Unpin / Clear quarantine) or filter",
 		"  u / U           Upgrade deferred item / apply cached batch",
 		"  z / Z           Snooze item (7d / next ver) / show snoozed",
-		"  t               Cycle Autopilot policy (default/auto/manual)",
+		"  t               Choose Autopilot policy (auto/manual/default)",
 		"  p               Pin/ignore formula, cask, or app (Tabs 2,3,6)",
 		"  m               Migrate deprecated package -> replacement",
 		"  b               Open Rollback & Version Inspector",

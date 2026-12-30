@@ -164,19 +164,6 @@ func (m *ReportModel) startSnoozeAction(kind, name, targetVer, label string) tea
 	return nil
 }
 
-// cyclePolicyAction cycles AutoPolicy (default -> always-auto -> manual-only -> default) in 1 keystroke [t].
-func (m *ReportModel) cyclePolicyAction(kind, name, label string) tea.Cmd {
-	if strings.TrimSpace(name) == "" {
-		return m.setToast("Auto-policy is available on packages and apps", true)
-	}
-	key := state.RuleKey(kind, name)
-	next := state.NextPolicy(m.ensureRules().PolicyFor(key))
-	if err := m.editRule(key, func(r *state.RuleSet) { r.SetPolicy(key, next) }); err != nil {
-		return m.setToast("Failed to save auto-policy: "+err.Error(), true)
-	}
-	return m.setToast(fmt.Sprintf("Auto-policy for %s -> %s", fallbackStr(label, name), next), false)
-}
-
 // startUnifiedPinPrompt opens the inline pin/ignore confirmation for formula, cask, or unmanaged app.
 func (m *ReportModel) startUnifiedPinPrompt(kind, group, name string) tea.Cmd {
 	if strings.TrimSpace(name) == "" {

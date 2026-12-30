@@ -125,6 +125,7 @@ const (
 	confirmBatchCached
 	confirmMigrate
 	confirmSnooze
+	confirmPolicy
 	confirmRollback
 	confirmPin
 	confirmRelaunch
@@ -159,6 +160,7 @@ type confirmState struct {
 	snoozeKey     string
 	snoozeLabel   string
 	snoozeVer     string
+	policyNow     state.AutoPolicy
 	rollbackRec   *state.RollbackRecord
 	cmdPreview    string
 	authBadge     string
@@ -346,6 +348,10 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.applySnoozeRule(c.snoozeKey, c.snoozeLabel, time.Now().Add(30*24*time.Hour), "")
 		}
 		return m, nil
+	}
+
+	if c.kind == confirmPolicy {
+		return m.handlePolicyKey(c, key)
 	}
 
 	// Floating Run Menu popover: ↑/↓ + Enter, direct [u]/[c]/[i], [Esc] cancel

@@ -796,33 +796,29 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		}
 		body = append(body, "")
 
-		type snzOpt struct {
-			id    string
-			key   string
-			label string
-			desc  string
-		}
-		opts := []snzOpt{
+		opts := []chooserOpt{
 			{id: "snooze:7d", key: "1", label: "7d", desc: "Snooze for 7 days (default)"},
 		}
 		if strings.TrimSpace(cs.snoozeVer) != "" {
-			opts = append(opts, snzOpt{
+			opts = append(opts, chooserOpt{
 				id: "snooze:next", key: "2", label: "next",
 				desc: "Until next version (ignore " + SanitizeText(cs.snoozeVer, ascii) + ")",
 			})
 		}
 		opts = append(opts,
-			snzOpt{id: "snooze:1d", key: "3", label: "1d", desc: "Snooze for 1 day"},
-			snzOpt{id: "snooze:30d", key: "4", label: "30d", desc: "Snooze for 30 days"},
+			chooserOpt{id: "snooze:1d", key: "3", label: "1d", desc: "Snooze for 1 day"},
+			chooserOpt{id: "snooze:30d", key: "4", label: "30d", desc: "Snooze for 30 days"},
 		)
-		for i, o := range opts {
-			rowIdx := len(body)
-			hintStr := theme.RenderKeyHint(o.key, PadRightRunes(o.label, 5, ascii), i == 0)
-			descW := maxInt(10, iw-2-lipgloss.Width(hintStr)-2)
-			line := "  " + hintStr + "  " + theme.Dim.Render(ClipRunes(o.desc, descW, ascii))
-			body = append(body, TruncateStyled(line, iw, ascii))
-			rowHits = append(rowHits, HitBox{ID: o.id, X: padLeft, Y: hdrRows + rowIdx, W: iw, H: 1})
-		}
+		var hits []HitBox
+		body, hits = chooserRows(opts, 0, body, padLeft, hdrRows, iw, theme)
+		rowHits = append(rowHits, hits...)
+		btns = append(btns, modalBtnSpec{id: "confirm:no", key: "Esc", label: "Cancel"})
+
+	case confirmPolicy:
+		title, meta = "Auto-policy", ClipRunes(SanitizeText(cs.snoozeLabel, ascii), 20, ascii)
+		var hits []HitBox
+		body, hits = policyChooserRows(cs, body, padLeft, hdrRows, iw, theme)
+		rowHits = append(rowHits, hits...)
 		btns = append(btns, modalBtnSpec{id: "confirm:no", key: "Esc", label: "Cancel"})
 
 	case confirmUpdateAll:
@@ -889,7 +885,7 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 	}
 
 	switch cs.kind {
-	case confirmRelaunch, confirmRetry, confirmRetryAll, confirmSnooze:
+	case confirmRelaunch, confirmRetry, confirmRetryAll, confirmSnooze, confirmPolicy:
 	default:
 		// Appended last so the rows above keep their click positions.
 		if cs.olderRun != "" {

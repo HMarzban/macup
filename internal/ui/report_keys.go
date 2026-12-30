@@ -333,7 +333,7 @@ func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if kind == "" || r.change.Name == "" {
 				return m, m.setToast("Auto-policy is available on Homebrew formulae and casks", true)
 			}
-			return m, m.cyclePolicyAction(kind, r.change.Name, r.change.Name)
+			return m, m.openPolicyChooser(kind, r.change.Name, r.change.Name)
 		}
 	case "b":
 		filterPkg := ""
@@ -459,7 +459,7 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		pkg := fallbackStr(it.PackageName, fallbackStr(it.HomebrewCask, it.AppName))
 		kind := fallbackStr(it.PackageKind, "pkg")
-		return m, m.cyclePolicyAction(kind, pkg, fallbackStr(it.AppName, pkg))
+		return m, m.openPolicyChooser(kind, pkg, fallbackStr(it.AppName, pkg))
 	case "p":
 		if _, ok := plan.Find("p"); !ok {
 			return m, m.setToast("Nothing pin-able selected", true)

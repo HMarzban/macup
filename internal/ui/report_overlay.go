@@ -418,6 +418,14 @@ func (m ReportModel) handlePromptMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd, bo
 		return m, m.requestRelaunch(RelaunchCheck), true
 	case "run:picker":
 		return m, m.requestRelaunch(RelaunchPicker), true
+	case "policy:auto", "policy:manual", "policy:default":
+		for _, c := range policyChoices {
+			if c.opt.id == id {
+				mod, cmd := m.handlePolicyKey(m.confirm, c.opt.key)
+				return mod, cmd, true
+			}
+		}
+		return m, nil, true
 	case "snooze:7d":
 		mod, cmd := m.handleConfirmKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
 		return mod, cmd, true
