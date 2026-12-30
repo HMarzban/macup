@@ -156,7 +156,13 @@ func housekeepingStep(brew *BrewEnv, allUpDeps []string) *engine.Step {
 						jobs = append(jobs, cleanJob{
 							name: "npx",
 							run: func(ctx context.Context) (bool, int64, string) {
-								freed, removed := pruneAgedSubdirs(npxDir, time.Now().Add(-npxMaxAge))
+								// Long-lived tools keep running from their npx entry.
+								ps := sc.Runner.Run(ctx, runner.CmdSpec{Name: "/bin/ps", Args: []string{"-axww", "-o", "command="}, Timeout: 10 * time.Second})
+								if !probeSucceeded(ps) {
+									return false, 0, ""
+								}
+								inUse := func(entry string) bool { return strings.Contains(ps.Output, "/_npx/"+entry+"/") }
+								freed, removed := pruneAgedSubdirs(npxDir, time.Now().Add(-npxMaxAge), inUse)
 								if removed == 0 {
 									return false, 0, ""
 								}
@@ -506,7 +512,7 @@ func dirSizeKiB(root string) int64 {
 	return total / 1024
 }
 
-func pruneAgedSubdirs(root string, cutoff time.Time) (freedKiB int64, removed int) {
+func pruneAgedSubdirs(root string, cutoff time.Time, inUse func(name string) bool) (freedKiB int64, removed int) {
 	if rootInfo, err := os.Lstat(root); err != nil || rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
 		return 0, 0
 	}
@@ -519,7 +525,7 @@ func pruneAgedSubdirs(root string, cutoff time.Time) (freedKiB int64, removed in
 			continue
 		}
 		info, err := e.Info()
-		if err != nil || !info.ModTime().Before(cutoff) {
+		if err != nil || !info.ModTime().Before(cutoff) || (inUse != nil && inUse(e.Name())) {
 			continue
 		}
 		full := filepath.Join(root, e.Name())

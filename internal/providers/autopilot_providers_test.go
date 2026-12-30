@@ -493,7 +493,7 @@ func TestParseMacOSUpdatesCLTAndHousekeepingAgeGate(t *testing.T) {
 	_ = os.MkdirAll(newDir, 0o755)
 	oldTime := time.Now().Add(-20 * 24 * time.Hour)
 	_ = os.Chtimes(oldDir, oldTime, oldTime)
-	_, removed := pruneAgedSubdirs(npxDir, time.Now().Add(-npxMaxAge))
+	_, removed := pruneAgedSubdirs(npxDir, time.Now().Add(-npxMaxAge), nil)
 	if removed != 1 {
 		t.Fatalf("expected 1 old subdir removed, got %d", removed)
 	}
