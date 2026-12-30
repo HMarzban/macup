@@ -48,7 +48,11 @@ func runMain(args []string) int {
 		if fl.subcmd != "" && printSubcmdUsage(fl.subcmd, theme) {
 			return 0
 		}
-		printUsage(mode, theme)
+		if fl.helpAll {
+			printAllUsage(mode, theme)
+		} else {
+			printUsage(mode, theme)
+		}
 		return 0
 	}
 	if fl.version {

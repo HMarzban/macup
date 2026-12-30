@@ -64,6 +64,7 @@ type cliFlags struct {
 	complete       bool
 	version        bool
 	help           bool
+	helpAll        bool // "macup help all"
 }
 
 var errCancelled = errors.New("cancelled")
@@ -733,6 +734,8 @@ func parseFlags(args []string) (cliFlags, error) {
 			fl.version = true
 		case arg == "-h" || arg == "--help" || (arg == "help" && fl.subcmd == ""):
 			fl.help = true
+		case arg == "all" && fl.help && fl.subcmd == "":
+			fl.helpAll = true
 		default:
 			name, _, _ := strings.Cut(arg, "=")
 			switch {

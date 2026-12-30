@@ -227,6 +227,35 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 			"macup://report          Open the latest 7-tab report (also changes, steps, logs, apps, history)",
 			"macup://rollback        Open offline rollback inspector (also autopilot, doctor, settings, status)",
 		}
+	case "report", "last":
+		title = "macup report"
+		usage = "macup report [N] [--tab NAME] [--full|--compact] [--md|--json|--plain]"
+		rows = []string{
+			"(default)               Open the report of the last run (1); N counts back from it",
+			"last [N]                The same, by another name",
+			"--tab NAME              overview, changes, attention, steps, logs, apps or history",
+		}
+	case "daemon":
+		title = "macup daemon"
+		usage = "macup daemon [--explain] [--mode off|prefetch|smart-apply] [--json|--plain]"
+		rows = []string{
+			"(default)               Run one background pass now, as the launchd agent does",
+			"--explain               Say what a pass would do for each package, without doing it",
+			"Turn background work on or off with: macup autopilot",
+		}
+	case "history":
+		title = "macup history"
+		usage = "macup history [--json|--plain]"
+		rows = []string{
+			"(default)               List recent runs; open one with: macup report N",
+		}
+	case "completion":
+		title = "macup completion"
+		usage = "macup completion [zsh|bash|fish|install]"
+		rows = []string{
+			"zsh | bash | fish       Print the completion script",
+			"install [shell]         Write it where your shell looks for it",
+		}
 	default:
 		return false
 	}
@@ -250,7 +279,8 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 	return true
 }
 
-func printUsage(mode ui.RenderMode, theme ui.Theme) {
+// printAllUsage lists every command and option.
+func printAllUsage(mode ui.RenderMode, theme ui.Theme) {
 	if mode == ui.ModeASCII {
 		fmt.Printf(`macup %s - fast, parallel, auto-discovering Mac update orchestrator
 
