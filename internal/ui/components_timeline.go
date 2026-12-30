@@ -48,7 +48,11 @@ func BuildWaterfallLines(rec *state.RunRecord, innerW int, highlightStepID strin
 	} else if ascii {
 		fullCh, halfCh, parCh, emptyCh = "=", "-", "#", "."
 	}
-
+	// Warnings and failures keep their own shape, so color is not the only sign.
+	warnCh, failCh := "╍", "╳"
+	if ascii {
+		warnCh, failCh = "!", "x"
+	}
 	usedOK, usedPar, usedWarn, usedFail := false, false, false, false
 	var lines []string
 
@@ -116,16 +120,10 @@ func BuildWaterfallLines(rec *state.RunRecord, innerW int, highlightStepID strin
 			switch {
 			case worst == state.StatusFail:
 				usedFail = true
-				if ascii {
-					ch = "x"
-				}
-				bar.WriteString(theme.Red.Render(ch))
+				bar.WriteString(theme.Red.Render(failCh))
 			case worst == state.StatusWarn:
 				usedWarn = true
-				if ascii {
-					ch = "!"
-				}
-				bar.WriteString(theme.Yellow.Render(ch))
+				bar.WriteString(theme.Yellow.Render(warnCh))
 			case activeN >= 2 && rec.Parallel:
 				usedPar = true
 				if isHighlighted {
@@ -195,18 +193,10 @@ func BuildWaterfallLines(rec *state.RunRecord, innerW int, highlightStepID strin
 		keyParts = append(keyParts, theme.Magenta.Render(parCh)+" "+theme.Subtle.Render("parallel"))
 	}
 	if usedWarn {
-		wCh := fullCh
-		if ascii {
-			wCh = "!"
-		}
-		keyParts = append(keyParts, theme.Yellow.Render(wCh)+" "+theme.Subtle.Render("warn"))
+		keyParts = append(keyParts, theme.Yellow.Render(warnCh)+" "+theme.Subtle.Render("warn"))
 	}
 	if usedFail {
-		fCh := fullCh
-		if ascii {
-			fCh = "x"
-		}
-		keyParts = append(keyParts, theme.Red.Render(fCh)+" "+theme.Subtle.Render("fail"))
+		keyParts = append(keyParts, theme.Red.Render(failCh)+" "+theme.Subtle.Render("fail"))
 	}
 	if len(keyParts) > 0 {
 		lines = append(lines, strings.Repeat(" ", laneW+2)+strings.Join(keyParts, "  "))
