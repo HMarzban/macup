@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/state"
@@ -108,4 +109,15 @@ func noteQuarantineRetry(sc *engine.StepContext, ds *state.DaemonState, kind, na
 		return
 	}
 	sc.Note(fmt.Sprintf("Retrying quarantined %s %s: it failed before, and automatic runs skip it", name, version))
+}
+
+// pruneExpiredRollbacks keeps the retention promise for people who never
+// install the background agent.
+func pruneExpiredRollbacks(sc *engine.StepContext) {
+	if sc.Store == nil {
+		return
+	}
+	if _, err := sc.Store.PruneRollbacks(time.Now(), false); err != nil {
+		sc.Warn("Couldn't remove expired rollback snapshots: " + err.Error())
+	}
 }

@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -98,5 +99,25 @@ func TestInteractiveRetryOfAQuarantinedVersionSaysSo(t *testing.T) {
 		if !strings.Contains(notes, "Retrying quarantined "+name) {
 			t.Fatalf("no retry note for %s:\n%s", name, notes)
 		}
+	}
+}
+
+// Without the background agent, an upgrade run is what expires old snapshots.
+func TestInteractiveUpgradePrunesExpiredRollbacks(t *testing.T) {
+	tmp := t.TempDir()
+	store := state.NewStore(tmp, tmp, 5, 5)
+	backup := filepath.Join(store.RollbacksDir(), "old")
+	if err := os.MkdirAll(backup, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveRollback(&state.RollbackRecord{
+		ID: "old", Timestamp: time.Now().Add(-10 * 24 * time.Hour), Kind: "cask", Name: "demo",
+		BackupPath: backup, Status: "active", ExpiresAt: time.Now().Add(-3 * 24 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runInteractiveUpgrade(t, store, &brewPlanMock{outdated: `{"formulae":[],"casks":[]}`})
+	if _, err := os.Stat(backup); !os.IsNotExist(err) || len(store.ListRollbacks()) != 0 {
+		t.Fatalf("expired snapshot kept: stat=%v records=%d", err, len(store.ListRollbacks()))
 	}
 }

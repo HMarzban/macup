@@ -50,6 +50,7 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 			refreshed := sc.Shared.OutdatedPublished()
 			if !sc.DryRun {
 				reconcileBrew(ctx, sc, brew)
+				defer pruneExpiredRollbacks(sc)
 			}
 			out, err := loadOrQueryOutdated(ctx, sc, brew)
 			if err != nil {
