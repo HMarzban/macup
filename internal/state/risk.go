@@ -51,9 +51,10 @@ const (
 // ClassifyVersionBump distinguishes patch, minor, pre-1.0 minor, breaking major, and CalVer transitions.
 // Calendar versions using 4-digit years (2000..2100, e.g. 2026.11 -> 2027.1) or 8-digit dates
 // (20000101..21001231, e.g. 20260401.1 -> 20260501.1) return BumpCalVer instead of BumpMajor.
+// A bare integer is a major version (24 -> 25 is a major bump).
 func ClassifyVersionBump(oldV, newV string) VersionBumpKind {
-	oldParts, ok1 := parseVersionParts(oldV)
-	newParts, ok2 := parseVersionParts(newV)
+	oldParts, ok1 := parseBumpParts(oldV)
+	newParts, ok2 := parseBumpParts(newV)
 	if !ok1 || !ok2 {
 		return BumpUnknown
 	}
@@ -74,6 +75,35 @@ func ClassifyVersionBump(oldV, newV string) VersionBumpKind {
 		// Includes new Homebrew revisions with the same numeric version.
 		return BumpPatch
 	}
+}
+
+// parseBumpParts is parseVersionParts that also reads a bare integer as N.0.
+// CompareNumericVersion keeps requiring a dot: it matches on-disk app versions,
+// where a lone number is often a build counter.
+func parseBumpParts(v string) ([]int, bool) {
+	if parts, ok := parseVersionParts(v); ok {
+		return parts, true
+	}
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	if i := strings.IndexAny(v, ",-+ "); i >= 0 {
+		v = v[:i]
+	}
+	if v == "" || leadingDigits(v) != v {
+		return nil, false
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return nil, false
+	}
+	return []int{n, 0}, true
+}
+
+// VersionNeedsReview reports that either version cannot be read, so the size of
+// the change is unknown. Such updates are never applied without an always-auto rule.
+func VersionNeedsReview(oldV, newV string) bool {
+	_, ok1 := parseBumpParts(oldV)
+	_, ok2 := parseBumpParts(newV)
+	return !ok1 || !ok2
 }
 
 func isCalVerMajor(n int) bool {
@@ -336,6 +366,8 @@ func AssessRisk(in RiskInput) RiskAssessment {
 		return RiskAssessment{Tier: maxRisk(tier, RiskMedium), Tags: tags, Reason: fmt.Sprintf("version downgrade (%s -> %s) requires review", in.OldVer, in.NewVer), SafeForAuto: false}
 	case in.PolicyOverride == PolicyAlwaysAuto:
 		return RiskAssessment{Tier: tier, Tags: tags, Reason: "always-auto rule configured", SafeForAuto: true}
+	case VersionNeedsReview(in.OldVer, in.NewVer):
+		return RiskAssessment{Tier: maxRisk(tier, RiskMedium), Tags: tags, Reason: unreadableVersionReason(in.OldVer, in.NewVer), SafeForAuto: false}
 	case bump == BumpMajor && !in.AutoApplyMajor:
 		return RiskAssessment{Tier: RiskHigh, Tags: tags, Reason: fmt.Sprintf("major version bump (%s -> %s)", in.OldVer, in.NewVer), SafeForAuto: false}
 	case crit && in.DependentsCount >= 5 && (bump == BumpMinor || bump == BumpPre10Minor):
@@ -358,10 +390,22 @@ func AssessRisk(in RiskInput) RiskAssessment {
 	}
 }
 
+func unreadableVersionReason(oldV, newV string) string {
+	return fmt.Sprintf("version cannot be read (%s -> %s); review before updating", orUnknown(oldV), orUnknown(newV))
+}
+
+func orUnknown(v string) string {
+	if v = strings.TrimSpace(v); v == "" {
+		return "unknown"
+	}
+	return v
+}
+
 // IsVersionDowngrade reports a decrease in any numeric component, including CalVer.
 func IsVersionDowngrade(oldV, newV string) bool {
-	cmp, ok := CompareNumericVersion(oldV, newV)
-	return ok && cmp > 0
+	pa, ok1 := parseBumpParts(oldV)
+	pb, ok2 := parseBumpParts(newV)
+	return ok1 && ok2 && compareVersionParts(pa, pb) > 0
 }
 
 func maxRisk(a, b RiskTier) RiskTier {
