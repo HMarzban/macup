@@ -13,8 +13,8 @@ import (
 
 // Output captured from the real tools, installed into throwaway directories:
 // testdata/<tool>_<version>_<command>. Installed: chardet 3.0.4 (a major upgrade
-// available), pyfiglet 0.8.post1 (to 1.0.4, not major under state.IsMajorBump,
-// which leaves 0.x alone) and pycowsay 0.0.0.1 (a patch).
+// available), pyfiglet 0.8.post1 (to 1.0.4, held because leaving 0.x counts as
+// major) and pycowsay 0.0.0.1 (a patch).
 func fixture(t *testing.T, name string) runner.Result {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", name))
@@ -29,7 +29,7 @@ func TestCapturedUVOutput(t *testing.T) {
 		"tool list --outdated": fixture(t, "uv_0.14.0_tool_list_outdated.txt"),
 		"tool list":            fixture(t, "uv_0.14.0_tool_list.txt"),
 	})
-	wantCalls(t, rec, calls, []string{"tool upgrade pycowsay pyfiglet"}, []string{"tool upgrade --all"}, "chardet 3.0.4 -> 7.8.0")
+	wantCalls(t, rec, calls, []string{"tool upgrade pycowsay"}, []string{"tool upgrade --all"}, "chardet 3.0.4 -> 7.8.0", "pyfiglet 0.8.post1 -> 1.0.4")
 }
 
 func TestCapturedPipxOutput(t *testing.T) {
@@ -38,7 +38,7 @@ func TestCapturedPipxOutput(t *testing.T) {
 		"list --outdated --json": fixture(t, "pipx_1.22.0_list_outdated.json"),
 		"list --json":            list,
 	})
-	wantCalls(t, rec, calls, []string{"upgrade pycowsay", "upgrade pyfiglet"}, []string{"upgrade-all", "upgrade chardet"}, "chardet 3.0.4 -> 7.8.0")
+	wantCalls(t, rec, calls, []string{"upgrade pycowsay"}, []string{"upgrade-all", "upgrade chardet", "upgrade pyfiglet"}, "chardet 3.0.4 -> 7.8.0", "pyfiglet 0.8.post1 -> 1.0.4")
 
 	got, ok := pipxVersions(t.Context(), fnRunner("pipx", "/opt/fake/bin/pipx", func(runner.CmdSpec) runner.Result { return list }))
 	if want := map[string]string{"chardet": "3.0.4", "pycowsay": "0.0.0.1", "pyfiglet": "0.8.post1"}; !ok || !maps.Equal(got, want) {

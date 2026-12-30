@@ -22,7 +22,7 @@ func TestIsMajorBump(t *testing.T) {
 		{"8.0", "14.1", true},
 		{"2.1.0", "2.9.0", false},
 		{"0.40.18", "0.40.19", false},
-		{"0.9.1", "1.0.0", false}, // pre-1.0 graduation not flagged as breaking major
+		{"0.9.1", "1.0.0", true}, // leaving 0.x is held like any major
 		{"44a5dec", "99b1abc", false},
 		{"3.0.0", "2.9.9", false},
 		{"", "2.0.0", false},
