@@ -889,7 +889,7 @@ func (m ReportModel) openExternalCmd() tea.Cmd {
 				}
 			}
 			lbl := SanitizeText(fallbackStr(it.PackageName, it.Title), true)
-			return openCmd("Opened security advisory for " + lbl, "--", safeURL)
+			return openCmd("Opened security advisory for "+lbl, "--", safeURL)
 		}
 		if it.Kind == AttnSparkle && it.DownloadURL != "" {
 			safeURL, ok := isSafeExternalHTTPSURL(it.DownloadURL)
@@ -899,7 +899,7 @@ func (m ReportModel) openExternalCmd() tea.Cmd {
 				}
 			}
 			appName := SanitizeText(it.AppName, true)
-			return openCmd("Opened download link for " + appName, "--", safeURL)
+			return openCmd("Opened download link for "+appName, "--", safeURL)
 		}
 	}
 	if m.activeTab == tabApps {
