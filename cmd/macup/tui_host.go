@@ -71,6 +71,7 @@ type unifiedTUIHost struct {
 	activeEngDone  <-chan struct{}
 	activeCancel   context.CancelFunc
 	hadLiveSession bool
+	cancelledEarly bool // user cancelled at the upfront password prompt
 }
 
 func newUnifiedTUIHost(cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, opts unifiedTUIOptions) *unifiedTUIHost {
@@ -264,6 +265,7 @@ func (h *unifiedTUIHost) run(ctx context.Context) int {
 	sudoMgr := h.lastSudoMgr
 	runCfg := h.lastRunCfg
 	hadLive := h.hadLiveSession
+	cancelledEarly := h.cancelledEarly
 	h.mu.Unlock()
 
 	if hadLive {
@@ -279,6 +281,13 @@ func (h *unifiedTUIHost) run(ctx context.Context) int {
 			return 3
 		}
 		return 1
+	}
+
+	if cancelledEarly {
+		_, _ = fmt.Fprintln(h.stdout, "Cancelled before any change. Nothing was updated.")
+		if !hadLive {
+			return 130
+		}
 	}
 
 	if pickerCancel && liveRec == nil {
@@ -549,6 +558,13 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 				_ = runLiveInTUIAuth(runCtx, h.tuiClosed, sudoMgr, "Administrator access for macOS / cask updates", authEvents, authRespCh)
 				if runCtx.Err() != nil || isClosed(h.tuiClosed) {
 					close(events)
+					if !isClosed(h.tuiClosed) {
+						// Ctrl+C at the prompt: the TUI is still waiting for a result.
+						h.mu.Lock()
+						h.cancelledEarly = true
+						h.mu.Unlock()
+						readyCh <- &state.RunRecord{Result: "interrupted"}
+					}
 					return
 				}
 				if err := lockGuard.acquire(runStore); err != nil {
