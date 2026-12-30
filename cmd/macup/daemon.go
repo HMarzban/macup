@@ -177,6 +177,7 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 	}
 
 	hooks := &daemonHooks{cfg: cfg, store: store, runner: execRunner}
+	start := time.Now()
 	tickRes := automate.RunTick(ctx, automate.TickDeps{
 		Config:      cfg,
 		Store:       store,
@@ -204,6 +205,7 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 			return runDaemonSmartApply(c, cfg, store, execRunner, brew, rules, ds, guard, isCoWEligible, evicted, now, hooks)
 		},
 	})
+	recordStagedApply(context.Background(), store, hooks, start, tickRes.StagedApplied, tickRes.StagedRolledBack)
 	hooks.close(context.Background())
 	return tickRes.ExitCode
 }

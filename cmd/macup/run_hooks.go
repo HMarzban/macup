@@ -89,13 +89,14 @@ func runPostRunHook(ctx context.Context, cfg *config.Config, r runner.Runner, pa
 	}
 }
 
-// daemonHooks keeps pre_run and post_run paired across one background tick.
+// daemonHooks runs one pre_run and one post_run around a background tick.
 type daemonHooks struct {
-	cfg    *config.Config
-	store  *state.Store
-	runner runner.Runner
-	ran    bool // pre_run ran this tick
-	posted bool // post_run has followed it
+	cfg     *config.Config
+	store   *state.Store
+	runner  runner.Runner
+	ran     bool // pre_run ran this tick
+	closed  bool
+	records []*state.RunRecord // saved this tick
 }
 
 // beforeApply runs pre_run ahead of the tick's first change. A failure is saved
@@ -117,23 +118,77 @@ func (h *daemonHooks) beforeApply(ctx context.Context) error {
 	if lastErr != nil || last.Trigger != "daemon" || !slices.Equal(last.Failures, rec.Failures) {
 		persistRunRecord(h.store, rec, true)
 	}
-	h.report(context.Background(), rec)
+	h.report(ctx, rec)
 	return err
 }
 
-// report runs the post-run hooks and webhook for a saved background run.
-func (h *daemonHooks) report(ctx context.Context, rec *state.RunRecord) {
-	runPostHooks(ctx, h.cfg, h.runner, rec)
-	h.posted = true
+// report queues a saved background run for the post-run hooks and webhook.
+func (h *daemonHooks) report(_ context.Context, rec *state.RunRecord) {
+	h.records = append(h.records, rec)
 }
 
-// close runs post_run when pre_run ran but the tick saved nothing to report.
+// close ends the tick: post_run, on_failure and the webhook run once for
+// everything saved, and post_run still follows a pre_run that led to no record.
 func (h *daemonHooks) close(ctx context.Context) {
-	if !h.ran || h.posted {
+	if h.closed {
 		return
 	}
-	h.posted = true
-	runPostRunHook(ctx, h.cfg, h.runner, runner.HookPayload{
-		Event: "post_run", Version: config.Version, Host: readHostName(), Result: "ok",
-	})
+	h.closed = true
+	if len(h.records) > 0 {
+		runPostHooks(ctx, h.cfg, h.runner, combineRuns(h.records))
+		return
+	}
+	if h.ran {
+		runPostRunHook(ctx, h.cfg, h.runner, runner.HookPayload{
+			Event: "post_run", Version: config.Version, Host: readHostName(), Result: "ok",
+		})
+	}
+}
+
+// combineRuns sums the runs of one tick into the payload the hooks receive.
+func combineRuns(records []*state.RunRecord) *state.RunRecord {
+	all := *records[0]
+	for _, rec := range records[1:] {
+		all.TotalChanges += rec.TotalChanges
+		all.DurationSec += rec.DurationSec
+		all.Warnings = slices.Concat(all.Warnings, rec.Warnings)
+		all.Failures = slices.Concat(all.Failures, rec.Failures)
+		if rec.LogPath != "" {
+			all.LogPath = rec.LogPath
+		}
+		if len(rec.Failures) > 0 || rec.Result == "interrupted" {
+			all.Result = rec.Result
+		}
+	}
+	return &all
+}
+
+// recordStagedApply saves what a background tick installed from the staged app
+// queue, which no other run record covers.
+func recordStagedApply(ctx context.Context, store *state.Store, hooks *daemonHooks, start time.Time, applied []state.Change, rolledBack []string) {
+	if len(applied) == 0 && len(rolledBack) == 0 {
+		return
+	}
+	end := time.Now()
+	step := state.StepRecord{
+		ID: "staged-apply", Name: "Staged app updates", ShortName: "Staged apps",
+		Lane: state.LaneBrew, Status: state.StatusOK, Changes: applied,
+		Summary: fmt.Sprintf("%d updated", len(applied)),
+	}
+	rec := &state.RunRecord{
+		Version: config.Version, Trigger: "daemon", Start: start, End: end,
+		DurationSec: int(end.Sub(start).Seconds()), Result: "ok",
+		Host: readHostName(), MacOS: readMacOSVersion(),
+		Warnings: []string{}, Failures: []string{}, TotalChanges: len(applied),
+		Autonomous: &state.AutonomousSummary{AutoApplied: applied, RolledBack: rolledBack},
+	}
+	for _, token := range rolledBack {
+		message := token + ": the update failed its health check and was rolled back"
+		step.Status, rec.Result = state.StatusFail, "failed"
+		step.Problems = append(step.Problems, state.Problem{Severity: state.StatusFail, StepID: step.ID, StepName: step.Name, Message: message})
+		rec.Failures = append(rec.Failures, message)
+	}
+	rec.Steps = []state.StepRecord{step}
+	persistRunRecord(store, rec, true)
+	hooks.report(ctx, rec)
 }

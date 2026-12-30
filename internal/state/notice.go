@@ -7,11 +7,14 @@ import (
 	"time"
 )
 
-// HeldNotice is an alert the background agent could not show, kept until it can.
+// HeldNotice is what the background agent still has to tell the user: an alert
+// it could not show yet, and app updates waiting for the next daily summary.
 type HeldNotice struct {
-	Since      time.Time `json:"since"`
+	Since      time.Time `json:"since,omitzero"` // set while an alert is waiting
 	RolledBack []string  `json:"rolled_back,omitempty"`
 	Failures   []string  `json:"failures,omitempty"`
+	Applied    []string  `json:"applied,omitempty"` // "token version" not yet summarized
+	SummaryAt  time.Time `json:"summary_at,omitzero"`
 }
 
 func (s *Store) heldNoticePath() string { return filepath.Join(s.StateDir, "held-notice.json") }

@@ -171,3 +171,38 @@ func TestFailedPreRunStopsTheTUIRun(t *testing.T) {
 		t.Fatalf("a run that checked nothing wrote cached status: %v", err)
 	}
 }
+
+func TestStagedAppUpdatesAreRecordedAndHooked(t *testing.T) {
+	cfg, store, _, _ := newIsolatedRuntimeFixture(t)
+	post, onFailure := hookMarks(t, cfg)
+	cfg.Hooks.PreRun = "true"
+	hooks := &daemonHooks{cfg: cfg, store: store, runner: runner.NewExecRunner(nil)}
+	ctx := context.Background()
+	if err := hooks.beforeApply(ctx); err != nil {
+		t.Fatal(err)
+	}
+	applied := []state.Change{{Group: "Casks", Name: "lab", Old: "1.0", New: "1.1", Display: "lab 1.0 -> 1.1", AutoApplied: true}}
+	recordStagedApply(ctx, store, hooks, time.Now(), applied, []string{"pad"})
+
+	rec, err := store.LoadRun(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Trigger != "daemon" || rec.Result != "failed" || rec.TotalChanges != 1 || len(rec.Failures) != 1 {
+		t.Fatalf("record: %+v", rec)
+	}
+	wantAll(t, "failure", rec.Failures[0], "pad", "rolled back")
+	if len(rec.Steps) != 1 || len(rec.Steps[0].Changes) != 1 || rec.Autonomous == nil || len(rec.Autonomous.AutoApplied) != 1 {
+		t.Fatalf("record does not show what changed: %+v", rec)
+	}
+
+	// A smart-apply run later in the same tick shares one post_run.
+	hooks.report(ctx, preRunFailureRecord(ctx, time.Now(), 0, context.Canceled))
+	hooks.close(ctx)
+	if got := post(); len(got) != 1 || got[0] != "failed 2" {
+		t.Fatalf("post_run = %v", got)
+	}
+	if len(onFailure()) != 1 {
+		t.Fatalf("on_failure = %v", onFailure())
+	}
+}

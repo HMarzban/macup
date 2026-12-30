@@ -75,11 +75,13 @@ type TickResult struct {
 	NetworkAborted bool
 	StagedApplied  []state.Change
 	RolledBack     []string
-	EvictedStaged  []string
-	RanHygiene     bool
-	Notified       bool
-	BlockedBy      error // BeforeApply's error, when it stopped this tick's changes
-	ExitCode       int
+	// StagedRolledBack is the part of RolledBack that came from staged app updates.
+	StagedRolledBack []string
+	EvictedStaged    []string
+	RanHygiene       bool
+	Notified         bool
+	BlockedBy        error // BeforeApply's error, when it stopped this tick's changes
+	ExitCode         int
 }
 
 type tickExec struct {
@@ -191,16 +193,16 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 		return res
 	}
 
-	if flushHeldNotice(ctx, deps, cfg, ds, rules, prevPending, now) {
-		res.Notified = true
-	}
-
 	// Ultra-fast (~5ms, 0-subprocess) no-op fast-tick exit when nothing is due and no casks are staged.
 	scEffective := cfg.Schedule
 	scEffective.Mode = daemonMode
 	scanDue, _, dueReason := ShouldRunScan(now, scEffective, ds, deps.Force)
 	hasStaged := daemonMode == "smart-apply" && len(ds.StagedCasks) > 0
-	if !deps.Force && !scanDue && (!hasStaged || now.Before(ds.NextEligibleAt)) {
+	idle := !deps.Force && !scanDue && (!hasStaged || now.Before(ds.NextEligibleAt))
+	if flushNotices(ctx, deps, cfg, ds, rules, prevPending, now, idle) {
+		res.Notified = true
+	}
+	if idle {
 		ds.LastTickAt = now
 		res.SkippedReason = dueReason
 		return finish()
@@ -247,7 +249,7 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 	}
 
 	stagedApplied, rolledBackAll, evictedThisTick := te.applyReadyStagedCasks(ctx)
-	res.StagedApplied, res.RolledBack = stagedApplied, rolledBackAll
+	res.StagedApplied, res.StagedRolledBack, res.RolledBack = stagedApplied, rolledBackAll, rolledBackAll
 	pending, rolledBackAll, failuresAll, abortEarly := te.runDueTickScan(ctx, scanDue, prevPending, stagedApplied, rolledBackAll, evictedThisTick)
 	if abortEarly {
 		return finish()
@@ -271,7 +273,19 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 		}
 	}
 
+	alerted := res.Notified
+	res.Notified = false
 	te.runTickHygieneAndNotify(ctx, pending, stagedApplied, rolledBackAll, failuresAll, interrupted)
+	if len(stagedApplied) > 0 {
+		if err := noteApplied(deps.Store, now, stagedApplied, res.Notified); err != nil {
+			fmt.Fprintln(logW, "macup daemon: cannot keep the update summary for later")
+		}
+	}
+	// An unfinished tick shows nothing more; what it held goes out next time.
+	finished := ctx.Err() == nil && res.SkippedReason == ""
+	if (finished && flushNotices(ctx, deps, cfg, ds, rules, pending, now, true)) || alerted {
+		res.Notified = true
+	}
 	return finish()
 }
 
@@ -587,6 +601,15 @@ func (te *tickExec) runTickHygieneAndNotify(ctx context.Context, pending *state.
 
 // sendTickNotification delivers one alert and remembers it, so it is not repeated.
 func sendTickNotification(ctx context.Context, deps TickDeps, ds *state.DaemonState, nd NotifyDecision, at time.Time) bool {
+	if !deliverNotification(ctx, deps, nd) {
+		return false
+	}
+	ds.LastNotifyHash = nd.Hash
+	ds.LastNotifyAt = at
+	return true
+}
+
+func deliverNotification(ctx context.Context, deps TickDeps, nd NotifyDecision) bool {
 	sendFn := deps.SendNotify
 	if sendFn == nil {
 		sendFn = SendRichNotification
@@ -600,12 +623,7 @@ func sendTickNotification(ctx context.Context, deps TickDeps, ds *state.DaemonSt
 		DeepLink: nd.DeepLink,
 	}, deps.Notifier)
 	// A sent banner must stay deduplicated even if saving its destination failed.
-	if !usedApp && serr != nil {
-		return false
-	}
-	ds.LastNotifyHash = nd.Hash
-	ds.LastNotifyAt = at
-	return true
+	return usedApp || serr == nil
 }
 
 func recordTickNetworkAbort(logW io.Writer, ds *state.DaemonState, now time.Time, nowFn func() time.Time, phase string, captive bool) {
