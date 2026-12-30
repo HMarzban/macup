@@ -150,6 +150,8 @@ macup check --exit-code           # 0 = clean, 10 = updates available, 1 = error
 macup status --json               # stable JSON schema (schema_version: 2)
 ```
 
+A run exits `0` on success, `1` when an update, command or `pre_run` hook failed, and `130` when interrupted.
+
 Browse all CLI commands, flags, and TUI shortcuts in the [CLI Reference](https://hmarzban.github.io/macup/docs/#cli) and [TUI Guide](https://hmarzban.github.io/macup/docs/#tui).
 
 <details>

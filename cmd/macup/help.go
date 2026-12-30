@@ -319,6 +319,8 @@ Options:
       --version           Print version and exit
   -h, --help              Show this help (also works per subcommand: macup autopilot --help)
 
+Exit status: 0 ok, 1 update/command/pre_run failed, 130 interrupted
+
 Config:  ~/.config/macup/config.toml  (add custom tools via [[custom_steps]])
 State:   ~/.local/share/macup/        (runs/*.json, rollbacks/, rules.json, snapshot.json)
 Logs:    ~/Library/Logs/macup/
@@ -394,6 +396,7 @@ Logs:    ~/Library/Logs/macup/
 		optRow("-v | --serial", "Stream raw command output or disable DAG parallelism"),
 		optRow("--version | -h, --help", "Print version or help"),
 		"",
+		theme.Dim.Render("  Exit status: 0 ok, 1 update/command/pre_run failed, 130 interrupted"),
 		theme.Dim.Render("  Config: ~/.config/macup/config.toml  ·  State: ~/.local/share/macup/  ·  Logs: ~/Library/Logs/macup/"),
 	}
 	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(ic.Palette, "Options"), "v"+config.Version, opts, w, 0, theme.Border, theme.BorderFg, theme), termWidth()))
