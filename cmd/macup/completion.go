@@ -10,7 +10,7 @@ import (
 	"github.com/HMarzban/macup/internal/ui"
 )
 
-const completionDeepLinks = "macup://plan macup://check macup://attention macup://report macup://rollback macup://autopilot macup://doctor macup://settings macup://run macup://status macup://changes macup://steps macup://logs macup://apps macup://history"
+const completionDeepLinks = "macup://plan macup://check macup://attention macup://report macup://rollback macup://autopilot macup://doctor macup://settings macup://status macup://changes macup://steps macup://logs macup://apps macup://history"
 
 const zshCompletionScript = `#compdef macup
 # Native Zsh completion for macup v6.0+

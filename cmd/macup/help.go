@@ -224,7 +224,7 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 			"macup://check           Run a fresh update check",
 			"macup://attention       Open the 7-tab report directly on Tab 3 Attention",
 			"macup://report          Open the latest 7-tab report (also changes, steps, logs, apps, history)",
-			"macup://rollback        Open offline rollback inspector (also autopilot, doctor, settings, status, run)",
+			"macup://rollback        Open offline rollback inspector (also autopilot, doctor, settings, status)",
 		}
 	default:
 		return false

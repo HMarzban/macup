@@ -43,7 +43,6 @@ func TestParseDeepLinkAllowlistAndSecurity(t *testing.T) {
 		{"macup://autopilot", "autopilot", "autopilot"},
 		{"macup://doctor", "doctor", "doctor"},
 		{"macup://settings", "settings", "settings"},
-		{"macup://run", "run", "run"},
 		{"attention", "attention", "report --tab attention"},
 	}
 	for _, tc := range valid {
@@ -67,6 +66,9 @@ func TestParseDeepLinkAllowlistAndSecurity(t *testing.T) {
 		"macup://exec/whoami",
 		"macup://../etc/passwd",
 		"macup://unknown-route",
+		// A web page or another app can open macup:// URLs; none may start an upgrade.
+		"macup://run",
+		"run",
 		"--force",
 	}
 	for _, raw := range rejected {
