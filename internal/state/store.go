@@ -144,6 +144,19 @@ func HeldLockFiles() []*os.File {
 	return slices.Clone(held.files)
 }
 
+// HoldsRunLock reports whether this process holds this store's run lock, which
+// anything that removes files another run may be using has to do.
+func (s *Store) HoldsRunLock() bool {
+	want, err := os.Stat(s.LockPath())
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(HeldLockFiles(), func(f *os.File) bool {
+		got, err := f.Stat()
+		return err == nil && os.SameFile(want, got)
+	})
+}
+
 // Release releases the kernel flock and closes the descriptor without unlinking the inode.
 func (l *Lock) Release() {
 	if l == nil || l.file == nil {
