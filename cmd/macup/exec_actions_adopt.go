@@ -554,39 +554,64 @@ func runTaskUpgrade(
 		return out, ui.PhaseFailed
 	}
 
-	for _, t := range req.CachedTargets {
-		if strings.EqualFold(strings.TrimSpace(t.Kind), "formula") {
-			params.selected = append(params.selected, t.Name)
-		}
-	}
 	bc := &ui.BatchCachedExecResult{}
 	out.BatchCached = bc
-	for i, t := range req.CachedTargets {
+	total := len(req.CachedTargets)
+	var chosen, casks []ui.CachedUpgradeTarget
+	var formulae []automate.FormulaTarget
+	for _, t := range req.CachedTargets {
+		if strings.EqualFold(strings.TrimSpace(t.Kind), "formula") {
+			chosen = append(chosen, t)
+			formulae = append(formulae, automate.FormulaTarget{Name: t.Name})
+		} else {
+			casks = append(casks, t)
+		}
+	}
+	failed := func(name string, err error) {
+		bc.Failed = append(bc.Failed, name)
+		pump.PushLine(fmt.Sprintf("Failed %s: %v", name, err))
+	}
+
+	// Formulae go together: upgrading one can upgrade another that was chosen.
+	switch {
+	case len(formulae) == 0:
+	case ctx.Err() != nil:
+		bc.NotStarted = append(bc.NotStarted, targetTokens(chosen)...)
+	default:
+		pump.SetProgress(ui.PhaseFetch, 1, total, chosen[0].Name, "Checking what Homebrew would change")
+		step := 0
+		errs := upgradeManagedFormulae(params, formulae, func(name string) {
+			step++
+			pump.SetProgress(ui.PhaseFetch, step, total, name, "Upgrading "+name)
+		})
+		for _, t := range chosen {
+			switch uerr := errs[t.Name]; {
+			case uerr == nil:
+				bc.Upgraded = append(bc.Upgraded, t)
+			case errors.Is(uerr, errNotStarted):
+				bc.NotStarted = append(bc.NotStarted, t.Name)
+			case ctx.Err() != nil && errors.Is(uerr, ctx.Err()):
+				bc.Unknown = append(bc.Unknown, t.Name)
+			default:
+				failed(t.Name, uerr)
+			}
+		}
+	}
+
+	for i, t := range casks {
 		if ctx.Err() != nil {
-			bc.NotStarted = append(bc.NotStarted, targetTokens(req.CachedTargets[i:])...)
+			bc.NotStarted = append(bc.NotStarted, targetTokens(casks[i:])...)
 			break
 		}
-		kind := strings.ToLower(strings.TrimSpace(t.Kind))
-		if kind == "" {
-			kind = "cask"
-		}
-		pump.SetProgress(ui.PhaseFetch, i+1, len(req.CachedTargets), fallbackStr(t.AppName, t.Name), "Upgrading "+t.Name)
-		oldVer, newVer := lookupCachedPkgVersions(base.store, kind, t.Name)
-		var uerr error
-		if kind == "formula" {
-			uerr = upgradeManagedFormula(params, t.Name, oldVer, newVer)
-		} else {
-			uerr = upgradeManagedCask(params, t.Name, t.AppName, oldVer, newVer)
-		}
-		if uerr != nil {
-			if ctx.Err() != nil {
-				bc.Unknown = append(bc.Unknown, t.Name)
-			} else {
-				bc.Failed = append(bc.Failed, t.Name)
-				pump.PushLine(fmt.Sprintf("Failed %s: %v", t.Name, uerr))
-			}
-		} else {
+		pump.SetProgress(ui.PhaseFetch, len(formulae)+i+1, total, fallbackStr(t.AppName, t.Name), "Upgrading "+t.Name)
+		oldVer, newVer := lookupCachedPkgVersions(base.store, "cask", t.Name)
+		switch uerr := upgradeManagedCask(params, t.Name, t.AppName, oldVer, newVer); {
+		case uerr == nil:
 			bc.Upgraded = append(bc.Upgraded, t)
+		case ctx.Err() != nil:
+			bc.Unknown = append(bc.Unknown, t.Name)
+		default:
+			failed(t.Name, uerr)
 		}
 	}
 	if len(bc.Upgraded) > 0 && base.store != nil {

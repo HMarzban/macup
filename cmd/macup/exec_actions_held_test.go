@@ -2,15 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/ui"
 )
 
 // Upgrades the report offers one package at a time must not drag along a held one.
@@ -54,11 +57,52 @@ exit 0`)
 	}
 
 	// Selecting both in one request lifts the hold on node.
-	p.selected = []string{"libuv", "node"}
-	if err := upgradeManagedFormula(p, "libuv", "1.0.0", "1.0.1"); err != nil {
+	errs := upgradeManagedFormulae(p, []automate.FormulaTarget{
+		{Name: "libuv", OldVer: "1.0.0", NewVer: "1.0.1"}, {Name: "node", OldVer: "22.0.0", NewVer: "24.0.0"},
+	}, nil)
+	if err := errs["libuv"]; err != nil {
 		t.Fatalf("upgrade with node selected: %v", err)
 	}
 	if !strings.Contains(readFileText(calls), "ARGS=upgrade --formula -- libuv") {
 		t.Fatalf("expected libuv to be upgraded:\n%s", readFileText(calls))
+	}
+}
+
+// Upgrading curl also upgrades openssl@3, so both must be planned before either changes.
+func TestApplyCachedPlansSelectedFormulaeTogether(t *testing.T) {
+	cfg, store, _, _ := newIsolatedRuntimeFixture(t)
+	prefix := t.TempDir()
+	for _, dir := range []string{"Cellar/curl/8.0", "Cellar/openssl@3/3.4.0", "opt"} {
+		if err := os.MkdirAll(filepath.Join(prefix, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Like Homebrew, the fake only warns about a formula that is already current.
+	brewBin, calls := writeFakeBrew(t, `p="`+prefix+`"
+keg() { mkdir -p "$p/Cellar/$1/$2" && ln -sfn "../Cellar/$1/$2" "$p/opt/$1"; }
+case "$*" in
+*--dry-run*)
+	case "$*" in *curl*) printf '==> Would upgrade 1 dependency:\nopenssl@3  3.4.0 -> 3.5.0\n==> Would upgrade 1 requested outdated package\ncurl  8.0 -> 8.1\n' ;;
+	*) [ -d "$p/Cellar/openssl@3/3.5.0" ] && echo 'Warning: openssl@3 3.5.0 already installed' >&2 ||
+		printf '==> Would upgrade 1 requested outdated package\nopenssl@3  3.4.0 -> 3.5.0\n' ;;
+	esac ;;
+"upgrade "*curl) keg openssl@3 3.5.0; keg curl 8.1 ;;
+"upgrade "*openssl@3) keg openssl@3 3.5.0 ;;
+esac
+exit 0`)
+	if err := store.SavePending(&state.PendingStatus{Entries: []state.PendingEntry{
+		{Kind: "formula", Name: "curl", OldVer: "8.0", Version: "8.1", Cached: true, Installable: true},
+		{Kind: "formula", Name: "openssl@3", OldVer: "3.4.0", Version: "3.5.0", Cached: true, Installable: true},
+		{Kind: "formula", Name: "node", OldVer: "22.0.0", Version: "24.0.0", Major: true},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	starter := startReportTask(execActionBase{cfg: cfg, store: store, execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
+		brew: &providers.BrewEnv{Bin: brewBin, Prefix: prefix}}, nil, ui.NewTheme(ui.ModeASCII))
+	out, _, logs := runTaskToOutcome(t, starter, context.Background(), ui.TaskRequest{Kind: ui.TaskUpgrade, CachedTargets: []ui.CachedUpgradeTarget{
+		{Kind: "formula", Name: "curl"}, {Kind: "formula", Name: "openssl@3"},
+	}})
+	if out.Err != nil || out.Summary != "Applied 2 cached updates" {
+		t.Fatalf("summary = %q err = %v\n%s\n%s", out.Summary, out.Err, logs, readFileText(calls))
 	}
 }

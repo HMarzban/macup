@@ -18,7 +18,7 @@ import (
 func TestStoppedBatchApplyListsDoneUnknownAndNotStarted(t *testing.T) {
 	isolatedCLIHome(t)
 	marker := filepath.Join(t.TempDir(), "node-started")
-	brewBin, _ := writeFakeBrew(t, `case "$*" in upgrade*node*) : > '`+marker+`'; sleep 5 ;; esac
+	brewBin, _ := writeFakeBrew(t, `case "$*" in *--dry-run*) ;; upgrade*node*) : > '`+marker+`'; sleep 5 ;; esac
 exit 0`)
 	cfg := config.Default()
 	cfg.StateDir = t.TempDir()
