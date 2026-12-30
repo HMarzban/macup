@@ -417,7 +417,7 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 					fixArgs = append(fixArgs, gf)
 				}
 				fixArgs = append(fixArgs, "--", c.Name)
-				sc.AddFix(fallbackStr(res.ErrorTriage.FixHint, "brew "+strings.Join(fixArgs, " ")))
+				sc.AddFix(fallbackStr(res.FixHint, fallbackStr(res.ErrorTriage.FixHint, "brew "+strings.Join(fixArgs, " "))))
 			}
 		default:
 			sc.RecordStopped([]string{c.Name}, nil) // stopped while brew was changing it

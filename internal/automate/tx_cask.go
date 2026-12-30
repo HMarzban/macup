@@ -47,7 +47,7 @@ type CaskUpgradeResult struct {
 	Deferred       bool
 	TeamIDMismatch bool
 	RollbackNote   string
-	FixHint        string // command that repairs damage macup could not undo
+	FixHint        string // command that repairs what the failed upgrade left behind
 	ErrorTriage    BrewErrorTriage
 	Err            error
 }
@@ -522,9 +522,13 @@ func (tm *TxManager) handleFailedCaskUpgrade(ctx context.Context, req CaskUpgrad
 			rbRec.Error = out.Err.Error()
 			_ = tm.Store.SaveRollback(rbRec)
 		}
-		return out
+	} else {
+		out = reportDamageWithoutSnapshot(req.Token, target, out)
 	}
-	return reportDamageWithoutSnapshot(req.Token, target, out)
+	if out.FixHint == "" && strings.Contains(output, "already an App at") {
+		out.FixHint = tm.interruptedInstallRepair(target.short)
+	}
+	return out
 }
 
 // bundleVersions identifies the installed build; "" when it cannot be read.
