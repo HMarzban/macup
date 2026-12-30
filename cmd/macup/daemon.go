@@ -263,7 +263,7 @@ func runDaemonSmartApply(
 	estMap := store.LoadEstimates()
 	runStart := time.Now()
 	diskBefore := state.FreeDiskKiB()
-	logFile, logPath, lerr := store.CreateLogFile(runStart)
+	logFile, logPath, lerr := store.CreateDaemonLogFile(runStart)
 	if lerr != nil {
 		fmt.Fprintf(os.Stderr, "macup daemon: couldn't create log: %v\n", lerr)
 		return automate.TickSmartApplyResult{}
