@@ -264,7 +264,9 @@ func populateUnmanagedAppLatest(
 		// Tier 1: Sparkle appcast (HTTPS-only SSRF-guarded, ETag cached + minimumSystemVersion).
 		if checkSparkle && meta.SUFeedURL != "" {
 			if parsedFeed, err := state.ValidateExternalURL(meta.SUFeedURL, false); err == nil {
-				if rel, ok := fetchSparkleLatestCached(ctx, feeds, feedCache, parsedFeed.String(), macosVer); ok {
+				rel, ok, failed := fetchSparkleLatestCached(ctx, feeds, feedCache, parsedFeed.String(), macosVer)
+				u.CheckFailed = failed
+				if ok {
 					u.Latest, u.Outdated = sparkleUpdate(u.Version, meta.BuildVersion, rel)
 					u.DownloadURL = rel.DownloadURL
 					u.ReleaseNotesURL = rel.NotesURL
@@ -278,7 +280,9 @@ func populateUnmanagedAppLatest(
 		if checkSparkle {
 			if eu, ok := readElectronUpdateConfig(filepath.Join(appPath, "Contents", "Resources", "app-update.yml")); ok {
 				allowPre := isPrereleaseVersion(u.Version) || strings.Contains(strings.ToLower(u.Name), "beta")
-				if latest, dlURL, ok := fetchElectronLatest(ctx, feeds, noRedirectClient, feedCache, eu, allowPre); ok && latest != "" {
+				latest, dlURL, ok, failed := fetchElectronLatest(ctx, feeds, noRedirectClient, feedCache, eu, allowPre)
+				u.CheckFailed = u.CheckFailed || failed
+				if ok && latest != "" {
 					u.Latest = latest
 					u.DownloadURL = dlURL
 					u.UpdateSource = "electron"
@@ -648,9 +652,13 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 
 			outdated := 0
 			adoptable := 0
+			unchecked := 0
 			for _, a := range apps {
 				if a.MDMManaged {
 					continue
+				}
+				if a.CheckFailed {
+					unchecked++
 				}
 				if a.HomebrewCask != "" {
 					adoptable++
@@ -670,6 +678,10 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 						HomebrewCask:    a.HomebrewCask,
 					})
 				}
+			}
+
+			if unchecked > 0 {
+				sc.Note(fmt.Sprintf("%d app update feeds could not be checked; showing the last known results", unchecked))
 			}
 
 			suffix := ""

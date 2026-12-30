@@ -16,9 +16,14 @@ import (
 )
 
 // jsonFeeds serves fixed bodies for URL substrings and fails everything else.
-func jsonFeeds(bodies map[string]string) *runner.FeedClient {
+func jsonFeeds(bodies map[string]string) *runner.FeedClient { return stubFeeds(true, bodies) }
+
+// writableFeeds is jsonFeeds for code that persists its own cache.
+func writableFeeds(bodies map[string]string) *runner.FeedClient { return stubFeeds(false, bodies) }
+
+func stubFeeds(readOnly bool, bodies map[string]string) *runner.FeedClient {
 	return runner.NewFeedClient(runner.FeedClientOptions{
-		ReadOnly: true,
+		ReadOnly: readOnly,
 		HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			for sub, body := range bodies {
 				if strings.Contains(req.URL.String(), sub) {

@@ -155,10 +155,10 @@ func fetchCachedFeedMeta(
 	rawURL string,
 	maxWireBytes, maxDecodedBytes int64,
 	parse func(body []byte) feedRelease,
-) (feedRelease, bool) {
+) (rel feedRelease, ok, failed bool) {
 	now := feeds.Now()
 	if e, fresh := fc.GetFresh(rawURL, now, feedCacheTTL); fresh {
-		return e.release(), true
+		return e.release(), true, false
 	}
 
 	req := runner.BoundedGetRequest{
@@ -172,21 +172,26 @@ func fetchCachedFeedMeta(
 		req.IfModifiedSince = prev.LastModified
 	}
 
+	// A failed lookup keeps the last known release; CheckedAt stays old so the
+	// next run asks again.
+	stale := func() (feedRelease, bool, bool) {
+		return prev.release(), hasPrev && prev.Latest != "", true
+	}
 	resp, err := feeds.GetBounded(ctx, req)
 	if err != nil {
-		return feedRelease{}, false
+		return stale()
 	}
 	if resp.NotModified && hasPrev && prev.Latest != "" {
 		prev.CheckedAt = now
 		fc.Put(rawURL, prev)
-		return prev.release(), true
+		return prev.release(), true, false
 	}
 	if len(resp.Body) == 0 {
-		return feedRelease{}, false
+		return stale()
 	}
-	rel := parse(resp.Body)
+	rel = parse(resp.Body)
 	if rel.Version == "" {
-		return feedRelease{}, false
+		return stale()
 	}
 	fc.Put(rawURL, FeedCacheEntry{
 		ETag:            resp.ETag,
@@ -197,7 +202,7 @@ func fetchCachedFeedMeta(
 		ReleaseNotesURL: rel.NotesURL,
 		CheckedAt:       now,
 	})
-	return rel, true
+	return rel, true, false
 }
 
 func isPrereleaseVersion(v string) bool {
@@ -281,31 +286,38 @@ func fetchElectronLatest(
 	fc *FeedCache,
 	eu electronUpdateConfig,
 	allowPrerelease bool,
-) (latest, downloadURL string, ok bool) {
+) (latest, downloadURL string, ok, failed bool) {
 	ua := "macup/" + config.Version
 	if eu.Provider == "github" {
 		if !IsValidSlug(eu.Owner) || !IsValidSlug(eu.Repo) {
-			return "", "", false
+			return "", "", false, false
 		}
 		relURL := fmt.Sprintf("https://github.com/%s/%s/releases/latest", eu.Owner, eu.Repo)
 		now := feeds.Now()
 		if e, fresh := fc.GetFresh(relURL, now, feedCacheTTL); fresh {
-			return e.Latest, e.DownloadURL, true
+			return e.Latest, e.DownloadURL, true, false
+		}
+		stale := func() (string, string, bool, bool) {
+			e, had := fc.Get(relURL)
+			return e.Latest, e.DownloadURL, had && e.Latest != "", true
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodHead, relURL, nil)
 		if err != nil {
-			return "", "", false
+			return "", "", false, false
 		}
 		req.Header.Set("User-Agent", ua)
 		resp, err := noRedirectClient.Do(req)
 		if err != nil {
-			return "", "", false
+			return stale()
 		}
 		_ = resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return stale()
+		}
 		loc := strings.TrimSpace(resp.Header.Get("Location"))
 		tag := extractGitHubTagFromLocation(loc)
 		if tag == "" || (!allowPrerelease && isPrereleaseVersion(tag)) {
-			return "", "", false
+			return "", "", false, false
 		}
 		safeLoc := ""
 		if parsedLoc, lerr := state.ValidateExternalURL(loc, false); lerr == nil && strings.EqualFold(parsedLoc.Hostname(), "github.com") {
@@ -313,32 +325,32 @@ func fetchElectronLatest(
 		}
 		ver := strings.TrimPrefix(tag, "v")
 		fc.Put(relURL, FeedCacheEntry{Latest: ver, DownloadURL: safeLoc, CheckedAt: now})
-		return ver, safeLoc, true
+		return ver, safeLoc, true, false
 	}
 
 	if eu.Provider == "generic" {
 		parsedBase, verr := state.ValidateExternalURL(eu.URL, false)
 		if verr != nil {
-			return "", "", false
+			return "", "", false, false
 		}
 		fileName := "latest-mac.yml"
 		if eu.Channel != "" && eu.Channel != "latest" {
 			if !IsValidSlug(eu.Channel) {
-				return "", "", false
+				return "", "", false, false
 			}
 			fileName = eu.Channel + "-mac.yml"
 		}
 		ymlURL := strings.TrimRight(parsedBase.String(), "/") + "/" + fileName
-		rel, ok := fetchCachedFeedMeta(ctx, feeds, fc, ymlURL, 256*1024, 256*1024, func(body []byte) feedRelease {
+		rel, ok, failed := fetchCachedFeedMeta(ctx, feeds, fc, ymlURL, 256*1024, 256*1024, func(body []byte) feedRelease {
 			v := ParseElectronLatestMacYML(string(body))
 			if v == "" || (!allowPrerelease && isPrereleaseVersion(v)) {
 				return feedRelease{}
 			}
 			return feedRelease{Version: v, DownloadURL: ymlURL}
 		})
-		return rel.Version, rel.DownloadURL, ok
+		return rel.Version, rel.DownloadURL, ok, failed
 	}
-	return "", "", false
+	return "", "", false, false
 }
 
 func extractGitHubTagFromLocation(loc string) string {
@@ -641,7 +653,7 @@ func parseSparkleFeedMeta(xmlData []byte, macosVer string) (version, downloadURL
 	return rel.Version, rel.DownloadURL, rel.NotesURL
 }
 
-func fetchSparkleLatestCached(ctx context.Context, feeds *runner.FeedClient, fc *FeedCache, feedURL, macosVer string) (feedRelease, bool) {
+func fetchSparkleLatestCached(ctx context.Context, feeds *runner.FeedClient, fc *FeedCache, feedURL, macosVer string) (feedRelease, bool, bool) {
 	return fetchCachedFeedMeta(ctx, feeds, fc, feedURL, 2*1024*1024, 4*1024*1024, func(body []byte) feedRelease {
 		return parseSparkleRelease(body, macosVer)
 	})

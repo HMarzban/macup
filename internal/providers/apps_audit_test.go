@@ -3,6 +3,7 @@ package providers
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/HMarzban/macup/internal/state"
@@ -121,5 +122,60 @@ func TestSparkleComparesBuildNumbersWithCFBundleVersion(t *testing.T) {
 				t.Errorf("outdated = %v latest = %q, want %v %q", a.Outdated, a.Latest, c.outdated, c.latest)
 			}
 		})
+	}
+}
+
+// A feed that stops answering must not erase the update already found.
+func TestFailedFeedKeepsTheLastKnownUpdate(t *testing.T) {
+	home := isolateEcosystemEnv(t)
+	cfg := testIsolatedConfig(t)
+	writeAuditPlist(t, filepath.Join(home, "Applications", "Flaky.app"), "1.0", "100")
+	scan := func(feeds map[string]string) state.UnmanagedApp {
+		apps := scanUnmanagedAppsWithFeeds(t.Context(), emptyRunner(), cfg, nil, true, writableFeeds(feeds))
+		i := slices.IndexFunc(apps, func(a state.UnmanagedApp) bool { return a.Name == "Flaky" })
+		if i < 0 {
+			t.Fatal("Flaky not listed")
+		}
+		return apps[i]
+	}
+	if a := scan(map[string]string{testAppcastURL: appcast(enclosure("2.0", "200"))}); !a.Outdated || a.CheckFailed {
+		t.Fatalf("first scan: %+v", a)
+	}
+	expireFeedCache(t, feedCachePathForConfig(cfg))
+
+	for name, feeds := range map[string]map[string]string{
+		"feed gone":  nil,
+		"not a feed": {testAppcastURL: "<html>maintenance</html>"},
+	} {
+		a := scan(feeds)
+		if !a.Outdated || a.Latest != "2.0" || !a.CheckFailed {
+			t.Errorf("%s: outdated=%v latest=%q failed=%v, want the stale 2.0 marked failed", name, a.Outdated, a.Latest, a.CheckFailed)
+		}
+	}
+}
+
+func expireFeedCache(t *testing.T, path string) {
+	t.Helper()
+	fc := LoadFeedCache(path)
+	if len(fc.entries) == 0 {
+		t.Fatalf("no feed cache at %s", path)
+	}
+	for url, e := range fc.entries {
+		e.CheckedAt = e.CheckedAt.Add(-2 * feedCacheTTL)
+		fc.Put(url, e)
+	}
+	if err := fc.Save(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAppsAuditSaysWhenFeedsCouldNotBeChecked(t *testing.T) {
+	home := isolateEcosystemEnv(t)
+	writeAuditPlist(t, filepath.Join(home, "Applications", "Flaky.app"), "1.0", "100")
+	cfg := testIsolatedConfig(t)
+	cfg.AuditUnmanagedApps, cfg.CheckSparkleUpdates = true, true
+	rec := execStepWithNeutralDir(t, appsAuditStep(nil), cfg, emptyRunner(), true, "")
+	if !strings.Contains(recordText(rec), "update feeds could not be checked") {
+		t.Errorf("failed feeds are not reported:\n%s", recordText(rec))
 	}
 }
