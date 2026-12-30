@@ -453,6 +453,18 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 			r := sc.RunMutation(c, runner.CmdSpec{Name: brew.Bin, Args: args, Env: env})
 			return r.Output, r.ExitCode, r.TimedOut
 		},
+		BatchBrewExec: func(c context.Context, args, env []string) (string, int, bool) {
+			names := make([]string, len(targets))
+			for i, target := range targets {
+				names[i] = target.Name
+			}
+			before := tr.doneInstall
+			count := countFinishedFormulae(names, func(done int, name string) {
+				sc.SetProgress(engine.Progress{Current: before + done, Total: tr.total, Label: "Upgrading formulae", Active: []string{name}})
+			})
+			r := sc.RunMutation(c, runner.CmdSpec{Name: brew.Bin, Args: args, Env: env, OnLine: count})
+			return r.Output, r.ExitCode, r.TimedOut
+		},
 		QueryStillOutdated: func(c context.Context) (map[string]bool, error) {
 			after, err := queryBrewOutdated(c, sc.Runner, brew.Bin, "none")
 			if err != nil {
