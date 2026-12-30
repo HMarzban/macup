@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -323,7 +324,10 @@ func fetchElectronLatest(
 		if parsedLoc, lerr := state.ValidateExternalURL(loc, false); lerr == nil && strings.EqualFold(parsedLoc.Hostname(), "github.com") {
 			safeLoc = parsedLoc.String()
 		}
-		ver := strings.TrimPrefix(tag, "v")
+		ver := releaseTagVersion(tag, eu.Repo)
+		if ver == "" {
+			return "", "", false, false
+		}
 		fc.Put(relURL, FeedCacheEntry{Latest: ver, DownloadURL: safeLoc, CheckedAt: now})
 		return ver, safeLoc, true, false
 	}
@@ -359,10 +363,27 @@ func extractGitHubTagFromLocation(loc string) string {
 		return ""
 	}
 	tag := loc[idx+len("/releases/tag/"):]
-	if q := strings.IndexAny(tag, "?#/"); q >= 0 {
+	if q := strings.IndexAny(tag, "?#"); q >= 0 {
 		tag = tag[:q]
 	}
-	return strings.TrimSpace(tag)
+	return strings.TrimSpace(strings.TrimSuffix(tag, "/"))
+}
+
+// releaseTagVersion reads the version out of a release tag such as
+// "desktop-v2.1.0" or "@acme/app@2.1.0". "" means the tag names no version of
+// this app, so the app was not checked.
+func releaseTagVersion(tag, repo string) string {
+	if dec, err := url.PathUnescape(tag); err == nil {
+		tag = dec
+	}
+	if _, name, scoped := strings.Cut(tag, "/"); scoped && strings.HasPrefix(tag, "@") {
+		tag = name
+	}
+	ver := normalizeReleaseTag(tag, repo, repo)
+	if _, ok := parseVerNums(ver); !ok {
+		return ""
+	}
+	return ver
 }
 
 // ParseElectronLatestMacYML extracts the top-level `version:` field from electron-builder's latest-mac.yml.
