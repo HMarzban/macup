@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/HMarzban/macup/internal/automate"
@@ -81,7 +79,7 @@ func runMain(args []string) int {
 		return cmdSettings(cfg, fl)
 	}
 	if fl.subcmd == "icons" {
-		ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		ctx, stopSignals := notifyRunContext(context.Background())
 		defer stopSignals()
 		return cmdIcons(ctx, cfg, fl)
 	}
@@ -112,11 +110,11 @@ func runMain(args []string) int {
 	case "diff":
 		return cmdDiff(cfg, store, fl)
 	case "open":
-		ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		ctx, stopSignals := notifyRunContext(context.Background())
 		defer stopSignals()
 		return cmdOpen(ctx, cfg, store, runner.NewExecRunner(nil), fl)
 	case "notify":
-		ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		ctx, stopSignals := notifyRunContext(context.Background())
 		defer stopSignals()
 		return cmdNotify(ctx, cfg, store, runner.NewExecRunner(nil), fl)
 	}
@@ -130,7 +128,7 @@ func runMain(args []string) int {
 		execRunner.SetBaseEnv(providers.DefaultUserBaseEnv())
 	}
 
-	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stopSignals := notifyRunContext(context.Background())
 	defer stopSignals()
 
 	switch fl.subcmd {
