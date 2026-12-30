@@ -116,3 +116,28 @@ func TestDisabledStepWarnings(t *testing.T) {
 		t.Errorf("warnings = %q, want %q", got, want)
 	}
 }
+
+func TestEnvironmentSwitchesAcceptOnAndOff(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{"1", true}, {"true", true}, {"YES", true}, {"on", true}, {"y", true},
+		{"0", false}, {"false", false}, {"No", false}, {"off", false}, {"n", false},
+	} {
+		t.Setenv("MACUP_NOTIFY", tc.value)
+		cfg, _, err := loadFrom(t, "notify = "+map[bool]string{true: "false", false: "true"}[tc.want])
+		if err != nil || cfg.Notify != tc.want || len(cfg.Warnings) != 0 {
+			t.Errorf("MACUP_NOTIFY=%q: notify=%v warnings=%v err=%v", tc.value, cfg.Notify, cfg.Warnings, err)
+		}
+	}
+	t.Setenv("MACUP_NOTIFY", "enabled")
+	cfg, _, err := loadFrom(t, "")
+	if err != nil || !cfg.Notify {
+		t.Fatalf("an unreadable value must keep the setting: %v %v", cfg.Notify, err)
+	}
+	want := []string{`MACUP_NOTIFY="enabled": not a yes or no value, keeping true. Use on or off.`}
+	if got := warningLines(cfg); !slices.Equal(got, want) {
+		t.Fatalf("warnings = %q", got)
+	}
+}

@@ -14,6 +14,7 @@ import (
 type Warning struct {
 	Setting string // e.g. `[hooks] update_bun` or `greedy_casks = "off"`
 	Problem string
+	Env     bool // the setting is an environment variable, not a line in the file
 }
 
 func (w Warning) String() string { return w.Setting + ": " + w.Problem }
@@ -135,14 +136,14 @@ func unknownKeyWarnings(md toml.MetaData) []Warning {
 			if near := nearest(name, names); near != "" {
 				problem += ". Did you mean " + tableLabel(near) + "?"
 			}
-			out = append(out, Warning{"[" + plainKey(name) + "]", problem})
+			out = append(out, Warning{Setting: "[" + plainKey(name) + "]", Problem: problem})
 			continue
 		}
 		setting := plainKey(name)
 		if table.name != "" {
 			setting = tableLabel(table.name) + " " + setting
 		}
-		out = append(out, Warning{setting, unknownKeyProblem(table.name, table.typ, name)})
+		out = append(out, Warning{Setting: setting, Problem: unknownKeyProblem(table.name, table.typ, name)})
 	}
 	return out
 }
@@ -202,8 +203,8 @@ func invalidValueWarnings(md toml.MetaData, decoded Config) []Warning {
 			case reflect.Int:
 				if was.Int() != now.Int() {
 					out = append(out, Warning{
-						fmt.Sprintf("%s = %d", setting, was.Int()),
-						fmt.Sprintf("out of range, using %d", now.Int()),
+						Setting: fmt.Sprintf("%s = %d", setting, was.Int()),
+						Problem: fmt.Sprintf("out of range, using %d", now.Int()),
 					})
 				}
 			case reflect.String:
@@ -233,7 +234,7 @@ func stringWarning(path, setting, raw, used string) (Warning, bool) {
 	if near := nearestChoice(value, choices); near != "" && near != used {
 		problem += fmt.Sprintf(". Did you mean %+q?", near)
 	}
-	return Warning{fmt.Sprintf("%s = %+q", setting, raw), problem}, true
+	return Warning{Setting: fmt.Sprintf("%s = %+q", setting, raw), Problem: problem}, true
 }
 
 func nearestChoice(value string, choices []string) string {
@@ -302,7 +303,7 @@ func (c *Config) DisabledStepWarnings(known []string) []Warning {
 		if len(suggest) > 0 {
 			problem += ". Did you mean " + strings.Join(suggest, ", ") + "?"
 		}
-		out = append(out, Warning{fmt.Sprintf("disable_steps = %+q", entry), problem})
+		out = append(out, Warning{Setting: fmt.Sprintf("disable_steps = %+q", entry), Problem: problem})
 	}
 	return out
 }

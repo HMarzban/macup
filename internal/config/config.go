@@ -290,11 +290,19 @@ func (c *Config) applyEnv() {
 		}
 	}
 	envBool := func(k string, dst *bool) {
-		v := strings.TrimSpace(strings.ToLower(os.Getenv(k)))
-		if v == "" {
-			return
+		switch v := os.Getenv(k); strings.TrimSpace(strings.ToLower(v)) {
+		case "":
+		case "1", "true", "yes", "y", "on":
+			*dst = true
+		case "0", "false", "no", "n", "off":
+			*dst = false
+		default:
+			c.Warnings = append(c.Warnings, Warning{
+				Setting: fmt.Sprintf("%s=%+q", k, v),
+				Problem: fmt.Sprintf("not a yes or no value, keeping %t. Use on or off.", *dst),
+				Env:     true,
+			})
 		}
-		*dst = v == "1" || v == "true" || v == "yes"
 	}
 	envInt := func(k string, dst *int, minVal int) {
 		v := strings.TrimSpace(os.Getenv(k))

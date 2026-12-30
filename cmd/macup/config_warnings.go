@@ -19,21 +19,27 @@ func configWarnings(cfg *config.Config) []config.Warning {
 	all := slices.Clone(cfg.Warnings)
 	all = append(all, cfg.DisabledStepWarnings(providers.KnownStepIDs(cfg))...)
 	for i, w := range all {
-		all[i] = config.Warning{Setting: ui.SanitizeText(w.Setting, true), Problem: ui.SanitizeText(w.Problem, true)}
+		all[i] = config.Warning{Setting: ui.SanitizeText(w.Setting, true), Problem: ui.SanitizeText(w.Problem, true), Env: w.Env}
 	}
 	return all
 }
 
 func printConfigWarnings(w io.Writer, cfg *config.Config) {
 	for _, warning := range configWarnings(cfg) {
-		fmt.Fprintf(w, "macup: config.toml: %s\n", warning)
+		source := "config.toml: "
+		if warning.Env {
+			source = ""
+		}
+		fmt.Fprintf(w, "macup: %s%s\n", source, warning)
 	}
 }
 
 // configDoctorCheck reports whether config.toml parses and takes effect.
 func configDoctorCheck(cfg *config.Config) ui.DoctorCheck {
 	check := ui.DoctorCheck{Name: "Config (config.toml)", Status: state.StatusOK}
-	if _, err := os.Stat(cfg.ConfigPath); os.IsNotExist(err) {
+	_, statErr := os.Stat(cfg.ConfigPath)
+	missing := os.IsNotExist(statErr)
+	if missing && len(configWarnings(cfg)) == 0 {
 		check.Detail = fmt.Sprintf("Built-in defaults (no file at %s)", state.ShortPath(cfg.ConfigPath))
 		check.Fix = "macup config init"
 		return check
