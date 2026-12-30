@@ -137,6 +137,7 @@ type ReportModel struct {
 
 	// Tab 6: Apps Audit & Multi-Select Adopt
 	appsLoaded   bool
+	appsScanned  bool // false: an empty list says nothing about the Mac
 	appsLoading  bool
 	appsList     []state.UnmanagedApp
 	appsRunning  map[string]bool
@@ -639,7 +640,7 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case appsLoadedMsg:
 		m.appsLoading = false
-		m.appsLoaded = true
+		m.appsLoaded, m.appsScanned = true, true
 		m.appsList = msg.apps
 		m.appsOutcomes = make(map[string]AdoptOutcome)
 		if msg.running != nil {
