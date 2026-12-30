@@ -367,6 +367,9 @@ type sparkleParsedItem struct {
 	ShortVersion     string
 	Version          string
 	MinSysVer        string
+	MaxSysVer        string
+	Channel          string // empty for the default, stable channel
+	ForeignOnly      bool   // every enclosure is for another operating system
 	EnclosureURL     string
 	EnclosureShort   string
 	EnclosureVersion string
@@ -381,6 +384,17 @@ func (it sparkleParsedItem) resolvedVersion() string {
 		}
 	}
 	return ""
+}
+
+// runsOn reports whether the item supports macosVer; an unknown version matches.
+func (it sparkleParsedItem) runsOn(macosVer string) bool {
+	if macosVer == "" {
+		return true
+	}
+	if it.MinSysVer != "" && CompareSemver(macosVer, it.MinSysVer) < 0 {
+		return false
+	}
+	return it.MaxSysVer == "" || CompareSemver(macosVer, it.MaxSysVer) <= 0
 }
 
 func pickPreferredSparkleText(items []sparkleLangText) string {
@@ -409,6 +423,13 @@ func pickPreferredSparkleText(items []sparkleLangText) string {
 }
 
 func applySparkleEnclosureAttrs(cur *sparkleParsedItem, attrs []xml.Attr, maxFieldBytes int) {
+	for _, a := range attrs {
+		if strings.EqualFold(a.Name.Local, "os") && !strings.EqualFold(a.Value, "macos") && !strings.EqualFold(a.Value, "osx") {
+			cur.ForeignOnly = cur.EnclosureURL == ""
+			return
+		}
+	}
+	cur.ForeignOnly = false
 	for _, a := range attrs {
 		if len(a.Value) > maxFieldBytes {
 			continue
@@ -490,7 +511,7 @@ func parseSparkleItemsBounded(xmlData []byte) []sparkleParsedItem {
 				continue
 			}
 			switch local {
-			case "title", "link", "pubdate", "shortversionstring", "version", "minimumsystemversion", "releasenoteslink":
+			case "title", "link", "pubdate", "shortversionstring", "version", "minimumsystemversion", "maximumsystemversion", "channel", "releasenoteslink":
 				inField, fieldCap = local, maxFieldBytes
 				fieldLang = sparkleLangAttr(t.Attr)
 				fieldBuf.Reset()
@@ -525,6 +546,10 @@ func parseSparkleItemsBounded(xmlData []byte) []sparkleParsedItem {
 					cur.Version = val
 				case "minimumsystemversion":
 					cur.MinSysVer = val
+				case "maximumsystemversion":
+					cur.MaxSysVer = val
+				case "channel":
+					cur.Channel = val
 				case "description":
 					if len(cur.Descriptions) < maxLangs && val != "" {
 						cur.Descriptions = append(cur.Descriptions, sparkleLangText{Lang: fieldLang, Text: val})
@@ -565,10 +590,8 @@ func ParseSparkleFeedDetails(xmlData []byte, macosVer string) (version, download
 
 func parseSparkleFeedMeta(xmlData []byte, macosVer string) (version, downloadURL, releaseNotesURL string) {
 	for _, item := range parseSparkleItemsBounded(xmlData) {
-		if macosVer != "" && strings.TrimSpace(item.MinSysVer) != "" {
-			if CompareSemver(macosVer, strings.TrimSpace(item.MinSysVer)) < 0 {
-				continue
-			}
+		if item.Channel != "" || item.ForeignOnly || !item.runsOn(macosVer) {
+			continue
 		}
 		v := item.resolvedVersion()
 		if v == "" || isPrereleaseVersion(v) {

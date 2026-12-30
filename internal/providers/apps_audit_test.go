@@ -76,3 +76,26 @@ func TestRootOwnedAppIsCheckedAndLabelledNeedsAdmin(t *testing.T) {
 		t.Errorf("a root-owned app must not be offered for adoption: %q", a.HomebrewCask)
 	}
 }
+
+func TestSparkleSkipsBetaForeignAndTooNewItems(t *testing.T) {
+	mac := `<sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>` + enclosure("2.0", "200")
+	for name, item := range map[string]string{
+		"beta channel":        `<sparkle:channel>beta</sparkle:channel>` + enclosure("3.0", "300"),
+		"Windows build":       `<enclosure url="https://updates.example.com/w.exe" sparkle:os="windows" sparkle:shortVersionString="3.0" sparkle:version="300"/>`,
+		"macOS past its last": `<sparkle:maximumSystemVersion>14.9</sparkle:maximumSystemVersion>` + enclosure("3.0", "300"),
+		"macOS too old":       `<sparkle:minimumSystemVersion>99.0</sparkle:minimumSystemVersion>` + enclosure("3.0", "300"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ver, _, _ := parseSparkleFeedMeta([]byte(appcast(item, mac)), "15.2")
+			if ver != "2.0" {
+				t.Errorf("version = %q, want the macOS stable release 2.0", ver)
+			}
+		})
+	}
+	both := `<enclosure url="https://updates.example.com/a.zip" sparkle:shortVersionString="4.0" sparkle:version="400"/>` +
+		`<enclosure url="https://updates.example.com/w.exe" sparkle:os="windows" sparkle:shortVersionString="9.0" sparkle:version="900"/>`
+	ver, dl, _ := parseSparkleFeedMeta([]byte(appcast(both)), "15.2")
+	if ver != "4.0" || dl != "https://updates.example.com/a.zip" {
+		t.Errorf("got %q %q, want the macOS enclosure", ver, dl)
+	}
+}
