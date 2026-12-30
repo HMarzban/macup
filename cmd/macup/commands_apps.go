@@ -173,7 +173,10 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		var hLines []string
 		depAll := append([]providers.DeprecatedBrewItem(nil), hygiene.DeprecatedFormulae...)
 		depAll = append(depAll, hygiene.DeprecatedCasks...)
-		if len(depAll) == 0 {
+		if hygiene.CatalogUnavailable {
+			g, gs := theme.StatusGlyph(state.StatusWarn)
+			hLines = append(hLines, gs.Render(g)+" "+theme.Yellow.Render(ui.SanitizeText(catalogUnavailableNote, ascii)))
+		} else if len(depAll) == 0 {
 			g, gs := theme.StatusGlyph(state.StatusOK)
 			hLines = append(hLines, gs.Render(g)+" "+theme.Green.Render("0 deprecated or disabled Homebrew packages"))
 		} else {
@@ -530,8 +533,13 @@ func runAdoptBrew(ctx context.Context, r runner.Runner, brewBin, neutralDir stri
 	return res
 }
 
+const catalogUnavailableNote = "Deprecated / disabled packages not checked: no Homebrew package catalog (run brew update)"
+
 func printAuditDeepHygieneMarkdown(hygiene providers.HygieneReport) {
 	fmt.Printf("\n## Deep Hygiene (%d findings)\n\n", hygiene.TotalFindings())
+	if hygiene.CatalogUnavailable {
+		fmt.Printf("%s\n\n", catalogUnavailableNote)
+	}
 	if len(hygiene.DeprecatedFormulae) > 0 || len(hygiene.DeprecatedCasks) > 0 {
 		fmt.Println("### Deprecated / Disabled Homebrew")
 		for _, d := range append(hygiene.DeprecatedFormulae, hygiene.DeprecatedCasks...) {

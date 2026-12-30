@@ -57,7 +57,9 @@ type HygieneReport struct {
 	IntelBrewDetected  bool                 `json:"intel_brew_detected,omitempty"`
 	OrphanedLeaves     []string             `json:"orphaned_leaves,omitempty"`
 	StaleNvmVersions   []string             `json:"stale_nvm_versions,omitempty"`
-	DurationMs         int64                `json:"duration_ms"`
+	// CatalogUnavailable means deprecated/disabled packages were not checked.
+	CatalogUnavailable bool  `json:"catalog_unavailable,omitempty"`
+	DurationMs         int64 `json:"duration_ms"`
 }
 
 // TotalFindings counts actionable hygiene items across all sections.
@@ -101,6 +103,7 @@ func RunDeepHygieneAudit(ctx context.Context, r runner.Runner, cfg *config.Confi
 	go func() {
 		defer wg.Done()
 		rep.DeprecatedFormulae, rep.DeprecatedCasks = CheckDeprecatedBrew(brew)
+		rep.CatalogUnavailable = BrewCatalogUnavailable(brew)
 	}()
 	go func() {
 		defer wg.Done()
@@ -130,6 +133,12 @@ func RunDeepHygieneAudit(ctx context.Context, r runner.Runner, cfg *config.Confi
 
 	rep.DurationMs = time.Since(start).Milliseconds()
 	return rep
+}
+
+// BrewCatalogUnavailable reports that Homebrew is present but its local
+// package catalog is not, so catalog checks must not read as all clear.
+func BrewCatalogUnavailable(brew *BrewEnv) bool {
+	return brew != nil && LoadBrew7Catalog() == nil
 }
 
 // CheckDeprecatedBrew cross-checks installed Cellar formulae and Caskroom casks against

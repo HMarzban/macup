@@ -504,6 +504,7 @@ auto_snapshot = false
 			}
 			dockerScript := `#!/bin/sh
 case "$1" in
+  context) echo unix:///var/run/docker.sock ;;
   info) exit 0 ;;
   ps) exit 0 ;;
   *) exit 0 ;;
