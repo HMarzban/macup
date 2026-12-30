@@ -224,6 +224,9 @@ func TestPrefetchPlanHandoffReuseAndInvalidation(t *testing.T) {
 		if len(spec.Args) >= 1 && spec.Args[0] == "upgrade" {
 			_ = os.MkdirAll(filepath.Join(cellar, "jq", "1.7.2"), 0o755)
 		}
+		if len(spec.Args) >= 1 && spec.Args[0] == "vulns" {
+			return runner.Result{Stdout: `{"findings":[],"complete":true,"checked":1}`}
+		}
 		return runner.Result{ExitCode: 0}
 	}}
 

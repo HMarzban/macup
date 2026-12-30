@@ -346,6 +346,7 @@ func brewUpdateStep(brew *BrewEnv) *engine.Step {
 				sc.OK("Homebrew and taps updated")
 			} else {
 				sc.MarkIncomplete()
+				sc.AddFailedPackage(state.FailedPackage{Name: "brew update", Reason: firstErrorLine(res.Output, res.ExitCode)})
 				sc.Warn("brew update reported errors: " + firstErrorLine(res.Output, res.ExitCode))
 				sc.AddFix("brew update")
 			}

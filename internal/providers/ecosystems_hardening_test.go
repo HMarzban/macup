@@ -281,6 +281,10 @@ func TestAppsAuditOfflineSkipsRemoteFeedsPreservesLocalScan(t *testing.T) {
 		Shared: shared,
 	})
 	sr := rec.Steps[0]
+	// Skipped feeds must not read as "this app is current".
+	if sr.Scan == nil || sr.Scan.State != state.SourceFailed {
+		t.Errorf("scan = %+v, want failed", sr.Scan)
+	}
 
 	foundNote := false
 	for _, n := range sr.Notes {

@@ -335,6 +335,7 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 		case res.RolledBack:
 			sc.Shared.RecordRolledBack(c.Name)
 			tr.failed = append(tr.failed, c.Name)
+			sc.AddFailedPackage(failedBrewPkg(c, "rolled back: "+fallbackStr(res.RollbackNote, "verification failed")))
 			msg := fmt.Sprintf("%s (%s -> %s) rolled back: %s", c.Name, oldV, newV, fallbackStr(res.RollbackNote, "verification failed"))
 			if isCaskIdentityMismatch(res) {
 				sc.Fail(msg)
@@ -343,6 +344,7 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 			}
 		case res.RollbackNote != "":
 			tr.failed = append(tr.failed, c.Name)
+			sc.AddFailedPackage(failedBrewPkg(c, "verification failed: "+res.RollbackNote))
 			msg := fmt.Sprintf("%s (%s -> %s) verification failed: %s", c.Name, oldV, newV, res.RollbackNote)
 			if isCaskIdentityMismatch(res) {
 				sc.Fail(msg)
@@ -360,6 +362,7 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 				if summary == "" && res.Err != nil {
 					summary = res.Err.Error()
 				}
+				sc.AddFailedPackage(failedBrewPkg(c, fallbackStr(summary, "upgrade failed")))
 				sc.Warn(summary)
 				fixArgs := []string{"upgrade", "--cask"}
 				if gf != "" {

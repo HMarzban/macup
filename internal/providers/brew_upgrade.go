@@ -47,11 +47,14 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 			out, err := loadOrQueryOutdated(ctx, sc, brew)
 			if err != nil {
 				sc.MarkIncomplete()
+				sc.SetScan(state.SourceStatus{State: state.SourceFailed, Reason: err.Error()})
+				sc.AddFailedPackage(state.FailedPackage{Name: "brew outdated", Reason: err.Error()})
 				sc.Warn("Couldn't list outdated Homebrew packages: " + err.Error())
 				sc.AddFix("brew outdated --greedy")
 				return
 			}
 
+			sc.SetScan(state.SourceStatus{State: state.SourceOK})
 			cat := LoadBrew7Catalog()
 			graph := LoadCellarGraph(brew.Prefix)
 
@@ -61,11 +64,16 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				vulnsWg      sync.WaitGroup
 				scannedVulns []state.FormulaVuln
 				vulnsStarted bool
+				unavailable  bool
 			)
 			netAborted, _ := sc.NetworkAborted()
 			checkVulns := sc.Config.CheckSecurityAdvisories && len(out.Formulae) > 0
-			if checkVulns && netAborted {
+			switch {
+			case checkVulns && netAborted:
 				sc.MarkIncomplete()
+				sc.SetAdvisory(state.SourceStatus{State: state.SourceFailed, Reason: "network unavailable"})
+			case sc.Config.CheckSecurityAdvisories && !checkVulns:
+				sc.SetAdvisory(state.SourceStatus{State: state.SourceOK})
 			}
 			if checkVulns && !netAborted {
 				vulnsStarted = true
@@ -74,7 +82,6 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				vulnsWg.Add(1)
 				go func() {
 					defer vulnsWg.Done()
-					var unavailable bool
 					scannedVulns, unavailable = scanBrewFormulaVulns(ctx, sc.Runner, brew, outFormulae, cat, workDir)
 					if unavailable {
 						sc.MarkIncomplete()
@@ -85,6 +92,7 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				if vulnsStarted {
 					vulnsWg.Wait()
 					vulnsStarted = false
+					reportVulnScan(sc, brew, out.Formulae, cat, unavailable)
 				}
 				if len(scannedVulns) == 0 {
 					return nil
@@ -255,6 +263,7 @@ func deferBrewPkg(sc *engine.StepContext, tr *brewUpgradeTracker, item state.Def
 
 func finalizeFormulaUpgrade(sc *engine.StepContext, f brewPkg, cat *Brew7Catalog, graph *CellarGraph, tr *brewUpgradeTracker, rolledBack bool, note string) {
 	if rolledBack {
+		sc.AddFailedPackage(failedBrewPkg(f, "rolled back: "+fallbackStr(note, "health check failed")))
 		sc.Shared.RecordRolledBack(f.Name)
 		tr.failed = append(tr.failed, f.Name)
 		sc.Warn(fmt.Sprintf("%s rolled back after verification failure: %s", f.Name, fallbackStr(note, "health check failed")))
@@ -481,11 +490,13 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 			finalizeFormulaUpgrade(sc, f, cat, graph, tr, true, o.RollbackNote)
 		case o.RollbackNote != "":
 			tr.failed = append(tr.failed, f.Name)
+			sc.AddFailedPackage(failedBrewPkg(f, "verification failed: "+o.RollbackNote))
 			sc.Warn(fmt.Sprintf("%s verification failed: %s", f.Name, o.RollbackNote))
 		case o.Upgraded:
 			finalizeFormulaUpgrade(sc, f, cat, graph, tr, false, "")
 		case ctx.Err() == nil:
 			tr.failed = append(tr.failed, f.Name)
+			sc.AddFailedPackage(failedBrewPkg(f, fallbackStr(o.ErrorTriage.Summary, "upgrade failed")))
 			sc.Warn(o.ErrorTriage.Summary)
 			sc.AddFix(fallbackStr(o.ErrorTriage.FixHint, "brew upgrade --formula "+f.Name))
 		}

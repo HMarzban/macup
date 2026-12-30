@@ -76,6 +76,20 @@ func usableMacOSCheck(res runner.Result, updates []state.MacOSUpdate) bool {
 	return !res.TimedOut && !res.Stalled && (strings.Contains(res.Output, "No new software available") || res.ExitCode == 0 && len(updates) > 0)
 }
 
+func macOSScanStatus(usable bool) *state.SourceStatus {
+	if usable {
+		return &state.SourceStatus{State: state.SourceOK}
+	}
+	return &state.SourceStatus{State: state.SourceFailed, Reason: "softwareupdate gave no usable answer"}
+}
+
+func advisoryStatus(unavailable bool) state.SourceStatus {
+	if unavailable {
+		return state.SourceStatus{State: state.SourceFailed, Reason: "the Apple security feed could not be read"}
+	}
+	return state.SourceStatus{State: state.SourceOK}
+}
+
 func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 	return &engine.Step{
 		ID:        "macos-updates",
@@ -101,6 +115,7 @@ func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 				if unavailable {
 					sc.MarkIncomplete()
 				}
+				sc.SetAdvisory(advisoryStatus(unavailable))
 				if adv != nil {
 					sc.SetMacOSAdvisory(adv)
 				}
@@ -112,11 +127,14 @@ func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 			if sc.Plan != nil && sc.Plan.IsMacOSFresh(time.Now(), 60*time.Minute) {
 				updates = append([]state.MacOSUpdate(nil), sc.Plan.MacOSUpdates...)
 				reusedPlan = true
+				sc.SetScan(*macOSScanStatus(true))
 				sc.Logf("   reused fresh prefetch macOS check (%d updates)", len(updates))
 			} else {
 				res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: "/usr/sbin/softwareupdate", Args: []string{"-l"}, Timeout: 120 * time.Second})
 				updates = ParseMacOSUpdates(res.Output)
-				if !usableMacOSCheck(res, updates) {
+				usable := usableMacOSCheck(res, updates)
+				sc.SetScan(*macOSScanStatus(usable))
+				if !usable {
 					sc.MarkIncomplete()
 				}
 				if !res.TimedOut && !res.Stalled && strings.Contains(res.Output, "No new software available") {

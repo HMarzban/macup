@@ -220,22 +220,13 @@ func scanBrewFormulaVulns(
 	metaByNorm := make(map[string]formulaMeta, len(outdated))
 	seenTok := make(map[string]struct{}, len(outdated))
 	var tokens []string
-	hasCoreCat := cat != nil && len(cat.Formulae) > 0
 
 	for _, f := range outdated {
 		tok := strings.TrimSpace(f.Name)
-		// Reject invalid or tap-prefixed tokens (prevents Homebrew 7 UntrustedTapError aborts).
-		if !IsValidBrewToken(tok) || strings.Contains(tok, "/") {
+		if !vulnScannable(tok, cat) {
 			continue
 		}
 		norm := normalizeBrewFormulaName(tok)
-		if hasCoreCat {
-			if _, ok := cat.Formulae[tok]; !ok {
-				if _, ok2 := cat.Formulae[norm]; !ok2 {
-					continue
-				}
-			}
-		}
 		oldV, newV, _ := FormatBrewVersionBump(f.InstalledVersions, f.CurrentVersion)
 		metaByNorm[norm] = formulaMeta{
 			rawName:   tok,

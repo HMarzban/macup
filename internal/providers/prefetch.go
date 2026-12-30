@@ -127,9 +127,9 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 	now := time.Now()
 	// Each worker owns one record. Project in a fixed order after joining so
 	// checks and prefetch share exclusions, security merging, and snooze rules.
-	brewStep := state.StepRecord{ID: "brew-upgrade"}
-	appsStep := state.StepRecord{ID: "apps-audit"}
-	osStep := state.StepRecord{ID: "macos-updates"}
+	brewStep := state.StepRecord{ID: "brew-upgrade", Status: state.StatusSkip}
+	appsStep := state.StepRecord{ID: "apps-audit", Status: state.StatusSkip}
+	osStep := state.StepRecord{ID: "macos-updates", Status: state.StatusSkip}
 	var deprecatedCount int
 	plan := &state.PrefetchPlan{
 		SchemaVersion: 1,
@@ -165,7 +165,8 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 	if brew != nil {
 		wg.Go(func() {
 			updated, aborted := prefetchBrewUpdate(ctx, r, brew.Bin, gate, cfg.AutoRetryTransient)
-			brewStep.Incomplete = !updated
+			brewStep.Status, brewStep.Incomplete = state.StatusOK, !updated
+			brewStep.Scan = &state.SourceStatus{State: state.SourceFailed, Reason: "brew update failed"}
 			if aborted {
 				markAborted()
 				return
@@ -177,6 +178,7 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			out, err := queryBrewOutdated(ctx, r, brew.Bin, cfg.GreedyCasks)
 			if err != nil || out == nil {
 				brewStep.Incomplete = true
+				brewStep.Scan.Reason = "could not list outdated Homebrew packages"
 				if gate.HasOutageFailure() || (err != nil && ctx.Err() == nil && isGateOffline(gate.WaitIfOffline(ctx))) {
 					markAborted()
 				}
@@ -184,6 +186,7 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			}
 			if updated {
 				plan.BrewOutdated, _ = json.Marshal(out)
+				brewStep.Scan = &state.SourceStatus{State: state.SourceOK}
 			}
 
 			cat := LoadBrew7Catalog()
@@ -239,6 +242,13 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			}
 			vulnsWg.Wait()
 			brewStep.Incomplete = brewStep.Incomplete || unavailable
+			if cfg.CheckSecurityAdvisories {
+				advisory := state.SourceStatus{State: state.SourceOK, Skipped: unscannableFormulae(out.Formulae, cat)}
+				if unavailable {
+					advisory.State, advisory.Reason = state.SourceFailed, "brew vulns did not finish"
+				}
+				brewStep.Advisory = &advisory
+			}
 			for i := range brewStep.DeferredCasks {
 				dc := &brewStep.DeferredCasks[i]
 				dc.Cached = plan.Fetched[dc.Kind+":"+dc.Cask]
@@ -249,6 +259,7 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 	// 2. Unmanaged /Applications 4-tier audit.
 	if cfg.AuditUnmanagedApps && cfg.CheckSparkleUpdates {
 		wg.Go(func() {
+			appsStep.Status = state.StatusOK
 			plan.UnmanagedApps = scanUnmanagedAppsWithFeeds(ctx, r, cfg, brew, true, feeds)
 			for _, a := range plan.UnmanagedApps {
 				if a.Outdated {
@@ -270,12 +281,15 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			})
 			plan.MacOSUpdates = ParseMacOSUpdates(res.Output)
 			plan.MacOSChecked = usableMacOSCheck(res, plan.MacOSUpdates)
-			osStep.MacOSUpdates = plan.MacOSUpdates
+			osStep.Status, osStep.MacOSUpdates = state.StatusOK, plan.MacOSUpdates
 			osStep.Incomplete = !plan.MacOSChecked
+			osStep.Scan = macOSScanStatus(plan.MacOSChecked)
 			if cfg.CheckSecurityAdvisories {
 				var unavailable bool
 				osStep.MacOSAdvisory, unavailable = checkMacOSSecurityAdvisory(ctx, feeds, "", gate.HasOutageFailure())
 				osStep.Incomplete = osStep.Incomplete || unavailable
+				advisory := advisoryStatus(unavailable)
+				osStep.Advisory = &advisory
 			}
 		})
 	}
