@@ -42,6 +42,7 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 	actions := ui.ReportActions{
 		PreloadedApps: preloaded,
 		ScheduleHint:  schedHint,
+		ConfigNotice:  configNotice(cfg),
 		CanRelaunch:   true,
 		StartTask:     startReportTask(base, allSteps, theme),
 		ScanApps: func(force bool) []state.UnmanagedApp {

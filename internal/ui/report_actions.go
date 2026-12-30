@@ -98,6 +98,7 @@ type ReportActions struct {
 	LoadSnapshotDiff      func() (state.SnapshotDiff, bool)
 	PreloadedApps         []state.UnmanagedApp
 	ScheduleHint          string // optional background schedule summary for All-Clean banner
+	ConfigNotice          string // shown for a few seconds when the report opens
 	Standalone            bool   // true when opened via `macup report` / `macup last`
 	CanRelaunch           bool   // true when host loop can relaunch a fresh Live DAG / check / Step Picker
 }

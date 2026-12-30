@@ -9,6 +9,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
+// configNoticeTime is long enough to read one sentence.
+const configNoticeTime = 8 * time.Second
+
 type reportTab int
 
 const (
@@ -257,11 +260,22 @@ func NewReportModel(rec *state.RunRecord, theme Theme, width, height int, action
 	if len(m.chgRows) > 1 && m.chgRows[0].isGroup && !m.chgRows[1].isGroup {
 		m.chgCursor = 1
 	}
+	if actions.ConfigNotice != "" {
+		m.toastSeq++
+		m.toastText, m.toastWarn = actions.ConfigNotice, true
+	}
 	return m
 }
 
 func (m ReportModel) Init() tea.Cmd {
-	return m.ensureHistoryLoadedCmd()
+	load := m.ensureHistoryLoadedCmd()
+	if m.actions.ConfigNotice == "" {
+		return load
+	}
+	seq := m.toastSeq
+	return tea.Batch(load, tea.Tick(configNoticeTime, func(time.Time) tea.Msg {
+		return toastClearMsg{seq: seq}
+	}))
 }
 
 // RelaunchMode reports any post-exit full-TUI relaunch requested via `x` or the Command Palette.
