@@ -261,8 +261,8 @@ func summarizeStepRecords(d *RunDigest, rec *state.RunRecord) (hSeen []string) {
 				d.RecoveredRetries++
 			}
 		}
-		if len(st.Problems) > 0 || len(st.MacOSUpdates) > 0 || len(st.SparkleUpdates) > 0 || len(st.DeferredCasks) > 0 || stepHasActionableSecurity(st) {
-			d.AttentionSteps = append(d.AttentionSteps, st)
+		if shown := withFailedPackages(st); len(shown.Problems) > 0 || len(st.MacOSUpdates) > 0 || len(st.SparkleUpdates) > 0 || len(st.DeferredCasks) > 0 || stepHasActionableSecurity(st) {
+			d.AttentionSteps = append(d.AttentionSteps, shown)
 		}
 		for _, ch := range st.Changes {
 			if _, ok := d.ByGroup[ch.Group]; !ok {
@@ -515,6 +515,7 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 		}
 		deferreds = appendDeferredAttention(deferreds, st, nextID)
 		secFails, fails, warns = appendStepDiagnosticAttention(secFails, fails, warns, st, loadStepLogs, nextID)
+		fails, warns = appendFailedPackageAttention(secFails, fails, warns, st, nextID)
 	}
 
 	var secFormula []AttentionItem

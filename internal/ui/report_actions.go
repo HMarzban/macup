@@ -206,6 +206,7 @@ func (m *ReportModel) markPackageResolved(kind, pkg, replacement string) {
 			}
 		}
 		step.DeferredCasks = kept
+		clearFailedPackageOnRecord(m.rec, step, matches, kind)
 		if kind == "formula" {
 			for vi := range step.FormulaVulns {
 				if matches(step.FormulaVulns[vi].Formula) {
@@ -805,6 +806,7 @@ func patchRunRecordForRetry(rec *state.RunRecord, records []state.StepRecord) {
 			}
 		}
 	}
+	rec.PromoteFailedOperations()
 	switch {
 	case len(rec.Failures) > 0:
 		rec.Result = "failed"
@@ -835,6 +837,7 @@ func markPackageResolvedOnRecord(rec *state.RunRecord, kind, pkg string) {
 			}
 		}
 		step.DeferredCasks = kept
+		clearFailedPackageOnRecord(rec, step, matches, kind)
 		if kind == "formula" {
 			for vi := range step.FormulaVulns {
 				if matches(step.FormulaVulns[vi].Formula) {
