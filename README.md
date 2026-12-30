@@ -163,7 +163,7 @@ macup check --exit-code           # 0 = clean, 10 = updates available, 1 = error
 macup status --json               # stable JSON schema (schema_version: 2)
 ```
 
-A run exits `0` on success, `1` when a Homebrew, App Store or npm global update, a custom command or a `pre_run` hook failed, `2` for an unknown command or flag, and `130` when interrupted. Other tool updates, such as gcloud, rustup, uv, pipx and gem, only warn when they fail and do not change the exit code.
+A run exits `0` on success, `1` when a Homebrew, App Store or npm global update, a custom command or a `pre_run` hook failed, `2` for an unknown command or flag, and `130` when interrupted. Most other tool updates, such as gcloud, rustup, uv, pipx and gem, only warn when they fail and do not change the exit code.
 
 Browse all CLI commands, flags, and TUI shortcuts in the [CLI Reference](https://hmarzban.github.io/macup/docs/#cli) and [TUI Guide](https://hmarzban.github.io/macup/docs/#tui).
 
