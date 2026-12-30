@@ -332,6 +332,9 @@ func printStatusMarkdown(s *statusSnapshot) int {
 			}
 		}
 	}
+	if s.unsnoozedSec != nil && len(s.unsnoozedSec.UnverifiedFormulae) > 0 {
+		fmt.Printf("- **Fix unverified (HIGH/CRITICAL):** %s\n", ui.EscapeMarkdown(unverifiedAdvisoryNote(s.unsnoozedSec.UnverifiedFormulae)))
+	}
 	if s.snoozedCount > 0 {
 		fmt.Printf("- **Snoozed:** %d\n", s.snoozedCount)
 	}
@@ -363,5 +366,15 @@ func printStatusCard(cfg *config.Config, fl cliFlags, s *statusSnapshot) int {
 		fmt.Println()
 		fmt.Println(ui.ShellMargin(theme.YellowB.Render("Warning   ")+ui.SanitizeText(s.agentWarning, theme.IsASCII()), cols))
 	}
+	if s.unsnoozedSec != nil && len(s.unsnoozedSec.UnverifiedFormulae) > 0 {
+		fmt.Println()
+		fmt.Println(ui.ShellMargin(theme.YellowB.Render("Security  ")+ui.SanitizeText("fix unverified: "+unverifiedAdvisoryNote(s.unsnoozedSec.UnverifiedFormulae), theme.IsASCII()), cols))
+	}
 	return 0
+}
+
+// unverifiedAdvisoryNote says what is known about advisories no offered upgrade
+// is verified to fix.
+func unverifiedAdvisoryNote(names []string) string {
+	return strings.Join(names, ", ") + " (upgrading is not verified to fix the advisory)"
 }

@@ -170,6 +170,7 @@ func finishMerge(old, fresh, prev *state.PendingStatus, sources map[string]state
 			merged.Security = old.Security
 		}
 	}
+	mergeUnverified(&merged, old, fresh, sources[state.SourceHomebrewSecurity])
 
 	out := FromPending(&merged, opts.Rules, opts.Now).ToPendingStatus(PendingOpts{
 		Mode: merged.Mode, CheckedAt: merged.CheckedAt, Prev: &merged, PreserveAutonomous: true,

@@ -494,6 +494,9 @@ func (p *runProjector) collectFormulaVulns() {
 		stepName := state.ToASCIIPlain(st.ShortName)
 		for _, fv := range st.FormulaVulns {
 			if !fv.HasHighOrCriticalFix() {
+				if !fv.FixAvailable && fv.UnverifiedHighOrCritical() {
+					p.pr.addUnverified(fv.Formula, p.rules, p.now)
+				}
 				continue
 			}
 			key := NormalizeFormulaKey(fv.Formula)
