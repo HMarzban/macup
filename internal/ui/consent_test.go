@@ -268,3 +268,65 @@ func TestStandaloneAutopilotAdvertisesApplyForDownloadedFormulae(t *testing.T) {
 		t.Fatalf("no apply hint with a downloaded formula and nothing staged:\n%s", out)
 	}
 }
+
+func modeModel(mode string, installed bool, set *[]string) AutopilotModel {
+	snap := AutopilotSnapshot{Mode: mode, Installed: installed, GuardsClear: true}
+	a := NewAutopilotModel(snap, NewThemeWithIcons(ModeColor, IconUnicode), true, AutopilotActions{
+		SetMode: func(m string) (string, error) { *set = append(*set, m); return "", nil },
+	})
+	a.width, a.height = 80, 24
+	return a
+}
+
+func TestAutopilotArrowsOnlyHighlightAMode(t *testing.T) {
+	for _, key := range []string{"m", "l", "h", "1", "3"} {
+		var set []string
+		press(t, modeModel("prefetch", true, &set), key)
+		if len(set) != 0 {
+			t.Errorf("%q changed the mode to %v", key, set)
+		}
+	}
+	var set []string
+	a := press(t, modeModel("prefetch", true, &set), "1").(AutopilotModel)
+	if out := ansi.Strip(a.View()); !strings.Contains(out, "Enter") {
+		t.Errorf("a highlighted mode must say how to apply it:\n%s", out)
+	}
+	press(t, a, "enter")
+	if strings.Join(set, ",") != "off" {
+		t.Errorf("Enter applied %v, want off", set)
+	}
+}
+
+func TestAutopilotConfirmsUnattendedUpgradesAndAgentInstall(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mode      string
+		installed bool
+		keys      []string
+		want      string
+		says      string
+	}{
+		"smart-apply":   {"prefetch", true, []string{"3", "enter"}, "smart-apply", "unattended"},
+		"agent install": {"off", false, []string{"2", "enter"}, "prefetch", "background agent"},
+	} {
+		var set []string
+		a := press(t, modeModel(tc.mode, tc.installed, &set), tc.keys...).(AutopilotModel)
+		if len(set) != 0 {
+			t.Fatalf("%s: applied without confirmation: %v", name, set)
+		}
+		if out := ansi.Strip(a.View()); !strings.Contains(out, tc.says) || !strings.Contains(out, "y ") {
+			t.Errorf("%s: confirmation text missing:\n%s", name, out)
+		}
+		b := press(t, a, "enter").(AutopilotModel)
+		if len(set) != 0 {
+			t.Fatalf("%s: Enter confirmed", name)
+		}
+		press(t, press(t, b, "esc"), "y")
+		if len(set) != 0 {
+			t.Fatalf("%s: applied after Esc: %v", name, set)
+		}
+		press(t, a, "y")
+		if strings.Join(set, ",") != tc.want {
+			t.Errorf("%s: y applied %v", name, set)
+		}
+	}
+}

@@ -319,6 +319,7 @@ func TestSmartRulesFormulaBug3AndAutopilotRollbackOverlays(t *testing.T) {
 		t.Fatal("expected 'P' to open Autopilot Control Plane overlay")
 	}
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	rm = mod.(ReportModel)
 	if gotMode != "off" {
 		t.Fatalf("expected 'm' from smart-apply to cycle to off, got %q", gotMode)
@@ -546,6 +547,7 @@ func TestWave3UXPolishRegressions(t *testing.T) {
 	// Pill widths: "off" (5) + 1 + "prefetch" (10) + 1 = offset 17 -> start of "smart-apply" pill!
 	startX := ShellMarginCols(120) + padLeft + 1 + padX + lipgloss.Width(theme.RenderPill("off", theme.PillTag)) + 1 + lipgloss.Width(theme.RenderPill("prefetch", theme.PillTag)) + 1
 	am.HandleMouse(startX+1, 6, 3, w, 27)
+	am.HandleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	if am.snap.Mode != "smart-apply" {
 		t.Fatalf("expected click at exact start of smart-apply pill (x=%d) to switch mode, got %q", startX+1, am.snap.Mode)
 	}

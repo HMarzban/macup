@@ -416,6 +416,8 @@ func TestPolishAutopilotLayoutWarnToastRunNowApplyAndCopyFeedback(t *testing.T) 
 		t.Fatalf("footer must label U action as 'apply' (not 'flush'):\n%s", stripANSI(footNoRunNow))
 	}
 	mod, _ := rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	rm = mod.(ReportModel)
 	if !rm.toastWarn || !strings.Contains(rm.toastText, "launchd busy") {
 		t.Fatalf("expected statusWarn=true propagated to Report toast, got warn=%v text=%q", rm.toastWarn, rm.toastText)

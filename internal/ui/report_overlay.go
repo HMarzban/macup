@@ -97,6 +97,9 @@ func (m ReportModel) renderOverlayFooter(w int) (string, bool) {
 			pauseLbl = "resume"
 		}
 		hints := []string{kha("m/←→", "mode")}
+		if m.autopilotMod.modeCursor != "" {
+			hints = append(hints, kha("Enter", "apply"))
+		}
 		if config.NormalizeScheduleMode(snap.Mode) != "off" {
 			hints = append(hints, kh("p", pauseLbl))
 			if m.actions.Autopilot.RunNow != nil {

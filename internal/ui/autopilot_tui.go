@@ -89,6 +89,9 @@ type AutopilotModel struct {
 	taskSeq    int
 	review     confirmState // open batch dialog, kind confirmNone when closed
 	flushable  bool         // downloaded updates are waiting
+
+	modeCursor  string // highlighted mode, "" when on the current one
+	confirmMode string // mode waiting for y
 }
 
 // NewAutopilotModel constructs the interactive Autopilot Control Plane.
@@ -169,11 +172,6 @@ func (a *AutopilotModel) applyMode(target string) {
 	a.setStatus("Autopilot mode set to "+target, false)
 }
 
-func (a *AutopilotModel) cycleMode(dir int) {
-	next := cycleSlice(autopilotModes, a.snap.Mode, dir)
-	a.applyMode(next)
-}
-
 func (a *AutopilotModel) togglePause() {
 	wantPause := !a.snap.Paused
 	if a.actions.TogglePause != nil {
@@ -204,24 +202,16 @@ func (a *AutopilotModel) togglePause() {
 
 // HandleKey processes keys in both standalone and overlay modes.
 func (a *AutopilotModel) HandleKey(msg tea.KeyMsg) (AutopilotIntent, string) {
+	before := a.statusMsg
+	if a.handleModeKey(msg.String()) {
+		if a.statusMsg == before {
+			return AutopilotNone, ""
+		}
+		return AutopilotNone, a.statusMsg
+	}
 	switch msg.String() {
 	case "esc", "q", "ctrl+c":
 		return AutopilotClose, ""
-	case "m", "right", "l":
-		a.cycleMode(1)
-		return AutopilotNone, a.statusMsg
-	case "left", "h":
-		a.cycleMode(-1)
-		return AutopilotNone, a.statusMsg
-	case "1":
-		a.applyMode("off")
-		return AutopilotNone, a.statusMsg
-	case "2":
-		a.applyMode("prefetch")
-		return AutopilotNone, a.statusMsg
-	case "3":
-		a.applyMode("smart-apply")
-		return AutopilotNone, a.statusMsg
 	case "p", " ":
 		a.togglePause()
 		return AutopilotNone, a.statusMsg
@@ -277,7 +267,7 @@ func (a *AutopilotModel) HandleMouse(x, y, bodyTopY, w, bodyH int) (AutopilotInt
 		for _, mName := range autopilotModes {
 			segW := lipgloss.Width(a.theme.RenderPill(mName, a.theme.PillTag))
 			if innerX >= pos && innerX < pos+segW {
-				a.applyMode(mName)
+				a.chooseMode(mName)
 				return AutopilotNone, a.statusMsg
 			}
 			pos += segW + 1
@@ -511,7 +501,7 @@ func autopilotModeDesc(mode string) string {
 	case "smart-apply":
 		return "Auto-applies low-risk CLI & stages pure-.app casks (5m after quit)."
 	default:
-		return "Zero-mutation pre-warm — caches updates for ~8s interactive runs."
+		return "Downloads updates ahead of time. Installs nothing."
 	}
 }
 
@@ -549,16 +539,23 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 	var modeSegs []string
 	for _, mName := range autopilotModes {
 		active := strings.EqualFold(a.snap.Mode, mName)
+		cursor := a.modeCursor == mName || a.confirmMode == mName
 		if t.Mode == ModeColor {
-			if active {
+			switch {
+			case cursor:
+				modeSegs = append(modeSegs, t.RenderPill(mName, t.PillInfo.Underline(true)))
+			case active:
 				modeSegs = append(modeSegs, t.RenderPill(mName, t.PillAction))
-			} else {
+			default:
 				modeSegs = append(modeSegs, t.RenderPill(mName, t.PillTag))
 			}
 		} else {
-			if active {
+			switch {
+			case cursor:
+				modeSegs = append(modeSegs, ">"+mName+"<")
+			case active:
 				modeSegs = append(modeSegs, "["+strings.ToUpper(mName)+"]")
-			} else {
+			default:
 				modeSegs = append(modeSegs, " "+mName+" ")
 			}
 		}
@@ -571,7 +568,13 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 	}
 	lines = append(lines, FitLineLeftRight(strings.Join(modeSegs, " "), statusPill, iw))
 	modeDescIdx := len(lines)
-	lines = append(lines, t.Dim.Render(ClipRunes(SanitizeText(autopilotModeDesc(a.snap.Mode), ascii), iw, ascii)))
+	if help, asking := a.modeHelpLine(); asking {
+		for _, l := range wrapText(help, iw, ascii) {
+			lines = append(lines, t.YellowB.Render(l))
+		}
+	} else {
+		lines = append(lines, t.Dim.Render(ClipRunes(SanitizeText(help, ascii), iw, ascii)))
+	}
 
 	// Cadence & schedule telemetry line (fit cleanly within iw with zero mid-word clipping on 78-col)
 	var schedBits []string
@@ -742,6 +745,9 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 	// On compact viewports (80x24 -> bodyH <= 16), drop non-essential dividers and secondary
 	// copy before RenderTitledCard so the Rollback scope note and bottom border never clip.
 	if bodyH <= 16 {
+		if a.modeCursor != "" || a.confirmMode != "" {
+			modeDescIdx = -1 // the question or the Enter hint must stay
+		}
 		maxBody := maxInt(1, bodyH-CardChromeRows(t))
 		dropAt := func(idx int) {
 			if idx < 0 || idx >= len(lines) || len(lines) <= maxBody {
@@ -821,6 +827,9 @@ func (a AutopilotModel) View() string {
 		pauseLbl = "resume"
 	}
 	hints := []string{kha("m/←→", "mode")}
+	if a.modeCursor != "" {
+		hints = append(hints, kha("Enter", "apply"))
+	}
 	if config.NormalizeScheduleMode(a.snap.Mode) != "off" {
 		hints = append(hints, kh("p", pauseLbl))
 		if a.actions.RunNow != nil {
