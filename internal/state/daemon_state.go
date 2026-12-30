@@ -286,7 +286,8 @@ type RollbackRecord struct {
 	TeamIDAfter    string    `json:"team_id_after,omitempty"`
 	BundleIDBefore string    `json:"bundle_id_before,omitempty"`
 	BundleIDAfter  string    `json:"bundle_id_after,omitempty"`
-	Status         string    `json:"status"` // "intent" | "active" | "rolled_back" | "failed" | "pruned"
+	NewReceipt     bool      `json:"new_receipt,omitempty"` // the Caskroom entry did not exist before
+	Status         string    `json:"status"`                // "intent" | "active" | "rolled_back" | "failed" | "pruned"
 	Error          string    `json:"error,omitempty"`
 	ExpiresAt      time.Time `json:"expires_at"`
 	filePath       string    // actual on-disk manifest filename (for exact deletion in PruneExpiredRollbacks)

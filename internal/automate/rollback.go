@@ -373,6 +373,9 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 
 	rec.Status = "rolled_back"
 	rec.Error = ""
+	if rec.NewReceipt {
+		rec.Error = removeAdoptionReceipt(brewPrefix, rec)
+	}
 	return store.SaveRollback(rec)
 }
 

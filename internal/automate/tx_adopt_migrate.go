@@ -81,6 +81,35 @@ func (tm *TxManager) receiptWarning(token string) func() string {
 	return func() string { return "" }
 }
 
+func (tm *TxManager) hasCaskReceipt(token string) bool {
+	if tm.BrewPrefix == "" {
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(tm.BrewPrefix, "Caskroom", token))
+	return err == nil
+}
+
+// removeAdoptionReceipt deletes the Caskroom entry a rolled-back adoption
+// created, unless Homebrew has since written more to it. It returns a warning.
+func removeAdoptionReceipt(brewPrefix string, rec *state.RollbackRecord) string {
+	if brewPrefix == "" || rec.NewVer == "" {
+		return ""
+	}
+	dir := filepath.Join(brewPrefix, "Caskroom", rec.Name)
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return ""
+	}
+	ours := err == nil
+	for _, e := range entries {
+		ours = ours && (e.Name() == ".metadata" || e.Name() == rec.NewVer)
+	}
+	if ours && os.RemoveAll(dir) == nil {
+		return ""
+	}
+	return fmt.Sprintf("Homebrew still lists %s in its Caskroom; to resync run: brew reinstall --cask %s", rec.Name, rec.Name)
+}
+
 // replacementBackup protects the original app before an uninstall or forced install.
 // An unsupported volume is a refusal here: both operations can remove the only copy.
 func (tm *TxManager) replacementBackup(ctx context.Context, token, path string) (*state.RollbackRecord, AppSigInfo, error) {
@@ -240,6 +269,7 @@ func (tm *TxManager) AdoptCask(ctx context.Context, req AdoptReq) AdoptResult {
 	var beforeSig AppSigInfo
 	var rbRec *state.RollbackRecord
 	var receiptWarning func() string
+	hadReceipt := tm.hasCaskReceipt(short)
 	usedForce := force || versionMismatch
 	if usedForce {
 		// A cached running set can identify an open app, but cannot prove it stayed closed.
@@ -340,6 +370,10 @@ func (tm *TxManager) AdoptCask(ctx context.Context, req AdoptReq) AdoptResult {
 	}
 
 	if rbRec != nil {
+		rbRec.NewReceipt = !hadReceipt && tm.hasCaskReceipt(short)
+		if rbRec.NewReceipt && versions.cask != "" {
+			rbRec.NewVer = versions.cask // names the Caskroom directory brew wrote
+		}
 		_ = MarkRollbackActive(tm.Store, rbRec)
 	}
 	reopenIfIntact()
