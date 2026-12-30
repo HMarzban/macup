@@ -443,7 +443,7 @@ func runTaskAdopt(
 		return out, ui.PhaseCancelled
 	}
 	if len(ba.Failed) > 0 {
-		out.Summary = fmt.Sprintf("Approved %d, %d skipped/failed", len(ba.Adopted), len(ba.Failed))
+		out.Summary = partialSummary("Approved", len(ba.Adopted), ba.Failed)
 		out.Err = fmt.Errorf("%d app(s) could not be adopted", len(ba.Failed))
 		return out, ui.PhaseFailed
 	}
@@ -601,7 +601,7 @@ func runTaskUpgrade(
 		return out, ui.PhaseCancelled
 	}
 	if len(bc.Failed) > 0 {
-		out.Summary = fmt.Sprintf("Applied %d, %d failed", len(bc.Upgraded), len(bc.Failed))
+		out.Summary = partialSummary("Applied", len(bc.Upgraded), bc.Failed)
 		out.Err = fmt.Errorf("%d package(s) failed to upgrade", len(bc.Failed))
 		return out, ui.PhaseFailed
 	}
@@ -764,6 +764,17 @@ func targetTokens(targets []ui.CachedUpgradeTarget) []string {
 		names = append(names, t.Name)
 	}
 	return names
+}
+
+// partialSummary names what a partly successful batch could not do.
+func partialSummary(verb string, done int, failed []string) string {
+	names := failed
+	more := ""
+	if len(names) > 3 {
+		more = fmt.Sprintf(", +%d more (see the log)", len(names)-3)
+		names = names[:3]
+	}
+	return fmt.Sprintf("%s %d, %d failed: %s%s", verb, done, len(failed), strings.Join(names, ", "), more)
 }
 
 // stoppedBatchSummary says what a stopped batch apply left behind.
