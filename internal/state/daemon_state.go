@@ -288,6 +288,7 @@ type RollbackRecord struct {
 	BundleIDBefore string    `json:"bundle_id_before,omitempty"`
 	BundleIDAfter  string    `json:"bundle_id_after,omitempty"`
 	NewReceipt     bool      `json:"new_receipt,omitempty"`    // the Caskroom entry did not exist before
+	BrewPrefix     string    `json:"brew_prefix,omitempty"`    // Homebrew prefix the change was made in
 	SignedBefore   bool      `json:"signed_before,omitempty"`  // passed codesign before the change
 	TrustedBefore  bool      `json:"trusted_before,omitempty"` // passed Gatekeeper before the change
 	Status         string    `json:"status"`                   // "intent" | "active" | "rolled_back" | "failed" | "pruned"

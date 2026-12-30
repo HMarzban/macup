@@ -92,8 +92,10 @@ func TestStatusPlanAndDoctorNameAPinAnOldRollbackLeft(t *testing.T) {
 	prefix := filepath.Join(dir, "brew")
 	cfg.BrewBin = filepath.Join(prefix, "bin", "brew")
 	pinned := filepath.Join(prefix, "var", "homebrew", "pinned")
-	if err := os.MkdirAll(pinned, 0o755); err != nil {
-		t.Fatal(err)
+	for _, d := range []string{pinned, filepath.Join(prefix, "Cellar", "toylib", "1.0")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.Symlink("../../../Cellar/toylib/1.0", filepath.Join(pinned, "toylib")); err != nil {
 		t.Fatal(err)

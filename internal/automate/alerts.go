@@ -15,7 +15,12 @@ func unsettledCask(rec *state.RollbackRecord) bool {
 }
 
 // caskUninstalled reports an app the user has removed, together with its cask.
+// brewPrefix is "" when it is not known, which never counts as removed; a prefix
+// saved with the record is preferred.
 func caskUninstalled(brewPrefix string, rec *state.RollbackRecord) bool {
+	if rec.BrewPrefix != "" {
+		brewPrefix = rec.BrewPrefix
+	}
 	gone := func(path string) bool {
 		_, err := os.Lstat(path)
 		return os.IsNotExist(err)
