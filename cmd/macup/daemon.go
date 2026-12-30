@@ -210,6 +210,37 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 	return tickRes.ExitCode
 }
 
+// daemonEngineOptions holds everything that keeps an unattended run safe: safe
+// mode, the autonomy floor, rollback kegs and the per-package policy.
+func daemonEngineOptions(cfg *config.Config, rules *state.RuleSet, ds *state.DaemonState, guard automate.GuardResult, now time.Time) engine.Options {
+	floor := engine.AutonomySafe
+	if guard.IsIdleWindow {
+		floor = engine.AutonomyIdleOnly
+	}
+	return engine.Options{
+		Parallel:         true,
+		MaxWorkers:       cfg.MaxParallelSteps,
+		SafeMode:         true,
+		MinAutonomy:      floor,
+		KeepRollbackKegs: true,
+		Config:           cfg,
+		Rules:            rules,
+		DaemonState:      ds,
+		CheckPolicy: func(in engine.PolicyCheckInput) state.RiskAssessment {
+			dec := automate.EvaluatePolicy(automate.PolicyInput{
+				Name: in.Name, Kind: in.Kind, OldVer: in.OldVer, NewVer: in.NewVer,
+				NeedsSudo: in.NeedsSudo, RunningApp: in.RunningApp, PureAppSafe: in.SafeCask,
+				Deprecated: in.Deprecated, Disabled: in.Disabled, DependentsCount: in.DependentsCount,
+				Replacement: in.Replacement, Schedule: cfg.Schedule, Rules: rules, Daemon: ds, Now: now,
+			})
+			a := dec.Assessment
+			a.SafeForAuto = dec.Action == automate.ActionAutoApply
+			a.Reason = dec.Explanation
+			return a
+		},
+	}
+}
+
 func runDaemonSmartApply(
 	ctx context.Context,
 	cfg *config.Config,
@@ -245,48 +276,13 @@ func runDaemonSmartApply(
 		shared.BrewPrefix = brew.Prefix
 	}
 	cachedPlan, _ := store.LoadPlan()
-	minAut := engine.AutonomySafe
-	if guard.IsIdleWindow {
-		minAut = engine.AutonomyIdleOnly
-	}
-
-	checkPolicy := func(in engine.PolicyCheckInput) state.RiskAssessment {
-		dec := automate.EvaluatePolicy(automate.PolicyInput{
-			Name: in.Name, Kind: in.Kind, OldVer: in.OldVer, NewVer: in.NewVer,
-			NeedsSudo: in.NeedsSudo, RunningApp: in.RunningApp, PureAppSafe: in.SafeCask,
-			Deprecated: in.Deprecated, Disabled: in.Disabled, DependentsCount: in.DependentsCount,
-			Replacement: in.Replacement, Schedule: cfg.Schedule, Rules: rules, Daemon: ds, Now: now,
-		})
-		a := dec.Assessment
-		a.SafeForAuto = dec.Action == automate.ActionAutoApply
-		a.Reason = dec.Explanation
-		return a
-	}
-
 	neutralDir, cleanupNeutralDir := runner.PrepareNeutralWorkDir(cfg.StateDir)
 	defer cleanupNeutralDir()
 
-	opts := engine.Options{
-		Steps:            steps,
-		Selected:         sel,
-		Estimates:        estMap,
-		Parallel:         true,
-		MaxWorkers:       cfg.MaxParallelSteps,
-		SafeMode:         true,
-		MinAutonomy:      minAut,
-		KeepRollbackKegs: true,
-		NeutralDir:       neutralDir,
-		LogWriter:        logFile,
-		Shared:           shared,
-		Store:            store,
-		Plan:             cachedPlan,
-		Rules:            rules,
-		DaemonState:      ds,
-		CheckPolicy:      checkPolicy,
-		Config:           cfg,
-		Runner:           execRunner,
-		RunStart:         runStart,
-	}
+	opts := daemonEngineOptions(cfg, rules, ds, guard, now)
+	opts.Steps, opts.Selected, opts.Estimates = steps, sel, estMap
+	opts.NeutralDir, opts.LogWriter, opts.RunStart = neutralDir, logFile, runStart
+	opts.Shared, opts.Store, opts.Plan, opts.Runner = shared, store, cachedPlan, execRunner
 	applyNetworkOptions(&opts, execRunner)
 	rec := engine.Execute(ctx, opts)
 	rec.Trigger = "daemon"
