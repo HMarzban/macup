@@ -82,7 +82,7 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 	wantForce := p.forceAll || t.Outdated
 	action := "linking into Homebrew"
 	if wantForce {
-		action = "updating & managing via Homebrew"
+		action = "managing via Homebrew, updating if older"
 	}
 	_, _ = fmt.Fprintf(out, "==> %s (%s) — %s\n", displayName, t.Cask, action)
 

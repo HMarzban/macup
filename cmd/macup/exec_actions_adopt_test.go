@@ -90,7 +90,8 @@ func writeFakeBrew(t *testing.T, body string) (brewBin, callsLog string) {
 	tmp := t.TempDir()
 	brewBin = filepath.Join(tmp, "brew")
 	callsLog = filepath.Join(tmp, "calls.log")
-	script := fmt.Sprintf("#!/bin/sh\necho \"PWD=$(pwd) CLEANUP=${HOMEBREW_NO_INSTALL_CLEANUP:-} ARGS=$*\" >> %q\n%s\n", callsLog, body)
+	// Like Homebrew, the fake knows a (newer) version for every cask it is asked about.
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in 'info --cask --json=v2 '*) echo '{\"casks\":[{\"version\":\"999999.0\"}]}'; exit 0 ;; esac\necho \"PWD=$(pwd) CLEANUP=${HOMEBREW_NO_INSTALL_CLEANUP:-} ARGS=$*\" >> %q\n%s\n", callsLog, body)
 	if err := os.WriteFile(brewBin, []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake brew: %v", err)
 	}

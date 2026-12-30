@@ -34,11 +34,15 @@ type AdoptResult struct {
 	Status          string // "adopted" | "skipped_open" | "disabled" | "failed"
 	UsedForce       bool
 	VersionMismatch bool
-	ManualClose     bool
-	RolledBack      bool
-	Reason          string
-	Warnings        []string
-	ErrorTriage     BrewErrorTriage
+	// Set when replacing the app was considered, so both sides can be reported.
+	InstalledVersion string
+	CaskVersion      string
+	KeptInstalled    bool // the app is not older than the cask, so it was never forced
+	ManualClose      bool
+	RolledBack       bool
+	Reason           string
+	Warnings         []string
+	ErrorTriage      BrewErrorTriage
 }
 
 // MigrateReq configures TxManager.Migrate for deprecated formula and cask replacements.
@@ -200,20 +204,43 @@ func (tm *TxManager) AdoptCask(ctx context.Context, req AdoptReq) AdoptResult {
 	var output string
 	var exitCode int
 	var versionMismatch bool
-	if !req.Force {
+	// Never force a cask over a newer or equal app; link it with --adopt instead.
+	var versions adoptVersions
+	var refused string
+	force := req.Force
+	if force {
+		versions = tm.adoptVersions(ctx, short, resolvedPath)
+		refused = versions.refusal()
+		force = refused == ""
+	}
+	if !force {
 		var timedOut bool
 		output, exitCode, timedOut = runBrewInstall("--adopt")
 		if err := brewInterruption(ctx, exitCode, timedOut); err != nil {
 			return AdoptResult{Status: "failed", Reason: err.Error()}
 		}
-		versionMismatch = exitCode != 0 && req.SmartVersionMismatchRetry &&
-			!IsBrewDisabledError(output) && strings.Contains(output, "bundle short version")
+		mismatch := exitCode != 0 && !IsBrewDisabledError(output) && strings.Contains(output, "bundle short version")
+		if mismatch {
+			versions = tm.adoptVersions(ctx, short, resolvedPath)
+			refused = versions.refusal()
+		}
+		versionMismatch = mismatch && req.SmartVersionMismatchRetry
+		if mismatch && refused != "" {
+			return AdoptResult{
+				Status:           "failed",
+				KeptInstalled:    true,
+				VersionMismatch:  versionMismatch,
+				InstalledVersion: versions.installed(),
+				CaskVersion:      versions.cask,
+				Reason:           runner.CleanActivityLine(refused),
+			}
+		}
 	}
 
 	var beforeSig AppSigInfo
 	var rbRec *state.RollbackRecord
 	var receiptWarning func() string
-	usedForce := req.Force || versionMismatch
+	usedForce := force || versionMismatch
 	if usedForce {
 		// A cached running set can identify an open app, but cannot prove it stayed closed.
 		live, err := inspectRunningApps(ctx, appSys.run())
@@ -272,12 +299,14 @@ func (tm *TxManager) AdoptCask(ctx context.Context, req AdoptReq) AdoptResult {
 			status = "disabled"
 		}
 		return AdoptResult{
-			Status:          status,
-			UsedForce:       usedForce,
-			VersionMismatch: versionMismatch,
-			RolledBack:      rolledBack,
-			Reason:          runner.CleanActivityLine(reason),
-			ErrorTriage:     tri,
+			Status:           status,
+			UsedForce:        usedForce,
+			VersionMismatch:  versionMismatch,
+			InstalledVersion: versions.installed(),
+			CaskVersion:      versions.cask,
+			RolledBack:       rolledBack,
+			Reason:           runner.CleanActivityLine(reason),
+			ErrorTriage:      tri,
 		}
 	}
 

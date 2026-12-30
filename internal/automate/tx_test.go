@@ -479,6 +479,7 @@ func TestTxManagerAdoptCaskCoWBackupAndSignatureRollback(t *testing.T) {
 		BrewPrefix:    brewPrefix,
 		BrewBin:       "/fake/brew",
 		RetentionDays: 7,
+		LookupCask:    func(string) (CaskMeta, bool) { return CaskMeta{Version: "2.0.0"}, true },
 	}
 
 	// SmartVersionMismatchRetry: --adopt hits bundle short version mismatch -> retries --force with CoW backup ->
