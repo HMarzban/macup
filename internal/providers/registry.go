@@ -32,41 +32,7 @@ type ProviderInfo struct {
 }
 
 func isStepPolicyDisabled(id string, cfg *config.Config) bool {
-	if cfg == nil {
-		return false
-	}
-	if cfg.IsStepDisabled(id) {
-		return true
-	}
-	switch id {
-	case "rust":
-		return !cfg.UpdateRust
-	case "uv":
-		return !cfg.UpdateUVTools
-	case "pipx":
-		return !cfg.UpdatePipx
-	case "bun":
-		return !cfg.UpdateBun
-	case "go-tools":
-		return !cfg.UpdateGoTools
-	case "shell-plugins":
-		return !cfg.UpdateOMZ
-	case "editor-extensions":
-		return !cfg.UpdateEditorExtensions
-	case "macos-updates":
-		return !cfg.ReportMacOS
-	case "mas":
-		return !cfg.UpdateMAS
-	case "apps-audit":
-		return !cfg.AuditUnmanagedApps
-	case "docker":
-		return cfg.SkipDocker || cfg.IsStepDisabled("orbstack")
-	case "containers":
-		return cfg.SkipDocker || cfg.IsStepDisabled("supabase-containers")
-	case "macports":
-		return !cfg.UpdateMacPorts
-	}
-	return false
+	return cfg != nil && cfg.StepOff(id)
 }
 
 // BuildSteps constructs the full DAG of active built-in, auto-discovered, and custom steps.
@@ -494,13 +460,11 @@ func buildCustomStep(cs config.CustomStep) *engine.Step {
 				before = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "/bin/bash", Args: []string{"-c", cs.VersionCmd}, Dir: workDir, Timeout: 10 * time.Second}).Output)
 			}
 			if sc.DryRun {
-				sc.OK(fmt.Sprintf("%s ready (dry-run%s)", name, func() string {
-					if before != "" {
-						return ", on " + before
-					}
-					return ""
-				}()))
-				sc.SetHeadline(fallbackStr(before, "ready") + " (dry-run)")
+				// The update command did not run, so the check knows nothing.
+				sc.NotChecked()
+				if before != "" {
+					sc.SetHeadline(before + " (dry-run)")
+				}
 				return
 			}
 			res := sc.RunCmd(ctx, runner.CmdSpec{Name: "/bin/bash", Args: []string{"-c", cs.UpdateCmd}, Dir: workDir, Timeout: timeout})

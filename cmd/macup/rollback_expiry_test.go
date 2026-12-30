@@ -21,6 +21,21 @@ func TestEveryFinishedRunExpiresOldSnapshots(t *testing.T) {
 	if got := store.ListRollbacks(); len(got) != 1 {
 		t.Fatalf("a check removed a snapshot: %v", got)
 	}
+	// Report actions save records after the run has released its lock, when
+	// another macup may be using the snapshots.
+	rec.Trigger = "report"
+	persistRunRecord(store, rec, true)
+	if err := persistRunAndSyncPending(store, rec, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.ListRollbacks(); len(got) != 1 {
+		t.Fatalf("pruned without the run lock: %v", got)
+	}
+	lock, err := store.AcquireLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
 	rec.Trigger = "manual"
 	persistRunRecord(store, rec, true)
 	if got := store.ListRollbacks(); len(got) != 0 {

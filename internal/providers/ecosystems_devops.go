@@ -332,6 +332,7 @@ func devopsEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				hasRepos, plugins := hasHelmRepoConfig(), discoverHelmPlugins()
 				if !hasRepos && len(plugins) == 0 {
+					sc.CheckedEmpty()
 					sc.Note("No Helm repos or plugins configured")
 					sc.SetHeadline("none configured")
 					return
@@ -352,6 +353,7 @@ func devopsEcosystemSteps(brew *BrewEnv) []*engine.Step {
 
 				cmd, _, ok := resolveSafeToolCmd(sc.Runner, "helm")
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note("Helm not found")
 					sc.SetHeadline("not installed")
 					return
@@ -417,6 +419,7 @@ func devopsEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				exts := discoverAzureExtensions()
 				if len(exts) == 0 {
+					sc.CheckedEmpty()
 					sc.Note("No Azure CLI extensions installed")
 					sc.SetHeadline("none installed")
 					return
@@ -429,6 +432,7 @@ func devopsEcosystemSteps(brew *BrewEnv) []*engine.Step {
 
 				cmd, _, ok := resolveSafeToolCmd(sc.Runner, "az")
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note("Azure CLI not found")
 					sc.SetHeadline("not installed")
 					return
@@ -497,6 +501,7 @@ func devopsEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				cmdBin, resolvedPath, ok := resolveSafeToolCmd(sc.Runner, "pod", versionManagerShimPaths("pod", true)...)
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note("CocoaPods (pod) not found")
 					sc.SetHeadline("not installed")
 					return
@@ -536,6 +541,7 @@ func devopsEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				cmdBin, resolvedPath, ok := resolveSafeToolCmd(sc.Runner, "nix", ".nix-profile/bin/nix", "/nix/var/nix/profiles/default/bin/nix")
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note("Nix not found")
 					sc.SetHeadline("not installed")
 					return
@@ -588,6 +594,7 @@ func devopsEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			},
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				if sc.Config == nil || !sc.Config.UpdateMacPorts {
+					sc.CheckedEmpty()
 					sc.Note("MacPorts updates disabled (set update_macports = true to opt in)")
 					sc.SetHeadline("disabled (opt-in)")
 					return
@@ -672,6 +679,7 @@ func devopsEcosystemSteps(brew *BrewEnv) []*engine.Step {
 				}
 				cmd, _, ok := resolveSafeToolCmd(sc.Runner, "tldr")
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note("tldr not found")
 					sc.SetHeadline("not installed")
 					return

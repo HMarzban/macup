@@ -15,6 +15,7 @@ func TestTyposAreRefusedWithASuggestion(t *testing.T) {
 		"status --jsn":               `Did you mean "--json"?`,
 		"schedule install --evry 4h": `Did you mean "--every"?`,
 		"report --bogus":             `unknown flag "--bogus". Nothing changed.`,
+		"--skip brew":                `unknown flag "--skip". Nothing changed.`,
 		"frobnicate":                 `unknown command "frobnicate"`,
 	} {
 		_, err := parseFlags(strings.Fields(args))

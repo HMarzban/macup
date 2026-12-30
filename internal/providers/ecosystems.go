@@ -179,6 +179,7 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				cmdBin, _, ok := resolveSafeToolCmd(sc.Runner, "pnpm", pnpmFallbacks...)
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note("pnpm not found")
 					sc.SetHeadline("not installed")
 					return
@@ -229,12 +230,14 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				cmdBin, _, ok := resolveSafeToolCmd(sc.Runner, "yarn")
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note("Yarn not found")
 					sc.SetHeadline("not installed")
 					return
 				}
 				ver := probeToolOutput(ctx, sc.Runner, cmdBin, nil, 10*time.Second, "--version")
 				if isYarnBerryVersion(ver) {
+					sc.CheckedEmpty()
 					sc.Note("Yarn Berry detected; 'yarn global' is Yarn v1 only")
 					sc.SetHeadline("Yarn Berry (skipped)")
 					return
@@ -385,6 +388,7 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				cmdBin, _, ok := resolveSafeToolCmd(sc.Runner, "mise", ".local/bin/mise")
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note("mise not found")
 					sc.SetHeadline("not installed")
 					return
@@ -490,11 +494,13 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				cmdBin, resolvedPath, ok := resolveSafeToolCmd(sc.Runner, "gcloud", gcloudFallbacks...)
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note("gcloud not found")
 					sc.SetHeadline("not installed")
 					return
 				}
 				if isManagedByToolWrapper(resolvedPath) || isGcloudUpdaterDisabled(resolvedPath) {
+					sc.CheckedEmpty()
 					sc.Note("gcloud updater is disabled or managed externally; skipping")
 					sc.SetHeadline("updater disabled")
 					return

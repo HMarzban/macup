@@ -500,7 +500,7 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		case cs.adoptAltKey == "u":
 			priLbl = "Link safely"
 		}
-		btns = append(btns, modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: priLbl, accent: true})
+		btns = append(btns, modalBtnSpec{id: "confirm:yes", key: cs.yesKey(), label: priLbl, accent: true})
 		if cs.adoptAltKey == "u" {
 			btns = append(btns, modalBtnSpec{id: "confirm:alt", key: "u", label: "Quit+reinstall"})
 		} else if cs.adoptAltKey == "f" {

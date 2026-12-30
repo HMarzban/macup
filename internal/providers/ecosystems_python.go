@@ -235,6 +235,7 @@ func uvPythonStep(brew *BrewEnv) *engine.Step {
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			uvBin, ok := resolveUserToolBin(sc.Runner, "uv", ".local/bin/uv", ".cargo/bin/uv")
 			if !ok {
+				sc.CheckedEmpty()
 				sc.Note("uv not installed")
 				sc.SetHeadline("not installed")
 				return
@@ -370,6 +371,7 @@ func pixiStep(brew *BrewEnv) *engine.Step {
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			pixiBin, ok := resolveUserToolBin(sc.Runner, "pixi", ".pixi/bin/pixi")
 			if !ok {
+				sc.CheckedEmpty()
 				sc.Note("Pixi not installed")
 				sc.SetHeadline("not installed")
 				return
@@ -568,6 +570,7 @@ func condaStep(brew *BrewEnv) *engine.Step {
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			inst, ok := detectCondaInstall(sc.Runner, brew, false)
 			if !ok {
+				sc.CheckedEmpty()
 				sc.Note("conda/mamba not found in a user-writable prefix")
 				sc.SetHeadline("not installed")
 				return

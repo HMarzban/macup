@@ -76,8 +76,8 @@ func Merge(prev, fresh *state.PendingStatus, opts MergeOpts) *state.PendingStatu
 		case scanned && now.State == state.SourceOK:
 			choice[name] = takeFresh
 			sources[name] = now
-		case !scanned && opts.FullRun && !knownSource(name):
-			choice[name] = takeNone // the step no longer exists
+		case !scanned && opts.FullRun && stepGone(name, fresh.Sources):
+			choice[name] = takeNone // no step reports it: removed, or its tool is gone
 		default:
 			choice[name] = takeBoth
 			switch {
@@ -200,6 +200,19 @@ func securityOff(name string, scanned map[string]state.SourceStatus) bool {
 	default:
 		return false
 	}
+}
+
+// stepGone reports a source that a full run has no step for. The App Store and
+// Homebrew steps are only built while their tool is installed.
+func stepGone(name string, scanned map[string]state.SourceStatus) bool {
+	switch name {
+	case state.SourceMAS, state.SourceHomebrew:
+		return true
+	case state.SourceHomebrewSecurity:
+		_, brew := scanned[state.SourceHomebrew]
+		return !brew
+	}
+	return !knownSource(name)
 }
 
 func knownSource(name string) bool {

@@ -630,6 +630,7 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 		WaitForAnyOutdatedCask: true,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.AuditUnmanagedApps {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (audit_unmanaged_apps = false)")
 				sc.SetHeadline("skipped")
 				return

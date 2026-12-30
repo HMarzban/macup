@@ -13,6 +13,7 @@ import (
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 )
 
 var (
@@ -127,6 +128,7 @@ func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.ReportMacOS {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (report_macos = false)")
 				sc.SetHeadline("skipped")
 				return
@@ -382,11 +384,13 @@ func masStep() *engine.Step {
 		},
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateMAS {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (update_mas = false)")
 				sc.SetHeadline("skipped")
 				return
 			}
 			if _, err := sc.Runner.LookPath("mas"); err != nil {
+				sc.CheckedEmpty()
 				sc.Note("Install mas ('brew install mas') to manage App Store apps")
 				sc.SetHeadline("mas not installed")
 				return
@@ -482,6 +486,9 @@ func masStep() *engine.Step {
 				}
 				sc.Warn(msg)
 				failedApps = append(failedApps, a.Name)
+				if ctx.Err() == nil {
+					sc.AddFailedPackage(state.FailedPackage{Kind: triage.KindMAS, Name: a.Name, Reason: why})
+				}
 			}
 
 			if doneN > 0 {
@@ -516,6 +523,7 @@ func raycastStep() *engine.Step {
 		},
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if _, err := os.Stat(raycastAppPath); err != nil {
+				sc.CheckedEmpty()
 				sc.Note("Raycast not installed")
 				sc.SetHeadline("not installed")
 				return
