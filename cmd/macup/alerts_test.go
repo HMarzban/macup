@@ -131,3 +131,34 @@ func TestStatusPlanAndDoctorNameAPinAnOldRollbackLeft(t *testing.T) {
 		t.Errorf("doctor = %+v", check)
 	}
 }
+
+// Rolling back is the repair for a damaged app, not for one that only needs
+// its check.
+func TestDoctorSuggestsTheCommandThatFitsTheApp(t *testing.T) {
+	cfg, store := brokenAppHome(t)
+	rec := store.ListRollbacks()[0]
+	rec.Status = "failed"
+	if err := store.SaveRollback(rec); err != nil {
+		t.Fatal(err)
+	}
+	prefix, app := brewPrefixOnDisk(cfg), filepath.Join(rec.AppDir, rec.AppName)
+	fix := func() string {
+		_, _, fix := rollbackHealth(store, prefix, rec.AppDir, false)
+		return fix
+	}
+	if got := fix(); got != "macup rollback demo" {
+		t.Fatalf("damaged app: fix = %q", got)
+	}
+	if err := os.MkdirAll(filepath.Join(app, "Contents", "MacOS"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(app, "Contents", "Info.plist"), []byte(`<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>Demo</string></dict></plist>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(app, "Contents", "MacOS", "Demo"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := fix(); got != "macup --only brew-upgrade" {
+		t.Fatalf("healthy app: fix = %q", got)
+	}
+}
