@@ -350,6 +350,15 @@ tabGroups.forEach((group) => {
   const tablist = group.querySelector(':scope > .doc-tabs');
   if (!tablist) return;
   const tabs = Array.from(tablist.querySelectorAll(':scope > .doc-tab'));
+  tabs.forEach((tab) => {
+    const panel = group.querySelector(`:scope > .doc-tabpanel[data-panel="${tab.dataset.tab}"]`);
+    if (!panel) return;
+    tab.id ||= `tab-${tab.dataset.tab}`;
+    panel.id ||= `panel-${tab.dataset.tab}`;
+    panel.setAttribute('role', 'tabpanel');
+    panel.setAttribute('aria-labelledby', tab.id);
+    tab.setAttribute('aria-controls', panel.id);
+  });
   tabs.forEach((tab, idx) => {
     tab.tabIndex = tab.getAttribute('aria-selected') === 'true' ? 0 : -1;
     tab.addEventListener('click', () => selectTabInGroup(group, tab.dataset.tab || ''));
