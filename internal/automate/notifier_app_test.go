@@ -137,8 +137,9 @@ func TestDecideNotificationMatureCopyAndDeepLink(t *testing.T) {
 	if d.Body != "node (major), AppCleaner, Slack + 1 more" {
 		t.Errorf("unexpected Body = %q", d.Body)
 	}
-	if d.DeepLink != "macup://attention" {
-		t.Errorf("DeepLink = %q, want macup://attention", d.DeepLink)
+	// Prefetch saves findings but no run, so the report would have nothing to show.
+	if d.DeepLink != "macup://plan" {
+		t.Errorf("DeepLink = %q, want macup://plan", d.DeepLink)
 	}
 
 	// 2. Rollback alert routes straight to macup://rollback.
@@ -473,6 +474,17 @@ func TestSendRichNotificationTokenDeliveryAndStaleCleanup(t *testing.T) {
 	}
 	if action, err := LoadNotifyAction(stateDir); err != nil || action.URL != "macup://attention" || action.Terminal != "Warp" {
 		t.Fatalf("failed delivery replaced previous action: %+v, %v", action, err)
+	}
+	// A test banner must not take over the click target of a real alert.
+	mr.handler = func(runner.CmdSpec) runner.Result { return runner.Result{} }
+	usedApp, err = SendRichNotification(t.Context(), mr,
+		Notification{Body: "Test banner", DeepLink: "macup://report", Transient: true},
+		NotifierConfig{AppDir: appDir, StateDir: stateDir, MacupBin: macupBin})
+	if err != nil || !usedApp {
+		t.Fatalf("test banner: usedApp=%v err=%v", usedApp, err)
+	}
+	if action, err := LoadNotifyAction(stateDir); err != nil || action.URL != "macup://attention" {
+		t.Fatalf("test banner replaced the alert's target: %+v, %v", action, err)
 	}
 	if _, err := os.Stat(stalePath); !os.IsNotExist(err) {
 		t.Errorf("expected stale notify payload to be cleaned up, stat err=%v", err)

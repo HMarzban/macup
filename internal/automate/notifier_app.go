@@ -45,6 +45,8 @@ type Notification struct {
 	Subtitle string
 	Body     string
 	DeepLink string
+	// Transient banners (the test one) leave a real alert's click target alone.
+	Transient bool
 }
 
 // NotifierConfig controls where the native macup.app notification helper and
