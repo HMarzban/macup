@@ -263,11 +263,17 @@ func queryBrewOutdated(ctx context.Context, r runner.Runner, brewBin, greedyMode
 		Args:    args,
 		Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
 		Timeout: 45 * time.Second,
+		// Warnings on stderr must not end up inside the JSON.
+		SeparateStreams: true,
 	})
 	if res.ExitCode != 0 || res.TimedOut || res.Stalled {
 		return nil, fmt.Errorf("brew outdated failed (exit %d)", res.ExitCode)
 	}
-	return ParseBrewOutdatedJSON(res.Output)
+	raw := res.Stdout
+	if raw == "" {
+		raw = res.Output // runners that do not separate the streams
+	}
+	return ParseBrewOutdatedJSON(raw)
 }
 
 var (
