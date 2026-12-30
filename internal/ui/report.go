@@ -43,10 +43,19 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 		return RenderScrollbackReceipt(rec, d, w, theme) + "\n"
 	}
 
-	compact := !opts.Full && len(rec.Steps) > 0 && (opts.CardMode == "compact" ||
+	compact := !opts.Full && d.Check == nil && len(rec.Steps) > 0 && (opts.CardMode == "compact" ||
 		((opts.CardMode == "" || opts.CardMode == "auto") && d.TotalChanges == 0 && len(rec.Failures) == 0 && d.UnresolvedAttn == 0 && rec.Result != "interrupted" && rec.Result != "failed"))
 
 	var sections []string
+	if d.Check != nil && !opts.Full {
+		// A check is a list, not a dashboard: answer first, then the problems.
+		sections = append(sections, renderHero(rec, d, w, theme), renderCheckCard(d, w, theme))
+		if attn := RenderAttentionCard(rec, d, w, 3, theme); attn != "" {
+			sections = append(sections, attn)
+		}
+		sections = append(sections, RenderFooterRail(rec, w, false, theme))
+		return strings.Join(sections, "\n") + "\n"
+	}
 	sections = append(sections, RenderHeroAndKPI(rec, d, w, theme))
 
 	if compact {
@@ -64,7 +73,10 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 	}
 
 	// Band 2: Bento Row A — What changed (58%) | Health (42%), or stacked when narrow.
-	chgMeta := "0 applied"
+	chgTitle, chgMeta := "What changed", "0 applied"
+	if d.Check != nil {
+		chgTitle = "Available"
+	}
 	if d.TotalChanges > 0 {
 		chgMeta = pluralStr(d.TotalChanges, "update", "updates")
 	} else if rec.DryRun {
@@ -81,12 +93,12 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 		lLines := BuildWhatChangedLines(rec, d, CardInnerWidth(leftW, theme), opts.Full, 12, theme)
 		rLines := BuildHealthLines(d, CardInnerWidth(rightW, theme), theme)
 		h := maxInt(len(lLines), len(rLines))
-		leftCard := RenderTitledCard(IconPrefix(theme.Icons.TabChanges, "What changed"), chgMeta, lLines, leftW, h, theme.Border, theme.BorderFg, theme)
+		leftCard := RenderTitledCard(IconPrefix(theme.Icons.TabChanges, chgTitle), chgMeta, lLines, leftW, h, theme.Border, theme.BorderFg, theme)
 		rightCard := RenderTitledCard(IconPrefix(theme.Icons.KPIHealth, "System health"), hlMeta, rLines, rightW, h, theme.Border, theme.BorderFg, theme)
 		sections = append(sections, lipgloss.JoinHorizontal(lipgloss.Top, leftCard, strings.Repeat(" ", BentoGap), rightCard))
 	} else {
 		lLines := BuildWhatChangedLines(rec, d, CardInnerWidth(w, theme), opts.Full, 12, theme)
-		sections = append(sections, RenderTitledCard(IconPrefix(theme.Icons.TabChanges, "What changed"), chgMeta, lLines, w, 0, theme.Border, theme.BorderFg, theme))
+		sections = append(sections, RenderTitledCard(IconPrefix(theme.Icons.TabChanges, chgTitle), chgMeta, lLines, w, 0, theme.Border, theme.BorderFg, theme))
 		if len(d.HealthRows) > 0 {
 			rLines := BuildHealthLines(d, CardInnerWidth(w, theme), theme)
 			sections = append(sections, RenderTitledCard(IconPrefix(theme.Icons.KPIHealth, "System health"), hlMeta, rLines, w, 0, theme.Border, theme.BorderFg, theme))
@@ -144,8 +156,12 @@ func renderMarkdown(rec *state.RunRecord, rules *state.RuleSet) string {
 	o = append(o, countsLine+"  ")
 	o = append(o, fmt.Sprintf("%s · macOS %s · log `%s`", EscapeMarkdown(rec.Host), EscapeMarkdown(rec.MacOS), EscapeMarkdown(rec.LogShort)), "")
 
-	o = append(o, fmt.Sprintf("## What changed (%d)", d.TotalChanges), "")
-	if d.TotalChanges == 0 {
+	if d.Check != nil && d.TotalChanges == 0 {
+		o = append(o, d.Check.markdown()...)
+	} else {
+		o = append(o, fmt.Sprintf("## What changed (%d)", d.TotalChanges), "")
+	}
+	if d.TotalChanges == 0 && d.Check == nil {
 		o = append(o, emptyChangesText(rec.DryRun))
 	}
 	for _, g := range d.Groups {

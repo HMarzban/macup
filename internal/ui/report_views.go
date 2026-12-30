@@ -137,6 +137,9 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 	}
 
 	chgMeta := "0 applied"
+	if m.digest.Check != nil {
+		chgMeta = "[2]"
+	}
 	if m.digest.TotalChanges > 0 {
 		if m.theme.Mode == ModeColor {
 			chgMeta = m.theme.Dim.Render(pluralStr(m.digest.TotalChanges, "update", "updates")) + "  " + m.theme.Cyan.Render("[2]")
@@ -163,13 +166,13 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 		rLines := BuildHealthLines(m.digest, CardInnerWidth(rightW, m.theme), m.theme)
 		h := maxInt(len(lLines), len(rLines))
 		blocks = append(blocks, lipgloss.JoinHorizontal(lipgloss.Top,
-			RenderTitledCard(IconPrefix(ic.TabChanges, "What changed"), chgMeta, lLines, leftW, h, m.theme.Border, m.theme.BorderFg, m.theme),
+			RenderTitledCard(IconPrefix(ic.TabChanges, m.changesCardTitle()), chgMeta, lLines, leftW, h, m.theme.Border, m.theme.BorderFg, m.theme),
 			strings.Repeat(" ", BentoGap),
 			RenderTitledCard(IconPrefix(ic.KPIHealth, "System health"), hlMeta, rLines, rightW, h, m.theme.Border, m.theme.BorderFg, m.theme),
 		))
 	} else {
 		lLines := BuildWhatChangedLinesEx(m.rec, m.digest, CardInnerWidth(w, m.theme), false, 6, true, m.theme)
-		blocks = append(blocks, RenderTitledCard(IconPrefix(ic.TabChanges, "What changed"), chgMeta, lLines, w, 0, m.theme.Border, m.theme.BorderFg, m.theme))
+		blocks = append(blocks, RenderTitledCard(IconPrefix(ic.TabChanges, m.changesCardTitle()), chgMeta, lLines, w, 0, m.theme.Border, m.theme.BorderFg, m.theme))
 		if len(m.digest.HealthRows) > 0 {
 			rLines := BuildHealthLines(m.digest, CardInnerWidth(w, m.theme), m.theme)
 			blocks = append(blocks, RenderTitledCard(IconPrefix(ic.KPIHealth, "System health"), hlMeta, rLines, w, 0, m.theme.Border, m.theme.BorderFg, m.theme))
@@ -233,6 +236,11 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 
 	if m.digest.TotalChanges == 0 {
 		lines := []string{m.theme.Dim.Render(emptyChangesText(m.rec.DryRun)), ""}
+		title := "Changes & Verified Versions"
+		if m.digest.Check != nil {
+			lines = append(m.digest.Check.lines(iw, m.theme), "")
+			title = "Available updates"
+		}
 		if len(m.digest.AllCurrent) > 0 {
 			lines = append(lines, m.theme.LaneHdr.Render(IconPrefix(ic.Shield, "VERIFIED CURRENT VERSIONS")))
 			cols := changesZeroCols(w)
@@ -255,8 +263,12 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 			}
 		}
 		scroll := clampScroll(m.chgScroll, len(lines), viewH)
-		meta := prependScrollRange(fmt.Sprintf("0 updates · %d verified", len(m.digest.AllCurrent)), scroll, viewH, len(lines), m.theme)
-		card := RenderTitledCard(IconPrefix(ic.TabChanges, "Changes & Verified Versions"), meta, slicePlain(lines, scroll, viewH), w, viewH, m.theme.Border, m.theme.BorderFg, m.theme)
+		meta := fmt.Sprintf("0 updates · %d verified", len(m.digest.AllCurrent))
+		if m.digest.Check != nil {
+			meta = fmt.Sprintf("%d available · nothing changed", m.digest.Check.total)
+		}
+		meta = prependScrollRange(meta, scroll, viewH, len(lines), m.theme)
+		card := RenderTitledCard(IconPrefix(ic.TabChanges, title), meta, slicePlain(lines, scroll, viewH), w, viewH, m.theme.Border, m.theme.BorderFg, m.theme)
 		return padToHeight(card, bodyH)
 	}
 

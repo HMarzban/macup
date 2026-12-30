@@ -497,6 +497,8 @@ func RenderScrollbackReceipt(rec *state.RunRecord, d RunDigest, outerW int, them
 		pre := PadRightRunes(IconPrefix(theme.Icons.KPIUpdates, fmt.Sprintf("Updated (%d)", d.TotalChanges)), lblW, ascii)
 		one := oneLineItems(iw-lipgloss.Width(pre), flat, ascii)
 		body = append(body, theme.Bold.Render(pre)+ColorizeArrows(one, theme, lipgloss.NewStyle()))
+	} else if d.Check != nil {
+		body = append(body, theme.Dim.Render(d.Check.receiptLine(iw, ascii)))
 	} else {
 		body = append(body, theme.Dim.Render(emptyChangesText(rec.DryRun)))
 	}

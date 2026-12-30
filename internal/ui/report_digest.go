@@ -170,6 +170,8 @@ type RunDigest struct {
 	WarnCount int
 	FailCount int
 	SkipCount int
+
+	Check *checkSummary // set for dry runs: what is waiting to be updated
 }
 
 var preferredGroupOrder = []string{
@@ -202,6 +204,10 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 	}
 
 	hSeen := summarizeStepRecords(&d, rec)
+	if rec.DryRun {
+		check := buildCheckSummary(rec, rules)
+		d.Check = &check
+	}
 
 	// Build unified prioritized AttentionItems queue and apply active Smart Rules via internal/triage.
 	d.AttentionItems = buildAttentionItems(rec)
