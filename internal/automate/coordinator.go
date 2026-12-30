@@ -12,6 +12,7 @@ import (
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 )
 
 // TickPrefetchResult holds the outcome of the DAG-bridged prefetch pass.
@@ -370,8 +371,8 @@ func (te *tickExec) runDueTickScan(ctx context.Context, scanDue bool, prevPendin
 			return pending, rolledBack, nil, true
 		}
 		if pfRes.Pending != nil {
-			pending = pfRes.Pending
-			pending.Mode = te.daemonMode
+			pfRes.Pending.Mode = te.daemonMode
+			pending = te.mergeScan(prevPending, pfRes.Pending, nil)
 			pending.SkippedReason = ""
 		}
 		if err := te.deps.Store.SavePlan(pfRes.Plan); err != nil {
@@ -421,12 +422,20 @@ func (te *tickExec) runDueTickScan(ctx context.Context, scanDue bool, prevPendin
 		if totalApplied == 0 && len(rolledBack) == 0 {
 			return pending, rolledBack, nil, true
 		}
-		if saRes.Pending != nil && len(saRes.Pending.AutoAppliedRecent) > 0 {
-			if pending == nil {
-				pending = &state.PendingStatus{Mode: te.daemonMode}
+		if saRes.Pending != nil {
+			// Keep cached findings, minus what was installed before the abort.
+			triage.MarkScanAborted(saRes.Pending, "the background run did not finish")
+			if merged := te.mergeScan(pending, saRes.Pending, saRes.Record); len(saRes.Pending.Sources) > 0 {
+				pending = merged
+			} else if len(saRes.Pending.AutoAppliedRecent) > 0 {
+				if pending == nil {
+					pending = &state.PendingStatus{Mode: te.daemonMode}
+				}
+				pending.AutoAppliedRecent = append(saRes.Pending.AutoAppliedRecent, pending.AutoAppliedRecent...)
 			}
-			pending.AutoAppliedRecent = append(saRes.Pending.AutoAppliedRecent, pending.AutoAppliedRecent...)
-			pending.LastAutonomousAt = te.now
+			if len(saRes.Pending.AutoAppliedRecent) > 0 {
+				pending.LastAutonomousAt = te.now
+			}
 		}
 		if totalApplied > 0 {
 			te.ds.LastApplyAt = te.now
@@ -436,9 +445,22 @@ func (te *tickExec) runDueTickScan(ctx context.Context, scanDue bool, prevPendin
 	if saRes.Record != nil {
 		failures = append(failures, saRes.Record.Failures...)
 	}
-	pending = saRes.Pending
+	pending = te.mergeScan(prevPending, saRes.Pending, saRes.Record)
 	te.ds.LastApplyAt = te.now
 	return pending, rolledBack, failures, false
+}
+
+// mergeScan folds a background scan into the cache. What it did not scan stays,
+// and unattended history stays until a person has run macup.
+func (te *tickExec) mergeScan(prev, fresh *state.PendingStatus, rec *state.RunRecord) *state.PendingStatus {
+	opts := triage.MergeOpts{
+		Rules: te.rules, Now: te.now, Disabled: DisabledSources(te.cfg),
+		Resolved: ResolvedChanges(rec), KeepHistory: true,
+	}
+	if rec != nil {
+		opts.FullRun = rec.SelectedSteps == rec.TotalSteps
+	}
+	return triage.Merge(prev, fresh, opts)
 }
 
 // Phases 3 & 4: weekly idle hygiene + scan-tick expired rollback pruning, then unified

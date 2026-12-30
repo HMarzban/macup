@@ -663,15 +663,14 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 			runProj  *triage.Projection
 			cacheErr error
 		)
+		syncOpts := automate.SyncOpts{Disabled: automate.DisabledSources(runCfg), NetworkAborted: netAborted}
 		if !req.DryRun {
-			if !netAborted || rec.TotalChanges > 0 {
-				_, runProj, cacheErr = automate.SyncPendingFromRun(runStore, rec, rules, "manual", false, nowDone)
-			}
+			_, runProj, cacheErr = automate.SyncPendingFromRun(runStore, rec, rules, "manual", false, nowDone, syncOpts)
 			if rec.Result != "interrupted" {
 				runPostHooks(context.Background(), runCfg, h.execRunner, rec)
 			}
-		} else if !h.opts.Fl.exitCode && !netAborted && rec.SelectedSteps == rec.TotalSteps {
-			_, runProj, cacheErr = automate.SyncPendingFromRun(runStore, rec, rules, "check", false, nowDone)
+		} else if !h.opts.Fl.exitCode {
+			_, runProj, cacheErr = automate.SyncPendingFromRun(runStore, rec, rules, "check", false, nowDone, syncOpts)
 		}
 		if runProj == nil {
 			runProj = triage.FromRun(rec, rules, nowDone)

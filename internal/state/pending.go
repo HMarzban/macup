@@ -32,6 +32,11 @@ type PendingEntry struct {
 	KEVCount        int       `json:"kev_count,omitempty"`
 	KEVDigest       string    `json:"kev_digest,omitempty"` // Full set identity, independent of the capped display sample.
 	CVECount        int       `json:"cve_count,omitempty"`
+
+	Source     string    `json:"source,omitempty"` // which scan found it
+	SeenAt     time.Time `json:"seen_at,omitzero"` // when that scan last reported it
+	Failed     bool      `json:"failed,omitempty"` // the last upgrade attempt failed
+	FailReason string    `json:"fail_reason,omitempty"`
 }
 
 // PendingStatus is the ultra-fast local cache written by background `macup daemon`
@@ -64,6 +69,9 @@ type PendingStatus struct {
 	LastRollbackNote  string           `json:"last_rollback_note,omitempty"`
 	Security          *PendingSecurity `json:"security,omitempty"`
 	Entries           []PendingEntry   `json:"entries,omitempty"`
+	// Sources says, per update source, whether its entries come from a
+	// completed scan and how old that scan is.
+	Sources map[string]SourceStatus `json:"sources,omitempty"`
 }
 
 // RecordGuardSkip updates guard telemetry without clobbering CheckedAt (preserving true scan staleness).
@@ -96,6 +104,19 @@ func (s *Store) SavePending(p *PendingStatus) error {
 	}
 	data = append(data, '\n')
 	return WriteAtomic(s.PendingPath(), data, 0o600)
+}
+
+// UpdatePending rewrites pending.json while holding its lock, so two writers
+// build on each other instead of overwriting. prev is nil when no readable
+// cache exists. fn returns nil to leave the file alone.
+func (s *Store) UpdatePending(fn func(prev *PendingStatus) *PendingStatus) error {
+	return WithLockFile(s.StateDir, "pending.lock", func() error {
+		prev, err := s.LoadPending()
+		if err != nil {
+			prev = nil
+		}
+		return s.SavePending(fn(prev))
+	})
 }
 
 func (s *Store) LoadPending() (*PendingStatus, error) {

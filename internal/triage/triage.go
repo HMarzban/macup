@@ -94,6 +94,11 @@ type Item struct {
 	RiskTags        []state.RiskTag
 	DependentsCount int
 
+	Source     string    // update source that reported the item
+	SeenAt     time.Time // last scan that reported it
+	Failed     bool      // the last upgrade attempt did not work
+	FailReason string
+
 	ProblemSeverity state.Status
 	ProblemCategory string
 	TeamIDMismatch  bool
@@ -113,6 +118,9 @@ type Projection struct {
 
 	PrefetchedCount int
 	DeprecatedCount int
+
+	// Sources says which update sources completed, failed or were not checked.
+	Sources map[string]state.SourceStatus
 }
 
 // PendingBreakdown summarizes unsnoozed actionable counts for status cards and JSON/MD output.

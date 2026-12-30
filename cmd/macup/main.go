@@ -414,17 +414,16 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		summaryASCII := persistRunRecord(store, rec, !fl.dryRun)
 		nowDone := time.Now()
 		var runProj *triage.Projection
+		syncOpts := automate.SyncOpts{Disabled: automate.DisabledSources(cfg), NetworkAborted: netAborted}
 		if !fl.dryRun {
-			if !netAborted || rec.TotalChanges > 0 {
-				_, runProj, cacheErr = automate.SyncPendingFromRun(store, rec, rules, "manual", false, nowDone)
-			}
+			_, runProj, cacheErr = automate.SyncPendingFromRun(store, rec, rules, "manual", false, nowDone, syncOpts)
 			if rec.Result != "interrupted" {
 				runPostHooks(context.Background(), cfg, execRunner, rec)
 			}
-		} else if !fl.exitCode && !offlineDryRun && !netAborted && rec.SelectedSteps == rec.TotalSteps {
+		} else if !fl.exitCode && !offlineDryRun {
 			// Persist read-only check findings so `macup status` works right after `macup check`!
 			// Never overwrite pending.json during scripted `macup check --exit-code`.
-			_, runProj, cacheErr = automate.SyncPendingFromRun(store, rec, rules, "check", false, nowDone)
+			_, runProj, cacheErr = automate.SyncPendingFromRun(store, rec, rules, "check", false, nowDone, syncOpts)
 		}
 		if runProj == nil {
 			runProj = triage.FromRun(rec, rules, nowDone)
