@@ -82,6 +82,7 @@ type SudoManager struct {
 	ttySem           chan struct{}
 	sudoPath         string
 	asked            bool
+	declined         bool // the user was asked this run and gave no password
 	promptCount      int
 	maybeReasked     []string
 	holding          bool // a warm ticket is in use for this run; Stop revokes it
@@ -628,7 +629,10 @@ func (s *SudoManager) Prime(ctx context.Context, out io.Writer) {
 		cmd.Stdout = out
 		cmd.Stderr = out
 		if err := cmd.Run(); err != nil {
-			_, _ = fmt.Fprintf(out, "No auth given; steps needing sudo may fail.\n")
+			if ctx.Err() == nil {
+				s.MarkDeclined()
+			}
+			_, _ = fmt.Fprintf(out, "No password given: what needs admin will be skipped.\n")
 		} else if s.preferTouchID && !s.TouchIDOn() && s.isLocalSession() {
 			if ok, _ := SupportsSudoLocal(); ok {
 				// Sudo ticket is already warm — offer 1-key Touch ID setup so future runs default to Touch ID!
@@ -718,6 +722,7 @@ func (s *SudoManager) Stop() {
 	s.keepaliveGen++
 	held := s.holding
 	s.holding = false
+	s.declined = false // the next run may ask again
 	bin := s.sudoBinLocked()
 	s.mu.Unlock()
 	if cancel != nil {
@@ -768,6 +773,9 @@ func (s *SudoManager) RefreshIfNeeded(ctx context.Context, out io.Writer) bool {
 	if s.ValidCtx(ctx) {
 		return true
 	}
+	if s.Declined() {
+		return false
+	}
 
 	s.mu.Lock()
 	inTUI := s.inTUIAuth
@@ -783,6 +791,9 @@ func (s *SudoManager) RefreshIfNeeded(ctx context.Context, out io.Writer) bool {
 
 		if s.ValidCtx(ctx) {
 			return true
+		}
+		if s.Declined() {
+			return false
 		}
 
 		s.mu.Lock()
@@ -815,6 +826,8 @@ func (s *SudoManager) RefreshIfNeeded(ctx context.Context, out io.Writer) bool {
 		ok := inTUI(authCtx, reason)
 		if ok {
 			s.startKeepalive(ctx)
+		} else if authCtx.Err() == nil && !isClosedChan(tuiClosed) {
+			s.MarkDeclined()
 		}
 		return ok
 	}
@@ -853,6 +866,8 @@ func (s *SudoManager) RefreshIfNeeded(ctx context.Context, out io.Writer) bool {
 		cmd.Stderr = out
 		if cmd.Run() == nil {
 			ok = true
+		} else if ctx.Err() == nil {
+			s.MarkDeclined()
 		}
 	})
 	if ok {
@@ -877,4 +892,29 @@ func (s *SudoManager) Stats() (asked bool, count int, maybe []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.asked, s.promptCount, append([]string(nil), s.maybeReasked...)
+}
+
+// Declined reports that the password prompt was answered without a password.
+// macup does not ask again until Stop ends the run.
+func (s *SudoManager) Declined() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.declined
+}
+
+// MarkDeclined records a refused prompt.
+func (s *SudoManager) MarkDeclined() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.declined = true
+}
+
+// isClosedChan reports whether ch has been closed; a nil channel has not.
+func isClosedChan(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }

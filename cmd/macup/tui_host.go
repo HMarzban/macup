@@ -556,7 +556,10 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 				sudoMgr.StartKeepalive(runCtx)
 			} else {
 				lockGuard.releaseActive()
-				_ = runLiveInTUIAuth(runCtx, h.tuiClosed, sudoMgr, "Administrator access for macOS / cask updates", authEvents, authRespCh)
+				granted := runLiveInTUIAuth(runCtx, h.tuiClosed, sudoMgr, "Administrator access for macOS / cask updates", authEvents, authRespCh)
+				if !granted && runCtx.Err() == nil && !isClosed(h.tuiClosed) {
+					sudoMgr.MarkDeclined()
+				}
 				if runCtx.Err() != nil || isClosed(h.tuiClosed) {
 					close(events)
 					if !isClosed(h.tuiClosed) {
