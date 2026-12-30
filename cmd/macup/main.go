@@ -30,6 +30,10 @@ var (
 	}
 	resolveUIFn     = resolveUI
 	runUnifiedTUIFn = runUnifiedTUI
+
+	detectSystemProxy = automate.DetectMacOSProxyEnv
+	// usingSystemProxy records that the proxy came from System Settings.
+	usingSystemProxy bool
 )
 
 func main() {
@@ -130,6 +134,13 @@ func runMain(args []string) int {
 
 	ctx, stopSignals := notifyRunContext(context.Background())
 	defer stopSignals()
+
+	// The background agent reads the proxy itself, after its cheap no-op exit.
+	if fl.subcmd != "daemon" {
+		proxyEnv := detectSystemProxy(ctx, execRunner)
+		usingSystemProxy = len(proxyEnv) > 0
+		applyProxyEnv(execRunner, proxyEnv)
+	}
 
 	switch fl.subcmd {
 	case "init":

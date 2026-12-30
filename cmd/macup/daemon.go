@@ -191,7 +191,7 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 		AcquireLock: true,
 		BeforeApply: hooks.beforeApply,
 		ApplyProxyEnv: func(proxyEnv []string) {
-			applyDaemonProxyEnv(execRunner, proxyEnv)
+			applyProxyEnv(execRunner, proxyEnv)
 		},
 		ValidateStaged: func(_ context.Context, sc state.StagedCask, rules *state.RuleSet, ds *state.DaemonState, now time.Time) (bool, string) {
 			return providers.ValidateStagedCaskPolicy(cfg, brew, loadCat(), sc, rules, ds, now)
@@ -364,10 +364,10 @@ func runDaemonSmartApply(
 	}
 }
 
-// applyDaemonProxyEnv merges live macOS SystemConfiguration proxy variables into
+// applyProxyEnv merges live macOS SystemConfiguration proxy variables into
 // both the current process environment (for Go HTTP probes) and execRunner's base
 // environment (for child CLI tools) without clobbering explicit user env overrides.
-func applyDaemonProxyEnv(r *runner.ExecRunner, proxyEnv []string) {
+func applyProxyEnv(r *runner.ExecRunner, proxyEnv []string) {
 	if len(proxyEnv) == 0 {
 		return
 	}

@@ -705,7 +705,11 @@ func diagnoseCorporateTLS(ctx context.Context, r runner.Runner) ui.DoctorCheck {
 
 	var parts []string
 	if proxy != "" {
-		parts = append(parts, "proxy env set")
+		source := "proxy env set"
+		if usingSystemProxy {
+			source = "macOS system proxy in use"
+		}
+		parts = append(parts, source)
 		if pacURL != "" {
 			parts = append(parts, fmt.Sprintf("macOS PAC auto-proxy active (%s)", pacURL))
 		}
