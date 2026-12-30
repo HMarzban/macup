@@ -196,13 +196,22 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 
 	rec, err := store.LoadRun(n)
 	if err != nil {
+		// Asking for a run by number that is not there is an error.
+		missing := 0
+		if len(fl.subArgs) > 0 || n > 1 {
+			missing = 1
+		}
 		if fl.jsonOut {
-			return printJSON(map[string]any{"runs": 0, "record": nil}), ui.RelaunchNone
+			return max(printJSON(map[string]any{"runs": 0, "record": nil}), missing), ui.RelaunchNone
 		}
 		if n == 1 {
 			if legacy, lerr := state.ReadSafeFile(store.StateDir, filepath.Base(store.LastSummaryPath()), 8<<20); lerr == nil && len(legacy) > 0 {
 				fmt.Print(displayDocument(legacy, fl.plain))
 				return 0, ui.RelaunchNone
+			}
+			if fl.md {
+				fmt.Println("# macup report\n\nNo macup runs recorded yet.")
+				return missing, ui.RelaunchNone
 			}
 			lines := []string{
 				theme.Dim.Render("No macup runs recorded yet."),
@@ -215,7 +224,7 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 		} else {
 			fmt.Printf("No run #%d recorded (macup keeps the last %d).\n", n, store.RunsKeep)
 		}
-		return 0, ui.RelaunchNone
+		return missing, ui.RelaunchNone
 	}
 	if fl.jsonOut {
 		return printJSON(rec), ui.RelaunchNone
@@ -300,6 +309,10 @@ func cmdHistory(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	cols := termWidth()
 	w := ui.StaticWidth(cols)
 	if len(runs) == 0 {
+		if fl.md {
+			fmt.Println("# macup history\n\nNo macup runs recorded yet.")
+			return 0
+		}
 		lines := []string{
 			theme.Dim.Render("No macup runs recorded yet (dry-runs with 'macup check' are not saved to history)."),
 			"",
