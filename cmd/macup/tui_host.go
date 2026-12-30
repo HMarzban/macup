@@ -638,7 +638,9 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 		rec.LogPath = logPath
 		rec.LogShort = state.ShortPath(logPath)
 		rec.MDPath = state.ShortPath(runStore.LastMDPath())
-		rec.EstTotalSec = estTotal
+		if !req.DryRun {
+			rec.EstTotalSec = estTotal
+		}
 		rec.DiskBeforeKiB = diskBefore
 		rec.DiskAfterKiB = state.FreeDiskKiB()
 		rec.SudoNeeded = sudoNeeded

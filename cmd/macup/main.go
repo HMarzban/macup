@@ -393,7 +393,10 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		rec.LogPath = logPath
 		rec.LogShort = state.ShortPath(logPath)
 		rec.MDPath = state.ShortPath(store.LastMDPath())
-		rec.EstTotalSec = estTotal
+		// Estimates come from live runs, so a check is not judged against them.
+		if !fl.dryRun {
+			rec.EstTotalSec = estTotal
+		}
 		rec.DiskBeforeKiB = diskBefore
 		rec.DiskAfterKiB = state.FreeDiskKiB()
 		rec.SudoNeeded = sudoNeeded

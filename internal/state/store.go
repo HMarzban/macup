@@ -372,11 +372,12 @@ func (s *Store) LoadEstimates() map[string]int {
 	samplesNewestFirst := make(map[string][]int)
 	for _, path := range s.ListRunFiles() {
 		rec, err := loadRunJSON(path)
-		if err != nil || rec.DryRun {
+		// Only work that finished says how long it takes.
+		if err != nil || rec.DryRun || rec.Result == "interrupted" {
 			continue
 		}
 		for _, st := range rec.Steps {
-			if st.Status == StatusSkip || st.Status == StatusPending {
+			if st.Status == StatusSkip || st.Status == StatusPending || st.Status == StatusFail {
 				continue
 			}
 			if len(samplesNewestFirst[st.ID]) < 10 {

@@ -206,3 +206,15 @@ func TestStagedAppUpdatesAreRecordedAndHooked(t *testing.T) {
 		t.Fatalf("on_failure = %v", onFailure())
 	}
 }
+
+func TestCheckIsNotComparedWithLiveRunDurations(t *testing.T) {
+	cfg, store, brew, _ := newIsolatedRuntimeFixture(t)
+	fl := cliFlags{subcmd: "check", only: "housekeeping", force: true, jsonOut: true, noStay: true}
+	_, out := captureStdout(t, func() int {
+		code, _ := runInteractivePipeline(context.Background(), cfg, store, runner.NewExecRunner(nil), brew, fl)
+		return code
+	})
+	if !strings.Contains(out, `"dry_run": true`) || strings.Contains(out, "est_total_secs") {
+		t.Fatalf("check record:\n%s", out)
+	}
+}
