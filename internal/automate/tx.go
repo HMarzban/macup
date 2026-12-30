@@ -381,7 +381,7 @@ func isTransientBrewFailure(ctx context.Context, output string, timedOut bool, i
 	if isNetAborted != nil && isNetAborted() {
 		return true
 	}
-	return state.IsTransientError(output, timedOut)
+	return state.IsSudoRefusal(output) || state.IsTransientError(output, timedOut)
 }
 
 // Capture the link and the rack separately. Version detection alone falls back
