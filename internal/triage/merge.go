@@ -220,8 +220,8 @@ func stepGone(name string, scanned map[string]state.SourceStatus) bool {
 	case state.SourceHomebrew, state.SourceHomebrewSecurity:
 		return false
 	case state.SourceHomebrewDeprecated, "brew-npm":
-		_, brew := scanned[state.SourceHomebrew]
-		return brew
+		// Only a Homebrew that answered can tell that these are gone.
+		return scanned[state.SourceHomebrew].State == state.SourceOK
 	}
 	return !knownSource(name)
 }

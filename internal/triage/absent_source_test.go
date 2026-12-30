@@ -91,6 +91,21 @@ func TestMergeKeepsHomebrewFindingsWhenItCannotBeFound(t *testing.T) {
 	}
 }
 
+// A Homebrew step that could not list anything says nothing about whether the
+// tools installed through it are gone.
+func TestMergeKeepsBrewToolFindingsWhenHomebrewWasNotChecked(t *testing.T) {
+	t.Parallel()
+	before := mergeRecord()
+	before.Steps = append(before.Steps, state.StepRecord{ID: "brew-npm", Status: state.StatusOK, PendingUpdates: 1})
+	prev := Merge(nil, scanStatus(before, mergeT0), MergeOpts{Now: mergeT0})
+	after := emptyRecord()
+	after.Steps[0] = state.StepRecord{ID: "brew-upgrade", Status: state.StatusWarn, Incomplete: true}
+	got := Merge(prev, scanStatus(after, mergeT1), MergeOpts{Now: mergeT1, FullRun: true})
+	if !slices.ContainsFunc(got.Entries, func(e state.PendingEntry) bool { return e.Source == "brew-npm" }) {
+		t.Errorf("the brew-npm finding was dropped: %v", entryNames(got))
+	}
+}
+
 func TestMergeMarksACleanHomebrewCacheWhenItCannotBeFound(t *testing.T) {
 	t.Parallel()
 	prev := Merge(nil, scanStatus(emptyRecord(), mergeT0), MergeOpts{Now: mergeT0})

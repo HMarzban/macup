@@ -23,7 +23,7 @@ Behaviour changes to check when upgrading:
 
 - Held, snoozed or quarantined formulae can now delay formulae that depend on them or that they depend on.
 - Unreadable versions, pre-releases and 0.x to 1.x moves wait for review; `smart-apply` holds more major upgrades.
-- A failed `pre_run` hook stops the run; failed upgrades and custom commands exit `1`; unknown commands and flags exit `2`.
+- A failed `pre_run` hook stops the run; failed Homebrew, App Store and npm global upgrades and custom commands exit `1` (most other tool updates, such as gcloud, rustup, uv, pipx and gem, only warn); unknown commands and flags exit `2`.
 - Closed apps and container engines are not reopened; `macup://run` is removed.
 - Batch, major, migrate and rollback confirmations, and any change to an open app, need `y`; `macup rollback --last` asks at a terminal unless `--yes` is passed.
 - An unrecognized `schedule.mode` means `off`; an unrecognized environment switch keeps the configured value; one config key in two letter cases is an error.

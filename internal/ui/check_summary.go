@@ -42,6 +42,8 @@ type checkSummary struct {
 	rows       []checkRow
 	notChecked []string
 	notes      []string
+
+	brewUnlisted bool // Homebrew could not say what is outdated
 }
 
 // Steps that maintain or repeat other results and never look for updates.
@@ -144,6 +146,7 @@ func buildCheckSummary(rec *state.RunRecord, rules *state.RuleSet) checkSummary 
 		switch st.ID {
 		case "brew-upgrade":
 			name = "Homebrew"
+			s.brewUnlisted = st.Scan != nil && st.Scan.State == state.SourceFailed
 		case "apps-audit":
 			name = "apps outside Homebrew"
 		}
@@ -218,6 +221,8 @@ func (s checkSummary) headline() string {
 	head := "No updates found"
 	if s.total > 0 {
 		head = pluralStr(s.total, "update", "updates") + " available"
+	} else if s.brewUnlisted {
+		head = "Homebrew was not checked"
 	}
 	return head + ". Nothing was changed."
 }

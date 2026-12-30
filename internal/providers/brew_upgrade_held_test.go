@@ -6,10 +6,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 )
 
 // brewPlanMock answers `brew outdated` and `brew upgrade`, listing for each
@@ -102,6 +104,16 @@ func TestBrewUpgradeStepNeverMovesHeldFormulae(t *testing.T) {
 				for name, blocker := range wantHeld {
 					if !strings.Contains(got[name], "would also change "+blocker) {
 						t.Fatalf("%s deferred reason = %q, want it to name %s (all: %v)", name, got[name], blocker, got)
+					}
+				}
+				// plan must still list it, and not as an ordinary update.
+				advice := map[string]string{}
+				for _, r := range triage.FromRun(rec, rules, time.Now()).Recommendations(nil) {
+					advice[r.Name] = r.Advice
+				}
+				for name := range wantHeld {
+					if advice[name] != "Update it with the held package; automatic runs skip it" {
+						t.Errorf("plan advice for %s = %q", name, advice[name])
 					}
 				}
 			})

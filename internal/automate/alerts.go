@@ -52,6 +52,46 @@ func caskRepair(records []*state.RollbackRecord, rec *state.RollbackRecord) stri
 	return "brew reinstall --cask " + rec.Name
 }
 
+// interruptedInstallRepair is the rollback that clears what a cask install cut
+// off part-way left behind, or "" when rollback could not restore the app.
+func (tm *TxManager) interruptedInstallRepair(name string) string {
+	if tm.Store == nil || tm.BrewPrefix == "" {
+		return ""
+	}
+	if _, interrupted := caskroomVersions(filepath.Join(tm.BrewPrefix, "Caskroom", name)); !interrupted {
+		return ""
+	}
+	records := tm.Store.ListRollbacks()
+	i := slices.IndexFunc(records, func(r *state.RollbackRecord) bool {
+		return r.Kind == "cask" && r.CanRestore() && strings.EqualFold(r.Name, name)
+	})
+	if i < 0 {
+		return ""
+	}
+	rec := records[i]
+	fix := caskRepair(records, rec)
+	versions, interrupted := caskroomVersions(filepath.Join(rec.BackupPath, "Caskroom", rec.Name))
+	if _, newer := updatedSince(rec); newer || versions == 0 || interrupted || !strings.HasPrefix(fix, "macup ") {
+		return ""
+	}
+	return fix
+}
+
+// caskroomVersions counts the version folders in a cask's Caskroom folder and
+// reports whether an install stopped part-way through one of them.
+func caskroomVersions(dir string) (n int, interrupted bool) {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".upgrading") {
+			interrupted = true
+		}
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			n++
+		}
+	}
+	return n, interrupted
+}
+
 // UnsettledCasks lists the apps an earlier upgrade left damaged or unverified.
 // It only reads files. runActive says a run holds the lock, so its own
 // unverified records are not leftovers.

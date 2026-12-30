@@ -99,7 +99,7 @@ func fromPendingEntries(pr *Projection, p *state.PendingStatus, rules *state.Rul
 			Failed:                e.Failed,
 			FailReason:            state.ToASCIIPlain(e.FailReason),
 		}
-		applyRule(&it, rules, now, e.Kind, ruleTarget, e.AltCask, e.Version, blocked, false)
+		applyRule(&it, rules, now, e.Kind, ruleTarget, e.AltCask, e.Version, blocked)
 		pr.Items = append(pr.Items, it)
 	}
 }
@@ -157,7 +157,7 @@ func fromPendingLegacy(pr *Projection, p *state.PendingStatus, rules *state.Rule
 				Major:       isMaj,
 				Running:     isRun,
 			}
-			applyRule(&it, rules, now, kind, name, "", "", false, false)
+			applyRule(&it, rules, now, kind, name, "", "", false)
 			pr.Items = append(pr.Items, it)
 		}
 	}
@@ -181,7 +181,7 @@ func fromPendingLegacy(pr *Projection, p *state.PendingStatus, rules *state.Rule
 				Pinned:      true,
 				HasHighCVE:  true,
 			}
-			applyRule(&it, rules, now, KindFormula, name, "", "", false, false)
+			applyRule(&it, rules, now, KindFormula, name, "", "", false)
 			pr.Items = append(pr.Items, it)
 		}
 	}
@@ -292,7 +292,7 @@ func appendLegacyMacOS(pr *Projection, p *state.PendingStatus, rules *state.Rule
 		CVECount:              p.Security.MacOSCVECount,
 		ActivelyExploitedCVEs: kevs,
 	}
-	applyRule(&it, rules, now, KindMacOS, ver, "", ver, false, false)
+	applyRule(&it, rules, now, KindMacOS, ver, "", ver, false)
 	pr.Items = append(pr.Items, it)
 	return 1
 }

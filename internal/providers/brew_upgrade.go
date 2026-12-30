@@ -538,13 +538,18 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 	})
 
 	for _, d := range res.Dropped {
+		var tags []state.RiskTag
+		if len(d.Blockers) > 0 {
+			tags = []state.RiskTag{state.TagHeldDependency}
+		}
 		deferBrewPkg(sc, tr, state.DeferredCask{
-			Cask:   d.Name,
-			Kind:   "formula",
-			Old:    d.OldVer,
-			New:    d.NewVer,
-			Reason: d.Reason,
-			Cached: true,
+			Cask:     d.Name,
+			Kind:     "formula",
+			Old:      d.OldVer,
+			New:      d.NewVer,
+			Reason:   d.Reason,
+			Cached:   true,
+			RiskTags: tags,
 		}, fmt.Sprintf("Deferred formula %s (%s -> %s; %s)", d.Name, d.OldVer, d.NewVer, d.Reason), "brew upgrade --dry-run --formula "+d.Name)
 	}
 

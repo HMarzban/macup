@@ -147,6 +147,18 @@ func TestCheckSummaryWithNothingOutdated(t *testing.T) {
 	}
 }
 
+// An empty list from a Homebrew that was never asked is not "no updates".
+func TestCheckSummaryWithHomebrewUnchecked(t *testing.T) {
+	rec := checkRecord()
+	rec.Steps = rec.Steps[5:]
+	rec.Steps = append(rec.Steps, state.StepRecord{ID: "brew-upgrade", ShortName: "Homebrew upgrade",
+		Status: state.StatusWarn, Incomplete: true, Scan: &state.SourceStatus{State: state.SourceFailed, Reason: "no brew"}})
+	out := RenderReport(rec, ReportOptions{Width: 80, Mode: ModeASCII, Icons: IconASCII})
+	if strings.Contains(out, "No updates found") || !strings.Contains(out, "Homebrew was not checked. Nothing was changed.") {
+		t.Errorf("headline:\n%s", out)
+	}
+}
+
 func TestCheckChangesTabOffersScrolling(t *testing.T) {
 	m := NewReportModel(checkRecord(), NewTheme(ModeColor), 80, 12, ReportActions{})
 	m.activeTab = tabChanges
