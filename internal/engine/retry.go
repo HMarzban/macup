@@ -46,9 +46,9 @@ func (sc *StepContext) waitGate(ctx context.Context, probeOnMiss bool, nextAttem
 
 func networkAbortResult(captive bool) runner.Result {
 	if captive {
-		return runner.Result{ExitCode: 1, Output: "captive portal detected; sign in to network and retry"}
+		return runner.Result{ExitCode: 1, Output: "Error: not attempted: captive portal detected; sign in to the network and retry"}
 	}
-	return runner.Result{ExitCode: 1, Output: "network offline (route unavailable)"}
+	return runner.Result{ExitCode: 1, Output: "Error: not attempted: network offline"}
 }
 
 // RunSpecWithRetry executes spec with adaptive retries, jittered backoff, shared

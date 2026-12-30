@@ -281,7 +281,7 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 	}
 
 	wg.Wait()
-	if gate.HasOutageFailure() {
+	if gate.HadOutage() {
 		markAborted()
 	}
 

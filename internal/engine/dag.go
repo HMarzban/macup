@@ -518,7 +518,7 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 	if ownsGate {
 		gate.Close()
 	}
-	if gate != nil && gate.HasOutageFailure() {
+	if gate != nil && gate.HadOutage() {
 		opts.Shared.SetNetworkAborted(gate.CaptivePortal())
 	}
 
