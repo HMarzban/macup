@@ -757,7 +757,9 @@ func (m *ReportModel) reconcileTaskOutcome(req TaskRequest, out *TaskOutcome) te
 	if persistTarget && m.actions.PersistRun != nil && targetRec != nil {
 		m.actions.PersistRun(targetRec)
 	}
-	return m.reconcilePostExecCmd()
+	// A task can add or undo an update in a saved run: read history again.
+	m.histLoaded = false
+	return tea.Batch(m.reconcilePostExecCmd(), m.ensureHistoryLoadedCmd())
 }
 
 func (m *ReportModel) setPendingToast(text string, warn bool) {
