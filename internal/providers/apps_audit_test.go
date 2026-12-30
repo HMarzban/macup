@@ -200,3 +200,20 @@ func TestCaskVersionWithAppendedBuildIsNotAnUpdate(t *testing.T) {
 		}
 	}
 }
+
+// Toolbox also ships Android Studio, whose bundle ID is Google's.
+func TestToolboxAndroidStudioIsToolboxOwned(t *testing.T) {
+	home := isolateEcosystemEnv(t)
+	app := filepath.Join(home, "Applications", "Android Studio.app")
+	for _, id := range []string{"com.google.android.studio", "com.google.android.studio-EAP"} {
+		if !isJetBrainsToolboxApp(app, id, home, true) {
+			t.Errorf("%s under ~/Applications with Toolbox installed is Toolbox-owned", id)
+		}
+	}
+	if isJetBrainsToolboxApp("/Applications/Android Studio.app", "com.google.android.studio", home, true) {
+		t.Error("a standalone Android Studio in /Applications is not Toolbox-owned")
+	}
+	if isJetBrainsToolboxApp(app, "com.google.Chrome", home, true) {
+		t.Error("another Google app is not Toolbox-owned")
+	}
+}

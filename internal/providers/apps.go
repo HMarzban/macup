@@ -367,7 +367,8 @@ func isJetBrainsToolboxApp(appPath, bundleID, home string, toolboxInstalled bool
 		return false
 	}
 	lowID := strings.ToLower(strings.TrimSpace(bundleID))
-	if !strings.HasPrefix(lowID, "com.jetbrains.") {
+	// Toolbox also manages Android Studio, which carries Google's bundle ID.
+	if !strings.HasPrefix(lowID, "com.jetbrains.") && !strings.HasPrefix(lowID, "com.google.android.studio") {
 		return false
 	}
 	cleanPath := strings.ToLower(filepath.Clean(appPath))
