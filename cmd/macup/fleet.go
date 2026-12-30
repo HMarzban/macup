@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -67,8 +70,9 @@ func localFleetReport(alias string, cfg *config.Config, p *state.PendingStatus, 
 	}
 }
 
-// Reject duplicate and missing keys before a count can be replaced or defaulted to zero.
-func decodeFleetReport(raw []byte, r *fleetReport) bool {
+// Reject duplicate and missing keys before a count can be replaced or defaulted
+// to zero. The result names the offending field, or is "" when the report is good.
+func decodeFleetReport(raw []byte, r *fleetReport) string {
 	fields := map[string]any{
 		"schema_version": &r.Schema, "incomplete": &r.Incomplete,
 		"device": &r.Device, "checked_at": &r.CheckedAt, "mode": &r.Mode,
@@ -77,25 +81,62 @@ func decodeFleetReport(raw []byte, r *fleetReport) bool {
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if first, err := dec.Token(); err != nil || first != json.Delim('{') {
-		return false
+		return "not a report object"
 	}
 	for dec.More() {
 		key, err := dec.Token()
 		name, ok := key.(string)
 		if err != nil || !ok || fields[name] == nil {
-			return false
+			return "unknown or repeated field" + fleetFieldName(name)
 		}
 		var value json.RawMessage
 		if dec.Decode(&value) != nil || string(value) == "null" || json.Unmarshal(value, fields[name]) != nil {
-			return false
+			return "invalid field" + fleetFieldName(name)
 		}
 		delete(fields, name)
 	}
-	last, err := dec.Token()
-	return err == nil && last == json.Delim('}') && len(fields) == 0
+	if last, err := dec.Token(); err != nil || last != json.Delim('}') {
+		return "not a report object"
+	}
+	if len(fields) > 0 {
+		return "missing field" + fleetFieldName(slices.Sorted(maps.Keys(fields))[0])
+	}
+	return ""
 }
 
-// Accept concatenated JSON documents (including pretty-printed reports), not filenames.
+var fleetField = regexp.MustCompile(`^[a-z_]{1,32}$`)
+
+// fleetFieldName quotes a key from a report only when it is safe to print.
+func fleetFieldName(name string) string {
+	if !fleetField.MatchString(name) {
+		return ""
+	}
+	return fmt.Sprintf(" %q", name)
+}
+
+func invalidFleetField(r *fleetReport) string {
+	count := func(n int) bool { return n < 0 || n > 1000000 }
+	for _, f := range []struct {
+		name string
+		bad  bool
+	}{
+		{"schema_version", r.Schema != 1},
+		{"device", !fleetAlias.MatchString(r.Device)},
+		{"mode", r.Mode != config.NormalizeScheduleMode(r.Mode)},
+		{"pending", count(r.Pending)},
+		{"snoozed", count(r.Snoozed)},
+		{"security_findings", count(r.SecurityFindings)},
+	} {
+		if f.bad {
+			return "invalid field" + fleetFieldName(f.name)
+		}
+	}
+	return ""
+}
+
+// Accept concatenated JSON documents (including pretty-printed reports), not
+// filenames. Valid reports are returned even when others are rejected; the
+// error names every rejected one.
 func readFleetReports(in io.Reader) ([]fleetReport, error) {
 	const maxBytes = 8 << 20
 	data, err := io.ReadAll(io.LimitReader(in, maxBytes+1))
@@ -105,35 +146,45 @@ func readFleetReports(in io.Reader) ([]fleetReport, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	seen := make(map[string]bool)
 	var reports []fleetReport
-	for {
+	var rejected []error
+	for n := 1; ; n++ {
 		var raw json.RawMessage
 		err := dec.Decode(&raw)
 		if err == io.EOF {
 			break
 		}
-		if err != nil || len(raw) > 4096 || len(reports) >= 10000 {
-			return nil, fmt.Errorf("malformed or oversized fleet input")
+		if err != nil || n > 10000 {
+			rejected = append(rejected, fmt.Errorf("report %d: malformed or oversized fleet input; nothing after it was read", n))
+			break
 		}
 		var r fleetReport
-		if !decodeFleetReport(raw, &r) {
-			return nil, fmt.Errorf("invalid report %d", len(reports)+1)
+		reason := "oversized report"
+		if len(raw) <= 4096 {
+			reason = decodeFleetReport(raw, &r)
 		}
-		if r.Schema != 1 || !fleetAlias.MatchString(r.Device) || r.Mode != config.NormalizeScheduleMode(r.Mode) ||
-			r.Pending < 0 || r.Snoozed < 0 || r.SecurityFindings < 0 || r.Pending > 1000000 || r.Snoozed > 1000000 || r.SecurityFindings > 1000000 {
-			return nil, fmt.Errorf("invalid fields in report %d", len(reports)+1)
+		if reason == "" {
+			reason = invalidFleetField(&r)
 		}
 		key := strings.ToLower(r.Device)
-		if seen[key] {
-			return nil, fmt.Errorf("duplicate device alias %s", r.Device)
+		if reason == "" && seen[key] {
+			reason = "duplicate device alias"
+		}
+		if reason != "" {
+			label := fmt.Sprintf("report %d", n)
+			if fleetAlias.MatchString(r.Device) {
+				label += " (" + r.Device + ")"
+			}
+			rejected = append(rejected, fmt.Errorf("%s: %s", label, reason))
+			continue
 		}
 		seen[key] = true
 		reports = append(reports, r)
 	}
-	if len(reports) == 0 {
+	if len(reports) == 0 && len(rejected) == 0 {
 		return nil, fmt.Errorf("provide at least one fleet report on stdin")
 	}
 	sort.Slice(reports, func(i, j int) bool { return reports[i].Device < reports[j].Device })
-	return reports, nil
+	return reports, errors.Join(rejected...)
 }
 
 func cmdFleet(cfg *config.Config, store *state.Store, fl cliFlags, in io.Reader) int {
@@ -141,6 +192,7 @@ func cmdFleet(cfg *config.Config, store *state.Store, fl cliFlags, in io.Reader)
 	args := fl.subArgs
 	var reports []fleetReport
 	summary := len(args) == 1 && args[0] == "summary"
+	var rejected []string
 	switch {
 	case summary:
 		if in == nil {
@@ -150,8 +202,13 @@ func cmdFleet(cfg *config.Config, store *state.Store, fl cliFlags, in io.Reader)
 		var err error
 		reports, err = readFleetReports(in)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "macup fleet:", err)
-			return 1
+			for _, line := range strings.Split(err.Error(), "\n") {
+				fmt.Fprintln(os.Stderr, "macup fleet:", line)
+				rejected = append(rejected, line)
+			}
+			if len(reports) == 0 {
+				return 1
+			}
 		}
 		// A producer on the other end of a pipe may have started after us.
 		now = time.Now()
@@ -193,7 +250,7 @@ func cmdFleet(cfg *config.Config, store *state.Store, fl cliFlags, in io.Reader)
 			result = map[string]any{
 				"schema_version": 1, "devices": len(reports), "review_count": review,
 				"pending": pending, "security_findings": security,
-				"policy": cfg.Team, "reports": reports,
+				"policy": cfg.Team, "reports": reports, "rejected": rejected,
 			}
 		}
 		if code := printJSON(result); code != 0 {
@@ -201,6 +258,13 @@ func cmdFleet(cfg *config.Config, store *state.Store, fl cliFlags, in io.Reader)
 		}
 	} else if summary {
 		fmt.Printf("Devices: %d | Needs review: %d | Pending: %d | Security findings: %d\n", len(reports), review, pending, security)
+		if len(rejected) > 0 {
+			fmt.Printf("Rejected: %d report(s); the totals above leave them out\n", len(rejected))
+		}
+	}
+	// A partial collection must not pass as a complete one.
+	if len(rejected) > 0 {
+		return 1
 	}
 	if fl.exitCode && review > 0 {
 		return 10
