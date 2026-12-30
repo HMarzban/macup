@@ -213,7 +213,7 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 			rowTag = ""
 			maxTitle = iw - 6
 		}
-		title := ClipRunes(SanitizeText(it.Title, ascii), maxTitle, ascii)
+		title := fitVersioned(it, maxTitle, ascii)
 		switch {
 		case it.Resolved || it.Snoozed:
 			title = m.theme.Dim.Render(title)
@@ -402,7 +402,7 @@ func (m ReportModel) renderAttentionListPane(items []AttentionItem, cur, leftW, 
 			maxTitle = lInner - 6
 		}
 
-		title := ClipRunes(SanitizeText(it.Title, ascii), maxTitle, ascii)
+		title := fitVersioned(it, maxTitle, ascii)
 		switch {
 		case it.Resolved || it.Snoozed:
 			title = m.theme.Dim.Render(title)
@@ -473,7 +473,9 @@ func (m ReportModel) renderAttentionDetailPane(selItem AttentionItem, rightW, vi
 	case selItem.Snoozed:
 		rightLines = append(rightLines, m.theme.Dim.Render(IconPrefix(ic.Snooze, fallbackStr(selItem.SnoozeNote, "SNOOZED"))), "")
 	}
-	rightLines = append(rightLines, m.theme.CardTitle.Render(ClipRunes(SanitizeText(selItem.Title, ascii), rInner, ascii)))
+	for _, line := range wrapText(selItem.Title, rInner, ascii) {
+		rightLines = append(rightLines, m.theme.CardTitle.Render(line))
+	}
 
 	stepLine := m.theme.Dim.Render("Step: " + SanitizeText(fallbackStr(selItem.StepName, "system"), ascii))
 	if selItem.PackageKind != "" {

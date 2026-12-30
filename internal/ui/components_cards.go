@@ -279,7 +279,8 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			if it.StepName != "" && !strings.HasPrefix(it.Title, it.StepName) {
 				stepTag = theme.Dim.Render(SanitizeText(it.StepName, ascii)) + "  "
 			}
-			head := gs.Render(g) + "  " + stepTag + ColorizeArrows(SanitizeText(it.Title, ascii), theme, theme.Bold)
+			lead := gs.Render(g) + "  " + stepTag
+			head := lead + ColorizeArrows(fitVersioned(it, leftW-lipgloss.Width(lead), ascii), theme, theme.Bold)
 			if lipgloss.Width(head) > leftW {
 				head = TruncateStyled(head, leftW, ascii)
 			}
