@@ -22,7 +22,7 @@ var subArgFlags = map[string][]string{
 }
 
 var globalFlags = []string{
-	"--dry-run", "--json", "--plain", "--md", "--only", "--skip", "--force", "--yes", "--verbose",
+	"--dry-run", "--json", "--plain", "--md", "--only", "--force", "--yes", "--verbose",
 	"--full", "--help", "--version", "--explain", "--prune", "--list", "--last", "--unquarantine",
 	"--include-snoozed", "--exit-code", "--tab", "--test", "--quick", "--interactive",
 }
