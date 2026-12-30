@@ -260,7 +260,9 @@ func summarizeStepRecords(d *RunDigest, rec *state.RunRecord) (hSeen []string) {
 				gSeen = append(gSeen, ch.Group)
 			}
 			d.ByGroup[ch.Group] = append(d.ByGroup[ch.Group], ch)
-			d.TotalChanges++
+			if !ch.RolledBack {
+				d.TotalChanges++
+			}
 		}
 		d.AllCurrent = append(d.AllCurrent, st.Current...)
 		for _, h := range st.Health {

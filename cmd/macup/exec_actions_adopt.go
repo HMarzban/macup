@@ -734,6 +734,9 @@ func runTaskRollback(
 	} else if res.SnoozedCask {
 		pump.PushLine(fmt.Sprintf("Snoozed %s %s so future runs skip the broken version.", name, state.SanitizeSingleLine(req.RollbackRec.NewVer)))
 	}
+	if err := base.store.MarkRolledBack(req.RollbackRec); err != nil {
+		pump.PushLine("History still lists the update: " + state.SanitizeSingleLine(err.Error()))
+	}
 	note := fmt.Sprintf("Rolled back %s to %s", name, state.SanitizeSingleLine(req.RollbackRec.OldVer))
 	_ = automate.RecordRollbackPending(base.store, nil, note, time.Now())
 	out.Summary = fmt.Sprintf("Restored %s to %s", name, state.SanitizeSingleLine(req.RollbackRec.OldVer))

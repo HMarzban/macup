@@ -249,6 +249,9 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 		fmt.Fprintf(os.Stderr, "macup rollback %s: %s\n", display(target.Name), display(rbRes.Err.Error()))
 		return 1
 	}
+	if err := store.MarkRolledBack(target); err != nil {
+		fmt.Fprintln(os.Stderr, "macup rollback: history still lists the update:", display(err.Error()))
+	}
 
 	if fl.jsonOut {
 		return printJSON(target)

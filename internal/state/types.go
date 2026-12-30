@@ -84,6 +84,7 @@ type Change struct {
 	AutoApplied bool      `json:"auto_applied,omitempty"`
 	SecurityFix bool      `json:"security_fix,omitempty"`
 	FixedCVEs   []string  `json:"fixed_cves,omitempty"`
+	RolledBack  bool      `json:"rolled_back,omitempty"` // undone later; not counted or diffed
 }
 
 // DeferredCask records a Homebrew cask or formula whose download was pre-fetched into cache

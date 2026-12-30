@@ -91,6 +91,9 @@ func ComputeRunDiff(runsNewestFirst []*RunRecord, fromIdx, toIdx int) RunDiff {
 
 		for _, st := range rec.Steps {
 			for _, ch := range st.Changes {
+				if ch.RolledBack {
+					continue
+				}
 				d.TotalUpdates++
 				grp := ch.Group
 				if grp == "" {
