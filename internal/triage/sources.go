@@ -90,16 +90,14 @@ func sourcesFromRun(rec *state.RunRecord, now time.Time) map[string]state.Source
 		}
 		out[name] = s
 	}
-	updateFailed := slices.ContainsFunc(rec.Steps, func(st state.StepRecord) bool {
-		return st.ID == "brew-update" && (st.Status == state.StatusFail || st.Incomplete)
-	})
+	listGap := homebrewListGap(rec)
 	for _, st := range rec.Steps {
 		if st.ID == "" || st.ID == "brew-update" {
 			continue
 		}
 		scan := stepScan(st)
-		if st.ID == "brew-upgrade" && updateFailed && scan.State == state.SourceOK {
-			scan = state.SourceStatus{State: state.SourceFailed, Reason: "brew update failed; the list may be out of date"}
+		if st.ID == "brew-upgrade" && listGap != "" && scan.State == state.SourceOK {
+			scan = state.SourceStatus{State: state.SourceFailed, Reason: listGap}
 		}
 		set(SourceForStep(st.ID), scan)
 
@@ -120,4 +118,22 @@ func sourcesFromRun(rec *state.RunRecord, now time.Time) map[string]state.Source
 		}
 	}
 	return out
+}
+
+// homebrewListGap explains why the outdated list cannot be fully trusted, or
+// returns "" when the update step completed.
+func homebrewListGap(rec *state.RunRecord) string {
+	for _, st := range rec.Steps {
+		if st.ID != "brew-update" || (st.Status != state.StatusFail && !st.Incomplete) {
+			continue
+		}
+		commandFailed := st.Status == state.StatusFail || slices.ContainsFunc(st.FailedPackages, func(f state.FailedPackage) bool {
+			return f.Name == "brew update"
+		})
+		if commandFailed {
+			return "brew update failed; the list may be out of date"
+		}
+		return "Homebrew reported a problem; the list may be incomplete"
+	}
+	return ""
 }
