@@ -45,6 +45,8 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 		SudoOnDemand: true,
 		Autonomy:     engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
+			// Only brew-update publishes the outdated list ahead of this step.
+			refreshed := sc.Shared.OutdatedPublished()
 			out, err := loadOrQueryOutdated(ctx, sc, brew)
 			if err != nil {
 				sc.MarkIncomplete()
@@ -114,8 +116,13 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 					sc.SetHeadline(fmt.Sprintf("%d deferred", sc.Shared.DeferredCount()))
 					return
 				}
-				sc.OK("All formulae and casks up to date")
-				sc.SetHeadline("nothing outdated")
+				msg, headline := "All formulae and casks up to date", "nothing outdated"
+				if !refreshed {
+					sentence, short := staleIndexNote(brew.Prefix)
+					msg, headline = msg+sentence, headline+short
+				}
+				sc.OK(msg)
+				sc.SetHeadline(headline)
 				return
 			}
 
