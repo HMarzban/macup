@@ -90,15 +90,16 @@ type ReportModel struct {
 	relaunch       RelaunchMode
 
 	// Toast & inline confirmation & search
-	toastText string
-	toastWarn bool
-	toastSeq  int
-	confirm   confirmState
-	taskModal *taskModalState
-	taskSeq   int
-	searching bool
-	searchIn  textinput.Model
-	query     string
+	toastText  string
+	toastWarn  bool
+	toastSeq   int
+	openFailed string // what the last failed open was, for [y]
+	confirm    confirmState
+	taskModal  *taskModalState
+	taskSeq    int
+	searching  bool
+	searchIn   textinput.Model
+	query      string
 
 	// Tab 1: Overview scroll
 	overScroll int
@@ -620,6 +621,9 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		return m.handleMouse(msg)
 
+	case openFailedMsg:
+		m.openFailed = msg.target
+		return m, m.setToast(openFailedText, true)
 	case toastClearMsg:
 		if msg.seq == m.toastSeq {
 			m.toastText = ""
@@ -713,6 +717,12 @@ func (m ReportModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
+		if target := m.openFailed; target != "" {
+			m.openFailed = ""
+			if msg.String() == "y" {
+				return m, copyToClipboardCmd(target, "✔ Copied the address")
+			}
+		}
 		if model, cmd, handled := m.handleOverlayKey(msg); handled {
 			return model, cmd
 		}

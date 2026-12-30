@@ -3,7 +3,6 @@ package ui
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -276,14 +275,7 @@ func (m ReportModel) handleNotesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func startOpenURL(safeURL string) error {
-	cmd := exec.Command("/usr/bin/open", "--", safeURL)
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go func() { _ = cmd.Wait() }()
-	return nil
-}
+func startOpenURL(safeURL string) error { return runOpen("--", safeURL) }
 
 func openNotesToast(safeURL, lbl string, openFn func(string) error) toastMsg {
 	if err := openFn(safeURL); err != nil {

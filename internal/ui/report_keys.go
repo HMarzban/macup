@@ -870,13 +870,7 @@ func (m *ReportModel) triggerRetryAllConfirm(showEmptyToast bool) tea.Cmd {
 }
 
 func (m ReportModel) openSoftwareUpdateCmd() tea.Cmd {
-	return func() tea.Msg {
-		cmd := exec.Command("/usr/bin/open", "--", "x-apple.systempreferences:com.apple.Software-Update-Settings.extension")
-		if cmd.Start() == nil {
-			go func() { _ = cmd.Wait() }()
-		}
-		return toastMsg{text: "Opened macOS Software Update"}
-	}
+	return openCmd("Opened macOS Software Update", "--", "x-apple.systempreferences:com.apple.Software-Update-Settings.extension")
 }
 
 func isSafeExternalHTTPSURL(raw string) (string, bool) {
@@ -895,13 +889,7 @@ func (m ReportModel) openExternalCmd() tea.Cmd {
 				}
 			}
 			lbl := SanitizeText(fallbackStr(it.PackageName, it.Title), true)
-			return func() tea.Msg {
-				cmd := exec.Command("/usr/bin/open", "--", safeURL)
-				if cmd.Start() == nil {
-					go func() { _ = cmd.Wait() }()
-				}
-				return toastMsg{text: "Opened security advisory for " + lbl}
-			}
+			return openCmd("Opened security advisory for " + lbl, "--", safeURL)
 		}
 		if it.Kind == AttnSparkle && it.DownloadURL != "" {
 			safeURL, ok := isSafeExternalHTTPSURL(it.DownloadURL)
@@ -911,13 +899,7 @@ func (m ReportModel) openExternalCmd() tea.Cmd {
 				}
 			}
 			appName := SanitizeText(it.AppName, true)
-			return func() tea.Msg {
-				cmd := exec.Command("/usr/bin/open", "--", safeURL)
-				if cmd.Start() == nil {
-					go func() { _ = cmd.Wait() }()
-				}
-				return toastMsg{text: "Opened download link for " + appName}
-			}
+			return openCmd("Opened download link for " + appName, "--", safeURL)
 		}
 	}
 	if m.activeTab == tabApps {
@@ -927,13 +909,7 @@ func (m ReportModel) openExternalCmd() tea.Cmd {
 			if a.Path != "" {
 				p := a.Path
 				name := SanitizeText(a.Name, true)
-				return func() tea.Msg {
-					cmd := exec.Command("/usr/bin/open", "-R", "--", p)
-					if cmd.Start() == nil {
-						go func() { _ = cmd.Wait() }()
-					}
-					return toastMsg{text: "Revealed " + name + " in Finder"}
-				}
+				return openCmd("Revealed "+name+" in Finder", "-R", "--", p)
 			}
 		}
 	}
