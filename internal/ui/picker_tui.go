@@ -840,7 +840,7 @@ func (m PickerModel) View() string {
 			}
 			if sudoN > 0 {
 				subBits = append(subBits, m.theme.Green.Render(IconPrefix(ic.TouchID, "Touch ID/sudo")))
-			} else if selN > 0 {
+			} else if selN > 0 && m.activePresetName() != "Fast no-sudo" {
 				subBits = append(subBits, m.theme.Green.Render("no sudo"))
 			}
 			if preset := m.activePresetName(); preset != "" {
