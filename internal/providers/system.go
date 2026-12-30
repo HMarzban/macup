@@ -90,6 +90,33 @@ func advisoryStatus(unavailable bool) state.SourceStatus {
 	return state.SourceStatus{State: state.SourceOK}
 }
 
+// reportNoMacOSUpdate words the result when softwareupdate offers nothing,
+// which alone does not mean the system is patched.
+func reportNoMacOSUpdate(sc *engine.StepContext, ver string, adv *state.MacOSSecurityAdvisory, unsupported bool, cached string) {
+	sc.AddCurrent("macOS", fallbackStr(ver, "current"))
+	switch {
+	case unsupported:
+		sc.Warn("macOS " + ver + " no longer receives security updates from Apple; upgrade to a supported release")
+		sc.SetHeadline("macOS " + ver + " unsupported" + cached)
+	case adv.HasKEV():
+		sc.Warn(fmt.Sprintf("Apple SOFA reports macOS %s patches %d actively exploited CVE(s) (not yet offered by softwareupdate)", adv.LatestVersion, len(adv.ActivelyExploitedCVEs)))
+		sc.SetHeadline(fmt.Sprintf("KEV advisory (macOS %s)", adv.LatestVersion))
+	case adv != nil:
+		sc.OK(fmt.Sprintf("No update offered; macOS %s lists %d CVEs fixed since %s", adv.LatestVersion, adv.UniqueCVECount, ver))
+		sc.SetHeadline(fmt.Sprintf("no update offered (%s lists %d CVEs)%s", adv.LatestVersion, adv.UniqueCVECount, cached))
+	default:
+		sc.OK("macOS is up to date" + strings.ReplaceAll(cached, " · cached", " (cached)"))
+		if ver != "" {
+			sc.SetHeadline("up to date (macOS " + ver + cached + ")")
+		} else {
+			sc.SetHeadline("up to date" + cached)
+		}
+	}
+}
+
+// macOSVersion reads the running system's version.
+var macOSVersion = currentMacOSFullVersion
+
 func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 	return &engine.Step{
 		ID:        "macos-updates",
@@ -106,12 +133,14 @@ func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 			}
 
 			// Query Apple SOFA v2 once across all exit paths, including MDM-deferred 0-update exits.
+			unsupported := false
 			fetchSOFA := func(ver string) *state.MacOSSecurityAdvisory {
 				if !sc.Config.CheckSecurityAdvisories {
 					return nil
 				}
 				netAborted, _ := sc.NetworkAborted()
-				adv, unavailable := checkMacOSSecurityAdvisory(ctx, sc.Feeds, ver, netAborted)
+				adv, unavailable, eol := checkMacOSSecurityAdvisory(ctx, sc.Feeds, ver, netAborted)
+				unsupported = eol
 				if unavailable {
 					sc.MarkIncomplete()
 				}
@@ -138,27 +167,15 @@ func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 					sc.MarkIncomplete()
 				}
 				if !res.TimedOut && !res.Stalled && strings.Contains(res.Output, "No new software available") {
-					ver := currentMacOSFullVersion()
+					ver := macOSVersion()
 					if ver == "" {
 						ver = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "/usr/bin/sw_vers", Args: []string{"-productVersion"}, Timeout: 5 * time.Second}).Output)
 					}
-					adv := fetchSOFA(ver)
-					sc.AddCurrent("macOS", fallbackStr(ver, "current"))
-					if adv.HasKEV() {
-						sc.Warn(fmt.Sprintf("Apple SOFA reports macOS %s patches %d actively exploited CVE(s) (not yet offered by softwareupdate)", adv.LatestVersion, len(adv.ActivelyExploitedCVEs)))
-						sc.SetHeadline(fmt.Sprintf("KEV advisory (macOS %s)", adv.LatestVersion))
-						return
-					}
-					sc.OK("macOS is up to date")
-					if ver != "" {
-						sc.SetHeadline("up to date (macOS " + ver + ")")
-					} else {
-						sc.SetHeadline("up to date")
-					}
+					reportNoMacOSUpdate(sc, ver, fetchSOFA(ver), unsupported, "")
 					return
 				}
 				if len(updates) == 0 {
-					_ = fetchSOFA(currentMacOSFullVersion())
+					_ = fetchSOFA(macOSVersion())
 					sc.Warn("softwareupdate gave no usable answer: " + fallbackStr(firstLine(res.Output), "no output"))
 					sc.AddFix("softwareupdate -l")
 					sc.AddFix("macup --only macos-updates")
@@ -168,24 +185,12 @@ func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 			}
 
 			if len(updates) == 0 {
-				ver := currentMacOSFullVersion()
-				adv := fetchSOFA(ver)
-				sc.AddCurrent("macOS", fallbackStr(ver, "current"))
-				if adv.HasKEV() {
-					sc.Warn(fmt.Sprintf("Apple SOFA reports macOS %s patches %d actively exploited CVE(s) (not yet offered by softwareupdate)", adv.LatestVersion, len(adv.ActivelyExploitedCVEs)))
-					sc.SetHeadline(fmt.Sprintf("KEV advisory (macOS %s)", adv.LatestVersion))
-					return
-				}
-				sc.OK("macOS is up to date (cached)")
-				if ver != "" {
-					sc.SetHeadline("up to date (macOS " + ver + " · cached)")
-				} else {
-					sc.SetHeadline("up to date (cached)")
-				}
+				ver := macOSVersion()
+				reportNoMacOSUpdate(sc, ver, fetchSOFA(ver), unsupported, " · cached")
 				return
 			}
 
-			sofaAdv := fetchSOFA(currentMacOSFullVersion())
+			sofaAdv := fetchSOFA(macOSVersion())
 
 			// Optional opt-in rebootless Xcode Command Line Tools installation (strictly interactive only,
 			// never BSI or OS updates, requires primed sudo).

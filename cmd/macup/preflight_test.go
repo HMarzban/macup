@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -493,10 +494,14 @@ func TestRollbackHooksTransientFailureSkipsQuarantineStrike(t *testing.T) {
 		t.Fatalf("expected non-transient cask (no-intent) failure to record strike=1, got %+v", q)
 	}
 
-	// 4. A network error cannot prove the cask was untouched. Keep a usable
-	// snapshot through the normal retention period, without a strike.
+	// 4. A network error after brew swapped the app keeps a usable snapshot
+	// through the normal retention period, without a strike.
 	tx.UpgradeCask(baseCtx, automate.CaskUpgradeReq{
-		Token: "demoapp", OldVer: "1.0", NewVer: "1.1", BrewExec: transientExec,
+		Token: "demoapp", OldVer: "1.0", NewVer: "1.1",
+		BrewExec: func(c context.Context, args, env []string) (string, int, bool) {
+			swapAppContents(t, appPath)
+			return transientExec(c, args, env)
+		},
 	})
 	records := store.ListRollbacks()
 	if len(records) != 1 || records[0].Status != "intent" || records[0].Error == "" || records[0].ExpiresAt.IsZero() ||
@@ -874,4 +879,19 @@ func TestPreflightStyledCountdownAndRetrySummary(t *testing.T) {
 			}
 		}
 	})
+}
+
+// swapAppContents replaces an app's Contents the way a cask upgrade does.
+func swapAppContents(t *testing.T, appPath string) {
+	t.Helper()
+	next := appPath + ".next"
+	if out, err := exec.Command("/bin/cp", "-Rp", "--", filepath.Join(appPath, "Contents"), next).CombinedOutput(); err != nil {
+		t.Fatalf("copy: %v %s", err, out)
+	}
+	if err := os.RemoveAll(filepath.Join(appPath, "Contents")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(next, filepath.Join(appPath, "Contents")); err != nil {
+		t.Fatal(err)
+	}
 }

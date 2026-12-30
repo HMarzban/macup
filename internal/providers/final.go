@@ -77,9 +77,14 @@ func finalCheckStep(brew *BrewEnv) *engine.Step {
 
 			// Always perform a FRESH Homebrew outdated check (excluding safely deferred running apps).
 			nl := 0
+			brewUnknown := false
 			deferredCnt := sc.Shared.DeferredCount()
 			if brew != nil {
-				if out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, sc.Config.GreedyCasks); err == nil {
+				if out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, sc.Config.GreedyCasks); err != nil {
+					brewUnknown = true
+					sc.MarkIncomplete()
+					sc.Warn("Couldn't verify Homebrew: " + err.Error())
+				} else {
 					var left []string
 					for _, f := range out.Formulae {
 						if !f.Pinned && !sc.Shared.IsDeferred("formula", f.Name) {
@@ -87,7 +92,7 @@ func finalCheckStep(brew *BrewEnv) *engine.Step {
 						}
 					}
 					for _, c := range out.Casks {
-						if !sc.Config.IsIgnored(sc.Config.IgnoreCasks, c.Name) && !sc.Shared.IsDeferred("cask", c.Name) {
+						if !c.Pinned && !sc.Config.IsIgnored(sc.Config.IgnoreCasks, c.Name) && !sc.Shared.IsDeferred("cask", c.Name) {
 							left = append(left, c.Name)
 						}
 					}
@@ -101,8 +106,14 @@ func finalCheckStep(brew *BrewEnv) *engine.Step {
 							sc.AddHealth("Homebrew", "0 outdated")
 						}
 					} else {
-						sc.Warn("Still outdated in Homebrew: " + strings.Join(left, ", "))
-						sc.AddFix("brew upgrade --greedy " + strings.Join(left, " "))
+						// Never name a raw brew command here: it would also upgrade held
+						// packages and skip running-app deferral and rollback backups.
+						if sc.DryRun {
+							sc.OK(fmt.Sprintf("%d outdated in Homebrew (nothing was changed): %s", nl, strings.Join(left, ", ")))
+						} else {
+							sc.Warn("Still outdated in Homebrew: " + strings.Join(left, ", "))
+							sc.AddFix("macup plan")
+						}
 						sc.AddHealth("Homebrew", fmt.Sprintf("%d outdated: %s", nl, strings.Join(left, " ")))
 					}
 				}
@@ -114,7 +125,9 @@ func finalCheckStep(brew *BrewEnv) *engine.Step {
 			} else if claudePath != "" {
 				hlParts = append(hlParts, "Claude Code broken")
 			}
-			if brew != nil {
+			if brewUnknown {
+				hlParts = append(hlParts, "Homebrew: not verified")
+			} else if brew != nil {
 				hlParts = append(hlParts, fmt.Sprintf("Homebrew: %d outdated", nl))
 			} else if len(hlParts) == 0 {
 				hlParts = append(hlParts, "system verified")

@@ -142,7 +142,11 @@ func RollbackFormula(ctx context.Context, r runner.Runner, store *state.Store, b
 	oldKeg := filepath.Join(rack, rec.OldVer)
 	old, err := os.Lstat(oldKeg)
 	if err != nil || !old.IsDir() {
-		return fmt.Errorf("prior keg %s no longer exists in Cellar (may have been pruned)", oldKeg)
+		return fmt.Errorf("prior keg %s no longer exists in Cellar (`brew cleanup` or a later `brew upgrade` removes old versions)", oldKeg)
+	}
+	// Refuse before touching anything: `brew link` would select the newer keg.
+	if current := DetectCurrentFormulaVersion(brewPrefix, token); rec.NewVer != "" && current != "" && current != rec.OldVer && current != rec.NewVer {
+		return fmt.Errorf("%s is now at %s, not the %s this snapshot covers; nothing was changed", rec.Name, current, rec.NewVer)
 	}
 	fail := func(cause error) error {
 		rec.Status, rec.Error = "failed", cause.Error()
@@ -182,7 +186,7 @@ func RollbackFormula(ctx context.Context, r runner.Runner, store *state.Store, b
 			return fmt.Errorf("brew %s %s timed out", args[0], rec.Name)
 		}
 		if res.ExitCode != 0 || res.Err != nil {
-			return fmt.Errorf("brew %s %s failed (exit %d): %s", args[0], rec.Name, res.ExitCode, firstLineShort(res.Output))
+			return fmt.Errorf("brew %s %s failed (exit %d): %s", args[0], rec.Name, res.ExitCode, FirstErrorLine(res.Output, res.ExitCode))
 		}
 		return nil
 	}

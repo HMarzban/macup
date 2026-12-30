@@ -71,6 +71,7 @@ type unifiedTUIHost struct {
 	activeEngDone  <-chan struct{}
 	activeCancel   context.CancelFunc
 	hadLiveSession bool
+	cancelledEarly bool // user cancelled at the upfront password prompt
 }
 
 func newUnifiedTUIHost(cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, brew *providers.BrewEnv, opts unifiedTUIOptions) *unifiedTUIHost {
@@ -220,6 +221,7 @@ func (h *unifiedTUIHost) run(ctx context.Context) int {
 		tuiCfg.LogShort = sess.LogShort
 		tuiCfg.DryRun = sess.DryRun
 		tuiCfg.Parallel = sess.Parallel
+		tuiCfg.DiskWarning = sess.DiskWarning
 		tuiCfg.AutoExit = sess.AutoExit
 		tuiCfg.Actions = sess.Actions
 	}
@@ -264,6 +266,7 @@ func (h *unifiedTUIHost) run(ctx context.Context) int {
 	sudoMgr := h.lastSudoMgr
 	runCfg := h.lastRunCfg
 	hadLive := h.hadLiveSession
+	cancelledEarly := h.cancelledEarly
 	h.mu.Unlock()
 
 	if hadLive {
@@ -279,6 +282,13 @@ func (h *unifiedTUIHost) run(ctx context.Context) int {
 			return 3
 		}
 		return 1
+	}
+
+	if cancelledEarly {
+		_, _ = fmt.Fprintln(h.stdout, "Cancelled before any change. Nothing was updated.")
+		if !hadLive {
+			return 130
+		}
 	}
 
 	if pickerCancel && liveRec == nil {
@@ -466,7 +476,7 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 	sudoNeeded := false
 	if !req.DryRun {
 		for _, st := range steps {
-			if selected[st.ID] && st.NeedsSudo {
+			if selected[st.ID] && st.NeedsSudo && !st.SudoOnDemand {
 				sudoNeeded = true
 				break
 			}
@@ -549,6 +559,13 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 				_ = runLiveInTUIAuth(runCtx, h.tuiClosed, sudoMgr, "Administrator access for macOS / cask updates", authEvents, authRespCh)
 				if runCtx.Err() != nil || isClosed(h.tuiClosed) {
 					close(events)
+					if !isClosed(h.tuiClosed) {
+						// Ctrl+C at the prompt: the TUI is still waiting for a result.
+						h.mu.Lock()
+						h.cancelledEarly = true
+						h.mu.Unlock()
+						readyCh <- &state.RunRecord{Result: "interrupted"}
+					}
 					return
 				}
 				if err := lockGuard.acquire(runStore); err != nil {
@@ -586,6 +603,7 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 
 		var hookErr error
 		if !req.DryRun {
+			defer keepAwake()()
 			hookErr = runPreHooks(runCtx, runCfg, h.execRunner, h.opts.Host)
 		}
 		plan, _ := runStore.LoadPlan()
@@ -643,8 +661,8 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 		}
 		rec.DiskBeforeKiB = diskBefore
 		rec.DiskAfterKiB = state.FreeDiskKiB()
-		rec.SudoNeeded = sudoNeeded
 		asked, pwCount, pwMaybe := sudoMgr.Stats()
+		rec.SudoNeeded = sudoNeeded || asked
 		rec.PasswordCount = pwCount
 		rec.PasswordMaybe = pwMaybe
 		rec.RebootNotice = detectRebootNotice(logPath)
@@ -697,7 +715,13 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 		readyCh <- rec
 	}()
 
+	diskWarning := ""
+	if !req.DryRun {
+		diskWarning = lowDiskBadge(runCfg)
+	}
+
 	return &ui.LiveRunSession{
+		DiskWarning: diskWarning,
 		Theme:       runTheme,
 		Steps:       steps,
 		Selected:    selected,

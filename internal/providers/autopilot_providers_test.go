@@ -134,6 +134,10 @@ func TestSafeModeFormulaKindCalVerAndRollbackHook(t *testing.T) {
 	r := &ecoMockRunner{allFound: true, runFn: func(spec runner.CmdSpec) runner.Result {
 		cmd := spec.Name + " " + strings.Join(spec.Args, " ")
 		mu.Lock()
+		if res, ok := dryRunPlanReply(spec, nil); ok {
+			mu.Unlock()
+			return res
+		}
 		if len(spec.Args) >= 2 && spec.Args[0] == "upgrade" {
 			upgradedCmds = append(upgradedCmds, cmd)
 			upgradeEnv = append(upgradeEnv, spec.Env...)
@@ -445,12 +449,14 @@ func TestSparkleMinOSVersionElectronAndFeedCache(t *testing.T) {
 	fcPath := filepath.Join(t.TempDir(), "feeds.json")
 	fc := LoadFeedCache(fcPath)
 	feeds := runner.NewFeedClient(runner.FeedClientOptions{HTTPClient: client})
-	v1, dl1, _, ok1 := fetchSparkleLatestCached(context.Background(), feeds, fc, feedURL, "15.2")
+	r1, ok1, _ := fetchSparkleLatestCached(context.Background(), feeds, fc, feedURL, "15.2")
+	v1, dl1 := r1.Version, r1.DownloadURL
 	if !ok1 || v1 != "4.2.1" || dl1 != "https://example.com/compat.zip" || hits != 1 {
 		t.Fatalf("first fetch = (%q, %q, %v) hits=%d", v1, dl1, ok1, hits)
 	}
 	// Fresh TTL hit -> 0 extra HTTP requests!
-	v2, _, _, ok2 := fetchSparkleLatestCached(context.Background(), feeds, fc, feedURL, "15.2")
+	r2, ok2, _ := fetchSparkleLatestCached(context.Background(), feeds, fc, feedURL, "15.2")
+	v2 := r2.Version
 	if !ok2 || v2 != "4.2.1" || hits != 1 {
 		t.Fatalf("TTL cache hit should not re-fetch; got (%q, %v) hits=%d", v2, ok2, hits)
 	}
@@ -458,7 +464,8 @@ func TestSparkleMinOSVersionElectronAndFeedCache(t *testing.T) {
 	e, _ := fc.Get(feedURL)
 	e.CheckedAt = time.Now().Add(-2 * time.Hour)
 	fc.Put(feedURL, e)
-	v3, _, _, ok3 := fetchSparkleLatestCached(context.Background(), feeds, fc, feedURL, "15.2")
+	r3, ok3, _ := fetchSparkleLatestCached(context.Background(), feeds, fc, feedURL, "15.2")
+	v3 := r3.Version
 	if !ok3 || v3 != "4.2.1" || hits != 2 {
 		t.Fatalf("304 ETag revalidate failed: got (%q, %v) hits=%d", v3, ok3, hits)
 	}
@@ -493,7 +500,7 @@ func TestParseMacOSUpdatesCLTAndHousekeepingAgeGate(t *testing.T) {
 	_ = os.MkdirAll(newDir, 0o755)
 	oldTime := time.Now().Add(-20 * 24 * time.Hour)
 	_ = os.Chtimes(oldDir, oldTime, oldTime)
-	_, removed := pruneAgedSubdirs(npxDir, time.Now().Add(-npxMaxAge))
+	_, removed := pruneAgedSubdirs(npxDir, time.Now().Add(-npxMaxAge), nil)
 	if removed != 1 {
 		t.Fatalf("expected 1 old subdir removed, got %d", removed)
 	}

@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/HMarzban/macup/internal/automate"
@@ -81,7 +79,7 @@ func runMain(args []string) int {
 		return cmdSettings(cfg, fl)
 	}
 	if fl.subcmd == "icons" {
-		ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		ctx, stopSignals := notifyRunContext(context.Background())
 		defer stopSignals()
 		return cmdIcons(ctx, cfg, fl)
 	}
@@ -112,11 +110,11 @@ func runMain(args []string) int {
 	case "diff":
 		return cmdDiff(cfg, store, fl)
 	case "open":
-		ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		ctx, stopSignals := notifyRunContext(context.Background())
 		defer stopSignals()
 		return cmdOpen(ctx, cfg, store, runner.NewExecRunner(nil), fl)
 	case "notify":
-		ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		ctx, stopSignals := notifyRunContext(context.Background())
 		defer stopSignals()
 		return cmdNotify(ctx, cfg, store, runner.NewExecRunner(nil), fl)
 	}
@@ -130,7 +128,7 @@ func runMain(args []string) int {
 		execRunner.SetBaseEnv(providers.DefaultUserBaseEnv())
 	}
 
-	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stopSignals := notifyRunContext(context.Background())
 	defer stopSignals()
 
 	switch fl.subcmd {
@@ -168,6 +166,10 @@ func runMain(args []string) int {
 		return cmdList(cfg, steps, fl)
 	}
 
+	if brewErr != nil {
+		// The run still covers other tools, so say what is missing.
+		fmt.Fprintf(os.Stderr, "macup: %v; Homebrew steps are skipped\n", brewErr)
+	}
 	code, _ := runInteractivePipeline(ctx, cfg, store, execRunner, brew, fl)
 	return code
 }
@@ -271,7 +273,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 	sudoNeeded := false
 	if !fl.dryRun {
 		for _, st := range steps {
-			if selected[st.ID] && st.NeedsSudo {
+			if selected[st.ID] && st.NeedsSudo && !st.SudoOnDemand {
 				sudoNeeded = true
 				break
 			}
@@ -300,6 +302,10 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 				return 3, ui.RelaunchNone
 			}
 		}
+	}
+
+	if line := lowDiskLine(cfg); line != "" && !fl.dryRun {
+		fmt.Fprintln(os.Stderr, "macup: "+line)
 	}
 
 	runStart := time.Now()
@@ -343,6 +349,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		defer close(readyCh)
 		var hookErr error
 		if !fl.dryRun {
+			defer keepAwake()()
 			hookErr = runPreHooks(runCtx, cfg, execRunner, host)
 		}
 		plan, _ := store.LoadPlan()
@@ -399,8 +406,8 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		}
 		rec.DiskBeforeKiB = diskBefore
 		rec.DiskAfterKiB = state.FreeDiskKiB()
-		rec.SudoNeeded = sudoNeeded
-		_, pwCount, pwMaybe := sudoMgr.Stats()
+		asked, pwCount, pwMaybe := sudoMgr.Stats()
+		rec.SudoNeeded = sudoNeeded || asked
 		rec.PasswordCount = pwCount
 		rec.PasswordMaybe = pwMaybe
 		rec.RebootNotice = detectRebootNotice(logPath)

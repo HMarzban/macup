@@ -494,7 +494,8 @@ func fetchGitHubAtomReleaseNotes(
 	stateDir := feeds.StateDir()
 
 	cached, hasCached := loadNotesCacheEntry(stateDir, cacheKey, now)
-	if hasCached && now.Sub(cached.FetchedAt) < notesCacheTTL {
+	// A feed cached before the target was published would hide it for a day.
+	if hasCached && now.Sub(cached.FetchedAt) < notesCacheTTL && hasReleaseEntry(cached.Entries, req.Name, repo, req.NewVersion) {
 		return buildAtomResult(owner, repo, cached.Entries, req, homepage, relPage, true, false)
 	}
 
@@ -549,6 +550,16 @@ func fetchGitHubAtomReleaseNotes(
 		}, now)
 	}
 	return buildAtomResult(owner, repo, allEntries, req, homepage, relPage, false, false)
+}
+
+// hasReleaseEntry reports whether entries include newVer. A versionless
+// request has no particular release to look for.
+func hasReleaseEntry(entries []state.ReleaseEntry, pkgName, repo, newVer string) bool {
+	if v := normalizeBrewVer(newVer); v == "" || strings.EqualFold(v, "latest") {
+		return true
+	}
+	_, total, _ := MatchReleaseEntries(entries, pkgName, repo, "", newVer)
+	return total > 0
 }
 
 func buildAtomResult(

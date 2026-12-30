@@ -173,7 +173,10 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		var hLines []string
 		depAll := append([]providers.DeprecatedBrewItem(nil), hygiene.DeprecatedFormulae...)
 		depAll = append(depAll, hygiene.DeprecatedCasks...)
-		if len(depAll) == 0 {
+		if hygiene.CatalogUnavailable {
+			g, gs := theme.StatusGlyph(state.StatusWarn)
+			hLines = append(hLines, gs.Render(g)+" "+theme.Yellow.Render(ui.SanitizeText(catalogUnavailableNote, ascii)))
+		} else if len(depAll) == 0 {
 			g, gs := theme.StatusGlyph(state.StatusOK)
 			hLines = append(hLines, gs.Render(g)+" "+theme.Green.Render("0 deprecated or disabled Homebrew packages"))
 		} else {
@@ -434,6 +437,7 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 	warnGlyph, warnSty := theme.StatusGlyph(state.StatusWarn)
 	cat := providers.LoadBrew7Catalog()
 	tx := newCLITxManager(cfg, store, r, nil, brew, cat, false)
+	forced := false
 
 	for _, a := range adoptable {
 		if ctx.Err() != nil {
@@ -468,6 +472,7 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 			RunningApps: &runningApps,
 			BrewExec:    brewExec,
 		})
+		forced = forced || res.UsedForce
 		if res.Status == "adopted" {
 			adopted++
 			fmt.Println(okSty.Render(okGlyph + " adopted"))
@@ -487,13 +492,16 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 		switch {
 		case res.Status == "disabled":
 			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" disabled"), theme.Dim.Render(sep+ui.SanitizeText(res.Reason, ascii)))
+		case res.KeptInstalled:
+			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" version mismatch"), theme.Dim.Render("("+ui.SanitizeText(res.Reason, ascii)+")"))
 		case !wantForce && strings.Contains(scrubbed, "bundle short version"):
-			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" version mismatch"), theme.Dim.Render("(older than Homebrew latest; run: macup adopt --force "+a.HomebrewCask+")"))
+			versions := ui.SanitizeText(fmt.Sprintf("installed %s, Homebrew has %s", res.InstalledVersion, res.CaskVersion), ascii)
+			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" version mismatch"), theme.Dim.Render("("+versions+"; run: macup adopt --force "+a.HomebrewCask+")"))
 		default:
 			fmt.Printf("%s (%s)\n", failSty.Render(failGlyph+" failed"), theme.Dim.Render(ui.SanitizeText(res.Reason, ascii)))
 		}
 	}
-	if adopted > 0 && wantForce {
+	if adopted > 0 && forced {
 		fmt.Printf(" %s\n", theme.Dim.Render("Note: first launch after --force adopt may prompt macOS Gatekeeper once."))
 	}
 	if adopted > 0 && store != nil {
@@ -530,8 +538,13 @@ func runAdoptBrew(ctx context.Context, r runner.Runner, brewBin, neutralDir stri
 	return res
 }
 
+const catalogUnavailableNote = "Deprecated / disabled packages not checked: no Homebrew package catalog (run brew update)"
+
 func printAuditDeepHygieneMarkdown(hygiene providers.HygieneReport) {
 	fmt.Printf("\n## Deep Hygiene (%d findings)\n\n", hygiene.TotalFindings())
+	if hygiene.CatalogUnavailable {
+		fmt.Printf("%s\n\n", catalogUnavailableNote)
+	}
 	if len(hygiene.DeprecatedFormulae) > 0 || len(hygiene.DeprecatedCasks) > 0 {
 		fmt.Println("### Deprecated / Disabled Homebrew")
 		for _, d := range append(hygiene.DeprecatedFormulae, hygiene.DeprecatedCasks...) {

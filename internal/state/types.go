@@ -184,6 +184,8 @@ type UnmanagedApp struct {
 	Outdated           bool   `json:"outdated"`
 	HomebrewCask       string `json:"homebrew_cask,omitempty"`
 	MDMManaged         bool   `json:"mdm_managed,omitempty"`
+	NeedsAdmin         bool   `json:"needs_admin,omitempty"`  // bundle owned by root
+	CheckFailed        bool   `json:"check_failed,omitempty"` // update feed unreachable; Latest is the last known
 	RosettaOnly        bool   `json:"rosetta_only,omitempty"`
 	ARM64CaskAvailable bool   `json:"arm64_cask_available,omitempty"`
 }

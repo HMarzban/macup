@@ -218,12 +218,17 @@ func BuildStepsForMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 	seenIDs["final-check"] = true
 
 	// Declarative custom steps from ~/.config/macup/config.toml (fail-closed: AutonomyInteractiveOnly).
+	var knownIDs map[string]bool
+	if len(cfg.CustomSteps) > 0 {
+		knownIDs = knownStepIDs(cfg, catalog, brew)
+	}
 	for _, cs := range cfg.CustomSteps {
 		if cs.ID == "" || cs.UpdateCmd == "" || seenIDs[cs.ID] {
 			continue
 		}
 		seenIDs[cs.ID] = true
 		st := buildCustomStep(cs)
+		checkCustomDeps(st, knownIDs)
 		disabled := cfg.IsStepDisabled(cs.ID)
 		detected := false
 		if !disabled && !safeMode {
@@ -269,12 +274,29 @@ func BuildStepsForMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 			grouped = append(grouped, st)
 		}
 	}
+	var wrapup []*engine.Step
+	for _, st := range active {
+		if st.Lane == state.LaneWrapup {
+			wrapup = append(wrapup, st)
+		}
+	}
 	active = grouped
 
 	// Barrier wrap-up steps: housekeeping waits for all non-wrapup steps, final-check waits for housekeeping.
 	var upIDs []string
 	for _, st := range active {
 		upIDs = append(upIDs, st.ID)
+	}
+
+	// Custom wrap-up steps run after the updates and, unless they ask to follow
+	// it, before housekeeping.
+	updates := slices.Clone(upIDs)
+	for _, st := range wrapup {
+		if !slices.Contains(st.DependsOn, "housekeeping") && !slices.Contains(st.DependsOn, "final-check") {
+			upIDs = append(upIDs, st.ID)
+		}
+		st.DependsOn = append(slices.Clone(st.DependsOn), updates...)
+		active = append(active, st)
 	}
 	registerSteps([]*engine.Step{housekeepingStep(brew, upIDs), finalCheckStep(brew)}, false)
 

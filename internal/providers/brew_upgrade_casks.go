@@ -51,6 +51,9 @@ func partitionClassifiedCasks(sc *engine.StepContext, classified []ClassifiedBre
 	var casks []brewPkg
 	for _, c := range classified {
 		switch c.SkipReason {
+		case BrewSkipPinned:
+			sc.Note(fmt.Sprintf("Skipping pinned cask %s (%s)", c.Name, c.PinnedVersion))
+			continue
 		case BrewSkipIgnored:
 			sc.Note(fmt.Sprintf("Skipping ignored cask %s", c.Name))
 			continue
@@ -278,6 +281,7 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 			}
 		}
 
+		noteQuarantineRetry(sc, brewDaemonState(sc), "cask", c.Name, newV)
 		sc.SetProgress(engine.Progress{Current: tr.doneInstall + 1, Total: tr.total, Label: "Upgrading cask", Active: []string{c.Name}})
 		gf := ""
 		if c.Greedy && greedyFlag != "" {
@@ -301,7 +305,9 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 			}
 		}
 		extraEnv := brewFormulaUpgradeEnv(sc)
-		if !isSudo && sc.Sudo != nil && sc.Sudo.Valid() && !sc.Config.BrewSudoReset {
+		// Only keep Homebrew from resetting the ticket when this run is holding one for
+		// sudo casks; otherwise let it drop whatever is left over.
+		if !isSudo && sc.Sudo != nil && sc.Sudo.Holding() && sc.Sudo.Valid() && !sc.Config.BrewSudoReset {
 			extraEnv = append(extraEnv, "HOMEBREW_SUDO_CHECKED=1")
 		}
 
@@ -350,6 +356,9 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 				sc.Fail(msg)
 			} else {
 				sc.Warn(msg)
+			}
+			if res.FixHint != "" {
+				sc.AddFix(res.FixHint)
 			}
 		case res.Upgraded:
 			recordBrewChange(sc, c, cat, nil)

@@ -117,7 +117,7 @@ func TestPruneAgedSubdirsRefusesSymlinkRoot(t *testing.T) {
 	if err := os.Symlink(victim, linkRoot); err != nil {
 		t.Fatal(err)
 	}
-	_, removed := pruneAgedSubdirs(linkRoot, time.Now().Add(-14*24*time.Hour))
+	_, removed := pruneAgedSubdirs(linkRoot, time.Now().Add(-14*24*time.Hour), nil)
 	if removed != 0 {
 		t.Fatalf("pruneAgedSubdirs deleted %d entries through symlink root", removed)
 	}

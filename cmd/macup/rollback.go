@@ -17,6 +17,9 @@ import (
 
 const rollbackScopeHint = "Offline rollback covers Homebrew formulae and eligible pure-.app casks only."
 
+// Formula snapshots are Homebrew's own old kegs, so the 7 days are not guaranteed.
+const rollbackLimitHint = "A formula snapshot is lost if brew cleanup or a later upgrade removes the old version."
+
 // Clearing quarantine must not race a scheduled run that checkpoints its own map.
 func clearQuarantine(store *state.Store, keys ...string) (bool, error) {
 	release, err := acquireExecLock(store)
@@ -177,7 +180,7 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			fmt.Printf("# macup rollback (%d snapshots)\n\n", len(records))
 			if len(records) == 0 {
 				fmt.Println("No rollback snapshots recorded yet.")
-				fmt.Printf("\n%s\n", rollbackScopeHint)
+				fmt.Printf("\n%s\n%s\n", rollbackScopeHint, rollbackLimitHint)
 				return 0
 			}
 			fmt.Println("| Package | Version | Kind | Status |")
@@ -197,6 +200,7 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 		if len(records) == 0 {
 			fmt.Println(ui.ShellMargin(" "+theme.Dim.Render(rollbackScopeHint), cols))
 		}
+		fmt.Println(ui.ShellMargin(" "+theme.Dim.Render(rollbackLimitHint), cols))
 		return 0
 	}
 
@@ -260,8 +264,15 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 	if target.Error != "" {
 		fmt.Fprintln(os.Stderr, "macup rollback:", display(target.Error))
 	}
+	if target.Kind == "formula" && !noPin && target.Error == "" {
+		fmt.Println("  " + manualPinNote(display(target.Name), display(target.OldVer)))
+	}
 	if rbRes.SnoozedCask {
 		fmt.Printf("  Snoozed %s %s so future runs skip this version (clear in macup report or rules.json).\n", display(target.Name), display(target.NewVer))
 	}
 	return 0
+}
+
+func manualPinNote(name, version string) string {
+	return fmt.Sprintf("Pinned %s at %s: it will not be upgraded until you run `brew unpin %s`.", name, version, name)
 }

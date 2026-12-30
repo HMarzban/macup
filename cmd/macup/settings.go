@@ -5,11 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/HMarzban/macup/internal/automate"
@@ -442,7 +440,7 @@ func cmdSettings(cfg *config.Config, fl cliFlags) int {
 		return 0
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := notifyRunContext(context.Background())
 	defer stop()
 	return runSettingsTUI(ctx, cfg, cur, theme, tea.WithAltScreen(), tea.WithMouseCellMotion())
 }

@@ -103,41 +103,7 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 			}
 		},
 		// 4. Homebrew & Caskroom
-		func() ui.DoctorCheck {
-			if brew == nil {
-				return ui.DoctorCheck{
-					Name:   "Homebrew & Caskroom",
-					Status: state.StatusFail,
-					Detail: "brew binary not found in PATH or standard prefixes",
-				}
-			}
-			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			ver := "installed"
-			if out, err := exec.CommandContext(cctx, brew.Bin, "--version").Output(); err == nil {
-				first := strings.SplitN(strings.TrimSpace(string(out)), "\n", 2)[0]
-				ver = strings.TrimPrefix(first, "Homebrew ")
-			}
-			cellarN := countDirEntries(filepath.Join(brew.Prefix, "Cellar"))
-			caskN := countDirEntries(filepath.Join(brew.Prefix, "Caskroom"))
-			prefixNote := brew.Prefix
-			if brew.IsWorkbrew {
-				prefixNote = fmt.Sprintf("Workbrew (%s -> %s)", brew.Bin, brew.Prefix)
-			}
-			if providers.DetectIntelBrewCoexistence() {
-				return ui.DoctorCheck{
-					Name:   "Homebrew & Caskroom",
-					Status: state.StatusWarn,
-					Detail: fmt.Sprintf("Homebrew %s (%s) · Intel /usr/local Homebrew also present on Apple Silicon", ver, prefixNote),
-					Fix:    "macup audit --deep",
-				}
-			}
-			return ui.DoctorCheck{
-				Name:   "Homebrew & Caskroom",
-				Status: state.StatusOK,
-				Detail: fmt.Sprintf("Homebrew %s · %d formulae · %d casks (%s)", ver, cellarN, caskN, prefixNote),
-			}
-		},
+		func() ui.DoctorCheck { return doctorBrewCheck(ctx, cfg, brew) },
 		// 5. Container runtime (OrbStack / Docker Desktop / Colima / Podman)
 		func() ui.DoctorCheck {
 			if cfg.SkipDocker {
@@ -350,8 +316,14 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 			brokenLinks := providers.FindBrokenCaskLinks(brew)
 			brokenDock := providers.FindBrokenDockApps("")
 			total := len(depF) + len(depC)
-			if total > 0 || len(brokenLinks) > 0 || len(brokenDock) > 0 {
+			unchecked := providers.BrewCatalogUnavailable(brew)
+			if unchecked || total > 0 || len(brokenLinks) > 0 || len(brokenDock) > 0 {
 				var parts []string
+				fix := "macup audit --deep"
+				if unchecked {
+					parts = append(parts, "deprecated/disabled packages not checked (no Homebrew package catalog)")
+					fix = "brew update"
+				}
 				if total > 0 {
 					var names []string
 					for _, f := range depF {
@@ -389,7 +361,7 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 					Name:   "Brew hygiene",
 					Status: state.StatusWarn,
 					Detail: strings.Join(parts, " · "),
-					Fix:    "macup audit --deep",
+					Fix:    fix,
 				}
 			}
 			return ui.DoctorCheck{
@@ -813,4 +785,50 @@ func classifyTLSProbeError(derr error, proxy, corpCAHint string) (ui.DoctorCheck
 		return tlsCheck(state.StatusWarn, fmt.Sprintf("Proxy connection failed (%s) — verify proxy env and VPN connectivity", redacted), "Check HTTPS_PROXY / HTTP_PROXY / NO_PROXY and corporate VPN state"), true
 	}
 	return ui.DoctorCheck{}, false
+}
+
+// doctorBrewCheck reports whether Homebrew can actually be run.
+func doctorBrewCheck(ctx context.Context, cfg *config.Config, brew *providers.BrewEnv) ui.DoctorCheck {
+	broken := func(status state.Status, detail string) ui.DoctorCheck {
+		check := ui.DoctorCheck{Name: "Homebrew & Caskroom", Status: status, Detail: detail}
+		if strings.TrimSpace(cfg.BrewBin) != "" {
+			check.Fix = "macup config edit"
+		}
+		return check
+	}
+	if brew == nil {
+		if bin := strings.TrimSpace(cfg.BrewBin); bin != "" {
+			return broken(state.StatusFail, fmt.Sprintf("brew_bin %+q is not an executable file", bin))
+		}
+		return broken(state.StatusFail, "brew binary not found in PATH or standard prefixes")
+	}
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, brew.Bin, "--version").Output()
+	if err != nil {
+		return broken(state.StatusFail, fmt.Sprintf("%s --version failed: %v", brew.Bin, err))
+	}
+	ver, isBrew := strings.CutPrefix(strings.SplitN(strings.TrimSpace(string(out)), "\n", 2)[0], "Homebrew ")
+	if !isBrew {
+		return broken(state.StatusWarn, fmt.Sprintf("%s --version does not report a Homebrew version", brew.Bin))
+	}
+	cellarN := countDirEntries(filepath.Join(brew.Prefix, "Cellar"))
+	caskN := countDirEntries(filepath.Join(brew.Prefix, "Caskroom"))
+	prefixNote := brew.Prefix
+	if brew.IsWorkbrew {
+		prefixNote = fmt.Sprintf("Workbrew (%s -> %s)", brew.Bin, brew.Prefix)
+	}
+	if providers.DetectIntelBrewCoexistence() {
+		return ui.DoctorCheck{
+			Name:   "Homebrew & Caskroom",
+			Status: state.StatusWarn,
+			Detail: fmt.Sprintf("Homebrew %s (%s) · Intel /usr/local Homebrew also present on Apple Silicon", ver, prefixNote),
+			Fix:    "macup audit --deep",
+		}
+	}
+	return ui.DoctorCheck{
+		Name:   "Homebrew & Caskroom",
+		Status: state.StatusOK,
+		Detail: fmt.Sprintf("Homebrew %s · %d formulae · %d casks (%s)", ver, cellarN, caskN, prefixNote),
+	}
 }

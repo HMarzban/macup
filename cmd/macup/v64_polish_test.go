@@ -145,7 +145,7 @@ func TestV64PolishMidRunStepTimeoutDismissesAuthWithoutDeadlock(t *testing.T) {
 		return false
 	})
 	_ = sm.RefreshIfNeeded(context.Background(), nil)
-	if capturedReason != "Sudo session expired — re-authenticate to continue" {
+	if capturedReason != "Administrator access is needed to continue" {
 		t.Fatalf("unexpected RefreshIfNeeded reason: %q", capturedReason)
 	}
 	sm.SetInTUIAuth(nil, nil)
@@ -515,6 +515,7 @@ func TestV64PolishAdoptAndUpgradeCancelStateSafety(t *testing.T) {
 		}
 		brewBin, _ := writeFakeBrew(t, fmt.Sprintf(`
 case "$*" in
+  *--dry-run*) exit 0 ;;
   *alpha*) echo "==> Ok $*" ; exit 0 ;;
   *jq*) mkdir -p %q ; echo "==> Ok $*" ; exit 0 ;;
   *beta*|*git*) echo "==> CancelTrigger $*" ; sleep 10 ; exit 1 ;;

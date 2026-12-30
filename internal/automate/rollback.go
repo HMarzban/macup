@@ -161,6 +161,9 @@ func MarkRollbackActive(store *state.Store, rec *state.RollbackRecord) error {
 	}
 	rec.Status = "active"
 	rec.Error = ""
+	if rec.Kind == "cask" && rec.AppDir != "" {
+		rec.Installed = bundleVersions(filepath.Join(rec.AppDir, rec.AppName))
+	}
 	return store.SaveRollback(rec)
 }
 
@@ -373,6 +376,9 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 
 	rec.Status = "rolled_back"
 	rec.Error = ""
+	if rec.NewReceipt {
+		rec.Error = removeAdoptionReceipt(brewPrefix, rec)
+	}
 	return store.SaveRollback(rec)
 }
 

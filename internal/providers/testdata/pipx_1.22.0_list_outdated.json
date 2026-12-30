@@ -1,0 +1,39 @@
+{
+  "command": [
+    "list"
+  ],
+  "data": {
+    "packages": [
+      {
+        "environment": "chardet",
+        "injected": false,
+        "latest_version": "7.8.0",
+        "package": "chardet",
+        "pinned": false,
+        "version": "3.0.4"
+      },
+      {
+        "environment": "pycowsay",
+        "injected": false,
+        "latest_version": "0.0.0.2",
+        "package": "pycowsay",
+        "pinned": false,
+        "version": "0.0.0.1"
+      },
+      {
+        "environment": "pyfiglet",
+        "injected": false,
+        "latest_version": "1.0.4",
+        "package": "pyfiglet",
+        "pinned": false,
+        "version": "0.8.post1"
+      }
+    ],
+    "packages_checked": 3,
+    "skipped": []
+  },
+  "errors": [],
+  "exit_code": 0,
+  "pipx_result_version": "1",
+  "status": "success"
+}

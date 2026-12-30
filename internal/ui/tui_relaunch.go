@@ -42,6 +42,7 @@ type LiveRunSession struct {
 	DryRun      bool
 	Parallel    bool
 	AutoExit    bool
+	DiskWarning string // shown in the live header when free space is low
 	Actions     ReportActions
 	AuthEvents  <-chan LiveAuthEvent
 	SendAuth    func(AuthResponse)
@@ -514,6 +515,7 @@ func (m *TUIModel) applyLiveSession(sess *LiveRunSession) {
 	m.logShort = sess.LogShort
 	m.dryRun = sess.DryRun
 	m.parallel = sess.Parallel
+	m.diskWarning = sess.DiskWarning
 	m.estTotal = sess.EstTotal
 	m.autoExit = sess.AutoExit
 	m.actions = sess.Actions

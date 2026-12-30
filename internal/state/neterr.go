@@ -34,6 +34,18 @@ var hardDenyPatterns = []string{
 var lockErrorPatterns = []string{
 	"another brew process", "another active homebrew process",
 	"lock has already been acquired", "blocking lock", "homebrew process is already running",
+	"has already locked",
+}
+
+// sudoRefusalPatterns match sudo stopping an install for want of a password.
+var sudoRefusalPatterns = []string{
+	"a password is required", "a terminal is required to read the password", "no askpass program specified",
+	"no password was provided", "incorrect password attempt",
+}
+
+// IsSudoRefusal reports whether a command failed because sudo could not authenticate.
+func IsSudoRefusal(output string) bool {
+	return containsAnySub(strings.ToLower(output), sudoRefusalPatterns...)
 }
 
 // networkErrorPatterns matches transient network, DNS, TLS transport drop, HTTP 5xx/429,

@@ -449,6 +449,8 @@ func editorExtensionsStep() *engine.Step {
 		ShortName: "Editor extensions",
 		Lane:      state.LaneToolchains,
 		Autonomy:  engine.AutonomyIdleOnly,
+		// The editors' CLIs run from their app bundles and would defer the upgrade.
+		WaitForAnyOutdatedCask: true,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateEditorExtensions {
 				sc.Note("Skipped (update_editor_extensions = false)")
@@ -630,19 +632,20 @@ func nvimLazyStep() *engine.Step {
 				sc.OK("lazy.nvim detected (dry-run)")
 				return
 			}
+			// Not `sync`: that also cleans, deleting plugins the config no longer lists.
 			res := sc.RunCmdSmart(ctx, runner.CmdSpec{
 				Name:         "nvim",
-				Args:         []string{"--headless", "+Lazy! sync", "+qa"},
+				Args:         []string{"--headless", "+Lazy! update", "+qa"},
 				Env:          nonInteractiveEnv(),
 				Timeout:      180 * time.Second,
 				DisableStall: true,
 			})
 			if res.ExitCode == 0 {
-				sc.OK("Neovim plugins synced")
-				sc.SetHeadline("synced")
+				sc.OK("Neovim plugins updated")
+				sc.SetHeadline("updated")
 			} else {
-				sc.Warn("Neovim lazy.nvim sync failed")
-				sc.AddFix(`nvim --headless "+Lazy! sync" +qa`)
+				sc.Warn("Neovim lazy.nvim update failed")
+				sc.AddFix(`nvim --headless "+Lazy! update" +qa`)
 			}
 		},
 	}

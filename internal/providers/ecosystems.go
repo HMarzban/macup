@@ -30,8 +30,11 @@ func hasPNPMGlobalDeps() bool {
 		)
 	}
 	for _, base := range bases {
+		// pnpm 10 and older keep one project per store version; pnpm 11 and newer
+		// give every global install its own directory under v<n>.
 		matches, _ := filepath.Glob(filepath.Join(base, "*", "package.json"))
-		for _, m := range matches {
+		isolated, _ := filepath.Glob(filepath.Join(base, "v*", "*", "package.json"))
+		for _, m := range append(matches, isolated...) {
 			if hasJSONObjectKey(m, "dependencies") {
 				return true
 			}
@@ -273,13 +276,18 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 					sc.OK("gh extensions present (dry-run)")
 					return
 				}
-				res := sc.RunCmdSmart(ctx, runner.CmdSpec{
-					Name:    "gh",
-					Args:    []string{"extension", "upgrade", "--all"},
-					Env:     nonInteractiveEnv(),
-					Timeout: 120 * time.Second,
-				})
-				if res.ExitCode == 0 {
+				cmds, res, checked := ghExtensionCommands(ctx, sc)
+				if checked && len(cmds) == 0 {
+					sc.SetHeadline("upgrades held")
+					return
+				}
+				for _, args := range cmds {
+					res = sc.RunCmdSmart(ctx, runner.CmdSpec{Name: "gh", Args: args, Env: nonInteractiveEnv(), Timeout: 120 * time.Second})
+					if res.ExitCode != 0 {
+						break
+					}
+				}
+				if checked && res.ExitCode == 0 {
 					sc.OK("GitHub CLI extensions upgraded")
 					sc.SetHeadline("extensions current")
 				} else if matched, sum, fix := automate.ClassifyGitHubAuthError(res.Output); matched {
@@ -405,9 +413,14 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 					}
 					return
 				}
+				args := miseUpgradeArgs(ctx, sc, cmdBin)
+				if args == nil {
+					sc.SetHeadline("upgrades held")
+					return
+				}
 				res := sc.RunCmdSmart(ctx, runner.CmdSpec{
 					Name:         cmdBin,
-					Args:         []string{"upgrade"},
+					Args:         args,
 					Env:          nonInteractiveEnv(),
 					Timeout:      300 * time.Second,
 					DisableStall: true,
@@ -489,6 +502,11 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 				if sc.DryRun {
 					sc.OK("gcloud detected (dry-run)")
 					sc.SetHeadline("detected (dry-run)")
+					return
+				}
+				if holdsMajors(sc) {
+					sc.Note("Not updated unattended: every Google Cloud SDK release is a new major version. To apply: gcloud components update")
+					sc.SetHeadline("major updates held")
 					return
 				}
 				gcloudEnv := append(withPrependPath(sc.Runner, filepath.Dir(resolvedPath)), "CLOUDSDK_CORE_DISABLE_PROMPTS=1")
