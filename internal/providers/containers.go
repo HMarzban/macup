@@ -298,6 +298,7 @@ func dockerEngineStep(r runner.Runner) *engine.Step {
 		},
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if sc.Config.SkipDocker {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (skip_docker = true)")
 				sc.AddHealth("Docker", "skipped")
 				sc.SetHeadline("skipped")
@@ -305,6 +306,7 @@ func dockerEngineStep(r runner.Runner) *engine.Step {
 			}
 			curRT := DetectDockerRuntime(sc.Runner)
 			if curRT.Name == "" {
+				sc.CheckedEmpty()
 				sc.Note("No container runtime installed")
 				sc.SetHeadline("not installed")
 				return
@@ -422,12 +424,14 @@ func containersStep() *engine.Step {
 		},
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if sc.Config.SkipDocker {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (skip_docker = true)")
 				sc.SetHeadline("skipped")
 				return
 			}
 			filter := sc.Config.EffectiveContainerFilter()
 			if filter == "" {
+				sc.CheckedEmpty()
 				sc.Note("No container_filter configured")
 				sc.SetHeadline("not configured")
 				return

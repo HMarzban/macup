@@ -326,6 +326,7 @@ func jvmEcosystemSteps(brew *BrewEnv) []*engine.Step {
 				dir := sdkmanDir()
 				initSh := filepath.Join(dir, "bin", "sdkman-init.sh")
 				if !isSafeSDKManInstall(dir) {
+					sc.CheckedEmpty()
 					sc.Note("SDKMAN! init script or directory tree not found or unsafe")
 					sc.SetHeadline("not installed")
 					return
@@ -471,6 +472,7 @@ func jvmEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				cmdBin, resolvedPath, ok := resolveSafeToolCmd(sc.Runner, "cs", "Library/Application Support/Coursier/bin/cs", ".local/share/coursier/bin/cs")
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note("Coursier (cs) not found")
 					sc.SetHeadline("not installed")
 					return

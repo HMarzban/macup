@@ -57,7 +57,7 @@ func stepScan(st state.StepRecord) state.SourceStatus {
 			return failed("run was interrupted")
 		case strings.HasPrefix(st.Summary, "skipped (") && strings.HasSuffix(st.Summary, " failed)"):
 			return failed(st.Summary)
-		case st.PendingUpdates == 0 && len(st.Changes) == 0:
+		case st.Scan == nil && st.PendingUpdates == 0 && len(st.Changes) == 0:
 			return notChecked
 		}
 	}

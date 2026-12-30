@@ -144,6 +144,7 @@ func systemsLangEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				cmdBin, resolvedPath, ok := resolveSafeToolCmd(sc.Runner, "juliaup", ".juliaup/bin/juliaup")
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note("Juliaup not found")
 					sc.SetHeadline("not installed")
 					return
@@ -216,6 +217,7 @@ func systemsLangEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				cmdBin, _, ok := resolveSafeToolCmd(sc.Runner, "opam")
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note("OPAM not found")
 					sc.SetHeadline("not installed")
 					return
@@ -278,6 +280,7 @@ func systemsLangEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				cmdBin, resolvedPath, ok := resolveSafeToolCmd(sc.Runner, "elan", ".elan/bin/elan")
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note("Elan not found")
 					sc.SetHeadline("not installed")
 					return

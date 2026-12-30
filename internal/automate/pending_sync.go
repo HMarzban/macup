@@ -109,8 +109,8 @@ func DisabledSources(cfg *config.Config) []string {
 		return nil
 	}
 	var out []string
-	for _, id := range cfg.DisableSteps {
-		switch id = strings.ToLower(strings.TrimSpace(id)); id {
+	off := func(id string) {
+		switch id {
 		case "brew-upgrade":
 			out = append(out, state.SourceHomebrew, state.SourceHomebrewSecurity, state.SourceHomebrewDeprecated)
 		case "macos-updates":
@@ -119,17 +119,16 @@ func DisabledSources(cfg *config.Config) []string {
 			out = append(out, triage.SourceForStep(id))
 		}
 	}
+	for _, id := range cfg.DisableSteps {
+		off(strings.ToLower(strings.TrimSpace(id)))
+	}
+	for _, id := range config.SwitchedStepIDs {
+		if cfg.StepOff(id) && !cfg.IsStepDisabled(id) {
+			off(id)
+		}
+	}
 	if !cfg.CheckSecurityAdvisories {
 		out = append(out, state.SourceHomebrewSecurity, state.SourceMacOSSecurity)
-	}
-	if !cfg.ReportMacOS {
-		out = append(out, state.SourceMacOS, state.SourceMacOSSecurity)
-	}
-	if !cfg.AuditUnmanagedApps {
-		out = append(out, state.SourceApps)
-	}
-	if !cfg.UpdateMAS {
-		out = append(out, state.SourceMAS)
 	}
 	return out
 }

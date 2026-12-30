@@ -627,6 +627,49 @@ func (c *Config) IsStepDisabled(id string) bool {
 	return false
 }
 
+// SwitchedStepIDs lists the steps a config switch can turn off.
+var SwitchedStepIDs = []string{
+	"rust", "uv", "pipx", "bun", "go-tools", "shell-plugins", "editor-extensions",
+	"macos-updates", "mas", "apps-audit", "docker", "containers", "macports",
+}
+
+// StepOff reports that the config turns this step off, through disable_steps or
+// the step's own switch. The step registry and the cached status both ask it.
+func (c *Config) StepOff(id string) bool {
+	if c.IsStepDisabled(id) {
+		return true
+	}
+	switch id {
+	case "rust":
+		return !c.UpdateRust
+	case "uv":
+		return !c.UpdateUVTools
+	case "pipx":
+		return !c.UpdatePipx
+	case "bun":
+		return !c.UpdateBun
+	case "go-tools":
+		return !c.UpdateGoTools
+	case "shell-plugins":
+		return !c.UpdateOMZ
+	case "editor-extensions":
+		return !c.UpdateEditorExtensions
+	case "macos-updates":
+		return !c.ReportMacOS
+	case "mas":
+		return !c.UpdateMAS
+	case "apps-audit":
+		return !c.AuditUnmanagedApps
+	case "docker":
+		return c.SkipDocker || c.IsStepDisabled("orbstack")
+	case "containers":
+		return c.SkipDocker || c.IsStepDisabled("supabase-containers")
+	case "macports":
+		return !c.UpdateMacPorts
+	}
+	return false
+}
+
 func (c *Config) IsIgnored(list []string, name string) bool {
 	for _, item := range list {
 		if strings.EqualFold(strings.TrimSpace(item), name) {

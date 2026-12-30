@@ -11,6 +11,10 @@ func (sc *StepContext) SetScan(s state.SourceStatus) {
 	sc.mu.Unlock()
 }
 
+// CheckedEmpty marks a skip that still answers the question: the tool is turned
+// off or gone, so nothing is pending and older findings can be dropped.
+func (sc *StepContext) CheckedEmpty() { sc.SetScan(state.SourceStatus{State: state.SourceOK}) }
+
 // SetAdvisory records whether this step's security lookup completed.
 func (sc *StepContext) SetAdvisory(s state.SourceStatus) {
 	sanitizeFields(&s.Reason)

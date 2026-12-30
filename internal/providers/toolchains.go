@@ -49,11 +49,13 @@ func rustStep() *engine.Step {
 		Autonomy:  engine.AutonomyIdleOnly,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateRust {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (update_rust = false)")
 				sc.SetHeadline("skipped")
 				return
 			}
 			if _, err := sc.Runner.LookPath("rustup"); err != nil {
+				sc.CheckedEmpty()
 				sc.Note("rustup not installed")
 				sc.SetHeadline("not installed")
 				return
@@ -189,11 +191,13 @@ func uvStep() *engine.Step {
 		Autonomy:        engine.AutonomyIdleOnly,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateUVTools {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (update_uv_tools = false)")
 				sc.SetHeadline("skipped")
 				return
 			}
 			if _, err := sc.Runner.LookPath("uv"); err != nil {
+				sc.CheckedEmpty()
 				sc.Note("uv not installed")
 				sc.SetHeadline("not installed")
 				return
@@ -305,11 +309,13 @@ func pipxStep() *engine.Step {
 		Autonomy:        engine.AutonomyIdleOnly,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdatePipx {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (update_pipx = false)")
 				sc.SetHeadline("skipped")
 				return
 			}
 			if _, err := sc.Runner.LookPath("pipx"); err != nil {
+				sc.CheckedEmpty()
 				sc.Note("pipx not installed")
 				sc.SetHeadline("not installed")
 				return

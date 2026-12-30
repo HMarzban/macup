@@ -222,6 +222,7 @@ func rubyAndDotnetEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				cmdBin, resolvedPath, ok := resolveSafeToolCmd(sc.Runner, "gem", rubyGemShimPaths(brew)...)
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note("User-managed gem binary not found")
 					sc.SetHeadline("not installed")
 					return
@@ -339,6 +340,7 @@ func rubyAndDotnetEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				cmdBin, _, ok := resolveSafeToolCmd(sc.Runner, "dotnet", ".dotnet/dotnet", "/usr/local/share/dotnet/dotnet")
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note(".NET CLI not found")
 					sc.SetHeadline("not installed")
 					return
@@ -414,6 +416,7 @@ func rubyAndDotnetEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				cmdBin, resolvedPath, ok := resolveSafeToolCmd(sc.Runner, "mix", versionManagerShimPaths("mix", false)...)
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note("Elixir mix not found")
 					sc.SetHeadline("not installed")
 					return

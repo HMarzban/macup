@@ -31,6 +31,7 @@ func runNVM(ctx context.Context, sc *engine.StepContext) {
 	nvmDir := sc.Config.NVMDir
 	nvmSh := filepath.Join(nvmDir, "nvm.sh")
 	if _, err := os.Stat(nvmSh); err != nil {
+		sc.CheckedEmpty()
 		sc.Note("nvm not found at " + nvmDir)
 		sc.SetHeadline("not installed")
 		return

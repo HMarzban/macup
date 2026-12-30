@@ -48,6 +48,7 @@ func brewNPMStep(brew *BrewEnv) *engine.Step {
 		Autonomy:  engine.AutonomyIdleOnly,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if _, err := os.Stat(brew.NPM); err != nil {
+				sc.CheckedEmpty()
 				sc.Note("Homebrew npm not installed")
 				sc.SetHeadline("not installed")
 				return
@@ -334,6 +335,7 @@ func claudeStep(brew *BrewEnv) *engine.Step {
 				return
 			}
 
+			sc.CheckedEmpty()
 			sc.Note("Claude Code not installed")
 			sc.SetHeadline("not installed")
 		},
@@ -376,6 +378,7 @@ func supabaseCLIStep(brew *BrewEnv) *engine.Step {
 		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if _, err := sc.Runner.LookPath("supabase"); err != nil {
+				sc.CheckedEmpty()
 				sc.Note("Supabase CLI not installed (brew install supabase/tap/supabase)")
 				sc.SetHeadline("not installed")
 				return

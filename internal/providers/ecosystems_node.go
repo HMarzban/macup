@@ -300,6 +300,7 @@ func npmGlobalStep(brew *BrewEnv) *engine.Step {
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			targets := npmGlobalTargets(sc.Runner, sc.Config, brew)
 			if len(targets) == 0 {
+				sc.CheckedEmpty()
 				sc.Note("npm not installed in user space")
 				sc.SetHeadline("not installed")
 				return
@@ -484,6 +485,7 @@ func fnmStep() *engine.Step {
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			fnmBin, ok := resolveUserToolBin(sc.Runner, "fnm", fnmHomeRelPaths...)
 			if !ok {
+				sc.CheckedEmpty()
 				sc.Note("fnm not installed")
 				sc.SetHeadline("not installed")
 				return
@@ -740,6 +742,7 @@ func voltaStep() *engine.Step {
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			voltaBin, ok := resolveUserToolBin(sc.Runner, "volta", ".volta/bin/volta")
 			if !ok {
+				sc.CheckedEmpty()
 				sc.Note("volta not installed")
 				sc.SetHeadline("not installed")
 				return

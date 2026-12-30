@@ -188,6 +188,7 @@ func shellPluginsStep() *engine.Step {
 		Autonomy:        engine.AutonomyIdleOnly,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateOMZ {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (update_omz = false)")
 				sc.SetHeadline("skipped")
 				return
@@ -293,6 +294,7 @@ func shellPluginsStep() *engine.Step {
 			}
 
 			if !foundAny {
+				sc.CheckedEmpty()
 				sc.Note("No shell plugin manager detected")
 				sc.SetHeadline("not installed")
 				return
@@ -340,12 +342,14 @@ func tmuxPluginsStep() *engine.Step {
 		},
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !hasUsableGit(sc.Runner) {
+				sc.CheckedEmpty()
 				sc.Note("git not available; skipping tmux plugins")
 				sc.SetHeadline("git not available")
 				return
 			}
 			repos := discoverTmuxPluginRepos()
 			if len(repos) == 0 {
+				sc.CheckedEmpty()
 				sc.Note("No tmux TPM plugin repos found")
 				sc.SetHeadline("none installed")
 				return
@@ -453,6 +457,7 @@ func editorExtensionsStep() *engine.Step {
 		WaitForAnyOutdatedCask: true,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateEditorExtensions {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (update_editor_extensions = false)")
 				sc.SetHeadline("skipped")
 				return
@@ -471,6 +476,7 @@ func editorExtensionsStep() *engine.Step {
 				}
 			}
 			if len(active) == 0 {
+				sc.CheckedEmpty()
 				sc.Note("No VS Code-family editor CLIs found")
 				sc.SetHeadline("none detected")
 				return
@@ -732,6 +738,7 @@ func vimPlugStep() *engine.Step {
 			hasNvim := hasNvimVimPlug(sc.Runner)
 			hasVim := hasVimVimPlug(sc.Runner, home)
 			if !hasNvim && !hasVim {
+				sc.CheckedEmpty()
 				sc.Note("vim-plug not detected")
 				sc.SetHeadline("not installed")
 				return

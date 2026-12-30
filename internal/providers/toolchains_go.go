@@ -34,6 +34,7 @@ func bunStep(brew *BrewEnv) *engine.Step {
 		Autonomy:        engine.AutonomyIdleOnly,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateBun {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (update_bun = false)")
 				sc.SetHeadline("skipped")
 				return
@@ -45,6 +46,7 @@ func bunStep(brew *BrewEnv) *engine.Step {
 			}
 			bunPath, ok := resolveUserToolBin(sc.Runner, "bun", fallbacks...)
 			if !ok {
+				sc.CheckedEmpty()
 				sc.Note("bun not installed")
 				sc.SetHeadline("not installed")
 				return
@@ -376,12 +378,14 @@ func goToolsStep() *engine.Step {
 		Autonomy:        engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateGoTools {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (update_go_tools = false)")
 				sc.SetHeadline("skipped")
 				return
 			}
 			goBin, ok := resolveUserToolBin(sc.Runner, "go", "/usr/local/go/bin/go")
 			if !ok {
+				sc.CheckedEmpty()
 				sc.Note("go not installed")
 				sc.SetHeadline("not installed")
 				return
@@ -389,6 +393,7 @@ func goToolsStep() *engine.Step {
 			goEnv := resolveGoEnvFast(ctx, sc.Runner)
 			gobin := goEnv.gobin
 			if gobin == "" {
+				sc.CheckedEmpty()
 				sc.Note("No GOBIN/GOPATH configured")
 				sc.SetHeadline("no GOBIN")
 				return
@@ -399,6 +404,7 @@ func goToolsStep() *engine.Step {
 			// Dynamically discover EVERY Go module binary in $GOBIN via pure-Go debug/buildinfo (0 forks!).
 			tools, localBuilds, err := discoverGoBinaries(gobin, sc.Config)
 			if err != nil {
+				sc.CheckedEmpty()
 				sc.Note("No Go binaries in " + state.ShortPath(gobin))
 				sc.SetHeadline("no Go tools")
 				return
@@ -424,6 +430,7 @@ func goToolsStep() *engine.Step {
 					plural(len(names), "local Go build", "local Go builds"), strings.Join(names, ", ")))
 			}
 			if len(tools) == 0 {
+				sc.CheckedEmpty()
 				sc.Note("No versioned Go CLI tools in " + state.ShortPath(gobin))
 				sc.SetHeadline("no Go tools")
 				return
