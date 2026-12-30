@@ -1,0 +1,1427 @@
+{
+  "findings": [
+    {
+      "formula": "curl",
+      "version": "8.3.0",
+      "tag": "8.3.0",
+      "repo_url": "https://github.com/curl/curl",
+      "vulnerabilities": [
+        {
+          "id": "CURL-CVE-2023-38545",
+          "severity": "HIGH",
+          "summary": "SOCKS5 heap buffer overflow",
+          "aliases": [
+            "CVE-2023-38545"
+          ],
+          "fixed_versions": [
+            "8.4.0",
+            "fb4415d8aee6c1045be932a34fe6107c2f5ed147"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2023-38546",
+          "severity": "LOW",
+          "summary": "cookie injection with none file",
+          "aliases": [
+            "CVE-2023-38546"
+          ],
+          "fixed_versions": [
+            "8.4.0",
+            "61275672b46d9abb3285740467b882e22ed75da8"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2023-46218",
+          "severity": "MEDIUM",
+          "summary": "cookie mixed case PSL bypass",
+          "aliases": [
+            "CVE-2023-46218"
+          ],
+          "fixed_versions": [
+            "8.5.0",
+            "2b0994c29a721c91c572cff7808c572a24d251eb"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2023-46219",
+          "severity": "LOW",
+          "summary": "HSTS long filename clears contents",
+          "aliases": [
+            "CVE-2023-46219"
+          ],
+          "fixed_versions": [
+            "8.5.0",
+            "73b65e94f3531179de45c6f3c836a610e3d0a846"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2024-11053",
+          "severity": "LOW",
+          "summary": "netrc and redirect credential leak",
+          "aliases": [
+            "CVE-2024-11053"
+          ],
+          "fixed_versions": [
+            "8.11.1",
+            "e9b9bbac22c26cf67316fa8e6c6b9e831af31949"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2024-2004",
+          "severity": "LOW",
+          "summary": "Usage of disabled protocol",
+          "aliases": [
+            "CVE-2024-2004"
+          ],
+          "fixed_versions": [
+            "8.7.0",
+            "17d302e56221f5040092db77d4f85086e8a20e0e"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2024-2398",
+          "severity": "MEDIUM",
+          "summary": "HTTP/2 push headers memory-leak",
+          "aliases": [
+            "CVE-2024-2398"
+          ],
+          "fixed_versions": [
+            "8.7.0",
+            "deca8039991886a559b67bcd6701db800a5cf764"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2024-7264",
+          "severity": "LOW",
+          "summary": "ASN.1 date parser overread",
+          "aliases": [
+            "CVE-2024-7264"
+          ],
+          "fixed_versions": [
+            "8.9.1",
+            "27959ecce75cdb2809c0bdb3286e60e08fadb519"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2024-8096",
+          "severity": "MEDIUM",
+          "summary": "OCSP stapling bypass with GnuTLS",
+          "aliases": [
+            "CVE-2024-8096"
+          ],
+          "fixed_versions": [
+            "8.10.0",
+            "aeb1a281cab13c7ba791cb104e556b20e713941f"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2024-9681",
+          "severity": "LOW",
+          "summary": "HSTS subdomain overwrites parent cache entry",
+          "aliases": [
+            "CVE-2024-9681"
+          ],
+          "fixed_versions": [
+            "8.11.0",
+            "a94973805df96269bf3f3bf0a20ccb9887313316"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2025-0167",
+          "severity": "LOW",
+          "summary": "netrc and default credential leak",
+          "aliases": [
+            "CVE-2025-0167"
+          ],
+          "fixed_versions": [
+            "8.12.0",
+            "0e120c5b925e8ca75d5319e319e5ce4b8080d8eb"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2025-0725",
+          "severity": "LOW",
+          "summary": "gzip integer overflow",
+          "aliases": [
+            "CVE-2025-0725"
+          ],
+          "fixed_versions": [
+            "8.12.0",
+            "76f83f0db23846e254d940ec7fe141010077eb88"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2025-10966",
+          "severity": "LOW",
+          "summary": "missing SFTP host verification with wolfSSH",
+          "aliases": [
+            "CVE-2025-10966"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.17.0",
+            "b011e3fcfb06d6c0278595ee2ee297036fbe9793"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2025-14017",
+          "severity": "MEDIUM",
+          "summary": "broken TLS options for threaded LDAPS",
+          "aliases": [
+            "CVE-2025-14017"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.18.0",
+            "39d1976b7f709a516e3243338ebc0443bdd8d56d"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2025-14524",
+          "severity": "LOW",
+          "summary": "bearer token leak on cross-protocol redirect",
+          "aliases": [
+            "CVE-2025-14524"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.18.0",
+            "1a822275d333dc6da6043497160fd04c8fa48640"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2025-14819",
+          "severity": "LOW",
+          "summary": "OpenSSL partial chain store policy bypass",
+          "aliases": [
+            "CVE-2025-14819"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.18.0",
+            "cd046f6c93b39d673a58c18648d8906e954c4f5d"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2025-15079",
+          "severity": "LOW",
+          "summary": "libssh global known_hosts override",
+          "aliases": [
+            "CVE-2025-15079"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.18.0",
+            "adca486c125d9a6d9565b9607a19dce803a8b479"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2025-15224",
+          "severity": "LOW",
+          "summary": "libssh key passphrase bypass without agent set",
+          "aliases": [
+            "CVE-2025-15224"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.18.0",
+            "16d5f2a5660c61cc27bd5f1c7f512391d1c927aa"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-10536",
+          "severity": "LOW",
+          "summary": "HTTP/2 stream-dependency tree UAF",
+          "aliases": [
+            "CVE-2026-10536"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.1",
+            "8.21.0",
+            "bfbff7852f050232edd3e5ca5c6bf2021c340f5a"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-107928",
+          "severity": "LOW",
+          "summary": "info leak uploading over WebSockets with GnuTLS",
+          "aliases": [
+            "CVE-2026-107928"
+          ],
+          "fixed_versions": [
+            "8.14.3",
+            "8.16.2",
+            "8.20.2",
+            "8.23.0",
+            "64fb3e7a7b116f690966054f281624152d4a7651"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-111482",
+          "severity": "LOW",
+          "summary": "libssh2 known hosts prefix match",
+          "aliases": [
+            "CVE-2026-111482"
+          ],
+          "fixed_versions": [
+            "8.14.4",
+            "8.16.3",
+            "8.20.3",
+            "8.24.0",
+            "a978dfa5e3acfa6c0c56fac3b8899b354b15b00f"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-111951",
+          "severity": "LOW",
+          "summary": "curl -OJ truncate without filename",
+          "aliases": [
+            "CVE-2026-111951"
+          ],
+          "fixed_versions": [
+            "8.14.4",
+            "8.16.3",
+            "8.20.3",
+            "8.24.0",
+            "631ed306872956f86617df9b5664614e8a2dee54"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-115528",
+          "severity": "MEDIUM",
+          "summary": "wolfSSL TLS connect without cert",
+          "aliases": [
+            "CVE-2026-115528"
+          ],
+          "fixed_versions": [
+            "8.14.4",
+            "8.16.3",
+            "8.20.3",
+            "8.24.0",
+            "51336038bf06d25c09f18aa8a55307fc78252d81"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-11856",
+          "severity": "MEDIUM",
+          "summary": "cross-origin Digest auth state leak",
+          "aliases": [
+            "CVE-2026-11856"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.1",
+            "8.21.0",
+            "5c6b4880357ab3e72967c1c45cae0f96ffabc535"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-12064",
+          "severity": "LOW",
+          "summary": "proto-default skips SSH verification",
+          "aliases": [
+            "CVE-2026-12064"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.1",
+            "8.21.0",
+            "ab3bb8cd8be8f9d4acb97da0418abc279182041e"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-124332",
+          "severity": "LOW",
+          "summary": "Schannel user-specified TLS 1.3 is ignored in old Windows",
+          "aliases": [
+            "CVE-2026-124332"
+          ],
+          "fixed_versions": [
+            "8.14.4",
+            "8.16.3",
+            "8.20.3",
+            "8.24.0",
+            "bd4b600b0ce6124805ce2cfb2a7396326e0dc694"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-124334",
+          "severity": "LOW",
+          "summary": "SCP upload failure ignored",
+          "aliases": [
+            "CVE-2026-124334"
+          ],
+          "fixed_versions": [
+            "8.14.4",
+            "8.16.3",
+            "8.20.3",
+            "8.24.0",
+            "4b25afa16e1e3708bcacb2cd343eb3d5c434be22"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-125700",
+          "severity": "LOW",
+          "summary": "borrowed header list duphandle UAF",
+          "aliases": [
+            "CVE-2026-125700"
+          ],
+          "fixed_versions": [
+            "8.14.4",
+            "8.16.3",
+            "8.20.3",
+            "8.24.0",
+            "f26b3ac90bb343fe426cab40ed775dd661248502"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-13608",
+          "severity": "LOW",
+          "summary": "OpenLDAP SASL authentication bypass",
+          "aliases": [
+            "CVE-2026-13608"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.1",
+            "8.22.0",
+            "ea71c3b6b60e563651ea8596a975aef0c8199519"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-18924",
+          "severity": "LOW",
+          "summary": "HTTP/2 server push UAF",
+          "aliases": [
+            "CVE-2026-18924"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.1",
+            "8.22.0",
+            "90325ff0444cbdff368bda5d26d6405a0bb6ee43"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-1965",
+          "severity": "MEDIUM",
+          "summary": "bad reuse of HTTP Negotiate connection",
+          "aliases": [
+            "CVE-2026-1965"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.19.0",
+            "f1a39f221d57354990e3eeeddc3404aede2aff70"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-19931",
+          "severity": "MEDIUM",
+          "summary": "Negotiate ambient user conn reuse",
+          "aliases": [
+            "CVE-2026-19931"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.1",
+            "8.22.0",
+            "7103a93b05bc69ea98ed9d05d02fa9eeba533f2f"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-3783",
+          "severity": "MEDIUM",
+          "summary": "token leak with redirect and netrc",
+          "aliases": [
+            "CVE-2026-3783"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.19.0",
+            "e3d7401a32a46516c9e5ee877e613e62ed35bddc"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-3784",
+          "severity": "LOW",
+          "summary": "wrong proxy connection reuse with credentials",
+          "aliases": [
+            "CVE-2026-3784"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.19.0",
+            "5f13a7645e565c5c1a06f3ef86e97afb856fb364"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-4873",
+          "severity": "LOW",
+          "summary": "connection reuse ignores TLS requirement",
+          "aliases": [
+            "CVE-2026-4873"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.0",
+            "507e7be573b0a76fca597b75ff7cb27a66e7d865"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-5545",
+          "severity": "MEDIUM",
+          "summary": "wrong reuse of HTTP Negotiate connection",
+          "aliases": [
+            "CVE-2026-5545"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.0",
+            "33e43985b8f3b9e66691d06e70be0395849856cd"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-5773",
+          "severity": "LOW",
+          "summary": "wrong reuse of SMB connection",
+          "aliases": [
+            "CVE-2026-5773"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.0",
+            "74a169575d6412dc0ff532acdf94de35a6c2a571"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-6253",
+          "severity": "MEDIUM",
+          "summary": "proxy credentials leak over redirect-to proxy",
+          "aliases": [
+            "CVE-2026-6253"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.0",
+            "188c2f166a20fa97c2325b2da7d0e5cecc13725f"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-6276",
+          "severity": "LOW",
+          "summary": "stale custom cookie host causes cookie leak",
+          "aliases": [
+            "CVE-2026-6276"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.0",
+            "3a19987a87f393d9394fe5acc7643f6c263c92db"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-6429",
+          "severity": "MEDIUM",
+          "summary": "netrc credential leak with reused proxy connection",
+          "aliases": [
+            "CVE-2026-6429"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.0",
+            "b4024bf808bd558026fdc6096e8457f199ace306"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-7168",
+          "severity": "MEDIUM",
+          "summary": "cross-proxy Digest auth state leak",
+          "aliases": [
+            "CVE-2026-7168"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.0",
+            "c1cfdf59acbaf9504c4578d4cf56cdd7c8594507"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-80230",
+          "severity": "LOW",
+          "summary": "OpenSSL pinning bypass",
+          "aliases": [
+            "CVE-2026-80230"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.1",
+            "8.22.0",
+            "5267ed859d545534d0c21675a2b70af5a3b6e3ef"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-80231",
+          "severity": "LOW",
+          "summary": "native CA store conn reuse",
+          "aliases": [
+            "CVE-2026-80231"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.1",
+            "8.22.0",
+            "7be1e70cb6bcd83e130ecfe8cb91b6a7dcdeff42"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-82209",
+          "severity": "LOW",
+          "summary": "domain-scoped PSL domain cookie",
+          "aliases": [
+            "CVE-2026-82209"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.1",
+            "8.22.0",
+            "95c1e8915dce64606bd753fd47fc0bd236e31cd6"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-8286",
+          "severity": "LOW",
+          "summary": "wrong STARTTLS connection reuse",
+          "aliases": [
+            "CVE-2026-8286"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.1",
+            "8.21.0",
+            "a86efdd7ca5433de9231e650f18247de8319ad16"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-8458",
+          "severity": "LOW",
+          "summary": "wrong reuse for different services",
+          "aliases": [
+            "CVE-2026-8458"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.1",
+            "8.21.0",
+            "5e99b73cf441d9c369768b9cd48b5389b9a2503d"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-86409",
+          "severity": "LOW",
+          "summary": "stale SigV4 headers sent unintended",
+          "aliases": [
+            "CVE-2026-86409"
+          ],
+          "fixed_versions": [
+            "8.14.3",
+            "8.16.2",
+            "8.20.2",
+            "8.22.0",
+            "c3c70440e8d9938c0bb732595751e8aebc614f24"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-86410",
+          "severity": "LOW",
+          "summary": "redirect to SFTP or SCP bypasses host verification",
+          "aliases": [
+            "CVE-2026-86410"
+          ],
+          "fixed_versions": [
+            "8.14.3",
+            "8.16.2",
+            "8.20.2",
+            "8.23.0",
+            "6ae9befb2fb6bdfdb5fc11fdf76bbe519fe1f52c"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-86414",
+          "severity": "LOW",
+          "summary": "leaking host credentials to HTTP proxy",
+          "aliases": [
+            "CVE-2026-86414"
+          ],
+          "fixed_versions": [
+            "8.14.3",
+            "8.16.2",
+            "8.20.2",
+            "8.23.0",
+            "2956af6c7451029fb12c12f8166dff211f930d52"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-87863",
+          "severity": "LOW",
+          "summary": "HSTS response erases persisted entries",
+          "aliases": [
+            "CVE-2026-87863"
+          ],
+          "fixed_versions": [
+            "8.14.3",
+            "8.16.2",
+            "8.20.2",
+            "8.23.0",
+            "08d50a791b3197a3d0a4fc2f778e243f5501c67e"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-87864",
+          "severity": "LOW",
+          "summary": "IMAP APPEND plus CRLF conversion command injection",
+          "aliases": [
+            "CVE-2026-87864"
+          ],
+          "fixed_versions": [
+            "8.14.3",
+            "8.16.2",
+            "8.20.2",
+            "8.22.0",
+            "3b547de301342b347fb3c6ea6ae7979070793a66"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-87865",
+          "severity": "LOW",
+          "summary": "knownhost callback mismatches key as missing",
+          "aliases": [
+            "CVE-2026-87865"
+          ],
+          "fixed_versions": [
+            "8.14.3",
+            "8.16.2",
+            "8.20.2",
+            "8.23.0",
+            "323c184b6bdf5b1988a10c0a61560666e1588149"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-87866",
+          "severity": "LOW",
+          "summary": "wolfSSL public-key pinning bypass",
+          "aliases": [
+            "CVE-2026-87866"
+          ],
+          "fixed_versions": [
+            "8.14.3",
+            "8.16.2",
+            "8.20.2",
+            "8.23.0",
+            "ed131747c1a3dc7f816d26724c44537ac8acba44"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-8924",
+          "severity": "LOW",
+          "summary": "trailing dot domain super cookie",
+          "aliases": [
+            "CVE-2026-8924"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.1",
+            "8.21.0",
+            "51beed175dbfc37da3113f6acce60c630c070ce8"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-8927",
+          "severity": "MEDIUM",
+          "summary": "env-set cross-proxy Digest auth state leak",
+          "aliases": [
+            "CVE-2026-8927"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.1",
+            "8.21.0",
+            "5c225384b8d52c67ce8259c6e4203bc57aacb567"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-8932",
+          "severity": "LOW",
+          "summary": "incomplete mTLS config matching in conn reuse",
+          "aliases": [
+            "CVE-2026-8932"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.1",
+            "8.21.0",
+            "7541ae569d82fb308a5e2d94916027da4fa3ba3e"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-92388",
+          "severity": "LOW",
+          "summary": "FTP wildcard write callback mixup",
+          "aliases": [
+            "CVE-2026-92388"
+          ],
+          "fixed_versions": [
+            "8.14.3",
+            "8.16.2",
+            "8.20.2",
+            "8.23.0",
+            "ba8f8a7f27a5c5e19e4ef212b90b35a93559163e"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-92389",
+          "severity": "LOW",
+          "summary": "TFTP direction confusion",
+          "aliases": [
+            "CVE-2026-92389"
+          ],
+          "fixed_versions": [
+            "8.14.3",
+            "8.16.2",
+            "8.20.2",
+            "8.23.0",
+            "63dd390fab905a239a97e2700532929343ebc4e9"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-92390",
+          "severity": "LOW",
+          "summary": "-J no-clobber guarantee bypassed with 103 early hints",
+          "aliases": [
+            "CVE-2026-92390"
+          ],
+          "fixed_versions": [
+            "8.14.3",
+            "8.16.2",
+            "8.20.2",
+            "8.23.0",
+            "c24a69d8cd368de4e25e3540bf0b7b000a31d5a7"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-92391",
+          "severity": "LOW",
+          "summary": "curl_mime_free stack overflow by recursion",
+          "aliases": [
+            "CVE-2026-92391"
+          ],
+          "fixed_versions": [
+            "8.14.3",
+            "8.16.2",
+            "8.20.2",
+            "8.23.0",
+            "d7546809d5bd548b69ec49fca26565c8f6f0d344"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-94266",
+          "severity": "LOW",
+          "summary": "password leak in CURLINFO_EFFECTIVE_URL",
+          "aliases": [
+            "CVE-2026-94266"
+          ],
+          "fixed_versions": [
+            "8.14.3",
+            "8.16.2",
+            "8.20.2",
+            "8.23.0",
+            "7a6bd027d0de2b6857472d35da090ef60cc29f19"
+          ]
+        },
+        {
+          "id": "CURL-CVE-2026-9547",
+          "severity": "LOW",
+          "summary": "SSH improper host validation",
+          "aliases": [
+            "CVE-2026-9547"
+          ],
+          "fixed_versions": [
+            "8.14.2",
+            "8.16.1",
+            "8.20.1",
+            "8.21.0",
+            "0b8dbbc63c98777e4584cb9fbd71df3464008ad1"
+          ]
+        },
+        {
+          "id": "CVE-2023-38545",
+          "severity": "HIGH",
+          "summary": null,
+          "aliases": [
+            "CURL-CVE-2023-38545"
+          ],
+          "fixed_versions": [
+            "172e54cda18412da73fd8eb4e444e8a5b371ca59"
+          ]
+        },
+        {
+          "id": "CVE-2023-38546",
+          "severity": "UNKNOWN",
+          "summary": null,
+          "aliases": [
+            "CURL-CVE-2023-38546"
+          ],
+          "fixed_versions": [
+            "172e54cda18412da73fd8eb4e444e8a5b371ca59"
+          ]
+        },
+        {
+          "id": "CVE-2023-46218",
+          "severity": "MEDIUM",
+          "summary": null,
+          "aliases": [
+            "CURL-CVE-2023-46218"
+          ],
+          "fixed_versions": []
+        },
+        {
+          "id": "CVE-2023-46219",
+          "severity": "MEDIUM",
+          "summary": null,
+          "aliases": [
+            "CURL-CVE-2023-46219"
+          ],
+          "fixed_versions": [
+            "7161cb17c01dcff1dc5bf89a18437d9d729f1ecd"
+          ]
+        },
+        {
+          "id": "CVE-2024-11053",
+          "severity": "LOW",
+          "summary": "netrc and redirect credential leak",
+          "aliases": [
+            "CURL-CVE-2024-11053"
+          ],
+          "fixed_versions": [
+            "75a2079d5c28debb2eaa848ca9430f1fe0d7844c"
+          ]
+        },
+        {
+          "id": "CVE-2024-2004",
+          "severity": "LOW",
+          "summary": "Usage of disabled protocol",
+          "aliases": [
+            "CURL-CVE-2024-2004"
+          ],
+          "fixed_versions": [
+            "72cf468d459d29e5366e416c014faaaf281dfa2d"
+          ]
+        },
+        {
+          "id": "CVE-2024-2398",
+          "severity": "HIGH",
+          "summary": "HTTP/2 push headers memory-leak",
+          "aliases": [
+            "CURL-CVE-2024-2398"
+          ],
+          "fixed_versions": [
+            "72cf468d459d29e5366e416c014faaaf281dfa2d"
+          ]
+        },
+        {
+          "id": "CVE-2024-7264",
+          "severity": "MEDIUM",
+          "summary": "ASN.1 date parser overread",
+          "aliases": [
+            "CURL-CVE-2024-7264"
+          ],
+          "fixed_versions": [
+            "83bedbd730d62b83744cc26fa0433d3f6e2e4cd6",
+            "27959ecce75cdb2809c0bdb3286e60e08fadb519"
+          ]
+        },
+        {
+          "id": "CVE-2024-8096",
+          "severity": "MEDIUM",
+          "summary": "OCSP stapling bypass with GnuTLS",
+          "aliases": [
+            "CURL-CVE-2024-8096"
+          ],
+          "fixed_versions": [
+            "a3bd1dda12ec79cd63e0d81df4ec4b1fbbbcfa1b"
+          ]
+        },
+        {
+          "id": "CVE-2024-9681",
+          "severity": "MEDIUM",
+          "summary": "HSTS subdomain overwrites parent cache entry",
+          "aliases": [
+            "CURL-CVE-2024-9681"
+          ],
+          "fixed_versions": [
+            "b1ef0e1a01c0bb6ee5367bd9c186a603bde3615a"
+          ]
+        },
+        {
+          "id": "CVE-2025-0167",
+          "severity": "LOW",
+          "summary": "netrc and default credential leak",
+          "aliases": [
+            "CURL-CVE-2025-0167"
+          ],
+          "fixed_versions": [
+            "34cf9d54a46598c44938aa7598820484d7af7133"
+          ]
+        },
+        {
+          "id": "CVE-2025-0725",
+          "severity": "HIGH",
+          "summary": "gzip integer overflow",
+          "aliases": [
+            "CURL-CVE-2025-0725"
+          ],
+          "fixed_versions": [
+            "34cf9d54a46598c44938aa7598820484d7af7133",
+            "76f83f0db23846e254d940ec7"
+          ]
+        },
+        {
+          "id": "CVE-2025-10966",
+          "severity": "MEDIUM",
+          "summary": "missing SFTP host verification with wolfSSH",
+          "aliases": [
+            "CURL-CVE-2025-10966"
+          ],
+          "fixed_versions": [
+            "400fffa90f30c7a2dc762fa33009d24851bd2016",
+            "b011e3fcfb06d6c0278595ee2ee297036fbe9793"
+          ]
+        },
+        {
+          "id": "CVE-2025-14017",
+          "severity": "MEDIUM",
+          "summary": "broken TLS options for threaded LDAPS",
+          "aliases": [
+            "CURL-CVE-2025-14017"
+          ],
+          "fixed_versions": [
+            "2eebc58c4b8d68c98c8344381a9f6df4cca838fd",
+            "39d1976b7f709a516e3243338ebc0443bdd8d56d"
+          ]
+        },
+        {
+          "id": "CVE-2025-14524",
+          "severity": "MEDIUM",
+          "summary": "bearer token leak on cross-protocol redirect",
+          "aliases": [
+            "CURL-CVE-2025-14524"
+          ],
+          "fixed_versions": [
+            "2eebc58c4b8d68c98c8344381a9f6df4cca838fd",
+            "1a822275d333dc6da6043497160fd04c8fa48640"
+          ]
+        },
+        {
+          "id": "CVE-2025-14819",
+          "severity": "MEDIUM",
+          "summary": "OpenSSL partial chain store policy bypass",
+          "aliases": [
+            "CURL-CVE-2025-14819"
+          ],
+          "fixed_versions": [
+            "2eebc58c4b8d68c98c8344381a9f6df4cca838fd",
+            "cd046f6c93b39d673a58c18648d8906e954c4f5d"
+          ]
+        },
+        {
+          "id": "CVE-2025-15079",
+          "severity": "MEDIUM",
+          "summary": "libssh global known_hosts override",
+          "aliases": [
+            "CURL-CVE-2025-15079"
+          ],
+          "fixed_versions": [
+            "2eebc58c4b8d68c98c8344381a9f6df4cca838fd",
+            "adca486c125d9a6d9565b9607a19dce803a8b479"
+          ]
+        },
+        {
+          "id": "CVE-2025-15224",
+          "severity": "LOW",
+          "summary": "libssh key passphrase bypass without agent set",
+          "aliases": [
+            "CURL-CVE-2025-15224"
+          ],
+          "fixed_versions": [
+            "2eebc58c4b8d68c98c8344381a9f6df4cca838fd",
+            "16d5f2a5660c61cc27bd5f1c7f512391d1c927aa"
+          ]
+        },
+        {
+          "id": "CVE-2026-10536",
+          "severity": "CRITICAL",
+          "summary": "HTTP/2 stream-dependency tree UAF",
+          "aliases": [
+            "CURL-CVE-2026-10536"
+          ],
+          "fixed_versions": [
+            "68720b4837284335b2d63cb358f8f6ce65f5bc55",
+            "bfbff7852f050232edd3e5ca5c6bf2021c340f5a"
+          ]
+        },
+        {
+          "id": "CVE-2026-11856",
+          "severity": "CRITICAL",
+          "summary": "cross-origin Digest auth state leak",
+          "aliases": [
+            "CURL-CVE-2026-11856"
+          ],
+          "fixed_versions": [
+            "68720b4837284335b2d63cb358f8f6ce65f5bc55",
+            "5c6b4880357ab3e72967c1c45cae0f96ffabc535"
+          ]
+        },
+        {
+          "id": "CVE-2026-12064",
+          "severity": "HIGH",
+          "summary": "proto-default skips SSH verification",
+          "aliases": [
+            "CURL-CVE-2026-12064"
+          ],
+          "fixed_versions": [
+            "68720b4837284335b2d63cb358f8f6ce65f5bc55",
+            "ab3bb8cd8be8f9d4acb97da0418abc279182041e"
+          ]
+        },
+        {
+          "id": "CVE-2026-124332",
+          "severity": "HIGH",
+          "summary": "Schannel user-specified TLS 1.3 is ignored in old Windows",
+          "aliases": [
+            "CURL-CVE-2026-124332"
+          ],
+          "fixed_versions": []
+        },
+        {
+          "id": "CVE-2026-124334",
+          "severity": "HIGH",
+          "summary": "SCP upload failure ignored",
+          "aliases": [
+            "CURL-CVE-2026-124334"
+          ],
+          "fixed_versions": []
+        },
+        {
+          "id": "CVE-2026-125700",
+          "severity": "HIGH",
+          "summary": "borrowed header list duphandle UAF",
+          "aliases": [
+            "CURL-CVE-2026-125700"
+          ],
+          "fixed_versions": []
+        },
+        {
+          "id": "CVE-2026-13608",
+          "severity": "HIGH",
+          "summary": "OpenLDAP SASL authentication bypass",
+          "aliases": [
+            "CURL-CVE-2026-13608"
+          ],
+          "fixed_versions": [
+            "01346829096c61b372692f6dc43ffa778c6caccd",
+            "ea71c3b6b60e563651ea8596a975aef0c8199519"
+          ]
+        },
+        {
+          "id": "CVE-2026-18924",
+          "severity": "CRITICAL",
+          "summary": "HTTP/2 server push UAF",
+          "aliases": [
+            "CURL-CVE-2026-18924"
+          ],
+          "fixed_versions": [
+            "01346829096c61b372692f6dc43ffa778c6caccd",
+            "90325ff0444cbdff368bda5d26d6405a0bb6ee43"
+          ]
+        },
+        {
+          "id": "CVE-2026-1965",
+          "severity": "MEDIUM",
+          "summary": "bad reuse of HTTP Negotiate connection",
+          "aliases": [
+            "CURL-CVE-2026-1965"
+          ],
+          "fixed_versions": [
+            "8c908d2d0a6d32abdedda2c52e90bd56ec76c24d",
+            "f1a39f221d57354990e3eeeddc3404aede2aff70"
+          ]
+        },
+        {
+          "id": "CVE-2026-19931",
+          "severity": "CRITICAL",
+          "summary": "Negotiate ambient user conn reuse",
+          "aliases": [
+            "CURL-CVE-2026-19931"
+          ],
+          "fixed_versions": [
+            "01346829096c61b372692f6dc43ffa778c6caccd",
+            "7103a93b05bc69ea98ed9d05d02fa9eeba533f2f"
+          ]
+        },
+        {
+          "id": "CVE-2026-3783",
+          "severity": "MEDIUM",
+          "summary": "token leak with redirect and netrc",
+          "aliases": [
+            "CURL-CVE-2026-3783"
+          ],
+          "fixed_versions": [
+            "8c908d2d0a6d32abdedda2c52e90bd56ec76c24d",
+            "e3d7401a32a46516c9e5ee877e613e62ed35bddc"
+          ]
+        },
+        {
+          "id": "CVE-2026-3784",
+          "severity": "MEDIUM",
+          "summary": "wrong proxy connection reuse with credentials",
+          "aliases": [
+            "CURL-CVE-2026-3784"
+          ],
+          "fixed_versions": [
+            "2eebc58c4b8d68c98c8344381a9f6df4cca838fd",
+            "5f13a7645e565c5c1a06f3ef86e97afb856fb364"
+          ]
+        },
+        {
+          "id": "CVE-2026-4873",
+          "severity": "MEDIUM",
+          "summary": "connection reuse ignores TLS requirement",
+          "aliases": [
+            "CURL-CVE-2026-4873"
+          ],
+          "fixed_versions": [
+            "a05f34973e6c4bb629d018f7cb51487be1c904d8",
+            "507e7be573b0a76fca597b75ff7cb27a66e7d865"
+          ]
+        },
+        {
+          "id": "CVE-2026-5545",
+          "severity": "MEDIUM",
+          "summary": "wrong reuse of HTTP Negotiate connection",
+          "aliases": [
+            "CURL-CVE-2026-5545"
+          ],
+          "fixed_versions": [
+            "a05f34973e6c4bb629d018f7cb51487be1c904d8",
+            "33e43985b8f3b9e66691d06e70be0395849856cd"
+          ]
+        },
+        {
+          "id": "CVE-2026-5773",
+          "severity": "HIGH",
+          "summary": "wrong reuse of SMB connection",
+          "aliases": [
+            "CURL-CVE-2026-5773"
+          ],
+          "fixed_versions": [
+            "a05f34973e6c4bb629d018f7cb51487be1c904d8",
+            "74a169575d6412dc0ff532acdf94de35a6c2a571"
+          ]
+        },
+        {
+          "id": "CVE-2026-6253",
+          "severity": "MEDIUM",
+          "summary": "proxy credentials leak over redirect-to proxy",
+          "aliases": [
+            "CURL-CVE-2026-6253"
+          ],
+          "fixed_versions": [
+            "a05f34973e6c4bb629d018f7cb51487be1c904d8",
+            "188c2f166a20fa97c2325b2da7d0e5cecc13725f"
+          ]
+        },
+        {
+          "id": "CVE-2026-6276",
+          "severity": "HIGH",
+          "summary": "stale custom cookie host causes cookie leak",
+          "aliases": [
+            "CURL-CVE-2026-6276"
+          ],
+          "fixed_versions": [
+            "a05f34973e6c4bb629d018f7cb51487be1c904d8",
+            "3a19987a87f393d9394fe5acc7643f6c263c92db"
+          ]
+        },
+        {
+          "id": "CVE-2026-6429",
+          "severity": "MEDIUM",
+          "summary": "netrc credential leak with reused proxy connection",
+          "aliases": [
+            "CURL-CVE-2026-6429"
+          ],
+          "fixed_versions": [
+            "a05f34973e6c4bb629d018f7cb51487be1c904d8",
+            "b4024bf808bd558026fdc6096e8457f199ace306"
+          ]
+        },
+        {
+          "id": "CVE-2026-7168",
+          "severity": "MEDIUM",
+          "summary": "cross-proxy Digest auth state leak",
+          "aliases": [
+            "CURL-CVE-2026-7168"
+          ],
+          "fixed_versions": [
+            "a05f34973e6c4bb629d018f7cb51487be1c904d8",
+            "c1cfdf59acbaf9504c4578d4cf56cdd7c8594507"
+          ]
+        },
+        {
+          "id": "CVE-2026-80230",
+          "severity": "HIGH",
+          "summary": "OpenSSL pinning bypass",
+          "aliases": [
+            "CURL-CVE-2026-80230"
+          ],
+          "fixed_versions": [
+            "01346829096c61b372692f6dc43ffa778c6caccd",
+            "5267ed859d545534d0c21675a2b70af5a3b6e3ef"
+          ]
+        },
+        {
+          "id": "CVE-2026-80231",
+          "severity": "HIGH",
+          "summary": "native CA store conn reuse",
+          "aliases": [
+            "CURL-CVE-2026-80231"
+          ],
+          "fixed_versions": [
+            "01346829096c61b372692f6dc43ffa778c6caccd",
+            "7be1e70cb6bcd83e130ecfe8cb91b6a7dcdeff42"
+          ]
+        },
+        {
+          "id": "CVE-2026-82209",
+          "severity": "HIGH",
+          "summary": "domain-scoped PSL domain cookie",
+          "aliases": [
+            "CURL-CVE-2026-82209"
+          ],
+          "fixed_versions": [
+            "01346829096c61b372692f6dc43ffa778c6caccd",
+            "95c1e8915dce64606bd753fd47fc0bd236e31cd6"
+          ]
+        },
+        {
+          "id": "CVE-2026-8286",
+          "severity": "HIGH",
+          "summary": "wrong STARTTLS connection reuse",
+          "aliases": [
+            "CURL-CVE-2026-8286"
+          ],
+          "fixed_versions": [
+            "68720b4837284335b2d63cb358f8f6ce65f5bc55",
+            "a86efdd7ca5433de9231e650f18247de8319ad16"
+          ]
+        },
+        {
+          "id": "CVE-2026-8458",
+          "severity": "MEDIUM",
+          "summary": "wrong reuse for different services",
+          "aliases": [
+            "CURL-CVE-2026-8458"
+          ],
+          "fixed_versions": [
+            "a05f34973e6c4bb629d018f7cb51487be1c904d8",
+            "5e99b73cf441d9c369768b9cd48b5389b9a2503d"
+          ]
+        },
+        {
+          "id": "CVE-2026-8924",
+          "severity": "CRITICAL",
+          "summary": "trailing dot domain super cookie",
+          "aliases": [
+            "CURL-CVE-2026-8924"
+          ],
+          "fixed_versions": [
+            "68720b4837284335b2d63cb358f8f6ce65f5bc55",
+            "51beed175dbfc37da3113f6acce60c630c070ce8"
+          ]
+        },
+        {
+          "id": "CVE-2026-8927",
+          "severity": "CRITICAL",
+          "summary": "env-set cross-proxy Digest auth state leak",
+          "aliases": [
+            "CURL-CVE-2026-8927"
+          ],
+          "fixed_versions": [
+            "68720b4837284335b2d63cb358f8f6ce65f5bc55",
+            "5c225384b8d52c67ce8259c6e4203bc57aacb567"
+          ]
+        },
+        {
+          "id": "CVE-2026-8932",
+          "severity": "HIGH",
+          "summary": "incomplete mTLS config matching in conn reuse",
+          "aliases": [
+            "CURL-CVE-2026-8932"
+          ],
+          "fixed_versions": [
+            "68720b4837284335b2d63cb358f8f6ce65f5bc55",
+            "7541ae569d82fb308a5e2d94916027da4fa3ba3e"
+          ]
+        },
+        {
+          "id": "CVE-2026-9547",
+          "severity": "HIGH",
+          "summary": "SSH improper host validation",
+          "aliases": [
+            "CURL-CVE-2026-9547"
+          ],
+          "fixed_versions": [
+            "68720b4837284335b2d63cb358f8f6ce65f5bc55",
+            "0b8dbbc63c98777e4584cb9fbd71df3464008ad1"
+          ]
+        }
+      ],
+      "patched": []
+    }
+  ],
+  "skipped_formulae": [],
+  "checked": 1,
+  "complete": true,
+  "outdated_without_sbom": [],
+  "unscanned_formulae": {}
+}

@@ -329,8 +329,14 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 			brokenLinks := providers.FindBrokenCaskLinks(brew)
 			brokenDock := providers.FindBrokenDockApps("")
 			total := len(depF) + len(depC)
-			if total > 0 || len(brokenLinks) > 0 || len(brokenDock) > 0 {
+			unchecked := providers.BrewCatalogUnavailable(brew)
+			if unchecked || total > 0 || len(brokenLinks) > 0 || len(brokenDock) > 0 {
 				var parts []string
+				fix := "macup audit --deep"
+				if unchecked {
+					parts = append(parts, "deprecated/disabled packages not checked (no Homebrew package catalog)")
+					fix = "brew update"
+				}
 				if total > 0 {
 					var names []string
 					for _, f := range depF {
@@ -368,7 +374,7 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 					Name:   "Brew hygiene",
 					Status: state.StatusWarn,
 					Detail: strings.Join(parts, " · "),
-					Fix:    "macup audit --deep",
+					Fix:    fix,
 				}
 			}
 			return ui.DoctorCheck{

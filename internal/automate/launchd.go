@@ -165,6 +165,7 @@ var (
 		"XDG_DATA_HOME":          true,
 		"XDG_STATE_HOME":         true,
 		"XDG_CACHE_HOME":         true,
+		"HOMEBREW_CACHE":         true,
 		"NVM_DIR":                true,
 		"FNM_DIR":                true,
 		"VOLTA_HOME":             true,

@@ -46,7 +46,7 @@ func TestBrewVulnsExitCode1WithNoisyStderrAndTokenHygiene(t *testing.T) {
 			}
 			// Verify `--` precedes formula operands and tap/invalid tokens were stripped.
 			argsStr := strings.Join(spec.Args, " ")
-			if !strings.Contains(argsStr, "vulns --fix-available --json -- curl openssl@3") {
+			if !strings.Contains(argsStr, "vulns --json -- curl openssl@3") {
 				t.Errorf("unexpected args: %q", argsStr)
 			}
 			return runner.Result{
@@ -95,7 +95,7 @@ func TestBrewVulnsExitCode1WithNoisyStderrAndTokenHygiene(t *testing.T) {
 		{Name: "-evil-flag", InstalledVersions: []string{"1.0"}, CurrentVersion: "2.0"},
 	}
 
-	vulns, unavail := scanBrewFormulaVulns(context.Background(), stub, brew, outdated, cat, t.TempDir())
+	vulns, unavail := scanBrewFormulaVulns(context.Background(), stub, brew, outdated, cat, t.TempDir(), nil)
 	if unavail {
 		t.Fatalf("expected unavailable=false on valid rc=1 JSON")
 	}
@@ -124,7 +124,7 @@ func TestBrewVulnsExitCode0CleanAndMissingSubcommandSentinel(t *testing.T) {
 	}
 	brew := &BrewEnv{Bin: "/opt/homebrew/bin/brew"}
 	outdated := []BrewOutdatedFormula{{Name: "jq", InstalledVersions: []string{"1.7"}, CurrentVersion: "1.8"}}
-	vulns, unavail := scanBrewFormulaVulns(context.Background(), stub, brew, outdated, nil, "/")
+	vulns, unavail := scanBrewFormulaVulns(context.Background(), stub, brew, outdated, nil, "/", nil)
 	if unavail || len(vulns) != 0 {
 		t.Fatalf("expected clean scan, got vulns=%v unavail=%v", vulns, unavail)
 	}
@@ -138,8 +138,8 @@ func TestBrewVulnsExitCode0CleanAndMissingSubcommandSentinel(t *testing.T) {
 		},
 	}
 	brewOld := &BrewEnv{Bin: "/opt/homebrew/bin/brew"}
-	_, u1 := scanBrewFormulaVulns(context.Background(), stub2, brewOld, outdated, nil, "/")
-	_, u2 := scanBrewFormulaVulns(context.Background(), stub2, brewOld, outdated, nil, "/")
+	_, u1 := scanBrewFormulaVulns(context.Background(), stub2, brewOld, outdated, nil, "/", nil)
+	_, u2 := scanBrewFormulaVulns(context.Background(), stub2, brewOld, outdated, nil, "/", nil)
 	if !u1 || !u2 {
 		t.Fatalf("expected unavailable=true on missing subcommand")
 	}
@@ -165,8 +165,8 @@ func TestBrewVulnsRetainsHighestFixableAdvisories(t *testing.T) {
 	}{
 		{"critical after display limit", [][]brewVulnsItem{append(many, critical)}, 25, state.SeverityCritical, false},
 		{"critical in later row", [][]brewVulnsItem{{low}, {critical}}, 2, state.SeverityCritical, false},
-		{"low fix and unfixed critical", [][]brewVulnsItem{{low, {ID: critical.ID, Severity: critical.Severity}}}, 1, state.SeverityLow, true},
-		{"blank fix version", [][]brewVulnsItem{{{ID: critical.ID, Severity: critical.Severity, FixedVersions: []string{" "}}, low}}, 1, state.SeverityLow, true},
+		{"low fix and unfixed critical", [][]brewVulnsItem{{low, {ID: critical.ID, Severity: critical.Severity}}}, 2, state.SeverityLow, true},
+		{"blank fix version", [][]brewVulnsItem{{{ID: critical.ID, Severity: critical.Severity, FixedVersions: []string{" "}}, low}}, 2, state.SeverityLow, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resp := brewVulnsJSON{Checked: 1, Complete: true}
@@ -178,7 +178,7 @@ func TestBrewVulnsRetainsHighestFixableAdvisories(t *testing.T) {
 				t.Fatal(err)
 			}
 			stub := &vulnsStubRunner{handler: func(runner.CmdSpec) runner.Result { return runner.Result{ExitCode: 1, Stdout: string(data)} }}
-			v, incomplete := scanBrewFormulaVulns(t.Context(), stub, &BrewEnv{Bin: "/fake/brew"}, []BrewOutdatedFormula{{Name: "jq", CurrentVersion: "1.8"}}, nil, t.TempDir())
+			v, incomplete := scanBrewFormulaVulns(t.Context(), stub, &BrewEnv{Bin: "/fake/brew"}, []BrewOutdatedFormula{{Name: "jq", CurrentVersion: "1.8"}}, nil, t.TempDir(), nil)
 			if incomplete != tc.incomplete || len(v) != 1 || len(v[0].Vulnerabilities) != tc.count ||
 				v[0].MaxSeverity != tc.severity || v[0].HasHighOrCriticalFix() != tc.severity.IsHighOrCritical() {
 				t.Fatalf("findings=%+v incomplete=%v", v, incomplete)
@@ -197,12 +197,12 @@ func TestBrewVulnsPreservesEarlierChunksOnPolicyFailure(t *testing.T) {
 		outdated[i] = BrewOutdatedFormula{Name: fmt.Sprintf("pkg%03d", i), CurrentVersion: "1.8"}
 	}
 	stub := &vulnsStubRunner{handler: func(spec runner.CmdSpec) runner.Result {
-		if len(spec.Args) < 5 || spec.Args[4] != "pkg000" {
+		if len(spec.Args) < 4 || spec.Args[3] != "pkg000" {
 			return runner.Result{ExitCode: 2, Stderr: "Workbrew policy blocked"}
 		}
 		return runner.Result{ExitCode: 1, Stdout: fmt.Sprintf(`{"checked":%d,"complete":true,"findings":[{"formula":"pkg000","vulnerabilities":[{"id":"CVE-2026-3333","severity":"HIGH","fixed_versions":["1.8"]}]}]}`, brewVulnsChunkSize)}
 	}}
-	v, incomplete := scanBrewFormulaVulns(t.Context(), stub, &BrewEnv{Bin: "/fake/brew"}, outdated, nil, t.TempDir())
+	v, incomplete := scanBrewFormulaVulns(t.Context(), stub, &BrewEnv{Bin: "/fake/brew"}, outdated, nil, t.TempDir(), nil)
 	if !incomplete || len(stub.calls) != 2 || len(v) != 1 || v[0].Formula != "pkg000" || !v[0].HasHighOrCriticalFix() {
 		t.Fatalf("findings=%+v incomplete=%v calls=%d", v, incomplete, len(stub.calls))
 	}
@@ -220,7 +220,7 @@ func TestBrewVulnsRejectsRC1EmptyFindingsAndMalformedJSON(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			stub := &vulnsStubRunner{handler: func(runner.CmdSpec) runner.Result { return res }}
 			brew := &BrewEnv{Bin: "/opt/homebrew/bin/brew"}
-			vulns, unavail := scanBrewFormulaVulns(context.Background(), stub, brew, outdated, nil, "/")
+			vulns, unavail := scanBrewFormulaVulns(context.Background(), stub, brew, outdated, nil, "/", nil)
 			if !unavail || len(vulns) != 0 {
 				t.Fatalf("%s: expected unavailable=true & 0 findings, got unavail=%v len=%d", name, unavail, len(vulns))
 			}

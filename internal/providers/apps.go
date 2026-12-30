@@ -87,6 +87,9 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 	return scanUnmanagedAppsWithFeeds(ctx, r, cfg, brew, checkSparkle, nil)
 }
 
+// appNeedsAdmin reports a bundle only root can change.
+var appNeedsAdmin = automate.IsMDMOrRootOwnedApp
+
 func scanUnmanagedAppsWithFeeds(ctx context.Context, r runner.Runner, cfg *config.Config, brew *BrewEnv, checkSparkle bool, feeds *runner.FeedClient) []state.UnmanagedApp {
 	readOnlyCache := feeds != nil && feeds.ReadOnly()
 	dirs := []string{"/Applications"}
@@ -178,7 +181,7 @@ func scanUnmanagedAppsWithFeeds(ctx context.Context, r runner.Runner, cfg *confi
 
 			caskToken := caskIdx.match(base, meta.BundleID)
 
-			isMDM := automate.IsMDMOrRootOwnedApp(p)
+			needsAdmin := appNeedsAdmin(p)
 			rosettaOnly := runtime.GOARCH == "arm64" && IsAppBundleRosettaOnly(p)
 			arm64Avail := false
 			if rosettaOnly && caskToken != "" && cat != nil {
@@ -195,17 +198,15 @@ func scanUnmanagedAppsWithFeeds(ctx context.Context, r runner.Runner, cfg *confi
 				HasSparkle:         hasSparkle,
 				FeedURL:            meta.SUFeedURL,
 				HomebrewCask:       caskToken,
-				MDMManaged:         isMDM,
+				NeedsAdmin:         needsAdmin,
 				RosettaOnly:        rosettaOnly,
 				ARM64CaskAvailable: arm64Avail,
 			}
 
-			// Guard corporate MDM/root-owned apps, DRM-bound Setapp bundles, and verified JetBrains
-			// Toolbox installs BEFORE Tiers 1-3 so they are never hijacked for Homebrew adoption.
+			// Guard DRM-bound Setapp bundles and verified JetBrains Toolbox installs
+			// BEFORE Tiers 1-3 so they are never hijacked for Homebrew adoption.
 			var guardedSource string
 			switch {
-			case isMDM:
-				guardedSource = "mdm"
 			case isSetappApp(p, meta.BundleID):
 				guardedSource = "setapp"
 			case isJetBrainsToolboxApp(p, meta.BundleID, home, toolboxInstalled):
@@ -222,6 +223,11 @@ func scanUnmanagedAppsWithFeeds(ctx context.Context, r runner.Runner, cfg *confi
 			}
 
 			populateUnmanagedAppLatest(ctx, feeds, noRedirectClient, feedCache, cat, p, macosVer, caskToken, checkSparkle, meta, hasSparkle, &u)
+			// Checked like any other app, but taking it over would need root.
+			if needsAdmin {
+				u.HomebrewCask = ""
+				u.ARM64CaskAvailable = false
+			}
 
 			mu.Lock()
 			apps = append(apps, u)
@@ -258,12 +264,13 @@ func populateUnmanagedAppLatest(
 		// Tier 1: Sparkle appcast (HTTPS-only SSRF-guarded, ETag cached + minimumSystemVersion).
 		if checkSparkle && meta.SUFeedURL != "" {
 			if parsedFeed, err := state.ValidateExternalURL(meta.SUFeedURL, false); err == nil {
-				if latest, dlURL, notesURL, ok := fetchSparkleLatestCached(ctx, feeds, feedCache, parsedFeed.String(), macosVer); ok && latest != "" {
-					u.Latest = latest
-					u.DownloadURL = dlURL
-					u.ReleaseNotesURL = notesURL
+				rel, ok, failed := fetchSparkleLatestCached(ctx, feeds, feedCache, parsedFeed.String(), macosVer)
+				u.CheckFailed = failed
+				if ok {
+					u.Latest, u.Outdated = sparkleUpdate(u.Version, meta.BuildVersion, rel)
+					u.DownloadURL = rel.DownloadURL
+					u.ReleaseNotesURL = rel.NotesURL
 					u.UpdateSource = "sparkle"
-					u.Outdated = CompareSemver(u.Version, latest) < 0
 					return
 				}
 			}
@@ -273,11 +280,13 @@ func populateUnmanagedAppLatest(
 		if checkSparkle {
 			if eu, ok := readElectronUpdateConfig(filepath.Join(appPath, "Contents", "Resources", "app-update.yml")); ok {
 				allowPre := isPrereleaseVersion(u.Version) || strings.Contains(strings.ToLower(u.Name), "beta")
-				if latest, dlURL, ok := fetchElectronLatest(ctx, feeds, noRedirectClient, feedCache, eu, allowPre); ok && latest != "" {
+				latest, dlURL, ok, failed := fetchElectronLatest(ctx, feeds, noRedirectClient, feedCache, eu, allowPre)
+				u.CheckFailed = u.CheckFailed || failed
+				if ok && latest != "" {
 					u.Latest = latest
 					u.DownloadURL = dlURL
 					u.UpdateSource = "electron"
-					u.Outdated = CompareSemver(u.Version, latest) < 0
+					u.Outdated = CompareSemver(u.Version, latest) < 0 && !isVersionPlusBuild(latest, u.Version, meta.BuildVersion)
 					return
 				}
 			}
@@ -290,7 +299,7 @@ func populateUnmanagedAppLatest(
 				if isSafeCatalogVersionCompare(u.Version, candVer) {
 					u.Latest = candVer
 					u.UpdateSource = "brew-catalog"
-					u.Outdated = CompareSemver(u.Version, candVer) < 0
+					u.Outdated = CompareSemver(u.Version, candVer) < 0 && !isVersionPlusBuild(candVer, u.Version, meta.BuildVersion)
 					return
 				}
 			}
@@ -358,7 +367,8 @@ func isJetBrainsToolboxApp(appPath, bundleID, home string, toolboxInstalled bool
 		return false
 	}
 	lowID := strings.ToLower(strings.TrimSpace(bundleID))
-	if !strings.HasPrefix(lowID, "com.jetbrains.") {
+	// Toolbox also manages Android Studio, which carries Google's bundle ID.
+	if !strings.HasPrefix(lowID, "com.jetbrains.") && !strings.HasPrefix(lowID, "com.google.android.studio") {
 		return false
 	}
 	cleanPath := strings.ToLower(filepath.Clean(appPath))
@@ -379,6 +389,13 @@ func classifyAppUpdateSource(appPath, bundleID string, hasSparkle bool) string {
 		return "squirrel"
 	}
 	return "untracked"
+}
+
+// isVersionPlusBuild reports that latest is just version with build appended,
+// so both name the installed release. Versions shorter than three parts are
+// left alone: their next part may be a real patch number.
+func isVersionPlusBuild(latest, version, build string) bool {
+	return build != "" && len(splitVersionNums(version)) >= 3 && CompareSemver(latest, version+"."+build) == 0
 }
 
 // isSafeCatalogVersionCompare guards offline Brew7 cask version comparisons against
@@ -643,9 +660,13 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 
 			outdated := 0
 			adoptable := 0
+			unchecked := 0
 			for _, a := range apps {
 				if a.MDMManaged {
 					continue
+				}
+				if a.CheckFailed {
+					unchecked++
 				}
 				if a.HomebrewCask != "" {
 					adoptable++
@@ -665,6 +686,10 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 						HomebrewCask:    a.HomebrewCask,
 					})
 				}
+			}
+
+			if unchecked > 0 {
+				sc.Note(fmt.Sprintf("%d app update feeds could not be checked; showing the last known results", unchecked))
 			}
 
 			suffix := ""

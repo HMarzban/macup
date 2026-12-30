@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,6 +42,109 @@ func readDockerCurrentContext() string {
 		return ""
 	}
 	return strings.TrimSpace(doc.CurrentContext)
+}
+
+// containerEndpoint is where a container CLI would send its commands. Only a
+// local endpoint may be started, pruned or have its containers changed.
+type containerEndpoint struct {
+	Address string // "unix://…", "tcp://…", "ssh://…"; "" when unknown
+	Local   bool
+}
+
+// Describe names the endpoint without any user name or password.
+func (e containerEndpoint) Describe() string {
+	if e.Address == "" {
+		return "an endpoint that could not be read"
+	}
+	if u, err := url.Parse(e.Address); err == nil && u.User != nil {
+		u.User = nil
+		return u.String()
+	}
+	return e.Address
+}
+
+func (e containerEndpoint) Remote() bool { return e.Address != "" && !e.Local }
+
+func isUnixEndpoint(addr string) bool { return strings.HasPrefix(addr, "unix://") }
+
+// resolveContainerEndpoint asks the CLI itself, so DOCKER_HOST, DOCKER_CONTEXT
+// and the current context are applied with the CLI's own precedence.
+func resolveContainerEndpoint(ctx context.Context, r runner.Runner, cli string) containerEndpoint {
+	envKey := "DOCKER_HOST"
+	if cli == "podman" {
+		envKey = "CONTAINER_HOST"
+	}
+	host := strings.TrimSpace(os.Getenv(envKey))
+	if _, err := r.LookPath(cli); err != nil {
+		return containerEndpoint{Address: host, Local: host == "" || isUnixEndpoint(host)}
+	}
+	if cli == "podman" {
+		if host != "" {
+			return containerEndpoint{Address: host, Local: isUnixEndpoint(host)}
+		}
+		return podmanEndpoint(ctx, r)
+	}
+	res := r.Run(ctx, runner.CmdSpec{
+		Name: cli, Args: []string{"context", "inspect", "--format", "{{.Endpoints.docker.Host}}"},
+		Timeout: 10 * time.Second, SeparateStreams: true,
+	})
+	addr := lastNonEmptyLine(res.Stdout)
+	if res.ExitCode != 0 || !strings.Contains(addr, "://") {
+		return containerEndpoint{}
+	}
+	return containerEndpoint{Address: addr, Local: isUnixEndpoint(addr)}
+}
+
+// podmanEndpoint reads the default connection. On macOS a local podman machine
+// is reached over SSH on the loopback interface, which counts as this Mac.
+func podmanEndpoint(ctx context.Context, r runner.Runner) containerEndpoint {
+	res := r.Run(ctx, runner.CmdSpec{
+		Name: "podman", Args: []string{"system", "connection", "list", "--format", "json"},
+		Timeout: 10 * time.Second, SeparateStreams: true,
+	})
+	var conns []struct {
+		Name      string
+		URI       string
+		IsMachine bool
+		Default   bool
+	}
+	if res.ExitCode != 0 || json.Unmarshal([]byte(res.Stdout), &conns) != nil {
+		return containerEndpoint{}
+	}
+	want := strings.TrimSpace(os.Getenv("CONTAINER_CONNECTION"))
+	for _, c := range conns {
+		if (want != "" && c.Name != want) || (want == "" && !c.Default) {
+			continue
+		}
+		local := isUnixEndpoint(c.URI)
+		if u, err := url.Parse(c.URI); err == nil && c.IsMachine {
+			switch u.Hostname() {
+			case "127.0.0.1", "localhost", "::1":
+				local = true
+			}
+		}
+		return containerEndpoint{Address: c.URI, Local: local}
+	}
+	if want == "" && len(conns) == 0 {
+		// No connections configured: podman talks to its local socket.
+		return containerEndpoint{Address: "unix://", Local: true}
+	}
+	return containerEndpoint{}
+}
+
+// customContainerTarget reports a configured host or context that might point
+// away from this Mac, so only then is the CLI asked while building steps.
+func customContainerTarget() bool {
+	for _, v := range []string{os.Getenv("DOCKER_HOST"), os.Getenv("DOCKER_CONTEXT"), readDockerCurrentContext()} {
+		if v = strings.TrimSpace(v); v != "" && v != "default" {
+			return true
+		}
+	}
+	return false
+}
+
+func remoteDockerRuntime() DockerRuntime {
+	return DockerRuntime{Name: "Remote Docker", CLI: "docker"}
 }
 
 // DetectDockerRuntime discovers OrbStack, Docker Desktop, Colima, Rancher Desktop, Podman, or generic Docker CLI.
@@ -92,6 +196,10 @@ func DetectDockerRuntime(r runner.Runner) DockerRuntime {
 			}
 		}
 		return DockerRuntime{}, false
+	}
+
+	if h := strings.TrimSpace(os.Getenv("DOCKER_HOST")); strings.HasPrefix(h, "tcp://") || strings.HasPrefix(h, "ssh://") {
+		return remoteDockerRuntime()
 	}
 
 	for _, hint := range []string{os.Getenv("DOCKER_HOST"), os.Getenv("DOCKER_CONTEXT"), readDockerCurrentContext()} {
@@ -155,6 +263,10 @@ func dockerUp(ctx context.Context, r runner.Runner) bool {
 
 func dockerEngineStep(r runner.Runner) *engine.Step {
 	rt := DetectDockerRuntime(r)
+	if r != nil && rt.CLI == "docker" && customContainerTarget() &&
+		resolveContainerEndpoint(context.Background(), r, rt.CLI).Remote() {
+		rt = remoteDockerRuntime()
+	}
 	short := "Docker"
 	fullName := "Container engine (Docker/OrbStack)"
 	if rt.Name != "" {
@@ -195,6 +307,10 @@ func dockerEngineStep(r runner.Runner) *engine.Step {
 			if curRT.Name == "" {
 				sc.Note("No container runtime installed")
 				sc.SetHeadline("not installed")
+				return
+			}
+			if ep := resolveContainerEndpoint(ctx, sc.Runner, curRT.CLI); ep.Remote() {
+				reportRemoteEngine(ctx, sc, curRT.CLI, ep)
 				return
 			}
 			if dockerUp(ctx, sc.Runner) {
@@ -244,6 +360,20 @@ func dockerEngineStep(r runner.Runner) *engine.Step {
 			sc.SetHeadline("engine not running")
 		},
 	}
+}
+
+// reportRemoteEngine checks a non-local engine read-only. No local engine is
+// started for it, and its being down is not a failure of this Mac.
+func reportRemoteEngine(ctx context.Context, sc *engine.StepContext, cli string, ep containerEndpoint) {
+	if sc.Runner.Run(ctx, runner.CmdSpec{Name: cli, Args: []string{"info"}, Timeout: 10 * time.Second}).ExitCode == 0 {
+		sc.OK(fmt.Sprintf("Remote engine at %s is up (not managed by macup)", ep.Describe()))
+		sc.AddHealth("Docker", "remote engine up")
+		sc.SetHeadline("remote engine, not managed")
+		return
+	}
+	sc.Warn(fmt.Sprintf("Docker points at %s, not this Mac, and it is unreachable; no local engine was started", ep.Describe()))
+	sc.AddHealth("Docker", "remote engine unreachable")
+	sc.SetHeadline("remote engine unreachable")
 }
 
 func startStoppedContainers(ctx context.Context, sc *engine.StepContext, cli, filter string, all []string) int {
@@ -307,6 +437,11 @@ func containersStep() *engine.Step {
 				return
 			}
 			cli := effectiveContainerCLI(sc.Runner)
+			if ep := resolveContainerEndpoint(ctx, sc.Runner, cli); !ep.Local {
+				sc.Note(fmt.Sprintf("Skipped starting and checking containers matching '%s': %s points at %s, not this Mac", filter, cli, ep.Describe()))
+				sc.SetHeadline("skipped (not a local engine)")
+				return
+			}
 			// Always check live container engine status so `macup --only containers` works standalone.
 			if !sc.Shared.IsDockerUp() && !dockerUp(ctx, sc.Runner) {
 				sc.Note("Skipped (container engine not running)")

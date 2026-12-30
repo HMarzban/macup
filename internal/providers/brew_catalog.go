@@ -67,8 +67,7 @@ var (
 
 // brewAPICatalogPath returns the newest Homebrew 7 JWS payload (or legacy formula/cask JWS) path and mtime.
 func brewAPICatalogPath() (string, int64) {
-	home, _ := os.UserHomeDir()
-	apiRoot := filepath.Join(home, "Library", "Caches", "Homebrew", "api")
+	apiRoot := brewAPIRoot()
 	if matches, _ := filepath.Glob(filepath.Join(apiRoot, "internal", "packages.*.jws.json.payload")); len(matches) > 0 {
 		bestPath := ""
 		var bestMod int64 = -1
@@ -113,8 +112,7 @@ func LoadBrew7Catalog() *Brew7Catalog {
 	if brew7Catalog != nil && brew7LoadedFn == p && brew7LoadedAt == mtime {
 		return brew7Catalog
 	}
-	home, _ := os.UserHomeDir()
-	apiRoot := filepath.Join(home, "Library", "Caches", "Homebrew", "api")
+	apiRoot := brewAPIRoot()
 	if strings.HasSuffix(p, ".jws.json.payload") {
 		casksBytes, formulaeBytes := readBrew7Sections(p)
 		if len(casksBytes) > 0 || len(formulaeBytes) > 0 {

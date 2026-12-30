@@ -1,0 +1,8 @@
+{
+	"Path": "golang.org/x/tools/gopls",
+	"Version": "v0.25.0",
+	"Query": "latest",
+	"Time": "2026-12-04T19:54:01Z",
+	"GoMod": "/tmp/fixture/gomod/cache/download/golang.org/x/tools/gopls/@v/v0.25.0.mod",
+	"GoVersion": "1.27.0"
+}

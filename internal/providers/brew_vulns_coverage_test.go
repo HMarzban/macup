@@ -6,6 +6,7 @@ import (
 
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 func TestBrewVulnsCoverageAndPatchedFormulae(t *testing.T) {
@@ -23,7 +24,7 @@ func TestBrewVulnsCoverageAndPatchedFormulae(t *testing.T) {
 				return runner.Result{Stdout: tc.output}
 			}}
 			out := []BrewOutdatedFormula{{Name: "jq", InstalledVersions: []string{"1.7"}, CurrentVersion: "1.8"}}
-			got, partial := scanBrewFormulaVulns(t.Context(), stub, &BrewEnv{Bin: "/fake/brew"}, out, nil, "/")
+			got, partial := scanBrewFormulaVulns(t.Context(), stub, &BrewEnv{Bin: "/fake/brew"}, out, nil, "/", nil)
 			if partial != tc.incomplete || len(got) != 0 {
 				t.Fatalf("incomplete=%v findings=%+v", partial, got)
 			}
@@ -42,7 +43,7 @@ func TestBrewVulnsOnlyCreditsFixesInOfferedVersion(t *testing.T) {
 		{"no target", "", `["1.8"]`, false},
 		{"downgrade", "1.6", `["1.6"]`, false},
 		{"ambiguous branches", "1.9.1", `["1.8","2.1"]`, false},
-		{"multiple earlier branches", "3.0", `["1.8","2.1"]`, false},
+		{"past every fixed branch", "3.0", `["1.8","2.1"]`, true},
 		{"same branch patch among branches", "1.8.1", `["1.8","2.1"]`, true},
 		{"same branch multi-branch fix", "1.8.5", `["1.6.9","1.8.4","2.1.0"]`, true},
 		{"same branch requires later fix", "1.8.1", `["1.8.0","1.8.2"]`, false},
@@ -60,9 +61,9 @@ func TestBrewVulnsOnlyCreditsFixesInOfferedVersion(t *testing.T) {
 					{"id":"CVE-2026-2525","severity":"CRITICAL","fixed_versions":%s}]}]}`, tc.fixed)}
 			}}
 			out := []BrewOutdatedFormula{{Name: "jq", InstalledVersions: []string{"1.7_1"}, CurrentVersion: tc.target}}
-			got, partial := scanBrewFormulaVulns(t.Context(), stub, &BrewEnv{Bin: "/fake/brew"}, out, nil, "/")
+			got, partial := scanBrewFormulaVulns(t.Context(), stub, &BrewEnv{Bin: "/fake/brew"}, out, nil, "/", nil)
 			credited := len(got) == 1 && got[0].HasHighOrCriticalFix()
-			if partial == tc.covered || credited != tc.covered || !tc.covered && len(got) != 0 {
+			if partial == tc.covered || credited != tc.covered || !listedAsUnverified(got, tc.covered) {
 				t.Fatalf("incomplete=%v findings=%+v", partial, got)
 			}
 		})
@@ -117,11 +118,19 @@ func TestBrewVulnsUnknownInstalledVersionConsistency(t *testing.T) {
 					{"id":"CVE-2026-2525","severity":"CRITICAL","fixed_versions":%s}]}]}`, tc.fixed)}
 			}}
 			out := []BrewOutdatedFormula{{Name: "openssl@3", CurrentVersion: tc.target}}
-			got, partial := scanBrewFormulaVulns(t.Context(), stub, &BrewEnv{Bin: "/fake/brew"}, out, nil, "/")
+			got, partial := scanBrewFormulaVulns(t.Context(), stub, &BrewEnv{Bin: "/fake/brew"}, out, nil, "/", nil)
 			credited := len(got) == 1 && got[0].HasHighOrCriticalFix()
-			if partial == tc.covered || credited != tc.covered || (!tc.covered && len(got) != 0) {
+			if partial == tc.covered || credited != tc.covered || !listedAsUnverified(got, tc.covered) {
 				t.Fatalf("incomplete=%v findings=%+v", partial, got)
 			}
 		})
 	}
+}
+
+// listedAsUnverified: an advisory that cannot be credited stays listed, marked.
+func listedAsUnverified(got []state.FormulaVuln, covered bool) bool {
+	if len(got) != 1 || len(got[0].Vulnerabilities) != 1 {
+		return false
+	}
+	return got[0].Vulnerabilities[0].FixUnverified == !covered
 }

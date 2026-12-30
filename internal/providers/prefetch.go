@@ -228,7 +228,7 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			defer cancel()
 			if cfg.CheckSecurityAdvisories && len(out.Formulae) > 0 {
 				vulnsWg.Go(func() {
-					brewStep.FormulaVulns, unavailable = scanBrewFormulaVulns(vulnsCtx, r, brew, out.Formulae, cat, "/")
+					brewStep.FormulaVulns, unavailable = scanBrewFormulaVulns(vulnsCtx, r, brew, out.Formulae, cat, "/", newVulnsCache(resolveStateDir(nil, cfg), false))
 				})
 			}
 
@@ -238,6 +238,9 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 				markAborted()
 			}
 			vulnsWg.Wait()
+			if note := unverifiedFixNote(brewStep.FormulaVulns); note != "" {
+				brewStep.Notes = append(brewStep.Notes, note)
+			}
 			brewStep.Incomplete = brewStep.Incomplete || unavailable
 			for i := range brewStep.DeferredCasks {
 				dc := &brewStep.DeferredCasks[i]
@@ -274,7 +277,7 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			osStep.Incomplete = !plan.MacOSChecked
 			if cfg.CheckSecurityAdvisories {
 				var unavailable bool
-				osStep.MacOSAdvisory, unavailable = checkMacOSSecurityAdvisory(ctx, feeds, "", gate.HasOutageFailure())
+				osStep.MacOSAdvisory, unavailable, _ = checkMacOSSecurityAdvisory(ctx, feeds, "", gate.HasOutageFailure())
 				osStep.Incomplete = osStep.Incomplete || unavailable
 			}
 		})

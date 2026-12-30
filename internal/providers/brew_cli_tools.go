@@ -86,7 +86,13 @@ func brewNPMStep(brew *BrewEnv) *engine.Step {
 				sc.SetHeadline(fmt.Sprintf("%s -> %s (dry-run)", cur, latest))
 				return
 			}
-			res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: brew.NPM, Args: []string{"install", "-g", "npm@latest"}, Timeout: 120 * time.Second})
+			if holdsMajors(sc) && crossesMajor(cur, latest) {
+				noteHeldMajors(sc, "npm", brew.NPM+" install -g npm@latest", []string{cur + " -> " + latest})
+				sc.AddCurrent("npm (brew)", cur)
+				sc.SetHeadline(cur + " (major held)")
+				return
+			}
+			res := sc.RunMutation(ctx, runner.CmdSpec{Name: brew.NPM, Args: []string{"install", "-g", "npm@latest"}, Timeout: 120 * time.Second})
 			after := npmVersion(sc.Runner.Run(ctx, versionCmd))
 			if after == "" {
 				sc.MarkIncomplete()
@@ -261,7 +267,7 @@ func runBrewNPMClaude(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 	}
 
 	// Install via npm with --allow-scripts; verify version actually changed.
-	res := sc.RunCmdSmart(ctx, runner.CmdSpec{
+	res := sc.RunMutation(ctx, runner.CmdSpec{
 		Name:    brew.NPM,
 		Args:    []string{"install", "-g", "--allow-scripts=" + claudePkg, claudePkg + "@latest"},
 		Timeout: 180 * time.Second,
@@ -334,22 +340,25 @@ func claudeStep(brew *BrewEnv) *engine.Step {
 	}
 }
 
+// upgradeSupabaseFormulaIfOutdated goes through the same classification and
+// transaction as brew-upgrade, so pins, snoozes and rollback apply here too.
 func upgradeSupabaseFormulaIfOutdated(ctx context.Context, sc *engine.StepContext, brew *BrewEnv) {
 	out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, "none")
 	if err != nil {
 		return
 	}
+	var only BrewOutdatedJSON
 	for _, f := range out.Formulae {
-		if (f.Name != "supabase" && f.Name != "supabase/tap/supabase") || f.Pinned {
-			continue
+		if f.Name == "supabase" || f.Name == "supabase/tap/supabase" {
+			only.Formulae = append(only.Formulae, f)
 		}
-		r := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: brew.Bin, Args: []string{"upgrade", "--", "supabase/tap/supabase"}, Timeout: 120 * time.Second})
-		if r.ExitCode != 0 {
-			sc.Warn("Supabase CLI upgrade failed: " + firstErrorLine(r.Output, r.ExitCode))
-			sc.AddFix("brew upgrade supabase/tap/supabase")
-		}
+	}
+	if len(only.Formulae) == 0 {
 		return
 	}
+	cat := LoadBrew7Catalog()
+	formulae, _ := partitionBrewOutdated(ctx, sc, brew, &only, cat, nil)
+	upgradeBrewFormulae(ctx, sc, brew, formulae, cat, nil, &brewUpgradeTracker{total: len(formulae)})
 }
 
 func supabaseCLIStep(brew *BrewEnv) *engine.Step {
@@ -375,6 +384,8 @@ func supabaseCLIStep(brew *BrewEnv) *engine.Step {
 			deferredInBrew := sc.Shared.IsDeferred("formula", "supabase") || sc.Shared.IsDeferred("formula", "supabase/tap/supabase")
 			if !alreadyUpgradedInBrew && !deferredInBrew && !sc.DryRun && !sc.SafeMode {
 				upgradeSupabaseFormulaIfOutdated(ctx, sc, brew)
+				// An upgrade made here is recorded as a formula change already.
+				alreadyUpgradedInBrew = sc.Shared.WasBrewUpgraded("supabase") || sc.Shared.WasBrewUpgraded("supabase/tap/supabase")
 			}
 
 			after := firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "supabase", Args: []string{"--version"}, Timeout: 5 * time.Second}).Output)
@@ -390,6 +401,10 @@ func supabaseCLIStep(brew *BrewEnv) *engine.Step {
 					sc.AddChange(state.Change{Group: "Supabase CLI", Old: before, New: after})
 				}
 				sc.SetHeadline(fmt.Sprintf("%s -> %s", before, after))
+			} else if sc.Shared.IsDeferred("formula", "supabase") || sc.Shared.IsDeferred("formula", "supabase/tap/supabase") {
+				sc.OK(fmt.Sprintf("Supabase CLI upgrade held (%s)", after))
+				sc.AddCurrent("Supabase CLI", after)
+				sc.SetHeadline(after + " (held)")
 			} else {
 				sc.OK(fmt.Sprintf("Supabase CLI already latest (%s)", after))
 				sc.AddCurrent("Supabase CLI", after)

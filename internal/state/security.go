@@ -63,6 +63,8 @@ type VulnEntry struct {
 	Severity      VulnSeverity `json:"severity"`
 	Summary       string       `json:"summary,omitempty"`
 	FixedVersions []string     `json:"fixed_versions,omitempty"`
+	// FixUnverified marks a known advisory that the offered upgrade cannot be shown to fix.
+	FixUnverified bool `json:"fix_unverified,omitempty"`
 }
 
 // FormulaVuln aggregates reported advisories for one installed Homebrew formula.
@@ -84,11 +86,25 @@ func (f FormulaVuln) HasHighOrCriticalFix() bool {
 	return !f.ResolvedInRun && f.FixAvailable && f.MaxSeverity.IsHighOrCritical()
 }
 
-// CVEs returns sorted, deduplicated CVE/advisory IDs for display.
+// UnverifiedHighOrCritical reports a HIGH/CRITICAL advisory with no verified fix.
+func (f FormulaVuln) UnverifiedHighOrCritical() bool {
+	for _, v := range f.Vulnerabilities {
+		if v.FixUnverified && v.Severity.IsHighOrCritical() {
+			return !f.ResolvedInRun
+		}
+	}
+	return false
+}
+
+// CVEs returns sorted, deduplicated CVE/advisory IDs. When a fix is available
+// only the advisories it is verified to cover are listed.
 func (f FormulaVuln) CVEs() []string {
 	seen := make(map[string]struct{}, len(f.Vulnerabilities))
 	var out []string
 	for _, v := range f.Vulnerabilities {
+		if f.FixAvailable && v.FixUnverified {
+			continue
+		}
 		id := strings.TrimSpace(v.CVE)
 		if id == "" {
 			id = strings.TrimSpace(v.ID)
