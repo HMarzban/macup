@@ -126,3 +126,21 @@ func TestSyncPendingFromRunMergesLiveRuns(t *testing.T) {
 		}
 	})
 }
+
+func TestGreetingSaysWhenTheCacheCannotBeTrusted(t *testing.T) {
+	t.Parallel()
+	ds := state.NewDaemonState()
+	p := &state.PendingStatus{CheckedAt: mergeSeedAt}
+	now := mergeSeedAt.Add(time.Hour)
+	if line, _ := BuildGreetingLine(p, nil, ds, now, true); line != "" {
+		t.Fatalf("clean cache greeted: %q", line)
+	}
+	line, hash := BuildGreetingLine(p, nil, ds, now, true, "stale check")
+	if line != "macup: stale check - run macup check" || hash == "" {
+		t.Fatalf("greeting = %q (hash %q)", line, hash)
+	}
+	ds.LastGreetingHash = hash
+	if again, _ := BuildGreetingLine(p, nil, ds, now, true, "stale check"); again != "" {
+		t.Fatalf("greeting repeated: %q", again)
+	}
+}

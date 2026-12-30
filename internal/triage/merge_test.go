@@ -274,3 +274,22 @@ func TestMergeKeepsHistoryUntilAManualRunAcknowledgesIt(t *testing.T) {
 		t.Fatalf("history not acknowledged: %+v", seen)
 	}
 }
+
+func TestPromptBadgeNeverReadsAPartialOrOldCacheAsClear(t *testing.T) {
+	t.Parallel()
+	update := []Item{{Disposition: DispActionable, Kind: KindFormula, Name: "curl"}}
+	for _, tc := range []struct {
+		name string
+		pr   Projection
+		want string
+	}{
+		{"clean and current", Projection{}, ""},
+		{"partial and empty", Projection{Incomplete: true}, "?"},
+		{"old and empty", Projection{Stale: true}, "?"},
+		{"known updates still count", Projection{Incomplete: true, Stale: true, Items: update}, "^1"},
+	} {
+		if got := tc.pr.PromptBadge("", true); got != tc.want {
+			t.Errorf("%s: badge = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

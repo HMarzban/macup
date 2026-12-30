@@ -301,8 +301,12 @@ func ApplyStagedCaskWithGreedy(
 
 // BuildGreetingLine generates the opt-in 1-line shell greeting (<= 90 chars) for `macup status --greeting`.
 // Returns ("", "") when spotless or when nothing changed since ds.LastGreetingHash.
-func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.DaemonState, now time.Time, plain bool) (line string, hash string) {
-	if p == nil || p.CheckedAt.IsZero() {
+func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.DaemonState, now time.Time, plain bool, warning ...string) (line string, hash string) {
+	warn := ""
+	if len(warning) > 0 {
+		warn = warning[0]
+	}
+	if p == nil || (p.CheckedAt.IsZero() && warn == "") {
 		return "", ""
 	}
 	items, _ := FilterUnsnoozedActionable(p, rules, now)
@@ -311,13 +315,17 @@ func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.D
 		rolledBack = []string{p.LastRollbackNote}
 	}
 	autoN := len(p.AutoAppliedRecent)
-	if len(items) == 0 && autoN == 0 && len(rolledBack) == 0 {
+	if len(items) == 0 && autoN == 0 && len(rolledBack) == 0 && warn == "" {
 		return "", ""
 	}
 
 	hash = FingerprintActionable(items, rolledBack, nil)
 	if autoN > 0 {
 		hash += fmt.Sprintf("|auto:%d|%d", autoN, p.LastAutonomousAt.Unix())
+	}
+	if warn != "" {
+		// Say it once per check, not once per new shell.
+		hash += fmt.Sprintf("|%s|%d", warn, p.CheckedAt.Unix())
 	}
 	if ds != nil && hash != "" && hash == ds.LastGreetingHash {
 		return "", hash
@@ -341,7 +349,14 @@ func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.D
 			parts = append(parts, fmt.Sprintf("%d need your call", len(items)))
 		}
 	}
-	msg := state.SanitizeSingleLine("macup: " + strings.Join(parts, sep) + sep + "run macup")
+	command := "run macup"
+	if warn != "" {
+		if len(parts) == 0 {
+			command = "run macup check"
+		}
+		parts = append(parts, warn)
+	}
+	msg := state.SanitizeSingleLine("macup: " + strings.Join(parts, sep) + sep + command)
 	if plain {
 		msg = toASCIIPlain(msg)
 	}

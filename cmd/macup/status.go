@@ -93,6 +93,11 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 		p.Mode = mode
 	}
 	proj := triage.FromPending(p, rules, now)
+	warning := cfg.Team.CheckAgeReason(p.CheckedAt, now)
+	proj.Stale = warning != ""
+	if warning == "" && proj.Incomplete {
+		warning = "partial check"
+	}
 
 	// Ambient shell prompt badge: ↑N / ↑N! (^N / ^N! in --plain), excluding snoozed items.
 	if fl.prompt {
@@ -109,7 +114,7 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 
 	// Opt-in 1-line deduplicated shell greeting (<= 90 chars, 0 bytes if spotless or unchanged).
 	if fl.greeting {
-		return printStatusGreeting(store, p, rules, ds, now, fl)
+		return printStatusGreeting(store, p, rules, ds, now, fl, warning)
 	}
 
 	snap := buildStatusSnapshot(cfg, p, proj, ds, mode, now)
@@ -130,8 +135,8 @@ func printStatusPrompt(proj *triage.Projection, lastRollbackNote string, plain b
 	return 0
 }
 
-func printStatusGreeting(store *state.Store, p *state.PendingStatus, rules *state.RuleSet, ds *state.DaemonState, now time.Time, fl cliFlags) int {
-	line, hash := automate.BuildGreetingLine(p, rules, ds, now, fl.plain)
+func printStatusGreeting(store *state.Store, p *state.PendingStatus, rules *state.RuleSet, ds *state.DaemonState, now time.Time, fl cliFlags, warning string) int {
+	line, hash := automate.BuildGreetingLine(p, rules, ds, now, fl.plain, warning)
 	if line == "" {
 		return 0
 	}

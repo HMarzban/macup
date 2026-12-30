@@ -110,6 +110,7 @@ type Item struct {
 // Projection is the single source of truth for actionable/snoozed/blocked/diagnostic
 // triage across `check --exit-code`, `pending.json`, `status`, notifications, and reports.
 type Projection struct {
+	Stale                 bool // the cached check is older than the age limit
 	Incomplete            bool
 	SecurityChecksEnabled bool
 
@@ -459,9 +460,13 @@ func (p *Projection) Breakdown() PendingBreakdown {
 }
 
 // PromptBadge formats the <1ms shell prompt badge (↑N / ↑N! / ↑!, or ^N / ^N! / ^! in plain ASCII).
+// With nothing listed, a partial or old check shows "?" instead of reading as clear.
 func (p *Projection) PromptBadge(lastRollbackNote string, plain bool) string {
 	act := p.Actionable()
 	if len(act) == 0 && lastRollbackNote == "" {
+		if p != nil && (p.Incomplete || p.Stale) {
+			return "?"
+		}
 		return ""
 	}
 	arrow := "↑"
