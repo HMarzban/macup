@@ -3,6 +3,7 @@ package automate
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,9 +41,9 @@ func TestParseBrewUpgradePlan(t *testing.T) {
 	}{
 		{"dependents, pinned excluded", planDependents, []FormulaTarget{
 			{Name: "lab/toys/toyuv", OldVer: "1.0.0", NewVer: "1.0.1"},
-			{Name: "lab/toys/toyman", OldVer: "1.0.0", NewVer: "1.0.1"},
-			{Name: "lab/toys/toynode", OldVer: "22.0.0", NewVer: "24.0.0"},
-			{Name: "lab/toys/toysnz", OldVer: "1.0.0", NewVer: "1.0.1"},
+			{Name: "lab/toys/toyman", OldVer: "1.0.0", NewVer: "1.0.1", Dependent: true},
+			{Name: "lab/toys/toynode", OldVer: "22.0.0", NewVer: "24.0.0", Dependent: true},
+			{Name: "lab/toys/toysnz", OldVer: "1.0.0", NewVer: "1.0.1", Dependent: true},
 		}},
 		{"dependencies, new installs excluded", planDependency, []FormulaTarget{
 			{Name: "lab/toys/toyuv", OldVer: "1.0.0", NewVer: "1.0.1"},
@@ -265,5 +266,141 @@ func TestUpgradeFormulaeDoesNotCallAChangedFormulaSkipped(t *testing.T) {
 	}
 	if !changed["app"] || !changed["lib"] {
 		t.Fatalf("outcomes = %+v", res.Outcomes)
+	}
+}
+
+// brewGraph mimics `brew upgrade`, with every formula in needs installed at 1.0
+// and outdated. The dry run expands the dependencies of the named formulae and
+// lists their dependents without expanding those. The real run does.
+type brewGraph struct {
+	t        *testing.T
+	tx       *TxManager
+	needs    map[string][]string // name -> direct dependencies
+	upgraded [][]string
+}
+
+func (g *brewGraph) closure(names []string) []string {
+	var out []string
+	var add func(string)
+	add = func(n string) {
+		if !slices.Contains(out, n) {
+			out = append(out, n)
+			for _, d := range g.needs[n] {
+				add(d)
+			}
+		}
+	}
+	for _, n := range names {
+		add(n)
+	}
+	return out
+}
+
+func (g *brewGraph) dependents(upgrading []string) (out []string) {
+	for _, n := range slices.Sorted(maps.Keys(g.needs)) {
+		if !slices.Contains(upgrading, n) && slices.ContainsFunc(g.needs[n], func(d string) bool { return slices.Contains(upgrading, d) }) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func (g *brewGraph) dryRun(names []string) string {
+	var b strings.Builder
+	section := func(title string, list []string) {
+		if len(list) == 0 {
+			return
+		}
+		b.WriteString("==> Would upgrade " + title + "\n")
+		for _, n := range list {
+			b.WriteString(n + "  1.0 -> 2.0\n")
+		}
+	}
+	all := g.closure(names)
+	var deps []string
+	for _, n := range all {
+		if !slices.Contains(names, n) {
+			deps = append(deps, n)
+		}
+	}
+	section("1 dependency:", deps)
+	section("1 requested outdated package", names)
+	section("1 dependent", g.dependents(all))
+	return b.String()
+}
+
+func (g *brewGraph) plan() FormulaPlanFunc {
+	return BrewDryRunPlan(&txMockRunner{runFn: func(_ context.Context, spec runner.CmdSpec) runner.Result {
+		return runner.Result{Stdout: g.dryRun(spec.Args[slices.Index(spec.Args, "--")+1:])}
+	}}, "/fake/brew", "/tmp", nil)
+}
+
+func (g *brewGraph) brew(_ context.Context, args, _ []string) (string, int, bool) {
+	names := args[slices.Index(args, "--")+1:]
+	g.upgraded = append(g.upgraded, slices.Clone(names))
+	all := g.closure(names)
+	for _, n := range g.closure(append(all, g.dependents(all)...)) {
+		installTestKeg(g.t, g.tx, n, "2.0")
+	}
+	return "", 0, false
+}
+
+func heldThroughDependent(t *testing.T) (*TxManager, *brewGraph) {
+	tx := newFormulaTx(t, "tee", "dee", "held")
+	return tx, &brewGraph{t: t, tx: tx, needs: map[string][]string{"tee": nil, "held": nil, "dee": {"tee", "held"}}}
+}
+
+func TestUpgradeFormulaeHoldsBackWhatADependentWouldDragIn(t *testing.T) {
+	for _, selected := range [][]string{{"tee", "dee"}, {"tee"}} {
+		for _, batch := range []bool{true, false} {
+			tx, g := heldThroughDependent(t)
+			var targets []FormulaTarget
+			for _, n := range selected {
+				targets = append(targets, FormulaTarget{Name: n, OldVer: "1.0", NewVer: "2.0"})
+			}
+			res := tx.UpgradeFormulae(t.Context(), FormulaUpgradeReq{
+				Targets:   targets,
+				Batch:     batch,
+				Held:      map[string]string{"held": "major version bump"},
+				QueryPlan: g.plan(),
+				BrewExec:  g.brew,
+			})
+			if len(g.upgraded) != 0 || len(res.Outcomes) != 0 {
+				t.Fatalf("%v batch=%v brew upgraded %v, outcomes %+v", selected, batch, g.upgraded, res.Outcomes)
+			}
+			var dropped []string
+			for _, d := range res.Dropped {
+				dropped = append(dropped, d.Name)
+				if !strings.Contains(d.Reason, "held (major version bump)") {
+					t.Errorf("reason does not name the held package: %q", d.Reason)
+				}
+			}
+			if !slices.Equal(dropped, selected) {
+				t.Fatalf("batch=%v dropped = %v, want %v", batch, dropped, selected)
+			}
+			if recs := tx.Store.ListRollbacks(); len(recs) != 0 {
+				t.Fatalf("records = %+v", recs)
+			}
+		}
+	}
+}
+
+// With nothing held, what a dependent drags in is still recorded and checked.
+func TestUpgradeFormulaeVerifiesWhatADependentDragsIn(t *testing.T) {
+	tx, g := heldThroughDependent(t)
+	res := tx.UpgradeFormulae(t.Context(), FormulaUpgradeReq{
+		Targets:   []FormulaTarget{{Name: "tee", OldVer: "1.0", NewVer: "2.0"}},
+		QueryPlan: g.plan(),
+		BrewExec:  g.brew,
+	})
+	got := map[string]FormulaOutcome{}
+	for _, o := range res.Outcomes {
+		got[o.Name] = o
+	}
+	if !got["tee"].Upgraded || !got["dee"].Upgraded || !got["held"].Upgraded || !got["held"].Extra {
+		t.Fatalf("outcomes = %+v", res.Outcomes)
+	}
+	if recs := tx.Store.ListRollbacks(); len(recs) != 3 {
+		t.Fatalf("records = %+v", recs)
 	}
 }

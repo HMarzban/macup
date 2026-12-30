@@ -31,11 +31,12 @@ var brewPlanLine = regexp.MustCompile(`^(\S+)\s+(\S+)(?:\s+->\s+(\S+))?(?:\s+\([
 // listed under other headings because they have no installed version to change.
 func ParseBrewUpgradePlan(stdout string) []FormulaTarget {
 	var out []FormulaTarget
-	seen := make(map[string]bool)
-	upgrading := false
+	seen := make(map[string]int)
+	upgrading, dependents := false, false
 	for _, line := range strings.Split(stdout, "\n") {
 		if title, ok := strings.CutPrefix(line, "==> "); ok {
 			upgrading = strings.HasPrefix(title, "Would upgrade ")
+			dependents = strings.Contains(title, " dependent")
 			continue
 		}
 		m := brewPlanLine.FindStringSubmatch(line)
@@ -46,8 +47,11 @@ func ParseBrewUpgradePlan(stdout string) []FormulaTarget {
 		if t.NewVer == "" {
 			t.OldVer, t.NewVer = "", m[2]
 		}
-		if !seen[t.Name] {
-			seen[t.Name] = true
+		if i, ok := seen[t.Name]; ok {
+			out[i].Dependent = out[i].Dependent && dependents
+		} else {
+			t.Dependent = dependents
+			seen[t.Name] = len(out)
 			out = append(out, t)
 		}
 	}
@@ -114,6 +118,51 @@ func planExtras(plan, targets []FormulaTarget) []FormulaTarget {
 	return extras
 }
 
+// withDependentDeps completes a plan with the dependencies of its dependents:
+// Homebrew upgrades those too, but only lists them when the dependent is named.
+func withDependentDeps(query FormulaPlanFunc) FormulaPlanFunc {
+	type answer struct {
+		plan []FormulaTarget
+		err  error
+	}
+	asked := make(map[string]answer) // one dry run per dependent
+	return func(ctx context.Context, names []string) ([]FormulaTarget, error) {
+		plan, err := query(ctx, names)
+		if err != nil {
+			return plan, err
+		}
+		listed := make(map[string]bool, len(plan))
+		for _, p := range plan {
+			listed[formulaKey(p.Name)] = true
+		}
+		for _, dep := range plan {
+			if !dep.Dependent || ctx.Err() != nil {
+				continue
+			}
+			own, ok := asked[formulaKey(dep.Name)]
+			if !ok {
+				own.plan, own.err = query(ctx, []string{dep.Name})
+				if own.err == nil && !planCovers(own.plan, []FormulaTarget{dep}) {
+					own.err = fmt.Errorf("brew upgrade --dry-run did not list %s", dep.Name)
+				}
+				asked[formulaKey(dep.Name)] = own
+			}
+			if own.err != nil {
+				err = own.err
+				continue
+			}
+			for _, p := range own.plan {
+				// Its dependents are not part of upgrading names.
+				if !p.Dependent && !listed[formulaKey(p.Name)] {
+					listed[formulaKey(p.Name)] = true
+					plan = append(plan, p)
+				}
+			}
+		}
+		return plan, err
+	}
+}
+
 // planFormulae drops every target whose Homebrew plan would change a held formula
 // and returns the other formulae the remaining targets will change.
 func (tm *TxManager) planFormulae(ctx context.Context, req FormulaUpgradeReq) (keep, extras []FormulaTarget, dropped []DroppedTarget) {
@@ -150,7 +199,8 @@ func (tm *TxManager) planFormulae(ctx context.Context, req FormulaUpgradeReq) (k
 		return nil, nil, dropped
 	}
 
-	plan, err := req.QueryPlan(ctx, targetNames(req.Targets))
+	query := withDependentDeps(req.QueryPlan)
+	plan, err := query(ctx, targetNames(req.Targets))
 	if ctx.Err() != nil {
 		return req.Targets, nil, nil // the upgrade path reports the cancellation
 	}
@@ -169,7 +219,7 @@ func (tm *TxManager) planFormulae(ctx context.Context, req FormulaUpgradeReq) (k
 		one := []FormulaTarget{t}
 		p, perr := plan, err
 		if len(req.Targets) > 1 {
-			p, perr = req.QueryPlan(ctx, []string{t.Name})
+			p, perr = query(ctx, []string{t.Name})
 		}
 		if ctx.Err() != nil {
 			return req.Targets, nil, nil
@@ -186,7 +236,7 @@ func (tm *TxManager) planFormulae(ctx context.Context, req FormulaUpgradeReq) (k
 	if len(keep) == 0 {
 		return nil, nil, dropped
 	}
-	plan, err = req.QueryPlan(ctx, targetNames(keep))
+	plan, err = query(ctx, targetNames(keep))
 	if ctx.Err() != nil {
 		return keep, nil, dropped
 	}
