@@ -324,18 +324,7 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 	st := stalled
 	watchMu.Unlock()
 
-	code := 0
-	if waitErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(waitErr, &exitErr) {
-			code = exitErr.ExitCode()
-		} else {
-			code = 1
-		}
-	}
-	if to {
-		code = 124
-	}
+	code, waitErr := exitStatus(waitErr, to)
 	return Result{
 		Output:   buf.String(),
 		ExitCode: code,
@@ -464,18 +453,7 @@ func runSeparateStreams(runCtx context.Context, cmd *exec.Cmd, spec CmdSpec, max
 	st := stalled
 	watchMu.Unlock()
 
-	code := 0
-	if waitErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(waitErr, &exitErr) {
-			code = exitErr.ExitCode()
-		} else {
-			code = 1
-		}
-	}
-	if to {
-		code = 124
-	}
+	code, waitErr := exitStatus(waitErr, to)
 	return Result{
 		Output:   combined.String(),
 		Stdout:   outW.buf.String(),
@@ -503,19 +481,54 @@ func (s *stallResetReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// exitStatus maps cmd.Wait's error to an exit code. ErrWaitDelay means the
+// command succeeded but left a background process holding its pipes.
+func exitStatus(waitErr error, timedOut bool) (int, error) {
+	code := 0
+	var exitErr *exec.ExitError
+	switch {
+	case errors.Is(waitErr, exec.ErrWaitDelay):
+		waitErr = nil
+	case errors.As(waitErr, &exitErr):
+		code = exitErr.ExitCode()
+	case waitErr != nil:
+		code = 1
+	}
+	if timedOut {
+		code = 124
+	}
+	return code, waitErr
+}
+
+// killProcessGroup asks the child (or its whole group) to stop and forces it
+// after a grace period. A group can outlive its leader, so for a group the direct
+// child exiting is not enough. doneCh closes once the child has been reaped.
 func killProcessGroup(pid int, isGroup bool, doneCh <-chan struct{}) {
 	target := pid
 	if isGroup {
 		target = -pid
 	}
 	_ = syscall.Kill(target, syscall.SIGTERM)
-	timer := time.NewTimer(3 * time.Second)
-	defer timer.Stop()
-	select {
-	case <-doneCh:
-		return
-	case <-timer.C:
-		_ = syscall.Kill(target, syscall.SIGKILL)
+	grace := time.NewTimer(3 * time.Second)
+	defer grace.Stop()
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
+	reaped := false
+	for {
+		select {
+		case <-doneCh:
+			if !isGroup {
+				return
+			}
+			reaped, doneCh = true, nil
+		case <-poll.C:
+		case <-grace.C:
+			_ = syscall.Kill(target, syscall.SIGKILL)
+			return
+		}
+		if reaped && errors.Is(syscall.Kill(target, 0), syscall.ESRCH) {
+			return
+		}
 	}
 }
 
