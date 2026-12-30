@@ -432,7 +432,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Inline cancel confirmation gate (prevents accidental double-'q' abort from full-log!).
 		if m.confirmCancel {
 			switch key {
-			case "y", "Y", "enter", "ctrl+c":
+			case "y", "Y", "ctrl+c":
 				m.confirmCancel = false
 				return m, m.cancelOrQuit()
 			case "n", "N", "esc":
