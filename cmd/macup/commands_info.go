@@ -364,7 +364,11 @@ func cmdHistory(cfg *config.Config, store *state.Store, fl cliFlags) int {
 			updSty.Render(ui.PadRightRunes(fmt.Sprintf("%d", rec.TotalChanges), 8, ascii)),
 			theme.Dim.Render(issues)))
 	}
-	lines = append(lines, "", theme.Dim.Render("Inspect any run: ")+theme.Cyan.Render("macup report 2")+
+	inspect := "macup report"
+	if len(runs) > 1 {
+		inspect += " 2" // the run before the last one
+	}
+	lines = append(lines, "", theme.Dim.Render("Inspect any run: ")+theme.Cyan.Render(inspect)+
 		theme.Dim.Render(ui.SanitizeText(" · Diff changes: ", ascii))+theme.Cyan.Render("macup diff --since 7d"))
 	fmt.Println()
 	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.TabHistory, "macup history"), fmt.Sprintf("last %d runs", len(runs)), lines, w, 0, theme.Border, theme.BorderFg, theme), cols))

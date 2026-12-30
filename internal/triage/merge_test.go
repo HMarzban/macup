@@ -2,6 +2,7 @@ package triage
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -290,6 +291,59 @@ func TestPromptBadgeNeverReadsAPartialOrOldCacheAsClear(t *testing.T) {
 	} {
 		if got := tc.pr.PromptBadge("", true); got != tc.want {
 			t.Errorf("%s: badge = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// With report_macos = false the run does not count as doing every security
+// check, but Homebrew's lookup still ran and its failure still matters.
+func TestMergeKeepsSecurityFlagsWhenMacOSReportingIsOff(t *testing.T) {
+	t.Parallel()
+	without := func(advisory state.SourceState, vulns []state.FormulaVuln) *state.RunRecord {
+		rec := mergeRecord()
+		rec.SecurityChecksEnabled = false
+		rec.Steps[0].FormulaVulns = vulns
+		rec.Steps[0].Advisory = &state.SourceStatus{State: advisory, Reason: "brew vulns"}
+		return rec
+	}
+	prev := Merge(nil, scanStatus(without(state.SourceOK, mergeRecord().Steps[0].FormulaVulns), mergeT0), MergeOpts{Now: mergeT0})
+	if e := findEntry(prev, "formula", "curl"); e == nil || !e.HighCVE {
+		t.Fatalf("setup: curl = %+v", e)
+	}
+
+	got := Merge(prev, scanStatus(without(state.SourceFailed, nil), mergeT1), MergeOpts{Now: mergeT1})
+
+	if e := findEntry(got, "formula", "curl"); e == nil || !e.HighCVE {
+		t.Fatalf("curl lost its HIGH flag after a failed lookup: %+v", e)
+	}
+	if got.Security == nil || !slices.Contains(got.Security.HighFormulae, "curl") {
+		t.Fatalf("security block = %+v, want curl", got.Security)
+	}
+	if sec := got.Sources[state.SourceHomebrewSecurity]; sec.State != state.SourceFailed {
+		t.Fatalf("homebrew-security = %+v", sec)
+	}
+	if badge := FromPending(got, nil, mergeT1).PromptBadge("", true); !strings.HasSuffix(badge, "!") {
+		t.Fatalf("prompt badge = %q", badge)
+	}
+}
+
+// A background run that installs a good release settles the rollback alert.
+func TestMergeClearsARollbackNoteOnceItsPackagesInstall(t *testing.T) {
+	t.Parallel()
+	installed := []state.Change{{Group: "Formulae", Name: "lab/toys/curl", New: "2.1"}}
+	for _, tc := range []struct {
+		note  string
+		keeps bool
+	}{
+		{"curl rolled back & quarantined", false},
+		{"lab/toys/curl restored to 1.0", false},
+		{"curl, jq rolled back & quarantined", true},
+		{"wget rolled back & quarantined", true},
+	} {
+		prev := &state.PendingStatus{CheckedAt: mergeT0, LastRollbackNote: tc.note}
+		got := Merge(prev, scanStatus(emptyRecord(), mergeT1), MergeOpts{Now: mergeT1, KeepHistory: true, Resolved: installed})
+		if (got.LastRollbackNote != "") != tc.keeps {
+			t.Errorf("%q: note = %q", tc.note, got.LastRollbackNote)
 		}
 	}
 }

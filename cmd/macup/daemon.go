@@ -365,8 +365,14 @@ func runDaemonSmartApply(
 		persistRunRecord(store, rec, true)
 		hooks.report(ctx, rec)
 	}
-	fmt.Printf("[%s] macup daemon smart-apply complete: %d updated, %d pending, %d rolled back\n",
-		time.Now().Format(time.RFC3339), rec.TotalChanges, pending.TotalPending, len(rolledBack))
+	// A cancelled run scanned nothing to the end, so it has no pending count.
+	if ctx.Err() != nil {
+		fmt.Printf("[%s] macup daemon smart-apply interrupted: %d updated, %d rolled back\n",
+			time.Now().Format(time.RFC3339), rec.TotalChanges, len(rolledBack))
+	} else {
+		fmt.Printf("[%s] macup daemon smart-apply complete: %d updated, %d pending, %d rolled back\n",
+			time.Now().Format(time.RFC3339), rec.TotalChanges, pending.TotalPending, len(rolledBack))
+	}
 	return automate.TickSmartApplyResult{
 		Record:        rec,
 		Pending:       pending,

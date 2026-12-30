@@ -19,12 +19,20 @@ type FormulaPlanFunc func(ctx context.Context, names []string) ([]FormulaTarget,
 // DroppedTarget is a requested upgrade that was not attempted.
 type DroppedTarget struct {
 	FormulaTarget
-	Blockers []string // held formulae Homebrew would have changed
+	Blockers []string // held formulae the upgrade needs to change
 	Reason   string
 }
 
 // Homebrew's aligned "name  old -> new (size)" line; an unlinked keg has no old version.
 var brewPlanLine = regexp.MustCompile(`^(\S+)\s+(\S+)(?:\s+->\s+(\S+))?(?:\s+\([^()]*\))?\s*$`)
+
+var pinnedDependency = regexp.MustCompile("You must `brew unpin ([^`]+)` as installing")
+
+type pinnedDependencyError struct{ names []string }
+
+func (e *pinnedDependencyError) Error() string {
+	return "it needs a newer version of a pinned formula; release it with: brew unpin " + strings.Join(e.names, " ")
+}
 
 // ParseBrewUpgradePlan reads the "Would upgrade" sections of `brew upgrade --dry-run`
 // (requested, dependencies and dependents). New installs and pinned formulae are
@@ -73,6 +81,10 @@ func BrewDryRunPlan(r runner.Runner, brewBin, dir string, env []string) FormulaP
 			SeparateStreams: true,
 		})
 		if res.ExitCode != 0 || res.Err != nil || res.TimedOut || res.Stalled {
+			// Homebrew refuses a plan that needs a newer pinned formula, and says which.
+			if m := pinnedDependency.FindStringSubmatch(res.Stderr + res.Output); m != nil {
+				return nil, &pinnedDependencyError{names: strings.Fields(m[1])}
+			}
 			return nil, fmt.Errorf("brew upgrade --dry-run failed (exit %d)", res.ExitCode)
 		}
 		return ParseBrewUpgradePlan(res.Stdout), nil
@@ -182,10 +194,14 @@ func (tm *TxManager) planFormulae(ctx context.Context, req FormulaUpgradeReq) (k
 		}
 		return out
 	}
-	drop := func(t FormulaTarget, blocked []string) {
+	drop := func(t FormulaTarget, blocked []string, cause error) {
 		reason := "skipped: could not confirm what Homebrew would change, and some packages are held"
-		if len(blocked) > 0 {
+		var pinned *pinnedDependencyError
+		switch {
+		case len(blocked) > 0:
 			reason = "upgrading it would also change " + strings.Join(blocked, ", ")
+		case errors.As(cause, &pinned):
+			reason, blocked = "skipped: "+pinned.Error(), pinned.names
 		}
 		dropped = append(dropped, DroppedTarget{FormulaTarget: t, Blockers: blocked, Reason: reason})
 	}
@@ -194,7 +210,7 @@ func (tm *TxManager) planFormulae(ctx context.Context, req FormulaUpgradeReq) (k
 			return req.Targets, nil, nil
 		}
 		for _, t := range req.Targets {
-			drop(t, nil)
+			drop(t, nil, nil)
 		}
 		return nil, nil, dropped
 	}
@@ -226,9 +242,9 @@ func (tm *TxManager) planFormulae(ctx context.Context, req FormulaUpgradeReq) (k
 		}
 		switch blocked := blockers(p); {
 		case perr != nil || !planCovers(p, one):
-			drop(t, nil)
+			drop(t, nil, perr)
 		case len(blocked) > 0:
-			drop(t, blocked)
+			drop(t, blocked, nil)
 		default:
 			keep = append(keep, t)
 		}
@@ -242,7 +258,7 @@ func (tm *TxManager) planFormulae(ctx context.Context, req FormulaUpgradeReq) (k
 	}
 	if blocked := blockers(plan); err != nil || !planCovers(plan, keep) || len(blocked) > 0 {
 		for _, t := range keep {
-			drop(t, blocked)
+			drop(t, blocked, err)
 		}
 		return nil, nil, dropped
 	}
@@ -253,6 +269,16 @@ func (tm *TxManager) planFormulae(ctx context.Context, req FormulaUpgradeReq) (k
 		return slices.ContainsFunc(extras, func(e FormulaTarget) bool { return formulaKey(e.Name) == formulaKey(d.Name) })
 	})
 	return keep, extras, dropped
+}
+
+// PlanHeld reports which targets a run would skip because upgrading them would
+// also change a held formula. It only asks Homebrew for plans.
+func PlanHeld(ctx context.Context, targets []FormulaTarget, held map[string]string, query FormulaPlanFunc) []DroppedTarget {
+	if len(targets) == 0 || len(held) == 0 {
+		return nil
+	}
+	_, _, dropped := (&TxManager{}).planFormulae(ctx, FormulaUpgradeReq{Targets: targets, Held: held, QueryPlan: query})
+	return dropped
 }
 
 // verifyExtraFormulae health-checks the formulae Homebrew changed without being named.

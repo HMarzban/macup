@@ -55,3 +55,17 @@ func TestMergeKeepsUnverifiedAdvisoriesUntilTheyAreLookedUpAgain(t *testing.T) {
 		t.Fatalf("kept after a clean lookup: %+v", clean.Security)
 	}
 }
+
+func TestMergeKeepsUnverifiedAdvisoriesWhenMacOSReportingIsOff(t *testing.T) {
+	t.Parallel()
+	off := func(rec *state.RunRecord, lookup state.SourceState) *state.RunRecord {
+		rec.SecurityChecksEnabled = false
+		rec.Steps[0].Advisory = &state.SourceStatus{State: lookup}
+		return rec
+	}
+	prev := Merge(nil, scanStatus(off(unverifiedRecord(), state.SourceOK), mergeT0), MergeOpts{Now: mergeT0})
+	got := Merge(prev, scanStatus(off(emptyRecord(), state.SourceFailed), mergeT1), MergeOpts{Now: mergeT1})
+	if got.Security == nil || len(got.Security.UnverifiedFormulae) != 1 {
+		t.Fatalf("dropped by a lookup that failed: %+v", got.Security)
+	}
+}

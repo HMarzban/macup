@@ -578,7 +578,7 @@ func (tm *TxManager) UpgradeFormulae(ctx context.Context, req FormulaUpgradeReq)
 }
 
 func (tm *TxManager) unverifiedFormulaOutcome(t FormulaTarget, intent formulaIntent, cause error) FormulaOutcome {
-	summary := fmt.Sprintf("Could not verify the upgrade of %s", t.Name)
+	summary := state.UnverifiedUpgradePrefix + t.Name
 	if err := tm.settleFailedFormula(intent, summary); err != nil {
 		summary += "; could not save the recovery record"
 	}

@@ -138,6 +138,12 @@ func rollbackHealth(store *state.Store, brewPrefix, appDir string, busy bool) (n
 			problems = append(problems, fmt.Sprintf("%d file(s) left by a stopped restore, check then delete: %s", len(left), strings.Join(shortPaths(left, 3), ", ")))
 		}
 	}
+	for _, pin := range automate.RollbackPins(store, brewPrefix) {
+		problems = append(problems, pin.Name+" is "+pin.Alert().Message)
+		if fix == "" {
+			fix = pin.Alert().Fix
+		}
+	}
 	if len(failed) > 0 {
 		problems = append(problems, "rollback needs attention: "+strings.Join(failed, ", "))
 		fix = "macup rollback " + failed[0]

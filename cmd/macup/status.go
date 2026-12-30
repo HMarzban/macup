@@ -90,6 +90,7 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 		}
 		return 1
 	}
+	p.Alerts = currentAlerts(cfg, store)
 	mode := cfg.Team.EffectiveMode(cfg.Schedule.Mode)
 	if p.Mode == "" {
 		p.Mode = mode
@@ -103,7 +104,7 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 
 	// Ambient shell prompt badge: ↑N / ↑N! (^N / ^N! in --plain), excluding snoozed items.
 	if fl.prompt {
-		return printStatusPrompt(proj, p.LastRollbackNote, fl.plain)
+		return printStatusPrompt(proj, promptNote(p), fl.plain)
 	}
 
 	ds, err := store.LoadDaemonState()
@@ -113,6 +114,8 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 		}
 		return 1
 	}
+
+	proj.ApplyQuarantine(ds)
 
 	// Opt-in 1-line deduplicated shell greeting (<= 90 chars, 0 bytes if spotless or unchanged).
 	if fl.greeting {
@@ -133,6 +136,15 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	default:
 		return printStatusCard(cfg, fl, &snap)
 	}
+}
+
+// promptNote is what turns the prompt badge into a warning: a rollback, or
+// something broken.
+func promptNote(p *state.PendingStatus) string {
+	if a, ok := criticalAlert(p.Alerts); ok && p.LastRollbackNote == "" {
+		return a.Line()
+	}
+	return p.LastRollbackNote
 }
 
 func printStatusPrompt(proj *triage.Projection, lastRollbackNote string, plain bool) int {
@@ -176,19 +188,29 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 	if s.p.LastRollbackNote != "" {
 		criticalCount++
 	}
+	alerts := s.p.Alerts
+	if alerts == nil {
+		alerts = []state.Alert{}
+	}
+	for _, a := range alerts {
+		if a.Critical {
+			criticalCount++
+		}
+	}
 	severity := "ok"
 	switch {
 	case criticalCount > 0:
 		severity = "critical"
-	case len(s.unsnoozed) > 0 || s.refresh:
+	case len(s.unsnoozed) > 0 || s.refresh || len(alerts) > 0:
 		severity = "warn"
 	case s.p.HasAutonomousActivity():
 		severity = "info"
 	}
-	badge := s.proj.PromptBadge(s.p.LastRollbackNote, plain)
+	badge := s.proj.PromptBadge(promptNote(s.p), plain)
 	headline := "Up to date"
+	ready, cached := s.bd.Total, min(s.p.PrefetchedCount, s.bd.Total)
 	updWord := "updates"
-	if len(s.unsnoozed) == 1 {
+	if ready == 1 {
 		updWord = "update"
 	}
 	switch {
@@ -197,13 +219,13 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 	case s.p.LastRollbackNote != "":
 		headline = "Auto-rollback: " + s.p.LastRollbackNote
 	case s.macosKEV > 0:
-		headline = fmt.Sprintf("%d actively exploited macOS CVE(s) + %d %s", s.macosKEV, len(s.unsnoozed), updWord)
+		headline = fmt.Sprintf("%d actively exploited macOS CVE(s) + %d %s", s.macosKEV, ready, updWord)
 	case s.secHigh > 0:
-		headline = fmt.Sprintf("%d HIGH/CRITICAL fix(es) + %d %s", s.secHigh, len(s.unsnoozed), updWord)
-	case len(s.unsnoozed) > 0 && s.p.PrefetchedCount > 0:
-		headline = fmt.Sprintf("%d %s available (%d cached)", len(s.unsnoozed), updWord, s.p.PrefetchedCount)
-	case len(s.unsnoozed) > 0:
-		headline = fmt.Sprintf("%d %s available", len(s.unsnoozed), updWord)
+		headline = fmt.Sprintf("%d HIGH/CRITICAL fix(es) + %d %s", s.secHigh, ready, updWord)
+	case ready > 0 && cached > 0:
+		headline = fmt.Sprintf("%d %s available (%d cached)", ready, updWord, cached)
+	case ready > 0:
+		headline = fmt.Sprintf("%d %s available", ready, updWord)
 	case s.proj.Incomplete:
 		headline = "Partial results. Run macup check."
 	case s.refresh:
@@ -211,8 +233,26 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 	case len(s.p.AutoAppliedRecent) > 0:
 		headline = fmt.Sprintf("%d silently updated", len(s.p.AutoAppliedRecent))
 	}
+	failed := s.bd.Failed
+	if failed == nil {
+		failed = []string{}
+	}
+	if len(failed) > 0 {
+		note := "failed to update: " + strings.Join(failed, ", ")
+		if headline == "Up to date" {
+			headline = note
+		} else {
+			headline += "; " + note
+		}
+	}
 	if s.proj.SecurityUnverified() {
 		headline += " (security check failed)"
+	}
+	// Something broken outranks what is waiting to be updated.
+	if a, ok := criticalAlert(alerts); ok {
+		headline = a.Line()
+	} else if len(alerts) > 0 && len(s.unsnoozed) == 0 {
+		headline = alerts[0].Line()
 	}
 	coverage := s.proj.CoverageNotes()
 	if coverage == nil {
@@ -233,6 +273,8 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 		"age_warning":     s.ageReason,
 		"next_run":        s.nextRun,
 		"rollback_note":   s.p.LastRollbackNote,
+		"alerts":          alerts,
+		"failed":          failed,
 		"counts": map[string]int{
 			"formulae":      s.bd.Formulae,
 			"casks":         s.bd.Casks,
@@ -241,6 +283,7 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 			"clt":           s.bd.CLT,
 			"mas":           s.bd.MAS,
 			"deprecated":    s.bd.Deprecated,
+			"failed":        len(failed),
 			"snoozed":       s.snoozedCount,
 			"prefetched":    s.p.PrefetchedCount,
 			"staged":        len(s.p.StagedReady),
@@ -262,6 +305,13 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 
 func printStatusMarkdown(s *statusSnapshot) int {
 	fmt.Printf("# macup status (%d pending)\n\n", len(s.unsnoozed))
+	if len(s.p.Alerts) > 0 {
+		fmt.Println("## Needs Attention")
+		for _, a := range s.p.Alerts {
+			fmt.Printf("- %s\n", ui.EscapeMarkdown(a.Line()))
+		}
+		fmt.Println()
+	}
 	if s.p.CheckedAt.IsZero() && !s.p.HasAutonomousActivity() {
 		if s.agentWarning != "" {
 			fmt.Printf("Warning: %s\n\n", ui.EscapeMarkdown(s.agentWarning))
@@ -281,7 +331,8 @@ func printStatusMarkdown(s *statusSnapshot) int {
 	if s.p.SkippedReason != "" {
 		fmt.Printf("- **Guard deferred:** %s\n", ui.EscapeMarkdown(s.p.SkippedReason))
 	}
-	if s.p.HasAutonomousActivity() || s.p.PrefetchedCount > 0 {
+	cached := min(s.p.PrefetchedCount, s.bd.Total)
+	if s.p.HasAutonomousActivity() || cached > 0 {
 		fmt.Println("\n## While You Worked")
 		if len(s.p.AutoAppliedRecent) > 0 {
 			var names []string
@@ -297,8 +348,8 @@ func printStatusMarkdown(s *statusSnapshot) int {
 		if len(s.p.StagedReady) > 0 {
 			fmt.Printf("- **Staged for app quit:** %s\n", ui.EscapeMarkdown(strings.Join(s.p.StagedReady, ", ")))
 		}
-		if s.p.PrefetchedCount > 0 {
-			fmt.Printf("- **Pre-warmed in cache:** %d (~%ds to apply)\n", s.p.PrefetchedCount, s.p.EstApplySec)
+		if cached > 0 {
+			fmt.Printf("- **Pre-warmed in cache:** %d (~%ds to apply)\n", cached, s.p.EstApplySec)
 		}
 		if s.p.LastRollbackNote != "" {
 			fmt.Printf("- **Auto-rollback:** %s\n", ui.EscapeMarkdown(s.p.LastRollbackNote))
@@ -306,14 +357,19 @@ func printStatusMarkdown(s *statusSnapshot) int {
 	}
 	fmt.Println("\n## Needs Your Call")
 	if len(s.unsnoozed) == 0 {
-		if !s.refresh {
+		if !s.refresh && len(s.p.Alerts) == 0 {
 			fmt.Println("- Up to date (0 unsnoozed actions pending)")
 		} else {
 			fmt.Println("- No pending actions in the cached results.")
 		}
 	} else {
-		fmt.Printf("- **Pending:** %d (%d formulae, %d casks, %d apps, %d macOS, %d CLT)\n",
-			len(s.unsnoozed), s.bd.Formulae, s.bd.Casks, s.bd.Apps, s.bd.MacOS, s.bd.CLT)
+		if len(s.bd.Failed) > 0 {
+			fmt.Printf("- **Failed to update:** %s (see `macup report`)\n", ui.EscapeMarkdown(strings.Join(s.bd.Failed, ", ")))
+		}
+		if s.bd.Total > 0 {
+			fmt.Printf("- **Pending:** %d (%d formulae, %d casks, %d apps, %d macOS, %d CLT)\n",
+				s.bd.Total, s.bd.Formulae, s.bd.Casks, s.bd.Apps, s.bd.MacOS, s.bd.CLT)
+		}
 		if len(s.bd.MajorBumps) > 0 {
 			fmt.Printf("- **Major bumps:** %s\n", ui.EscapeMarkdown(strings.Join(s.bd.MajorBumps, ", ")))
 		}

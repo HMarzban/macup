@@ -128,16 +128,19 @@ type Projection struct {
 
 // PendingBreakdown summarizes unsnoozed actionable counts for status cards and JSON/MD output.
 type PendingBreakdown struct {
-	Total       int
-	Formulae    int
-	Casks       int
-	Apps        int
-	MacOS       int
-	CLT         int
-	MAS         int
-	Deprecated  int
-	PinnedCVE   int
-	MacOSKEV    int
+	Total      int
+	Formulae   int
+	Casks      int
+	Apps       int
+	MacOS      int
+	CLT        int
+	MAS        int
+	Deprecated int
+	PinnedCVE  int
+	MacOSKEV   int
+	// Failed names the versions that did not install. They are pending but not
+	// ready, so no other count includes them.
+	Failed      []string
 	Other       int
 	Prefetched  int
 	MajorBumps  []string
@@ -417,6 +420,10 @@ func (p *Projection) Breakdown() PendingBreakdown {
 	seenRun := make(map[string]bool)
 	for _, it := range p.Items {
 		if it.Disposition != DispActionable {
+			continue
+		}
+		if it.Failed {
+			b.Failed = append(b.Failed, failedLabel(it))
 			continue
 		}
 		b.Total++

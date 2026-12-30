@@ -72,6 +72,9 @@ type PendingStatus struct {
 	// Sources says, per update source, whether its entries come from a
 	// completed scan and how old that scan is.
 	Sources map[string]SourceStatus `json:"sources,omitempty"`
+	// Alerts is filled by readers from the current state of the machine and is
+	// never stored.
+	Alerts []Alert `json:"-"`
 }
 
 // RecordGuardSkip updates guard telemetry without clobbering CheckedAt (preserving true scan staleness).

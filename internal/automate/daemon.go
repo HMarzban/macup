@@ -10,6 +10,7 @@ import (
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 )
 
 const weeklyHygieneInterval = 7 * 24 * time.Hour
@@ -306,20 +307,26 @@ func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.D
 	if len(warning) > 0 {
 		warn = warning[0]
 	}
-	if p == nil || (p.CheckedAt.IsZero() && warn == "") {
+	if p == nil || (p.CheckedAt.IsZero() && warn == "" && len(p.Alerts) == 0) {
 		return "", ""
 	}
-	items, _ := FilterUnsnoozedActionable(p, rules, now)
+	proj := triage.FromPending(p, rules, now)
+	proj.ApplyQuarantine(ds)
+	items, _ := ActionableFromProjection(proj)
+	failed := proj.Breakdown().Failed
 	var rolledBack []string
 	if p.LastRollbackNote != "" {
 		rolledBack = []string{p.LastRollbackNote}
 	}
 	autoN := len(p.AutoAppliedRecent)
-	if len(items) == 0 && autoN == 0 && len(rolledBack) == 0 && warn == "" {
+	if len(items) == 0 && autoN == 0 && len(rolledBack) == 0 && warn == "" && len(p.Alerts) == 0 {
 		return "", ""
 	}
 
-	hash = FingerprintActionable(items, rolledBack, nil)
+	hash = FingerprintActionable(items, rolledBack, failed)
+	for _, a := range p.Alerts {
+		hash += "|" + a.Line()
+	}
 	if autoN > 0 {
 		hash += fmt.Sprintf("|auto:%d|%d", autoN, p.LastAutonomousAt.Unix())
 	}
@@ -335,8 +342,25 @@ func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.D
 	if plain {
 		sep = " - "
 	}
+	// Something broken is the whole message: the repair command must not be cut off.
+	for _, a := range p.Alerts {
+		if !a.Critical {
+			continue
+		}
+		line = "macup: " + a.Name + " needs attention" + sep + "run " + a.Fix
+		if len([]rune(line)) > 90 {
+			line = "macup: repair needed" + sep + "run " + a.Fix
+		}
+		return state.SanitizeSingleLine(line), hash
+	}
 	var parts []string
 	var long []int // free-text parts, shortened first when the line is too long
+	command := "run macup"
+	if len(p.Alerts) > 0 {
+		long = append(long, len(parts))
+		parts = append(parts, "check "+p.Alerts[0].Name)
+		command = "run macup status"
+	}
 	if len(rolledBack) > 0 {
 		long = append(long, len(parts))
 		parts = append(parts, "rollback: "+p.LastRollbackNote)
@@ -344,19 +368,22 @@ func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.D
 	if autoN > 0 {
 		parts = append(parts, fmt.Sprintf("auto-updated %d", autoN))
 	}
-	if len(items) > 0 {
-		switch {
-		case p.PrefetchedCount > 0:
-			parts = append(parts, fmt.Sprintf("%d ready (%d cached)", len(items), p.PrefetchedCount))
-		case len(items) == 1:
+	if len(failed) > 0 {
+		long = append(long, len(parts))
+		parts = append(parts, "failed: "+strings.Join(shortNames(failed), ", "))
+	}
+	if ready := len(items) - len(failed); ready > 0 {
+		switch cached := min(p.PrefetchedCount, ready); {
+		case cached > 0:
+			parts = append(parts, fmt.Sprintf("%d ready (%d cached)", ready, cached))
+		case ready == 1:
 			parts = append(parts, "1 needs your call")
 		default:
-			parts = append(parts, fmt.Sprintf("%d need your call", len(items)))
+			parts = append(parts, fmt.Sprintf("%d need your call", ready))
 		}
 	}
-	command := "run macup"
 	if warn != "" {
-		if len(parts) == 0 {
+		if len(parts) == 0 && len(p.Alerts) == 0 {
 			command = "run macup check"
 		}
 		long = append(long, len(parts))
@@ -388,6 +415,16 @@ func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.D
 		msg = string(runes[:limit-3]) + "..."
 	}
 	return msg, hash
+}
+
+// shortNames drops the version and tap from "tap/name 1.2" labels.
+func shortNames(labels []string) []string {
+	out := make([]string, len(labels))
+	for i, label := range labels {
+		name, _, _ := strings.Cut(label, " ")
+		out[i] = name[strings.LastIndexByte(name, '/')+1:]
+	}
+	return out
 }
 
 func toASCIIPlain(s string) string {

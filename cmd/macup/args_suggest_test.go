@@ -26,7 +26,7 @@ func TestTyposAreRefusedWithASuggestion(t *testing.T) {
 	for _, args := range []string{
 		"audit --deep", "providers --active", "touchid --enable", "daemon --mode prefetch", "icons --mode=nerd",
 		"rollback --no-pin jq", "rollback prune", "schedule install --mode prefetch --every 4h --at 09:00",
-		"pin --list", "adopt --all --force", "settings theme dark", "diff 1 2", "config show", "run -- --x",
+		"pin --list", "adopt --all --force", "settings theme dark", "diff 1 2", "config show", "rollback -- jq",
 	} {
 		if _, err := parseFlags(strings.Fields(args)); err != nil {
 			t.Errorf("%q refused: %v", args, err)

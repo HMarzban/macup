@@ -220,7 +220,7 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 	if d.TotalChanges > 0 && d.Stop == nil {
 		upSub = fmt.Sprintf("%s · %d current", pluralStr(len(d.Groups), "group", "groups"), len(d.AllCurrent))
 	} else if len(d.AllCurrent) > 0 {
-		upSub = fmt.Sprintf("%d tools verified current", len(d.AllCurrent))
+		upSub = pluralStr(len(d.AllCurrent), "tool", "tools") + " verified current"
 	}
 
 	// 1: DURATION

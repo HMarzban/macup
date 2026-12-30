@@ -36,6 +36,7 @@ const (
 	TagMDMManaged       RiskTag = "mdm-managed"
 	TagRootOwned        RiskTag = "root-owned" // only an administrator can change the app
 	TagBundleIDMismatch RiskTag = "bundle-id-mismatch"
+	TagHeldDependency   RiskTag = "held-dependency" // upgrading it would also change a package automatic runs hold
 )
 
 // VersionBumpKind classifies the semantic or calendar nature of a version transition.

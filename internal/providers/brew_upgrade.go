@@ -52,7 +52,9 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			// Only brew-update publishes the outdated list ahead of this step.
 			refreshed := sc.Shared.OutdatedPublished()
-			if !sc.DryRun {
+			if sc.DryRun {
+				reportUnsettledCasks(sc, brew)
+			} else {
 				reconcileBrew(ctx, sc, brew)
 				defer pruneExpiredRollbacks(sc)
 			}
@@ -330,24 +332,13 @@ func partitionBrewOutdated(ctx context.Context, sc *engine.StepContext, brew *Br
 		Now:            now,
 	})
 
-	if sc.DryRun {
-		for _, group := range [][]ClassifiedBrewItem{cls.Formulae, cls.Casks} {
-			for _, item := range group {
-				if item.SkipReason == BrewSkipNone {
-					sc.RecordBrewImpact(item.Kind, item.Name, item.Policy.Assessment, item.DependentsCnt)
-				}
-			}
-		}
-	}
-	rollbackPinned := rollbackPinnedVersions(sc)
 	daemonState := brewDaemonState(sc)
+	if sc.DryRun {
+		recordBrewImpacts(ctx, sc, brew, cls, daemonState)
+	}
 	for _, f := range cls.Formulae {
 		if f.SkipReason == BrewSkipPinned {
-			note := fmt.Sprintf("Skipping pinned formula %s (%s)", f.Name, f.PinnedVersion)
-			if v := rollbackPinned[f.Name]; v != "" && v == f.PinnedVersion {
-				note += "; macup's automatic rollback pinned it, release it with: brew unpin " + f.Name
-			}
-			sc.Note(note)
+			notePinned(sc, f)
 			continue
 		}
 		// Safe mode defers every quarantined version through the risk policy.

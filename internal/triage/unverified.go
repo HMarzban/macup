@@ -43,7 +43,7 @@ func mergeUnverified(merged, old, fresh *state.PendingStatus, lookup state.Sourc
 		from = old.Security
 	}
 	var names []string
-	if from != nil && fresh.SecurityChecksEnabled {
+	if from != nil && (fresh.SecurityChecksEnabled || lookup.State != "") {
 		names = slices.Clone(from.UnverifiedFormulae)
 	}
 	if merged.Security == nil && len(names) == 0 {

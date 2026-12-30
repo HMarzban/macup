@@ -89,3 +89,30 @@ exit 0`)
 		t.Fatalf("result: %+v", res)
 	}
 }
+
+// An interrupted background run scanned nothing to the end, so it must not log
+// a finished run with nothing pending.
+func TestInterruptedSmartApplyIsNotLoggedAsComplete(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
+	cfg := config.Default()
+	cfg.StateDir, cfg.LogDir = filepath.Join(home, "state"), filepath.Join(home, "logs")
+	cfg.NVMDir, cfg.ZSHDir = filepath.Join(home, "nvm"), filepath.Join(home, "zsh")
+	cfg.AutoDiscoverEcosystems, cfg.ReportMacOS, cfg.AuditUnmanagedApps = false, false, false
+	cfg.UpdateMAS, cfg.UpdateGoTools, cfg.UpdateOMZ, cfg.UpdateEditorExtensions = false, false, false, false
+	cfg.CheckSecurityAdvisories, cfg.SkipDocker = false, true
+	store := state.NewStore(cfg.StateDir, cfg.LogDir, 10, 10)
+	r := runner.NewExecRunner(os.Environ())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, out := captureStdout(t, func() int {
+		runDaemonSmartApply(ctx, cfg, store, r, nil, state.NewRuleSet(), state.NewDaemonState(),
+			automate.GuardResult{Allowed: true, ApplyAllowed: true, Online: true}, nil, map[string]bool{}, time.Now(),
+			&daemonHooks{cfg: cfg, store: store, runner: r})
+		return 0
+	})
+	if strings.Contains(out, "complete") || strings.Contains(out, "pending") || !strings.Contains(out, "smart-apply interrupted") {
+		t.Fatalf("log = %q", out)
+	}
+}

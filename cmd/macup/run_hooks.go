@@ -189,6 +189,7 @@ func combineRuns(records []*state.RunRecord) *state.RunRecord {
 		all.TotalChanges += rec.TotalChanges
 		all.DurationSec += rec.DurationSec
 		all.Warnings = slices.Concat(all.Warnings, rec.Warnings)
+		all.Notices = slices.Concat(all.Notices, rec.Notices)
 		all.Failures = slices.Concat(all.Failures, rec.Failures)
 		if rec.LogPath != "" {
 			all.LogPath = rec.LogPath

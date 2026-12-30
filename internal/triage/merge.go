@@ -3,6 +3,7 @@ package triage
 import (
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/HMarzban/macup/internal/state"
@@ -367,13 +368,37 @@ func mergeHistory(merged, old, fresh *state.PendingStatus, opts MergeOpts) {
 		if merged.StagedReady == nil {
 			merged.StagedReady = old.StagedReady
 		}
-		merged.LastRollbackNote = fallback(fresh.LastRollbackNote, old.LastRollbackNote)
+		kept := old.LastRollbackNote
+		if rollbackSettled(kept, opts.Resolved) {
+			kept = ""
+		}
+		merged.LastRollbackNote = fallback(fresh.LastRollbackNote, kept)
 	}
 	merged.StagedReady = slices.DeleteFunc(slices.Clone(merged.StagedReady), func(tok string) bool {
 		return slices.ContainsFunc(opts.Resolved, func(c state.Change) bool {
 			return (c.Group == "Casks" || c.Group == "Greedy casks") && NormalizeFormulaKey(c.Name) == NormalizeFormulaKey(tok)
 		})
 	})
+}
+
+// rollbackSettled reports that every package a rollback note names has since
+// installed.
+func rollbackSettled(note string, installed []state.Change) bool {
+	names, _, ok := strings.Cut(note, " rolled back")
+	if !ok {
+		names, _, ok = strings.Cut(note, " restored to ")
+	}
+	if !ok {
+		return false
+	}
+	for _, name := range strings.Split(names, ", ") {
+		if !slices.ContainsFunc(installed, func(c state.Change) bool {
+			return NormalizeFormulaKey(c.Name) == NormalizeFormulaKey(name)
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 // withSources upgrades a cache written before entries carried their source.

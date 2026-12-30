@@ -108,7 +108,9 @@ func sourcesFromRun(rec *state.RunRecord, now time.Time) map[string]state.Source
 		case "macos-updates":
 			security = state.SourceMacOSSecurity
 		}
-		if security == "" || !rec.SecurityChecksEnabled {
+		// The run-wide flag also needs macOS reporting; a step that recorded its
+		// own lookup still counts.
+		if security == "" || (st.Advisory == nil && !rec.SecurityChecksEnabled) {
 			continue
 		}
 		if st.Advisory != nil && scan.State != state.SourceNotChecked {

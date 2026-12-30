@@ -47,6 +47,7 @@ func cmdPlan(cfg *config.Config, store *state.Store, fl cliFlags) int {
 		return 1
 	}
 	items := proj.Recommendations(ds)
+	alerts := append([]state.Alert{}, currentAlerts(cfg, store)...)
 	ageReason := cfg.Team.CheckAgeReason(p.CheckedAt, now)
 	unverified := []string{}
 	if sec := proj.UnsnoozedSecurity(); sec != nil {
@@ -59,6 +60,7 @@ func cmdPlan(cfg *config.Config, store *state.Store, fl cliFlags) int {
 			"age_warning":     ageReason,
 			"incomplete":      proj.Incomplete,
 			"recommendations": items,
+			"alerts":          alerts,
 			"coverage":        append([]string{}, proj.CoverageNotes()...),
 			"snoozed":         len(proj.Snoozed()),
 
@@ -78,6 +80,13 @@ func cmdPlan(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	}
 	for _, note := range proj.CoverageNotes() {
 		fmt.Println("Not covered: " + note)
+	}
+	for _, a := range alerts {
+		label := "[HELD] "
+		if a.Critical {
+			label = "[REPAIR] "
+		}
+		fmt.Println("\n" + label + state.ToASCIIPlain(a.Line()))
 	}
 	for _, r := range items {
 		version := ""

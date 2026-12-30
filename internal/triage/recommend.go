@@ -30,6 +30,7 @@ type recSignals struct {
 	admin       bool
 	blocked     bool
 	quarantined bool
+	failed      bool // the last attempt did not work
 	tags        []state.RiskTag
 }
 
@@ -40,6 +41,7 @@ func (s recSignals) has(tag state.RiskTag) bool {
 func extractRecSignals(it Item, ds *state.DaemonState) recSignals {
 	sig := recSignals{tags: it.RiskTags}
 	sig.quarantined = sig.has(state.TagQuarantined)
+	sig.failed = it.Failed
 	for _, key := range it.RuleKeys {
 		if ds.IsQuarantined(key, it.NewVer) {
 			sig.quarantined = true
@@ -108,7 +110,7 @@ func assessRecRisk(it Item, sig recSignals) string {
 	if sig.downgrade && risk != "high" {
 		risk = "medium"
 	}
-	if sig.major || sig.admin || sig.quarantined || sig.blocked {
+	if sig.major || sig.admin || sig.quarantined || sig.failed || sig.blocked {
 		risk = "high"
 	}
 	return risk
@@ -160,8 +162,13 @@ func buildRecImpact(it Item, sig recSignals) string {
 	if it.Cached {
 		impact = append(impact, "download cached")
 	}
+	if sig.has(state.TagHeldDependency) {
+		impact = append(impact, "needs a held package")
+	}
 	if sig.quarantined {
 		impact = append(impact, "version quarantined")
+	} else if sig.failed {
+		impact = append(impact, "last upgrade failed")
 	}
 	if len(impact) == 0 {
 		if reason := state.ToASCIIPlain(it.Reason); reason != "" {
@@ -178,7 +185,7 @@ func chooseRecPriority(it Item, sig recSignals, risk string) string {
 	case it.HasKEV || it.HasHighCVE && it.Kind == KindFormula:
 		return "security"
 	case risk == "high" || risk == "medium" || sig.running || it.Restart || it.DependentsCount > 0 ||
-		it.Policy == state.PolicyManualOnly || it.AdvisoryOnly || it.Kind == KindDeprecated:
+		sig.has(state.TagHeldDependency) || it.Policy == state.PolicyManualOnly || it.AdvisoryOnly || it.Kind == KindDeprecated:
 		return "review"
 	default:
 		return "routine"
@@ -191,7 +198,7 @@ func chooseRecAdvice(it Item, sig recSignals, risk string) string {
 		return "Keep snoozed"
 	case sig.blocked:
 		return "Leave blocked and review the restriction"
-	case sig.quarantined:
+	case sig.quarantined || sig.failed:
 		return "Review the failed version before retrying"
 	case it.Pinned:
 		return "Review the pin with the package owner"
@@ -212,6 +219,8 @@ func chooseRecAdvice(it Item, sig recSignals, risk string) string {
 		return "Save work and quit the app before updating"
 	case sig.has(state.TagDeprecated) || it.Kind == KindDeprecated:
 		return "Check the replacement before migrating"
+	case sig.has(state.TagHeldDependency):
+		return "Update it with the held package; automatic runs skip it"
 	case sig.admin || it.Policy == state.PolicyManualOnly:
 		return "Review manually before updating"
 	case it.Kind == KindFormula && it.Installable && it.HasHighCVE:
