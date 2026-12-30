@@ -179,3 +179,24 @@ func TestAppsAuditSaysWhenFeedsCouldNotBeChecked(t *testing.T) {
 		t.Errorf("failed feeds are not reported:\n%s", recordText(rec))
 	}
 }
+
+// Casks often append the build to the version: 1.2.3 (456) is cask 1.2.3.456.
+func TestCaskVersionWithAppendedBuildIsNotAnUpdate(t *testing.T) {
+	for _, c := range []struct {
+		short, build, cask string
+		outdated           bool
+	}{
+		{"1.2.3", "456", "1.2.3.456", false},
+		{"1.2.3", "455", "1.2.3.456", true},
+		{"1.2.3", "456", "1.2.4.456", true},
+		{"1.2", "3", "1.2.3", true}, // a two-part version may gain a real patch number
+	} {
+		u := state.UnmanagedApp{Name: "B", Version: c.short}
+		cat := &Brew7Catalog{Casks: map[string]Brew7CaskMeta{"b": {Version: c.cask}}}
+		populateUnmanagedAppLatest(t.Context(), nil, nil, nil, cat, t.TempDir(), "15.0", "b", false,
+			plistMeta{ShortVersion: c.short, BuildVersion: c.build}, false, &u)
+		if u.Outdated != c.outdated {
+			t.Errorf("%s (%s) vs cask %s: outdated = %v, want %v", c.short, c.build, c.cask, u.Outdated, c.outdated)
+		}
+	}
+}

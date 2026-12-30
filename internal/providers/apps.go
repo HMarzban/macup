@@ -286,7 +286,7 @@ func populateUnmanagedAppLatest(
 					u.Latest = latest
 					u.DownloadURL = dlURL
 					u.UpdateSource = "electron"
-					u.Outdated = CompareSemver(u.Version, latest) < 0
+					u.Outdated = CompareSemver(u.Version, latest) < 0 && !isVersionPlusBuild(latest, u.Version, meta.BuildVersion)
 					return
 				}
 			}
@@ -299,7 +299,7 @@ func populateUnmanagedAppLatest(
 				if isSafeCatalogVersionCompare(u.Version, candVer) {
 					u.Latest = candVer
 					u.UpdateSource = "brew-catalog"
-					u.Outdated = CompareSemver(u.Version, candVer) < 0
+					u.Outdated = CompareSemver(u.Version, candVer) < 0 && !isVersionPlusBuild(candVer, u.Version, meta.BuildVersion)
 					return
 				}
 			}
@@ -388,6 +388,13 @@ func classifyAppUpdateSource(appPath, bundleID string, hasSparkle bool) string {
 		return "squirrel"
 	}
 	return "untracked"
+}
+
+// isVersionPlusBuild reports that latest is just version with build appended,
+// so both name the installed release. Versions shorter than three parts are
+// left alone: their next part may be a real patch number.
+func isVersionPlusBuild(latest, version, build string) bool {
+	return build != "" && len(splitVersionNums(version)) >= 3 && CompareSemver(latest, version+"."+build) == 0
 }
 
 // isSafeCatalogVersionCompare guards offline Brew7 cask version comparisons against
