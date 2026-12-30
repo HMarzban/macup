@@ -358,7 +358,7 @@ func npmGlobalStep(brew *BrewEnv) *engine.Step {
 				if !act.target.customPrefix && hasCustomPrefixEnv {
 					spec.RemoveEnv = []string{"NPM_CONFIG_PREFIX", "npm_config_prefix"}
 				}
-				res := sc.RunCmdSmart(ctx, spec)
+				res := sc.RunMutation(ctx, spec)
 				if res.ExitCode != 0 {
 					failedTargets++
 					sc.Warn("npm update -g failed: " + firstErrorLine(res.Output, res.ExitCode))
