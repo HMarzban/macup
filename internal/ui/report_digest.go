@@ -337,7 +337,8 @@ func computeRunVerdict(d *RunDigest, rec *state.RunRecord) {
 		}
 		d.VerdictPillText = strings.ToUpper(d.VerdictText)
 	case d.Incomplete:
-		d.VerdictStatus, d.VerdictText, d.VerdictPillText = state.StatusWarn, "Partial results", "PARTIAL RESULTS"
+		d.VerdictStatus, d.VerdictText = state.StatusWarn, partialVerdict(rec)
+		d.VerdictPillText = partialPill(d.VerdictText)
 	default:
 		d.VerdictStatus = state.StatusOK
 		if rec.DryRun {

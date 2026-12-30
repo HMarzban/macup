@@ -206,9 +206,7 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 			if bd.PinnedCVE > 0 {
 				parts = append(parts, fmt.Sprintf("%d pinned CVE", bd.PinnedCVE))
 			}
-			if bd.Other > 0 {
-				parts = append(parts, fmt.Sprintf("%d App Store/other", bd.Other))
-			}
+			parts = append(parts, otherParts(proj)...)
 			avail := theme.YellowB.Render(fmt.Sprintf("%d available", bd.Total))
 			if len(parts) > 0 {
 				avail += theme.Dim.Render(" (" + strings.Join(parts, ", ") + ")")

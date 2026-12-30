@@ -386,7 +386,7 @@ func TestStepsLogsScrollAndScopeCopy(t *testing.T) {
 		Pending: &state.PendingStatus{CheckedAt: time.Now().Add(-5 * time.Minute), Mode: "prefetch", TotalPending: 2},
 		Mode:    "prefetch",
 	}, NewTheme(ModeASCII), 78)
-	if strings.Contains(stPlain, "()") || !strings.Contains(stPlain, "2 App Store/other") || !strings.Contains(stPlain, "Cached: Brew") {
+	if strings.Contains(stPlain, "()") || !strings.Contains(stPlain, "2 other") || !strings.Contains(stPlain, "Cached: Brew") {
 		t.Fatalf("unexpected mas-only StatusCard output:\n%s", stPlain)
 	}
 	rbPlain := RenderRollbackCard(nil, nil, NewTheme(ModeASCII), 78)

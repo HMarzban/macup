@@ -238,6 +238,9 @@ func (m *ReportModel) recomputeUnresolved() {
 		m.digest.VerdictStatus = state.StatusWarn
 		m.digest.VerdictText = pluralStr(n, "action", "actions")
 		m.digest.VerdictPillText = strings.ToUpper(m.digest.VerdictText)
+	} else if m.digest.Incomplete {
+		m.digest.VerdictStatus, m.digest.VerdictText = state.StatusWarn, partialVerdict(m.rec)
+		m.digest.VerdictPillText = partialPill(m.digest.VerdictText)
 	} else {
 		m.digest.VerdictStatus = state.StatusOK
 		if m.rec.DryRun {
