@@ -128,6 +128,10 @@ type FormulaUpgradeReq struct {
 	QueryStillOutdated func(ctx context.Context) (map[string]bool, error)
 	OnProgress         func(name, label string)
 	OnLog              func(msg string)
+	// Held names formulae that must not change (formula -> why). Targets whose
+	// QueryPlan would change one are dropped instead of upgraded.
+	Held      map[string]string
+	QueryPlan FormulaPlanFunc
 }
 
 // FormulaOutcome captures the verified outcome of one formula in UpgradeFormulae.
@@ -140,11 +144,13 @@ type FormulaOutcome struct {
 	RollbackNote string
 	ErrorTriage  BrewErrorTriage
 	Err          error
+	Extra        bool // changed by Homebrew as a dependency or dependent, not requested
 }
 
 // FormulaUpgradeResult aggregates all per-formula outcomes from UpgradeFormulae.
 type FormulaUpgradeResult struct {
 	Outcomes []FormulaOutcome
+	Dropped  []DroppedTarget
 }
 
 // RollbackReq configures TxManager.Rollback.
@@ -471,20 +477,34 @@ func (tm *TxManager) UpgradeFormulae(ctx context.Context, req FormulaUpgradeReq)
 		env = appendEnvIfMissing(env, "HOMEBREW_NO_INSTALL_CLEANUP=1")
 	}
 
-	if !req.Batch || len(req.Targets) <= 1 || ctx.Err() != nil {
-		for _, t := range req.Targets {
-			result.Outcomes = append(result.Outcomes, tm.upgradeSingleFormula(ctx, req, env, t, "Upgrading", formulaIntent{}))
+	targets, extras, dropped := tm.planFormulae(ctx, req)
+	result.Dropped = dropped
+	if len(targets) == 0 {
+		return result
+	}
+	// Record every formula before the first change: Homebrew may upgrade a later
+	// target, or an unnamed package, while upgrading an earlier one.
+	intents := make(map[string]formulaIntent, len(targets)+len(extras))
+	if ctx.Err() == nil {
+		for _, t := range append(append([]FormulaTarget(nil), targets...), extras...) {
+			intents[t.Name] = tm.captureFormulaUpgradeIntent(t, req.OnLog)
 		}
+	}
+	finish := func(outcomes []FormulaOutcome) FormulaUpgradeResult {
+		result.Outcomes = append(outcomes, tm.verifyExtraFormulae(ctx, extras, intents)...)
 		return result
 	}
 
-	// Batched formula upgrade: capture intents pre-batch, run single brew upgrade, verify concurrently.
-	intents := make(map[string]formulaIntent, len(req.Targets))
-	names := make([]string, 0, len(req.Targets))
-	for _, t := range req.Targets {
-		names = append(names, t.Name)
-		intents[t.Name] = tm.captureFormulaUpgradeIntent(t, req.OnLog)
+	if !req.Batch || len(targets) <= 1 || ctx.Err() != nil {
+		var outcomes []FormulaOutcome
+		for _, t := range targets {
+			outcomes = append(outcomes, tm.upgradeSingleFormula(ctx, req, env, t, "Upgrading", intents[t.Name]))
+		}
+		return finish(outcomes)
 	}
+
+	// Batched formula upgrade: run a single brew upgrade, verify concurrently.
+	names := targetNames(targets)
 	if req.OnProgress != nil {
 		req.OnProgress(fmt.Sprintf("%d formulae (batched)", len(names)), "Upgrading formulae")
 	}
@@ -493,42 +513,41 @@ func (tm *TxManager) UpgradeFormulae(ctx context.Context, req FormulaUpgradeReq)
 		batchExec = req.BrewExec
 	}
 	if ctx.Err() != nil {
-		return tm.unverifiedFormulaBatch(req.Targets, intents, ctx.Err())
+		return finish(tm.unverifiedFormulaBatch(targets, intents, ctx.Err()).Outcomes)
 	}
 	_, exitCode, timedOut := tm.execBrew(ctx, batchExec, append([]string{"upgrade", "--formula", "--"}, names...), env, req.OnLog)
 	if err := brewInterruption(ctx, exitCode, timedOut); err != nil {
-		return tm.unverifiedFormulaBatch(req.Targets, intents, err)
+		return finish(tm.unverifiedFormulaBatch(targets, intents, err).Outcomes)
 	}
 	if exitCode == 0 {
-		result.Outcomes = tm.verifyFormulaBatch(ctx, req.Targets, intents)
-		return result
+		return finish(tm.verifyFormulaBatch(ctx, targets, intents))
 	}
 
 	// Retry only formulae confirmed to be outstanding. An unavailable inventory
 	// says nothing about which packages Homebrew already changed.
 	if req.QueryStillOutdated == nil {
-		return tm.unverifiedFormulaBatch(req.Targets, intents, fmt.Errorf("Homebrew inventory unavailable"))
+		return finish(tm.unverifiedFormulaBatch(targets, intents, fmt.Errorf("Homebrew inventory unavailable")).Outcomes)
 	}
 	stillOut, err := req.QueryStillOutdated(ctx)
 	if ctx.Err() != nil {
-		return tm.unverifiedFormulaBatch(req.Targets, intents, ctx.Err())
+		return finish(tm.unverifiedFormulaBatch(targets, intents, ctx.Err()).Outcomes)
 	}
 	if err != nil || stillOut == nil {
-		return tm.unverifiedFormulaBatch(req.Targets, intents, fmt.Errorf("Homebrew inventory unavailable"))
+		return finish(tm.unverifiedFormulaBatch(targets, intents, fmt.Errorf("Homebrew inventory unavailable")).Outcomes)
 	}
 	var upgradedBatch, retryBatch []FormulaTarget
-	for _, t := range req.Targets {
+	for _, t := range targets {
 		if stillOut[t.Name] || stillOut[BrewShortToken(t.Name)] {
 			retryBatch = append(retryBatch, t)
 		} else {
 			upgradedBatch = append(upgradedBatch, t)
 		}
 	}
-	result.Outcomes = append(result.Outcomes, tm.verifyFormulaBatch(ctx, upgradedBatch, intents)...)
+	outcomes := tm.verifyFormulaBatch(ctx, upgradedBatch, intents)
 	for _, t := range retryBatch {
-		result.Outcomes = append(result.Outcomes, tm.upgradeSingleFormula(ctx, req, env, t, "Retrying formula", intents[t.Name]))
+		outcomes = append(outcomes, tm.upgradeSingleFormula(ctx, req, env, t, "Retrying formula", intents[t.Name]))
 	}
-	return result
+	return finish(outcomes)
 }
 
 func (tm *TxManager) unverifiedFormulaOutcome(t FormulaTarget, intent formulaIntent, cause error) FormulaOutcome {

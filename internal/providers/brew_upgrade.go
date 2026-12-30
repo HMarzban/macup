@@ -32,6 +32,7 @@ type brewUpgradeTracker struct {
 	failed        []string
 	deferred      []string
 	vulnByFormula map[string]state.FormulaVuln
+	holdReasons   map[string]string // formula -> why it was deferred in this run
 }
 
 func brewUpgradeStep(brew *BrewEnv) *engine.Step {
@@ -196,7 +197,7 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				formulae = deferSafeModeFormulae(sc, formulae, cat, graph, fetchFailSet, tr)
 			}
 			if len(formulae) > 0 {
-				upgradeBrewFormulae(ctx, sc, brew, formulae, cat, graph, tr)
+				upgradeBrewFormulae(ctx, sc, brew, formulae, heldBrewFormulae(out, formulae, tr), cat, graph, tr)
 			}
 
 			// Mark cleanly upgraded formulae as resolved before persisting FormulaVulns.
@@ -345,6 +346,7 @@ func deferSafeModeFormulae(sc *engine.StepContext, formulae []brewPkg, cat *Brew
 		}
 
 		if sc.Rules != nil && sc.Rules.IsSnoozed(state.RuleKey("formula", f.Name), newV, now) {
+			tr.hold(f.Name, "snoozed")
 			deferBrewPkg(sc, tr, state.DeferredCask{
 				Cask:            f.Name,
 				Kind:            "formula",
@@ -369,6 +371,7 @@ func deferSafeModeFormulae(sc *engine.StepContext, formulae []brewPkg, cat *Brew
 			Replacement:     fmeta.Replacement,
 		})
 		if !assessment.SafeForAuto {
+			tr.hold(f.Name, assessment.Reason)
 			dc := state.DeferredCask{
 				Cask:            f.Name,
 				Kind:            "formula",
@@ -394,6 +397,35 @@ func deferSafeModeFormulae(sc *engine.StepContext, formulae []brewPkg, cat *Brew
 		safe = append(safe, f)
 	}
 	return safe
+}
+
+func (tr *brewUpgradeTracker) hold(name, why string) {
+	if tr == nil {
+		return
+	}
+	if tr.holdReasons == nil {
+		tr.holdReasons = make(map[string]string)
+	}
+	tr.holdReasons[name] = why
+}
+
+// heldBrewFormulae names every outdated formula that this run must not change.
+func heldBrewFormulae(out *BrewOutdatedJSON, selected []brewPkg, tr *brewUpgradeTracker) map[string]string {
+	upgrading := make(map[string]bool, len(selected))
+	for _, f := range selected {
+		upgrading[f.Name] = IsValidBrewToken(f.Name)
+	}
+	held := make(map[string]string)
+	for _, f := range out.Formulae {
+		switch {
+		case upgrading[f.Name]:
+		case f.Pinned:
+			held[f.Name] = "pinned"
+		default:
+			held[f.Name] = fallbackStr(tr.holdReasons[f.Name], "snoozed")
+		}
+	}
+	return held
 }
 
 func brewFormulaUpgradeEnv(sc *engine.StepContext) []string {
@@ -433,7 +465,7 @@ func scNetworkAbortedFn(sc *engine.StepContext) func() bool {
 	}
 }
 
-func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, formulae []brewPkg, cat *Brew7Catalog, graph *CellarGraph, tr *brewUpgradeTracker) {
+func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, formulae []brewPkg, held map[string]string, cat *Brew7Catalog, graph *CellarGraph, tr *brewUpgradeTracker) {
 	upgradeEnv := brewFormulaUpgradeEnv(sc)
 	pkgByName := make(map[string]brewPkg, len(formulae))
 	targets := make([]automate.FormulaTarget, 0, len(formulae))
@@ -456,6 +488,8 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 		KeepRollbackKegs: sc.SafeMode || sc.KeepRollbackKegs,
 		IsNetworkAborted: scNetworkAbortedFn(sc),
 		ExtraEnv:         upgradeEnv,
+		Held:             held,
+		QueryPlan:        automate.BrewDryRunPlan(sc.Runner, brew.Bin, sc.NeutralWorkDir(), upgradeEnv),
 		BrewExec: func(c context.Context, args, env []string) (string, int, bool) {
 			r := sc.RunMutation(c, runner.CmdSpec{Name: brew.Bin, Args: args, Env: env})
 			return r.Output, r.ExitCode, r.TimedOut
@@ -489,11 +523,27 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 		OnLog: func(msg string) { sc.Log(msg) },
 	})
 
+	for _, d := range res.Dropped {
+		deferBrewPkg(sc, tr, state.DeferredCask{
+			Cask:   d.Name,
+			Kind:   "formula",
+			Old:    d.OldVer,
+			New:    d.NewVer,
+			Reason: d.Reason,
+			Cached: true,
+		}, fmt.Sprintf("Deferred formula %s (%s -> %s; %s)", d.Name, d.OldVer, d.NewVer, d.Reason), "brew upgrade --dry-run --formula "+d.Name)
+	}
+
 	for _, o := range res.Outcomes {
 		if o.Err != nil {
 			sc.MarkIncomplete()
 		}
 		f, ok := pkgByName[o.Name]
+		if o.Extra {
+			// Homebrew changed this one along with a requested formula.
+			f, ok = brewPkg{Kind: "formula", Name: o.Name, Installed: []string{o.OldVer}, Current: o.NewVer}, true
+			tr.total++
+		}
 		if !ok {
 			continue
 		}

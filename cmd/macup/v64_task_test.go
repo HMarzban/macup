@@ -896,6 +896,7 @@ func TestPartialBatchUpgradeCancelReconcilesSucceededItems(t *testing.T) {
 	}
 	firstDone := filepath.Join(t.TempDir(), "first-done")
 	brewBin, _ := writeFakeBrew(t, fmt.Sprintf(`
+case "$*" in *--dry-run*) exit 0 ;; esac
 mkdir -p %q
 if [ ! -f %q ]; then : > %q; exit 0; fi
 sleep 5

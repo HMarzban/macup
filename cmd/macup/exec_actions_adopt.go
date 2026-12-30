@@ -549,6 +549,11 @@ func runTaskUpgrade(
 		return out, ui.PhaseFailed
 	}
 
+	for _, t := range req.CachedTargets {
+		if strings.EqualFold(strings.TrimSpace(t.Kind), "formula") {
+			params.selected = append(params.selected, t.Name)
+		}
+	}
 	bc := &ui.BatchCachedExecResult{}
 	out.BatchCached = bc
 	for i, t := range req.CachedTargets {

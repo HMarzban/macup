@@ -134,6 +134,10 @@ func TestSafeModeFormulaKindCalVerAndRollbackHook(t *testing.T) {
 	r := &ecoMockRunner{allFound: true, runFn: func(spec runner.CmdSpec) runner.Result {
 		cmd := spec.Name + " " + strings.Join(spec.Args, " ")
 		mu.Lock()
+		if res, ok := dryRunPlanReply(spec, nil); ok {
+			mu.Unlock()
+			return res
+		}
 		if len(spec.Args) >= 2 && spec.Args[0] == "upgrade" {
 			upgradedCmds = append(upgradedCmds, cmd)
 			upgradeEnv = append(upgradeEnv, spec.Env...)

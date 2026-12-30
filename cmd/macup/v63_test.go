@@ -414,7 +414,7 @@ func TestUpgradeManagedThreadsKnownVersionsAndFallsBack(t *testing.T) {
 	if err := os.MkdirAll(kegDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fBrewBin, _ := writeFakeBrew(t, `mkdir -p "`+filepath.Join(brewPrefix, "Cellar", "curl", "8.12.1")+`"; exit 0`)
+	fBrewBin, _ := writeFakeBrew(t, `case "$*" in *--dry-run*) exit 0 ;; esac; mkdir -p "`+filepath.Join(brewPrefix, "Cellar", "curl", "8.12.1")+`"; exit 0`)
 	p.brew = &providers.BrewEnv{Bin: fBrewBin, Prefix: brewPrefix}
 	out.Reset()
 	_ = upgradeManagedFormula(p, "curl", "", "")
