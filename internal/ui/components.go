@@ -645,7 +645,7 @@ func BuildWhatChangedLinesEx(rec *state.RunRecord, d RunDigest, innerW int, full
 		lines = append(lines, d.Stop.lines(innerW, theme)...)
 	} else if d.TotalChanges == 0 && d.Check != nil {
 		lines = append(lines, d.Check.lines(innerW, theme)...)
-	} else if d.TotalChanges == 0 {
+	} else if len(d.Groups) == 0 {
 		lines = append(lines, theme.Dim.Render(emptyChangesText(rec.DryRun)))
 	} else {
 		for _, g := range d.Groups {

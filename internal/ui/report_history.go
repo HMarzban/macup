@@ -418,7 +418,7 @@ func (m *ReportModel) loadRunIntoReport(rec *state.RunRecord, isLatest bool, run
 	m.chgStepMap = make(map[string]string)
 	for _, st := range rec.Steps {
 		for _, ch := range st.Changes {
-			m.chgStepMap[ch.Group+"\x00"+ch.Display] = st.ID
+			m.chgStepMap[ch.Group+"\x00"+markedDisplay(ch)] = st.ID
 		}
 	}
 	m.rebuildChangeRows()

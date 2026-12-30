@@ -172,7 +172,7 @@ func renderMarkdown(rec *state.RunRecord, rules *state.RuleSet) string {
 	} else {
 		o = append(o, fmt.Sprintf("## What changed (%d)", d.TotalChanges), "")
 	}
-	if d.TotalChanges == 0 && d.Check == nil && d.Stop == nil {
+	if len(d.Groups) == 0 && d.Check == nil && d.Stop == nil {
 		o = append(o, emptyChangesText(rec.DryRun))
 	}
 	for _, g := range d.Groups {

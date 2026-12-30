@@ -110,3 +110,11 @@ func clearFailedPackageOnRecord(rec *state.RunRecord, step *state.StepRecord, ma
 		return true
 	})
 }
+
+// markedDisplay says which listed updates were undone later.
+func markedDisplay(ch state.Change) string {
+	if ch.RolledBack {
+		return ch.Display + " (rolled back)"
+	}
+	return ch.Display
+}

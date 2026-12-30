@@ -199,7 +199,7 @@ func NewReportModel(rec *state.RunRecord, theme Theme, width, height int, action
 	stepMap := make(map[string]string)
 	for _, st := range rec.Steps {
 		for _, ch := range st.Changes {
-			stepMap[ch.Group+"\x00"+ch.Display] = st.ID
+			stepMap[ch.Group+"\x00"+markedDisplay(ch)] = st.ID
 		}
 	}
 
@@ -440,7 +440,7 @@ func (m *ReportModel) refreshDigestPreserveResolved() {
 	m.chgStepMap = make(map[string]string)
 	for _, st := range m.rec.Steps {
 		for _, ch := range st.Changes {
-			m.chgStepMap[ch.Group+"\x00"+ch.Display] = st.ID
+			m.chgStepMap[ch.Group+"\x00"+markedDisplay(ch)] = st.ID
 		}
 	}
 	m.rebuildChangeRows()
