@@ -84,6 +84,7 @@ type SudoManager struct {
 	asked            bool
 	promptCount      int
 	maybeReasked     []string
+	holding          bool // a warm ticket is in use for this run; Stop revokes it
 	keepaliveStop    context.CancelFunc
 	keepaliveGen     uint64
 	pauseTUI         func()
@@ -673,6 +674,7 @@ func (s *SudoManager) startKeepalive(parent context.Context) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.holding = true
 	if s.keepaliveStop != nil {
 		return
 	}
@@ -705,15 +707,32 @@ func (s *SudoManager) startKeepalive(parent context.Context) {
 	}()
 }
 
+// Stop ends the keepalive and, if this manager held a sudo ticket, revokes it so
+// nothing that runs after macup can reuse it. A ticket it never used is left alone.
 func (s *SudoManager) Stop() {
 	s.mu.Lock()
 	cancel := s.keepaliveStop
 	s.keepaliveStop = nil
 	s.keepaliveGen++
+	held := s.holding
+	s.holding = false
+	bin := s.sudoBinLocked()
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+	if held {
+		kctx, kcancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer kcancel()
+		_ = exec.CommandContext(kctx, bin, "-k").Run()
+	}
+}
+
+// Holding reports whether this manager is keeping a sudo ticket for its run.
+func (s *SudoManager) Holding() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.holding
 }
 
 // WithTTY serializes interactive terminal access (e.g. a cask needing a password
@@ -787,7 +806,11 @@ func (s *SudoManager) RefreshIfNeeded(ctx context.Context, out io.Writer) bool {
 			}()
 		}
 
-		ok := inTUI(authCtx, "Sudo session expired — re-authenticate to continue")
+		reason := "Sudo session expired — re-authenticate to continue"
+		if s.neverAsked() {
+			reason = "Administrator access is needed to continue"
+		}
+		ok := inTUI(authCtx, reason)
 		if ok {
 			s.startKeepalive(ctx)
 		}
@@ -803,6 +826,7 @@ func (s *SudoManager) RefreshIfNeeded(ctx context.Context, out io.Writer) bool {
 			ok = true
 			return
 		}
+		first := s.neverAsked()
 		s.mu.Lock()
 		s.asked = true
 		s.promptCount++
@@ -816,7 +840,11 @@ func (s *SudoManager) RefreshIfNeeded(ctx context.Context, out io.Writer) bool {
 		if s.ascii {
 			dash = "-"
 		}
-		_, _ = fmt.Fprintf(out, "\n%sSudo session expired %s enter your admin %s:\n", prefix, dash, s.Hint())
+		lead := "Sudo session expired"
+		if first {
+			lead = "Administrator access is needed"
+		}
+		_, _ = fmt.Fprintf(out, "\n%s%s %s enter your admin %s:\n", prefix, lead, dash, s.Hint())
 		cmd := exec.CommandContext(ctx, s.sudoBin(), "-v")
 		cmd.Stdin = os.Stdin
 		cmd.Stdout = out
@@ -829,6 +857,12 @@ func (s *SudoManager) RefreshIfNeeded(ctx context.Context, out io.Writer) bool {
 		s.startKeepalive(ctx)
 	}
 	return ok
+}
+
+func (s *SudoManager) neverAsked() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.asked && !s.holding
 }
 
 func (s *SudoManager) RecordMaybeReasked(name string) {

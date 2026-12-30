@@ -94,3 +94,43 @@ func TestCtrlCAtUpfrontPasswordPromptExits(t *testing.T) {
 	}
 	assertLockFree(t, store, "after cancelled password prompt")
 }
+
+// A step that asks for sudo only when it has sudo work must not make the run
+// prompt, keep a ticket alive or revoke one before anything needs it.
+func TestOnDemandSudoStepLeavesSudoUntouched(t *testing.T) {
+	cfg, store, _, _ := newIsolatedRuntimeFixture(t)
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	fakeSudo := filepath.Join(dir, "sudo")
+	if err := os.WriteFile(fakeSudo, []byte("#!/bin/sh\necho \"$*\" >> '"+calls+"'\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	h := newUnifiedTUIHost(cfg, store, runner.NewExecRunner(nil), nil, unifiedTUIOptions{
+		Fl: cliFlags{subcmd: "run"}, Mode: ui.ModeASCII, Theme: ui.NewTheme(ui.ModeASCII), Host: "m", MacOS: "15.4",
+	})
+	h.isTTY = func() bool { return false }
+	h.loadConfig = func() (*config.Config, error) { return cfg, nil }
+	h.newSudoManager = func(p string, r, tid, a bool) *runner.SudoManager {
+		sm := runner.NewSudoManager(p, r, tid, a)
+		sm.SetExecPathForTesting(fakeSudo)
+		return sm
+	}
+	h.buildSteps = func(context.Context, *config.Config, runner.Runner, *providers.BrewEnv) ([]*engine.Step, []providers.ProviderInfo) {
+		return []*engine.Step{{ID: "brew-upgrade", ShortName: "Homebrew", NeedsSudo: true, SudoOnDemand: true, Lane: state.LaneBrew}}, nil
+	}
+	h.executeEngine = func(context.Context, engine.Options) *state.RunRecord {
+		return &state.RunRecord{Version: "6.4.0", Result: "ok"}
+	}
+
+	sess, err := h.startRun(context.Background(), ui.LiveRunRequest{Mode: ui.RelaunchUpdate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range sess.AuthEvents {
+	}
+	<-sess.EngDone
+	if data, err := os.ReadFile(calls); err == nil {
+		t.Errorf("sudo was called: %s", data)
+	}
+}

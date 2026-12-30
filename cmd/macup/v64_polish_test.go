@@ -145,7 +145,7 @@ func TestV64PolishMidRunStepTimeoutDismissesAuthWithoutDeadlock(t *testing.T) {
 		return false
 	})
 	_ = sm.RefreshIfNeeded(context.Background(), nil)
-	if capturedReason != "Sudo session expired — re-authenticate to continue" {
+	if capturedReason != "Administrator access is needed to continue" {
 		t.Fatalf("unexpected RefreshIfNeeded reason: %q", capturedReason)
 	}
 	sm.SetInTUIAuth(nil, nil)

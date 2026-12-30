@@ -36,13 +36,14 @@ type brewUpgradeTracker struct {
 
 func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 	return &engine.Step{
-		ID:        "brew-upgrade",
-		Name:      "Homebrew: upgrade formulae & casks",
-		ShortName: "Homebrew upgrade",
-		Lane:      state.LaneBrew,
-		DependsOn: []string{"brew-update"},
-		NeedsSudo: true,
-		Autonomy:  engine.AutonomySafe,
+		ID:           "brew-upgrade",
+		Name:         "Homebrew: upgrade formulae & casks",
+		ShortName:    "Homebrew upgrade",
+		Lane:         state.LaneBrew,
+		DependsOn:    []string{"brew-update"},
+		NeedsSudo:    true,
+		SudoOnDemand: true,
+		Autonomy:     engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			out, err := loadOrQueryOutdated(ctx, sc, brew)
 			if err != nil {
@@ -135,6 +136,8 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				sc.SetHeadline(msg)
 				return
 			}
+
+			primeSudoForCasks(ctx, sc, brew, casks, cat)
 
 			// 1. Sliding-window fetch pool: casks FIRST, skipping packages already confirmed
 			//    pre-fetched in a fresh validated PrefetchPlan!

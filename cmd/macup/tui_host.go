@@ -475,7 +475,7 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 	sudoNeeded := false
 	if !req.DryRun {
 		for _, st := range steps {
-			if selected[st.ID] && st.NeedsSudo {
+			if selected[st.ID] && st.NeedsSudo && !st.SudoOnDemand {
 				sudoNeeded = true
 				break
 			}
@@ -651,8 +651,8 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 		rec.EstTotalSec = estTotal
 		rec.DiskBeforeKiB = diskBefore
 		rec.DiskAfterKiB = state.FreeDiskKiB()
-		rec.SudoNeeded = sudoNeeded
 		asked, pwCount, pwMaybe := sudoMgr.Stats()
+		rec.SudoNeeded = sudoNeeded || asked
 		rec.PasswordCount = pwCount
 		rec.PasswordMaybe = pwMaybe
 		rec.RebootNotice = detectRebootNotice(logPath)

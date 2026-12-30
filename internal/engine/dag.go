@@ -79,6 +79,9 @@ type Step struct {
 	// When <= 0, Options.StepTimeout (or the SafeMode default ceiling) applies.
 	Timeout   time.Duration
 	NeedsSudo bool
+	// SudoOnDemand marks a NeedsSudo step that asks for admin access itself once it
+	// knows it has sudo work, so the run does not prompt before it starts.
+	SudoOnDemand bool
 	// LocalOnly marks steps that operate strictly offline/locally (e.g. housekeeping,
 	// snapshots, final health check) so offline pre-flight checks do not block them.
 	LocalOnly bool

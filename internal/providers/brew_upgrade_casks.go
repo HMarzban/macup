@@ -301,7 +301,9 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 			}
 		}
 		extraEnv := brewFormulaUpgradeEnv(sc)
-		if !isSudo && sc.Sudo != nil && sc.Sudo.Valid() && !sc.Config.BrewSudoReset {
+		// Only keep Homebrew from resetting the ticket when this run is holding one for
+		// sudo casks; otherwise let it drop whatever is left over.
+		if !isSudo && sc.Sudo != nil && sc.Sudo.Holding() && sc.Sudo.Valid() && !sc.Config.BrewSudoReset {
 			extraEnv = append(extraEnv, "HOMEBREW_SUDO_CHECKED=1")
 		}
 

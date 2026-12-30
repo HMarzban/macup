@@ -268,7 +268,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 	sudoNeeded := false
 	if !fl.dryRun {
 		for _, st := range steps {
-			if selected[st.ID] && st.NeedsSudo {
+			if selected[st.ID] && st.NeedsSudo && !st.SudoOnDemand {
 				sudoNeeded = true
 				break
 			}
@@ -387,8 +387,8 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		rec.EstTotalSec = estTotal
 		rec.DiskBeforeKiB = diskBefore
 		rec.DiskAfterKiB = state.FreeDiskKiB()
-		rec.SudoNeeded = sudoNeeded
-		_, pwCount, pwMaybe := sudoMgr.Stats()
+		asked, pwCount, pwMaybe := sudoMgr.Stats()
+		rec.SudoNeeded = sudoNeeded || asked
 		rec.PasswordCount = pwCount
 		rec.PasswordMaybe = pwMaybe
 		rec.RebootNotice = detectRebootNotice(logPath)
