@@ -494,7 +494,7 @@ func (tm *TxManager) handleFailedCaskUpgrade(ctx context.Context, req CaskUpgrad
 	// snapshot and leave the app closed until the outcome is known.
 	out := CaskUpgradeResult{ErrorTriage: tri}
 	if !isTransientBrewFailure(ctx, output, timedOut, req.IsNetworkAborted) {
-		tm.recordStrike(state.RuleKey("cask", req.Token), target.newVer, firstLineShort(output), false)
+		tm.recordStrike(state.RuleKey("cask", req.Token), target.newVer, FirstErrorLine(output, exitCode), false)
 	}
 	if req.EvictStaged {
 		tm.evictStaged(req.Token, target.short)

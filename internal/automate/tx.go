@@ -259,6 +259,15 @@ func (tm *TxManager) recordStrike(key, badVer, reason string, immediate bool) st
 		tm.mu.Lock()
 		entry := tm.DaemonState.RecordStrike(key, badVer, reason, immediate, now)
 		tm.mu.Unlock()
+		// The tick saves its state at the end; a kill before that must not lose this.
+		if tm.Store != nil && entry.Key != "" {
+			_ = tm.Store.UpdateDaemonState(func(cur *state.DaemonState) {
+				if cur.Quarantine == nil {
+					cur.Quarantine = make(map[string]state.QuarantineEntry)
+				}
+				cur.Quarantine[entry.Key] = entry
+			})
+		}
 		return entry
 	}
 	var entry state.QuarantineEntry
