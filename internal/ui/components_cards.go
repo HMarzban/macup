@@ -456,30 +456,7 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			body = append(body, gs.Render(g)+" "+secPrefix+theme.Bold.Render("Deferred")+"  "+theme.Bold.Render(SanitizeText(lbl, ascii))+verTxt+"  "+theme.Dim.Render("("+SanitizeText(reason, ascii)+")"))
 		}
 		body = append(body, formatStaticSecurityLines(st, iw, theme)...)
-		if fixes := collectFixes(st); len(fixes) > 0 {
-			var cmdStr string
-			if theme.Mode == ModeColor {
-				var styled []string
-				for _, f := range fixes {
-					styled = append(styled, theme.Cyan.Render(SanitizeText(f, ascii)))
-				}
-				cmdStr = strings.Join(styled, theme.Subtle.Render("  ·  "))
-			} else {
-				var plain []string
-				for _, f := range fixes {
-					plain = append(plain, SanitizeText(f, ascii))
-				}
-				cmdStr = strings.Join(plain, " | ")
-			}
-			if lipgloss.Width("  fix  "+cmdStr) <= iw {
-				body = append(body, theme.Dim.Render("  fix  ")+cmdStr)
-			} else {
-				body = append(body, theme.Dim.Render("  fix  ")+theme.Cyan.Render(ClipRunes(SanitizeText(fixes[0], ascii), iw-7, ascii)))
-				for _, f := range fixes[1:] {
-					body = append(body, theme.Dim.Render("   or  ")+theme.Cyan.Render(ClipRunes(SanitizeText(f, ascii), iw-7, ascii)))
-				}
-			}
-		}
+		body = append(body, staticFixLines(st, iw, theme)...)
 	}
 	if rec.RebootNotice != "" {
 		g, gs := theme.StatusGlyph(state.StatusWarn)

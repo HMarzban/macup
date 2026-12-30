@@ -229,7 +229,10 @@ func renderMarkdown(rec *state.RunRecord, rules *state.RuleSet) string {
 				for _, f := range fixes {
 					q = append(q, "`"+strings.ReplaceAll(StripTerminalControl(f), "`", "'")+"`")
 				}
-				o = append(o, "  - Fix: "+strings.Join(q, " or "))
+				if last := len(q) - 1; last > 0 && fixes[last] == retryCommand(st) {
+					q[last] = "then " + q[last]
+				}
+				o = append(o, "  - Fix: "+strings.Join(q, "; "))
 			}
 		}
 		if rec.RebootNotice != "" {
@@ -316,13 +319,20 @@ func splitTag(name string) (base, tag string) {
 	return name, ""
 }
 
+// retryCommand runs the step again, after whatever fix it needs.
+func retryCommand(st state.StepRecord) string {
+	switch {
+	case st.ID == "macos-updates":
+		return ""
+	case strings.HasPrefix(st.Summary, "interrupted"):
+		return "macup check" // see what is left before changing anything again
+	}
+	return "macup --only " + st.ID
+}
+
 func collectFixes(st state.StepRecord) []string {
 	fixes := append([]string(nil), st.FixHints...)
-	if st.ID != "macos-updates" {
-		retry := "macup --only " + st.ID
-		if strings.HasPrefix(st.Summary, "interrupted") {
-			retry = "macup check" // see what is left before changing anything again
-		}
+	if retry := retryCommand(st); retry != "" {
 		found := false
 		for _, f := range fixes {
 			if f == retry {

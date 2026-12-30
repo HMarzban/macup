@@ -492,8 +492,7 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.jumpToStepLogs(it.StepID)
 		}
 	case "y":
-		if len(it.FixCommands) > 0 {
-			cmd := it.FixCommands[0]
+		if cmd := firstCommand(it.FixCommands); cmd != "" {
 			return m, copyToClipboardCmd(cmd, "✔ Copied fix command: "+cmd)
 		}
 	}

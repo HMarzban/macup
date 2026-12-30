@@ -553,9 +553,14 @@ func (m ReportModel) renderAttentionDetailPane(selItem AttentionItem, rightW, vi
 	if room >= 3 && len(selItem.FixCommands) > 0 {
 		fix := wrapText(selItem.FixCommands[0], rInner-4, ascii)
 		if len(fix)+2 <= room {
-			rightLines = append(rightLines, "", m.theme.LaneHdr.Render("FIX COMMAND"))
+			heading, prompt := "FIX COMMAND", "$ "
+			if !isShellCommand(selItem.FixCommands[0]) {
+				heading, prompt = "HOW TO FIX", ""
+			}
+			rightLines = append(rightLines, "", m.theme.LaneHdr.Render(heading))
 			for _, line := range fix {
-				rightLines = append(rightLines, "  "+m.theme.Cyan.Render("$ "+line))
+				rightLines = append(rightLines, "  "+m.theme.Cyan.Render(prompt+line))
+				prompt = strings.Repeat(" ", len(prompt))
 			}
 			room -= len(fix) + 2
 		}
@@ -672,7 +677,7 @@ func (m ReportModel) attentionActionLines(selItem AttentionItem) []string {
 			ruleRow = append(ruleRow, m.theme.RenderKeyHint(act.Key, act.DetailLabel, act.Primary))
 		case "y", "l":
 			lbl := act.DetailLabel
-			if act.Key == "l" && len(selItem.FixCommands) == 0 {
+			if act.Key == "l" && firstCommand(selItem.FixCommands) == "" {
 				lbl = "Inspect step logs"
 			}
 			utilRow = append(utilRow, m.theme.RenderKeyHint(act.Key, lbl, act.Primary))
