@@ -249,7 +249,7 @@ func standaloneSelfUpdateStep(brew *BrewEnv, cfg selfUpdateSpec) *engine.Step {
 			}
 			if cfg.skipVersionProbe {
 				if sc.DryRun {
-					sc.OK(cfg.shortName + " detected (dry-run)")
+					sc.NotChecked()
 					sc.SetHeadline("detected (dry-run)")
 					return
 				}
@@ -273,7 +273,7 @@ func standaloneSelfUpdateStep(brew *BrewEnv, cfg selfUpdateSpec) *engine.Step {
 			before := probeSelfUpdateVersion(ctx, sc.Runner, cmdBin, cfg)
 			if sc.DryRun {
 				v := fallbackStr(before, "installed")
-				sc.OK(cfg.shortName + " " + v + " (dry-run)")
+				sc.NotChecked()
 				sc.SetHeadline(v + " (dry-run)")
 				return
 			}
@@ -344,7 +344,7 @@ func gitManagerStep(id, name, shortName string, waitFor []string, rootFn func() 
 				return
 			}
 			if sc.DryRun {
-				sc.OK(fmt.Sprintf("%s detected (dry-run)", plural(len(repos), shortName+" git repo", shortName+" git repos")))
+				sc.NotChecked()
 				sc.SetHeadline(fmt.Sprintf("%s (dry-run)", plural(len(repos), "repo", "repos")))
 				return
 			}

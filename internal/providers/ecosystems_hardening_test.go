@@ -506,7 +506,7 @@ func TestDirectHTTPShortCircuitWhenNetworkAborted(t *testing.T) {
 
 		// Dry-run stays 100% local and succeeds even when NetworkAborted is set.
 		drySR := runAborted(t, goToolsStep(), cfg, r, true, false)
-		if httpCalls.Load() != 0 || drySR.Status != state.StatusOK || len(drySR.Problems) != 0 || !strings.Contains(drySR.Summary, "1 discovered (dry-run)") {
+		if httpCalls.Load() != 0 || !drySR.NotChecked || len(drySR.Problems) != 0 || !strings.Contains(drySR.Summary, "not checked · 1 discovered") {
 			t.Fatalf("go-tools dry-run must succeed locally when NetworkAborted, got status=%s problems=%+v summary=%q http=%d",
 				drySR.Status, drySR.Problems, drySR.Summary, httpCalls.Load())
 		}

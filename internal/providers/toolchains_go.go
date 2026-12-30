@@ -53,7 +53,7 @@ func bunStep(brew *BrewEnv) *engine.Step {
 			before := firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: bunPath, Args: []string{"--version"}, Timeout: 10 * time.Second}).Output)
 
 			if sc.DryRun {
-				sc.OK("bun " + before + " (dry-run)")
+				sc.NotChecked()
 				sc.SetHeadline(before + " (dry-run)")
 				return
 			}
@@ -433,7 +433,8 @@ func goToolsStep() *engine.Step {
 				for i, t := range tools {
 					names[i] = t.Binary + " " + t.Version
 				}
-				sc.OK(fmt.Sprintf("Discovered %d Go tools: %s", len(tools), strings.Join(names, ", ")))
+				sc.NotChecked()
+				sc.Log("   found: " + strings.Join(names, ", "))
 				sc.SetHeadline(fmt.Sprintf("%d discovered (dry-run)", len(tools)))
 				return
 			}

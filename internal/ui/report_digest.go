@@ -170,6 +170,8 @@ type RunDigest struct {
 	WarnCount int
 	FailCount int
 	SkipCount int
+	// NotCheckedCount is the part of SkipCount a check asked nothing.
+	NotCheckedCount int
 }
 
 var preferredGroupOrder = []string{
@@ -241,6 +243,9 @@ func summarizeStepRecords(d *RunDigest, rec *state.RunRecord) (hSeen []string) {
 			d.FailCount++
 		default:
 			d.SkipCount++
+			if st.NotChecked {
+				d.NotCheckedCount++
+			}
 		}
 		if st.Status != state.StatusSkip && st.Status != state.StatusPending {
 			d.RanByDur = append(d.RanByDur, st)
@@ -351,8 +356,11 @@ func computeRunVerdict(d *RunDigest, rec *state.RunRecord) {
 	if d.FailCount > 0 {
 		cParts = append(cParts, fmt.Sprintf("%d fail", d.FailCount))
 	}
-	if d.SkipCount > nns {
-		cParts = append(cParts, fmt.Sprintf("%d skipped", d.SkipCount-nns))
+	if d.NotCheckedCount > 0 {
+		cParts = append(cParts, fmt.Sprintf("%d not checked", d.NotCheckedCount))
+	}
+	if skipped := d.SkipCount - nns - d.NotCheckedCount; skipped > 0 {
+		cParts = append(cParts, fmt.Sprintf("%d skipped", skipped))
 	}
 	d.CountsText = headCnt + " " + strings.Join(cParts, " · ")
 

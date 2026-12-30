@@ -192,6 +192,7 @@ type UnmanagedApp struct {
 
 type StepRecord struct {
 	Incomplete     bool                   `json:"incomplete,omitempty"`
+	NotChecked     bool                   `json:"not_checked,omitempty"` // the tool is there but was asked nothing
 	BrewImpact     map[string]BrewImpact  `json:"brew_impact,omitempty"`
 	Index          int                    `json:"n"`
 	ID             string                 `json:"id"`

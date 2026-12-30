@@ -675,12 +675,13 @@ func runStep(ctx context.Context, st *Step, rec *state.StepRecord, opts Options,
 	} else if stepBudget > 0 && errors.Is(stepErr, context.DeadlineExceeded) {
 		failStepRecord(rec, st, fmt.Sprintf("timed out after %s", formatStepTimeout(stepBudget)))
 	} else if rec.Status == state.StatusRunning {
-		if len(rec.Notes) > 0 && len(rec.Changes) == 0 {
+		if rec.NotChecked || (len(rec.Notes) > 0 && len(rec.Changes) == 0) {
 			rec.Status = state.StatusSkip
 		} else {
 			rec.Status = state.StatusOK
 		}
 	}
+	finishNotChecked(rec)
 
 	if rec.Summary == "" {
 		switch {
@@ -801,4 +802,17 @@ func detectCycleSteps(steps []*Step, active map[string]bool) map[string]bool {
 		}
 	}
 	return inCycle
+}
+
+// finishNotChecked labels a step that asked its tool nothing.
+func finishNotChecked(rec *state.StepRecord) {
+	rec.NotChecked = rec.NotChecked && rec.Status == state.StatusSkip
+	if !rec.NotChecked {
+		return
+	}
+	detail := strings.TrimSuffix(rec.Summary, " (dry-run)")
+	rec.Summary = "not checked"
+	if detail != "" {
+		rec.Summary += " · " + detail
+	}
 }

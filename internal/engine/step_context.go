@@ -259,6 +259,14 @@ func (sc *StepContext) OK(msg string) {
 	sc.Log("   ok: " + msg)
 }
 
+// NotChecked records that a check asked this tool nothing, so it must not be
+// read as up to date. A later OK or problem replaces it.
+func (sc *StepContext) NotChecked() {
+	sc.mu.Lock()
+	sc.rec.NotChecked = true
+	sc.mu.Unlock()
+}
+
 func (sc *StepContext) Note(msg string) {
 	msg = sanitizeRecordString(msg)
 	sc.mu.Lock()

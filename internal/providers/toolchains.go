@@ -207,7 +207,7 @@ func uvStep() *engine.Step {
 					sc.SetHeadline("check failed (dry-run)")
 					return
 				}
-				sc.OK("uv tools checked (dry-run)")
+				sc.NotChecked()
 				sc.SetHeadline(fmt.Sprintf("%d uv tools installed", countNonIndented(res.Output)))
 				return
 			}
@@ -328,7 +328,7 @@ func pipxStep() *engine.Step {
 				return
 			}
 			if sc.DryRun {
-				sc.OK(fmt.Sprintf("%d pipx packages installed (dry-run)", len(before)))
+				sc.NotChecked()
 				sc.SetHeadline(fmt.Sprintf("%d installed (dry-run)", len(before)))
 				return
 			}

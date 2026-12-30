@@ -151,7 +151,7 @@ func systemsLangEcosystemSteps(brew *BrewEnv) []*engine.Step {
 				before := probeToolVersion(ctx, sc.Runner, cmdBin, nil)
 				if sc.DryRun {
 					v := fallbackStr(before, "installed")
-					sc.OK("Juliaup " + v + " (dry-run)")
+					sc.NotChecked()
 					sc.SetHeadline(v + " (dry-run)")
 					return
 				}
@@ -223,7 +223,7 @@ func systemsLangEcosystemSteps(brew *BrewEnv) []*engine.Step {
 				opamEnv := nonInteractiveEnv("OPAMYES=1", "OPAMCOLOR=never")
 				if sc.DryRun {
 					v := fallbackStr(probeToolVersion(ctx, sc.Runner, cmdBin, opamEnv), "installed")
-					sc.OK("OPAM " + v + " (dry-run)")
+					sc.NotChecked()
 					sc.SetHeadline(v + " (dry-run)")
 					return
 				}
@@ -289,7 +289,7 @@ func systemsLangEcosystemSteps(brew *BrewEnv) []*engine.Step {
 						ver = probeToolVersion(ctx, sc.Runner, cmdBin, nil)
 					}
 					v := fallbackStr(ver, "installed")
-					sc.OK("Elan " + v + " (dry-run)")
+					sc.NotChecked()
 					sc.SetHeadline(v + " (dry-run)")
 					return
 				}

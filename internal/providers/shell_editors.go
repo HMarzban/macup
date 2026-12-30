@@ -139,7 +139,7 @@ func runShellPluginTool(ctx context.Context, sc *engine.StepContext, t shellPlug
 		return false, ""
 	}
 	if sc.DryRun {
-		sc.OK(t.label + " detected (dry-run)")
+		sc.NotChecked()
 		return true, t.short + " (dry-run)"
 	}
 	res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: t.bin, Args: t.args, Env: nonInteractiveEnv(), Timeout: 90 * time.Second})
@@ -204,7 +204,7 @@ func shellPluginsStep() *engine.Step {
 					foundAny = true
 					before := gitShortHEAD(ctx, sc.Runner, zshDir)
 					if sc.DryRun {
-						sc.OK("oh-my-zsh at " + before + " (dry-run)")
+						sc.NotChecked()
 						parts = append(parts, "oh-my-zsh "+before)
 					} else {
 						upgradeSh := filepath.Join(zshDir, "tools", "upgrade.sh")
@@ -268,7 +268,7 @@ func shellPluginsStep() *engine.Step {
 						foundAny = true
 						if sc.DryRun {
 							before := gitShortHEAD(ctx, sc.Runner, preztoDir)
-							sc.OK("Prezto at " + fallbackStr(before, "installed") + " (dry-run)")
+							sc.NotChecked()
 							parts = append(parts, "prezto "+fallbackStr(before, "(dry-run)"))
 						} else {
 							pu, pc, fn := pullGitReposParallel(ctx, sc, "Prezto", []string{preztoDir})
@@ -351,7 +351,7 @@ func tmuxPluginsStep() *engine.Step {
 				return
 			}
 			if sc.DryRun {
-				sc.OK(fmt.Sprintf("%d tmux plugin repos detected (dry-run)", len(repos)))
+				sc.NotChecked()
 				sc.SetHeadline(fmt.Sprintf("%d plugins (dry-run)", len(repos)))
 				return
 			}
@@ -537,7 +537,7 @@ func editorExtensionsStep() *engine.Step {
 					continue
 				}
 				if sc.DryRun {
-					sc.OK(fmt.Sprintf("%s: %d extensions (dry-run)", r.ed.Label, r.total))
+					sc.NotChecked()
 					parts = append(parts, fmt.Sprintf("%s (%d)", r.ed.Label, r.total))
 					continue
 				}
@@ -629,7 +629,7 @@ func nvimLazyStep() *engine.Step {
 		},
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if sc.DryRun {
-				sc.OK("lazy.nvim detected (dry-run)")
+				sc.NotChecked()
 				return
 			}
 			// Not `sync`: that also cleans, deleting plugins the config no longer lists.
@@ -745,7 +745,7 @@ func vimPlugStep() *engine.Step {
 					targets = append(targets, "vim")
 				}
 				label := strings.Join(targets, " & ")
-				sc.OK("vim-plug detected for " + label + " (dry-run)")
+				sc.NotChecked()
 				sc.SetHeadline(label + " (dry-run)")
 				return
 			}
