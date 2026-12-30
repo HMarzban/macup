@@ -162,6 +162,9 @@ func buildRecImpact(it Item, sig recSignals) string {
 	if it.Cached {
 		impact = append(impact, "download cached")
 	}
+	if sig.has(state.TagHeldDependency) {
+		impact = append(impact, "needs a held package")
+	}
 	if sig.quarantined {
 		impact = append(impact, "version quarantined")
 	} else if sig.failed {
@@ -182,7 +185,7 @@ func chooseRecPriority(it Item, sig recSignals, risk string) string {
 	case it.HasKEV || it.HasHighCVE && it.Kind == KindFormula:
 		return "security"
 	case risk == "high" || risk == "medium" || sig.running || it.Restart || it.DependentsCount > 0 ||
-		it.Policy == state.PolicyManualOnly || it.AdvisoryOnly || it.Kind == KindDeprecated:
+		sig.has(state.TagHeldDependency) || it.Policy == state.PolicyManualOnly || it.AdvisoryOnly || it.Kind == KindDeprecated:
 		return "review"
 	default:
 		return "routine"
@@ -216,6 +219,8 @@ func chooseRecAdvice(it Item, sig recSignals, risk string) string {
 		return "Save work and quit the app before updating"
 	case sig.has(state.TagDeprecated) || it.Kind == KindDeprecated:
 		return "Check the replacement before migrating"
+	case sig.has(state.TagHeldDependency):
+		return "Update it with the held package; automatic runs skip it"
 	case sig.admin || it.Policy == state.PolicyManualOnly:
 		return "Review manually before updating"
 	case it.Kind == KindFormula && it.Installable && it.HasHighCVE:

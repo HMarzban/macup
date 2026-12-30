@@ -360,6 +360,10 @@ func ExplainBrewPolicy(
 		Now:      now,
 	})
 
+	skips := heldSkips(ctx, cls.Formulae,
+		func(f ClassifiedBrewItem) bool { return f.Policy.Action == automate.ActionAutoApply },
+		automate.BrewDryRunPlan(r, brew.Bin, "", []string{"SUDO_ASKPASS=/usr/bin/false"}))
+
 	decisions := make([]automate.PolicyDecision, 0, len(cls.Formulae)+len(cls.Casks))
 	for _, f := range cls.Formulae {
 		if f.SkipReason == BrewSkipPinned {
@@ -373,7 +377,12 @@ func ExplainBrewPolicy(
 			}
 			continue
 		}
-		decisions = append(decisions, f.Policy)
+		decision := f.Policy
+		if skip, ok := skips[f.Name]; ok {
+			decision.Action, decision.Assessment.SafeForAuto = automate.ActionDefer, false
+			decision.Explanation = skip.Reason
+		}
+		decisions = append(decisions, decision)
 	}
 	for _, c := range cls.Casks {
 		if c.SkipReason == BrewSkipPinned || c.SkipReason == BrewSkipIgnored || c.SkipReason == BrewSkipOnDiskNewer {

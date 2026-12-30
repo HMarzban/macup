@@ -332,16 +332,10 @@ func partitionBrewOutdated(ctx context.Context, sc *engine.StepContext, brew *Br
 		Now:            now,
 	})
 
-	if sc.DryRun {
-		for _, group := range [][]ClassifiedBrewItem{cls.Formulae, cls.Casks} {
-			for _, item := range group {
-				if item.SkipReason == BrewSkipNone {
-					sc.RecordBrewImpact(item.Kind, item.Name, item.Policy.Assessment, item.DependentsCnt)
-				}
-			}
-		}
-	}
 	daemonState := brewDaemonState(sc)
+	if sc.DryRun {
+		recordBrewImpacts(ctx, sc, brew, cls, daemonState)
+	}
 	for _, f := range cls.Formulae {
 		if f.SkipReason == BrewSkipPinned {
 			notePinned(sc, f)

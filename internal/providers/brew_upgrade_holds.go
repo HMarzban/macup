@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/HMarzban/macup/internal/automate"
@@ -37,6 +38,50 @@ func heldBrewFormulae(out *BrewOutdatedJSON, selected []brewPkg, tr *brewUpgrade
 		}
 	}
 	return held
+}
+
+// heldSkips asks Homebrew which of the formulae an automatic run would upgrade
+// it has to skip, because upgrading them would also change one it leaves alone.
+func heldSkips(ctx context.Context, items []ClassifiedBrewItem, upgrades func(ClassifiedBrewItem) bool, query automate.FormulaPlanFunc) map[string]automate.DroppedTarget {
+	var targets []automate.FormulaTarget
+	held := make(map[string]string)
+	for _, f := range items {
+		switch {
+		case f.SkipReason == BrewSkipPinned:
+			held[f.Name] = "pinned"
+		case f.SkipReason == BrewSkipNone && upgrades(f) && IsValidBrewToken(f.Name):
+			targets = append(targets, automate.FormulaTarget{Name: f.Name, OldVer: f.OldVer, NewVer: f.NewVer})
+		case f.Policy.Assessment.SafeForAuto:
+			held[f.Name] = "deferred"
+		default:
+			held[f.Name] = fallbackStr(f.Policy.Assessment.Reason, "deferred")
+		}
+	}
+	skips := make(map[string]automate.DroppedTarget)
+	for _, d := range automate.PlanHeld(ctx, targets, held, query) {
+		skips[d.Name] = d
+	}
+	return skips
+}
+
+// recordBrewImpacts records what a check learned about each outdated package,
+// including the ones automatic runs skip for a held dependency.
+func recordBrewImpacts(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, cls BrewClassification, ds *state.DaemonState) {
+	skips := heldSkips(ctx, cls.Formulae, func(f ClassifiedBrewItem) bool {
+		return f.Policy.Assessment.SafeForAuto && !f.Snoozed && !failedHealthCheck(ds, f.Name, f.NewVer)
+	}, automate.BrewDryRunPlan(sc.Runner, brew.Bin, sc.NeutralWorkDir(), brewFormulaUpgradeEnv(sc)))
+	for _, group := range [][]ClassifiedBrewItem{cls.Formulae, cls.Casks} {
+		for _, item := range group {
+			if item.SkipReason != BrewSkipNone {
+				continue
+			}
+			assessment := item.Policy.Assessment
+			if item.Kind == "formula" && len(skips[item.Name].Blockers) > 0 {
+				assessment.Tags = append(slices.Clone(assessment.Tags), state.TagHeldDependency)
+			}
+			sc.RecordBrewImpact(item.Kind, item.Name, assessment, item.DependentsCnt)
+		}
+	}
 }
 
 func pinnedOutdated(out *BrewOutdatedJSON) (n int) {

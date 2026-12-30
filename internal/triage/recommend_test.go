@@ -313,3 +313,12 @@ func TestRecommendationHighCVEWithDependentsAndNilProjection(t *testing.T) {
 		t.Fatalf("nil Projection.Recommendations = %#v, want non-nil empty slice", recs)
 	}
 }
+
+func TestRecommendationForAHeldDependency(t *testing.T) {
+	got := Recommend(Item{Kind: KindFormula, Name: "dee", OldVer: "1.0", NewVer: "1.1", Installable: true,
+		RiskTier: state.RiskLow, RiskTags: []state.RiskTag{state.TagSafeMinor, state.TagHeldDependency}}, state.NewDaemonState())
+	if got.Priority != "review" || !strings.Contains(got.Advice, "automatic runs skip it") ||
+		!strings.Contains(got.Impact, "needs a held package") {
+		t.Fatalf("held dependency = %+v", got)
+	}
+}
