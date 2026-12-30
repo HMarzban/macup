@@ -697,6 +697,8 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 	if brew != nil {
 		brewBin = brew.Bin
 		snapOpts.BrewPrefix = brew.Prefix
+		formulae, casks := providers.UntrustedInstalled(ctx, r, brew)
+		snapOpts.Untrusted = append(formulae, casks...)
 	}
 	unmanaged := providers.ScanUnmanagedApps(ctx, r, cfg, brew, false)
 	snap, err := state.CaptureSnapshot(ctx, store, brewBin, cfg.NVMDir, readHostName(), readMacOSVersion(), unmanaged, snapOpts)
@@ -707,6 +709,10 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 	exit := 0
 	if len(snap.Failed) > 0 {
 		fmt.Fprintf(os.Stderr, "macup: snapshot is incomplete, could not read: %s\n", strings.Join(snap.Failed, ", "))
+		exit = 1
+	}
+	if len(snap.BrewfileLeftOut) > 0 {
+		fmt.Fprintln(os.Stderr, "macup:", ui.SanitizeText(brewfileLeftOutNote(snap.BrewfileLeftOut), ascii))
 		exit = 1
 	}
 	if fl.jsonOut {

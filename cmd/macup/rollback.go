@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -170,12 +171,28 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			return 1
 		}
 		quarantined := ds.ActiveQuarantined(now)
+		prefix := ""
+		if brew != nil {
+			prefix = brew.Prefix
+		}
+		unavailable := map[string]string{}
+		shown := slices.Clone(records)
+		for i, rec := range shown {
+			if reason := automate.SnapshotUnavailableReason(prefix, rec); reason != "" {
+				unavailable[rec.ID] = reason
+				marked := *rec
+				marked.Status = "unavailable"
+				shown[i] = &marked
+			}
+		}
 		if fl.jsonOut {
 			return printJSON(map[string]any{
 				"snapshots":   records,
 				"quarantined": quarantined,
+				"unavailable": unavailable,
 			})
 		}
+		records = shown
 		if fl.md {
 			fmt.Printf("# macup rollback (%d snapshots)\n\n", len(records))
 			if len(records) == 0 {

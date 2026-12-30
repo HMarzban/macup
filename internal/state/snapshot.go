@@ -37,6 +37,8 @@ type MachineSnapshot struct {
 	// Failed names the sections that could not be read. Their lists are not
 	// evidence that anything was removed.
 	Failed []string `json:"failed_sections,omitempty"`
+	// BrewfileLeftOut names installed packages `brew bundle dump` does not write.
+	BrewfileLeftOut []string `json:"brewfile_left_out,omitempty"`
 }
 
 // Snapshot section names, shared by capture and diff.
@@ -57,6 +59,8 @@ const (
 type SnapshotOptions struct {
 	BrewPrefix string
 	NeutralDir string
+	// Untrusted names installed packages from taps Homebrew does not trust.
+	Untrusted []string
 }
 
 // EditorSpec describes a supported VS Code-family editor CLI and its local extension directory.
@@ -151,6 +155,9 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 		MacOS:         macos,
 		EditorExts:    make(map[string]int),
 		UnmanagedApps: unmanaged,
+	}
+	if brewBin != "" {
+		snap.BrewfileLeftOut = opt.Untrusted
 	}
 
 	neutralDir := resolveSnapshotWorkDir(opt.NeutralDir)
