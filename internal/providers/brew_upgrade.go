@@ -48,6 +48,9 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			// Only brew-update publishes the outdated list ahead of this step.
 			refreshed := sc.Shared.OutdatedPublished()
+			if !sc.DryRun {
+				reconcileBrew(ctx, sc, brew)
+			}
 			out, err := loadOrQueryOutdated(ctx, sc, brew)
 			if err != nil {
 				sc.MarkIncomplete()

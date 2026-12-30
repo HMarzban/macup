@@ -1,6 +1,8 @@
 package providers
 
 import (
+	"context"
+
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/state"
 )
@@ -79,4 +81,21 @@ func brewDaemonState(sc *engine.StepContext) *state.DaemonState {
 func failedHealthCheck(ds *state.DaemonState, name, version string) bool {
 	key := state.RuleKey("formula", name)
 	return ds != nil && ds.Quarantine[key].HealthCheck && ds.IsQuarantined(key, version)
+}
+
+// reconcileBrew verifies upgrades an earlier run could not finish checking.
+func reconcileBrew(ctx context.Context, sc *engine.StepContext, brew *BrewEnv) {
+	if sc.Store == nil {
+		return
+	}
+	for _, r := range newBrewTxManager(sc, brew, LoadBrew7Catalog()).Reconcile(ctx) {
+		if r.RolledBack {
+			sc.Shared.RecordRolledBack(r.Name)
+		}
+		if r.Problem {
+			sc.Warn(r.Message)
+		} else {
+			sc.Note(r.Message)
+		}
+	}
 }

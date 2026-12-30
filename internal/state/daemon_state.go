@@ -455,7 +455,10 @@ func (s *Store) canPruneRollback(rec *RollbackRecord, now time.Time) bool {
 	if rec.ExpiresAt.IsZero() || !now.After(rec.ExpiresAt) {
 		return false
 	}
-	if rec.Status != "failed" {
+	// An unverified cask whose app is gone may be the only copy left.
+	unverifiedAndGone := rec.Status == "intent" && rec.Kind == "cask" && rec.AppDir != "" &&
+		filepath.IsLocal(rec.AppName) && !fileExists(filepath.Join(rec.AppDir, rec.AppName, "Contents", "Info.plist"))
+	if rec.Status != "failed" && !unverifiedAndGone {
 		return true
 	}
 	if rec.Kind == "formula" {
@@ -578,4 +581,9 @@ func sanitizeFilename(s string) string {
 		return "pkg"
 	}
 	return b.String()
+}
+
+func fileExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
 }
