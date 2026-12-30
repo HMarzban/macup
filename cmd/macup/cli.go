@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -733,9 +734,15 @@ func parseFlags(args []string) (cliFlags, error) {
 		case arg == "-h" || arg == "--help" || (arg == "help" && fl.subcmd == ""):
 			fl.help = true
 		default:
-			if subcmdsAcceptingArgs[fl.subcmd] {
+			name, _, _ := strings.Cut(arg, "=")
+			switch {
+			case isFlagArg(arg) && !slices.Contains(subArgFlags[fl.subcmd], name):
+				return fl, unknownFlag(fl.subcmd, arg)
+			case subcmdsAcceptingArgs[fl.subcmd]:
 				fl.subArgs = append(fl.subArgs, arg)
-			} else {
+			case fl.subcmd == "":
+				return fl, unknownCommand(arg, knownSubcmds)
+			default:
 				return fl, fmt.Errorf("unknown option %q", arg)
 			}
 		}
