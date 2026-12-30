@@ -17,7 +17,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/BurntSushi/toml"
 	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/providers"
@@ -43,31 +42,7 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 			}
 		},
 		// 1. Config TOML
-		func() ui.DoctorCheck {
-			if _, err := os.Stat(cfg.ConfigPath); os.IsNotExist(err) {
-				return ui.DoctorCheck{
-					Name:   "Config (config.toml)",
-					Status: state.StatusOK,
-					Detail: fmt.Sprintf("Built-in defaults (no file at %s)", state.ShortPath(cfg.ConfigPath)),
-					Fix:    "macup config init",
-				}
-			}
-			var tmp config.Config
-			if _, err := toml.DecodeFile(cfg.ConfigPath, &tmp); err != nil {
-				return ui.DoctorCheck{
-					Name:   "Config (config.toml)",
-					Status: state.StatusFail,
-					Detail: fmt.Sprintf("Invalid TOML: %v", err),
-					Fix:    "macup config edit",
-				}
-			}
-			return ui.DoctorCheck{
-				Name:   "Config (config.toml)",
-				Status: state.StatusOK,
-				Detail: fmt.Sprintf("Valid TOML · fetch_jobs=%d · max_parallel=%d · nvm_prune=%v · touchid=%v",
-					cfg.FetchJobs, cfg.MaxParallelSteps, cfg.NvmPruneOld, cfg.PreferTouchID),
-			}
-		},
+		func() ui.DoctorCheck { return configDoctorCheck(cfg) },
 		// 2. Touch ID for sudo
 		func() ui.DoctorCheck {
 			if runner.TouchIDEnabled(cfg.PAMDir) {

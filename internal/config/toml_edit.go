@@ -167,7 +167,7 @@ func replaceOrInsertRootKey(data []byte, key, newLine string) string {
 		if trim == "" {
 			continue
 		}
-		if k, rhs, ok := strings.Cut(trim, "="); ok && strings.TrimSpace(k) == key {
+		if k, rhs, ok := strings.Cut(trim, "="); ok && strings.EqualFold(strings.TrimSpace(k), key) {
 			replaceStart = i
 			replaceEnd = i
 			if hasUnquotedChar(rhs, '[') && !hasUnquotedChar(rhs, ']') {
@@ -229,7 +229,7 @@ func setSectionTOMLRaw(cfgPath, section, key, rawVal string) error {
 	for i, ln := range lines {
 		trim := stripTOMLComment(strings.TrimSpace(ln))
 		if secStart < 0 {
-			if trim == wantHeader {
+			if strings.EqualFold(trim, wantHeader) {
 				secStart = i
 			}
 			continue
@@ -254,7 +254,7 @@ func setSectionTOMLRaw(cfgPath, section, key, rawVal string) error {
 		if trim == "" || strings.HasPrefix(trim, "#") {
 			continue
 		}
-		if k, _, ok := strings.Cut(trim, "="); ok && strings.TrimSpace(k) == key {
+		if k, _, ok := strings.Cut(trim, "="); ok && strings.EqualFold(strings.TrimSpace(k), key) {
 			replaceIdx = i
 			break
 		}

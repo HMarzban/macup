@@ -137,6 +137,8 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 		}
 	}
 
+	printConfigWarnings(os.Stderr, cfg)
+
 	// Use the same mode for policy evaluation and execution without editing user settings.
 	cfgCopy := *cfg
 	cfgCopy.Schedule.Mode = daemonMode

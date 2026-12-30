@@ -188,6 +188,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	printConfigWarnings(os.Stderr, cfg)
 	steps, catalog := providers.BuildSteps(ctx, cfg, execRunner, brew)
 
 	if fl.subcmd == "check" {
