@@ -358,6 +358,10 @@ func validateAndWriteTOML(cfgPath, out string) error {
 	if _, err := toml.Decode(out, &verify); err != nil {
 		return fmt.Errorf("validate updated config: %w", err)
 	}
+	cfgPath, err := followLinks(cfgPath)
+	if err != nil {
+		return err
+	}
 	dir := filepath.Dir(cfgPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -394,6 +398,36 @@ func validateAndWriteTOML(cfgPath, out string) error {
 	}
 	committed = true
 	return nil
+}
+
+// followLinks returns the file a symlinked config points at, so saving a
+// setting updates that file instead of replacing the link with a copy.
+func followLinks(path string) (string, error) {
+	for range 40 {
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			return path, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return path, nil
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(target) {
+			dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+			if err != nil {
+				return "", err
+			}
+			target = filepath.Join(dir, target)
+		}
+		path = target
+	}
+	return "", fmt.Errorf("too many levels of symbolic links: %s", path)
 }
 
 // DefaultTOML returns a documented starter configuration file.
