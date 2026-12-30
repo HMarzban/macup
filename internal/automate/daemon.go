@@ -338,13 +338,24 @@ func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.D
 	if plain {
 		sep = " - "
 	}
+	// Something broken is the whole message: the repair command must not be cut off.
+	for _, a := range p.Alerts {
+		if !a.Critical {
+			continue
+		}
+		line = "macup: " + a.Name + " needs attention" + sep + "run " + a.Fix
+		if len([]rune(line)) > 90 {
+			line = "macup: repair needed" + sep + "run " + a.Fix
+		}
+		return state.SanitizeSingleLine(line), hash
+	}
 	var parts []string
 	var long []int // free-text parts, shortened first when the line is too long
 	command := "run macup"
 	if len(p.Alerts) > 0 {
-		// The repair command is the line's point; the longer explanation is in status.
+		long = append(long, len(parts))
 		parts = append(parts, p.Alerts[0].Name+" needs attention")
-		command = "run " + p.Alerts[0].Fix
+		command = "run macup status"
 	}
 	if len(rolledBack) > 0 {
 		long = append(long, len(parts))
@@ -364,7 +375,7 @@ func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.D
 		}
 	}
 	if warn != "" {
-		if len(parts) == 0 {
+		if len(parts) == 0 && len(p.Alerts) == 0 {
 			command = "run macup check"
 		}
 		long = append(long, len(parts))
