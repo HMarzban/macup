@@ -84,6 +84,8 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 	if m.digest.Stop != nil {
 		// What a stop left behind is the answer, so it goes where the tiles go.
 		blocks = append(blocks, renderStopCard(m.digest, w, m.theme))
+	} else if m.height < shortTerminalRows {
+		blocks = append(blocks, renderKPILine(m.rec, m.digest, w, m.theme))
 	} else {
 		blocks = append(blocks, RenderKPIStripOnly(m.rec, m.digest, w, m.theme))
 	}
@@ -93,10 +95,12 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 		(len(m.digest.AllCurrent) > 0 || m.digest.HealthMap["Homebrew"] == "0 outdated")
 
 	// Compact 3-row Overview Autopilot Pulse (0 rows when off & manual; merged into All-Clean banner when spotless!).
+	pulse := ""
 	if !allClean {
-		if pulse := RenderAutopilotPulseStrip(m.rec, m.autopilotSnap, m.batchReadyCount(), w, m.theme); pulse != "" {
-			blocks = append(blocks, pulse)
-		}
+		pulse = RenderAutopilotPulseStrip(m.rec, m.autopilotSnap, m.batchReadyCount(), w, m.theme)
+	}
+	if pulse != "" && m.height >= shortTerminalRows {
+		blocks = append(blocks, pulse)
 	}
 
 	if attn := RenderAttentionCardEx(m.rec, m.digest, w, 2, 3, true, m.theme, m.actions.StartTask != nil); attn != "" {
@@ -139,6 +143,10 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 			line = TruncateStyled(leftMsg+sep+rightMsg, iw, ascii)
 		}
 		blocks = append(blocks, RenderTitledCard("", "", []string{line}, w, 1, m.theme.BorderOK, m.theme.BorderOKC, m.theme))
+	}
+
+	if pulse != "" && m.height < shortTerminalRows {
+		blocks = append(blocks, pulse) // after the items, not above them
 	}
 
 	chgMeta := "0 applied"

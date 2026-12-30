@@ -323,6 +323,13 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 		if st.ID != "macos-updates" && st.ID != "apps-audit" {
 			retryIDs = append(retryIDs, st.ID)
 		}
+	}
+	steps, beforeRestart := orderAttentionSteps(d)
+	restartAt := -1 // line the restart notice goes in front of
+	for i, st := range steps {
+		if i == beforeRestart {
+			restartAt = len(body)
+		}
 		for _, p := range st.Problems {
 			g, gs := theme.StatusGlyph(p.Severity)
 			msgSty := theme.Yellow
@@ -461,10 +468,14 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 	if rec.RebootNotice != "" {
 		g, gs := theme.StatusGlyph(state.StatusWarn)
 		lines := wrapText(rec.RebootNotice, iw-18, ascii)
-		body = append(body, gs.Render(g)+" "+theme.Bold.Render("Restart needed")+"  "+theme.Yellow.Render(lines[0]))
+		restart := []string{gs.Render(g) + " " + theme.Bold.Render("Restart needed") + "  " + theme.Yellow.Render(lines[0])}
 		for _, ex := range lines[1:] {
-			body = append(body, "                  "+theme.Yellow.Render(ex))
+			restart = append(restart, "                  "+theme.Yellow.Render(ex))
 		}
+		if restartAt < 0 {
+			restartAt = len(body)
+		}
+		body = slices.Insert(body, restartAt, restart...)
 	}
 	if len(d.NetFailStepIDs) > 0 {
 		body = append(body, formatNetDropCallout(d.NetFailStepIDs, iw, false, false, rec.DryRun, theme))

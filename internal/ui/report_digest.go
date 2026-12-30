@@ -317,6 +317,9 @@ func computeRunVerdict(d *RunDigest, rec *state.RunRecord) {
 	case len(rec.Failures) > 0 || rec.Result == "failed":
 		d.VerdictStatus = state.StatusFail
 		d.VerdictText = pluralStr(max1(len(rec.Failures)), "failure", "failures")
+		if d.KEVCount > 0 {
+			d.VerdictText = fmt.Sprintf("%d exploited, %s", d.KEVCount, d.VerdictText)
+		}
 		d.VerdictPillText = strings.ToUpper(d.VerdictText)
 		if len(rec.Warnings) > 0 {
 			d.VerdictText += ", " + pluralStr(len(rec.Warnings), "warning", "warnings")
