@@ -1,0 +1,123 @@
+package providers
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/HMarzban/macup/internal/engine"
+	"github.com/HMarzban/macup/internal/state"
+)
+
+func (tr *brewUpgradeTracker) hold(name, why string) {
+	if tr == nil {
+		return
+	}
+	if tr.holdReasons == nil {
+		tr.holdReasons = make(map[string]string)
+	}
+	tr.holdReasons[name] = why
+}
+
+// heldBrewFormulae names every outdated formula that this run must not change.
+func heldBrewFormulae(out *BrewOutdatedJSON, selected []brewPkg, tr *brewUpgradeTracker) map[string]string {
+	upgrading := make(map[string]bool, len(selected))
+	for _, f := range selected {
+		upgrading[f.Name] = IsValidBrewToken(f.Name)
+	}
+	held := make(map[string]string)
+	for _, f := range out.Formulae {
+		switch {
+		case upgrading[f.Name]:
+		case f.Pinned:
+			held[f.Name] = "pinned"
+		default:
+			held[f.Name] = fallbackStr(tr.holdReasons[f.Name], "deferred")
+		}
+	}
+	return held
+}
+
+func pinnedOutdated(out *BrewOutdatedJSON) (n int) {
+	for _, f := range out.Formulae {
+		if f.Pinned {
+			n++
+		}
+	}
+	for _, c := range out.Casks {
+		if c.Pinned {
+			n++
+		}
+	}
+	return n
+}
+
+// rollbackPinnedVersions maps formulae that an automatic rollback restored (and,
+// in macup 6.4 and earlier, pinned) to the restored version.
+func rollbackPinnedVersions(sc *engine.StepContext) map[string]string {
+	out := make(map[string]string)
+	if sc.Store == nil {
+		return out
+	}
+	for _, r := range sc.Store.ListRollbacks() {
+		if r.Kind == "formula" && r.Status == "rolled_back" && r.Error != "" {
+			out[r.Name] = r.OldVer
+		}
+	}
+	return out
+}
+
+func brewDaemonState(sc *engine.StepContext) *state.DaemonState {
+	if sc.DaemonState != nil || sc.Store == nil {
+		return sc.DaemonState
+	}
+	ds, err := sc.Store.LoadDaemonState()
+	if err != nil {
+		sc.Warn("Couldn't read quarantined versions: " + err.Error())
+		return nil
+	}
+	return ds
+}
+
+// failedHealthCheck reports whether this exact version installed and then failed verification.
+func failedHealthCheck(ds *state.DaemonState, name, version string) bool {
+	key := state.RuleKey("formula", name)
+	return ds != nil && ds.Quarantine[key].HealthCheck && ds.IsQuarantined(key, version)
+}
+
+// reconcileBrew verifies upgrades an earlier run could not finish checking.
+func reconcileBrew(ctx context.Context, sc *engine.StepContext, brew *BrewEnv) {
+	if sc.Store == nil {
+		return
+	}
+	for _, r := range newBrewTxManager(sc, brew, LoadBrew7Catalog()).Reconcile(ctx) {
+		if r.RolledBack {
+			sc.Shared.RecordRolledBack(r.Name)
+		}
+		if r.Problem {
+			sc.Warn(r.Message)
+		} else {
+			sc.Note(r.Message)
+		}
+	}
+}
+
+// noteQuarantineRetry says so when a run the user started retries a version
+// that automatic runs no longer attempt.
+func noteQuarantineRetry(sc *engine.StepContext, ds *state.DaemonState, kind, name, version string) {
+	if sc.SafeMode || sc.DryRun || ds == nil || !ds.IsQuarantined(state.RuleKey(kind, name), version) {
+		return
+	}
+	sc.Note(fmt.Sprintf("Retrying quarantined %s %s: it failed before, and automatic runs skip it", name, version))
+}
+
+// pruneExpiredRollbacks keeps the retention promise for people who never
+// install the background agent.
+func pruneExpiredRollbacks(sc *engine.StepContext) {
+	if sc.Store == nil {
+		return
+	}
+	if _, err := sc.Store.PruneRollbacks(time.Now(), false); err != nil {
+		sc.Warn("Couldn't remove expired rollback snapshots: " + err.Error())
+	}
+}

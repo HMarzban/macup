@@ -82,7 +82,7 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 	wantForce := p.forceAll || t.Outdated
 	action := "linking into Homebrew"
 	if wantForce {
-		action = "updating & managing via Homebrew"
+		action = "managing via Homebrew, updating if older"
 	}
 	_, _ = fmt.Fprintf(out, "==> %s (%s) — %s\n", displayName, t.Cask, action)
 
@@ -549,6 +549,11 @@ func runTaskUpgrade(
 		return out, ui.PhaseFailed
 	}
 
+	for _, t := range req.CachedTargets {
+		if strings.EqualFold(strings.TrimSpace(t.Kind), "formula") {
+			params.selected = append(params.selected, t.Name)
+		}
+	}
 	bc := &ui.BatchCachedExecResult{}
 	out.BatchCached = bc
 	for i, t := range req.CachedTargets {
@@ -730,7 +735,7 @@ func runTaskRollback(
 	if req.RollbackRec.Error != "" {
 		pump.PushLine(state.SanitizeSingleLine(req.RollbackRec.Error))
 	} else if req.RollbackRec.Kind == "formula" {
-		pump.PushLine(fmt.Sprintf("Pinned %s in Homebrew so future upgrades skip the broken version.", name))
+		pump.PushLine(manualPinNote(name, state.SanitizeSingleLine(req.RollbackRec.OldVer)))
 	} else if res.SnoozedCask {
 		pump.PushLine(fmt.Sprintf("Snoozed %s %s so future runs skip the broken version.", name, state.SanitizeSingleLine(req.RollbackRec.NewVer)))
 	}

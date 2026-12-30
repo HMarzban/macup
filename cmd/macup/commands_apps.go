@@ -437,6 +437,7 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 	warnGlyph, warnSty := theme.StatusGlyph(state.StatusWarn)
 	cat := providers.LoadBrew7Catalog()
 	tx := newCLITxManager(cfg, store, r, nil, brew, cat, false)
+	forced := false
 
 	for _, a := range adoptable {
 		if ctx.Err() != nil {
@@ -471,6 +472,7 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 			RunningApps: &runningApps,
 			BrewExec:    brewExec,
 		})
+		forced = forced || res.UsedForce
 		if res.Status == "adopted" {
 			adopted++
 			fmt.Println(okSty.Render(okGlyph + " adopted"))
@@ -490,13 +492,16 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 		switch {
 		case res.Status == "disabled":
 			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" disabled"), theme.Dim.Render(sep+ui.SanitizeText(res.Reason, ascii)))
+		case res.KeptInstalled:
+			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" version mismatch"), theme.Dim.Render("("+ui.SanitizeText(res.Reason, ascii)+")"))
 		case !wantForce && strings.Contains(scrubbed, "bundle short version"):
-			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" version mismatch"), theme.Dim.Render("(older than Homebrew latest; run: macup adopt --force "+a.HomebrewCask+")"))
+			versions := ui.SanitizeText(fmt.Sprintf("installed %s, Homebrew has %s", res.InstalledVersion, res.CaskVersion), ascii)
+			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" version mismatch"), theme.Dim.Render("("+versions+"; run: macup adopt --force "+a.HomebrewCask+")"))
 		default:
 			fmt.Printf("%s (%s)\n", failSty.Render(failGlyph+" failed"), theme.Dim.Render(ui.SanitizeText(res.Reason, ascii)))
 		}
 	}
-	if adopted > 0 && wantForce {
+	if adopted > 0 && forced {
 		fmt.Printf(" %s\n", theme.Dim.Render("Note: first launch after --force adopt may prompt macOS Gatekeeper once."))
 	}
 	if adopted > 0 && store != nil {

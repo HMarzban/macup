@@ -244,6 +244,9 @@ func TestBrewUpgradeRunsVulnsOnDryRunAndLiveRunWithDisabledConfigGate(t *testing
 				vulnsCalls++
 				return runner.Result{ExitCode: 1, Stdout: vulnsJSON}
 			}
+			if res, ok := dryRunPlanReply(spec, nil); ok {
+				return res
+			}
 			return runner.Result{ExitCode: 0}
 		},
 	}

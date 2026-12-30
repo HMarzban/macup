@@ -186,6 +186,8 @@ type BrewOutdatedCask struct {
 	Name              string   `json:"name"`
 	InstalledVersions []string `json:"installed_versions"`
 	CurrentVersion    string   `json:"current_version"`
+	Pinned            bool     `json:"pinned"`
+	PinnedVersion     string   `json:"pinned_version"`
 }
 
 // ParseBrewOutdatedJSON parses `brew outdated --json=v2` output safely.
@@ -261,11 +263,17 @@ func queryBrewOutdated(ctx context.Context, r runner.Runner, brewBin, greedyMode
 		Args:    args,
 		Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
 		Timeout: 45 * time.Second,
+		// Warnings on stderr must not end up inside the JSON.
+		SeparateStreams: true,
 	})
 	if res.ExitCode != 0 || res.TimedOut || res.Stalled {
 		return nil, fmt.Errorf("brew outdated failed (exit %d)", res.ExitCode)
 	}
-	return ParseBrewOutdatedJSON(res.Output)
+	raw := res.Stdout
+	if raw == "" {
+		raw = res.Output // runners that do not separate the streams
+	}
+	return ParseBrewOutdatedJSON(raw)
 }
 
 var (
@@ -299,6 +307,7 @@ func brewUpdateStep(brew *BrewEnv) *engine.Step {
 				if sc.Plan.IsBrewFresh(now, CurrentPlanFingerprint(sc.Config, brew), 30*time.Minute) {
 					if out, err := ParseBrewOutdatedJSON(string(sc.Plan.BrewOutdated)); err == nil && out != nil {
 						nf, nc := publishOutdated(sc, out)
+						warnUntrustedTaps(ctx, sc, brew)
 						sc.Shared.SetExtra("brew_plan_reused", "1")
 						ageMin := int(now.Sub(sc.Plan.GeneratedAt).Minutes())
 						sc.OK(fmt.Sprintf("Reused fresh prefetch plan (%dm ago): %d formulae, %d casks", ageMin, nf, nc))
@@ -316,6 +325,7 @@ func brewUpdateStep(brew *BrewEnv) *engine.Step {
 					return
 				}
 				nf, nc := publishOutdated(sc, out)
+				warnUntrustedTaps(ctx, sc, brew)
 				sc.OK(fmt.Sprintf("Planned %d formulae, %d casks", nf, nc))
 				sc.SetHeadline(fmt.Sprintf("%d formulae, %d casks outdated (dry-run)", nf, nc))
 				return
@@ -366,6 +376,7 @@ func brewUpdateStep(brew *BrewEnv) *engine.Step {
 			sc.SetActivity("checking outdated formulae and casks…")
 			if out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, sc.Config.GreedyCasks); err == nil {
 				publishOutdated(sc, out)
+				warnUntrustedTaps(ctx, sc, brew)
 			}
 
 			if len(parts) > 0 {
@@ -386,7 +397,7 @@ func publishOutdated(sc *engine.StepContext, out *BrewOutdatedJSON) (int, int) {
 		}
 	}
 	for _, c := range out.Casks {
-		if !sc.Config.IsIgnored(sc.Config.IgnoreCasks, c.Name) {
+		if !c.Pinned && !sc.Config.IsIgnored(sc.Config.IgnoreCasks, c.Name) {
 			cs = append(cs, c.Name)
 		}
 	}

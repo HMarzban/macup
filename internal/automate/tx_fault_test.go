@@ -230,6 +230,8 @@ func newFaultCaskTx(t *testing.T) (*TxManager, string) {
 		BrewPrefix:  filepath.Join(tmp, "brew"),
 		DaemonState: state.NewDaemonState(),
 		Runner:      realCopyRunner(nil),
+		// Newer than the installed 1.0, so forced replacement is allowed.
+		LookupCask: func(string) (CaskMeta, bool) { return CaskMeta{Version: "2.0"}, true },
 	}, appPath
 }
 

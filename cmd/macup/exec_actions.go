@@ -237,6 +237,7 @@ type brewUpgradeParams struct {
 	lockErr    error
 	onLine     func(string)
 	out        io.Writer
+	selected   []string // formulae the user chose in this request
 }
 
 func newCLITxManager(
@@ -419,7 +420,14 @@ func upgradeManagedFormula(p brewUpgradeParams, name, oldVer, newVer string) err
 		Targets:          []automate.FormulaTarget{{Name: name, OldVer: oldVer, NewVer: newVer}},
 		KeepRollbackKegs: p.cfg != nil && p.cfg.Schedule.RollbackRetentionDays > 0,
 		BrewExec:         streamingBrewExecFn(p.execRunner, p.brew.Bin, p.neutralDir, p.env, p.onLine, out),
+		Held:             automate.StoredFormulaHolds(p.store, append([]string{name}, p.selected...)),
+		QueryPlan:        automate.BrewDryRunPlan(resolveTaskRunner(p.execRunner), p.brew.Bin, p.neutralDir, p.env),
+		OnLog:            func(msg string) { _, _ = fmt.Fprintln(out, msg) },
 	})
+	if len(res.Dropped) > 0 {
+		_, _ = fmt.Fprintf(out, "==> Skipped %s: %s\n", name, res.Dropped[0].Reason)
+		return errors.New(res.Dropped[0].Reason)
+	}
 	if len(res.Outcomes) == 0 {
 		return nil
 	}

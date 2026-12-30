@@ -1,0 +1,128 @@
+package automate
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"github.com/HMarzban/macup/internal/state"
+)
+
+// Reconciled reports what became of an interrupted transaction.
+type Reconciled struct {
+	Kind, Name string
+	Message    string
+	RolledBack bool
+	Problem    bool // needs the user's attention
+}
+
+// brewLockHeld reports whether a live brew process holds the named lock.
+func brewLockHeld(brewPrefix, name, kind string) bool {
+	path := filepath.Join(brewPrefix, "var", "homebrew", "locks", name+"."+kind+".lock")
+	f, err := os.OpenFile(path, os.O_RDWR|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return true
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
+}
+
+// Reconcile checks every upgrade that ended before macup could verify it: a
+// record still marked "intent". The caller must hold the macup run lock.
+func (tm *TxManager) Reconcile(ctx context.Context) []Reconciled {
+	if tm == nil || tm.Store == nil || tm.Runner == nil || tm.BrewPrefix == "" {
+		return nil
+	}
+	var out []Reconciled
+	for _, rec := range tm.Store.ListRollbacks() {
+		if ctx.Err() != nil {
+			break
+		}
+		if rec.Status != "intent" {
+			continue
+		}
+		var got *Reconciled
+		switch rec.Kind {
+		case "formula":
+			got = tm.reconcileFormula(ctx, rec)
+		case "cask":
+			got = tm.reconcileCask(ctx, rec)
+		}
+		if got != nil {
+			got.Kind, got.Name = rec.Kind, rec.Name
+			out = append(out, *got)
+		}
+	}
+	return out
+}
+
+func (tm *TxManager) reconcileFormula(ctx context.Context, rec *state.RollbackRecord) *Reconciled {
+	token := RollbackFormulaToken(rec.Name)
+	if token == "" || brewLockHeld(tm.BrewPrefix, token, "formula") {
+		return nil
+	}
+	switch current := DetectCurrentFormulaVersion(tm.BrewPrefix, token); current {
+	case rec.OldVer:
+		tm.cleanupRollbackRecord(rec) // brew changed nothing
+		return nil
+	case "":
+		return nil
+	default:
+		if current != rec.NewVer {
+			return nil // something else has changed it since
+		}
+	}
+	o := tm.verifyUpgradedFormula(ctx, FormulaTarget{Name: rec.Name, OldVer: rec.OldVer, NewVer: rec.NewVer}, formulaIntent{record: rec})
+	switch {
+	case o.Upgraded:
+		return &Reconciled{Message: fmt.Sprintf("Checked the interrupted upgrade of %s to %s: healthy", rec.Name, rec.NewVer)}
+	case o.RollbackNote != "":
+		return &Reconciled{Message: fmt.Sprintf("%s after an interrupted upgrade: %s", rec.Name, o.RollbackNote), RolledBack: o.RolledBack, Problem: true}
+	}
+	return nil
+}
+
+func (tm *TxManager) reconcileCask(ctx context.Context, rec *state.RollbackRecord) *Reconciled {
+	if rec.AppDir == "" || !isSafePathComponent(rec.AppName) || protectedUserPath(rec.AppDir) ||
+		brewLockHeld(tm.BrewPrefix, rec.Name, "cask") {
+		return nil
+	}
+	app := filepath.Join(rec.AppDir, rec.AppName)
+	broken := func(why string) *Reconciled {
+		rec.Status, rec.Error = "failed", why
+		if err := tm.Store.SaveRollback(rec); err != nil {
+			why += "; " + err.Error()
+		}
+		return &Reconciled{Message: fmt.Sprintf("%s: %s; restore it with: macup rollback %s", rec.Name, why, rec.Name), Problem: true}
+	}
+	if !IsAppBundleIntact(app) {
+		return broken("the app was left missing or damaged by an interrupted upgrade")
+	}
+	before := AppSigInfo{TeamID: rec.TeamIDBefore, BundleID: rec.BundleIDBefore}
+	if tm.TrustTeamID {
+		before.TeamID = ""
+	}
+	v := VerifyCaskWithIdentity(ctx, tm.Runner, app, before)
+	if ctx.Err() != nil {
+		return nil
+	}
+	if v.HardFailure {
+		return broken(v.FailureReason)
+	}
+	oldMain, _, _ := strings.Cut(rec.OldVer, ",")
+	if version := readBundleVersion(app); version != "" && (version == rec.OldVer || version == oldMain) {
+		tm.cleanupRollbackRecord(rec)
+		return nil
+	}
+	if err := MarkRollbackActive(tm.Store, rec); err != nil {
+		return nil
+	}
+	return &Reconciled{Message: fmt.Sprintf("Checked the interrupted upgrade of %s: healthy", rec.Name)}
+}

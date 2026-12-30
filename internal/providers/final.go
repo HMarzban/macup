@@ -92,7 +92,7 @@ func finalCheckStep(brew *BrewEnv) *engine.Step {
 						}
 					}
 					for _, c := range out.Casks {
-						if !sc.Config.IsIgnored(sc.Config.IgnoreCasks, c.Name) && !sc.Shared.IsDeferred("cask", c.Name) {
+						if !c.Pinned && !sc.Config.IsIgnored(sc.Config.IgnoreCasks, c.Name) && !sc.Shared.IsDeferred("cask", c.Name) {
 							left = append(left, c.Name)
 						}
 					}

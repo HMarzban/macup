@@ -640,7 +640,7 @@ macup daemon --explain</code></pre>
               <button type="button" class="doc-anchor-btn" data-copy-hash="rollback" aria-label="Copy link to Undo &amp; Safety">#</button>
             </div>
             <p class="doc-section__lead">
-              Every interactive run and Autopilot update automatically saves local backups for 7 days for <strong>Homebrew formulae and eligible pure-<code>.app</code> casks</strong>. If a covered upgrade breaks a CLI tool or desktop app, roll it back offline in one command.
+              Every interactive run and Autopilot update automatically saves local backups for 7 days for <strong>Homebrew formulae and eligible pure-<code>.app</code> casks</strong>. If a covered upgrade breaks a CLI tool or desktop app, roll it back offline in one command. A formula backup is the previous Homebrew version itself: if <code>brew cleanup</code> or a later upgrade removes it, that formula can no longer be rolled back.
             </p>
           </header>
 

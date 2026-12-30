@@ -32,6 +32,7 @@ type QuarantineEntry struct {
 	FailCount   int       `json:"fail_count"`
 	LastError   string    `json:"last_error,omitempty"`
 	Quarantined bool      `json:"quarantined"`
+	HealthCheck bool      `json:"health_check,omitempty"` // this version installed and then failed verification
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
@@ -135,6 +136,7 @@ func (d *DaemonState) RecordStrike(key, badVersion, errMsg string, immediate boo
 	cur.FailCount++
 	cur.LastError = errMsg
 	cur.UpdatedAt = now
+	cur.HealthCheck = cur.HealthCheck || immediate
 	if immediate || cur.FailCount >= 3 {
 		cur.Quarantined = true
 	}
@@ -277,6 +279,7 @@ type RollbackRecord struct {
 	AppDir         string    `json:"app_dir,omitempty"` // resolved parent dir (/Applications, ~/Applications, or --appdir)
 	OldVer         string    `json:"old_ver"`
 	NewVer         string    `json:"new_ver"`
+	Installed      string    `json:"installed,omitempty"` // cask: "version build" the app had once the change finished
 	WasLinked      bool      `json:"was_linked,omitempty"`
 	KegOnly        bool      `json:"keg_only,omitempty"`
 	BackupPath     string    `json:"backup_path,omitempty"` // APFS CoW cask backup directory
@@ -284,7 +287,8 @@ type RollbackRecord struct {
 	TeamIDAfter    string    `json:"team_id_after,omitempty"`
 	BundleIDBefore string    `json:"bundle_id_before,omitempty"`
 	BundleIDAfter  string    `json:"bundle_id_after,omitempty"`
-	Status         string    `json:"status"` // "intent" | "active" | "rolled_back" | "failed" | "pruned"
+	NewReceipt     bool      `json:"new_receipt,omitempty"` // the Caskroom entry did not exist before
+	Status         string    `json:"status"`                // "intent" | "active" | "rolled_back" | "failed" | "pruned"
 	Error          string    `json:"error,omitempty"`
 	ExpiresAt      time.Time `json:"expires_at"`
 	filePath       string    // actual on-disk manifest filename (for exact deletion in PruneExpiredRollbacks)
@@ -452,7 +456,10 @@ func (s *Store) canPruneRollback(rec *RollbackRecord, now time.Time) bool {
 	if rec.ExpiresAt.IsZero() || !now.After(rec.ExpiresAt) {
 		return false
 	}
-	if rec.Status != "failed" {
+	// An unverified cask whose app is gone may be the only copy left.
+	unverifiedAndGone := rec.Status == "intent" && rec.Kind == "cask" && rec.AppDir != "" &&
+		filepath.IsLocal(rec.AppName) && !fileExists(filepath.Join(rec.AppDir, rec.AppName, "Contents", "Info.plist"))
+	if rec.Status != "failed" && !unverifiedAndGone {
 		return true
 	}
 	if rec.Kind == "formula" {
@@ -575,4 +582,9 @@ func sanitizeFilename(s string) string {
 		return "pkg"
 	}
 	return b.String()
+}
+
+func fileExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
 }
