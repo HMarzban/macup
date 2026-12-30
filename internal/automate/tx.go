@@ -738,6 +738,13 @@ func (tm *TxManager) Rollback(ctx context.Context, req RollbackReq) RollbackResu
 	rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 	defer rbCancel()
 
+	// A version that never got installed must not be skipped later.
+	snooze := req.SnoozeCask && req.Record.Kind == "cask" && strings.TrimSpace(req.Record.NewVer) != ""
+	if snooze {
+		installed := bundleVersions(filepath.Join(req.Record.AppDir, req.Record.AppName))
+		snooze = installed == "" || installed != bundleVersions(filepath.Join(req.Record.BackupPath, req.Record.AppName))
+	}
+
 	var err error
 	tm.rbMu.Lock()
 	if req.Record.Kind == "cask" {
@@ -755,7 +762,7 @@ func (tm *TxManager) Rollback(ctx context.Context, req RollbackReq) RollbackResu
 		_ = tm.Store.InvalidatePlan()
 	}
 	var rules *state.RuleSet
-	if req.SnoozeCask && req.Record.Kind == "cask" && strings.TrimSpace(req.Record.NewVer) != "" {
+	if snooze {
 		if rs, rerr := tm.Store.LoadRules(); rerr == nil {
 			rs.SetSnooze(state.SnoozeRule{
 				Key:           state.RuleKey("cask", req.Record.Name),

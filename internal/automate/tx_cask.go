@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -62,6 +63,8 @@ type caskUpgradeTarget struct {
 	oldVer          string
 	newVer          string
 	intactBefore    bool
+	versionBefore   string
+	contentsBefore  os.FileInfo // brew replaces this directory when it swaps the app
 }
 
 // A failed process probe cannot establish that a bundle is safe to replace.
@@ -132,6 +135,8 @@ func (tm *TxManager) UpgradeCask(ctx context.Context, req CaskUpgradeReq) CaskUp
 	}
 
 	target.intactBefore = target.appPath != "" && IsAppBundleIntact(target.appPath)
+	target.versionBefore = bundleVersions(target.appPath)
+	target.contentsBefore, _ = os.Lstat(filepath.Join(target.appPath, "Contents"))
 	output, exitCode, timedOut := tm.execBrew(ctx, req.BrewExec, args, env, req.OnWarning)
 	upgradeOK := exitCode == 0
 
@@ -440,6 +445,9 @@ func (tm *TxManager) handleInterruptedCaskUpgrade(ctx context.Context, req CaskU
 		}
 		return out
 	}
+	if tm.discardUnusedSnapshot(target, rbRec) {
+		return out
+	}
 	// Keep Status "intent" so intact-bundle snapshots remain recoverable
 	// yet expire normally under retention instead of leaking unprunable backups.
 	rbRec.Error = intErr.Error()
@@ -497,11 +505,38 @@ func (tm *TxManager) handleFailedCaskUpgrade(ctx context.Context, req CaskUpgrad
 		out.Err = fmt.Errorf("cask %s upgrade failed: %s", req.Token, FirstErrorLine(output, exitCode))
 	}
 	if rbRec != nil {
-		rbRec.Error = out.Err.Error()
-		_ = tm.Store.SaveRollback(rbRec)
+		if !tm.discardUnusedSnapshot(target, rbRec) {
+			rbRec.Error = out.Err.Error()
+			_ = tm.Store.SaveRollback(rbRec)
+		}
 		return out
 	}
 	return reportDamageWithoutSnapshot(req.Token, target, out)
+}
+
+// bundleVersions identifies the installed build; "" when it cannot be read.
+func bundleVersions(appPath string) string {
+	if appPath == "" || protectedUserPath(filepath.Dir(appPath)) {
+		return ""
+	}
+	dict, ok := plist.ParseFile(filepath.Join(appPath, "Contents", "Info.plist"), "CFBundleShortVersionString", "CFBundleVersion")
+	if !ok {
+		return ""
+	}
+	v := plist.String(dict, "CFBundleShortVersionString") + " " + plist.String(dict, "CFBundleVersion")
+	return strings.TrimSpace(v)
+}
+
+// discardUnusedSnapshot drops the snapshot when brew never changed the app:
+// restoring it could only undo something later.
+func (tm *TxManager) discardUnusedSnapshot(target caskUpgradeTarget, rbRec *state.RollbackRecord) bool {
+	contents, err := os.Lstat(filepath.Join(target.appPath, "Contents"))
+	if err != nil || target.contentsBefore == nil || !os.SameFile(contents, target.contentsBefore) ||
+		target.versionBefore == "" || !IsAppBundleIntact(target.appPath) || bundleVersions(target.appPath) != target.versionBefore {
+		return false
+	}
+	tm.cleanupRollbackRecord(rbRec)
+	return true
 }
 
 // reportDamageWithoutSnapshot adds the repair command when brew broke an app
