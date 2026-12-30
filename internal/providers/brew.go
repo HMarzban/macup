@@ -283,6 +283,26 @@ var (
 	reVersionNum  = regexp.MustCompile(`^v?\d+\.\d+`)
 )
 
+// brewUnusableStep stands in for the Homebrew steps when brew_bin cannot be run,
+// so the run records that Homebrew was not checked.
+func brewUnusableStep(brewBin string) *engine.Step {
+	return &engine.Step{
+		ID:        "brew-upgrade",
+		Name:      "Homebrew: upgrade formulae & casks",
+		ShortName: "Homebrew upgrade",
+		Lane:      state.LaneBrew,
+		LocalOnly: true,
+		Autonomy:  engine.AutonomySafe,
+		Run: func(_ context.Context, sc *engine.StepContext) {
+			reason := fmt.Sprintf("brew_bin %+q is not an executable file", brewBin)
+			sc.MarkIncomplete()
+			sc.SetScan(state.SourceStatus{State: state.SourceFailed, Reason: reason})
+			sc.Warn("Homebrew was not checked: " + reason)
+			sc.AddFix("macup doctor")
+		},
+	}
+}
+
 func brewUpdateStep(brew *BrewEnv) *engine.Step {
 	return &engine.Step{
 		ID:        "brew-update",

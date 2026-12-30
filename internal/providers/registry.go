@@ -62,6 +62,8 @@ func builtinCoreSteps(cfg *config.Config, r runner.Runner, brew *BrewEnv, safeMo
 				return err == nil
 			}),
 		)
+	} else if bin := strings.TrimSpace(cfg.BrewBin); bin != "" {
+		core = append(core, brewUnusableStep(bin))
 	}
 	core = append(core,
 		withDetect(claudeStep(brew), func(_ context.Context, rr runner.Runner, _ *config.Config) bool {
