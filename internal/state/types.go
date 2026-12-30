@@ -245,36 +245,39 @@ type AutonomousSummary struct {
 type RunRecord struct {
 	SecurityChecksEnabled bool `json:"security_checks_enabled,omitempty"`
 
-	Version       string             `json:"version"`
-	Trigger       string             `json:"trigger,omitempty"` // "" | "manual" | "daemon" | "autopilot" | "check"
-	Start         time.Time          `json:"start"`
-	End           time.Time          `json:"end"`
-	DurationSec   int                `json:"duration_secs"`
-	EstTotalSec   int                `json:"est_total_secs,omitempty"`
-	Result        string             `json:"result"` // ok | warnings | failed | interrupted
-	DryRun        bool               `json:"dry_run,omitempty"`
-	Parallel      bool               `json:"parallel"`
-	Host          string             `json:"host"`
-	MacOS         string             `json:"macos"`
-	LogPath       string             `json:"log"`
-	LogShort      string             `json:"log_short"`
-	MDPath        string             `json:"md_path,omitempty"`
-	SnapshotPath  string             `json:"snapshot_path,omitempty"`
-	TotalSteps    int                `json:"total_steps"`
-	SelectedSteps int                `json:"selected_steps"`
-	SudoNeeded    bool               `json:"sudo_needed"`
-	PasswordCount int                `json:"pw_count"`
-	PasswordMaybe []string           `json:"pw_maybe,omitempty"`
-	InterruptedIn []string           `json:"interrupted_in,omitempty"`
-	NotRun        []string           `json:"not_run,omitempty"` // wrap-up work a stopped run skipped
-	RebootNotice  string             `json:"reboot_notice,omitempty"`
-	DiskBeforeKiB int64              `json:"disk_before_kib,omitempty"`
-	DiskAfterKiB  int64              `json:"disk_after_kib,omitempty"`
-	Steps         []StepRecord       `json:"steps"`
-	Warnings      []string           `json:"warnings"`
-	Failures      []string           `json:"failures"`
-	TotalChanges  int                `json:"total_changes"`
-	Autonomous    *AutonomousSummary `json:"autonomous,omitempty"`
+	Version       string       `json:"version"`
+	Trigger       string       `json:"trigger,omitempty"` // "" | "manual" | "daemon" | "autopilot" | "check"
+	Start         time.Time    `json:"start"`
+	End           time.Time    `json:"end"`
+	DurationSec   int          `json:"duration_secs"`
+	EstTotalSec   int          `json:"est_total_secs,omitempty"`
+	Result        string       `json:"result"` // ok | warnings | failed | interrupted
+	DryRun        bool         `json:"dry_run,omitempty"`
+	Parallel      bool         `json:"parallel"`
+	Host          string       `json:"host"`
+	MacOS         string       `json:"macos"`
+	LogPath       string       `json:"log"`
+	LogShort      string       `json:"log_short"`
+	MDPath        string       `json:"md_path,omitempty"`
+	SnapshotPath  string       `json:"snapshot_path,omitempty"`
+	TotalSteps    int          `json:"total_steps"`
+	SelectedSteps int          `json:"selected_steps"`
+	SudoNeeded    bool         `json:"sudo_needed"`
+	PasswordCount int          `json:"pw_count"`
+	PasswordMaybe []string     `json:"pw_maybe,omitempty"`
+	InterruptedIn []string     `json:"interrupted_in,omitempty"`
+	NotRun        []string     `json:"not_run,omitempty"` // wrap-up work a stopped run skipped
+	RebootNotice  string       `json:"reboot_notice,omitempty"`
+	DiskBeforeKiB int64        `json:"disk_before_kib,omitempty"`
+	DiskAfterKiB  int64        `json:"disk_after_kib,omitempty"`
+	Steps         []StepRecord `json:"steps"`
+	Warnings      []string     `json:"warnings"`
+	// Notices are warnings about the run itself, which no step reports. They are
+	// also in Warnings.
+	Notices      []string           `json:"notices,omitempty"`
+	Failures     []string           `json:"failures"`
+	TotalChanges int                `json:"total_changes"`
+	Autonomous   *AutonomousSummary `json:"autonomous,omitempty"`
 }
 
 // PromoteFailedOperations counts every package or command that failed during a
@@ -290,4 +293,10 @@ func (r *RunRecord) PromoteFailedOperations() {
 			}
 		}
 	}
+}
+
+// AddNotice records a warning about the run itself.
+func (r *RunRecord) AddNotice(message string) {
+	r.Warnings = append(r.Warnings, message)
+	r.Notices = append(r.Notices, message)
 }

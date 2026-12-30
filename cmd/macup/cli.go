@@ -86,7 +86,7 @@ func persistRunRecord(store *state.Store, rec *state.RunRecord, saveToStore bool
 	// under the run lock: report actions save records without it.
 	if saveToStore && store.HoldsRunLock() {
 		if _, err := store.PruneRollbacks(time.Now(), false); err != nil {
-			rec.Warnings = append(rec.Warnings, "couldn't remove expired rollback snapshots: "+err.Error())
+			rec.AddNotice("couldn't remove expired rollback snapshots: " + err.Error())
 		}
 	}
 	summaryASCII := ui.RenderReport(rec, ui.ReportOptions{Width: 100, Mode: ui.ModeASCII, Full: false, CardMode: "auto"})

@@ -217,7 +217,7 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 	}
 
 	// Build unified prioritized AttentionItems queue and apply active Smart Rules via internal/triage.
-	d.AttentionItems = buildAttentionItems(rec)
+	d.AttentionItems = appendRunNotices(buildAttentionItems(rec), rec)
 	for i := range d.AttentionItems {
 		it := &d.AttentionItems[i]
 		if rules == nil || it.RuleKey == "" {

@@ -34,7 +34,7 @@ func captureRunSnapshot(store *state.Store, rec *state.RunRecord, cfg *config.Co
 		}
 	}
 	if message != "" {
-		rec.Warnings = append(rec.Warnings, message)
+		rec.AddNotice(message)
 		if rec.Result == "ok" {
 			rec.Result = "warnings"
 		}
