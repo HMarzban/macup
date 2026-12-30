@@ -346,28 +346,32 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 		cond        = sync.NewCond(&mu)
 	)
 
-	// Mark unselected and autonomy-skipped steps as already done so downstream selected
-	// steps aren't deadlocked, and compute b-levels strictly over active steps so skipped
-	// interactive-only children never inflate parent priorities in SafeMode.
+	// Unselected and autonomy-skipped steps never run, but they still hold their place
+	// in the graph (see passSkipped). b-levels are computed strictly over active steps so
+	// skipped interactive-only children never inflate parent priorities in SafeMode.
 	activeSet := make(map[string]bool, len(opts.Steps))
+	allSet := make(map[string]bool, len(opts.Steps))
 	for _, r := range records {
-		if r.Status == state.StatusSkip {
-			doneSet[r.ID] = true
-		} else {
+		allSet[r.ID] = true
+		if r.Status != state.StatusSkip {
 			activeSet[r.ID] = true
 		}
 	}
 	bLevels := ComputeBLevels(opts.Steps, activeSet, opts.Estimates)
 
-	// Fail cyclic steps up front so healthy steps still run.
-	if cycleSteps := detectCycleSteps(opts.Steps, activeSet); len(cycleSteps) > 0 {
+	// Fail cyclic steps up front so healthy steps still run. A loop that passes through
+	// a skipped step is still a loop.
+	if cycleSteps := detectCycleSteps(opts.Steps, allSet); len(cycleSteps) > 0 {
 		for _, st := range opts.Steps {
 			if !cycleSteps[st.ID] {
 				continue
 			}
 			rec := recByID[st.ID]
-			failStepRecord(rec, st, "dependency cycle detected")
 			doneSet[st.ID] = true
+			if !activeSet[st.ID] {
+				continue
+			}
+			failStepRecord(rec, st, "dependency cycle detected")
 			writeLog(st.ID, fmt.Sprintf(" %s [%02d] %s (0s): %s", rec.Status, rec.Index, st.ShortName, rec.Summary))
 			cp := *rec
 			emit(Event{Kind: EventStepDone, StepID: st.ID, Record: &cp})
@@ -385,6 +389,20 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 			return false
 		}
 		return !st.hasBrewWait() || stepByID["brew-upgrade"] == nil || doneSet["brew-upgrade"] || !st.needsBrewUpgradeWait(opts.Shared)
+	}
+
+	// passSkipped completes each skipped step once its own dependencies are done, so a
+	// skip never releases the steps behind it early.
+	passSkipped := func() {
+		for changed := true; changed; {
+			changed = false
+			for _, st := range opts.Steps {
+				if !doneSet[st.ID] && !activeSet[st.ID] && depsSatisfied(st) {
+					doneSet[st.ID] = true
+					changed = true
+				}
+			}
+		}
 	}
 
 	failedHardDep := func(st *Step) string {
@@ -416,6 +434,7 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 		launched := false
 		var pendingEvents []Event
 		if ctx.Err() == nil {
+			passSkipped()
 			var ready []*Step
 			for _, st := range opts.Steps {
 				if doneSet[st.ID] || startedSet[st.ID] {
