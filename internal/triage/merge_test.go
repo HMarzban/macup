@@ -326,3 +326,24 @@ func TestMergeKeepsSecurityFlagsWhenMacOSReportingIsOff(t *testing.T) {
 		t.Fatalf("prompt badge = %q", badge)
 	}
 }
+
+// A background run that installs a good release settles the rollback alert.
+func TestMergeClearsARollbackNoteOnceItsPackagesInstall(t *testing.T) {
+	t.Parallel()
+	installed := []state.Change{{Group: "Formulae", Name: "lab/toys/curl", New: "2.1"}}
+	for _, tc := range []struct {
+		note  string
+		keeps bool
+	}{
+		{"curl rolled back & quarantined", false},
+		{"lab/toys/curl restored to 1.0", false},
+		{"curl, jq rolled back & quarantined", true},
+		{"wget rolled back & quarantined", true},
+	} {
+		prev := &state.PendingStatus{CheckedAt: mergeT0, LastRollbackNote: tc.note}
+		got := Merge(prev, scanStatus(emptyRecord(), mergeT1), MergeOpts{Now: mergeT1, KeepHistory: true, Resolved: installed})
+		if (got.LastRollbackNote != "") != tc.keeps {
+			t.Errorf("%q: note = %q", tc.note, got.LastRollbackNote)
+		}
+	}
+}
