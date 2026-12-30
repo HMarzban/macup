@@ -460,6 +460,9 @@ func TestHousekeepingEcosystemCachesAndPodman(t *testing.T) {
 		podR := &ecoMockRunner{
 			paths: map[string]string{"podman": podmanBin},
 			runFn: func(spec runner.CmdSpec) runner.Result {
+				if spec.Name == "podman" && len(spec.Args) > 0 && spec.Args[0] == "system" {
+					return runner.Result{Stdout: "[]"}
+				}
 				if spec.Name == "podman" {
 					podmanCmds = append(podmanCmds, strings.Join(spec.Args, " "))
 					if len(spec.Args) > 0 && spec.Args[0] == "builder" {
@@ -492,6 +495,9 @@ func TestHousekeepingEcosystemCachesAndPodman(t *testing.T) {
 		docR := &ecoMockRunner{
 			paths: map[string]string{"colima": colimaBin, "docker": dockerBin},
 			runFn: func(spec runner.CmdSpec) runner.Result {
+				if spec.Name == "docker" && len(spec.Args) > 0 && spec.Args[0] == "context" {
+					return runner.Result{Stdout: "unix:///var/run/docker.sock\n"}
+				}
 				if spec.Name == "docker" {
 					dMu.Lock()
 					dockerCmds = append(dockerCmds, strings.Join(spec.Args, " "))

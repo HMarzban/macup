@@ -301,8 +301,17 @@ func housekeepingStep(brew *BrewEnv, allUpDeps []string) *engine.Step {
 				})
 			}
 
-			if !sc.Config.SkipDocker && (sc.Shared.IsDockerUp() || dockerUp(ctx, sc.Runner)) {
-				cli := effectiveContainerCLI(sc.Runner)
+			dockerCLI := effectiveContainerCLI(sc.Runner)
+			useDocker := false
+			if _, err := sc.Runner.LookPath(dockerCLI); err == nil && !sc.Config.SkipDocker {
+				if ep := resolveContainerEndpoint(ctx, sc.Runner, dockerCLI); !ep.Local {
+					sc.Note(fmt.Sprintf("Image and build cache prune skipped: %s points at %s, not this Mac", dockerCLI, ep.Describe()))
+				} else {
+					useDocker = sc.Shared.IsDockerUp() || dockerUp(ctx, sc.Runner)
+				}
+			}
+			if useDocker {
+				cli := dockerCLI
 				label := "Docker"
 				if cli == "podman" {
 					label = "Podman"
