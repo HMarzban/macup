@@ -621,7 +621,8 @@ func (tm *TxManager) verifyUpgradedFormula(ctx context.Context, t FormulaTarget,
 			if rec != nil {
 				rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 				tm.rbMu.Lock()
-				rbErr = RollbackFormula(rbCtx, tm.Runner, tm.Store, tm.BrewPrefix, tm.BrewBin, rec, true)
+				// No pin: it would also block the release that fixes this one.
+				rbErr = RollbackFormula(rbCtx, tm.Runner, tm.Store, tm.BrewPrefix, tm.BrewBin, rec, false)
 				tm.rbMu.Unlock()
 				rbCancel()
 				if rbErr != nil {
@@ -646,7 +647,7 @@ func (tm *TxManager) verifyUpgradedFormula(ctx context.Context, t FormulaTarget,
 			} else {
 				tm.recordRolledBack(t.Name)
 				out.RolledBack = true
-				out.RollbackNote = rec.Error + " — rolled back to " + rec.OldVer
+				out.RollbackNote = fmt.Sprintf("%s — rolled back to %s; %s is quarantined and a newer release will be tried", rec.Error, rec.OldVer, badVer)
 			}
 			out.Err = fmt.Errorf("%s", out.RollbackNote)
 			return out

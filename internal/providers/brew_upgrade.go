@@ -105,7 +105,8 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				}
 			}()
 
-			formulae, casks := partitionBrewOutdated(ctx, sc, brew, out, cat, graph)
+			holds := make(map[string]string)
+			formulae, casks := partitionBrewOutdated(ctx, sc, brew, out, cat, graph, holds)
 			total := len(formulae) + len(casks)
 			if total == 0 {
 				waitVulns()
@@ -115,6 +116,11 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				if sc.Shared.DeferredCount() > 0 {
 					sc.OK("No immediate Homebrew upgrades (remaining items deferred/snoozed)")
 					sc.SetHeadline(fmt.Sprintf("%d deferred", sc.Shared.DeferredCount()))
+					return
+				}
+				if n := pinnedOutdated(out); n > 0 {
+					sc.OK(fmt.Sprintf("Nothing to upgrade; %d pinned package(s) are outdated", n))
+					sc.SetHeadline(fmt.Sprintf("%d pinned", n))
 					return
 				}
 				msg, headline := "All formulae and casks up to date", "nothing outdated"
@@ -190,7 +196,7 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 
 			// Join `brew vulns` strictly BEFORE Cellar mutation so installed versions are accurate.
 			vulnByFormula := waitVulns()
-			tr := &brewUpgradeTracker{total: total, vulnByFormula: vulnByFormula}
+			tr := &brewUpgradeTracker{total: total, vulnByFormula: vulnByFormula, holdReasons: holds}
 
 			// 2. Formulae (safe-mode policy deferral + rollback keg preservation + upgrade).
 			if sc.SafeMode && len(formulae) > 0 {
@@ -276,7 +282,7 @@ func finalizeFormulaUpgrade(sc *engine.StepContext, f brewPkg, cat *Brew7Catalog
 	tr.nFormulaUp++
 }
 
-func partitionBrewOutdated(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, out *BrewOutdatedJSON, cat *Brew7Catalog, graph *CellarGraph) (formulae, casks []brewPkg) {
+func partitionBrewOutdated(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, out *BrewOutdatedJSON, cat *Brew7Catalog, graph *CellarGraph, holds map[string]string) (formulae, casks []brewPkg) {
 	greedyMode := config.NormalizeGreedyCasks(sc.Config.GreedyCasks)
 	nonGreedyCasks := loadNonGreedyCaskSet(ctx, sc.Runner, brew.Bin, greedyMode, out.Casks, cat)
 
@@ -310,12 +316,31 @@ func partitionBrewOutdated(ctx context.Context, sc *engine.StepContext, brew *Br
 			}
 		}
 	}
+	rollbackPinned := rollbackPinnedVersions(sc)
+	daemonState := brewDaemonState(sc)
 	for _, f := range cls.Formulae {
 		if f.SkipReason == BrewSkipPinned {
-			sc.Note(fmt.Sprintf("Skipping pinned formula %s (%s)", f.Name, f.PinnedVersion))
+			note := fmt.Sprintf("Skipping pinned formula %s (%s)", f.Name, f.PinnedVersion)
+			if v := rollbackPinned[f.Name]; v != "" && v == f.PinnedVersion {
+				note += "; macup's automatic rollback pinned it, release it with: brew unpin " + f.Name
+			}
+			sc.Note(note)
+			continue
+		}
+		// Safe mode defers every quarantined version through the risk policy.
+		if !sc.SafeMode && failedHealthCheck(daemonState, f.Name, f.NewVer) {
+			holds[f.Name] = "quarantined"
+			deferBrewPkg(sc, nil, state.DeferredCask{
+				Cask:   f.Name,
+				Kind:   "formula",
+				Old:    f.OldVer,
+				New:    f.NewVer,
+				Reason: "quarantined: this version failed its health check; waiting for a newer release",
+			}, fmt.Sprintf("Skipping quarantined formula %s (%s -> %s); it failed its health check", f.Name, f.OldVer, f.NewVer), "brew upgrade --formula "+f.Name)
 			continue
 		}
 		if enforceInteractiveSnooze && f.Snoozed {
+			holds[f.Name] = "snoozed"
 			deferBrewPkg(sc, nil, state.DeferredCask{
 				Cask:   f.Name,
 				Kind:   "formula",
@@ -397,35 +422,6 @@ func deferSafeModeFormulae(sc *engine.StepContext, formulae []brewPkg, cat *Brew
 		safe = append(safe, f)
 	}
 	return safe
-}
-
-func (tr *brewUpgradeTracker) hold(name, why string) {
-	if tr == nil {
-		return
-	}
-	if tr.holdReasons == nil {
-		tr.holdReasons = make(map[string]string)
-	}
-	tr.holdReasons[name] = why
-}
-
-// heldBrewFormulae names every outdated formula that this run must not change.
-func heldBrewFormulae(out *BrewOutdatedJSON, selected []brewPkg, tr *brewUpgradeTracker) map[string]string {
-	upgrading := make(map[string]bool, len(selected))
-	for _, f := range selected {
-		upgrading[f.Name] = IsValidBrewToken(f.Name)
-	}
-	held := make(map[string]string)
-	for _, f := range out.Formulae {
-		switch {
-		case upgrading[f.Name]:
-		case f.Pinned:
-			held[f.Name] = "pinned"
-		default:
-			held[f.Name] = fallbackStr(tr.holdReasons[f.Name], "snoozed")
-		}
-	}
-	return held
 }
 
 func brewFormulaUpgradeEnv(sc *engine.StepContext) []string {

@@ -257,8 +257,15 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 	if target.Error != "" {
 		fmt.Fprintln(os.Stderr, "macup rollback:", display(target.Error))
 	}
+	if target.Kind == "formula" && !noPin && target.Error == "" {
+		fmt.Println("  " + manualPinNote(display(target.Name), display(target.OldVer)))
+	}
 	if rbRes.SnoozedCask {
 		fmt.Printf("  Snoozed %s %s so future runs skip this version (clear in macup report or rules.json).\n", display(target.Name), display(target.NewVer))
 	}
 	return 0
+}
+
+func manualPinNote(name, version string) string {
+	return fmt.Sprintf("Pinned %s at %s: it will not be upgraded until you run `brew unpin %s`.", name, version, name)
 }

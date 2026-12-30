@@ -735,7 +735,7 @@ func runTaskRollback(
 	if req.RollbackRec.Error != "" {
 		pump.PushLine(state.SanitizeSingleLine(req.RollbackRec.Error))
 	} else if req.RollbackRec.Kind == "formula" {
-		pump.PushLine(fmt.Sprintf("Pinned %s in Homebrew so future upgrades skip the broken version.", name))
+		pump.PushLine(manualPinNote(name, state.SanitizeSingleLine(req.RollbackRec.OldVer)))
 	} else if res.SnoozedCask {
 		pump.PushLine(fmt.Sprintf("Snoozed %s %s so future runs skip the broken version.", name, state.SanitizeSingleLine(req.RollbackRec.NewVer)))
 	}

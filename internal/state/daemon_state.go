@@ -32,6 +32,7 @@ type QuarantineEntry struct {
 	FailCount   int       `json:"fail_count"`
 	LastError   string    `json:"last_error,omitempty"`
 	Quarantined bool      `json:"quarantined"`
+	HealthCheck bool      `json:"health_check,omitempty"` // this version installed and then failed verification
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
@@ -135,6 +136,7 @@ func (d *DaemonState) RecordStrike(key, badVersion, errMsg string, immediate boo
 	cur.FailCount++
 	cur.LastError = errMsg
 	cur.UpdatedAt = now
+	cur.HealthCheck = cur.HealthCheck || immediate
 	if immediate || cur.FailCount >= 3 {
 		cur.Quarantined = true
 	}
