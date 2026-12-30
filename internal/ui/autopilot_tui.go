@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -308,6 +309,44 @@ func (a AutopilotModel) handleReviewKey(key string) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
+// handleReviewMouse keeps every click with the open dialog, as the report does:
+// its rows and buttons answer, a click outside closes it, and nothing reaches
+// the screen behind.
+func (a AutopilotModel) handleReviewMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if msg.Action != tea.MouseActionPress || msg.Button != tea.MouseButtonLeft {
+		return a, nil
+	}
+	w := ShellWidth(a.width)
+	_, rect := a.withReview(a.baseFrame(w), w)
+	id, inside := rect.HitTest(msg.X-ShellMarginCols(a.width), msg.Y)
+	switch {
+	case !inside, id == "confirm:no":
+		a.review = confirmState{}
+	case id == "confirm:yes":
+		return a.handleReviewKey("y")
+	case id == "review:toggle":
+		a.review.reviewKey("space")
+	default:
+		if row, ok := strings.CutPrefix(id, "review:"); ok {
+			if n, err := strconv.Atoi(row); err == nil {
+				a.review.reviewCur = n
+				a.review.reviewKey("space")
+			}
+		}
+	}
+	return a, nil
+}
+
+// withReview draws the confirmation over frame. View and the mouse share it, so
+// a click lands on what is drawn.
+func (a AutopilotModel) withReview(frame string, w int) (string, ModalRect) {
+	totalH := max(strings.Count(frame, "\n")+1, a.height-2)
+	review := a.review
+	review.checkNote = a.checkSession
+	fg, hits := RenderPromptModal(review, a.theme, w)
+	return compositeModalWithHits(frame, fg, hits, w, totalH, a.theme.BackdropDeep, a.theme.IsASCII())
+}
+
 func (a *AutopilotModel) startFlushTask(targets []CachedUpgradeTarget) tea.Cmd {
 	if a.actions.StartFlushTask == nil {
 		return nil
@@ -442,6 +481,9 @@ func (a AutopilotModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if a.showArcade {
 			a.arcade.HandleMouse(msg, ShellWidth(a.width), maxInt(12, a.height-7), ShellMarginCols(a.width))
 			return a, nil
+		}
+		if a.review.kind != confirmNone {
+			return a.handleReviewMouse(msg)
 		}
 		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
 			relX := msg.X - ShellMarginCols(a.width)
@@ -803,16 +845,6 @@ func (a AutopilotModel) View() string {
 	}
 	w := ShellWidth(a.width)
 	t := a.theme
-	kh := func(k, l string) string { return t.RenderKeyHint(k, l, false) }
-	kha := func(k, l string) string { return t.RenderKeyHint(k, l, true) }
-
-	pill := "ACTIVE"
-	pillS := t.PillOK
-	if a.snap.Mode == "off" || !a.snap.Installed {
-		pill, pillS = "OFF", t.PillTag
-	} else if a.snap.Paused {
-		pill, pillS = "PAUSED", t.PillWarn
-	}
 	bodyH := maxInt(12, a.height-7)
 	if a.showArcade {
 		top := RenderShellMasthead(t, config.Version, IconPrefix(t.Icons.Brand, "SECRET ARCADE"), t.PillPar, "", a.arcade.rankTitle(), w)
@@ -820,8 +852,32 @@ func (a AutopilotModel) View() string {
 		foot := a.arcade.RenderFooter(t, "back to autopilot", w)
 		return ShellMargin(top+"\n"+RenderRule(t, w)+"\n\n"+body+"\n\n"+foot, a.width)
 	}
+	frame := a.baseFrame(w)
+	if a.taskModal == nil && a.review.kind != confirmNone {
+		frame, _ = a.withReview(frame, w)
+	}
+	if a.taskModal != nil {
+		totalH := strings.Count(frame, "\n") + 1
+		fg, hits := RenderTaskModal(a.taskModal, t, w, totalH)
+		frame, _ = compositeModalWithHits(frame, fg, hits, w, totalH, t.BackdropDeep, t.IsASCII())
+	}
+	return ShellMargin(frame, a.width)
+}
+
+// baseFrame is the screen behind any dialog.
+func (a AutopilotModel) baseFrame(w int) string {
+	t := a.theme
+	kh := func(k, l string) string { return t.RenderKeyHint(k, l, false) }
+	kha := func(k, l string) string { return t.RenderKeyHint(k, l, true) }
+	pill := "ACTIVE"
+	pillS := t.PillOK
+	if a.snap.Mode == "off" || !a.snap.Installed {
+		pill, pillS = "OFF", t.PillTag
+	} else if a.snap.Paused {
+		pill, pillS = "PAUSED", t.PillWarn
+	}
 	top := RenderShellMasthead(t, config.Version, IconPrefix(t.Icons.Autopilot, "AUTOPILOT "+pill), pillS, "", a.snap.Cadence, w)
-	body := a.RenderOverlay(w, bodyH)
+	body := a.RenderOverlay(w, maxInt(12, a.height-7))
 
 	right := kh("Esc", "close")
 	pauseLbl := "pause"
@@ -844,18 +900,5 @@ func (a AutopilotModel) View() string {
 	}
 	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
 	foot := RenderShellFooter(t, left, right, w)
-	frame := top + "\n" + RenderRule(t, w) + "\n\n" + body + "\n\n" + foot
-	if a.taskModal == nil && a.review.kind != confirmNone {
-		totalH := max(strings.Count(frame, "\n")+1, a.height-2)
-		review := a.review
-		review.checkNote = a.checkSession
-		fg, hits := RenderPromptModal(review, t, w)
-		frame, _ = compositeModalWithHits(frame, fg, hits, w, totalH, t.BackdropDeep, t.IsASCII())
-	}
-	if a.taskModal != nil {
-		totalH := strings.Count(frame, "\n") + 1
-		fg, hits := RenderTaskModal(a.taskModal, t, w, totalH)
-		frame, _ = compositeModalWithHits(frame, fg, hits, w, totalH, t.BackdropDeep, t.IsASCII())
-	}
-	return ShellMargin(frame, a.width)
+	return top + "\n" + RenderRule(t, w) + "\n\n" + body + "\n\n" + foot
 }
