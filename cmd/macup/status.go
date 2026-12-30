@@ -188,7 +188,7 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 	case s.macosKEV > 0:
 		headline = fmt.Sprintf("%d actively exploited macOS CVE(s) + %d %s", s.macosKEV, len(s.unsnoozed), updWord)
 	case s.secHigh > 0:
-		headline = fmt.Sprintf("%d security fix(es) + %d %s", s.secHigh, len(s.unsnoozed), updWord)
+		headline = fmt.Sprintf("%d HIGH/CRITICAL fix(es) + %d %s", s.secHigh, len(s.unsnoozed), updWord)
 	case len(s.unsnoozed) > 0 && s.p.PrefetchedCount > 0:
 		headline = fmt.Sprintf("%d %s available (%d cached)", len(s.unsnoozed), updWord, s.p.PrefetchedCount)
 	case len(s.unsnoozed) > 0:
@@ -199,6 +199,13 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 		headline = "Run macup check to refresh."
 	case len(s.p.AutoAppliedRecent) > 0:
 		headline = fmt.Sprintf("%d silently updated", len(s.p.AutoAppliedRecent))
+	}
+	if s.proj.SecurityUnverified() {
+		headline += " (security check failed)"
+	}
+	coverage := s.proj.CoverageNotes()
+	if coverage == nil {
+		coverage = []string{}
 	}
 	payload := map[string]any{
 		"schema_version":  2,
@@ -231,6 +238,7 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 			"macos_kev":     s.macosKEV,
 			"macos_cves":    s.macosCVEs,
 		},
+		"coverage":        coverage,
 		"items":           s.unsnoozed,
 		"recommendations": s.proj.Recommendations(s.ds),
 	}
@@ -313,6 +321,12 @@ func printStatusMarkdown(s *statusSnapshot) int {
 	}
 	if s.snoozedCount > 0 {
 		fmt.Printf("- **Snoozed:** %d\n", s.snoozedCount)
+	}
+	if notes := s.proj.CoverageNotes(); len(notes) > 0 {
+		fmt.Println("\n## Not Covered")
+		for _, note := range notes {
+			fmt.Printf("- %s\n", ui.EscapeMarkdown(note))
+		}
 	}
 	return 0
 }

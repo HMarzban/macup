@@ -41,7 +41,7 @@ func menuStatus(cfg *config.Config, store *state.Store, now time.Time) (menuSnap
 	n := len(proj.Actionable())
 	refresh := proj.Incomplete || cfg.Team.CheckAgeReason(p.CheckedAt, now) != ""
 	view := menuSnapshot{
-		ChecksEnabled: cfg.SecurityChecksEnabled() && p.SecurityChecksEnabled,
+		ChecksEnabled: cfg.SecurityChecksEnabled() && p.SecurityChecksEnabled && !proj.SecurityUnverified(),
 		Mode:          cfg.Team.EffectiveMode(cfg.Schedule.Mode),
 		Security:      high + kev,
 		Snoozed:       len(proj.Snoozed()),
