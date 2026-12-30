@@ -12,6 +12,7 @@ import (
 
 	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
@@ -145,6 +146,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 			return 1
 		}
 		fmt.Printf("%s Removed LaunchAgent %s.\n", okMark, automate.AgentLabel)
+		printLeftoverPins(cfg, execRunner)
 		return 0
 
 	case "run-now":
@@ -285,6 +287,32 @@ func applyScheduleMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 		return automate.ResumeAgent(ctx, r)
 	}
 	return nil
+}
+
+// printLeftoverPins names the formulae Homebrew still holds. A rollback pins
+// what it restores, and that pin stays after macup is removed.
+func printLeftoverPins(cfg *config.Config, r runner.Runner) {
+	if r == nil {
+		return
+	}
+	brew, _, err := providers.FindBrew(cfg, r)
+	if err != nil {
+		return
+	}
+	entries, err := os.ReadDir(filepath.Join(brew.Prefix, "var", "homebrew", "pinned"))
+	if err != nil {
+		return
+	}
+	var names []string
+	for _, e := range entries {
+		if providers.IsValidBrewToken(e.Name()) {
+			names = append(names, e.Name())
+		}
+	}
+	if len(names) > 0 {
+		fmt.Printf("Homebrew still holds pinned formulae (macup rollback pins what it restores). Release with: brew unpin %s\n",
+			strings.Join(names, " "))
+	}
 }
 
 // realRunner turns a nil *ExecRunner back into a nil Runner.
