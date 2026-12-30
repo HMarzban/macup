@@ -269,46 +269,7 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 		},
 		// 8. Autonomous Background Schedule (launchd)
 		func() ui.DoctorCheck {
-			info := automate.InspectAgent(ctx, r, cfg.LogDir, cfg.Schedule)
-			switch {
-			case info.Installed && info.StalePath:
-				return ui.DoctorCheck{
-					Name:   "Background schedule",
-					Status: state.StatusWarn,
-					Detail: fmt.Sprintf("LaunchAgent points into versioned Cellar (%s) — will break after brew upgrade", state.ShortPath(info.BinaryPath)),
-					Fix:    "macup schedule install",
-				}
-			case info.Installed && info.Paused:
-				return ui.DoctorCheck{
-					Name:   "Background schedule",
-					Status: state.StatusWarn,
-					Detail: fmt.Sprintf("Paused (%s · %s)", info.Mode, info.Schedule),
-					Fix:    "macup autopilot resume",
-				}
-			case info.Installed && info.Loaded && info.LastExit != 0:
-				return ui.DoctorCheck{
-					Name:   "Background schedule",
-					Status: state.StatusWarn,
-					Detail: fmt.Sprintf("Active (%s · %s) but last daemon run exited %d — inspect %s", info.Mode, info.Schedule, info.LastExit, state.ShortPath(info.LogPath)),
-					Fix:    fmt.Sprintf("tail -n 50 %s", state.ShortPath(info.LogPath)),
-				}
-			case info.Installed && info.Loaded:
-				notifyNote := " · macup.app notifier ready"
-				if !automate.NotifierInstalled("") {
-					notifyNote = " · notifier registers on first alert (or 'macup notify setup')"
-				}
-				return ui.DoctorCheck{
-					Name:   "Background schedule",
-					Status: state.StatusOK,
-					Detail: fmt.Sprintf("Active (%s · %s)%s", info.Mode, info.Schedule, notifyNote),
-				}
-			default:
-				return ui.DoctorCheck{
-					Name:   "Background schedule",
-					Status: state.StatusOK,
-					Detail: "Off (optional — run 'macup autopilot' to enable background pre-warm or smart-apply)",
-				}
-			}
+			return agentDoctorCheck(automate.InspectAgent(ctx, r, cfg.LogDir, cfg.Schedule))
 		},
 		// 9. Deprecated / disabled Homebrew packages, dangling Caskroom links & stale Dock icons (fast local checks, ~25ms)
 		func() ui.DoctorCheck {
@@ -831,4 +792,31 @@ func doctorBrewCheck(ctx context.Context, cfg *config.Config, brew *providers.Br
 		Status: state.StatusOK,
 		Detail: fmt.Sprintf("Homebrew %s · %d formulae · %d casks (%s)", ver, cellarN, caskN, prefixNote),
 	}
+}
+
+// agentDoctorCheck reports whether the background agent will do its work.
+func agentDoctorCheck(info automate.AgentInfo) ui.DoctorCheck {
+	check := func(status state.Status, detail, fix string) ui.DoctorCheck {
+		return ui.DoctorCheck{Name: "Background schedule", Status: status, Detail: detail, Fix: fix}
+	}
+	// A paused or unloaded agent that is meant to be off needs nothing.
+	off := check(state.StatusOK, "Off (optional - run 'macup autopilot' to enable background pre-warm or smart-apply)", "")
+	switch {
+	case !info.Installed || info.Mode == "off":
+		return off
+	case info.BinaryWarning != "":
+		return check(state.StatusWarn, info.BinaryWarning, "macup schedule install")
+	case info.Paused:
+		return check(state.StatusWarn, fmt.Sprintf("Paused (%s · %s)", info.Mode, info.Schedule), "macup autopilot resume")
+	case !info.Loaded:
+		return check(state.StatusWarn, "Installed but not loaded, so no background checks or updates run", "macup schedule resume")
+	case info.LastExit != 0:
+		return check(state.StatusWarn, fmt.Sprintf("Active (%s · %s) but last daemon run exited %d — inspect %s", info.Mode, info.Schedule, info.LastExit, state.ShortPath(info.LogPath)),
+			fmt.Sprintf("tail -n 50 %s", state.ShortPath(info.LogPath)))
+	}
+	note := " · macup.app notifier ready"
+	if !automate.NotifierInstalled("") {
+		note = " · notifier registers on first alert (or 'macup notify setup')"
+	}
+	return check(state.StatusOK, fmt.Sprintf("Active (%s · %s)%s", info.Mode, info.Schedule, note), "")
 }

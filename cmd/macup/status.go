@@ -31,6 +31,7 @@ type statusSnapshot struct {
 	unsnoozedSec *state.PendingSecurity
 	nextRun      time.Time
 	nextStr      string
+	agentWarning string
 }
 
 func buildStatusSnapshot(cfg *config.Config, p *state.PendingStatus, proj *triage.Projection, ds *state.DaemonState, mode string, now time.Time) statusSnapshot {
@@ -118,6 +119,11 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	}
 
 	snap := buildStatusSnapshot(cfg, p, proj, ds, mode, now)
+	if mode != "off" {
+		if warn := automate.AgentBinaryWarning(); warn != "" {
+			snap.agentWarning = warn + " (run: macup schedule install)"
+		}
+	}
 	switch {
 	case fl.jsonOut:
 		return printStatusJSON(&snap, fl.plain)
@@ -238,6 +244,7 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 			"macos_kev":     s.macosKEV,
 			"macos_cves":    s.macosCVEs,
 		},
+		"agent_warning":   s.agentWarning,
 		"coverage":        coverage,
 		"items":           s.unsnoozed,
 		"recommendations": s.proj.Recommendations(s.ds),
@@ -251,6 +258,9 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 func printStatusMarkdown(s *statusSnapshot) int {
 	fmt.Printf("# macup status (%d pending)\n\n", len(s.unsnoozed))
 	if s.p.CheckedAt.IsZero() && !s.p.HasAutonomousActivity() {
+		if s.agentWarning != "" {
+			fmt.Printf("Warning: %s\n\n", ui.EscapeMarkdown(s.agentWarning))
+		}
 		fmt.Println("No cached status yet. Run `macup check` or `macup autopilot`.")
 		return 0
 	}
@@ -259,6 +269,9 @@ func printStatusMarkdown(s *statusSnapshot) int {
 	}
 	if s.refresh {
 		fmt.Println("- Results need a refresh. Run `macup check`.")
+	}
+	if s.agentWarning != "" {
+		fmt.Printf("- **Warning:** %s\n", ui.EscapeMarkdown(s.agentWarning))
 	}
 	if s.p.SkippedReason != "" {
 		fmt.Printf("- **Guard deferred:** %s\n", ui.EscapeMarkdown(s.p.SkippedReason))
@@ -346,5 +359,9 @@ func printStatusCard(cfg *config.Config, fl cliFlags, s *statusSnapshot) int {
 	}, theme, w)
 	fmt.Println()
 	fmt.Println(ui.ShellMargin(card, cols))
+	if s.agentWarning != "" {
+		fmt.Println()
+		fmt.Println(ui.ShellMargin(theme.YellowB.Render("Warning   ")+ui.SanitizeText(s.agentWarning, theme.IsASCII()), cols))
+	}
 	return 0
 }

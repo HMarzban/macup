@@ -297,6 +297,9 @@ func BuildLaunchCommandScript(macupBin string, route string, args []string) stri
 	b.WriteString("# macup deeplink launcher (auto-generated)\n")
 	b.WriteString("export PATH=\"$HOME/.local/bin:/opt/workbrew/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH\"\n")
 	b.WriteString("export LANG=\"${LANG:-en_US.UTF-8}\"\n")
+	if exports := launcherExports(macupBin); exports != "" {
+		b.WriteString(strings.TrimSuffix(exports, "; ") + "\n")
+	}
 	b.WriteString(runner.ShellQuote(macupBin))
 	for _, a := range args {
 		b.WriteByte(' ')
@@ -595,7 +598,7 @@ func cleanupStaleNotifyPayloads(appDir string, maxAge time.Duration) {
 
 func notifierBundleStamp(appDir, macupBin string) string {
 	h := sha256.New()
-	_, _ = h.Write([]byte(notifierSchemaVersion + "|" + config.Version + "|" + appDir + "|" + macupBin + "|"))
+	_, _ = h.Write([]byte(notifierSchemaVersion + "|" + config.Version + "|" + appDir + "|" + macupBin + "|" + launcherExports(macupBin) + "|"))
 	_, _ = h.Write(embeddedAppIconICNS)
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -618,11 +621,16 @@ func buildNotifierAppleScript(appDir, macupBin string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	escExports, err := escapeAppleScriptString(launcherExports(macupBin))
+	if err != nil {
+		return "", err
+	}
 	// Declare the system dictionary explicitly. In a background session osacompile
 	// may otherwise fail to resolve "path to", "display notification" and "open location".
 	return fmt.Sprintf(`using terms from application "/System/Library/ScriptingAdditions/StandardAdditions.osax"
 property appDir : "%s"
 property defaultBin : "%s"
+property launcherEnv : "%s"
 
 on resolveMacupBin()
 	set candidates to {defaultBin, (POSIX path of (path to home folder)) & ".local/bin/macup", "/opt/workbrew/bin/macup", "/opt/homebrew/bin/macup", "/usr/local/bin/macup"}
@@ -681,7 +689,7 @@ on handleTrigger()
 	end if
 	set binPath to my resolveMacupBin()
 	try
-		do shell script "export PATH=\"$HOME/.local/bin:/opt/workbrew/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH\"; export LANG=\"${LANG:-en_US.UTF-8}\"; " & (quoted form of binPath) & " open >/dev/null 2>&1 &"
+		do shell script "export PATH=\"$HOME/.local/bin:/opt/workbrew/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH\"; export LANG=\"${LANG:-en_US.UTF-8}\"; " & launcherEnv & (quoted form of binPath) & " open >/dev/null 2>&1 &"
 	end try
 end handleTrigger
 
@@ -696,11 +704,11 @@ end reopen
 on open location theURL
 	set binPath to my resolveMacupBin()
 	try
-		do shell script "export PATH=\"$HOME/.local/bin:/opt/workbrew/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH\"; export LANG=\"${LANG:-en_US.UTF-8}\"; " & (quoted form of binPath) & " open -- " & quoted form of (theURL as text) & " >/dev/null 2>&1 &"
+		do shell script "export PATH=\"$HOME/.local/bin:/opt/workbrew/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH\"; export LANG=\"${LANG:-en_US.UTF-8}\"; " & launcherEnv & (quoted form of binPath) & " open -- " & quoted form of (theURL as text) & " >/dev/null 2>&1 &"
 	end try
 end open location
 end using terms from
-`, escDir, escBin, notifyPayloadPrefix, notifyPayloadSuffix), nil
+`, escDir, escBin, escExports, notifyPayloadPrefix, notifyPayloadSuffix), nil
 }
 
 func buildNotifierInfoPlist(version string) string {

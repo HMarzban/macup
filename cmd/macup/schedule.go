@@ -193,8 +193,12 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 			theme.Dim.Render("Plist     ") + theme.Dim.Render(state.ShortPath(info.PlistPath)),
 			theme.Dim.Render("Log       ") + theme.Dim.Render(state.ShortPath(info.LogPath)),
 		}
-		if info.StalePath {
-			lines = append(lines, theme.YellowB.Render("Warning   ")+ui.SanitizeText("Plist points inside Homebrew Cellar — run 'macup schedule install' to refresh", ascii))
+		if info.BinaryWarning != "" {
+			what, path, _ := strings.Cut(info.BinaryWarning, ": ")
+			lines = append(lines,
+				theme.YellowB.Render("Warning   ")+ui.SanitizeText(what, ascii),
+				theme.Dim.Render("          "+ui.SanitizeText(path, ascii)),
+				theme.Dim.Render("Fix       ")+theme.Cyan.Render("macup schedule install"))
 		}
 		if !nextRun.IsZero() && info.Loaded && !info.Paused {
 			lines = append(lines, theme.Dim.Render("Next run  ")+nextRun.Format("15:04"))
@@ -259,7 +263,7 @@ func applyScheduleMode(ctx context.Context, cfg *config.Config, r *runner.ExecRu
 		}
 		return nil
 	}
-	if !info.Installed || info.StalePath {
+	if !info.Installed || info.BinaryWarning != "" {
 		exePath, _ := os.Executable()
 		extraEnv, envWarns := automate.CaptureLaunchdEnv(os.Environ())
 		for _, wMsg := range envWarns {
