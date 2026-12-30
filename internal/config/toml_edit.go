@@ -530,7 +530,7 @@ max_security_findings = 0         # high-risk formula fixes plus exploited macOS
 pre_run = ""                       # runs before anything is changed; if it fails or takes over 30s, nothing is updated
 post_run = ""                      # shell command executed after run (receives MACUP_RESULT, MACUP_CHANGES, etc.)
 on_failure = ""                    # shell command executed when any step fails
-webhook_url = ""                   # optional HTTPS POST summary URL (https:// only)
+webhook_url = ""                   # optional HTTPS POST summary URL (https:// only); see SECURITY.md for what it sends
 webhook_format = "auto"            # "auto" | "json" | "slack" | "discord" | "ntfy" | "pushover"
 
 # ---- Custom Steps (interactive-only; never run in background Autopilot) ----

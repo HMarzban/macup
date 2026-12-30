@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -74,10 +75,32 @@ func runPostHooks(ctx context.Context, cfg *config.Config, r runner.Runner, rec 
 		}
 	}
 	if strings.TrimSpace(cfg.Hooks.WebhookURL) != "" {
-		if err := runner.SendWebhookWithFormat(ctx, cfg.Hooks.WebhookURL, cfg.Hooks.WebhookFormat, payload); err != nil {
+		if err := runner.SendWebhookWithFormat(ctx, cfg.Hooks.WebhookURL, cfg.Hooks.WebhookFormat, hideHome(payload)); err != nil {
 			fmt.Fprintf(os.Stderr, "macup: webhook warning: %s\n", runner.RedactSecrets(err.Error()))
 		}
 	}
+}
+
+// hideHome writes the home folder, which holds the account name, as "~" in
+// everything a webhook sends off the Mac.
+func hideHome(p runner.HookPayload) runner.HookPayload {
+	home, err := os.UserHomeDir()
+	if err != nil || len(home) < 2 {
+		return p
+	}
+	// The delimiter keeps /Users/ann from matching inside /Users/anna.
+	re := regexp.MustCompile(regexp.QuoteMeta(home) + `([/\s:;,'")\]]|$)`)
+	short := func(s string) string { return re.ReplaceAllString(s, "~${1}") }
+	shortAll := func(in []string) []string {
+		out := make([]string, len(in))
+		for i, s := range in {
+			out[i] = short(s)
+		}
+		return out
+	}
+	p.LogPath = short(p.LogPath)
+	p.Warnings, p.Failures = shortAll(p.Warnings), shortAll(p.Failures)
+	return p
 }
 
 func runPostRunHook(ctx context.Context, cfg *config.Config, r runner.Runner, payload runner.HookPayload) {
