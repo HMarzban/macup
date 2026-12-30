@@ -19,12 +19,15 @@ func (c *Config) SecurityChecksEnabled() bool {
 		!c.IsStepDisabled("macos-updates") && !c.IsStepDisabled("brew-upgrade")
 }
 
+// Fleet reports come from other Macs, whose clocks differ by a little.
+const maxClockSkew = 5 * time.Minute
+
 // CheckAgeReason is shared by the cached plan, menu and fleet collector.
 func (p TeamPolicy) CheckAgeReason(checked, now time.Time) string {
 	switch {
 	case checked.IsZero():
 		return "never checked"
-	case checked.After(now):
+	case checked.Sub(now) > maxClockSkew:
 		return "future check time"
 	case now.Sub(checked) > time.Duration(p.MaxCheckAgeHours)*time.Hour:
 		return "stale check"
