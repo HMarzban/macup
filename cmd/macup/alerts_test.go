@@ -83,3 +83,49 @@ func TestStatusAndPlanShowABrokenApp(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusPlanAndDoctorNameAPinAnOldRollbackLeft(t *testing.T) {
+	dir := isolatedCLIHome(t)
+	store := state.NewStore(dir, dir, 5, 5)
+	cfg := config.Default()
+	cfg.StateDir, cfg.LogDir = dir, dir
+	prefix := filepath.Join(dir, "brew")
+	cfg.BrewBin = filepath.Join(prefix, "bin", "brew")
+	pinned := filepath.Join(prefix, "var", "homebrew", "pinned")
+	if err := os.MkdirAll(pinned, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../../Cellar/toylib/1.0", filepath.Join(pinned, "toylib")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateDaemonState(func(ds *state.DaemonState) {
+		ds.Quarantine = map[string]state.QuarantineEntry{
+			"formula:toylib": {Key: "formula:toylib", BadVersion: "1.1", FailCount: 1, Quarantined: true},
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SavePending(&state.PendingStatus{CheckedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	const fix = "brew unpin toylib"
+	for label, fl := range map[string]cliFlags{"card": {plain: true}, "markdown": {md: true}, "json": {jsonOut: true}} {
+		_, out := captureStdout(t, func() int { return cmdStatus(cfg, store, fl) })
+		if !strings.Contains(out, fix) {
+			t.Errorf("status %s does not offer %q:\n%s", label, fix, out)
+		}
+	}
+	_, out := captureStdout(t, func() int { return cmdPlan(cfg, store, cliFlags{plain: true}) })
+	if !strings.Contains(out, fix) {
+		t.Errorf("plan:\n%s", out)
+	}
+	// A pin is not damage: the prompt badge stays quiet about it.
+	_, out = captureStdout(t, func() int { return cmdStatus(cfg, store, cliFlags{prompt: true, plain: true}) })
+	if out != "" {
+		t.Errorf("prompt = %q", out)
+	}
+	check := stateDoctorCheck(cfg, store, prefix)
+	if check.Status != state.StatusWarn || !strings.Contains(check.Detail+check.Fix, fix) {
+		t.Errorf("doctor = %+v", check)
+	}
+}

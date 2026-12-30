@@ -72,8 +72,12 @@ func TestPinnedAfterRollbackSaysHowToRelease(t *testing.T) {
 	m := &brewPlanMock{outdated: `{"formulae":[{"name":"app","installed_versions":["1.0"],"current_version":"2.1","pinned":true,"pinned_version":"1.0"}],"casks":[]}`}
 	rec := runInteractiveUpgrade(t, store, m)
 	text := strings.Join(rec.Notes, "\n") + "\n" + rec.Summary
-	if !strings.Contains(text, "brew unpin app") {
-		t.Fatalf("no release hint:\n%s", text)
+	for _, p := range rec.Problems {
+		text += "\n" + p.Message
+	}
+	// A newer release is held back, so this is a warning on screen, not a log line.
+	if rec.Status != state.StatusWarn || !strings.Contains(text, "brew unpin app") || !slices.Contains(rec.FixHints, "brew unpin app") {
+		t.Fatalf("no release hint (%s, %v):\n%s", rec.Status, rec.FixHints, text)
 	}
 	if strings.Contains(text, "up to date") {
 		t.Fatalf("claims up to date while a pinned formula is outdated:\n%s", text)

@@ -341,15 +341,10 @@ func partitionBrewOutdated(ctx context.Context, sc *engine.StepContext, brew *Br
 			}
 		}
 	}
-	rollbackPinned := rollbackPinnedVersions(sc)
 	daemonState := brewDaemonState(sc)
 	for _, f := range cls.Formulae {
 		if f.SkipReason == BrewSkipPinned {
-			note := fmt.Sprintf("Skipping pinned formula %s (%s)", f.Name, f.PinnedVersion)
-			if v := rollbackPinned[f.Name]; v != "" && v == f.PinnedVersion {
-				note += "; macup's automatic rollback pinned it, release it with: brew unpin " + f.Name
-			}
-			sc.Note(note)
+			notePinned(sc, f)
 			continue
 		}
 		// Safe mode defers every quarantined version through the risk policy.

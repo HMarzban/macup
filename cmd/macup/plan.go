@@ -82,7 +82,11 @@ func cmdPlan(cfg *config.Config, store *state.Store, fl cliFlags) int {
 		fmt.Println("Not covered: " + note)
 	}
 	for _, a := range alerts {
-		fmt.Println("\n[REPAIR] " + state.ToASCIIPlain(a.Line()))
+		label := "[HELD] "
+		if a.Critical {
+			label = "[REPAIR] "
+		}
+		fmt.Println("\n" + label + state.ToASCIIPlain(a.Line()))
 	}
 	for _, r := range items {
 		version := ""

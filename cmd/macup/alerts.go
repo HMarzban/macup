@@ -37,7 +37,12 @@ func brewPrefixOnDisk(cfg *config.Config) string {
 // currentAlerts lists what needs repair right now, whatever the last check said.
 func currentAlerts(cfg *config.Config, store *state.Store) []state.Alert {
 	_, running := runLockState(store.LockPath())
-	return automate.UnsettledCasks(store, brewPrefixOnDisk(cfg), running)
+	prefix := brewPrefixOnDisk(cfg)
+	alerts := automate.UnsettledCasks(store, prefix, running)
+	for _, pin := range automate.RollbackPins(store, prefix) {
+		alerts = append(alerts, pin.Alert())
+	}
+	return alerts
 }
 
 // criticalAlert returns the first alert about something broken, if any.
