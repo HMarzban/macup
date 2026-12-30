@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 
@@ -16,6 +18,9 @@ var (
 	BuildDate = ""
 )
 
+// readBuildInfo is replaced in tests.
+var readBuildInfo = debug.ReadBuildInfo
+
 // BuildVersionString formats version with optional ldflags commit & date provenance.
 func BuildVersionString() string {
 	if Commit != "" && Commit != "dev" && BuildDate != "" {
@@ -24,8 +29,18 @@ func BuildVersionString() string {
 	if Commit != "" && Commit != "dev" {
 		return fmt.Sprintf("%s (%s)", Version, Commit)
 	}
+	// Without ldflags (go install, go build), Version only names the last
+	// release; the module pseudo-version says which commit was really built.
+	if info, ok := readBuildInfo(); ok {
+		if m := pseudoVersion.FindStringSubmatch(info.Main.Version); m != nil {
+			return fmt.Sprintf("%s+unreleased (%s, %s-%s-%s)", Version, m[4], m[1], m[2], m[3])
+		}
+	}
 	return Version
 }
+
+// pseudoVersion matches the yyyymmddhhmmss-hash tail Go gives an untagged commit.
+var pseudoVersion = regexp.MustCompile(`[-.](\d{4})(\d{2})(\d{2})\d{6}-([0-9a-f]{12})(\+[\w.]+)?$`)
 
 // ScheduleConfig governs the autonomous macOS launchd background agent and notifications.
 type ScheduleConfig struct {
