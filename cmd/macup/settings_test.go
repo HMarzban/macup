@@ -227,7 +227,8 @@ func TestAutopilotReportActionsPersistence(t *testing.T) {
 		t.Fatalf("expected 0 quarantined entries after clear, got %+v", quarsAfter)
 	}
 
-	// collectCachedTargetsFromStore deduplicates plan.json + staged casks.
+	// collectCachedTargetsFromStore deduplicates plan.json + staged casks, and
+	// leaves out jq, which was snoozed above.
 	_ = store.SavePlan(&state.PrefetchPlan{
 		Fetched: map[string]bool{
 			"formula:jq": true,
@@ -235,8 +236,8 @@ func TestAutopilotReportActionsPersistence(t *testing.T) {
 		},
 	})
 	targets := collectCachedTargetsFromStore(store, nil)
-	if len(targets) != 2 {
-		t.Fatalf("expected 2 deduplicated cached targets (jq + slack), got %+v", targets)
+	if len(targets) != 1 {
+		t.Fatalf("expected only slack (jq is snoozed), got %+v", targets)
 	}
 	if targets[0].Kind != "cask" || targets[0].Name != "slack" || targets[0].AppName != "Slack" {
 		t.Fatalf("expected slack cask with AppName preserved from StagedCasks, got %+v", targets[0])

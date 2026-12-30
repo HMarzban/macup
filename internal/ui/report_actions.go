@@ -37,13 +37,6 @@ type DeferredUpgradeExecResult struct {
 	Err     error
 }
 
-// CachedUpgradeTarget identifies one pre-fetched cached cask or formula for batch apply ([U]).
-type CachedUpgradeTarget struct {
-	AppName string
-	Name    string
-	Kind    string // "cask" | "formula"
-}
-
 // BatchCachedExecResult captures the outcome of batch-applying cached updates ([U]).
 type BatchCachedExecResult struct {
 	Upgraded []CachedUpgradeTarget
@@ -146,6 +139,7 @@ type confirmState struct {
 	adoptAlt      adoptExecOpts
 	targets       []AdoptTarget
 	cachedTargets []CachedUpgradeTarget
+	reviewCur     int // selected row in the batch checklist
 	stepIDs       []string
 	altStepIDs    []string
 	trustTeamID   bool
@@ -363,11 +357,22 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if c.reviewKey(key) {
+		m.confirm = c
+		return m, nil
+	}
+
 	switch key {
 	case "esc", "n", "N":
 		m.confirm = confirmState{}
 		return m, nil
 	case "y", "Y", "enter":
+		if key == "enter" && c.needsExplicitYes() {
+			return m, nil
+		}
+		if c.kind == confirmBatchCached && len(includedTargets(c.cachedTargets)) == 0 {
+			return m, nil
+		}
 		m.confirm = confirmState{}
 		switch c.kind {
 		case confirmAdopt, confirmBatchAdopt:
@@ -391,10 +396,11 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.actions.StartTask == nil {
 				return m, m.setToast("Batch cached upgrade unavailable in this mode", true)
 			}
+			targets := includedTargets(c.cachedTargets)
 			return m, m.startTask(TaskRequest{
 				Kind:           TaskUpgrade,
-				Title:          "Apply " + pluralStr(len(c.cachedTargets), "cached update", "cached updates"),
-				CachedTargets:  append([]CachedUpgradeTarget(nil), c.cachedTargets...),
+				Title:          "Apply " + pluralStr(len(targets), "cached update", "cached updates"),
+				CachedTargets:  targets,
 				TargetRunStart: m.activeTaskRunStart(),
 			})
 		case confirmMigrate:

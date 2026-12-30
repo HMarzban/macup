@@ -435,7 +435,10 @@ func TestPolishAutopilotLayoutWarnToastRunNowApplyAndCopyFeedback(t *testing.T) 
 	doneCh := make(chan struct{})
 	defer close(doneCh)
 	sa := NewAutopilotModel(snap, theme, true, AutopilotActions{
-		StartFlushTask: func(context.Context) (*TaskHandle, error) {
+		FlushCandidates: func() []CachedUpgradeTarget {
+			return []CachedUpgradeTarget{{Kind: "cask", Name: "cursor"}}
+		},
+		StartFlushTask: func(context.Context, []CachedUpgradeTarget) (*TaskHandle, error) {
 			return &TaskHandle{Events: evCh, Done: doneCh, Cancel: func() {}}, nil
 		},
 	})
@@ -444,6 +447,7 @@ func TestPolishAutopilotLayoutWarnToastRunNowApplyAndCopyFeedback(t *testing.T) 
 		t.Fatalf("standalone Autopilot must hide [r] run now when RunNow == nil")
 	}
 	mod, _ = sa.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'U'}})
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	sa = mod.(AutopilotModel)
 	if sa.taskModal == nil || sa.taskModal.req.Title != "Apply Cached Updates" {
 		t.Fatalf("expected task title 'Apply Cached Updates', got %#v", sa.taskModal)

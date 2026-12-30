@@ -393,7 +393,8 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 		}
 		for _, it := range m.visibleAttentionItems() {
 			if it.canDirectUpgrade() && !it.Snoozed {
-				hints = append(hints, kh("u", "upgrade"))
+				target := fallbackStr(it.AppName, fallbackStr(it.PackageName, it.HomebrewCask))
+				hints = append(hints, kh("u", "upgrade "+ClipRunes(target, 18, m.theme.IsASCII())))
 				break
 			}
 		}

@@ -202,8 +202,8 @@ func (m *ReportModel) startUnifiedPinPrompt(kind, group, name string) tea.Cmd {
 	return nil
 }
 
-// collectCachedTargets returns all unresolved, unsnoozed cached deferred updates
-// plus daemon-staged pure-.app casks ready for batch flush [U].
+// collectCachedTargets returns every downloaded update a batch apply may offer:
+// cached deferred updates plus daemon-staged casks, under the user's rules.
 func (m ReportModel) collectCachedTargets() []CachedUpgradeTarget {
 	var out []CachedUpgradeTarget
 	seen := make(map[string]bool)
@@ -214,36 +214,47 @@ func (m ReportModel) collectCachedTargets() []CachedUpgradeTarget {
 			seen[state.RuleKey(it.PackageKind, triage.NormalizeFormulaKey(it.PackageName))] = true
 		}
 	}
-	add := func(kind, name, app string) {
-		key := state.RuleKey(kind, triage.NormalizeFormulaKey(name))
-		if seen[key] || strings.TrimSpace(name) == "" {
+	add := func(t CachedUpgradeTarget) {
+		key := state.RuleKey(t.Kind, triage.NormalizeFormulaKey(t.Name))
+		if seen[key] || strings.TrimSpace(t.Name) == "" {
 			return
 		}
 		seen[key] = true
-		out = append(out, CachedUpgradeTarget{AppName: app, Name: name, Kind: kind})
+		out = append(out, t)
 	}
 	for _, it := range m.digest.AttentionItems {
 		if it.cachedReady() {
-			add(it.PackageKind, it.PackageName, it.AppName)
+			add(targetFromAttention(it))
 		}
 	}
 	if m.autopilotSnap != nil {
-		now := time.Now()
 		for _, sc := range m.autopilotSnap.Staged {
-			keys := triage.CanonicalRuleKeys("cask", sc.Token, "")
-			if snoozed, _, _ := triage.CheckRule(m.rules, keys, sc.NewVer, now); !snoozed {
-				add("cask", sc.Token, sc.AppName)
+			if quarantinedIn(m.autopilotSnap.Quarantined, "cask", sc.Token, sc.NewVer) {
+				continue
 			}
+			add(CachedUpgradeTarget{Kind: "cask", Name: sc.Token, AppName: sc.AppName, OldVer: sc.OldVer, NewVer: sc.NewVer})
 		}
 	}
-	return out
+	rules := m.rules
+	if rules == nil && m.actions.LoadRules != nil {
+		rules = m.actions.LoadRules()
+	}
+	return ReviewTargets(out, rules, time.Now())
+}
+
+func quarantinedIn(entries []state.QuarantineEntry, kind, name, version string) bool {
+	ds := state.DaemonState{Quarantine: map[string]state.QuarantineEntry{}}
+	for _, e := range entries {
+		ds.Quarantine[strings.ToLower(e.Key)] = e
+	}
+	return ds.IsQuarantined(state.RuleKey(kind, name), version)
 }
 
 func (m ReportModel) batchReadyCount() int {
 	if m.actions.StartTask == nil {
 		return 0
 	}
-	return len(m.collectCachedTargets())
+	return len(includedTargets(m.collectCachedTargets()))
 }
 
 func (m *ReportModel) triggerBatchCachedConfirm() tea.Cmd {

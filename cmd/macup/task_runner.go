@@ -504,15 +504,14 @@ func startReportTask(base execActionBase, allSteps []*engine.Step, theme ui.Them
 
 // startAutopilotFlushTask returns the AutopilotActions.StartFlushTask callback so
 // standalone `macup autopilot` [U] flushes cached updates inside modalTask.
-func startAutopilotFlushTask(hostCtx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv, sudoMgr *runner.SudoManager, themeOpt ...ui.Theme) func(context.Context) (*ui.TaskHandle, error) {
+func startAutopilotFlushTask(hostCtx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv, sudoMgr *runner.SudoManager, themeOpt ...ui.Theme) func(context.Context, []ui.CachedUpgradeTarget) (*ui.TaskHandle, error) {
 	theme := ui.NewTheme(ui.ModeASCII)
 	if len(themeOpt) > 0 && themeOpt[0].Icons.StatusOK != "" {
 		theme = themeOpt[0]
 	}
 	base := execActionBase{cfg: cfg, store: store, execRunner: r, brew: brew, sudoMgr: sudoMgr}
 	starter := startReportTask(base, nil, theme)
-	return wrapFlushStarterWithHostCtx(hostCtx, func(ctx context.Context) (*ui.TaskHandle, error) {
-		targets := collectCachedTargetsFromStore(store, brew)
+	return wrapFlushStarterWithHostCtx(hostCtx, func(ctx context.Context, targets []ui.CachedUpgradeTarget) (*ui.TaskHandle, error) {
 		if len(targets) == 0 {
 			return nil, errors.New("no cached updates ready to flush")
 		}

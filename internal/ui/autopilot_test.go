@@ -577,12 +577,16 @@ func TestAutopilotStandaloneActiveTaskAndFlushGate(t *testing.T) {
 	defer close(doneCh)
 	handle := &TaskHandle{Events: evCh, Done: doneCh, Cancel: func() {}}
 	withFlush := NewAutopilotModel(snap, NewThemeWithIcons(ModeColor, IconNerd), true, AutopilotActions{
-		StartFlushTask: func(_ context.Context) (*TaskHandle, error) { return handle, nil },
+		FlushCandidates: func() []CachedUpgradeTarget {
+			return []CachedUpgradeTarget{{Kind: "cask", Name: "cursor"}}
+		},
+		StartFlushTask: func(_ context.Context, _ []CachedUpgradeTarget) (*TaskHandle, error) { return handle, nil },
 	})
 	if !strings.Contains(stripANSI(withFlush.View()), "U  apply") {
 		t.Fatalf("standalone Autopilot with StartFlushTask must advertise U apply:\n%s", stripANSI(withFlush.View()))
 	}
 	mod, _ := withFlush.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'U'}})
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	if got := mod.(AutopilotModel).ActiveTask(); got != handle {
 		t.Fatalf("expected ActiveTask()=%p, got %p", handle, got)
 	}

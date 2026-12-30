@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/HMarzban/macup/internal/config"
@@ -103,7 +104,7 @@ func (m ReportModel) renderOverlayFooter(w int) (string, bool) {
 			}
 		}
 		hints = append(hints, kh("g", "guards"))
-		if m.batchReadyCount() > 0 {
+		if m.actions.StartTask != nil && len(m.collectCachedTargets()) > 0 {
 			hints = append(hints, kha("U", "apply"))
 		}
 		hints = append(hints, kh("S", "settings"))
@@ -378,7 +379,17 @@ func (m ReportModel) handlePromptMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd, bo
 		m.confirm = confirmState{}
 		return m, nil, true
 	}
+	if row, ok := strings.CutPrefix(id, "review:"); ok && row != "toggle" {
+		if n, err := strconv.Atoi(row); err == nil {
+			m.confirm.reviewCur = n
+			m.confirm.reviewKey("space")
+		}
+		return m, nil, true
+	}
 	switch id {
+	case "review:toggle":
+		m.confirm.reviewKey("space")
+		return m, nil, true
 	case "confirm:no":
 		m.confirm = confirmState{}
 		return m, nil, true

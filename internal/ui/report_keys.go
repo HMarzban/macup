@@ -196,18 +196,23 @@ func (m ReportModel) buildDeferredConfirm(it AttentionItem) (confirmState, bool)
 	if kind == "formula" {
 		cmd = "brew upgrade " + pkg
 	}
+	target := targetFromAttention(it)
 	openWarn := ""
 	if kind == "cask" && it.AppName != "" {
-		openWarn = it.AppName + " will be quit and reopened if running"
+		openWarn = it.AppName + " will quit and reopen if it is running"
+		if target.Running {
+			openWarn = it.AppName + " is running: it will quit and reopen"
+		}
 	}
 	return confirmState{
-		kind:        confirmDeferredUpgrade,
-		appName:     it.AppName,
-		cask:        pkg,
-		pkgKind:     kind,
-		openWarning: openWarn,
-		cmdPreview:  cmd,
-		prompt:      it.upgradeLabel() + "?  [y] upgrade now  [n/Esc] cancel",
+		kind:          confirmDeferredUpgrade,
+		cachedTargets: []CachedUpgradeTarget{target},
+		appName:       it.AppName,
+		cask:          pkg,
+		pkgKind:       kind,
+		openWarning:   openWarn,
+		cmdPreview:    cmd,
+		prompt:        it.upgradeLabel() + "?  [y] upgrade now  [n/Esc] cancel",
 	}, true
 }
 

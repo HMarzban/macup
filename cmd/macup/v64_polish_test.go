@@ -685,7 +685,7 @@ func TestV64PolishAutopilotFlushTaskColorThemeParity(t *testing.T) {
 	r := runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"})
 
 	savePlan()
-	hColor, err := startAutopilotFlushTask(context.Background(), cfg, store, r, brew, nil, ui.NewThemeWithIcons(ui.ModeColor, ui.IconNerd))(context.Background())
+	hColor, err := startAutopilotFlushTask(context.Background(), cfg, store, r, brew, nil, ui.NewThemeWithIcons(ui.ModeColor, ui.IconNerd))(context.Background(), collectCachedTargetsFromStore(store, brew))
 	if err != nil {
 		t.Fatalf("startAutopilotFlushTask(color): %v", err)
 	}
@@ -699,7 +699,7 @@ func TestV64PolishAutopilotFlushTaskColorThemeParity(t *testing.T) {
 	}
 
 	savePlan()
-	hASCII, err := startAutopilotFlushTask(context.Background(), cfg, store, r, brew, nil)(context.Background())
+	hASCII, err := startAutopilotFlushTask(context.Background(), cfg, store, r, brew, nil)(context.Background(), collectCachedTargetsFromStore(store, brew))
 	if err != nil {
 		t.Fatalf("startAutopilotFlushTask(6-arg default): %v", err)
 	}

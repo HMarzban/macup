@@ -572,7 +572,7 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		if cs.adoptPrimary.quitOpen {
 			priLbl = "Quit & reopen"
 		}
-		btns = append(btns, modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: priLbl, accent: true})
+		btns = append(btns, modalBtnSpec{id: "confirm:yes", key: cs.yesKey(), label: priLbl, accent: true})
 		if cs.adoptAltKey == "u" {
 			btns = append(btns, modalBtnSpec{id: "confirm:alt", key: "u", label: "Quit & all"})
 		} else if cs.adoptAltKey == "f" {
@@ -590,6 +590,16 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			line += " " + theme.Dim.Render("("+SanitizeText(cs.cask, ascii)+")")
 		}
 		body = append(body, TruncateStyled(line, iw, ascii))
+		for _, t := range cs.cachedTargets {
+			if v := versionArrow(t); v != "" {
+				body = append(body, ColorizeArrows(ClipRunes(SanitizeText(v, ascii), iw, ascii), theme, theme.Bold))
+			}
+			if notes := changeNotes(t, false); len(notes) > 0 {
+				for _, l := range wrapText(strings.Join(notes, ", "), iw, ascii) {
+					body = append(body, theme.YellowB.Render(l))
+				}
+			}
+		}
 		addOpenWarning("")
 		cmd := "brew upgrade --cask " + cs.cask
 		if kind == "formula" {
@@ -598,34 +608,26 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		addCmdLine(cmd)
 		addAuthLine()
 		btns = append(btns,
-			modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: "Upgrade now", accent: true},
+			modalBtnSpec{id: "confirm:yes", key: cs.yesKey(), label: "Upgrade now", accent: true},
 			modalBtnSpec{id: "confirm:no", key: "Esc", label: "Cancel"},
 		)
 
 	case confirmBatchCached:
-		title = IconPrefix(ic.Cached, fmt.Sprintf("Apply %d Cached Updates", len(cs.cachedTargets)))
-		meta = "Batch Cached"
-		maxShow := minInt(4, len(cs.cachedTargets))
-		bullet := "• "
-		if ascii {
-			bullet = "- "
+		n := len(includedTargets(cs.cachedTargets))
+		title = IconPrefix(ic.Cached, "Apply "+pluralStr(n, "downloaded update", "downloaded updates"))
+		if n == 0 {
+			title = IconPrefix(ic.Cached, "Nothing selected")
 		}
-		for i := 0; i < maxShow; i++ {
-			ct := cs.cachedTargets[i]
-			nm := fallbackStr(ct.AppName, ct.Name)
-			row := "  " + theme.Subtle.Render(bullet) + theme.Bold.Render(SanitizeText(nm, ascii))
-			if ct.Kind != "" {
-				row += " " + theme.Dim.Render("("+SanitizeText(ct.Kind, ascii)+")")
-			}
-			body = append(body, TruncateStyled(row, iw, ascii))
+		rows, hits := reviewBody(cs, theme, iw)
+		for _, hb := range hits {
+			hb.X, hb.Y = padLeft, hdrRows+len(body)+hb.Y
+			rowHits = append(rowHits, hb)
 		}
-		if len(cs.cachedTargets) > maxShow {
-			body = append(body, "  "+theme.Subtle.Render(fmt.Sprintf("+ %d more", len(cs.cachedTargets)-maxShow)))
-		}
-		addCmdLine("")
+		body = append(body, rows...)
 		addAuthLine()
 		btns = append(btns,
-			modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: "Apply batch", accent: true},
+			modalBtnSpec{id: "confirm:yes", key: "y", label: fmt.Sprintf("Apply %d", n), accent: n > 0},
+			modalBtnSpec{id: "review:toggle", key: "space", label: "include/leave out"},
 			modalBtnSpec{id: "confirm:no", key: "Esc", label: "Cancel"},
 		)
 
@@ -646,7 +648,7 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		addCmdLine("")
 		addAuthLine()
 		btns = append(btns,
-			modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: "Migrate", accent: true},
+			modalBtnSpec{id: "confirm:yes", key: cs.yesKey(), label: "Migrate", accent: true},
 			modalBtnSpec{id: "confirm:no", key: "Esc", label: "Cancel"},
 		)
 
@@ -672,7 +674,7 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		}
 		addAuthLine()
 		btns = append(btns,
-			modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: "Restore", accent: true},
+			modalBtnSpec{id: "confirm:yes", key: cs.yesKey(), label: "Restore", accent: true},
 			modalBtnSpec{id: "confirm:no", key: "Esc", label: "Cancel"},
 		)
 

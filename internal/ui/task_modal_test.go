@@ -559,7 +559,10 @@ func TestAutopilotStandaloneUsesStartFlushTask(t *testing.T) {
 		},
 	}
 	a := NewAutopilotModel(snap, NewTheme(ModeColor), true, AutopilotActions{
-		StartFlushTask: func(ctx context.Context) (*TaskHandle, error) {
+		FlushCandidates: func() []CachedUpgradeTarget {
+			return []CachedUpgradeTarget{{AppName: "Cursor", Name: "cursor", Kind: "cask", OldVer: "0.45", NewVer: "0.46"}}
+		},
+		StartFlushTask: func(ctx context.Context, _ []CachedUpgradeTarget) (*TaskHandle, error) {
 			startCalls.Add(1)
 			return &TaskHandle{Events: evCh, Done: doneCh, Cancel: func() {}}, nil
 		},
@@ -569,8 +572,9 @@ func TestAutopilotStandaloneUsesStartFlushTask(t *testing.T) {
 		},
 	})
 
-	// Press 'U' -> must launch modalTask via StartFlushTask (zero tea.Exec).
-	mod, cmd := a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'U'}})
+	// Press 'U', confirm with 'y' -> modalTask via StartFlushTask (zero tea.Exec).
+	mod, _ := a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'U'}})
+	mod, cmd := mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	a = mod.(AutopilotModel)
 	if startCalls.Load() != 1 || a.taskModal == nil || cmd == nil {
 		t.Fatalf("expected StartFlushTask launched in modalTask (calls=%d modal=%v cmd=%v)", startCalls.Load(), a.taskModal != nil, cmd != nil)
@@ -744,7 +748,11 @@ func TestConfirmedActionsRouteToStartTaskAndClickOutsidePolicy(t *testing.T) {
 	for i, tc := range cases {
 		m.taskModal = nil
 		m.confirm = tc.cs
-		mod, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		key := tea.KeyMsg{Type: tea.KeyEnter}
+		if tc.cs.needsExplicitYes() {
+			key = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}}
+		}
+		mod, cmd := m.Update(key)
 		m = mod.(ReportModel)
 		if cmd == nil || m.taskModal == nil {
 			t.Fatalf("case %d (%v): expected modalTask started", i, tc.want)
