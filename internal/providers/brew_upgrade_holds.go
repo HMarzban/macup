@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/state"
@@ -98,4 +99,13 @@ func reconcileBrew(ctx context.Context, sc *engine.StepContext, brew *BrewEnv) {
 			sc.Note(r.Message)
 		}
 	}
+}
+
+// noteQuarantineRetry says so when a run the user started retries a version
+// that automatic runs no longer attempt.
+func noteQuarantineRetry(sc *engine.StepContext, ds *state.DaemonState, kind, name, version string) {
+	if sc.SafeMode || sc.DryRun || ds == nil || !ds.IsQuarantined(state.RuleKey(kind, name), version) {
+		return
+	}
+	sc.Note(fmt.Sprintf("Retrying quarantined %s %s: it failed before, and automatic runs skip it", name, version))
 }

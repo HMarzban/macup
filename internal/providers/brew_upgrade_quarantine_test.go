@@ -78,3 +78,25 @@ func TestPinnedAfterRollbackSaysHowToRelease(t *testing.T) {
 		t.Fatalf("claims up to date while a pinned formula is outdated:\n%s", text)
 	}
 }
+
+// Interactive runs retry after repeated failures, but not without saying so.
+func TestInteractiveRetryOfAQuarantinedVersionSaysSo(t *testing.T) {
+	tmp := t.TempDir()
+	store := state.NewStore(tmp, tmp, 5, 5)
+	ds := state.NewDaemonState()
+	for range 3 {
+		ds.RecordStrike(state.RuleKey("cask", "zz-demo"), "2.0", "upgrade failed", false, time.Now())
+		ds.RecordStrike(state.RuleKey("formula", "flaky"), "2.0", "upgrade failed", false, time.Now())
+	}
+	if err := store.SaveDaemonState(ds); err != nil {
+		t.Fatal(err)
+	}
+	m := &brewPlanMock{outdated: `{"formulae":[{"name":"flaky","installed_versions":["1.0"],"current_version":"2.0"}],
+		"casks":[{"name":"zz-demo","installed_versions":["1.0"],"current_version":"2.0"}]}`}
+	notes := strings.Join(runInteractiveUpgrade(t, store, m).Notes, "\n")
+	for _, name := range []string{"flaky 2.0", "zz-demo 2.0"} {
+		if !strings.Contains(notes, "Retrying quarantined "+name) {
+			t.Fatalf("no retry note for %s:\n%s", name, notes)
+		}
+	}
+}

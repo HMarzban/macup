@@ -353,6 +353,7 @@ func partitionBrewOutdated(ctx context.Context, sc *engine.StepContext, brew *Br
 			}, fmt.Sprintf("Skipping snoozed formula %s (%s -> %s)", f.Name, f.OldVer, f.NewVer), "")
 			continue
 		}
+		noteQuarantineRetry(sc, daemonState, "formula", f.Name, f.NewVer)
 		formulae = append(formulae, brewPkg{Kind: "formula", Name: f.Name, Installed: f.Installed, Current: f.Current})
 	}
 	casks = partitionClassifiedCasks(sc, cls.Casks, enforceInteractiveSnooze)

@@ -281,6 +281,7 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 			}
 		}
 
+		noteQuarantineRetry(sc, brewDaemonState(sc), "cask", c.Name, newV)
 		sc.SetProgress(engine.Progress{Current: tr.doneInstall + 1, Total: tr.total, Label: "Upgrading cask", Active: []string{c.Name}})
 		gf := ""
 		if c.Greedy && greedyFlag != "" {
