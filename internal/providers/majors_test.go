@@ -26,12 +26,7 @@ func toolRunWithConfig(t *testing.T, cfg *config.Config, st *engine.Step, bin st
 	r := fnRunner(bin, "/opt/fake/bin/"+bin, func(spec runner.CmdSpec) runner.Result {
 		line := strings.Join(spec.Args, " ")
 		calls = append(calls, line)
-		for prefix, res := range replies {
-			if strings.HasPrefix(line, prefix) {
-				return res
-			}
-		}
-		return runner.Result{}
+		return longestPrefixReply(replies, line)
 	})
 	rec := engine.Execute(t.Context(), engine.Options{
 		Steps: []*engine.Step{st}, Runner: r, Config: cfg, Feeds: jsonFeeds(feeds),
@@ -208,12 +203,17 @@ func toolRunDry(t *testing.T, st *engine.Step, bin string, replies map[string]ru
 	r := fnRunner(bin, "/opt/fake/bin/"+bin, func(spec runner.CmdSpec) runner.Result {
 		line := strings.Join(spec.Args, " ")
 		calls = append(calls, line)
-		for prefix, res := range replies {
-			if strings.HasPrefix(line, prefix) {
-				return res
-			}
-		}
-		return runner.Result{}
+		return longestPrefixReply(replies, line)
 	})
 	return execStep(t, st, r, true), calls
+}
+
+func longestPrefixReply(replies map[string]runner.Result, line string) runner.Result {
+	best, out := -1, runner.Result{}
+	for prefix, res := range replies {
+		if len(prefix) > best && strings.HasPrefix(line, prefix) {
+			best, out = len(prefix), res
+		}
+	}
+	return out
 }
