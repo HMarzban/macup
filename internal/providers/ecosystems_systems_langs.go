@@ -69,54 +69,6 @@ func parseElanLeanVersion(showOut string) string {
 	return activeToolchain
 }
 
-func parseElanUpdates(out string) []state.Change {
-	var changes []state.Change
-	seen := make(map[string]bool)
-	for _, rawLine := range strings.Split(out, "\n") {
-		line := strings.TrimSpace(runner.CleanActivityLine(rawLine))
-		if line == "" || strings.HasPrefix(strings.ToLower(line), "info:") {
-			continue
-		}
-		var name, rest string
-		var ok bool
-		if name, rest, ok = strings.Cut(line, " updated - "); !ok {
-			if name, rest, ok = strings.Cut(line, " updated: "); !ok {
-				continue
-			}
-		}
-		name = strings.TrimSpace(name)
-		rest = strings.TrimSpace(rest)
-		if !isValidToolName(name) || seen[name] {
-			continue
-		}
-		seen[name] = true
-
-		var oldV, newV string
-		if newPart, fromPart, hasFrom := strings.Cut(rest, "(from "); hasFrom {
-			newV = extractLeanVersion(newPart)
-			oldV = extractLeanVersion(fromPart)
-		} else if left, right, hasArrow := strings.Cut(rest, "->"); hasArrow {
-			oldV = extractLeanVersion(left)
-			newV = extractLeanVersion(right)
-		} else if left, right, hasUni := strings.Cut(rest, "\u2192"); hasUni {
-			oldV = extractLeanVersion(left)
-			newV = extractLeanVersion(right)
-		} else {
-			newV = extractLeanVersion(rest)
-		}
-
-		if oldV != "" && newV != "" && oldV == newV {
-			continue
-		}
-		ch := state.Change{Group: "Elan", Name: name, Old: oldV, New: newV}
-		if ch.Old == "" && ch.New == "" {
-			ch.Display = name + " updated"
-		}
-		changes = append(changes, ch)
-	}
-	return changes
-}
-
 func hasJuliaupState() bool {
 	if depot := strings.TrimSpace(os.Getenv("JULIA_DEPOT_PATH")); depot != "" {
 		if first := strings.TrimSpace(filepath.SplitList(depot)[0]); first != "" && filepath.IsAbs(first) {
@@ -342,79 +294,44 @@ func systemsLangEcosystemSteps(brew *BrewEnv) []*engine.Step {
 					return
 				}
 
-				beforeShow := probeToolOutput(ctx, sc.Runner, cmdBin, nil, 15*time.Second, "show")
-				beforeLean := parseElanLeanVersion(beforeShow)
-
-				var parts []string
-				selfChanged := false
-				if !isBrewManagedBinary(resolvedPath, brew) && !isManagedByToolWrapper(resolvedPath) {
-					beforeSelf := probeToolVersion(ctx, sc.Runner, cmdBin, nil)
-					selfRes := sc.RunCmdSmart(ctx, runner.CmdSpec{
-						Name: cmdBin, Args: []string{"self", "update"}, Env: nonInteractiveEnv(),
-						Timeout: 60 * time.Second, DisableStall: true,
-					})
-					if selfRes.ExitCode == 0 {
-						afterSelf := probeToolVersion(ctx, sc.Runner, cmdBin, nil)
-						if beforeSelf != "" && afterSelf != "" && beforeSelf != afterSelf {
-							sc.OK(fmt.Sprintf("Elan %s -> %s", beforeSelf, afterSelf))
-							sc.AddChange(state.Change{Group: "Elan", Name: "elan", Old: beforeSelf, New: afterSelf})
-							parts = append(parts, fmt.Sprintf("elan %s -> %s", beforeSelf, afterSelf))
-							selfChanged = true
-						}
-					} else if !strings.Contains(strings.ToLower(selfRes.Output), "disabled") {
-						sc.Warn("elan self update failed: " + firstErrorLine(selfRes.Output, selfRes.ExitCode))
-						sc.AddFix("elan self update")
-						parts = append(parts, "self update failed")
-					}
+				lean := parseElanLeanVersion(probeToolOutput(ctx, sc.Runner, cmdBin, nil, 15*time.Second, "show"))
+				// elan 4 has no `update` command: toolchains are installed when a
+				// project asks for them, so only elan itself is updated here.
+				if isBrewManagedBinary(resolvedPath, brew) || isManagedByToolWrapper(resolvedPath) {
+					sc.OK("Elan is updated by its package manager")
+					sc.AddCurrent("Lean", fallbackStr(lean, "toolchains"))
+					sc.SetHeadline(fallbackStr(lean, "installed"))
+					return
 				}
-
-				upRes := sc.RunCmdSmart(ctx, runner.CmdSpec{
-					Name: cmdBin, Args: []string{"update"}, Env: nonInteractiveEnv(),
-					Timeout: 300 * time.Second, DisableStall: true,
+				version := func() string {
+					return strings.TrimPrefix(probeToolVersion(ctx, sc.Runner, cmdBin, nil), "elan ")
+				}
+				before := version()
+				res := sc.RunCmdSmart(ctx, runner.CmdSpec{
+					Name: cmdBin, Args: []string{"self", "update"}, Env: nonInteractiveEnv(),
+					Timeout: 60 * time.Second, DisableStall: true,
 				})
-				if upRes.ExitCode != 0 {
-					sc.Warn("elan update failed: " + firstErrorLine(upRes.Output, upRes.ExitCode))
-					sc.AddFix("elan update")
-					parts = append(parts, "update failed")
-					sc.SetHeadline(strings.Join(parts, " · "))
-					return
-				}
-
-				changes := parseElanUpdates(upRes.Output)
-				afterShow := probeToolOutput(ctx, sc.Runner, cmdBin, nil, 15*time.Second, "show")
-				afterLean := parseElanLeanVersion(afterShow)
-				if len(changes) == 0 && beforeLean != "" && afterLean != "" && beforeLean != afterLean {
-					changes = append(changes, state.Change{
-						Group: "Elan", Name: "lean", Old: beforeLean, New: afterLean,
-					})
-				}
-				if len(changes) > 0 {
-					for _, ch := range changes {
-						sc.AddChange(ch)
+				if res.ExitCode != 0 {
+					if strings.Contains(strings.ToLower(res.Output), "disabled") {
+						sc.OK("Elan self update is disabled")
+						sc.SetHeadline(fallbackStr(before, "installed"))
+						return
 					}
-					sc.OK(fmt.Sprintf("Elan updated %s", plural(len(changes), "toolchain", "toolchains")))
-					parts = append(parts, plural(len(changes), "toolchain", "toolchains")+" updated")
-					sc.SetHeadline(strings.Join(parts, " · "))
+					sc.Warn("elan self update failed: " + firstErrorLine(res.Output, res.ExitCode))
+					sc.AddFix("elan self update")
+					sc.SetHeadline("self update failed")
 					return
 				}
-				if selfChanged {
-					parts = append(parts, "toolchains current")
-					sc.SetHeadline(strings.Join(parts, " · "))
+				after := version()
+				if before != "" && after != "" && before != after {
+					sc.OK(fmt.Sprintf("Elan %s -> %s", before, after))
+					sc.AddChange(state.Change{Group: "Elan", Name: "elan", Old: before, New: after})
+					sc.SetHeadline(fmt.Sprintf("elan %s -> %s", before, after))
 					return
 				}
-				if v := fallbackStr(afterLean, beforeLean); v != "" {
-					sc.OK("Elan up to date (" + v + ")")
-					sc.AddCurrent("Elan", v)
-					if len(parts) > 0 {
-						sc.SetHeadline(strings.Join(append(parts, v+" current"), " · "))
-					} else {
-						sc.SetHeadline(v + " (latest)")
-					}
-					return
-				}
-				sc.OK("Elan toolchains up to date")
-				sc.AddCurrent("Elan", "toolchains current")
-				sc.SetHeadline(strings.Join(append(parts, "toolchains current"), " · "))
+				sc.OK("Elan up to date")
+				sc.AddCurrent("Elan", fallbackStr(after, "installed"))
+				sc.SetHeadline(fallbackStr(after, "installed") + " (latest)")
 			},
 		},
 		standaloneSelfUpdateStep(brew, selfUpdateSpec{
