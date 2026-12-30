@@ -51,6 +51,9 @@ jobs:
       - name: Check Go file LOC (< 1,000)
         run: make loc-check
 
+      - name: Syntax-check Pages JS and integration scripts
+        run: make scripts-check
+
       - name: Static analysis (go vet)
         run: go vet ./...
 

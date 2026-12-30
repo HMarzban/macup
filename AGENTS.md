@@ -118,8 +118,8 @@ Run before every commit:
 make fmt-check && make loc-check && make vet && make test # gofmt, <1000 LOC, vet, -race -count=1
 go list -f '{{.ImportPath}} -> {{.Imports}}' ./internal/... ./cmd/... # verify 9-pkg acyclic DAG
 go test -run=^$ -fuzz=FuzzParsePlist -fuzztime=5s ./internal/plist    # + 5 other fuzz targets on parser/URL/HTML edits
-node --check docs/app.js docs/changelog.js docs/docs.js   # syntax-check Pages JS (bump ?v= on edits)
-bash -n docs/integrations/*.sh && shellcheck docs/integrations/*.sh # lint menu-bar scripts
+make scripts-check                                        # syntax-check each Pages JS and integration script (bump ?v= on edits)
+shellcheck docs/integrations/*.sh                         # lint menu-bar scripts
 make build && ./bin/macup --version && ./bin/macup check --plain --dry-run --only housekeeping
 wc -c AGENTS.md && git status --short                     # <24,576 bytes; Note/ stays untracked
 ```
