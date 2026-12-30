@@ -15,6 +15,7 @@ type MergeOpts struct {
 	Resolved    []state.Change // changes a live run made; always removed
 	Disabled    []string       // sources turned off in config
 	FullRun     bool           // every registered step was selected
+	Unbuilt     []string       // sources whose step exists but this run left out
 	KeepHistory bool           // keep the "while you were away" notes
 }
 
@@ -76,7 +77,7 @@ func Merge(prev, fresh *state.PendingStatus, opts MergeOpts) *state.PendingStatu
 		case scanned && now.State == state.SourceOK:
 			choice[name] = takeFresh
 			sources[name] = now
-		case !scanned && opts.FullRun && stepGone(name, fresh.Sources):
+		case !scanned && opts.FullRun && stepGone(name, fresh.Sources) && !slices.Contains(opts.Unbuilt, name):
 			choice[name] = takeNone // no step reports it: removed, or its tool is gone
 		default:
 			choice[name] = takeBoth

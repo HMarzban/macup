@@ -510,6 +510,7 @@ func (te *tickExec) mergeScan(prev, fresh *state.PendingStatus, rec *state.RunRe
 	opts := triage.MergeOpts{
 		Rules: te.rules, Now: te.now, Disabled: DisabledSources(te.cfg),
 		Resolved: ResolvedChanges(rec), KeepHistory: true,
+		Unbuilt: customSources(te.cfg), // background runs build no custom step
 	}
 	if rec != nil {
 		opts.FullRun = rec.SelectedSteps == rec.TotalSteps

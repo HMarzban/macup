@@ -133,6 +133,18 @@ func DisabledSources(cfg *config.Config) []string {
 	return out
 }
 
+// customSources names the sources of the custom steps still in the config.
+func customSources(cfg *config.Config) []string {
+	if cfg == nil {
+		return nil
+	}
+	var out []string
+	for _, cs := range cfg.CustomSteps {
+		out = append(out, triage.SourceForStep(cs.ID))
+	}
+	return out
+}
+
 // SyncPendingRules re-evaluates pending.json counts after rules.json changes (snooze/unsnooze).
 func SyncPendingRules(store *state.Store, rules *state.RuleSet, now time.Time) error {
 	if store == nil {
