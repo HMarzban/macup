@@ -122,6 +122,8 @@ type Projection struct {
 
 	// Sources says which update sources completed, failed or were not checked.
 	Sources map[string]state.SourceStatus
+
+	Unverified []UnverifiedAdvisory
 }
 
 // PendingBreakdown summarizes unsnoozed actionable counts for status cards and JSON/MD output.
@@ -228,7 +230,7 @@ func brewRestrictions(tags []state.RiskTag) (blocked, isMDM, isBundleMismatch bo
 		switch tag {
 		case state.TagMDMManaged:
 			isMDM = true
-		case state.TagMinMacOS, state.TagDisabled:
+		case state.TagMinMacOS, state.TagDisabled, state.TagRootOwned:
 			blocked = true
 		case state.TagBundleIDMismatch:
 			isBundleMismatch = true
@@ -386,7 +388,8 @@ const securitySampleLimit = 20
 
 func (p *Projection) pendingSecurity(includeSnoozed bool) *state.PendingSecurity {
 	_, macosKEV, macosCVEs, highFormulae, kevIDs, macosLatest := p.securityCounts(includeSnoozed)
-	if len(highFormulae) == 0 && macosKEV == 0 && macosCVEs == 0 {
+	unverified := p.unverifiedNames(includeSnoozed)
+	if len(highFormulae) == 0 && macosKEV == 0 && macosCVEs == 0 && len(unverified) == 0 {
 		return nil
 	}
 	ps := &state.PendingSecurity{
@@ -394,6 +397,8 @@ func (p *Projection) pendingSecurity(includeSnoozed bool) *state.PendingSecurity
 		MacOSLatest:   macosLatest,
 		MacOSCVECount: macosCVEs,
 		MacOSKEVs:     kevIDs[:min(len(kevIDs), securitySampleLimit)],
+
+		UnverifiedFormulae: unverified,
 	}
 	if ps.IsEmpty() {
 		return nil

@@ -35,7 +35,7 @@ _macup_only_steps() {
     id="${${=line}[2]}"
     [[ -n "$id" && "$id" != -* ]] && ids+=("$id")
   done < <(macup --list --plain 2>/dev/null)
-  _values -s , "step" -- "${ids[@]}"
+  _values -s , "step" "${ids[@]}"
 }
 
 _macup_adoptable_casks() {
@@ -155,7 +155,8 @@ _macup() {
             'uninstall:Remove LaunchAgent plist and stop background runs'
             'run-now:Trigger an immediate background pass via launchctl'
           )
-          _describe -t sched-sub 'schedule action' sub
+          _arguments '--mode[Schedule mode]:mode:(off prefetch smart-apply)' '--every[Scan every N hours]:interval:(4h 6h 12h)' \
+            '--at[Daily time, 24h HH:MM]:time:' '--json[JSON]' '--plain[ASCII]' '1:schedule action:{_describe -t sched-sub "schedule action" sub}'
           ;;
         autopilot)
           local -a sub
@@ -422,7 +423,14 @@ _macup_complete() {
       COMPREPLY=( $(compgen -W "status setup test --test --json --plain" -- "$cur") )
       ;;
     open)
-      COMPREPLY=( $(compgen -W "` + completionDeepLinks + `" -- "$cur") )
+      # Bash splits words at ':', so match the whole word and trim what is typed.
+      local word="${COMP_LINE:0:COMP_POINT}"
+      word="${word##* }"
+      COMPREPLY=( $(compgen -W "` + completionDeepLinks + `" -- "$word") )
+      if [[ "$word" == *:* && "$COMP_WORDBREAKS" == *:* ]]; then
+        local trim="${word%"${word##*:}"}"
+        COMPREPLY=( "${COMPREPLY[@]#"$trim"}" )
+      fi
       ;;
     report|last)
       COMPREPLY=( $(compgen -W "--tab --full --compact --full-card --no-stay --md --json --plain" -- "$cur") )
@@ -578,6 +586,29 @@ func findShellCompletion() (path string, shellName string, ok bool) {
 	return "", "", false
 }
 
+// staleShellCompletion returns the first copy in the home folder that differs
+// from this version's script. `completion install` copies never update.
+func staleShellCompletion() (path, shellName string, ok bool) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", "", false
+	}
+	for _, c := range []struct{ rel, shell, script string }{
+		{".zsh/completions/_macup", "zsh", zshCompletionScript},
+		{".local/share/bash-completion/completions/macup", "bash", bashCompletionScript},
+		{".config/fish/completions/macup.fish", "fish", fishCompletionScript},
+	} {
+		p := filepath.Join(home, c.rel)
+		if data, err := os.ReadFile(p); err == nil && string(data) != c.script {
+			return p, c.shell, true
+		}
+	}
+	return "", "", false
+}
+
+// bashSourceLine loads the installed completion in a bash without bash-completion.
+const bashSourceLine = `source "$HOME/.local/share/bash-completion/completions/macup"`
+
 // installShellCompletion writes the completion file for zsh, bash, or fish and returns
 // the destination path, any profile update note, and any error.
 func installShellCompletion(targetShell string) (destPath string, rcNote string, err error) {
@@ -591,7 +622,7 @@ func installShellCompletion(targetShell string) (destPath string, rcNote string,
 		if err := state.WriteAtomic(destPath, []byte(bashCompletionScript), 0o644); err != nil {
 			return "", "", err
 		}
-		return destPath, "Ensure bash-completion is sourced in ~/.bashrc (or source " + state.ShortPath(destPath) + ")", nil
+		return destPath, "Stock macOS bash does not load it. Add this line to ~/.bash_profile:", nil
 
 	case "fish":
 		destPath = filepath.Join(home, ".config", "fish", "completions", "macup.fish")
@@ -605,41 +636,60 @@ func installShellCompletion(targetShell string) (destPath string, rcNote string,
 		if err := state.WriteAtomic(destPath, []byte(zshCompletionScript), 0o644); err != nil {
 			return "", "", err
 		}
-		return destPath, ensureZshCompletionFpath(filepath.Join(home, ".zshrc")), nil
+		rcDir := os.Getenv("ZDOTDIR")
+		if !filepath.IsAbs(rcDir) {
+			rcDir = home
+		}
+		return destPath, ensureZshCompletionFpath(filepath.Join(rcDir, ".zshrc")), nil
 	}
 }
 
+// ensureZshCompletionFpath adds the completion folder to fpath ahead of
+// compinit, or says which line to add when zshrc cannot be changed.
 func ensureZshCompletionFpath(zshrcPath string) string {
-	rcNote := "fpath already configured in ~/.zshrc"
+	shown := state.ShortPath(zshrcPath)
+	manual := "Add to " + shown + " before compinit: fpath=(~/.zsh/completions $fpath)"
 	writeTarget := zshrcPath
 	if resolved, rerr := filepath.EvalSymlinks(zshrcPath); rerr == nil && resolved != "" {
 		writeTarget = resolved
 	}
 	data, rerr := os.ReadFile(writeTarget)
-	if rerr != nil {
-		return rcNote
+	if rerr != nil && !os.IsNotExist(rerr) {
+		return manual
 	}
-	txt := string(data)
-	if strings.Contains(txt, ".zsh/completions") {
-		return rcNote
+	lines := strings.SplitAfter(string(data), "\n")
+	insert := -1
+	for i, ln := range lines {
+		// Only live code counts; a comment may mention either word.
+		code, _, _ := strings.Cut(strings.TrimSpace(ln), " #")
+		if strings.HasPrefix(code, "#") {
+			continue
+		}
+		if strings.Contains(code, ".zsh/completions") {
+			return "fpath already configured in " + shown
+		}
+		if insert < 0 && (strings.Contains(code, "compinit") || strings.Contains(code, "source $ZSH/oh-my-zsh.sh")) {
+			insert = i
+		}
+	}
+	snippet := "# macup zsh completions\nfpath=(~/.zsh/completions $fpath)\n"
+	var txt string
+	if insert >= 0 {
+		txt = strings.Join(lines[:insert], "") + snippet + "\n" + strings.Join(lines[insert:], "")
+	} else {
+		if txt = strings.TrimRight(string(data), "\n"); txt != "" {
+			txt += "\n\n"
+		}
+		txt += snippet + "autoload -Uz compinit && compinit\n"
 	}
 	perm := os.FileMode(0o600)
 	if st, serr := os.Stat(writeTarget); serr == nil {
 		perm = st.Mode().Perm()
 	}
-	snippet := "\n# macup zsh completions\nfpath=(~/.zsh/completions $fpath)\n"
-	if idx := strings.Index(txt, "source $ZSH/oh-my-zsh.sh"); idx >= 0 {
-		txt = txt[:idx] + snippet + "\n" + txt[idx:]
-	} else if idx := strings.Index(txt, "compinit"); idx >= 0 {
-		lineStart := max(strings.LastIndex(txt[:idx], "\n"), 0)
-		txt = txt[:lineStart] + snippet + txt[lineStart:]
-	} else {
-		txt = strings.TrimRight(txt, "\n") + snippet + "autoload -Uz compinit && compinit\n"
+	if err := state.WriteAtomic(writeTarget, []byte(txt), perm); err != nil {
+		return manual
 	}
-	if werr := state.WriteAtomic(writeTarget, []byte(txt), perm); werr == nil {
-		return "Added ~/.zsh/completions to fpath in ~/.zshrc"
-	}
-	return rcNote
+	return "Added ~/.zsh/completions to fpath in " + shown
 }
 
 func cmdCompletion(fl cliFlags) int {
@@ -686,6 +736,10 @@ func cmdCompletion(fl cliFlags) int {
 		}
 		fmt.Println()
 		fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Terminal, "macup completion install"), target, lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
+		if target == "bash" {
+			// Outside the card, so a narrow terminal cannot cut the line.
+			fmt.Println(bashSourceLine)
+		}
 		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "macup completion: unsupported target %q (supported: zsh, bash, fish, install)\n", sub)

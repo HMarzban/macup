@@ -77,8 +77,10 @@ type Step struct {
 	PreserveCWD bool
 	// Timeout optionally bounds this step's wall-clock execution duration.
 	// When <= 0, Options.StepTimeout (or the SafeMode default ceiling) applies.
-	Timeout   time.Duration
-	NeedsSudo bool
+	Timeout time.Duration
+	// SafeBudget raises the SafeMode ceiling to fit the work earlier steps found.
+	SafeBudget func(*SharedState) time.Duration
+	NeedsSudo  bool
 	// SudoOnDemand marks a NeedsSudo step that asks for admin access itself once it
 	// knows it has sudo work, so the run does not prompt before it starts.
 	SudoOnDemand bool
@@ -171,6 +173,7 @@ type Options struct {
 	CheckCaptive       CaptiveProbeFunc
 	OnNetworkRecovered func()
 	NetworkMaxWait     time.Duration
+	adminSteps         int // selected steps that need sudo, set by Execute
 }
 
 // Execute runs the selected steps according to their DAG dependencies,
@@ -253,6 +256,9 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 		}
 		records[i] = r
 		recByID[st.ID] = r
+		if st.NeedsSudo && r.Status == state.StatusPending {
+			opts.adminSteps++
+		}
 	}
 
 	var logMu sync.Mutex
@@ -630,6 +636,7 @@ func runStep(ctx context.Context, st *Step, rec *state.StepRecord, opts Options,
 		NeutralDir:       opts.NeutralDir,
 		PreserveCWD:      st.PreserveCWD,
 		NetworkGate:      opts.NetworkGate,
+		OtherAdminSteps:  opts.adminSteps > 1 || (opts.adminSteps == 1 && !st.NeedsSudo),
 		rec:              rec,
 		emit:             emit,
 		logWrite:         writeLog,
@@ -641,6 +648,9 @@ func runStep(ctx context.Context, st *Step, rec *state.StepRecord, opts Options,
 	}
 	if stepBudget <= 0 && opts.SafeMode {
 		stepBudget = defaultSafeModeStepTimeout
+		if st.SafeBudget != nil {
+			stepBudget = max(stepBudget, st.SafeBudget(sc.Shared))
+		}
 	}
 	stepCtx := ctx
 	if stepBudget > 0 {
@@ -670,12 +680,13 @@ func runStep(ctx context.Context, st *Step, rec *state.StepRecord, opts Options,
 	} else if stepBudget > 0 && errors.Is(stepErr, context.DeadlineExceeded) {
 		failStepRecord(rec, st, fmt.Sprintf("timed out after %s", formatStepTimeout(stepBudget)))
 	} else if rec.Status == state.StatusRunning {
-		if len(rec.Notes) > 0 && len(rec.Changes) == 0 {
+		if rec.NotChecked || (len(rec.Notes) > 0 && len(rec.Changes) == 0) {
 			rec.Status = state.StatusSkip
 		} else {
 			rec.Status = state.StatusOK
 		}
 	}
+	finishNotChecked(rec)
 
 	if rec.Summary == "" {
 		switch {
@@ -796,4 +807,17 @@ func detectCycleSteps(steps []*Step, active map[string]bool) map[string]bool {
 		}
 	}
 	return inCycle
+}
+
+// finishNotChecked labels a step that asked its tool nothing.
+func finishNotChecked(rec *state.StepRecord) {
+	rec.NotChecked = rec.NotChecked && rec.Status == state.StatusSkip
+	if !rec.NotChecked {
+		return
+	}
+	detail := strings.TrimSuffix(rec.Summary, " (dry-run)")
+	rec.Summary = "not checked"
+	if detail != "" {
+		rec.Summary += " · " + detail
+	}
 }

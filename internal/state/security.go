@@ -159,6 +159,9 @@ type PendingSecurity struct {
 	MacOSLatest   string   `json:"macos_latest,omitempty"`
 	MacOSCVECount int      `json:"macos_cve_count,omitempty"`
 	MacOSKEVs     []string `json:"macos_kevs,omitempty"`
+	// UnverifiedFormulae have HIGH/CRITICAL advisories no offered upgrade is
+	// known to fix. They are not pending updates.
+	UnverifiedFormulae []string `json:"unverified_formulae,omitempty"`
 }
 
 // IsEmpty reports whether no security advisories are pending.
@@ -166,7 +169,7 @@ func (p *PendingSecurity) IsEmpty() bool {
 	if p == nil {
 		return true
 	}
-	return len(p.HighFormulae) == 0 && len(p.MacOSKEVs) == 0 && p.MacOSCVECount == 0
+	return len(p.HighFormulae) == 0 && len(p.MacOSKEVs) == 0 && p.MacOSCVECount == 0 && len(p.UnverifiedFormulae) == 0
 }
 
 // BuildSecuritySummary computes a rolled-up security summary from finished StepRecords.

@@ -534,7 +534,7 @@ func TestShellPluginsPreztoAndOMF(t *testing.T) {
 		}
 
 		drySR := execStepWithNeutralDir(t, st, cfg, binRunner("git", gitBin), true, neutralDir)
-		if drySR.Status != state.StatusOK || !strings.Contains(drySR.Summary, "prezto 1234567") {
+		if !drySR.NotChecked || !strings.Contains(drySR.Summary, "prezto 1234567") {
 			t.Fatalf("prezto dry-run failed: status=%s summary=%q", drySR.Status, drySR.Summary)
 		}
 
@@ -579,7 +579,7 @@ func TestShellPluginsPreztoAndOMF(t *testing.T) {
 
 		st := shellPluginsStep()
 		drySR := execStepWithNeutralDir(t, st, cfg, binRunner("fish", fishBin), true, neutralDir)
-		if drySR.Status != state.StatusOK || !strings.Contains(drySR.Summary, "omf (dry-run)") {
+		if !drySR.NotChecked || !strings.Contains(drySR.Summary, "not checked · omf") {
 			t.Fatalf("omf dry-run failed: status=%s summary=%q", drySR.Status, drySR.Summary)
 		}
 

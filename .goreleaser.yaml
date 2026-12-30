@@ -89,3 +89,24 @@ homebrew_casks:
           on_macos do
             run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/macup"]
           end
+    caveats: |
+      macup can add things outside this cask. Before uninstalling:
+        macup schedule uninstall    # removes the background agent
+        macup touchid --disable     # only if you enabled Touch ID for sudo
+      A formula rollback pins what it restores; release it with: brew unpin <name>
+      To also delete config, logs, rollback copies and completions:
+        brew uninstall --zap --cask macup
+      If you ran "macup completion install" for zsh, also remove the
+      "# macup zsh completions" lines from ~/.zshrc.
+    zap:
+      launchctl:
+        - "dev.macup.agent"
+      trash:
+        - "~/.config/macup"
+        - "~/.local/share/macup"
+        - "~/Library/Logs/macup"
+        - "~/Library/Application Support/macup"
+        - "~/Library/LaunchAgents/dev.macup.agent.plist"
+        - "~/.zsh/completions/_macup"
+        - "~/.local/share/bash-completion/completions/macup"
+        - "~/.config/fish/completions/macup.fish"

@@ -9,9 +9,11 @@
 # @raycast.description Show the latest cached macup status
 
 set -euo pipefail
-export PATH="/opt/workbrew/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/go/bin${PATH:+:$PATH}"
+data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+export PATH="/opt/workbrew/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/go/bin:${AQUA_ROOT_DIR:-$data_home/aquaproj-aqua}/bin:${MISE_DATA_DIR:-$data_home/mise}/shims${PATH:+:$PATH}"
+# Set MACUP_BIN to the full path when macup is installed somewhere else.
 
-MACUP_BIN="$(command -v macup 2>/dev/null || true)"
+MACUP_BIN="${MACUP_BIN:-$(command -v macup 2>/dev/null || true)}"
 if [ -z "$MACUP_BIN" ]; then
   echo "macup not found in PATH"
   exit 1

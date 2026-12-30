@@ -279,7 +279,7 @@ func devopsEcosystemSteps(brew *BrewEnv) []*engine.Step {
 						return
 					}
 					n := countKrewPlugins(res.Output)
-					sc.OK(fmt.Sprintf("%s installed (dry-run)", plural(n, "kubectl krew plugin", "kubectl krew plugins")))
+					sc.NotChecked()
 					sc.SetHeadline(fmt.Sprintf("%s (dry-run)", plural(n, "plugin", "plugins")))
 					return
 				}
@@ -345,7 +345,7 @@ func devopsEcosystemSteps(brew *BrewEnv) []*engine.Step {
 						parts = append(parts, plural(len(plugins), "plugin", "plugins"))
 					}
 					summary := strings.Join(parts, " · ")
-					sc.OK("Helm " + summary + " (dry-run)")
+					sc.NotChecked()
 					sc.SetHeadline(summary + " (dry-run)")
 					return
 				}
@@ -422,7 +422,7 @@ func devopsEcosystemSteps(brew *BrewEnv) []*engine.Step {
 					return
 				}
 				if sc.DryRun {
-					sc.OK(fmt.Sprintf("%s installed (dry-run)", plural(len(exts), "Azure CLI extension", "Azure CLI extensions")))
+					sc.NotChecked()
 					sc.SetHeadline(fmt.Sprintf("%s (dry-run)", plural(len(exts), "extension", "extensions")))
 					return
 				}
@@ -504,7 +504,7 @@ func devopsEcosystemSteps(brew *BrewEnv) []*engine.Step {
 				podEnv := withPrependPath(sc.Runner, filepath.Dir(resolvedPath))
 				if sc.DryRun {
 					ver := probeToolVersion(ctx, sc.Runner, cmdBin, podEnv)
-					sc.OK("CocoaPods " + fallbackStr(ver, "installed") + " (dry-run)")
+					sc.NotChecked()
 					sc.SetHeadline(fallbackStr(ver, "ready") + " (dry-run)")
 					return
 				}
@@ -543,7 +543,7 @@ func devopsEcosystemSteps(brew *BrewEnv) []*engine.Step {
 				nixEnv := withPrependPath(sc.Runner, filepath.Dir(resolvedPath))
 				if sc.DryRun {
 					ver := probeToolVersion(ctx, sc.Runner, cmdBin, nixEnv)
-					sc.OK("Nix " + fallbackStr(ver, "installed") + " (dry-run)")
+					sc.NotChecked()
 					sc.SetHeadline(fallbackStr(ver, "ready") + " (dry-run)")
 					return
 				}
@@ -666,7 +666,7 @@ func devopsEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			},
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				if sc.DryRun {
-					sc.OK("tldr cache detected (dry-run)")
+					sc.NotChecked()
 					sc.SetHeadline("cache ready (dry-run)")
 					return
 				}

@@ -330,7 +330,7 @@ func npmGlobalStep(brew *BrewEnv) *engine.Step {
 				return
 			}
 			if sc.DryRun {
-				sc.OK(fmt.Sprintf("%s detected (dry-run)", plural(totalPkgs, "npm global package", "npm global packages")))
+				sc.NotChecked()
 				sc.SetHeadline(fmt.Sprintf("%s (dry-run)", plural(totalPkgs, "package", "packages")))
 				return
 			}
@@ -753,7 +753,7 @@ func voltaStep() *engine.Step {
 				return
 			}
 			if sc.DryRun {
-				sc.OK(fmt.Sprintf("%s detected (%s) (dry-run)", plural(len(names), "Volta package", "Volta packages"), summarizeToolList(names, 5)))
+				sc.NotChecked()
 				sc.SetHeadline(fmt.Sprintf("%s (dry-run)", plural(len(names), "package", "packages")))
 				return
 			}

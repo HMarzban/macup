@@ -120,8 +120,8 @@ func (d DeferredCask) EffectiveKind() string {
 }
 
 // IsMajorBump returns true when both versions parse as semver-like numeric versions
-// with strictly increasing >=1.x major numbers (e.g., 2.2.1 -> 3.0.0, v24.1 -> v26.0, 8.0 -> 14.1),
-// while never false-flagging calendar versions (2026.11 -> 2027.1) or 0.x transitions.
+// with a strictly increasing major number (2.2.1 -> 3.0.0, v24.1 -> v26.0, 0.9.1 -> 1.0.0),
+// while never false-flagging calendar versions (2026.11 -> 2027.1) or moves within 0.x.
 func IsMajorBump(oldV, newV string) bool {
 	return ClassifyVersionBump(oldV, newV) == BumpMajor
 }
@@ -192,6 +192,7 @@ type UnmanagedApp struct {
 
 type StepRecord struct {
 	Incomplete     bool                   `json:"incomplete,omitempty"`
+	NotChecked     bool                   `json:"not_checked,omitempty"` // the tool is there but was asked nothing
 	BrewImpact     map[string]BrewImpact  `json:"brew_impact,omitempty"`
 	Index          int                    `json:"n"`
 	ID             string                 `json:"id"`

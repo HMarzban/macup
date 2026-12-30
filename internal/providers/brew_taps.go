@@ -20,10 +20,11 @@ const maxUntrustedNamed = 20
 // packages: `brew outdated` leaves them out without saying so.
 func warnUntrustedTaps(ctx context.Context, sc *engine.StepContext, brew *BrewEnv) {
 	var names, fixes []string
-	for _, kind := range []string{"formula", "cask"} {
-		if hidden := untrustedInstalled(ctx, sc, brew, "--"+kind); len(hidden) > 0 {
+	formulae, casks := UntrustedInstalled(ctx, sc.Runner, brew)
+	for kind, hidden := range [][]string{formulae, casks} {
+		if len(hidden) > 0 {
 			names = append(names, hidden...)
-			fixes = append(fixes, "brew trust --"+kind+" "+strings.Join(hidden, " "))
+			fixes = append(fixes, "brew trust --"+[]string{"formula", "cask"}[kind]+" "+strings.Join(hidden, " "))
 		}
 	}
 	if len(names) == 0 {
@@ -36,11 +37,20 @@ func warnUntrustedTaps(ctx context.Context, sc *engine.StepContext, brew *BrewEn
 	}
 }
 
+// UntrustedInstalled returns the installed tap formulae and casks Homebrew
+// ignores because their tap is not trusted.
+func UntrustedInstalled(ctx context.Context, r runner.Runner, brew *BrewEnv) (formulae, casks []string) {
+	if r == nil || brew == nil || brew.Bin == "" {
+		return nil, nil
+	}
+	return untrustedInstalled(ctx, r, brew, "--formula"), untrustedInstalled(ctx, r, brew, "--cask")
+}
+
 // untrustedInstalled returns the installed tap packages Homebrew refuses to load.
 // Asking about them does not run their code.
-func untrustedInstalled(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, kind string) (hidden []string) {
+func untrustedInstalled(ctx context.Context, r runner.Runner, brew *BrewEnv, kind string) (hidden []string) {
 	run := func(args ...string) runner.Result {
-		return sc.Runner.Run(ctx, runner.CmdSpec{
+		return r.Run(ctx, runner.CmdSpec{
 			Name:            brew.Bin,
 			Args:            args,
 			Env:             []string{"SUDO_ASKPASS=/usr/bin/false", "HOMEBREW_NO_COLOR=1"},

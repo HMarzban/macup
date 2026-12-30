@@ -171,6 +171,9 @@ quiet_end = "07:30"
 		}
 	}
 	// A real 6.3 read-modify-write must preserve operational state.
+	origTTY := greetingOnTerminal
+	greetingOnTerminal = func() bool { return true }
+	t.Cleanup(func() { greetingOnTerminal = origTTY })
 	for i := range 2 {
 		code, out := captureStdout(t, func() int { return cmdStatus(cfg, store, cliFlags{greeting: true, plain: true}) })
 		if code != 0 || (out != "") != (i == 0) {

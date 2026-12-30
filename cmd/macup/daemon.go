@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HMarzban/macup/internal/automate"
@@ -177,6 +178,10 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 	}
 
 	hooks := &daemonHooks{cfg: cfg, store: store, runner: execRunner}
+	// Held only once a tick has work, so an idle tick stays free of subprocesses.
+	stopAwake := func() {}
+	holdAwake := sync.OnceFunc(func() { stopAwake = keepAwake() })
+	defer func() { stopAwake() }()
 	start := time.Now()
 	tickRes := automate.RunTick(ctx, automate.TickDeps{
 		Config:      cfg,
@@ -189,19 +194,25 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 		BrewPrefix:  brewPrefix,
 		BrewBin:     brewBin,
 		AcquireLock: true,
-		BeforeApply: hooks.beforeApply,
+		BeforeApply: func(c context.Context) error {
+			holdAwake()
+			return hooks.beforeApply(c)
+		},
 		ApplyProxyEnv: func(proxyEnv []string) {
-			applyDaemonProxyEnv(execRunner, proxyEnv)
+			applyProxyEnv(execRunner, proxyEnv)
 		},
 		ValidateStaged: func(_ context.Context, sc state.StagedCask, rules *state.RuleSet, ds *state.DaemonState, now time.Time) (bool, string) {
 			return providers.ValidateStagedCaskPolicy(cfg, brew, loadCat(), sc, rules, ds, now)
 		},
 		IsCoWEligible: isCoWEligible,
 		RunPrefetch: func(c context.Context, rules *state.RuleSet) automate.TickPrefetchResult {
+			holdAwake()
 			pfPending, plan := providers.RunPrefetchPlan(c, cfg, execRunner, brew, rules)
+			noteBrewMissing(store, pfPending, brew)
 			return automate.TickPrefetchResult{Pending: pfPending, Plan: plan}
 		},
 		RunSmartApply: func(c context.Context, rules *state.RuleSet, ds *state.DaemonState, guard automate.GuardResult, evicted map[string]bool, now time.Time) automate.TickSmartApplyResult {
+			holdAwake()
 			return runDaemonSmartApply(c, cfg, store, execRunner, brew, rules, ds, guard, isCoWEligible, evicted, now, hooks)
 		},
 	})
@@ -330,6 +341,7 @@ func runDaemonSmartApply(
 
 	proj := triage.FromRun(rec, rules, now)
 	pending := proj.ToPendingStatus(triage.PendingOpts{Mode: "smart-apply", CheckedAt: now})
+	noteBrewMissing(store, pending, brew)
 	if len(autoApplied) > 0 {
 		pending.LastAutonomousAt = now
 		pending.AutoAppliedRecent = autoApplied
@@ -364,10 +376,36 @@ func runDaemonSmartApply(
 	}
 }
 
-// applyDaemonProxyEnv merges live macOS SystemConfiguration proxy variables into
+// noteBrewMissing marks cached Homebrew results as unchecked when this pass
+// could not find the Homebrew that produced them.
+func noteBrewMissing(store *state.Store, fresh *state.PendingStatus, brew *providers.BrewEnv) {
+	if brew != nil || fresh == nil {
+		return
+	}
+	prev, err := store.LoadPending()
+	if err != nil || prev == nil {
+		return
+	}
+	found := false
+	for _, source := range []string{state.SourceHomebrew, state.SourceHomebrewSecurity} {
+		if st := prev.Sources[source].State; st == "" || st == state.SourceNotChecked {
+			continue
+		}
+		if fresh.Sources == nil {
+			fresh.Sources = map[string]state.SourceStatus{}
+		}
+		fresh.Sources[source] = state.SourceStatus{State: state.SourceFailed, Reason: "Homebrew was not found by the background agent"}
+		fresh.Incomplete, found = true, true
+	}
+	if found {
+		fmt.Println("macup daemon: Homebrew was not found, its updates were not checked")
+	}
+}
+
+// applyProxyEnv merges live macOS SystemConfiguration proxy variables into
 // both the current process environment (for Go HTTP probes) and execRunner's base
 // environment (for child CLI tools) without clobbering explicit user env overrides.
-func applyDaemonProxyEnv(r *runner.ExecRunner, proxyEnv []string) {
+func applyProxyEnv(r *runner.ExecRunner, proxyEnv []string) {
 	if len(proxyEnv) == 0 {
 		return
 	}

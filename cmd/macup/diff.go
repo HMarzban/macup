@@ -14,11 +14,12 @@ import (
 func cmdDiff(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	runs := store.LoadRecentRuns(0)
 	if len(runs) == 0 {
+		none := state.ComputeRunDiff(nil, 1, 1)
 		if fl.jsonOut {
-			return printJSON(state.RunDiff{})
+			return printJSON(none)
 		}
 		if fl.md {
-			fmt.Print(ui.RenderDiffMarkdown(state.RunDiff{}))
+			fmt.Print(ui.RenderDiffMarkdown(none))
 			return 0
 		}
 		_, _, theme := resolveUI(cfg, fl)

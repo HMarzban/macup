@@ -152,7 +152,7 @@ func TestEngineStepNeverStartsALocalEngineForARemoteContext(t *testing.T) {
 	}
 }
 
-func TestEngineStepStillStartsTheLocalEngine(t *testing.T) {
+func TestEngineStepRestartsTheLocalEngineTheRunStopped(t *testing.T) {
 	r, up := containerHost(t, "docker", "unix:///var/run/docker.sock", false, "orb")
 	inner := r.runFn
 	r.runFn = func(spec runner.CmdSpec) runner.Result {
@@ -162,7 +162,8 @@ func TestEngineStepStillStartsTheLocalEngine(t *testing.T) {
 		return inner(spec)
 	}
 	cfg := testIsolatedConfig(t)
-	sr := execStepWithNeutralDir(t, dockerEngineStep(r), cfg, r, false, t.TempDir())
+	rec := runSteps(t, cfg, r, closedByUpgrade("orbstack"), after(dockerEngineStep(r)))
+	sr := rec.Steps[len(rec.Steps)-1]
 	if sr.Status != state.StatusOK || len(mutations(r)) != 1 {
 		t.Errorf("local engine should be started once: status=%s mutations=%v", sr.Status, mutations(r))
 	}

@@ -48,6 +48,10 @@ func cmdPlan(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	}
 	items := proj.Recommendations(ds)
 	ageReason := cfg.Team.CheckAgeReason(p.CheckedAt, now)
+	unverified := []string{}
+	if sec := proj.UnsnoozedSecurity(); sec != nil {
+		unverified = append(unverified, sec.UnverifiedFormulae...)
+	}
 	if fl.jsonOut {
 		return printJSON(map[string]any{
 			"schema_version":  1,
@@ -56,6 +60,8 @@ func cmdPlan(cfg *config.Config, store *state.Store, fl cliFlags) int {
 			"incomplete":      proj.Incomplete,
 			"recommendations": items,
 			"snoozed":         len(proj.Snoozed()),
+
+			"unverified_advisories": unverified,
 		})
 	}
 	if p.CheckedAt.IsZero() {
@@ -84,6 +90,9 @@ func cmdPlan(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	}
 	if len(items) > 0 {
 		fmt.Println("\nBased on cached results. Check available backups with macup rollback --list.")
+	}
+	if len(unverified) > 0 {
+		fmt.Println("\nFix unverified (HIGH/CRITICAL): " + state.ToASCIIPlain(unverifiedAdvisoryNote(unverified)))
 	}
 	return 0
 }

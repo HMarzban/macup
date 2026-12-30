@@ -697,6 +697,8 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 	if brew != nil {
 		brewBin = brew.Bin
 		snapOpts.BrewPrefix = brew.Prefix
+		formulae, casks := providers.UntrustedInstalled(ctx, r, brew)
+		snapOpts.Untrusted = append(formulae, casks...)
 	}
 	unmanaged := providers.ScanUnmanagedApps(ctx, r, cfg, brew, false)
 	snap, err := state.CaptureSnapshot(ctx, store, brewBin, cfg.NVMDir, readHostName(), readMacOSVersion(), unmanaged, snapOpts)
@@ -709,6 +711,10 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 		fmt.Fprintf(os.Stderr, "macup: snapshot is incomplete, could not read: %s\n", strings.Join(snap.Failed, ", "))
 		exit = 1
 	}
+	if len(snap.BrewfileLeftOut) > 0 {
+		fmt.Fprintln(os.Stderr, "macup:", ui.SanitizeText(brewfileLeftOutNote(snap.BrewfileLeftOut), ascii))
+		exit = 1
+	}
 	if fl.jsonOut {
 		if code := printJSON(snap); code != 0 {
 			return code
@@ -718,6 +724,7 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 	lines := []string{
 		theme.Dim.Render("JSON      ") + theme.Cyan.Render(ui.SanitizeText(state.ShortPath(store.SnapshotPath()), ascii)),
 		theme.Dim.Render("Brewfile  ") + theme.Cyan.Render(ui.SanitizeText(state.ShortPath(store.BrewfilePath()), ascii)),
+		theme.Dim.Render("Restore   brew bundle installs the latest versions, not the ones recorded here"),
 		theme.Dim.Render("Archive   ") + fmt.Sprintf("%d timestamped snapshots (compare: macup snapshot diff)", len(store.ListSnapshotFiles())),
 		theme.Dim.Render("Summary   ") + ui.SanitizeText(fmt.Sprintf("%d formulae · %d casks · %d MAS apps · %d unmanaged apps · %d Go tools",
 			len(snap.BrewFormulae), len(snap.BrewCasks), len(snap.MASApps), len(snap.UnmanagedApps), len(snap.GoBinaries)), ascii),

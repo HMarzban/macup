@@ -173,6 +173,9 @@ func cmdInit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pro
 				reloadCue = " · run 'exec zsh' to reload"
 			}
 			okLine(fmt.Sprintf("Installed %s completion (%s · %s%s)", shellName, state.ShortPath(dest), note, reloadCue))
+			if shellName == "bash" {
+				fmt.Println(bashSourceLine)
+			}
 		} else {
 			skipLine("Couldn't install completion: " + err.Error())
 		}

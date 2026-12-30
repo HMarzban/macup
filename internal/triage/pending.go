@@ -33,6 +33,11 @@ func FromPending(p *state.PendingStatus, rules *state.RuleSet, now time.Time) *P
 	pr.PrefetchedCount = p.PrefetchedCount
 	pr.DeprecatedCount = p.DeprecatedCount
 	pr.Sources = maps.Clone(p.Sources)
+	if p.Security != nil {
+		for _, name := range p.Security.UnverifiedFormulae {
+			pr.addUnverified(name, rules, now)
+		}
+	}
 
 	if len(p.Entries) > 0 {
 		fromPendingEntries(pr, p, rules, now)

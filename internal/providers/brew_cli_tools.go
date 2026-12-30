@@ -318,7 +318,7 @@ func claudeStep(brew *BrewEnv) *engine.Step {
 			if nativeBin, ok := resolveNativeClaudeBin(sc.Runner, brew); ok {
 				before := claudeVersion(ctx, sc.Runner, nativeBin)
 				if sc.DryRun {
-					sc.OK(fmt.Sprintf("Claude Code %s (native binary, dry-run)", fallbackStr(before, "installed")))
+					sc.NotChecked()
 					sc.SetHeadline(fallbackStr(before, "native") + " (dry-run)")
 					return
 				}

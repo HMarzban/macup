@@ -12,13 +12,15 @@ import (
 
 	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
 )
 
 // cmdSchedule manages the macOS LaunchAgent (`dev.macup.agent`).
-func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, fl cliFlags) int {
+func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, execRunner runner.Runner, fl cliFlags) int {
+	execRunner = realRunner(execRunner)
 	sub := "status"
 	sc := cfg.Schedule
 	modeSet, everySet, atSet := false, false, false
@@ -83,20 +85,20 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 
 	switch sub {
 	case "install":
-		// Persist requested schedule flags into ~/.config/macup/config.toml so daemon/status stay in sync!
-		if modeSet || everySet || atSet || sc.Mode != cfg.Schedule.Mode {
-			if err := persistScheduleConfig(cfg.ConfigPath, sc); err != nil {
-				fmt.Fprintf(os.Stderr, "macup schedule install: save config: %v\n", err)
-				return 1
-			}
-			cfg.Schedule = sc
-		}
 		exePath, _ := os.Executable()
 		stableBin := automate.ResolveStableBinaryPath(exePath)
 		extraEnv, envWarns := automate.CaptureLaunchdEnv(os.Environ())
 		if err := automate.InstallAgent(ctx, execRunner, stableBin, cfg.LogDir, extraEnv); err != nil {
 			fmt.Fprintf(os.Stderr, "macup schedule install: %v\n", err)
 			return 1
+		}
+		// Saved only now, so a failed install leaves the old schedule in force.
+		if modeSet || everySet || atSet || sc.Mode != cfg.Schedule.Mode {
+			if err := persistScheduleConfig(cfg.ConfigPath, sc); err != nil {
+				fmt.Fprintf(os.Stderr, "macup schedule install: save config: %v\n", err)
+				return 1
+			}
+			cfg.Schedule = sc
 		}
 		cadence := automate.FormatScheduleCadence(sc)
 		lines := []string{
@@ -123,7 +125,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 		return 0
 
 	case "pause":
-		if err := automate.PauseAgent(ctx, execRunner); err != nil {
+		if err := stopAgent(ctx, cfg, store, execRunner, automate.PauseAgent); err != nil {
 			fmt.Fprintf(os.Stderr, "macup schedule pause: %v\n", err)
 			return 1
 		}
@@ -139,11 +141,12 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 		return 0
 
 	case "uninstall":
-		if err := automate.UninstallAgent(ctx, execRunner); err != nil {
+		if err := stopAgent(ctx, cfg, store, execRunner, automate.UninstallAgent); err != nil {
 			fmt.Fprintf(os.Stderr, "macup schedule uninstall: %v\n", err)
 			return 1
 		}
 		fmt.Printf("%s Removed LaunchAgent %s.\n", okMark, automate.AgentLabel)
+		printLeftoverPins(cfg, execRunner)
 		return 0
 
 	case "run-now":
@@ -155,10 +158,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 		return 0
 
 	default:
-		var r runner.Runner
-		if execRunner != nil {
-			r = execRunner
-		}
+		r := execRunner
 		info := automate.InspectAgent(ctx, r, cfg.LogDir, cfg.Schedule)
 		guard := automate.EvaluateGuards(ctx, r, cfg.Schedule)
 		pending, _ := store.LoadPending()
@@ -193,8 +193,12 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 			theme.Dim.Render("Plist     ") + theme.Dim.Render(state.ShortPath(info.PlistPath)),
 			theme.Dim.Render("Log       ") + theme.Dim.Render(state.ShortPath(info.LogPath)),
 		}
-		if info.StalePath {
-			lines = append(lines, theme.YellowB.Render("Warning   ")+ui.SanitizeText("Plist points inside Homebrew Cellar — run 'macup schedule install' to refresh", ascii))
+		if info.BinaryWarning != "" {
+			what, path, _ := strings.Cut(info.BinaryWarning, ": ")
+			lines = append(lines,
+				theme.YellowB.Render("Warning   ")+ui.SanitizeText(what, ascii),
+				theme.Dim.Render("          "+ui.SanitizeText(path, ascii)),
+				theme.Dim.Render("Fix       ")+theme.Cyan.Render("macup schedule install"))
 		}
 		if !nextRun.IsZero() && info.Loaded && !info.Paused {
 			lines = append(lines, theme.Dim.Render("Next run  ")+nextRun.Format("15:04"))
@@ -238,39 +242,98 @@ func persistScheduleConfig(cfgPath string, sc config.ScheduleConfig) error {
 	return config.SetTOMLSectionInt(cfgPath, "schedule", "minute", sc.Minute)
 }
 
-// applyScheduleMode atomically updates [schedule].mode in config.toml and synchronizes LaunchAgent state.
-func applyScheduleMode(ctx context.Context, cfg *config.Config, r *runner.ExecRunner, mode string) error {
+// applyScheduleMode updates [schedule].mode in config.toml and the LaunchAgent.
+// An agent that cannot be enabled leaves the mode as it was.
+func applyScheduleMode(ctx context.Context, cfg *config.Config, r runner.Runner, mode string) error {
 	if err := cfg.Team.CheckMode(mode); err != nil {
 		return err
 	}
 	norm := config.NormalizeScheduleMode(mode)
-	if err := config.SetTOMLSectionString(cfg.ConfigPath, "schedule", "mode", norm); err != nil {
-		return err
-	}
-	cfg.Schedule.Mode = norm
-
-	if r == nil {
+	save := func() error {
+		if err := config.SetTOMLSectionString(cfg.ConfigPath, "schedule", "mode", norm); err != nil {
+			return err
+		}
+		cfg.Schedule.Mode = norm
 		return nil
+	}
+	r = realRunner(r)
+	if r == nil {
+		return save()
 	}
 	info := automate.InspectAgent(ctx, r, cfg.LogDir, cfg.Schedule)
-	if norm == "off" {
-		if info.Installed && !info.Paused {
-			return automate.PauseAgent(ctx, r)
-		}
-		return nil
-	}
-	if !info.Installed || info.StalePath {
+	// A reinstall rewrites the captured environment, so only a broken agent gets one.
+	if norm != "off" && (!info.Installed || automate.AgentBinaryWarning() != "") {
 		exePath, _ := os.Executable()
 		extraEnv, envWarns := automate.CaptureLaunchdEnv(os.Environ())
 		for _, wMsg := range envWarns {
 			fmt.Fprintf(os.Stderr, "macup schedule warning: %s\n", runner.RedactSecrets(wMsg))
 		}
-		return automate.InstallAgent(ctx, r, automate.ResolveStableBinaryPath(exePath), cfg.LogDir, extraEnv)
+		if err := automate.InstallAgent(ctx, r, automate.ResolveStableBinaryPath(exePath), cfg.LogDir, extraEnv); err != nil {
+			return err
+		}
+		return save()
+	}
+	if err := save(); err != nil {
+		return err
+	}
+	if norm == "off" {
+		if info.Installed && !info.Paused {
+			store := state.NewStore(cfg.StateDir, cfg.LogDir, cfg.RunsKeep, cfg.LogsKeep)
+			return stopAgent(ctx, cfg, store, r, automate.PauseAgent)
+		}
+		return nil
 	}
 	if info.Paused || !info.Loaded {
 		return automate.ResumeAgent(ctx, r)
 	}
 	return nil
+}
+
+// printLeftoverPins names the formulae Homebrew still holds. A rollback pins
+// what it restores, and that pin stays after macup is removed.
+func printLeftoverPins(cfg *config.Config, r runner.Runner) {
+	if r == nil {
+		return
+	}
+	brew, _, err := providers.FindBrew(cfg, r)
+	if err != nil {
+		return
+	}
+	entries, err := os.ReadDir(filepath.Join(brew.Prefix, "var", "homebrew", "pinned"))
+	if err != nil {
+		return
+	}
+	var names []string
+	for _, e := range entries {
+		if providers.IsValidBrewToken(e.Name()) {
+			names = append(names, e.Name())
+		}
+	}
+	if len(names) > 0 {
+		fmt.Printf("Homebrew still holds pinned formulae (macup rollback pins what it restores). Release with: brew unpin %s\n",
+			strings.Join(names, " "))
+	}
+}
+
+// realRunner turns a nil *ExecRunner back into a nil Runner.
+func realRunner(r runner.Runner) runner.Runner {
+	if er, ok := r.(*runner.ExecRunner); ok && er == nil {
+		return nil
+	}
+	return r
+}
+
+// stopAgent unloads the agent, which also kills a pass that is running. It holds
+// the run lock so a tick cannot start meanwhile, and refuses while the agent is
+// in the middle of one.
+func stopAgent(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, stop func(context.Context, runner.Runner) error) error {
+	lock, err := store.AcquireLock()
+	if err == nil {
+		defer lock.Release()
+	} else if r != nil && automate.InspectAgent(ctx, r, cfg.LogDir).PID > 0 {
+		return fmt.Errorf("the background agent is in the middle of a run; try again when it finishes (%v)", err)
+	}
+	return stop(ctx, r)
 }
 
 // buildAutopilotSnapshot assembles the decoupled pure-data UI snapshot for `macup autopilot` & Report [P].

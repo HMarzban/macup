@@ -23,7 +23,7 @@ func TestClassifyVersionBumpAndCalVer(t *testing.T) {
 		{"2.1.0", "2.9.0", BumpMinor, false},
 		{"2.1.0", "2.1.4", BumpPatch, false},
 		{"0.5.1", "0.6.0", BumpPre10Minor, false},
-		{"0.9.1", "1.0.0", BumpPre10Minor, false},
+		{"0.9.1", "1.0.0", BumpMajor, true},
 		{"0.40.18", "0.40.19", BumpPatch, false},
 		{"3.0.0", "2.9.9", BumpUnknown, false},
 		{"44a5dec", "99b1abc", BumpUnknown, false},

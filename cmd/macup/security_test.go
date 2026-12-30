@@ -15,9 +15,11 @@ func TestCompletionScriptsSafeAgainstShellInjection(t *testing.T) {
 	if !strings.Contains(bashCompletionScript, "cut -s -f1") || !strings.Contains(bashCompletionScript, "while IFS= read -r item") {
 		t.Errorf("bashCompletionScript missing safe line-reader completion loop")
 	}
-	// Zsh --only completion must use `_values -s , "step" --` via safe array helper.
-	if !strings.Contains(zshCompletionScript, `_values -s , "step" -- "${ids[@]}"`) {
-		t.Errorf("zshCompletionScript missing safe -- terminator in _values")
+	// Zsh --only completion passes a quoted array to _values, which takes no "--"
+	// separator, so option-like ids are filtered out before they get there.
+	if !strings.Contains(zshCompletionScript, `_values -s , "step" "${ids[@]}"`) ||
+		!strings.Contains(zshCompletionScript, `"$id" != -*`) {
+		t.Errorf("zshCompletionScript passes unfiltered ids to _values")
 	}
 	if strings.Contains(zshCompletionScript, `'1:action:((${sub}))'`) {
 		t.Errorf("zshCompletionScript still contains duplicate autopilot _arguments spec")

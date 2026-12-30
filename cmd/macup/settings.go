@@ -13,6 +13,7 @@ import (
 	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -173,7 +174,8 @@ func saveAppSettingsAndSync(ctx context.Context, r runner.Runner, cfg *config.Co
 	sctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	if newMode == "off" {
-		if err := automate.UninstallAgent(sctx, r); err != nil {
+		store := state.NewStore(cfg.StateDir, cfg.LogDir, cfg.RunsKeep, cfg.LogsKeep)
+		if err := stopAgent(sctx, cfg, store, r, automate.UninstallAgent); err != nil {
 			return "✔ Saved config.toml — LaunchAgent unload failed (run 'macup schedule uninstall')", nil
 		}
 		return "✔ Saved config.toml & unloaded LaunchAgent (autopilot off)", nil

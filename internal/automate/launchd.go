@@ -45,11 +45,13 @@ type AgentInfo struct {
 	Mode       string `json:"mode,omitempty"`
 	Schedule   string `json:"schedule,omitempty"`
 	BinaryPath string `json:"binary_path,omitempty"`
-	StalePath  bool   `json:"stale_path,omitempty"` // true if legacy plist points inside /Cellar/
+	StalePath  bool   `json:"stale_path,omitempty"` // the plist points inside a version folder
 	PlistPath  string `json:"plist_path"`
 	LogPath    string `json:"log_path"`
 	PID        int    `json:"pid,omitempty"`
 	LastExit   int    `json:"last_exit,omitempty"`
+	// BinaryWarning says why the agent would not run the macup you expect.
+	BinaryWarning string `json:"binary_warning,omitempty"`
 }
 
 // ResolveStableBinaryPath returns a symlink-stable binary path for launchd ProgramArguments
@@ -104,6 +106,11 @@ func ResolveStableBinaryPath(exePath string) string {
 		}
 	}
 
+	// Custom Homebrew prefixes, aqua and mise keep their own stable launcher.
+	if v, ok := findVersionedInstall(exePath); ok && isExecutableFile(v.proxy) {
+		return v.proxy
+	}
+
 	return exePath
 }
 
@@ -138,6 +145,12 @@ var (
 		"GIT_SSL_CAINFO":      true,
 		"HOMEBREW_CURLRC":     true,
 	}
+	// Config files (or lists of them) that aqua and mise launchers read.
+	launchdConfigFileKeys = map[string]bool{
+		"AQUA_CONFIG":             true,
+		"AQUA_GLOBAL_CONFIG":      true,
+		"MISE_GLOBAL_CONFIG_FILE": true,
+	}
 	launchdRoutingKeys = map[string]bool{
 		"HOMEBREW_FORCE_BREW_WRAPPER": true,
 		"HOMEBREW_API_DOMAIN":         true,
@@ -161,6 +174,8 @@ var (
 		"HOMEBREW_ARTIFACT_DOMAIN": true,
 	}
 	launchdToolchainRootKeys = map[string]bool{
+		"AQUA_ROOT_DIR":          true,
+		"MISE_CONFIG_DIR":        true,
 		"XDG_CONFIG_HOME":        true,
 		"XDG_DATA_HOME":          true,
 		"XDG_STATE_HOME":         true,
@@ -256,6 +271,12 @@ func CaptureLaunchdEnv(environ []string) (env map[string]string, warnings []stri
 		isCA := launchdCAPathKeys[k]
 		isRoute := launchdRoutingKeys[k]
 		isRoot := launchdToolchainRootKeys[k]
+		if launchdConfigFileKeys[k] {
+			if files := usableConfigFiles(rawVal); files != "" {
+				env[k] = files
+			}
+			continue
+		}
 		if !isCA && !isRoute && !isRoot {
 			continue
 		}
@@ -329,16 +350,35 @@ func defaultLaunchdPath(binPath string) string {
 	return strings.Join(parts, ":")
 }
 
+// usableConfigFiles keeps the existing absolute files of a ":" separated list.
+func usableConfigFiles(raw string) string {
+	var keep []string
+	for _, p := range filepath.SplitList(stripXMLControlBytes(raw)) {
+		p = filepath.Clean(strings.TrimSpace(p))
+		if !filepath.IsAbs(p) || protectedUserPath(p) || runner.RedactSecrets(p) != p {
+			continue
+		}
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+			keep = append(keep, p)
+		}
+	}
+	return strings.Join(keep, string(filepath.ListSeparator))
+}
+
 // BuildLaunchdPlist generates a deterministic macOS LaunchAgent XML plist for `macup daemon`,
 // using a 15-minute StartInterval fast-tick (0 MB resident RAM, ~8ms no-op exit),
 // ThrottleInterval=120, LowPriorityIO + LowPriorityBackgroundIO, Nice=10, NO WatchPaths,
 // omitting hardcoded `--mode` so mode changes in config.toml take effect immediately,
 // and merging sanitized extraEnv variables (sorted by key) alongside the canonical default PATH.
 func BuildLaunchdPlist(binPath, logDir string, extraEnv map[string]string) string {
-	logPath := filepath.Join(logDir, "daemon.log")
+	return renderLaunchdPlist(binPath, logDir, launchdEnvVars(binPath, extraEnv, nil))
+}
 
+// launchdEnvVars is the whole environment the agent starts with. pathDirs go
+// after the standard directories.
+func launchdEnvVars(binPath string, extraEnv map[string]string, pathDirs []string) map[string]string {
 	envVars := map[string]string{
-		"PATH": defaultLaunchdPath(binPath),
+		"PATH": strings.Join(append([]string{defaultLaunchdPath(binPath)}, pathDirs...), ":"),
 	}
 	for k, v := range extraEnv {
 		if k == "PATH" || !isValidEnvVarName(k) {
@@ -353,7 +393,11 @@ func BuildLaunchdPlist(binPath, logDir string, extraEnv map[string]string) strin
 		}
 		envVars[k] = cleaned
 	}
+	return envVars
+}
 
+func renderLaunchdPlist(binPath, logDir string, envVars map[string]string) string {
+	logPath := filepath.Join(logDir, "daemon.log")
 	keys := make([]string, 0, len(envVars))
 	for k := range envVars {
 		keys = append(keys, k)
@@ -518,29 +562,52 @@ func launchctlAction(ctx context.Context, r runner.Runner, action string, args .
 	return fmt.Errorf("launchctl %s failed (exit %d): %s", action, res.ExitCode, state.ToASCIIPlain(runner.RedactSecrets(res.Output)))
 }
 
-// InstallAgent writes the LaunchAgent plist (mode 0600) with optional extraEnv and registers it with launchctl.
+// InstallAgent writes the LaunchAgent plist (mode 0600) with optional extraEnv and
+// registers it with launchctl. A failure leaves the previous plist, or none.
 func InstallAgent(ctx context.Context, r runner.Runner, binPath, logDir string, extraEnv map[string]string) error {
-	plist := PlistPath()
+	plistPath := PlistPath()
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return err
 	}
-	stableBin := ResolveStableBinaryPath(binPath)
-	if stableBin == "" || !filepath.IsAbs(stableBin) {
-		return fmt.Errorf("cannot resolve absolute binary path for LaunchAgent")
-	}
-	content := BuildLaunchdPlist(stableBin, logDir, extraEnv)
-	if err := state.WriteAtomic(plist, []byte(content), 0o600); err != nil {
+	pathDirs := customBrewDirs(r)
+	stableBin, err := agentBinary(ctx, r, binPath, launchdEnvVars(binPath, extraEnv, pathDirs))
+	if err != nil {
 		return err
+	}
+	content := renderLaunchdPlist(stableBin, logDir, launchdEnvVars(stableBin, extraEnv, pathDirs))
+
+	previous, readErr := os.ReadFile(plistPath)
+	hadPrevious, wasLoaded := readErr == nil, false
+	if hadPrevious {
+		wasLoaded, _ = agentLoaded(ctx, r)
+	}
+	if err := state.WriteAtomic(plistPath, []byte(content), 0o600); err != nil {
+		return err
+	}
+	restore := func() {
+		if hadPrevious {
+			_ = state.WriteAtomic(plistPath, previous, 0o600)
+		} else {
+			_ = os.Remove(plistPath)
+		}
 	}
 
 	// Cleanly replace any existing registration.
 	if err := launchctlAction(ctx, r, "bootout", serviceTarget()); err != nil {
+		restore()
 		return err
 	}
-	if err := launchctlAction(ctx, r, "enable", serviceTarget()); err != nil {
-		return err
+	err = launchctlAction(ctx, r, "enable", serviceTarget())
+	if err == nil {
+		err = launchctlAction(ctx, r, "bootstrap", guiDomain(), plistPath)
 	}
-	return launchctlAction(ctx, r, "bootstrap", guiDomain(), plist)
+	if err != nil {
+		restore()
+		if wasLoaded {
+			_ = launchctlAction(context.WithoutCancel(ctx), r, "bootstrap", guiDomain(), plistPath)
+		}
+	}
+	return err
 }
 
 // UninstallAgent unloads and removes the LaunchAgent plist.
@@ -582,9 +649,10 @@ func ResumeAgent(ctx context.Context, r runner.Runner) error {
 	return launchctlAction(ctx, r, "bootstrap", guiDomain(), plist)
 }
 
-// KickstartAgent triggers an immediate LaunchAgent run.
+// KickstartAgent triggers an immediate LaunchAgent run. A run already in
+// progress is left alone: "-k" would kill it halfway.
 func KickstartAgent(ctx context.Context, r runner.Runner) error {
-	return launchctlAction(ctx, r, "kickstart", "-k", serviceTarget())
+	return launchctlAction(ctx, r, "kickstart", serviceTarget())
 }
 
 var (
@@ -611,7 +679,7 @@ func InspectAgent(ctx context.Context, r runner.Runner, logDir string, scOpt ...
 		src := string(data)
 		if m := reProgFirst.FindStringSubmatch(src); len(m) == 2 {
 			info.BinaryPath = strings.TrimSpace(m[1])
-			info.StalePath = strings.Contains(info.BinaryPath, "/Cellar/")
+			info.StalePath = IsVersionedBinaryPath(info.BinaryPath)
 		}
 		if len(scOpt) > 0 {
 			info.Mode = config.NormalizeScheduleMode(scOpt[0].Mode)
@@ -642,7 +710,17 @@ func InspectAgent(ctx context.Context, r runner.Runner, logDir string, scOpt ...
 	}
 
 	if r == nil {
+		if info.BinaryPath != "" {
+			info.BinaryWarning = binaryWarning(info.BinaryPath)
+		}
 		return info
+	}
+
+	if info.BinaryPath != "" {
+		if info.BinaryWarning = binaryWarning(info.BinaryPath); info.BinaryWarning == "" {
+			_, env, _ := readAgentPlist()
+			info.BinaryWarning = agentVersionWarning(ctx, r, info.BinaryPath, env)
+		}
 	}
 
 	// Check runtime loaded state.

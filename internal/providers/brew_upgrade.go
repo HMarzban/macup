@@ -45,6 +45,10 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 		NeedsSudo:    true,
 		SudoOnDemand: true,
 		Autonomy:     engine.AutonomySafe,
+		// A long background upgrade must not be cut off by the default ceiling.
+		SafeBudget: func(s *engine.SharedState) time.Duration {
+			return min(15*time.Minute+time.Duration(s.OutdatedCount())*2*time.Minute, 2*time.Hour)
+		},
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			// Only brew-update publishes the outdated list ahead of this step.
 			refreshed := sc.Shared.OutdatedPublished()

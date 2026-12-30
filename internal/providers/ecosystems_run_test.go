@@ -494,6 +494,12 @@ func TestEcosystemProvidersDryRunSuccessFailAndNeutralDir(t *testing.T) {
 		},
 	}
 
+	// A dry run asks these tools nothing about updates.
+	notQueried := map[string]bool{}
+	for _, id := range strings.Fields("poetry pixi conda pyenv coursier jbang rbenv elixir-mix ghcup juliaup opam elan zvm tldr proto krew cocoapods") {
+		notQueried[id] = true
+	}
+
 	for _, tc := range cases {
 		t.Run(tc.id, func(t *testing.T) {
 			home := isolateEcosystemEnv(t)
@@ -504,7 +510,11 @@ func TestEcosystemProvidersDryRunSuccessFailAndNeutralDir(t *testing.T) {
 			// 1. Dry-run
 			dryR := &ecoMockRunner{paths: paths, runFn: dryFn}
 			drySR := execStepWithNeutralDir(t, st, nil, dryR, true, neutralDir)
-			if drySR.Status != state.StatusOK || !strings.Contains(drySR.Summary, tc.wantDrySubstr) {
+			want, wantSubstr := state.StatusOK, tc.wantDrySubstr
+			if notQueried[tc.id] {
+				want, wantSubstr = state.StatusSkip, strings.TrimSuffix(wantSubstr, " (dry-run)")
+			}
+			if drySR.Status != want || drySR.NotChecked != notQueried[tc.id] || !strings.Contains(drySR.Summary, wantSubstr) {
 				t.Fatalf("%s dry-run failed: status=%s summary=%q wantSubstr=%q", tc.id, drySR.Status, drySR.Summary, tc.wantDrySubstr)
 			}
 

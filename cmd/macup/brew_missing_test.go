@@ -37,14 +37,14 @@ func TestRunNamesAMistypedBrewBin(t *testing.T) {
 
 func TestDoctorBrewCheckDoesNotPassABadHomebrew(t *testing.T) {
 	cfg := &config.Config{BrewBin: "/nonexistent/bin/brwe"}
-	got := doctorBrewCheck(context.Background(), cfg, nil)
+	got := doctorBrewCheck(context.Background(), cfg, nil, nil)
 	if got.Status != state.StatusFail || !strings.Contains(got.Detail, "brew_bin") {
 		t.Errorf("mistyped brew_bin: %v %q", got.Status, got.Detail)
 	}
 	for name, body := range map[string]string{"fails": "exit 1", "is not brew": "exit 0"} {
 		bin, _ := writeFakeBrew(t, body)
 		got := doctorBrewCheck(context.Background(), &config.Config{BrewBin: bin},
-			&providers.BrewEnv{Bin: bin, Prefix: filepath.Dir(bin)})
+			&providers.BrewEnv{Bin: bin, Prefix: filepath.Dir(bin)}, nil)
 		if got.Status == state.StatusOK {
 			t.Errorf("brew --version %s but doctor says OK: %q", name, got.Detail)
 		}

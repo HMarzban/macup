@@ -18,10 +18,12 @@ import (
 
 // StepContext is passed to a step implementation to record structured outputs and run commands.
 type StepContext struct {
-	Config           *config.Config
-	Runner           runner.Runner
-	Feeds            *runner.FeedClient
-	Sudo             *runner.SudoManager
+	Config *config.Config
+	Runner runner.Runner
+	Feeds  *runner.FeedClient
+	Sudo   *runner.SudoManager
+	// OtherAdminSteps says another step of this run also needs the sudo ticket.
+	OtherAdminSteps  bool
 	Shared           *SharedState
 	Store            *state.Store
 	Plan             *state.PrefetchPlan
@@ -255,6 +257,14 @@ func (sc *StepContext) OK(msg string) {
 	sc.bump(state.StatusOK)
 	sc.mu.Unlock()
 	sc.Log("   ok: " + msg)
+}
+
+// NotChecked records that a check asked this tool nothing, so it must not be
+// read as up to date. A later OK or problem replaces it.
+func (sc *StepContext) NotChecked() {
+	sc.mu.Lock()
+	sc.rec.NotChecked = true
+	sc.mu.Unlock()
 }
 
 func (sc *StepContext) Note(msg string) {

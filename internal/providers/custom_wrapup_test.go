@@ -36,7 +36,8 @@ func TestCustomWrapupStepRunsAfterTheUpdates(t *testing.T) {
 	if after == nil {
 		t.Fatal("after-cleanup dropped")
 	}
-	if slices.Contains(hk.DependsOn, "after-cleanup") && slices.Contains(after.DependsOn, "housekeeping") {
-		t.Error("housekeeping and a custom step wait for each other")
+	// The unsupported entry is dropped, so the step cannot deadlock with it.
+	if !slices.Contains(hk.DependsOn, "after-cleanup") || slices.Contains(after.DependsOn, "housekeeping") {
+		t.Errorf("housekeeping %v, after-cleanup %v", hk.DependsOn, after.DependsOn)
 	}
 }

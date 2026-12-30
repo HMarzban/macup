@@ -6,6 +6,7 @@ import (
 
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/providers"
+	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 )
 
@@ -15,6 +16,8 @@ func captureRunSnapshot(store *state.Store, rec *state.RunRecord, cfg *config.Co
 	brewBin, opts := "", state.SnapshotOptions{NeutralDir: neutralDir}
 	if brew != nil {
 		brewBin, opts.BrewPrefix = brew.Bin, brew.Prefix
+		formulae, casks := providers.UntrustedInstalled(context.Background(), runner.NewExecRunner(nil), brew)
+		opts.Untrusted = append(formulae, casks...)
 	}
 	snap, err := state.CaptureSnapshot(context.Background(), store, brewBin, cfg.NVMDir, host, macos, unmanaged, opts)
 	message := ""
@@ -26,6 +29,9 @@ func captureRunSnapshot(store *state.Store, rec *state.RunRecord, cfg *config.Co
 		message = "snapshot is incomplete, could not read: " + strings.Join(snap.Failed, ", ")
 	default:
 		rec.SnapshotPath = state.ShortPath(store.SnapshotPath())
+		if len(snap.BrewfileLeftOut) > 0 {
+			message = brewfileLeftOutNote(snap.BrewfileLeftOut)
+		}
 	}
 	if message != "" {
 		rec.Warnings = append(rec.Warnings, message)
@@ -33,4 +39,8 @@ func captureRunSnapshot(store *state.Store, rec *state.RunRecord, cfg *config.Co
 			rec.Result = "warnings"
 		}
 	}
+}
+
+func brewfileLeftOutNote(names []string) string {
+	return "the Brewfile leaves out packages from untrusted taps (see macup doctor): " + strings.Join(names, ", ")
 }

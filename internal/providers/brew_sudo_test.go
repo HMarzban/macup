@@ -17,7 +17,7 @@ const formulaAndCaskJSON = `{"formulae":[{"name":"gh","installed_versions":["2.6
 
 // runBrewUpgradeWithSudo runs the upgrade step with a fake brew and sudo and
 // returns the order of password prompts and brew mutations.
-func runBrewUpgradeWithSudo(t *testing.T, outdated, caskArtifact string, warmTicket bool) (events []string, envs []string) {
+func runBrewUpgradeWithSudo(t *testing.T, outdated, caskArtifact string, warmTicket bool, others ...*engine.Step) (events []string, envs []string, warm bool) {
 	t.Helper()
 	isolateEcosystemEnv(t)
 	cfg := testIsolatedConfig(t)
@@ -62,13 +62,43 @@ func runBrewUpgradeWithSudo(t *testing.T, outdated, caskArtifact string, warmTic
 	st := brewUpgradeStep(brew)
 	st.DependsOn = nil
 	engine.Execute(context.Background(), engine.Options{
-		Steps: []*engine.Step{st}, Config: cfg, Runner: mr, Sudo: sudo,
+		Steps: append([]*engine.Step{st}, others...), Config: cfg, Runner: mr, Sudo: sudo,
 	})
-	return events, envs
+	_, err := os.Stat(ticket)
+	return events, envs, err == nil
+}
+
+const twoCasksJSON = `{"formulae":[],"casks":[{"name":"zoom","installed_versions":["1.0"],"current_version":"2.0"},` +
+	`{"name":"plain","installed_versions":["1.0"],"current_version":"2.0"}]}`
+
+// A warm ticket is shared with everything on the terminal, so the casks that
+// need it go last and it is dropped as soon as they are done.
+func TestSudoCasksRunLastAndDropTheTicket(t *testing.T) {
+	events, _, warm := runBrewUpgradeWithSudo(t, twoCasksJSON, "pkg", false)
+	var order []string
+	for _, e := range events {
+		if f := strings.Fields(e); f[0] == "brew" {
+			order = append(order, f[len(f)-1])
+		}
+	}
+	if !slices.Equal(order, []string{"plain", "zoom"}) {
+		t.Errorf("upgrade order = %v, want the sudo cask last (%v)", order, events)
+	}
+	if warm {
+		t.Error("the sudo ticket is still valid after the last cask that needed it")
+	}
+}
+
+func TestSudoTicketIsKeptForAnotherStepThatNeedsIt(t *testing.T) {
+	other := &engine.Step{ID: "admin", Name: "admin", DependsOn: []string{"brew-upgrade"}, NeedsSudo: true,
+		Run: func(_ context.Context, sc *engine.StepContext) { sc.OK("done") }}
+	if _, _, warm := runBrewUpgradeWithSudo(t, twoCasksJSON, "pkg", false, other); !warm {
+		t.Error("dropped a ticket a later step was going to use")
+	}
 }
 
 func TestBrewUpgradeAsksForSudoBeforeUpgradingWhenACaskNeedsIt(t *testing.T) {
-	events, _ := runBrewUpgradeWithSudo(t, formulaAndCaskJSON, "pkg", false)
+	events, _, _ := runBrewUpgradeWithSudo(t, formulaAndCaskJSON, "pkg", false)
 	if len(events) == 0 || events[0] != "password prompt" {
 		t.Errorf("want the prompt before the first upgrade, got %v", events)
 	}
@@ -78,7 +108,7 @@ func TestBrewUpgradeAsksForSudoBeforeUpgradingWhenACaskNeedsIt(t *testing.T) {
 }
 
 func TestBrewUpgradeNeverAsksForSudoWhenNothingNeedsIt(t *testing.T) {
-	events, envs := runBrewUpgradeWithSudo(t, formulaAndCaskJSON, "app", true)
+	events, envs, _ := runBrewUpgradeWithSudo(t, formulaAndCaskJSON, "app", true)
 	if slices.Contains(events, "password prompt") {
 		t.Errorf("no cask needs sudo, got %v", events)
 	}

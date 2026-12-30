@@ -110,6 +110,18 @@ func TestCmdStatusPromptGreetingAndPlainASCII(t *testing.T) {
 		t.Fatalf("greeting preview: code=%d out=%q", code, preview)
 	}
 
+	// A shell with no terminal shows nothing to anyone, so it records nothing.
+	for range 2 {
+		if _, hidden := captureStdout(t, func() int {
+			return cmdStatus(cfg, store, cliFlags{subcmd: "status", greeting: true, plain: true})
+		}); hidden != preview {
+			t.Fatalf("a hidden shell used up the greeting: %q", hidden)
+		}
+	}
+	origTTY := greetingOnTerminal
+	greetingOnTerminal = func() bool { return true }
+	t.Cleanup(func() { greetingOnTerminal = origTTY })
+
 	// --greeting emits 1 line <= 90 chars and suppresses identical second call via LastGreetingHash.
 	code, g1 := captureStdout(t, func() int {
 		return cmdStatus(cfg, store, cliFlags{subcmd: "status", greeting: true, plain: true})

@@ -320,7 +320,11 @@ func TestAutonomyTiersAndPackageLifecycles(t *testing.T) {
 		if st.Autonomy != wantAutonomy {
 			t.Errorf("%s Autonomy = %v, want %v", st.ID, st.Autonomy, wantAutonomy)
 		}
-		if sr := execStep(t, st, dryR, true); sr.Status != state.StatusOK || !strings.Contains(sr.Summary, drySubstr) {
+		want := state.StatusOK
+		if strings.HasPrefix(drySubstr, "not checked") {
+			want = state.StatusSkip
+		}
+		if sr := execStep(t, st, dryR, true); sr.Status != want || !strings.Contains(sr.Summary, drySubstr) {
 			t.Fatalf("%s dry-run failed: status=%s summary=%q", st.ID, sr.Status, sr.Summary)
 		}
 		if sr := execStep(t, st, liveR, false); sr.Status != state.StatusOK || len(sr.Changes) != 1 || sr.Changes[0].Display != wantChange {
@@ -339,7 +343,7 @@ func TestAutonomyTiersAndPackageLifecycles(t *testing.T) {
 	dnUpdated := false
 	assertLifecycle(
 		findStepByID(t, jvmAndRubyEcosystemSteps(nil), "dotnet-tools"), engine.AutonomyInteractiveOnly,
-		"1 tool (dry-run)", "dotnet-ef 8.0.0 -> 9.0.0", "dotnet tool update --global --all",
+		"not checked · 1 tool", "dotnet-ef 8.0.0 -> 9.0.0", "dotnet tool update --global --all",
 		fnRunner("dotnet", dnBin, func(runner.CmdSpec) runner.Result { return runner.Result{Output: dnBefore} }),
 		fnRunner("dotnet", dnBin, func(spec runner.CmdSpec) runner.Result {
 			if len(spec.Args) >= 2 && spec.Args[1] == "update" {
@@ -408,7 +412,7 @@ func TestAutonomyTiersAndPackageLifecycles(t *testing.T) {
 	})
 	assertLifecycle(
 		npmGlobalStep(nil), engine.AutonomyInteractiveOnly,
-		"1 package (dry-run)", "typescript 5.6.0 -> 5.7.2", "npm update -g",
+		"not checked · 1 package", "typescript 5.6.0 -> 5.7.2", "npm update -g",
 		binRunner("npm", npmBin),
 		npmLiveRunner,
 		fnRunner("npm", npmBin, func(runner.CmdSpec) runner.Result { return runner.Result{Output: "npm error EACCES", ExitCode: 1} }),
@@ -423,7 +427,7 @@ func TestAutonomyTiersAndPackageLifecycles(t *testing.T) {
 	mkFile(t, vPkg, `{"name":"eslint","version":"9.14.0"}`, 0o644)
 	assertLifecycle(
 		voltaStep(), engine.AutonomyInteractiveOnly,
-		"1 package (dry-run)", "eslint 9.14.0 -> 9.15.0", "volta install -- eslint@latest",
+		"not checked · 1 package", "eslint 9.14.0 -> 9.15.0", "volta install -- eslint@latest",
 		binRunner("volta", vBin),
 		fnRunner("volta", vBin, func(spec runner.CmdSpec) runner.Result {
 			if !reflect.DeepEqual(spec.Args, []string{"install", "--", "eslint@latest"}) || !spec.DisableStall {

@@ -9,9 +9,11 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -94,6 +96,9 @@ func (s *Store) AcquireLock() (*Lock, error) {
 			var data [32]byte
 			if n, rerr := f.Read(data[:]); rerr == nil && n < len(data) {
 				if pid, perr := strconv.Atoi(strings.TrimSpace(string(data[:n]))); perr == nil && pid > 0 {
+					if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+						return nil, fmt.Errorf("a brew command left by an earlier macup run is still working; try again when it finishes (see: lsof '%s')", lp)
+					}
 					return nil, fmt.Errorf("macup is already running (pid %d). Wait for it, or stop it with: kill %d", pid, pid)
 				}
 			}
@@ -106,7 +111,37 @@ func (s *Store) AcquireLock() (*Lock, error) {
 	_, _ = f.Seek(0, 0)
 	_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
 	_ = f.Sync()
+	held.add(f)
 	return &Lock{file: f}, nil
+}
+
+// held are the run locks this process owns.
+var held heldLocks
+
+type heldLocks struct {
+	mu    sync.Mutex
+	files []*os.File
+}
+
+func (h *heldLocks) add(f *os.File) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.files = append(h.files, f)
+}
+
+func (h *heldLocks) remove(f *os.File) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.files = slices.DeleteFunc(h.files, func(x *os.File) bool { return x == f })
+}
+
+// HeldLockFiles returns the open files of the run locks held right now. A
+// child that inherits one keeps the lock if this process dies, which is how an
+// orphaned brew stays visible to the next run.
+func HeldLockFiles() []*os.File {
+	held.mu.Lock()
+	defer held.mu.Unlock()
+	return slices.Clone(held.files)
 }
 
 // Release releases the kernel flock and closes the descriptor without unlinking the inode.
@@ -114,6 +149,7 @@ func (l *Lock) Release() {
 	if l == nil || l.file == nil {
 		return
 	}
+	held.remove(l.file)
 	_ = l.file.Truncate(0)
 	_ = syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
 	_ = l.file.Close()

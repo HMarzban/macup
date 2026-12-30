@@ -336,16 +336,21 @@ func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.D
 		sep = " - "
 	}
 	var parts []string
+	var long []int // free-text parts, shortened first when the line is too long
 	if len(rolledBack) > 0 {
+		long = append(long, len(parts))
 		parts = append(parts, "rollback: "+p.LastRollbackNote)
 	}
 	if autoN > 0 {
 		parts = append(parts, fmt.Sprintf("auto-updated %d", autoN))
 	}
 	if len(items) > 0 {
-		if p.PrefetchedCount > 0 {
+		switch {
+		case p.PrefetchedCount > 0:
 			parts = append(parts, fmt.Sprintf("%d ready (%d cached)", len(items), p.PrefetchedCount))
-		} else {
+		case len(items) == 1:
+			parts = append(parts, "1 needs your call")
+		default:
 			parts = append(parts, fmt.Sprintf("%d need your call", len(items)))
 		}
 	}
@@ -354,14 +359,33 @@ func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.D
 		if len(parts) == 0 {
 			command = "run macup check"
 		}
+		long = append(long, len(parts))
 		parts = append(parts, warn)
 	}
-	msg := state.SanitizeSingleLine("macup: " + strings.Join(parts, sep) + sep + command)
-	if plain {
-		msg = toASCIIPlain(msg)
+	clean := func(text string) string {
+		text = state.SanitizeSingleLine(text)
+		if plain {
+			text = toASCIIPlain(text)
+		}
+		return text
 	}
-	if runes := []rune(msg); len(runes) > 90 {
-		msg = string(runes[:87]) + "..."
+	for i := range parts {
+		parts[i] = clean(parts[i])
+	}
+	render := func() string {
+		return "macup: " + strings.Join(parts, sep) + sep + command
+	}
+	// The count and the command are the point of the line, so notes give way.
+	const limit, least = 90, 16
+	for _, i := range long {
+		over := len([]rune(render())) - limit
+		if r := []rune(parts[i]); over > 0 && len(r) > least+3 {
+			parts[i] = strings.TrimRight(string(r[:max(len(r)-over-3, least)]), " ") + "..."
+		}
+	}
+	msg := render()
+	if runes := []rune(msg); len(runes) > limit {
+		msg = string(runes[:limit-3]) + "..."
 	}
 	return msg, hash
 }

@@ -233,6 +233,9 @@ func RollbackFormula(ctx context.Context, r runner.Runner, store *state.Store, b
 			return restore(fmt.Errorf("quarantine broken keg %s: %w", newKeg, err))
 		}
 		moved = true
+		// Pruning ages the quarantine by mtime, which a rename keeps from install.
+		now := time.Now()
+		_ = os.Chtimes(quarantine, now, now)
 	}
 	if linked {
 		if err := runBrew(ctx, "link", "--overwrite"); err != nil {

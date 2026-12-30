@@ -20,6 +20,7 @@ type SharedState struct {
 	DeferredFormulae  map[string]bool // formulae safely deferred (major bump / critical runtime / policy)
 	RolledBack        []string        // packages auto-rolled back after verification failure
 	DockerUp          bool
+	closingApps       map[string]bool // casks whose running app an upgrade was about to quit
 	MacOSUpdates      []state.MacOSUpdate
 	UnmanagedApps     []state.UnmanagedApp
 	BrewPrefix        string
@@ -127,6 +128,13 @@ func (s *SharedState) SetOutdated(formulae, casks []string) {
 		s.OutdatedCasks[c] = true
 	}
 	s.outdatedPublished = true
+}
+
+// OutdatedCount is the number of outdated formulae and casks published so far.
+func (s *SharedState) OutdatedCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.OutdatedFormula) + len(s.OutdatedCasks)
 }
 
 func (s *SharedState) OutdatedPublished() bool {
@@ -244,6 +252,24 @@ func (s *SharedState) WasBrewUpgraded(name string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.UpgradedBrew[strings.ToLower(name)]
+}
+
+// MarkAppClosing records that an upgrade is about to quit the cask's running app,
+// so a later step may open it again. Apps the user had closed are never marked.
+func (s *SharedState) MarkAppClosing(cask string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closingApps == nil {
+		s.closingApps = make(map[string]bool)
+	}
+	s.closingApps[strings.ToLower(cask)] = true
+}
+
+// WasAppClosing reports whether this run quit the cask's running app.
+func (s *SharedState) WasAppClosing(cask string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.closingApps[strings.ToLower(cask)]
 }
 
 func (s *SharedState) SetDockerUp(v bool) {

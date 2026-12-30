@@ -184,7 +184,7 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 					return
 				}
 				if sc.DryRun {
-					sc.OK("pnpm global packages present (dry-run)")
+					sc.NotChecked()
 					return
 				}
 				args := []string{"update", "-g", "--latest"}
@@ -240,7 +240,7 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 					return
 				}
 				if sc.DryRun {
-					sc.OK("Yarn global packages present (dry-run)")
+					sc.NotChecked()
 					return
 				}
 				res := sc.RunCmdSmart(ctx, runner.CmdSpec{
@@ -273,7 +273,7 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			},
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				if sc.DryRun {
-					sc.OK("gh extensions present (dry-run)")
+					sc.NotChecked()
 					return
 				}
 				cmds, res, checked := ghExtensionCommands(ctx, sc)
@@ -318,7 +318,7 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			},
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				if sc.DryRun {
-					sc.OK("Composer global packages present (dry-run)")
+					sc.NotChecked()
 					return
 				}
 				res := sc.RunCmdSmart(ctx, runner.CmdSpec{
@@ -352,7 +352,7 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			},
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				if sc.DryRun {
-					sc.OK("asdf plugins present (dry-run)")
+					sc.NotChecked()
 					return
 				}
 				res := sc.RunCmdSmart(ctx, runner.CmdSpec{
@@ -500,7 +500,7 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 					return
 				}
 				if sc.DryRun {
-					sc.OK("gcloud detected (dry-run)")
+					sc.NotChecked()
 					sc.SetHeadline("detected (dry-run)")
 					return
 				}

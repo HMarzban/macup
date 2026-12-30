@@ -26,6 +26,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Syntax-check JS and integration scripts
+        run: make scripts-check
+
       - name: Setup Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 

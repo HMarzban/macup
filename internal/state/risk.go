@@ -34,6 +34,7 @@ const (
 	TagQuarantined      RiskTag = "quarantined"
 	TagMinMacOS         RiskTag = "min-macos"
 	TagMDMManaged       RiskTag = "mdm-managed"
+	TagRootOwned        RiskTag = "root-owned" // only an administrator can change the app
 	TagBundleIDMismatch RiskTag = "bundle-id-mismatch"
 )
 
@@ -50,6 +51,8 @@ const (
 )
 
 // ClassifyVersionBump distinguishes patch, minor, pre-1.0 minor, breaking major, and CalVer transitions.
+// Leaving 0.x (0.9.1 -> 1.0.0) counts as major on purpose: it may break, and
+// holding it costs one manual upgrade.
 // Calendar versions using 4-digit years (2000..2100, e.g. 2026.11 -> 2027.1) or 8-digit dates
 // (20000101..21001231, e.g. 20260401.1 -> 20260501.1) return BumpCalVer instead of BumpMajor.
 // A bare integer is a major version (24 -> 25 is a major bump).
@@ -66,7 +69,7 @@ func ClassifyVersionBump(oldV, newV string) VersionBumpKind {
 	switch {
 	case isCalVerMajor(om) || isCalVerMajor(nm):
 		return BumpCalVer
-	case om == 0 && (nm > 0 || newParts[1] > oldParts[1]):
+	case om == 0 && nm == 0 && newParts[1] > oldParts[1]:
 		return BumpPre10Minor
 	case nm > om:
 		return BumpMajor

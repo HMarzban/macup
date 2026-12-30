@@ -478,7 +478,7 @@ func jvmEcosystemSteps(brew *BrewEnv) []*engine.Step {
 				csEnv := withPrependPath(sc.Runner, filepath.Dir(resolvedPath))
 				if sc.DryRun {
 					v := fallbackStr(probeToolVersion(ctx, sc.Runner, cmdBin, csEnv, "version"), "installed")
-					sc.OK("Coursier " + v + " (dry-run)")
+					sc.NotChecked()
 					sc.SetHeadline(v + " (dry-run)")
 					return
 				}

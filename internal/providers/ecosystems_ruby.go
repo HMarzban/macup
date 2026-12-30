@@ -354,7 +354,7 @@ func rubyAndDotnetEcosystemSteps(brew *BrewEnv) []*engine.Step {
 						sc.SetHeadline("check failed (dry-run)")
 						return
 					}
-					sc.OK(fmt.Sprintf("%s installed (dry-run)", plural(len(before), ".NET global tool", ".NET global tools")))
+					sc.NotChecked()
 					sc.SetHeadline(fmt.Sprintf("%s (dry-run)", plural(len(before), "tool", "tools")))
 					return
 				}
@@ -421,11 +421,7 @@ func rubyAndDotnetEcosystemSteps(brew *BrewEnv) []*engine.Step {
 				mixEnv := withPrependPath(sc.Runner, filepath.Dir(resolvedPath))
 				if sc.DryRun {
 					ver := parseMixVersion(probeToolOutput(ctx, sc.Runner, cmdBin, mixEnv, 15*time.Second, "--version"))
-					if strings.HasPrefix(ver, "Mix ") {
-						sc.OK("Elixir " + ver + " (dry-run)")
-					} else {
-						sc.OK("Elixir Mix " + fallbackStr(ver, "installed") + " (dry-run)")
-					}
+					sc.NotChecked()
 					sc.SetHeadline(fallbackStr(ver, "installed") + " (dry-run)")
 					return
 				}
