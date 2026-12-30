@@ -81,7 +81,12 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 	ic := m.theme.Icons
 	ascii := m.theme.IsASCII()
 	var blocks []string
-	blocks = append(blocks, RenderKPIStripOnly(m.rec, m.digest, w, m.theme))
+	if m.digest.Stop != nil {
+		// What a stop left behind is the answer, so it goes where the tiles go.
+		blocks = append(blocks, renderStopCard(m.digest, w, m.theme))
+	} else {
+		blocks = append(blocks, RenderKPIStripOnly(m.rec, m.digest, w, m.theme))
+	}
 
 	allClean := !m.rec.DryRun && m.rec.SelectedSteps == m.rec.TotalSteps &&
 		m.digest.VerdictStatus == state.StatusOK && m.digest.TotalChanges == 0 && m.digest.SnoozedAttn == 0 &&
@@ -155,6 +160,11 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 	}
 
 	if allClean {
+		if len(m.digest.HealthRows) > 0 {
+			rLines := BuildHealthLines(m.digest, CardInnerWidth(w, m.theme), m.theme)
+			blocks = append(blocks, RenderTitledCard(IconPrefix(ic.KPIHealth, "System health"), hlMeta, rLines, w, 0, m.theme.Border, m.theme.BorderFg, m.theme))
+		}
+	} else if m.digest.Stop != nil {
 		if len(m.digest.HealthRows) > 0 {
 			rLines := BuildHealthLines(m.digest, CardInnerWidth(w, m.theme), m.theme)
 			blocks = append(blocks, RenderTitledCard(IconPrefix(ic.KPIHealth, "System health"), hlMeta, rLines, w, 0, m.theme.Border, m.theme.BorderFg, m.theme))
@@ -237,6 +247,10 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 	if m.digest.TotalChanges == 0 {
 		lines := []string{m.theme.Dim.Render(emptyChangesText(m.rec.DryRun)), ""}
 		title := "Changes & Verified Versions"
+		if m.digest.Stop != nil {
+			lines = append(m.digest.Stop.lines(iw, m.theme), "")
+			title = "Stopped"
+		}
 		if m.digest.Check != nil {
 			lines = append(m.digest.Check.lines(iw, m.theme), "")
 			title = "Available updates"
@@ -266,6 +280,9 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 		meta := fmt.Sprintf("0 updates · %d verified", len(m.digest.AllCurrent))
 		if m.digest.Check != nil {
 			meta = fmt.Sprintf("%d available · nothing changed", m.digest.Check.total)
+		}
+		if m.digest.Stop != nil {
+			meta = "run was stopped"
 		}
 		meta = prependScrollRange(meta, scroll, viewH, len(lines), m.theme)
 		card := RenderTitledCard(IconPrefix(ic.TabChanges, title), meta, slicePlain(lines, scroll, viewH), w, viewH, m.theme.Border, m.theme.BorderFg, m.theme)

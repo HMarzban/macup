@@ -56,6 +56,14 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 		sections = append(sections, RenderFooterRail(rec, w, false, theme))
 		return strings.Join(sections, "\n") + "\n"
 	}
+	if d.Stop != nil && !opts.Full {
+		sections = append(sections, renderHero(rec, d, w, theme), renderStopCard(d, w, theme))
+		if attn := RenderAttentionCard(rec, d, w, 3, theme); attn != "" {
+			sections = append(sections, attn)
+		}
+		sections = append(sections, RenderFooterRail(rec, w, false, theme))
+		return strings.Join(sections, "\n") + "\n"
+	}
 	sections = append(sections, RenderHeroAndKPI(rec, d, w, theme))
 
 	if compact {
@@ -156,12 +164,15 @@ func renderMarkdown(rec *state.RunRecord, rules *state.RuleSet) string {
 	o = append(o, countsLine+"  ")
 	o = append(o, fmt.Sprintf("%s · macOS %s · log `%s`", EscapeMarkdown(rec.Host), EscapeMarkdown(rec.MacOS), EscapeMarkdown(rec.LogShort)), "")
 
+	if d.Stop != nil {
+		o = append(o, d.Stop.markdown()...)
+	}
 	if d.Check != nil && d.TotalChanges == 0 {
 		o = append(o, d.Check.markdown()...)
 	} else {
 		o = append(o, fmt.Sprintf("## What changed (%d)", d.TotalChanges), "")
 	}
-	if d.TotalChanges == 0 && d.Check == nil {
+	if d.TotalChanges == 0 && d.Check == nil && d.Stop == nil {
 		o = append(o, emptyChangesText(rec.DryRun))
 	}
 	for _, g := range d.Groups {
@@ -309,6 +320,9 @@ func collectFixes(st state.StepRecord) []string {
 	fixes := append([]string(nil), st.FixHints...)
 	if st.ID != "macos-updates" {
 		retry := "macup --only " + st.ID
+		if strings.HasPrefix(st.Summary, "interrupted") {
+			retry = "macup check" // see what is left before changing anything again
+		}
 		found := false
 		for _, f := range fixes {
 			if f == retry {

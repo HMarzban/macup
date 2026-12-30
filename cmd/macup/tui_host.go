@@ -671,6 +671,9 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 			captureRunSnapshot(runStore, rec, runCfg, h.brew, neutralDir, h.opts.Host, h.opts.MacOS, shared.GetUnmanagedApps())
 		}
 
+		if !req.DryRun {
+			markSkippedWrapUp(runCfg, rec)
+		}
 		netAborted, _ := shared.NetworkAborted()
 		summaryASCII := persistRunRecord(runStore, rec, !req.DryRun)
 		nowDone := time.Now()

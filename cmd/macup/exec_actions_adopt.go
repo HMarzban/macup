@@ -543,6 +543,7 @@ func runTaskUpgrade(
 		if ctx.Err() != nil {
 			res.Err = ctx.Err()
 			out.Err = ctx.Err()
+			out.Summary = "Stopped. " + t.Name + " may be part way through. Run: macup check"
 			return out, ui.PhaseCancelled
 		}
 		out.Err = uerr
@@ -558,6 +559,7 @@ func runTaskUpgrade(
 	out.BatchCached = bc
 	for i, t := range req.CachedTargets {
 		if ctx.Err() != nil {
+			bc.NotStarted = append(bc.NotStarted, targetTokens(req.CachedTargets[i:])...)
 			break
 		}
 		kind := strings.ToLower(strings.TrimSpace(t.Kind))
@@ -573,7 +575,9 @@ func runTaskUpgrade(
 			uerr = upgradeManagedCask(params, t.Name, t.AppName, oldVer, newVer)
 		}
 		if uerr != nil {
-			if ctx.Err() == nil {
+			if ctx.Err() != nil {
+				bc.Unknown = append(bc.Unknown, t.Name)
+			} else {
 				bc.Failed = append(bc.Failed, t.Name)
 				pump.PushLine(fmt.Sprintf("Failed %s: %v", t.Name, uerr))
 			}
@@ -588,6 +592,8 @@ func runTaskUpgrade(
 	if ctx.Err() != nil {
 		bc.Err = ctx.Err()
 		out.Err = ctx.Err()
+		out.Summary = stoppedBatchSummary(bc)
+		pump.PushLine(out.Summary)
 		return out, ui.PhaseCancelled
 	}
 	if len(bc.Failed) > 0 {
@@ -746,4 +752,24 @@ func runTaskRollback(
 	_ = automate.RecordRollbackPending(base.store, nil, note, time.Now())
 	out.Summary = fmt.Sprintf("Restored %s to %s", name, state.SanitizeSingleLine(req.RollbackRec.OldVer))
 	return out, ui.PhaseDone
+}
+
+func targetTokens(targets []ui.CachedUpgradeTarget) []string {
+	names := make([]string, 0, len(targets))
+	for _, t := range targets {
+		names = append(names, t.Name)
+	}
+	return names
+}
+
+// stoppedBatchSummary says what a stopped batch apply left behind.
+func stoppedBatchSummary(bc *ui.BatchCachedExecResult) string {
+	list := func(names []string) string {
+		if len(names) == 0 {
+			return "none"
+		}
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("Stopped. Upgraded: %s. State unknown: %s. Not started: %s.",
+		list(targetTokens(bc.Upgraded)), list(bc.Unknown), list(bc.NotStarted))
 }

@@ -42,6 +42,9 @@ type BatchCachedExecResult struct {
 	Upgraded []CachedUpgradeTarget
 	Failed   []string
 	Err      error
+	// Set when the user stopped the batch.
+	Unknown    []string // being upgraded at that moment
+	NotStarted []string
 }
 
 // MigrateExecResult captures the outcome of migrating a deprecated package to its replacement ([m]).

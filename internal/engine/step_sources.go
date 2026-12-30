@@ -19,6 +19,20 @@ func (sc *StepContext) SetAdvisory(s state.SourceStatus) {
 	sc.mu.Unlock()
 }
 
+// RecordStopped names what a cancelled run was changing (unknown) and what it
+// never reached (notStarted).
+func (sc *StepContext) RecordStopped(unknown, notStarted []string) {
+	for _, list := range [][]string{unknown, notStarted} {
+		for i := range list {
+			sanitizeFields(&list[i])
+		}
+	}
+	sc.mu.Lock()
+	sc.rec.Unknown = append(sc.rec.Unknown, unknown...)
+	sc.rec.NotStarted = append(sc.rec.NotStarted, notStarted...)
+	sc.mu.Unlock()
+}
+
 // AddFailedPackage records a package or command that was attempted and did not
 // work. A live run counts each one as a failure. An empty Kind marks a command
 // that is not listed as a pending package.

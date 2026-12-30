@@ -402,6 +402,10 @@ func RenderTaskModal(t *taskModalState, theme Theme, w, totalH int) (string, []H
 		body = []string{stepperLine, itemRow, statusRow, infoRow, "", "", RenderHairline(theme, iw), footerLine}
 		footerRowIdx = 7
 	}
+	if left := stoppedBatchRows(t, iw, theme); left != nil {
+		body = append(append([]string{stepperLine}, left...), RenderHairline(theme, iw), footerLine)
+		footerRowIdx = len(body) - 1
+	}
 	card := RenderTitledCard(IconPrefix(titlePrefix, title), meta, body, mw, len(body), bdrS, bdrC, theme)
 	return card, shiftTaskHits(relHits, padLeft, hdrRows+footerRowIdx)
 }
@@ -428,4 +432,30 @@ func maxFloat64(a, b float64) float64 {
 		return a
 	}
 	return b
+}
+
+// stoppedBatchRows replaces the status rows of a batch the user stopped with
+// what it did and did not do.
+func stoppedBatchRows(t *taskModalState, width int, theme Theme) []string {
+	if t.phase != PhaseCancelled || t.done == nil || t.done.BatchCached == nil {
+		return nil
+	}
+	bc, ascii := t.done.BatchCached, theme.IsASCII()
+	list := func(label string, names []string) string {
+		v := "none"
+		if len(names) > 0 {
+			v = strings.Join(names, ", ")
+		}
+		return ClipRunes(SanitizeText(label+": "+v, ascii), width, ascii)
+	}
+	var done []string
+	for _, u := range bc.Upgraded {
+		done = append(done, u.Name)
+	}
+	return []string{
+		theme.Bold.Render(list("Upgraded", done)),
+		theme.YellowB.Render(list("State unknown", bc.Unknown)),
+		list("Not started", bc.NotStarted),
+		theme.Cyan.Render(ClipRunes("Check first: macup rollback --list", width, ascii)),
+	}
 }

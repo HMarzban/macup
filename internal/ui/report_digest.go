@@ -172,6 +172,7 @@ type RunDigest struct {
 	SkipCount int
 
 	Check *checkSummary // set for dry runs: what is waiting to be updated
+	Stop  *stopSummary  // set for live runs the user stopped
 }
 
 var preferredGroupOrder = []string{
@@ -207,6 +208,8 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 	if rec.DryRun {
 		check := buildCheckSummary(rec, rules)
 		d.Check = &check
+	} else if rec.Result == "interrupted" {
+		d.Stop = buildStopSummary(rec)
 	}
 
 	// Build unified prioritized AttentionItems queue and apply active Smart Rules via internal/triage.
@@ -307,7 +310,7 @@ func summarizeStepRecords(d *RunDigest, rec *state.RunRecord) (hSeen []string) {
 func computeRunVerdict(d *RunDigest, rec *state.RunRecord) {
 	switch {
 	case rec.Result == "interrupted":
-		d.VerdictStatus, d.VerdictPillText, d.VerdictText = state.StatusFail, "INTERRUPTED", "Interrupted"
+		d.VerdictStatus, d.VerdictPillText, d.VerdictText = state.StatusFail, "STOPPED", "Stopped"
 		if len(rec.InterruptedIn) > 0 {
 			d.VerdictText += " during " + strings.Join(rec.InterruptedIn, ", ")
 		}

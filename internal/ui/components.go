@@ -208,10 +208,16 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 	if rec.DryRun {
 		upSub = "no changes made"
 	}
+	if d.Stop != nil {
+		upSub = "stopped part way"
+		if d.TotalChanges == 0 && !d.Stop.untouched() {
+			upVal = theme.CyanBold.Render("unfinished")
+		}
+	}
 	if d.TotalChanges == 0 && d.Check != nil && d.Check.total > 0 {
 		upVal = theme.CyanBold.Render(fmt.Sprintf("%d available", d.Check.total))
 	}
-	if d.TotalChanges > 0 {
+	if d.TotalChanges > 0 && d.Stop == nil {
 		upSub = fmt.Sprintf("%s · %d current", pluralStr(len(d.Groups), "group", "groups"), len(d.AllCurrent))
 	} else if len(d.AllCurrent) > 0 {
 		upSub = fmt.Sprintf("%d tools verified current", len(d.AllCurrent))
@@ -635,7 +641,9 @@ func BuildWhatChangedLinesEx(rec *state.RunRecord, d RunDigest, innerW int, full
 	if ascii {
 		lw = 13
 	}
-	if d.TotalChanges == 0 && d.Check != nil {
+	if d.Stop != nil {
+		lines = append(lines, d.Stop.lines(innerW, theme)...)
+	} else if d.TotalChanges == 0 && d.Check != nil {
 		lines = append(lines, d.Check.lines(innerW, theme)...)
 	} else if d.TotalChanges == 0 {
 		lines = append(lines, theme.Dim.Render(emptyChangesText(rec.DryRun)))

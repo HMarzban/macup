@@ -231,8 +231,9 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 	greedyFlag := brewGreedyFlag(sc.Config.GreedyCasks)
 	tx := newBrewTxManager(sc, brew, cat)
 
-	for _, c := range toInstall {
+	for i, c := range toInstall {
 		if ctx.Err() != nil {
+			sc.RecordStopped(nil, brewNames(toInstall[i:]))
 			return
 		}
 		oldV, newV, _ := FormatBrewVersionBump(c.Installed, c.Current)
@@ -380,6 +381,8 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 				fixArgs = append(fixArgs, "--", c.Name)
 				sc.AddFix(fallbackStr(res.ErrorTriage.FixHint, "brew "+strings.Join(fixArgs, " ")))
 			}
+		default:
+			sc.RecordStopped([]string{c.Name}, nil) // stopped while brew was changing it
 		}
 	}
 }
