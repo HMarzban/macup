@@ -12,14 +12,15 @@ import (
 
 // updatedSince returns the installed version when the app has moved past what
 // the record's upgrade installed, so restoring the snapshot would lose that.
+// A damaged app has nothing to lose.
 func updatedSince(rec *state.RollbackRecord) (string, bool) {
 	app := filepath.Join(rec.AppDir, rec.AppName)
-	if rec.AppDir == "" || protectedUserPath(rec.AppDir) {
+	if rec.AppDir == "" || protectedUserPath(rec.AppDir) || !IsAppBundleIntact(app) {
 		return "", false
 	}
 	current, saved := bundleVersions(app), bundleVersions(filepath.Join(rec.BackupPath, rec.AppName))
 	if current == "" || current == rec.Installed || current == saved {
-		return "", false // missing, untouched or already the old one
+		return "", false // unreadable, untouched or already the old one
 	}
 	v := adoptVersions{cask: rec.NewVer}
 	if dict, ok := plist.ParseFile(filepath.Join(app, "Contents", "Info.plist"), "CFBundleShortVersionString", "CFBundleVersion"); ok {
