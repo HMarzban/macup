@@ -99,3 +99,27 @@ func TestSparkleSkipsBetaForeignAndTooNewItems(t *testing.T) {
 		t.Errorf("got %q %q, want the macOS enclosure", ver, dl)
 	}
 }
+
+// Sparkle's sparkle:version is the build number; it is compared with
+// CFBundleVersion, never with the marketing version.
+func TestSparkleComparesBuildNumbersWithCFBundleVersion(t *testing.T) {
+	buildOnly := `<enclosure url="https://updates.example.com/a.zip" sparkle:version="4022"/>`
+	for name, c := range map[string]struct {
+		build, item, latest string
+		outdated            bool
+	}{
+		"build-only feed, same build":   {"4022", buildOnly, "3.2", false},
+		"build-only feed, older build":  {"4021", buildOnly, "3.2 (4022)", true},
+		"rebuild of the same version":   {"4021", enclosure("3.2", "4022"), "3.2 (4022)", true},
+		"new marketing version":         {"4021", enclosure("3.3", "4100"), "3.3", true},
+		"installed is newer than feed":  {"4200", enclosure("3.3", "4100"), "3.2", false},
+		"no installed build to compare": {"", enclosure("3.3", "4100"), "3.3", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := auditApp(t, "Built", "3.2", c.build, map[string]string{testAppcastURL: appcast(c.item)})
+			if a.Outdated != c.outdated || a.Latest != c.latest {
+				t.Errorf("outdated = %v latest = %q, want %v %q", a.Outdated, a.Latest, c.outdated, c.latest)
+			}
+		})
+	}
+}

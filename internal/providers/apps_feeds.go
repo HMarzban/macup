@@ -28,6 +28,7 @@ type FeedCacheEntry struct {
 	ETag            string    `json:"etag,omitempty"`
 	LastModified    string    `json:"last_modified,omitempty"`
 	Latest          string    `json:"latest,omitempty"`
+	Build           string    `json:"build,omitempty"`
 	DownloadURL     string    `json:"download_url,omitempty"`
 	ReleaseNotesURL string    `json:"release_notes_url,omitempty"`
 	CheckedAt       time.Time `json:"checked_at"`
@@ -137,17 +138,27 @@ func feedCachePathForConfig(cfg *config.Config) string {
 	return filepath.Join(cfg.StateDir, "cache", "feeds.json")
 }
 
+// feedRelease is the newest usable release an update feed offers. Build is
+// Sparkle's sparkle:version, comparable with CFBundleVersion.
+type feedRelease struct {
+	Version, Build, DownloadURL, NotesURL string
+}
+
+func (e FeedCacheEntry) release() feedRelease {
+	return feedRelease{Version: e.Latest, Build: e.Build, DownloadURL: e.DownloadURL, NotesURL: e.ReleaseNotesURL}
+}
+
 func fetchCachedFeedMeta(
 	ctx context.Context,
 	feeds *runner.FeedClient,
 	fc *FeedCache,
 	rawURL string,
 	maxWireBytes, maxDecodedBytes int64,
-	parse func(body []byte) (latest, downloadURL, releaseNotesURL string),
-) (latest, downloadURL, releaseNotesURL string, ok bool) {
+	parse func(body []byte) feedRelease,
+) (feedRelease, bool) {
 	now := feeds.Now()
 	if e, fresh := fc.GetFresh(rawURL, now, feedCacheTTL); fresh {
-		return e.Latest, e.DownloadURL, e.ReleaseNotesURL, true
+		return e.release(), true
 	}
 
 	req := runner.BoundedGetRequest{
@@ -163,29 +174,30 @@ func fetchCachedFeedMeta(
 
 	resp, err := feeds.GetBounded(ctx, req)
 	if err != nil {
-		return "", "", "", false
+		return feedRelease{}, false
 	}
 	if resp.NotModified && hasPrev && prev.Latest != "" {
 		prev.CheckedAt = now
 		fc.Put(rawURL, prev)
-		return prev.Latest, prev.DownloadURL, prev.ReleaseNotesURL, true
+		return prev.release(), true
 	}
 	if len(resp.Body) == 0 {
-		return "", "", "", false
+		return feedRelease{}, false
 	}
-	ver, dl, notesURL := parse(resp.Body)
-	if ver == "" {
-		return "", "", "", false
+	rel := parse(resp.Body)
+	if rel.Version == "" {
+		return feedRelease{}, false
 	}
 	fc.Put(rawURL, FeedCacheEntry{
 		ETag:            resp.ETag,
 		LastModified:    resp.LastModified,
-		Latest:          ver,
-		DownloadURL:     dl,
-		ReleaseNotesURL: notesURL,
+		Latest:          rel.Version,
+		Build:           rel.Build,
+		DownloadURL:     rel.DownloadURL,
+		ReleaseNotesURL: rel.NotesURL,
 		CheckedAt:       now,
 	})
-	return ver, dl, notesURL, true
+	return rel, true
 }
 
 func isPrereleaseVersion(v string) bool {
@@ -317,14 +329,14 @@ func fetchElectronLatest(
 			fileName = eu.Channel + "-mac.yml"
 		}
 		ymlURL := strings.TrimRight(parsedBase.String(), "/") + "/" + fileName
-		ver, dl, _, ok := fetchCachedFeedMeta(ctx, feeds, fc, ymlURL, 256*1024, 256*1024, func(body []byte) (string, string, string) {
+		rel, ok := fetchCachedFeedMeta(ctx, feeds, fc, ymlURL, 256*1024, 256*1024, func(body []byte) feedRelease {
 			v := ParseElectronLatestMacYML(string(body))
 			if v == "" || (!allowPrerelease && isPrereleaseVersion(v)) {
-				return "", "", ""
+				return feedRelease{}
 			}
-			return v, ymlURL, ""
+			return feedRelease{Version: v, DownloadURL: ymlURL}
 		})
-		return ver, dl, ok
+		return rel.Version, rel.DownloadURL, ok
 	}
 	return "", "", false
 }
@@ -588,7 +600,17 @@ func ParseSparkleFeedDetails(xmlData []byte, macosVer string) (version, download
 	return version, downloadURL
 }
 
-func parseSparkleFeedMeta(xmlData []byte, macosVer string) (version, downloadURL, releaseNotesURL string) {
+// newerThan orders releases the way Sparkle does: by build number when both
+// have one.
+func (r feedRelease) newerThan(o feedRelease) bool {
+	if r.Build != "" && o.Build != "" {
+		return CompareSemver(r.Build, o.Build) > 0
+	}
+	return CompareSemver(r.Version, o.Version) > 0
+}
+
+func parseSparkleRelease(xmlData []byte, macosVer string) feedRelease {
+	var best feedRelease
 	for _, item := range parseSparkleItemsBounded(xmlData) {
 		if item.Channel != "" || item.ForeignOnly || !item.runsOn(macosVer) {
 			continue
@@ -597,25 +619,45 @@ func parseSparkleFeedMeta(xmlData []byte, macosVer string) (version, downloadURL
 		if v == "" || isPrereleaseVersion(v) {
 			continue
 		}
-		if version == "" || CompareSemver(version, v) < 0 {
-			version = v
-			downloadURL = ""
-			if safeDL, ok := state.ValidatePublicHTTPSURL(item.EnclosureURL); ok {
-				downloadURL = safeDL
-			}
-			releaseNotesURL = ""
-			if cand := pickPreferredSparkleText(item.NotesLinks); cand != "" {
-				if safeNotes, ok := state.ValidatePublicHTTPSURL(cand); ok {
-					releaseNotesURL = safeNotes
-				}
+		rel := feedRelease{Version: v, Build: strings.TrimSpace(fallbackStr(item.EnclosureVersion, item.Version))}
+		if best.Version != "" && !rel.newerThan(best) {
+			continue
+		}
+		if safeDL, ok := state.ValidatePublicHTTPSURL(item.EnclosureURL); ok {
+			rel.DownloadURL = safeDL
+		}
+		if cand := pickPreferredSparkleText(item.NotesLinks); cand != "" {
+			if safeNotes, ok := state.ValidatePublicHTTPSURL(cand); ok {
+				rel.NotesURL = safeNotes
 			}
 		}
+		best = rel
 	}
-	return version, downloadURL, releaseNotesURL
+	return best
 }
 
-func fetchSparkleLatestCached(ctx context.Context, feeds *runner.FeedClient, fc *FeedCache, feedURL, macosVer string) (string, string, string, bool) {
-	return fetchCachedFeedMeta(ctx, feeds, fc, feedURL, 2*1024*1024, 4*1024*1024, func(body []byte) (string, string, string) {
-		return parseSparkleFeedMeta(body, macosVer)
+func parseSparkleFeedMeta(xmlData []byte, macosVer string) (version, downloadURL, releaseNotesURL string) {
+	rel := parseSparkleRelease(xmlData, macosVer)
+	return rel.Version, rel.DownloadURL, rel.NotesURL
+}
+
+func fetchSparkleLatestCached(ctx context.Context, feeds *runner.FeedClient, fc *FeedCache, feedURL, macosVer string) (feedRelease, bool) {
+	return fetchCachedFeedMeta(ctx, feeds, fc, feedURL, 2*1024*1024, 4*1024*1024, func(body []byte) feedRelease {
+		return parseSparkleRelease(body, macosVer)
 	})
+}
+
+// sparkleUpdate compares an installed app with a release as Sparkle would and
+// returns the version to show.
+func sparkleUpdate(installed, installedBuild string, rel feedRelease) (latest string, outdated bool) {
+	if rel.Build == "" || installedBuild == "" {
+		return rel.Version, CompareSemver(installed, rel.Version) < 0
+	}
+	if CompareSemver(installedBuild, rel.Build) >= 0 {
+		return installed, false
+	}
+	if rel.Version == rel.Build || CompareSemver(rel.Version, installed) == 0 {
+		return fmt.Sprintf("%s (%s)", installed, rel.Build), true
+	}
+	return rel.Version, true
 }

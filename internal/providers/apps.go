@@ -264,12 +264,11 @@ func populateUnmanagedAppLatest(
 		// Tier 1: Sparkle appcast (HTTPS-only SSRF-guarded, ETag cached + minimumSystemVersion).
 		if checkSparkle && meta.SUFeedURL != "" {
 			if parsedFeed, err := state.ValidateExternalURL(meta.SUFeedURL, false); err == nil {
-				if latest, dlURL, notesURL, ok := fetchSparkleLatestCached(ctx, feeds, feedCache, parsedFeed.String(), macosVer); ok && latest != "" {
-					u.Latest = latest
-					u.DownloadURL = dlURL
-					u.ReleaseNotesURL = notesURL
+				if rel, ok := fetchSparkleLatestCached(ctx, feeds, feedCache, parsedFeed.String(), macosVer); ok {
+					u.Latest, u.Outdated = sparkleUpdate(u.Version, meta.BuildVersion, rel)
+					u.DownloadURL = rel.DownloadURL
+					u.ReleaseNotesURL = rel.NotesURL
 					u.UpdateSource = "sparkle"
-					u.Outdated = CompareSemver(u.Version, latest) < 0
 					return
 				}
 			}
