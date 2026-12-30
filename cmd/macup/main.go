@@ -339,6 +339,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		defer close(engDone)
 		defer close(readyCh)
 		if !fl.dryRun {
+			defer keepAwake()()
 			runPreHooks(runCtx, cfg, execRunner, host)
 		}
 		plan, _ := store.LoadPlan()

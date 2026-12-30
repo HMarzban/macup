@@ -447,6 +447,7 @@ func startReportTask(base execActionBase, allSteps []*engine.Step, theme ui.Them
 			}
 			defer cleanupAll()
 			defer cancel()
+			defer keepAwake()()
 
 			pump := newTaskEventPump(eventsCh, theme.IsASCII())
 			var outcome *ui.TaskOutcome

@@ -601,6 +601,7 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 		}
 
 		if !req.DryRun {
+			defer keepAwake()()
 			runPreHooks(runCtx, runCfg, h.execRunner, h.opts.Host)
 		}
 		plan, _ := runStore.LoadPlan()
