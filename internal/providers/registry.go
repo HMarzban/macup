@@ -218,12 +218,17 @@ func BuildStepsForMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 	seenIDs["final-check"] = true
 
 	// Declarative custom steps from ~/.config/macup/config.toml (fail-closed: AutonomyInteractiveOnly).
+	var knownIDs map[string]bool
+	if len(cfg.CustomSteps) > 0 {
+		knownIDs = knownStepIDs(cfg, catalog, brew)
+	}
 	for _, cs := range cfg.CustomSteps {
 		if cs.ID == "" || cs.UpdateCmd == "" || seenIDs[cs.ID] {
 			continue
 		}
 		seenIDs[cs.ID] = true
 		st := buildCustomStep(cs)
+		checkCustomDeps(st, knownIDs)
 		disabled := cfg.IsStepDisabled(cs.ID)
 		detected := false
 		if !disabled && !safeMode {
