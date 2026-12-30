@@ -724,6 +724,7 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 	lines := []string{
 		theme.Dim.Render("JSON      ") + theme.Cyan.Render(ui.SanitizeText(state.ShortPath(store.SnapshotPath()), ascii)),
 		theme.Dim.Render("Brewfile  ") + theme.Cyan.Render(ui.SanitizeText(state.ShortPath(store.BrewfilePath()), ascii)),
+		theme.Dim.Render("Restore   brew bundle installs the latest versions, not the ones recorded here"),
 		theme.Dim.Render("Archive   ") + fmt.Sprintf("%d timestamped snapshots (compare: macup snapshot diff)", len(store.ListSnapshotFiles())),
 		theme.Dim.Render("Summary   ") + ui.SanitizeText(fmt.Sprintf("%d formulae · %d casks · %d MAS apps · %d unmanaged apps · %d Go tools",
 			len(snap.BrewFormulae), len(snap.BrewCasks), len(snap.MASApps), len(snap.UnmanagedApps), len(snap.GoBinaries)), ascii),

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -29,5 +30,19 @@ func TestSnapshotSaysWhatTheBrewfileLeavesOut(t *testing.T) {
 	}
 	if err != nil || len(snap.BrewfileLeftOut) != 1 || snap.BrewfileLeftOut[0] != "owner/tap/tool" {
 		t.Fatalf("snapshot = %+v, %v", snap, err)
+	}
+}
+
+func TestSnapshotSaysARestoreInstallsTheLatestVersions(t *testing.T) {
+	tmp, cfg, store := rollbackFixture(t)
+	t.Setenv("PATH", filepath.Join(tmp, "bin")+":/usr/bin:/bin")
+	brew := &providers.BrewEnv{Bin: untrustedTapBrew(t, tmp), Prefix: tmp}
+
+	_, out := captureStdout(t, func() int {
+		return cmdSnapshot(context.Background(), cfg, store, brew, &launchctlFake{}, cliFlags{subcmd: "snapshot", plain: true})
+	})
+
+	if !strings.Contains(out, "installs the latest versions, not the ones recorded here") {
+		t.Fatalf("output:\n%s", out)
 	}
 }
