@@ -204,7 +204,12 @@ func uvStep() *engine.Step {
 				sc.SetHeadline(fmt.Sprintf("%d uv tools installed", countNonIndented(res.Output)))
 				return
 			}
-			res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: "uv", Args: []string{"tool", "upgrade", "--all"}, Timeout: 300 * time.Second})
+			args := uvUpgradeArgs(ctx, sc)
+			if args == nil {
+				sc.SetHeadline("upgrades held")
+				return
+			}
+			res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: "uv", Args: args, Timeout: 300 * time.Second})
 			if res.ExitCode != 0 {
 				sc.Warn("uv tool upgrade --all failed: " + firstErrorLine(res.Output, res.ExitCode))
 				sc.AddFix("uv tool upgrade --all")
@@ -313,12 +318,19 @@ func pipxStep() *engine.Step {
 				sc.SetHeadline(fmt.Sprintf("%d installed (dry-run)", len(before)))
 				return
 			}
-			res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: "pipx", Args: []string{"upgrade-all"}, Timeout: 300 * time.Second})
-			if res.ExitCode != 0 {
-				sc.Warn("pipx upgrade-all failed: " + firstErrorLine(res.Output, res.ExitCode))
-				sc.AddFix("pipx upgrade-all")
-				sc.SetHeadline("upgrade failed")
+			cmds := pipxUpgradeCommands(ctx, sc)
+			if len(cmds) == 0 {
+				sc.SetHeadline("upgrades held")
 				return
+			}
+			for _, args := range cmds {
+				res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: "pipx", Args: args, Timeout: 300 * time.Second})
+				if res.ExitCode != 0 {
+					sc.Warn("pipx " + strings.Join(args, " ") + " failed: " + firstErrorLine(res.Output, res.ExitCode))
+					sc.AddFix("pipx " + strings.Join(args, " "))
+					sc.SetHeadline("upgrade failed")
+					return
+				}
 			}
 			after := pipxVersions(ctx, sc.Runner)
 			var updated []string

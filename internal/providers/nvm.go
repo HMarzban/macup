@@ -229,6 +229,15 @@ func updateNVMNpm(ctx context.Context, sc *engine.StepContext, nvmNetCmd func(st
 		sc.AddCurrent("npm (nvm)", localNPM)
 		return " · npm " + localNPM
 	}
+	if holdsMajors(sc) && (localNPM == "" || !npmOK) {
+		noteUncheckedMajors(sc, "nvm npm", "nvm use "+target+" && nvm install-latest-npm")
+		return ""
+	}
+	if holdsMajors(sc) && crossesMajor(localNPM, latestNPM) {
+		noteHeldMajors(sc, "npm", "nvm use "+target+" && nvm install-latest-npm", []string{localNPM + " -> " + latestNPM})
+		sc.AddCurrent("npm (nvm)", localNPM)
+		return " · npm " + localNPM
+	}
 	// Prepend target nvm Node bin dir to PATH so Homebrew's /opt/homebrew/bin/npm
 	// never shadows nvm's own npm during `nvm install-latest-npm`!
 	const npmScript = `nvm use "$3" >/dev/null && export PATH="$NVM_DIR/versions/node/$3/bin:$PATH" && hash -r && npm0=$(npm -v 2>/dev/null) && echo "MACUP_NPM0=$npm0" && nvm install-latest-npm && npm1=$(npm -v 2>/dev/null) && echo "MACUP_NPM1=$npm1"`

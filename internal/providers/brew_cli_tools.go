@@ -86,6 +86,12 @@ func brewNPMStep(brew *BrewEnv) *engine.Step {
 				sc.SetHeadline(fmt.Sprintf("%s -> %s (dry-run)", cur, latest))
 				return
 			}
+			if holdsMajors(sc) && crossesMajor(cur, latest) {
+				noteHeldMajors(sc, "npm", brew.NPM+" install -g npm@latest", []string{cur + " -> " + latest})
+				sc.AddCurrent("npm (brew)", cur)
+				sc.SetHeadline(cur + " (major held)")
+				return
+			}
 			res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: brew.NPM, Args: []string{"install", "-g", "npm@latest"}, Timeout: 120 * time.Second})
 			after := npmVersion(sc.Runner.Run(ctx, versionCmd))
 			if after == "" {
