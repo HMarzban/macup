@@ -291,6 +291,9 @@ func brewUpdateStep(brew *BrewEnv) *engine.Step {
 		Lane:      state.LaneBrew,
 		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
+			if dir, owner := UnwritableBrewDir(brew); dir != "" {
+				sc.Warn(fmt.Sprintf("%s is owned by %s, so packages cannot be upgraded from this account", state.ShortPath(dir), owner))
+			}
 			// Capture supabase CLI version before upgrades for accurate diff if needed.
 			if _, err := sc.Runner.LookPath("supabase"); err == nil {
 				sbRes := sc.Runner.Run(ctx, runner.CmdSpec{Name: "supabase", Args: []string{"--version"}, Timeout: 5 * time.Second})

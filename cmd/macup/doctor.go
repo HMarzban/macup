@@ -724,6 +724,13 @@ func doctorBrewCheck(ctx context.Context, cfg *config.Config, brew *providers.Br
 	if brew.IsWorkbrew {
 		prefixNote = fmt.Sprintf("Workbrew (%s -> %s)", brew.Bin, brew.Prefix)
 	}
+	if dir, owner := providers.UnwritableBrewDir(brew); dir != "" {
+		return ui.DoctorCheck{
+			Name:   "Homebrew & Caskroom",
+			Status: state.StatusWarn,
+			Detail: fmt.Sprintf("%s is owned by %s, so packages cannot be upgraded from this account", state.ShortPath(dir), owner),
+		}
+	}
 	if formulae, casks := providers.UntrustedInstalled(ctx, r, brew); len(formulae)+len(casks) > 0 {
 		var fixes []string
 		if len(formulae) > 0 {
