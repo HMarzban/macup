@@ -182,6 +182,11 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 		cmd.Stdin = nil // os/exec connects to /dev/null
 	}
 
+	// brew can outlive a killed macup; it keeps the run lock until it is done.
+	if filepath.Base(cmdPath) == "brew" {
+		cmd.ExtraFiles = state.HeldLockFiles()
+	}
+
 	// Put child in its own process group unless attaching interactively to TTY.
 	if !spec.AttachTTY {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
