@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -188,6 +189,10 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 			_, _ = fmt.Fprintf(logW, "[%s] macup daemon: cannot save daemon-state.json\n", nowFn().Format(time.RFC3339))
 		}
 		return res
+	}
+
+	if flushHeldNotice(ctx, deps, cfg, ds, rules, prevPending, now) {
+		res.Notified = true
 	}
 
 	// Ultra-fast (~5ms, 0-subprocess) no-op fast-tick exit when nothing is due and no casks are staged.
@@ -498,6 +503,12 @@ func (te *tickExec) mergeScan(prev, fresh *state.PendingStatus, rec *state.RunRe
 	return triage.Merge(prev, fresh, opts)
 }
 
+func (te *tickExec) hold(rolledBack, failures []string) {
+	if err := holdNotice(te.deps.Store, te.now, rolledBack, failures); err != nil {
+		_, _ = fmt.Fprintln(te.logW, "macup daemon: cannot keep this alert for later")
+	}
+}
+
 // Phases 3 & 4: weekly idle hygiene + scan-tick expired rollback pruning, then unified
 // pending.json sync, backoff reset, and zero-spam Notification Center dispatch.
 func (te *tickExec) runTickHygieneAndNotify(ctx context.Context, pending *state.PendingStatus, stagedApplied []state.Change, rolledBackAll, failuresAll []string, interrupted bool) {
@@ -543,6 +554,9 @@ func (te *tickExec) runTickHygieneAndNotify(ctx context.Context, pending *state.
 		}
 	}
 	if ctx.Err() != nil || te.res.SkippedReason != "" {
+		if len(rolledBackAll) > 0 {
+			te.hold(rolledBackAll, failuresAll)
+		}
 		return
 	}
 	actionable, _ := ActionableFromProjection(proj)
@@ -560,26 +574,38 @@ func (te *tickExec) runTickHygieneAndNotify(ctx context.Context, pending *state.
 		Failures:         failuresAll,
 	})
 	if !nd.Send {
+		critical := slices.ContainsFunc(actionable, func(it ActionableItem) bool { return it.Critical })
+		if nd.Reason == quietHoursReason && (critical || len(rolledBackAll) > 0 || len(failuresAll) > 0) {
+			te.hold(rolledBackAll, failuresAll)
+		}
 		return
 	}
-	sendFn := te.deps.SendNotify
+	if sendTickNotification(ctx, te.deps, te.ds, nd, notifyAt) {
+		te.res.Notified = true
+	}
+}
+
+// sendTickNotification delivers one alert and remembers it, so it is not repeated.
+func sendTickNotification(ctx context.Context, deps TickDeps, ds *state.DaemonState, nd NotifyDecision, at time.Time) bool {
+	sendFn := deps.SendNotify
 	if sendFn == nil {
 		sendFn = SendRichNotification
 	}
 	nctx, ncancel := context.WithTimeout(ctx, 25*time.Second)
-	usedApp, serr := sendFn(nctx, te.deps.Runner, Notification{
+	defer ncancel()
+	usedApp, serr := sendFn(nctx, deps.Runner, Notification{
 		Title:    nd.Title,
 		Subtitle: nd.Subtitle,
 		Body:     nd.Body,
 		DeepLink: nd.DeepLink,
-	}, te.deps.Notifier)
-	ncancel()
+	}, deps.Notifier)
 	// A sent banner must stay deduplicated even if saving its destination failed.
-	if usedApp || serr == nil {
-		te.ds.LastNotifyHash = nd.Hash
-		te.ds.LastNotifyAt = notifyAt
-		te.res.Notified = true
+	if !usedApp && serr != nil {
+		return false
 	}
+	ds.LastNotifyHash = nd.Hash
+	ds.LastNotifyAt = at
+	return true
 }
 
 func recordTickNetworkAbort(logW io.Writer, ds *state.DaemonState, now time.Time, nowFn func() time.Time, phase string, captive bool) {
