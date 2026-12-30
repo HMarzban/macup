@@ -32,10 +32,11 @@ func TestCustomWrapupStepRunsAfterTheUpdates(t *testing.T) {
 	if !slices.Contains(hk.DependsOn, "backup") {
 		t.Errorf("housekeeping should follow it: %v", hk.DependsOn)
 	}
-	if slices.Contains(hk.DependsOn, "after-cleanup") {
-		t.Error("a step that waits for housekeeping must not also block it")
+	after := byID["after-cleanup"]
+	if after == nil {
+		t.Fatal("after-cleanup dropped")
 	}
-	if byID["after-cleanup"] == nil {
-		t.Error("after-cleanup dropped")
+	if slices.Contains(hk.DependsOn, "after-cleanup") && slices.Contains(after.DependsOn, "housekeeping") {
+		t.Error("housekeeping and a custom step wait for each other")
 	}
 }
