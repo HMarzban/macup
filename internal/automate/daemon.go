@@ -306,7 +306,7 @@ func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.D
 	if len(warning) > 0 {
 		warn = warning[0]
 	}
-	if p == nil || (p.CheckedAt.IsZero() && warn == "") {
+	if p == nil || (p.CheckedAt.IsZero() && warn == "" && len(p.Alerts) == 0) {
 		return "", ""
 	}
 	items, _ := FilterUnsnoozedActionable(p, rules, now)
@@ -315,11 +315,14 @@ func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.D
 		rolledBack = []string{p.LastRollbackNote}
 	}
 	autoN := len(p.AutoAppliedRecent)
-	if len(items) == 0 && autoN == 0 && len(rolledBack) == 0 && warn == "" {
+	if len(items) == 0 && autoN == 0 && len(rolledBack) == 0 && warn == "" && len(p.Alerts) == 0 {
 		return "", ""
 	}
 
 	hash = FingerprintActionable(items, rolledBack, nil)
+	for _, a := range p.Alerts {
+		hash += "|" + a.Line()
+	}
 	if autoN > 0 {
 		hash += fmt.Sprintf("|auto:%d|%d", autoN, p.LastAutonomousAt.Unix())
 	}
@@ -337,6 +340,12 @@ func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.D
 	}
 	var parts []string
 	var long []int // free-text parts, shortened first when the line is too long
+	command := "run macup"
+	if len(p.Alerts) > 0 {
+		// The repair command is the line's point; the longer explanation is in status.
+		parts = append(parts, p.Alerts[0].Name+" needs attention")
+		command = "run " + p.Alerts[0].Fix
+	}
 	if len(rolledBack) > 0 {
 		long = append(long, len(parts))
 		parts = append(parts, "rollback: "+p.LastRollbackNote)
@@ -354,7 +363,6 @@ func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.D
 			parts = append(parts, fmt.Sprintf("%d need your call", len(items)))
 		}
 	}
-	command := "run macup"
 	if warn != "" {
 		if len(parts) == 0 {
 			command = "run macup check"

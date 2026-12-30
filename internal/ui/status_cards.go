@@ -104,15 +104,26 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 		meta += " · " + HumanAge(now.Sub(p.CheckedAt)) + " ago"
 	}
 
+	attention, broken := alertLines(p.Alerts, theme, iw)
 	if p.CheckedAt.IsZero() && !p.HasAutonomousActivity() {
+		bdr, col := theme.Border, theme.BorderFg
+		if len(attention) > 0 {
+			lines = append(append(lines, attention...), RenderHairline(theme, iw))
+			bdr, col = theme.BorderWarn, theme.BorderWarnC
+			if broken {
+				bdr, col = theme.BorderDanger, theme.BorderDangC
+			}
+		}
 		lines = append(lines,
 			theme.Dim.Render("No update check cached yet."),
 			"",
 			theme.Dim.Render("Check now          ")+theme.Cyan.Render("macup check"),
 			theme.Dim.Render("Enable Autopilot   ")+theme.Cyan.Render("macup autopilot"),
 		)
-		return RenderTitledCard(IconPrefix(ic.KPIUpdates, "macup status"), meta, lines, w, 0, theme.Border, theme.BorderFg, theme)
+		return RenderTitledCard(IconPrefix(ic.KPIUpdates, "macup status"), meta, lines, w, 0, bdr, col, theme)
 	}
+
+	lines = append(lines, attention...)
 
 	// Optional active guard pause line
 	if in.AgentPaused {
@@ -232,7 +243,7 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 		if snoozedN > 0 {
 			lines = append(lines, "  "+theme.Subtle.Render(SanitizeText(fmt.Sprintf("· %d snoozed", snoozedN), ascii)))
 		}
-	} else if !refresh {
+	} else if !refresh && len(p.Alerts) == 0 {
 		if len(lines) > 0 {
 			lines = append(lines, RenderHairline(theme, iw))
 		}
@@ -255,14 +266,36 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 	lines = append(lines, foot)
 
 	bdr, col := theme.Border, theme.BorderFg
-	if macosKEV > 0 || secHigh > 0 {
+	if broken || macosKEV > 0 || secHigh > 0 {
 		bdr, col = theme.BorderDanger, theme.BorderDangC
-	} else if refresh || p.LastRollbackNote != "" || bd.Total > 0 {
+	} else if refresh || p.LastRollbackNote != "" || bd.Total > 0 || len(p.Alerts) > 0 {
 		bdr, col = theme.BorderWarn, theme.BorderWarnC
 	} else if !p.CheckedAt.IsZero() {
 		bdr, col = theme.BorderOK, theme.BorderOKC
 	}
 	return RenderTitledCard(IconPrefix(ic.KPIUpdates, "macup status"), meta, lines, w, 0, bdr, col, theme)
+}
+
+// alertLines is the card section for what needs repair now; broken reports
+// whether any of it is damage rather than a reminder. The command gets its own
+// line so that it is never cut off.
+func alertLines(alerts []state.Alert, theme Theme, iw int) (lines []string, broken bool) {
+	if len(alerts) == 0 {
+		return nil, false
+	}
+	ascii := theme.IsASCII()
+	lines = append(lines, theme.LaneHdr.Render(IconPrefix(theme.Icons.TabAttention, "NEEDS ATTENTION")))
+	for _, a := range alerts {
+		sty := theme.Yellow
+		if a.Critical {
+			sty, broken = theme.RedBold, true
+		}
+		lines = append(lines, "  "+sty.Render(ClipRunes(SanitizeText(a.Name+": "+a.Message, ascii), maxInt(16, iw-2), ascii)))
+		if a.Fix != "" {
+			lines = append(lines, "    "+theme.Dim.Render("run  ")+theme.Cyan.Render(SanitizeText(a.Fix, ascii)))
+		}
+	}
+	return lines, broken
 }
 
 // RenderRollbackCard renders a static Bento table of reversible snapshots & quarantines

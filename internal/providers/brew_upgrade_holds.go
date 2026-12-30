@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/state"
 )
@@ -97,9 +98,19 @@ func reconcileBrew(ctx context.Context, sc *engine.StepContext, brew *BrewEnv) {
 		if r.Problem {
 			sc.AddFailedPackage(state.FailedPackage{Kind: r.Kind, Name: r.Name, OldVer: r.OldVer, NewVer: r.NewVer, Reason: r.Message})
 			sc.Warn(r.Message)
+			sc.AddFix(r.Fix)
 		} else {
 			sc.Note(r.Message)
 		}
+	}
+}
+
+// reportUnsettledCasks is what a check says about apps an earlier upgrade left
+// damaged or unverified. A check holds the run lock, so every record is a leftover.
+func reportUnsettledCasks(sc *engine.StepContext, brew *BrewEnv) {
+	for _, a := range automate.UnsettledCasks(sc.Store, brew.Prefix, false) {
+		sc.Warn(a.Name + ": " + a.Message + "; run: " + a.Fix)
+		sc.AddFix(a.Fix)
 	}
 }
 

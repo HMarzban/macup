@@ -37,6 +37,7 @@ func menuStatus(cfg *config.Config, store *state.Store, now time.Time) (menuSnap
 	if err != nil {
 		return menuSnapshot{}, err
 	}
+	p.Alerts = currentAlerts(cfg, store)
 	high, kev, _, _, _, _ := proj.SecurityCounts()
 	n := len(proj.Actionable())
 	refresh := proj.Incomplete || cfg.Team.CheckAgeReason(p.CheckedAt, now) != ""
@@ -45,10 +46,13 @@ func menuStatus(cfg *config.Config, store *state.Store, now time.Time) (menuSnap
 		Mode:          cfg.Team.EffectiveMode(cfg.Schedule.Mode),
 		Security:      high + kev,
 		Snoozed:       len(proj.Snoozed()),
-		Badge:         proj.PromptBadge(p.LastRollbackNote, false),
+		Badge:         proj.PromptBadge(promptNote(p), false),
 		Headline:      fmt.Sprintf("%d pending", n),
 	}
+	broken, isBroken := criticalAlert(p.Alerts)
 	switch {
+	case isBroken:
+		view.Headline = broken.Line()
 	case p.LastRollbackNote != "":
 		view.Headline = "Automatic rollback recorded"
 	case p.CheckedAt.IsZero():

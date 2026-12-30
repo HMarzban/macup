@@ -90,6 +90,7 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 		}
 		return 1
 	}
+	p.Alerts = currentAlerts(cfg, store)
 	mode := cfg.Team.EffectiveMode(cfg.Schedule.Mode)
 	if p.Mode == "" {
 		p.Mode = mode
@@ -103,7 +104,7 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 
 	// Ambient shell prompt badge: ↑N / ↑N! (^N / ^N! in --plain), excluding snoozed items.
 	if fl.prompt {
-		return printStatusPrompt(proj, p.LastRollbackNote, fl.plain)
+		return printStatusPrompt(proj, promptNote(p), fl.plain)
 	}
 
 	ds, err := store.LoadDaemonState()
@@ -133,6 +134,15 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	default:
 		return printStatusCard(cfg, fl, &snap)
 	}
+}
+
+// promptNote is what turns the prompt badge into a warning: a rollback, or
+// something broken.
+func promptNote(p *state.PendingStatus) string {
+	if a, ok := criticalAlert(p.Alerts); ok && p.LastRollbackNote == "" {
+		return a.Line()
+	}
+	return p.LastRollbackNote
 }
 
 func printStatusPrompt(proj *triage.Projection, lastRollbackNote string, plain bool) int {
@@ -176,16 +186,25 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 	if s.p.LastRollbackNote != "" {
 		criticalCount++
 	}
+	alerts := s.p.Alerts
+	if alerts == nil {
+		alerts = []state.Alert{}
+	}
+	for _, a := range alerts {
+		if a.Critical {
+			criticalCount++
+		}
+	}
 	severity := "ok"
 	switch {
 	case criticalCount > 0:
 		severity = "critical"
-	case len(s.unsnoozed) > 0 || s.refresh:
+	case len(s.unsnoozed) > 0 || s.refresh || len(alerts) > 0:
 		severity = "warn"
 	case s.p.HasAutonomousActivity():
 		severity = "info"
 	}
-	badge := s.proj.PromptBadge(s.p.LastRollbackNote, plain)
+	badge := s.proj.PromptBadge(promptNote(s.p), plain)
 	headline := "Up to date"
 	updWord := "updates"
 	if len(s.unsnoozed) == 1 {
@@ -214,6 +233,12 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 	if s.proj.SecurityUnverified() {
 		headline += " (security check failed)"
 	}
+	// Something broken outranks what is waiting to be updated.
+	if a, ok := criticalAlert(alerts); ok {
+		headline = a.Line()
+	} else if len(alerts) > 0 && len(s.unsnoozed) == 0 {
+		headline = alerts[0].Line()
+	}
 	coverage := s.proj.CoverageNotes()
 	if coverage == nil {
 		coverage = []string{}
@@ -233,6 +258,7 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 		"age_warning":     s.ageReason,
 		"next_run":        s.nextRun,
 		"rollback_note":   s.p.LastRollbackNote,
+		"alerts":          alerts,
 		"counts": map[string]int{
 			"formulae":      s.bd.Formulae,
 			"casks":         s.bd.Casks,
@@ -262,6 +288,13 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 
 func printStatusMarkdown(s *statusSnapshot) int {
 	fmt.Printf("# macup status (%d pending)\n\n", len(s.unsnoozed))
+	if len(s.p.Alerts) > 0 {
+		fmt.Println("## Needs Attention")
+		for _, a := range s.p.Alerts {
+			fmt.Printf("- %s\n", ui.EscapeMarkdown(a.Line()))
+		}
+		fmt.Println()
+	}
 	if s.p.CheckedAt.IsZero() && !s.p.HasAutonomousActivity() {
 		if s.agentWarning != "" {
 			fmt.Printf("Warning: %s\n\n", ui.EscapeMarkdown(s.agentWarning))
@@ -306,7 +339,7 @@ func printStatusMarkdown(s *statusSnapshot) int {
 	}
 	fmt.Println("\n## Needs Your Call")
 	if len(s.unsnoozed) == 0 {
-		if !s.refresh {
+		if !s.refresh && len(s.p.Alerts) == 0 {
 			fmt.Println("- Up to date (0 unsnoozed actions pending)")
 		} else {
 			fmt.Println("- No pending actions in the cached results.")

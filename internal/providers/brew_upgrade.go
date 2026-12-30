@@ -52,7 +52,9 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			// Only brew-update publishes the outdated list ahead of this step.
 			refreshed := sc.Shared.OutdatedPublished()
-			if !sc.DryRun {
+			if sc.DryRun {
+				reportUnsettledCasks(sc, brew)
+			} else {
 				reconcileBrew(ctx, sc, brew)
 				defer pruneExpiredRollbacks(sc)
 			}
