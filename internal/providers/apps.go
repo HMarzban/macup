@@ -87,6 +87,9 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 	return scanUnmanagedAppsWithFeeds(ctx, r, cfg, brew, checkSparkle, nil)
 }
 
+// appNeedsAdmin reports a bundle only root can change.
+var appNeedsAdmin = automate.IsMDMOrRootOwnedApp
+
 func scanUnmanagedAppsWithFeeds(ctx context.Context, r runner.Runner, cfg *config.Config, brew *BrewEnv, checkSparkle bool, feeds *runner.FeedClient) []state.UnmanagedApp {
 	readOnlyCache := feeds != nil && feeds.ReadOnly()
 	dirs := []string{"/Applications"}
@@ -178,7 +181,7 @@ func scanUnmanagedAppsWithFeeds(ctx context.Context, r runner.Runner, cfg *confi
 
 			caskToken := caskIdx.match(base, meta.BundleID)
 
-			isMDM := automate.IsMDMOrRootOwnedApp(p)
+			needsAdmin := appNeedsAdmin(p)
 			rosettaOnly := runtime.GOARCH == "arm64" && IsAppBundleRosettaOnly(p)
 			arm64Avail := false
 			if rosettaOnly && caskToken != "" && cat != nil {
@@ -195,17 +198,15 @@ func scanUnmanagedAppsWithFeeds(ctx context.Context, r runner.Runner, cfg *confi
 				HasSparkle:         hasSparkle,
 				FeedURL:            meta.SUFeedURL,
 				HomebrewCask:       caskToken,
-				MDMManaged:         isMDM,
+				NeedsAdmin:         needsAdmin,
 				RosettaOnly:        rosettaOnly,
 				ARM64CaskAvailable: arm64Avail,
 			}
 
-			// Guard corporate MDM/root-owned apps, DRM-bound Setapp bundles, and verified JetBrains
-			// Toolbox installs BEFORE Tiers 1-3 so they are never hijacked for Homebrew adoption.
+			// Guard DRM-bound Setapp bundles and verified JetBrains Toolbox installs
+			// BEFORE Tiers 1-3 so they are never hijacked for Homebrew adoption.
 			var guardedSource string
 			switch {
-			case isMDM:
-				guardedSource = "mdm"
 			case isSetappApp(p, meta.BundleID):
 				guardedSource = "setapp"
 			case isJetBrainsToolboxApp(p, meta.BundleID, home, toolboxInstalled):
@@ -222,6 +223,11 @@ func scanUnmanagedAppsWithFeeds(ctx context.Context, r runner.Runner, cfg *confi
 			}
 
 			populateUnmanagedAppLatest(ctx, feeds, noRedirectClient, feedCache, cat, p, macosVer, caskToken, checkSparkle, meta, hasSparkle, &u)
+			// Checked like any other app, but taking it over would need root.
+			if needsAdmin {
+				u.HomebrewCask = ""
+				u.ARM64CaskAvailable = false
+			}
 
 			mu.Lock()
 			apps = append(apps, u)

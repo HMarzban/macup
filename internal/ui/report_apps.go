@@ -113,6 +113,9 @@ func (m ReportModel) nonAdoptableToast(a state.UnmanagedApp) (string, bool) {
 	if isAppMDM(a) {
 		return "Managed by MDM/IT — skipping Homebrew adoption", false
 	}
+	if a.NeedsAdmin {
+		return a.Name + " is owned by root — update it with an administrator account", false
+	}
 	if out, disabled := m.disabledOutcome(a.HomebrewCask); disabled {
 		return fallbackStr(out.Reason, a.Name+" cask is disabled by Homebrew — update in-app"), true
 	}
@@ -524,6 +527,8 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 		switch {
 		case mdm && !showSrc:
 			inlineLbl = "mdm"
+		case a.NeedsAdmin:
+			inlineLbl = "needs admin"
 		case a.RosettaOnly && !adopted:
 			inlineLbl = "rosetta"
 			inlineSty = m.theme.PillSoftWarn

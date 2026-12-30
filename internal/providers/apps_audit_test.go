@@ -1,0 +1,78 @@
+package providers
+
+import (
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/HMarzban/macup/internal/state"
+)
+
+const testAppcastURL = "https://updates.example.com/appcast.xml"
+
+// auditApp writes one app into the temporary ~/Applications and runs the audit
+// against feeds, returning that app's row.
+func auditApp(t *testing.T, name, shortVer, buildVer string, feeds map[string]string) state.UnmanagedApp {
+	t.Helper()
+	home := isolateEcosystemEnv(t)
+	return auditAppIn(t, home, name, shortVer, buildVer, feeds)
+}
+
+func auditAppIn(t *testing.T, home, name, shortVer, buildVer string, feeds map[string]string) state.UnmanagedApp {
+	t.Helper()
+	cfg := testIsolatedConfig(t)
+	writeAuditPlist(t, filepath.Join(home, "Applications", name+".app"), shortVer, buildVer)
+	apps := scanUnmanagedAppsWithFeeds(t.Context(), emptyRunner(), cfg, nil, true, jsonFeeds(feeds))
+	i := slices.IndexFunc(apps, func(a state.UnmanagedApp) bool { return a.Name == name })
+	if i < 0 {
+		t.Fatalf("%s not listed", name)
+	}
+	return apps[i]
+}
+
+func writeAuditPlist(t *testing.T, appPath, shortVer, buildVer string) {
+	t.Helper()
+	build := ""
+	if buildVer != "" {
+		build = "<key>CFBundleVersion</key><string>" + buildVer + "</string>"
+	}
+	mkFile(t, filepath.Join(appPath, "Contents", "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>test.macup.`+filepath.Base(appPath)+`</string>
+<key>CFBundleShortVersionString</key><string>`+shortVer+`</string>`+build+`
+<key>SUFeedURL</key><string>`+testAppcastURL+`</string>
+</dict></plist>`, 0o644)
+}
+
+func appcast(items ...string) string {
+	out := `<?xml version="1.0" encoding="utf-8"?><rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel>`
+	for _, it := range items {
+		out += "<item>" + it + "</item>"
+	}
+	return out + "</channel></rss>"
+}
+
+func enclosure(short, build string) string {
+	return `<enclosure url="https://updates.example.com/a.zip" sparkle:shortVersionString="` + short + `" sparkle:version="` + build + `"/>`
+}
+
+// A root-owned app is not evidence of MDM; it still has to be version-checked.
+func TestRootOwnedAppIsCheckedAndLabelledNeedsAdmin(t *testing.T) {
+	old := appNeedsAdmin
+	appNeedsAdmin = func(p string) bool { return filepath.Base(p) == "Owned.app" }
+	t.Cleanup(func() { appNeedsAdmin = old })
+
+	a := auditApp(t, "Owned", "1.0", "100", map[string]string{testAppcastURL: appcast(enclosure("2.0", "200"))})
+	if a.MDMManaged || a.UpdateSource == "mdm" {
+		t.Errorf("root ownership reported as MDM: %+v", a)
+	}
+	if !a.NeedsAdmin {
+		t.Errorf("want NeedsAdmin: %+v", a)
+	}
+	if !a.Outdated || a.Latest != "2.0" {
+		t.Errorf("update not checked: %+v", a)
+	}
+	if a.HomebrewCask != "" {
+		t.Errorf("a root-owned app must not be offered for adoption: %q", a.HomebrewCask)
+	}
+}
