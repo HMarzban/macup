@@ -487,7 +487,9 @@ func masStep() *engine.Step {
 				sc.Warn(msg)
 				failedApps = append(failedApps, a.Name)
 				if ctx.Err() == nil {
-					sc.AddFailedPackage(state.FailedPackage{Kind: triage.KindMAS, Name: a.Name, Reason: why})
+					// Named as a check lists it, so the failure mark carries over.
+					label := fmt.Sprintf("%s (%s)", a.Name, fallbackStr(a.Version, "update"))
+					sc.AddFailedPackage(state.FailedPackage{Kind: triage.KindMAS, Name: label, Reason: why})
 				}
 			}
 
