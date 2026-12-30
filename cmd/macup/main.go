@@ -403,18 +403,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		rec.RebootNotice = detectRebootNotice(logPath)
 
 		if !fl.dryRun && hookErr == nil && cfg.AutoSnapshot && rec.Result != "interrupted" && rec.SelectedSteps == rec.TotalSteps {
-			brewBin, brewPrefix := "", ""
-			if brew != nil {
-				brewBin = brew.Bin
-				brewPrefix = brew.Prefix
-			}
-			snapOpts := state.SnapshotOptions{
-				BrewPrefix: brewPrefix,
-				NeutralDir: neutralDir,
-			}
-			if _, err := state.CaptureSnapshot(context.Background(), store, brewBin, cfg.NVMDir, host, macosVer, shared.GetUnmanagedApps(), snapOpts); err == nil {
-				rec.SnapshotPath = state.ShortPath(store.SnapshotPath())
-			}
+			captureRunSnapshot(store, rec, cfg, brew, neutralDir, host, macosVer, shared.GetUnmanagedApps())
 		}
 
 		netAborted, _ := shared.NetworkAborted()

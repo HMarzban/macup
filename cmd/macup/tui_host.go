@@ -648,18 +648,7 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 		rec.RebootNotice = detectRebootNotice(logPath)
 
 		if !req.DryRun && hookErr == nil && runCfg.AutoSnapshot && rec.Result != "interrupted" && rec.SelectedSteps == rec.TotalSteps {
-			brewBin, brewPrefix := "", ""
-			if h.brew != nil {
-				brewBin = h.brew.Bin
-				brewPrefix = h.brew.Prefix
-			}
-			snapOpts := state.SnapshotOptions{
-				BrewPrefix: brewPrefix,
-				NeutralDir: neutralDir,
-			}
-			if _, err := state.CaptureSnapshot(context.Background(), runStore, brewBin, runCfg.NVMDir, h.opts.Host, h.opts.MacOS, shared.GetUnmanagedApps(), snapOpts); err == nil {
-				rec.SnapshotPath = state.ShortPath(runStore.SnapshotPath())
-			}
+			captureRunSnapshot(runStore, rec, runCfg, h.brew, neutralDir, h.opts.Host, h.opts.MacOS, shared.GetUnmanagedApps())
 		}
 
 		netAborted, _ := shared.NetworkAborted()

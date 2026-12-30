@@ -627,6 +627,9 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 			if fl.jsonOut {
 				return printJSON(diff)
 			}
+			if len(diff.Skipped) > 0 {
+				fmt.Fprintf(os.Stderr, "macup: not compared, one snapshot could not read: %s\n", strings.Join(diff.Skipped, ", "))
+			}
 			if fl.md {
 				fmt.Printf("# macup snapshot diff (#%d -> #%d)\n\n", nOld, nNew)
 				fmt.Printf("- **Window:** %s → %s\n", diff.OlderAt.Format("2006-01-02 15:04"), diff.NewerAt.Format("2006-01-02 15:04"))
@@ -688,8 +691,16 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 		fmt.Fprintf(os.Stderr, "macup: snapshot failed: %v\n", err)
 		return 1
 	}
+	exit := 0
+	if len(snap.Failed) > 0 {
+		fmt.Fprintf(os.Stderr, "macup: snapshot is incomplete, could not read: %s\n", strings.Join(snap.Failed, ", "))
+		exit = 1
+	}
 	if fl.jsonOut {
-		return printJSON(snap)
+		if code := printJSON(snap); code != 0 {
+			return code
+		}
+		return exit
 	}
 	lines := []string{
 		theme.Dim.Render("JSON      ") + theme.Cyan.Render(ui.SanitizeText(state.ShortPath(store.SnapshotPath()), ascii)),
@@ -700,7 +711,7 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 	}
 	fmt.Println()
 	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Package, "macup snapshot"), snap.GeneratedAt.Format("Mon 02 Jan 15:04"), lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
-	return 0
+	return exit
 }
 
 func cmdPin(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, brew *providers.BrewEnv, fl cliFlags, unpin bool) int {
