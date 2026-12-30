@@ -145,3 +145,11 @@ func TestCheckSummaryWithNothingOutdated(t *testing.T) {
 		t.Errorf("nothing to update, so no update command:\n%s", out)
 	}
 }
+
+func TestCheckChangesTabOffersScrolling(t *testing.T) {
+	m := NewReportModel(checkRecord(), NewTheme(ModeColor), 80, 12, ReportActions{})
+	m.activeTab = tabChanges
+	if foot := ansi.Strip(m.renderBaseBottomBar(ShellWidth(m.width))); !strings.Contains(foot, "scroll") {
+		t.Fatalf("a list longer than the screen has no scroll hint: %q", foot)
+	}
+}

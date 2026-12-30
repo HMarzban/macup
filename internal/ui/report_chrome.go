@@ -421,7 +421,7 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 
 	case tabChanges:
 		if m.digest.TotalChanges == 0 {
-			if len(m.digest.AllCurrent) > 0 {
+			if len(m.digest.AllCurrent) > 0 || m.digest.Check != nil {
 				hints = append(hints, kh("↑/↓", "scroll"))
 			}
 			if m.actions.LoadRollbacks != nil {
