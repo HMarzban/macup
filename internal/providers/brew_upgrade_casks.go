@@ -229,6 +229,17 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 		toInstall = append(toInstall, c)
 	}
 
+	// An upgrade quits the running app. Remember which, so a later step reopens
+	// only those. With DeferRunningApps on, running apps were deferred above.
+	if !sc.Config.DeferRunningApps && len(toInstall) > 0 {
+		running := automate.DetectRunningApps(ctx, sc.Runner)
+		for _, c := range toInstall {
+			if findRunningAppForCask(cat, brew, c.Name, running) != "" {
+				sc.Shared.MarkAppClosing(c.Name)
+			}
+		}
+	}
+
 	sudoCasks := resolveSudoCasks(ctx, sc.Runner, brew.Bin, toInstall, cat)
 	// Casks that need sudo go last, one after another, and the ticket is dropped
 	// after them: it is shared with anything else on this terminal.

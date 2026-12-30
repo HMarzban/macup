@@ -320,19 +320,15 @@ func dockerEngineStep(r runner.Runner) *engine.Step {
 				sc.SetHeadline("engine up")
 				return
 			}
-			if sc.DryRun {
-				sc.Warn(curRT.Name + " engine is not running (dry-run)")
+			// Only put back what this run stopped; an engine the user closed stays closed.
+			if curRT.StartCmd == "" || !sc.Shared.WasAppClosing(curRT.Cask) {
+				msg := curRT.Name + " engine is not running"
+				if curRT.FixHint != "" {
+					msg += " (start it with: " + curRT.FixHint + ")"
+				}
+				sc.Note(msg)
 				sc.AddHealth("Docker", "not running")
 				sc.SetHeadline("not running")
-				return
-			}
-			if curRT.StartCmd == "" {
-				sc.Warn(curRT.Name + " engine is not running")
-				if curRT.FixHint != "" {
-					sc.AddFix(curRT.FixHint)
-				}
-				sc.AddHealth("Docker", "engine not running")
-				sc.SetHeadline("engine not running")
 				return
 			}
 			sc.SetActivity("starting " + curRT.Name + " engine…")

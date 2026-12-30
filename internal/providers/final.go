@@ -41,7 +41,7 @@ func finalCheckStep(brew *BrewEnv) *engine.Step {
 					sc.OK("Claude Code " + cv + " runs")
 					sc.AddHealth("Claude Code", cv)
 				} else {
-					sc.Fail("Claude Code doesn't run (" + claudePath + " --version failed)")
+					sc.Warn("Claude Code doesn't run (" + claudePath + " --version failed)")
 					sc.AddFix("macup --only claude-code")
 					sc.AddHealth("Claude Code", "doesn't run")
 				}

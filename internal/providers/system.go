@@ -500,6 +500,8 @@ func masStep() *engine.Step {
 	}
 }
 
+var raycastAppPath = "/Applications/Raycast.app"
+
 func raycastStep() *engine.Step {
 	return &engine.Step{
 		ID:          "raycast",
@@ -509,11 +511,11 @@ func raycastStep() *engine.Step {
 		WaitForCask: "raycast",
 		Autonomy:    engine.AutonomyInteractiveOnly,
 		Detect: func(_ context.Context, _ runner.Runner, _ *config.Config) bool {
-			_, err := os.Stat("/Applications/Raycast.app")
+			_, err := os.Stat(raycastAppPath)
 			return err == nil
 		},
 		Run: func(ctx context.Context, sc *engine.StepContext) {
-			if _, err := os.Stat("/Applications/Raycast.app"); err != nil {
+			if _, err := os.Stat(raycastAppPath); err != nil {
 				sc.Note("Raycast not installed")
 				sc.SetHeadline("not installed")
 				return
@@ -523,8 +525,9 @@ func raycastStep() *engine.Step {
 				sc.SetHeadline("running")
 				return
 			}
-			if sc.DryRun {
-				sc.Warn("Raycast is not running")
+			// Only put back what this run quit; an app the user closed stays closed.
+			if !sc.Shared.WasAppClosing("raycast") {
+				sc.Note("Raycast is not running")
 				sc.SetHeadline("not running")
 				return
 			}
