@@ -130,6 +130,13 @@ func (s *SharedState) SetOutdated(formulae, casks []string) {
 	s.outdatedPublished = true
 }
 
+// OutdatedCount is the number of outdated formulae and casks published so far.
+func (s *SharedState) OutdatedCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.OutdatedFormula) + len(s.OutdatedCasks)
+}
+
 func (s *SharedState) OutdatedPublished() bool {
 	if s == nil {
 		return false

@@ -77,8 +77,10 @@ type Step struct {
 	PreserveCWD bool
 	// Timeout optionally bounds this step's wall-clock execution duration.
 	// When <= 0, Options.StepTimeout (or the SafeMode default ceiling) applies.
-	Timeout   time.Duration
-	NeedsSudo bool
+	Timeout time.Duration
+	// SafeBudget raises the SafeMode ceiling to fit the work earlier steps found.
+	SafeBudget func(*SharedState) time.Duration
+	NeedsSudo  bool
 	// SudoOnDemand marks a NeedsSudo step that asks for admin access itself once it
 	// knows it has sudo work, so the run does not prompt before it starts.
 	SudoOnDemand bool
@@ -646,6 +648,9 @@ func runStep(ctx context.Context, st *Step, rec *state.StepRecord, opts Options,
 	}
 	if stepBudget <= 0 && opts.SafeMode {
 		stepBudget = defaultSafeModeStepTimeout
+		if st.SafeBudget != nil {
+			stepBudget = max(stepBudget, st.SafeBudget(sc.Shared))
+		}
 	}
 	stepCtx := ctx
 	if stepBudget > 0 {
