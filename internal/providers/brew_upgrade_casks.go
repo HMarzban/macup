@@ -51,6 +51,9 @@ func partitionClassifiedCasks(sc *engine.StepContext, classified []ClassifiedBre
 	var casks []brewPkg
 	for _, c := range classified {
 		switch c.SkipReason {
+		case BrewSkipPinned:
+			sc.Note(fmt.Sprintf("Skipping pinned cask %s (%s)", c.Name, c.PinnedVersion))
+			continue
 		case BrewSkipIgnored:
 			sc.Note(fmt.Sprintf("Skipping ignored cask %s", c.Name))
 			continue

@@ -186,6 +186,8 @@ type BrewOutdatedCask struct {
 	Name              string   `json:"name"`
 	InstalledVersions []string `json:"installed_versions"`
 	CurrentVersion    string   `json:"current_version"`
+	Pinned            bool     `json:"pinned"`
+	PinnedVersion     string   `json:"pinned_version"`
 }
 
 // ParseBrewOutdatedJSON parses `brew outdated --json=v2` output safely.
@@ -386,7 +388,7 @@ func publishOutdated(sc *engine.StepContext, out *BrewOutdatedJSON) (int, int) {
 		}
 	}
 	for _, c := range out.Casks {
-		if !sc.Config.IsIgnored(sc.Config.IgnoreCasks, c.Name) {
+		if !c.Pinned && !sc.Config.IsIgnored(sc.Config.IgnoreCasks, c.Name) {
 			cs = append(cs, c.Name)
 		}
 	}

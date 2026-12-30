@@ -40,6 +40,11 @@ func pinnedOutdated(out *BrewOutdatedJSON) (n int) {
 			n++
 		}
 	}
+	for _, c := range out.Casks {
+		if c.Pinned {
+			n++
+		}
+	}
 	return n
 }
 

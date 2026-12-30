@@ -220,6 +220,13 @@ func classifyOutdatedCask(in BrewClassifyInput, sched config.ScheduleConfig, gre
 		HasCaskMeta: hasMeta,
 	}
 
+	if c.Pinned {
+		item.SkipReason = BrewSkipPinned
+		item.PinnedVersion = c.PinnedVersion
+		item.SkipDetail = "pinned"
+		return item
+	}
+
 	if in.Config != nil && in.Config.IsIgnored(in.Config.IgnoreCasks, c.Name) {
 		item.SkipReason = BrewSkipIgnored
 		item.SkipDetail = "ignored by config"
@@ -361,7 +368,7 @@ func ExplainBrewPolicy(
 		decisions = append(decisions, f.Policy)
 	}
 	for _, c := range cls.Casks {
-		if c.SkipReason == BrewSkipIgnored || c.SkipReason == BrewSkipOnDiskNewer {
+		if c.SkipReason == BrewSkipPinned || c.SkipReason == BrewSkipIgnored || c.SkipReason == BrewSkipOnDiskNewer {
 			continue
 		}
 		decisions = append(decisions, c.Policy)
