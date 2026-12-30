@@ -30,6 +30,7 @@ type recSignals struct {
 	admin       bool
 	blocked     bool
 	quarantined bool
+	failed      bool // the last attempt did not work
 	tags        []state.RiskTag
 }
 
@@ -40,6 +41,7 @@ func (s recSignals) has(tag state.RiskTag) bool {
 func extractRecSignals(it Item, ds *state.DaemonState) recSignals {
 	sig := recSignals{tags: it.RiskTags}
 	sig.quarantined = sig.has(state.TagQuarantined)
+	sig.failed = it.Failed
 	for _, key := range it.RuleKeys {
 		if ds.IsQuarantined(key, it.NewVer) {
 			sig.quarantined = true
@@ -108,7 +110,7 @@ func assessRecRisk(it Item, sig recSignals) string {
 	if sig.downgrade && risk != "high" {
 		risk = "medium"
 	}
-	if sig.major || sig.admin || sig.quarantined || sig.blocked {
+	if sig.major || sig.admin || sig.quarantined || sig.failed || sig.blocked {
 		risk = "high"
 	}
 	return risk
@@ -162,6 +164,8 @@ func buildRecImpact(it Item, sig recSignals) string {
 	}
 	if sig.quarantined {
 		impact = append(impact, "version quarantined")
+	} else if sig.failed {
+		impact = append(impact, "last upgrade failed")
 	}
 	if len(impact) == 0 {
 		if reason := state.ToASCIIPlain(it.Reason); reason != "" {
@@ -191,7 +195,7 @@ func chooseRecAdvice(it Item, sig recSignals, risk string) string {
 		return "Keep snoozed"
 	case sig.blocked:
 		return "Leave blocked and review the restriction"
-	case sig.quarantined:
+	case sig.quarantined || sig.failed:
 		return "Review the failed version before retrying"
 	case it.Pinned:
 		return "Review the pin with the package owner"

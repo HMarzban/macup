@@ -50,3 +50,17 @@ func TestGreetingKeepsTheRepairCommandWhole(t *testing.T) {
 		}
 	}
 }
+
+// A held pin, a failed update and a note still fit without cutting names off.
+func TestGreetingFitsAPinAndAFailure(t *testing.T) {
+	now := time.Now()
+	p := &state.PendingStatus{
+		CheckedAt: now,
+		Entries:   []state.PendingEntry{{Kind: "formula", Name: "lab/toys/toyfail", OldVer: "1.0", Version: "1.1", Failed: true}},
+		Alerts:    []state.Alert{{Kind: "formula", Name: "toylib", Fix: "brew unpin toylib"}},
+	}
+	line, _ := BuildGreetingLine(p, nil, nil, now, true, "partial check")
+	if want := "macup: check toylib - failed: toyfail - partial check - run macup status"; line != want {
+		t.Fatalf("greeting = %q, want %q", line, want)
+	}
+}
