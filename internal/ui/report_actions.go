@@ -89,6 +89,7 @@ type ReportActions struct {
 	LoadHistory           func() []*state.RunRecord
 	RunDoctor             func() DoctorReport
 	PersistRun            func(rec *state.RunRecord)
+	RecordAction          func(rec *state.RunRecord) // save a change that belongs to no run
 	LoadSettings          func() AppSettings
 	SaveSettings          func(AppSettings) (string, error)
 	HasReleaseNotesTarget func(state.ReleaseNoteRequest) bool
@@ -400,10 +401,14 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			kind := fallbackStr(c.pkgKind, "cask")
 			lbl := fallbackStr(c.appName, c.cask)
+			target := CachedUpgradeTarget{AppName: c.appName, Name: c.cask, Kind: kind}
+			if len(c.cachedTargets) == 1 {
+				target.OldVer, target.NewVer = c.cachedTargets[0].OldVer, c.cachedTargets[0].NewVer
+			}
 			return m, m.startTask(TaskRequest{
 				Kind:           TaskUpgrade,
 				Title:          "Upgrade " + lbl,
-				CachedTargets:  []CachedUpgradeTarget{{AppName: c.appName, Name: c.cask, Kind: kind}},
+				CachedTargets:  []CachedUpgradeTarget{target},
 				PkgKind:        kind,
 				TargetRunStart: m.activeTaskRunStart(),
 			})
@@ -732,6 +737,10 @@ func (m *ReportModel) reconcileTaskOutcome(req TaskRequest, out *TaskOutcome) te
 		}
 	}
 
+	// After the cases above: they redraw the viewed run before it gains rows.
+	if m.recordApplied(targetRec, appliedChanges(req, out)) {
+		persistTarget = true
+	}
 	if persistTarget && m.actions.PersistRun != nil && targetRec != nil {
 		m.actions.PersistRun(targetRec)
 	}

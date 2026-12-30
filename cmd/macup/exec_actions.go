@@ -66,6 +66,9 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 				fmt.Fprintln(os.Stderr, "macup: could not refresh cached status and plan")
 			}
 		},
+		RecordAction: func(rec *state.RunRecord) {
+			persistRunRecord(store, rec, true)
+		},
 		HasReleaseNotesTarget: providers.HasReleaseNotesTarget,
 		FetchReleaseNotes: func(ctx context.Context, req state.ReleaseNoteRequest) state.ReleaseNoteResult {
 			return providers.FetchReleaseNotes(ctx, cfg, req)
