@@ -17,6 +17,7 @@ type MergeOpts struct {
 	Disabled    []string       // sources turned off in config
 	FullRun     bool           // every registered step was selected
 	Unbuilt     []string       // sources whose step exists but this run left out
+	Unreachable []string       // sources whose tool is installed, which a full run may not find
 	KeepHistory bool           // keep the "while you were away" notes
 }
 
@@ -78,7 +79,8 @@ func Merge(prev, fresh *state.PendingStatus, opts MergeOpts) *state.PendingStatu
 		case scanned && now.State == state.SourceOK:
 			choice[name] = takeFresh
 			sources[name] = now
-		case !scanned && opts.FullRun && stepGone(name, fresh.Sources) && !slices.Contains(opts.Unbuilt, name):
+		case !scanned && opts.FullRun && stepGone(name, fresh.Sources) && !slices.Contains(opts.Unbuilt, name) &&
+			!slices.Contains(opts.Unreachable, name):
 			choice[name] = takeNone // no step reports it: removed, or its tool is gone
 		default:
 			choice[name] = takeBoth
@@ -89,6 +91,10 @@ func Merge(prev, fresh *state.PendingStatus, opts MergeOpts) *state.PendingStatu
 				was = now
 			case scanned && now.State == state.SourceFailed:
 				was.State, was.Reason = now.State, now.Reason
+			case !scanned && opts.FullRun && was.State != state.SourceNotChecked:
+				if why := notFound(name, fresh.Sources, opts.Unreachable); why != "" {
+					was.State, was.Reason = state.SourceFailed, why
+				}
 			}
 			sources[name] = was
 		}
@@ -204,17 +210,32 @@ func securityOff(name string, scanned map[string]state.SourceStatus) bool {
 	}
 }
 
-// stepGone reports a source that a full run has no step for. The App Store and
-// Homebrew steps are only built while their tool is installed.
+// stepGone reports a source that a full run has no step for. The App Store step
+// is only built while mas is installed. Homebrew can be out of reach without
+// being gone (a mistyped brew_bin, a short PATH), so what it reported stays.
 func stepGone(name string, scanned map[string]state.SourceStatus) bool {
 	switch name {
-	case state.SourceMAS, state.SourceHomebrew:
+	case state.SourceMAS:
 		return true
-	case state.SourceHomebrewSecurity:
+	case state.SourceHomebrew, state.SourceHomebrewSecurity:
+		return false
+	case state.SourceHomebrewDeprecated, "brew-npm":
 		_, brew := scanned[state.SourceHomebrew]
-		return !brew
+		return brew
 	}
 	return !knownSource(name)
+}
+
+// notFound says why a full run has no step for a tool that may still be there.
+func notFound(name string, scanned map[string]state.SourceStatus, unreachable []string) string {
+	_, brew := scanned[state.SourceHomebrew]
+	switch {
+	case !brew && (name == state.SourceHomebrew || name == state.SourceHomebrewSecurity):
+		return "Homebrew was not found"
+	case slices.Contains(unreachable, name):
+		return "it is installed but was not found"
+	}
+	return ""
 }
 
 func knownSource(name string) bool {

@@ -27,11 +27,6 @@ func TestMergeDropsFindingsOfAToolThatIsGone(t *testing.T) {
 			gone:  []string{"mas:Keynote (14.1)"},
 		},
 		{
-			name:  "Homebrew removed: its step is not in a full run",
-			fresh: func() *state.RunRecord { return without(emptyRecord(), "brew-upgrade") },
-			gone:  []string{"cask:iterm2", "formula:curl"},
-		},
-		{
 			name: "a skip that settles the question",
 			fresh: func() *state.RunRecord {
 				rec := emptyRecord()
@@ -68,5 +63,60 @@ func TestMergeKeepsFindingsOfAStepAPartialRunLeftOut(t *testing.T) {
 		if !slices.Contains(entryNames(got), want) {
 			t.Errorf("%s was dropped: %v", want, entryNames(got))
 		}
+	}
+}
+
+// A mistyped brew_bin or a short PATH builds no Homebrew step. That is a check
+// that did not happen, not a Mac without updates.
+func TestMergeKeepsHomebrewFindingsWhenItCannotBeFound(t *testing.T) {
+	t.Parallel()
+	prev := Merge(nil, scanStatus(mergeRecord(), mergeT0), MergeOpts{Now: mergeT0})
+	got := Merge(prev, scanStatus(without(emptyRecord(), "brew-upgrade"), mergeT1), MergeOpts{Now: mergeT1, FullRun: true})
+
+	for _, want := range []string{"cask:iterm2", "formula:curl"} {
+		if !slices.Contains(entryNames(got), want) {
+			t.Errorf("%s was dropped: %v", want, entryNames(got))
+		}
+	}
+	if e := findEntry(got, KindFormula, "curl"); e == nil || !e.HighCVE {
+		t.Errorf("the CVE flag was lost: %+v", e)
+	}
+	if !got.Incomplete {
+		t.Error("the status reads as complete")
+	}
+	for _, name := range []string{state.SourceHomebrew, state.SourceHomebrewSecurity} {
+		if s := got.Sources[name]; s.State != state.SourceFailed || s.Reason == "" || !s.CheckedAt.Equal(mergeT0) {
+			t.Errorf("%s = %+v, want failed since %v", name, s, mergeT0)
+		}
+	}
+}
+
+func TestMergeMarksACleanHomebrewCacheWhenItCannotBeFound(t *testing.T) {
+	t.Parallel()
+	prev := Merge(nil, scanStatus(emptyRecord(), mergeT0), MergeOpts{Now: mergeT0})
+	got := Merge(prev, scanStatus(without(emptyRecord(), "brew-upgrade"), mergeT1), MergeOpts{Now: mergeT1, FullRun: true})
+	if !got.Incomplete || got.Sources[state.SourceHomebrew].State != state.SourceFailed {
+		t.Errorf("incomplete %v, sources %+v", got.Incomplete, got.Sources)
+	}
+}
+
+func TestMergeDoesNotMissHomebrewOnAMacThatNeverHadIt(t *testing.T) {
+	t.Parallel()
+	bare := func() *state.RunRecord { return without(emptyRecord(), "brew-upgrade", "mas") }
+	prev := Merge(nil, scanStatus(bare(), mergeT0), MergeOpts{Now: mergeT0, FullRun: true})
+	got := Merge(prev, scanStatus(bare(), mergeT1), MergeOpts{Now: mergeT1, FullRun: true})
+	if _, tracked := got.Sources[state.SourceHomebrew]; tracked || got.Incomplete {
+		t.Errorf("incomplete %v, sources %+v", got.Incomplete, got.Sources)
+	}
+}
+
+func TestMergeKeepsFindingsOfAnUnreachableTool(t *testing.T) {
+	t.Parallel()
+	prev := Merge(nil, scanStatus(mergeRecord(), mergeT0), MergeOpts{Now: mergeT0})
+	got := Merge(prev, scanStatus(without(emptyRecord(), "mas"), mergeT1),
+		MergeOpts{Now: mergeT1, FullRun: true, Unreachable: []string{state.SourceMAS}})
+	if !slices.Contains(entryNames(got), "mas:Keynote (14.1)") || !got.Incomplete ||
+		got.Sources[state.SourceMAS].State != state.SourceFailed {
+		t.Errorf("entries %v, incomplete %v, sources %+v", entryNames(got), got.Incomplete, got.Sources)
 	}
 }

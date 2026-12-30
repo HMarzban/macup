@@ -1,6 +1,7 @@
 package automate
 
 import (
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -9,6 +10,20 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/triage"
 )
+
+// masBinaries are where Homebrew and MacPorts install mas.
+var masBinaries = []string{"/opt/homebrew/bin/mas", "/usr/local/bin/mas", "/opt/local/bin/mas"}
+
+// unreachableSources names the sources whose tool is installed. A full run that
+// built no step for one did not find it, so its findings still stand.
+func unreachableSources() []string {
+	for _, path := range masBinaries {
+		if st, err := os.Stat(path); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+			return []string{state.SourceMAS}
+		}
+	}
+	return nil
+}
 
 // ActionableFromProjection converts unsnoozed triage items into ActionableItems
 // (preserving the schema_version=2 PascalCase JSON contract and never returning nil).
@@ -72,9 +87,11 @@ func SyncPendingFromRun(
 		mopts := triage.MergeOpts{
 			Rules: rules, Now: now, Disabled: o.Disabled,
 			KeepHistory: preserveAutonomous || (rec != nil && rec.DryRun),
+			Unreachable: unreachableSources(),
 		}
 		if rec != nil {
-			mopts.FullRun = rec.SelectedSteps == rec.TotalSteps
+			// A change saved from a report is a run of its own that scanned nothing.
+			mopts.FullRun = rec.SelectedSteps == rec.TotalSteps && rec.Trigger != "report"
 			mopts.Resolved = ResolvedChanges(rec)
 		}
 		return triage.Merge(prev, fresh, mopts)
