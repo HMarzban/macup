@@ -292,16 +292,21 @@ func StoredFormulaHolds(store *state.Store, selected []string) map[string]string
 	if store == nil {
 		return held
 	}
+	offered := make(map[string]string) // formula -> version now on offer
 	if pending, err := store.LoadPending(); err == nil && pending != nil {
 		for _, e := range pending.Entries {
-			if e.Kind == "formula" && e.Major {
+			if e.Kind != "formula" {
+				continue
+			}
+			offered[formulaKey(e.Name)] = e.Version
+			if e.Major {
 				held[formulaKey(e.Name)] = "major version bump"
 			}
 		}
 	}
 	if ds, err := store.LoadDaemonState(); err == nil && ds != nil {
-		for key, q := range ds.Quarantine {
-			if name, ok := strings.CutPrefix(key, "formula:"); ok && q.Quarantined {
+		for key := range ds.Quarantine {
+			if name, ok := strings.CutPrefix(key, "formula:"); ok && ds.IsQuarantined(key, offered[formulaKey(name)]) {
 				held[formulaKey(name)] = "quarantined"
 			}
 		}
