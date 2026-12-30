@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/triage"
 )
@@ -29,7 +30,14 @@ func ActionableFromProjection(pr *triage.Projection) ([]ActionableItem, int) {
 	return out, len(pr.Snoozed())
 }
 
-// SyncPendingFromRun projects rec through internal/triage and atomically updates pending.json.
+// SyncOpts adds what the run record cannot say about itself.
+type SyncOpts struct {
+	Disabled       []string // sources turned off in config
+	NetworkAborted bool
+}
+
+// SyncPendingFromRun projects rec through internal/triage and merges it into
+// pending.json. A check (dry run) never acknowledges unattended history.
 func SyncPendingFromRun(
 	store *state.Store,
 	rec *state.RunRecord,
@@ -37,35 +45,93 @@ func SyncPendingFromRun(
 	mode string,
 	preserveAutonomous bool,
 	now time.Time,
+	opts ...SyncOpts,
 ) (*state.PendingStatus, *triage.Projection, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	var prev *state.PendingStatus
-	if store != nil {
-		prev, _ = store.LoadPending()
-		if rules == nil {
-			var err error
-			rules, err = store.LoadRules()
-			if err != nil {
-				return nil, nil, err
-			}
+	var o SyncOpts
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	if store != nil && rules == nil {
+		var err error
+		if rules, err = store.LoadRules(); err != nil {
+			return nil, nil, err
 		}
 	}
-	if mode == "" && (prev == nil || prev.Mode == "") {
-		mode = "manual"
-	}
 	proj := triage.FromRun(rec, rules, now)
-	fresh := proj.ToPendingStatus(triage.PendingOpts{
-		Mode:               mode,
-		CheckedAt:          now,
-		Prev:               prev,
-		PreserveAutonomous: preserveAutonomous,
-	})
-	if store != nil {
-		return fresh, proj, store.SavePending(fresh)
+	fresh := proj.ToPendingStatus(triage.PendingOpts{Mode: mode, CheckedAt: now})
+	if o.NetworkAborted {
+		triage.MarkScanAborted(fresh, "network dropped during the run")
 	}
-	return fresh, proj, nil
+	merge := func(prev *state.PendingStatus) *state.PendingStatus {
+		if fresh.Mode == "" && (prev == nil || prev.Mode == "") {
+			fresh.Mode = "manual"
+		}
+		mopts := triage.MergeOpts{
+			Rules: rules, Now: now, Disabled: o.Disabled,
+			KeepHistory: preserveAutonomous || (rec != nil && rec.DryRun),
+		}
+		if rec != nil {
+			mopts.FullRun = rec.SelectedSteps == rec.TotalSteps
+			mopts.Resolved = ResolvedChanges(rec)
+		}
+		return triage.Merge(prev, fresh, mopts)
+	}
+	if store == nil {
+		return merge(nil), proj, nil
+	}
+	var saved *state.PendingStatus
+	err := store.UpdatePending(func(prev *state.PendingStatus) *state.PendingStatus {
+		saved = merge(prev)
+		return saved
+	})
+	return saved, proj, err
+}
+
+// ResolvedChanges lists what a live run installed. A dry run installs nothing.
+func ResolvedChanges(rec *state.RunRecord) []state.Change {
+	if rec == nil || rec.DryRun {
+		return nil
+	}
+	var out []state.Change
+	for _, st := range rec.Steps {
+		out = append(out, st.Changes...)
+	}
+	return out
+}
+
+// DisabledSources names the update sources this configuration never scans, so
+// their cached findings are dropped instead of aging forever.
+func DisabledSources(cfg *config.Config) []string {
+	if cfg == nil {
+		return nil
+	}
+	var out []string
+	for _, id := range cfg.DisableSteps {
+		switch id = strings.ToLower(strings.TrimSpace(id)); id {
+		case "brew-upgrade":
+			out = append(out, state.SourceHomebrew, state.SourceHomebrewSecurity, state.SourceHomebrewDeprecated)
+		case "macos-updates":
+			out = append(out, state.SourceMacOS, state.SourceMacOSSecurity)
+		default:
+			out = append(out, triage.SourceForStep(id))
+		}
+	}
+	if !cfg.CheckSecurityAdvisories {
+		out = append(out, state.SourceHomebrewSecurity, state.SourceMacOSSecurity)
+	}
+	if !cfg.ReportMacOS {
+		out = append(out, state.SourceMacOS, state.SourceMacOSSecurity)
+	}
+	if !cfg.AuditUnmanagedApps {
+		out = append(out, state.SourceApps)
+	}
+	if !cfg.UpdateMAS {
+		out = append(out, state.SourceMAS)
+	}
+	return out
 }
 
 // SyncPendingRules re-evaluates pending.json counts after rules.json changes (snooze/unsnooze).
@@ -73,22 +139,23 @@ func SyncPendingRules(store *state.Store, rules *state.RuleSet, now time.Time) e
 	if store == nil {
 		return nil
 	}
-	p, err := store.LoadPending()
-	if err != nil || p == nil || p.CheckedAt.IsZero() {
-		return nil
-	}
 	if now.IsZero() {
 		now = time.Now()
 	}
-	proj := triage.FromPending(p, rules, now)
-	snoozedN := len(proj.Snoozed())
-	pendingN := len(proj.Actionable())
-	if p.SnoozedCount == snoozedN && p.TotalPending == pendingN {
-		return nil
-	}
-	p.SnoozedCount = snoozedN
-	p.TotalPending = pendingN
-	return store.SavePending(p)
+	return store.UpdatePending(func(p *state.PendingStatus) *state.PendingStatus {
+		if p == nil || p.CheckedAt.IsZero() {
+			return nil
+		}
+		proj := triage.FromPending(p, rules, now)
+		snoozedN := len(proj.Snoozed())
+		pendingN := len(proj.Actionable())
+		if p.SnoozedCount == snoozedN && p.TotalPending == pendingN {
+			return nil
+		}
+		p.SnoozedCount = snoozedN
+		p.TotalPending = pendingN
+		return p
+	})
 }
 
 // RecordRollbackPending updates LastRollbackNote and refreshes snoozed/pending counts
@@ -97,21 +164,22 @@ func RecordRollbackPending(store *state.Store, rules *state.RuleSet, note string
 	if store == nil {
 		return nil
 	}
-	p, err := store.LoadPending()
-	if err != nil || p == nil {
-		return nil
-	}
 	if now.IsZero() {
 		now = time.Now()
 	}
 	if rules == nil {
 		rules, _ = store.LoadRules()
 	}
-	p.LastRollbackNote = state.ToASCIIPlain(note)
-	proj := triage.FromPending(p, rules, now)
-	p.SnoozedCount = len(proj.Snoozed())
-	p.TotalPending = len(proj.Actionable())
-	return store.SavePending(p)
+	return store.UpdatePending(func(p *state.PendingStatus) *state.PendingStatus {
+		if p == nil {
+			return nil
+		}
+		p.LastRollbackNote = state.ToASCIIPlain(note)
+		proj := triage.FromPending(p, rules, now)
+		p.SnoozedCount = len(proj.Snoozed())
+		p.TotalPending = len(proj.Actionable())
+		return p
+	})
 }
 
 // RecordGuardSkipPending persists guard-deferral telemetry without clobbering CheckedAt.
@@ -119,12 +187,16 @@ func RecordGuardSkipPending(store *state.Store, prev *state.PendingStatus, mode,
 	if store == nil {
 		return nil
 	}
-	p := prev
-	if p == nil {
-		p = &state.PendingStatus{}
-	}
-	p.RecordGuardSkip(mode, reason, at)
-	return store.SavePending(p)
+	return store.UpdatePending(func(p *state.PendingStatus) *state.PendingStatus {
+		if p == nil {
+			p = prev
+		}
+		if p == nil {
+			p = &state.PendingStatus{}
+		}
+		p.RecordGuardSkip(mode, reason, at)
+		return p
+	})
 }
 
 // SyncDaemonPending finalizes autonomous activity, staged tokens, and triage counts
@@ -165,7 +237,7 @@ func SyncDaemonPending(
 	pending.TotalPending = len(proj.Actionable())
 	pending.Incomplete = proj.Incomplete
 	if store != nil {
-		return pending, proj, store.SavePending(pending)
+		return pending, proj, store.UpdatePending(func(*state.PendingStatus) *state.PendingStatus { return pending })
 	}
 	return pending, proj, nil
 }

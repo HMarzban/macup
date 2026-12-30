@@ -2,9 +2,11 @@ package automate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 )
 
 // TickPrefetchResult holds the outcome of the DAG-bridged prefetch pass.
@@ -54,6 +57,10 @@ type TickDeps struct {
 	RunPrefetch   func(ctx context.Context, rules *state.RuleSet) TickPrefetchResult
 	RunSmartApply func(ctx context.Context, rules *state.RuleSet, ds *state.DaemonState, guard GuardResult, evictedThisTick map[string]bool, now time.Time) TickSmartApplyResult
 
+	// BeforeApply runs once, ahead of the first change a tick makes (the pre_run
+	// hook). An error blocks every change for this tick.
+	BeforeApply func(ctx context.Context) error
+
 	// Nil-defaulted test hooks.
 	Now        func() time.Time
 	EvalGuards func(ctx context.Context, r runner.Runner, sc config.ScheduleConfig) GuardResult
@@ -68,10 +75,13 @@ type TickResult struct {
 	NetworkAborted bool
 	StagedApplied  []state.Change
 	RolledBack     []string
-	EvictedStaged  []string
-	RanHygiene     bool
-	Notified       bool
-	ExitCode       int
+	// StagedRolledBack is the part of RolledBack that came from staged app updates.
+	StagedRolledBack []string
+	EvictedStaged    []string
+	RanHygiene       bool
+	Notified         bool
+	BlockedBy        error // BeforeApply's error, when it stopped this tick's changes
+	ExitCode         int
 }
 
 type tickExec struct {
@@ -86,6 +96,27 @@ type tickExec struct {
 	guard               GuardResult
 	res                 *TickResult
 	stagedFailedNoEvict bool
+	askedToApply        bool
+}
+
+// mayApply asks BeforeApply before the first change. A refusal backs off, so a
+// broken hook is not run again on every tick.
+func (te *tickExec) mayApply(ctx context.Context) bool {
+	if te.askedToApply {
+		return te.res.BlockedBy == nil
+	}
+	te.askedToApply = true
+	if te.deps.BeforeApply == nil {
+		return true
+	}
+	err := te.deps.BeforeApply(ctx)
+	if err == nil {
+		return true
+	}
+	te.res.BlockedBy, te.res.ExitCode = err, 1
+	delay := te.ds.RecordBackoff(te.nowFn(), "pre_run hook failed", false)
+	_, _ = fmt.Fprintf(te.logW, "[%s] macup daemon: pre_run hook failed, nothing was changed (backoff %s)\n", te.nowFn().Format(time.RFC3339), delay)
+	return false
 }
 
 // RunTick executes one complete autonomous daemon fast-tick:
@@ -149,10 +180,7 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 	rules, rulesErr := deps.Store.LoadRules()
 	if dsErr != nil || rulesErr != nil {
 		res.ExitCode = 1
-		res.SkippedReason = "cannot read daemon-state.json"
-		if rulesErr != nil {
-			res.SkippedReason = "cannot read rules.json"
-		}
+		res.SkippedReason = errors.Join(rulesErr, dsErr).Error()
 		_, _ = fmt.Fprintf(logW, "[%s] macup daemon: %s\n", now.Format(time.RFC3339), res.SkippedReason)
 		return res
 	}
@@ -170,7 +198,11 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 	scEffective.Mode = daemonMode
 	scanDue, _, dueReason := ShouldRunScan(now, scEffective, ds, deps.Force)
 	hasStaged := daemonMode == "smart-apply" && len(ds.StagedCasks) > 0
-	if !deps.Force && !scanDue && (!hasStaged || now.Before(ds.NextEligibleAt)) {
+	idle := !deps.Force && !scanDue && (!hasStaged || now.Before(ds.NextEligibleAt))
+	if flushNotices(ctx, deps, cfg, ds, rules, prevPending, now, idle) {
+		res.Notified = true
+	}
+	if idle {
 		ds.LastTickAt = now
 		res.SkippedReason = dueReason
 		return finish()
@@ -217,6 +249,7 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 	}
 
 	stagedApplied, rolledBackAll, evictedThisTick := te.applyReadyStagedCasks(ctx)
+	res.StagedApplied, res.StagedRolledBack, res.RolledBack = stagedApplied, rolledBackAll, rolledBackAll
 	pending, rolledBackAll, failuresAll, abortEarly := te.runDueTickScan(ctx, scanDue, prevPending, stagedApplied, rolledBackAll, evictedThisTick)
 	if abortEarly {
 		return finish()
@@ -226,7 +259,11 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 	res.StagedApplied = stagedApplied
 	res.RolledBack = rolledBackAll
 	sort.Strings(res.EvictedStaged)
-	interrupted := res.NetworkAborted || res.ExitCode != 0
+	// A blocked tick changed and scanned nothing, so the cached check still holds.
+	interrupted := res.NetworkAborted || (res.ExitCode != 0 && res.BlockedBy == nil)
+	if res.BlockedBy != nil {
+		failuresAll = append(failuresAll, "pre_run hook failed")
+	}
 	if interrupted || (!res.RanSmartApply && (len(stagedApplied) > 0 || len(rolledBackAll) > 0)) {
 		if pending == nil {
 			pending = &state.PendingStatus{Mode: daemonMode}
@@ -236,7 +273,19 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 		}
 	}
 
+	alerted := res.Notified
+	res.Notified = false
 	te.runTickHygieneAndNotify(ctx, pending, stagedApplied, rolledBackAll, failuresAll, interrupted)
+	if len(stagedApplied) > 0 {
+		if err := noteApplied(deps.Store, now, stagedApplied, res.Notified); err != nil {
+			fmt.Fprintln(logW, "macup daemon: cannot keep the update summary for later")
+		}
+	}
+	// An unfinished tick shows nothing more; what it held goes out next time.
+	finished := ctx.Err() == nil && res.SkippedReason == ""
+	if (finished && flushNotices(ctx, deps, cfg, ds, rules, pending, now, true)) || alerted {
+		res.Notified = true
+	}
 	return finish()
 }
 
@@ -287,6 +336,9 @@ func (te *tickExec) applyReadyStagedCasks(ctx context.Context) (stagedApplied []
 			}
 		}
 
+		if !te.mayApply(ctx) {
+			break
+		}
 		applied, rb, aerr := te.applyOneStagedCask(ctx, sc)
 		// If the cask was removed from ds.StagedCasks during apply (applied, rolled back,
 		// skipped on-disk, quarantined, or CoW-evicted), block same-tick re-staging.
@@ -370,8 +422,8 @@ func (te *tickExec) runDueTickScan(ctx context.Context, scanDue bool, prevPendin
 			return pending, rolledBack, nil, true
 		}
 		if pfRes.Pending != nil {
-			pending = pfRes.Pending
-			pending.Mode = te.daemonMode
+			pfRes.Pending.Mode = te.daemonMode
+			pending = te.mergeScan(prevPending, pfRes.Pending, nil)
 			pending.SkippedReason = ""
 		}
 		if err := te.deps.Store.SavePlan(pfRes.Plan); err != nil {
@@ -396,6 +448,9 @@ func (te *tickExec) runDueTickScan(ctx context.Context, scanDue bool, prevPendin
 		}
 	}
 
+	if !te.mayApply(ctx) {
+		return pending, rolledBack, nil, false
+	}
 	te.res.RanSmartApply = true
 	saRes := te.deps.RunSmartApply(ctx, te.rules, te.ds, te.guard, evictedThisTick, te.now)
 	if len(saRes.DeferredCasks) > 0 {
@@ -421,12 +476,20 @@ func (te *tickExec) runDueTickScan(ctx context.Context, scanDue bool, prevPendin
 		if totalApplied == 0 && len(rolledBack) == 0 {
 			return pending, rolledBack, nil, true
 		}
-		if saRes.Pending != nil && len(saRes.Pending.AutoAppliedRecent) > 0 {
-			if pending == nil {
-				pending = &state.PendingStatus{Mode: te.daemonMode}
+		if saRes.Pending != nil {
+			// Keep cached findings, minus what was installed before the abort.
+			triage.MarkScanAborted(saRes.Pending, "the background run did not finish")
+			if merged := te.mergeScan(pending, saRes.Pending, saRes.Record); len(saRes.Pending.Sources) > 0 {
+				pending = merged
+			} else if len(saRes.Pending.AutoAppliedRecent) > 0 {
+				if pending == nil {
+					pending = &state.PendingStatus{Mode: te.daemonMode}
+				}
+				pending.AutoAppliedRecent = append(saRes.Pending.AutoAppliedRecent, pending.AutoAppliedRecent...)
 			}
-			pending.AutoAppliedRecent = append(saRes.Pending.AutoAppliedRecent, pending.AutoAppliedRecent...)
-			pending.LastAutonomousAt = te.now
+			if len(saRes.Pending.AutoAppliedRecent) > 0 {
+				pending.LastAutonomousAt = te.now
+			}
 		}
 		if totalApplied > 0 {
 			te.ds.LastApplyAt = te.now
@@ -436,9 +499,28 @@ func (te *tickExec) runDueTickScan(ctx context.Context, scanDue bool, prevPendin
 	if saRes.Record != nil {
 		failures = append(failures, saRes.Record.Failures...)
 	}
-	pending = saRes.Pending
+	pending = te.mergeScan(prevPending, saRes.Pending, saRes.Record)
 	te.ds.LastApplyAt = te.now
 	return pending, rolledBack, failures, false
+}
+
+// mergeScan folds a background scan into the cache. What it did not scan stays,
+// and unattended history stays until a person has run macup.
+func (te *tickExec) mergeScan(prev, fresh *state.PendingStatus, rec *state.RunRecord) *state.PendingStatus {
+	opts := triage.MergeOpts{
+		Rules: te.rules, Now: te.now, Disabled: DisabledSources(te.cfg),
+		Resolved: ResolvedChanges(rec), KeepHistory: true,
+	}
+	if rec != nil {
+		opts.FullRun = rec.SelectedSteps == rec.TotalSteps
+	}
+	return triage.Merge(prev, fresh, opts)
+}
+
+func (te *tickExec) hold(rolledBack, failures []string) {
+	if err := holdNotice(te.deps.Store, te.now, rolledBack, failures); err != nil {
+		_, _ = fmt.Fprintln(te.logW, "macup daemon: cannot keep this alert for later")
+	}
 }
 
 // Phases 3 & 4: weekly idle hygiene + scan-tick expired rollback pruning, then unified
@@ -465,7 +547,7 @@ func (te *tickExec) runTickHygieneAndNotify(ctx context.Context, pending *state.
 		}
 	}
 
-	keepBackoff := te.stagedFailedNoEvict && !te.res.RanPrefetch && !te.res.RanSmartApply
+	keepBackoff := te.res.BlockedBy != nil || (te.stagedFailedNoEvict && !te.res.RanPrefetch && !te.res.RanSmartApply)
 	if pending == nil {
 		if !interrupted && !keepBackoff {
 			te.ds.ResetBackoff()
@@ -486,6 +568,9 @@ func (te *tickExec) runTickHygieneAndNotify(ctx context.Context, pending *state.
 		}
 	}
 	if ctx.Err() != nil || te.res.SkippedReason != "" {
+		if len(rolledBackAll) > 0 {
+			te.hold(rolledBackAll, failuresAll)
+		}
 		return
 	}
 	actionable, _ := ActionableFromProjection(proj)
@@ -503,26 +588,42 @@ func (te *tickExec) runTickHygieneAndNotify(ctx context.Context, pending *state.
 		Failures:         failuresAll,
 	})
 	if !nd.Send {
+		critical := slices.ContainsFunc(actionable, func(it ActionableItem) bool { return it.Critical })
+		if nd.Reason == quietHoursReason && (critical || len(rolledBackAll) > 0 || len(failuresAll) > 0) {
+			te.hold(rolledBackAll, failuresAll)
+		}
 		return
 	}
-	sendFn := te.deps.SendNotify
+	if sendTickNotification(ctx, te.deps, te.ds, nd, notifyAt) {
+		te.res.Notified = true
+	}
+}
+
+// sendTickNotification delivers one alert and remembers it, so it is not repeated.
+func sendTickNotification(ctx context.Context, deps TickDeps, ds *state.DaemonState, nd NotifyDecision, at time.Time) bool {
+	if !deliverNotification(ctx, deps, nd) {
+		return false
+	}
+	ds.LastNotifyHash = nd.Hash
+	ds.LastNotifyAt = at
+	return true
+}
+
+func deliverNotification(ctx context.Context, deps TickDeps, nd NotifyDecision) bool {
+	sendFn := deps.SendNotify
 	if sendFn == nil {
 		sendFn = SendRichNotification
 	}
 	nctx, ncancel := context.WithTimeout(ctx, 25*time.Second)
-	usedApp, serr := sendFn(nctx, te.deps.Runner, Notification{
+	defer ncancel()
+	usedApp, serr := sendFn(nctx, deps.Runner, Notification{
 		Title:    nd.Title,
 		Subtitle: nd.Subtitle,
 		Body:     nd.Body,
 		DeepLink: nd.DeepLink,
-	}, te.deps.Notifier)
-	ncancel()
+	}, deps.Notifier)
 	// A sent banner must stay deduplicated even if saving its destination failed.
-	if usedApp || serr == nil {
-		te.ds.LastNotifyHash = nd.Hash
-		te.ds.LastNotifyAt = notifyAt
-		te.res.Notified = true
-	}
+	return usedApp || serr == nil
 }
 
 func recordTickNetworkAbort(logW io.Writer, ds *state.DaemonState, now time.Time, nowFn func() time.Time, phase string, captive bool) {

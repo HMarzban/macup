@@ -562,6 +562,9 @@ func Execute(ctx context.Context, opts Options) *state.RunRecord {
 		runRec.Steps = append(runRec.Steps, *r)
 	}
 
+	if !opts.DryRun {
+		runRec.PromoteFailedOperations()
+	}
 	switch {
 	case ctx.Err() != nil:
 		runRec.Result = "interrupted"

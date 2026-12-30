@@ -17,11 +17,11 @@ func loadCachedStatus(store *state.Store) (*state.PendingStatus, *state.RuleSet,
 	if os.IsNotExist(err) {
 		p = &state.PendingStatus{}
 	} else if err != nil {
-		return nil, nil, fmt.Errorf("cannot read cached results")
+		return nil, nil, err
 	}
 	rules, err := store.LoadRules()
 	if err != nil {
-		return nil, nil, fmt.Errorf("cannot read update rules")
+		return nil, nil, err
 	}
 	return p, rules, nil
 }
@@ -43,7 +43,7 @@ func cmdPlan(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	}
 	ds, err := store.LoadDaemonState()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "macup plan: cannot read quarantine state")
+		fmt.Fprintln(os.Stderr, "macup plan:", err)
 		return 1
 	}
 	items := proj.Recommendations(ds)

@@ -237,7 +237,7 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 		defer lock.Release()
 		rs, err := store.LoadRules()
 		if err != nil {
-			return errors.New("cannot read existing update rules")
+			return err
 		}
 		if err := edit(rs); err != nil {
 			return err
@@ -738,6 +738,9 @@ func runTaskRollback(
 		pump.PushLine(manualPinNote(name, state.SanitizeSingleLine(req.RollbackRec.OldVer)))
 	} else if res.SnoozedCask {
 		pump.PushLine(fmt.Sprintf("Snoozed %s %s so future runs skip the broken version.", name, state.SanitizeSingleLine(req.RollbackRec.NewVer)))
+	}
+	if err := base.store.MarkRolledBack(req.RollbackRec); err != nil {
+		pump.PushLine("History still lists the update: " + state.SanitizeSingleLine(err.Error()))
 	}
 	note := fmt.Sprintf("Rolled back %s to %s", name, state.SanitizeSingleLine(req.RollbackRec.OldVer))
 	_ = automate.RecordRollbackPending(base.store, nil, note, time.Now())

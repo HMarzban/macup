@@ -102,9 +102,10 @@ func cmdConfig(cfg *config.Config, fl cliFlags) int {
 				return 1
 			}
 			// A missing file is valid on first run, but not after an edit.
+			var saved *config.Config
 			_, err := os.Stat(cfg.ConfigPath)
 			if err == nil {
-				_, err = config.Load()
+				saved, err = config.Load()
 			}
 			if err != nil {
 				fg, fgs := theme.StatusGlyph(state.StatusFail)
@@ -119,6 +120,23 @@ func cmdConfig(cfg *config.Config, fl cliFlags) int {
 					continue
 				}
 				return 1
+			}
+			if warnings := configWarnings(saved); len(warnings) > 0 {
+				wg, wgs := theme.StatusGlyph(state.StatusWarn)
+				fmt.Printf("%s Saved %s. %s will have no effect:\n", wgs.Render(wg), shortPath, settingsCount(len(warnings)))
+				for _, warning := range warnings {
+					fmt.Printf("  %-23s %s\n", warning.Setting, warning.Problem)
+				}
+				if !term.IsTerminal(int(os.Stdin.Fd())) {
+					return 0
+				}
+				fmt.Print("Edit again? [Y/n] ")
+				ans, readErr := bufio.NewReader(os.Stdin).ReadString('\n')
+				ans = strings.TrimSpace(strings.ToLower(ans))
+				if readErr == nil && (ans == "" || ans == "y" || ans == "yes" || ans == "e") {
+					continue
+				}
+				return 0
 			}
 			og, ogs := theme.StatusGlyph(state.StatusOK)
 			fmt.Printf("%s Saved and validated %s\n", ogs.Render(og), shortPath)

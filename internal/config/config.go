@@ -136,13 +136,15 @@ type Config struct {
 
 	// Paths (derived unless overridden)
 	ConfigPath string `toml:"-"`
-	StateDir   string `toml:"-"`
-	LogDir     string `toml:"-"`
-	BackupDir  string `toml:"-"`
-	PAMDir     string `toml:"-"`
-	BrewBin    string `toml:"brew_bin"`
-	NVMDir     string `toml:"nvm_dir"`
-	ZSHDir     string `toml:"zsh_dir"`
+	// Warnings lists settings in the file that will have no effect.
+	Warnings  []Warning `toml:"-"`
+	StateDir  string    `toml:"-"`
+	LogDir    string    `toml:"-"`
+	BackupDir string    `toml:"-"`
+	PAMDir    string    `toml:"-"`
+	BrewBin   string    `toml:"brew_bin"`
+	NVMDir    string    `toml:"nvm_dir"`
+	ZSHDir    string    `toml:"zsh_dir"`
 
 	// Filtering & extensibility
 	DisableSteps  []string     `toml:"disable_steps"`
@@ -261,19 +263,10 @@ func Load() (*Config, error) {
 				return nil, fmt.Errorf("unknown [team] setting %q", key.String())
 			}
 		}
-		// TOML keys are case-sensitive, but the decoder matches struct fields
-		// case-insensitively. Two spellings would make the winning value random.
-		teamKeys := make(map[string]bool)
-		for _, key := range md.Keys() {
-			if len(key) == 0 || !strings.EqualFold(key[0], "team") {
-				continue
-			}
-			name := strings.ToUpper(strings.Join(key, "."))
-			if teamKeys[name] {
-				return nil, fmt.Errorf("ambiguous [team] setting %q", key.String())
-			}
-			teamKeys[name] = true
+		if err := checkSpelling(md); err != nil {
+			return nil, err
 		}
+		cfg.Warnings = append(unknownKeyWarnings(md), invalidValueWarnings(md, *cfg)...)
 		// Backwards compatibility: honor legacy `notify_on_updates = false` when
 		// `notify_policy` was not explicitly configured in [schedule].
 		if md.IsDefined("schedule", "notify_on_updates") && !md.IsDefined("schedule", "notify_policy") && !cfg.Schedule.NotifyOnUpdates {
@@ -297,11 +290,19 @@ func (c *Config) applyEnv() {
 		}
 	}
 	envBool := func(k string, dst *bool) {
-		v := strings.TrimSpace(strings.ToLower(os.Getenv(k)))
-		if v == "" {
-			return
+		switch v := os.Getenv(k); strings.TrimSpace(strings.ToLower(v)) {
+		case "":
+		case "1", "true", "yes", "y", "on":
+			*dst = true
+		case "0", "false", "no", "n", "off":
+			*dst = false
+		default:
+			c.Warnings = append(c.Warnings, Warning{
+				Setting: fmt.Sprintf("%s=%+q", k, v),
+				Problem: fmt.Sprintf("not a yes or no value, keeping %t. Use on or off.", *dst),
+				Env:     true,
+			})
 		}
-		*dst = v == "1" || v == "true" || v == "yes"
 	}
 	envInt := func(k string, dst *int, minVal int) {
 		v := strings.TrimSpace(os.Getenv(k))
@@ -426,6 +427,7 @@ func (c *Config) normalize() {
 	} else if c.MaxWidth > 220 {
 		c.MaxWidth = 220
 	}
+	c.NodeChannel = strings.TrimSpace(strings.ToLower(c.NodeChannel))
 	if c.NodeChannel != "current" {
 		c.NodeChannel = "lts"
 	}
@@ -499,14 +501,16 @@ func NormalizeWebhookFormat(raw string) string {
 }
 
 // NormalizeScheduleMode canonicalizes schedule mode values, mapping legacy "safe-apply" -> "smart-apply".
+// An unset mode is the default; an unrecognized one turns Autopilot off, because
+// the person who wrote it may have meant to stop it.
 func NormalizeScheduleMode(raw string) string {
 	switch strings.TrimSpace(strings.ToLower(raw)) {
-	case "off":
-		return "off"
+	case "", "prefetch":
+		return "prefetch"
 	case "smart-apply", "safe-apply":
 		return "smart-apply"
 	default:
-		return "prefetch"
+		return "off"
 	}
 }
 

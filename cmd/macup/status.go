@@ -93,6 +93,11 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 		p.Mode = mode
 	}
 	proj := triage.FromPending(p, rules, now)
+	warning := cfg.Team.CheckAgeReason(p.CheckedAt, now)
+	proj.Stale = warning != ""
+	if warning == "" && proj.Incomplete {
+		warning = "partial check"
+	}
 
 	// Ambient shell prompt badge: ↑N / ↑N! (^N / ^N! in --plain), excluding snoozed items.
 	if fl.prompt {
@@ -102,14 +107,14 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	ds, err := store.LoadDaemonState()
 	if err != nil {
 		if !fl.greeting {
-			fmt.Fprintln(os.Stderr, "macup status: cannot read quarantine state")
+			fmt.Fprintln(os.Stderr, "macup status:", err)
 		}
 		return 1
 	}
 
 	// Opt-in 1-line deduplicated shell greeting (<= 90 chars, 0 bytes if spotless or unchanged).
 	if fl.greeting {
-		return printStatusGreeting(store, p, rules, ds, now, fl)
+		return printStatusGreeting(store, p, rules, ds, now, fl, warning)
 	}
 
 	snap := buildStatusSnapshot(cfg, p, proj, ds, mode, now)
@@ -130,8 +135,8 @@ func printStatusPrompt(proj *triage.Projection, lastRollbackNote string, plain b
 	return 0
 }
 
-func printStatusGreeting(store *state.Store, p *state.PendingStatus, rules *state.RuleSet, ds *state.DaemonState, now time.Time, fl cliFlags) int {
-	line, hash := automate.BuildGreetingLine(p, rules, ds, now, fl.plain)
+func printStatusGreeting(store *state.Store, p *state.PendingStatus, rules *state.RuleSet, ds *state.DaemonState, now time.Time, fl cliFlags, warning string) int {
+	line, hash := automate.BuildGreetingLine(p, rules, ds, now, fl.plain, warning)
 	if line == "" {
 		return 0
 	}
@@ -183,7 +188,7 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 	case s.macosKEV > 0:
 		headline = fmt.Sprintf("%d actively exploited macOS CVE(s) + %d %s", s.macosKEV, len(s.unsnoozed), updWord)
 	case s.secHigh > 0:
-		headline = fmt.Sprintf("%d security fix(es) + %d %s", s.secHigh, len(s.unsnoozed), updWord)
+		headline = fmt.Sprintf("%d HIGH/CRITICAL fix(es) + %d %s", s.secHigh, len(s.unsnoozed), updWord)
 	case len(s.unsnoozed) > 0 && s.p.PrefetchedCount > 0:
 		headline = fmt.Sprintf("%d %s available (%d cached)", len(s.unsnoozed), updWord, s.p.PrefetchedCount)
 	case len(s.unsnoozed) > 0:
@@ -194,6 +199,13 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 		headline = "Run macup check to refresh."
 	case len(s.p.AutoAppliedRecent) > 0:
 		headline = fmt.Sprintf("%d silently updated", len(s.p.AutoAppliedRecent))
+	}
+	if s.proj.SecurityUnverified() {
+		headline += " (security check failed)"
+	}
+	coverage := s.proj.CoverageNotes()
+	if coverage == nil {
+		coverage = []string{}
 	}
 	payload := map[string]any{
 		"schema_version":  2,
@@ -226,6 +238,7 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 			"macos_kev":     s.macosKEV,
 			"macos_cves":    s.macosCVEs,
 		},
+		"coverage":        coverage,
 		"items":           s.unsnoozed,
 		"recommendations": s.proj.Recommendations(s.ds),
 	}
@@ -308,6 +321,12 @@ func printStatusMarkdown(s *statusSnapshot) int {
 	}
 	if s.snoozedCount > 0 {
 		fmt.Printf("- **Snoozed:** %d\n", s.snoozedCount)
+	}
+	if notes := s.proj.CoverageNotes(); len(notes) > 0 {
+		fmt.Println("\n## Not Covered")
+		for _, note := range notes {
+			fmt.Printf("- %s\n", ui.EscapeMarkdown(note))
+		}
 	}
 	return 0
 }

@@ -1,6 +1,7 @@
 package state
 
 import (
+	"slices"
 	"strings"
 	"time"
 )
@@ -83,6 +84,7 @@ type Change struct {
 	AutoApplied bool      `json:"auto_applied,omitempty"`
 	SecurityFix bool      `json:"security_fix,omitempty"`
 	FixedCVEs   []string  `json:"fixed_cves,omitempty"`
+	RolledBack  bool      `json:"rolled_back,omitempty"` // undone later; not counted or diffed
 }
 
 // DeferredCask records a Homebrew cask or formula whose download was pre-fetched into cache
@@ -217,7 +219,12 @@ type StepRecord struct {
 	DeferredCasks  []DeferredCask         `json:"deferred_casks,omitempty"`
 	FormulaVulns   []FormulaVuln          `json:"formula_vulns,omitempty"`
 	MacOSAdvisory  *MacOSSecurityAdvisory `json:"macos_advisory,omitempty"`
-	LogLines       []string               `json:"-"`
+	// Scan and Advisory report this step's primary listing and its security
+	// lookup when the step status alone does not say whether they completed.
+	Scan           *SourceStatus   `json:"scan,omitempty"`
+	Advisory       *SourceStatus   `json:"advisory,omitempty"`
+	FailedPackages []FailedPackage `json:"failed_packages,omitempty"`
+	LogLines       []string        `json:"-"`
 }
 
 // AutonomousSummary tracks silent updates, staged casks, and self-healing rollbacks
@@ -263,4 +270,19 @@ type RunRecord struct {
 	Failures      []string           `json:"failures"`
 	TotalChanges  int                `json:"total_changes"`
 	Autonomous    *AutonomousSummary `json:"autonomous,omitempty"`
+}
+
+// PromoteFailedOperations counts every package or command that failed during a
+// live run as a run failure, so exit codes, hooks, alerts and saved records see it.
+func (r *RunRecord) PromoteFailedOperations() {
+	for _, st := range r.Steps {
+		for _, f := range st.FailedPackages {
+			reported := slices.ContainsFunc(st.Problems, func(p Problem) bool {
+				return p.Severity == StatusFail && strings.Contains(p.Message, f.Name)
+			})
+			if !reported {
+				r.Failures = append(r.Failures, f.Name+": "+f.Reason)
+			}
+		}
+	}
 }

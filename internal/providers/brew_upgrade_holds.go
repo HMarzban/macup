@@ -95,6 +95,7 @@ func reconcileBrew(ctx context.Context, sc *engine.StepContext, brew *BrewEnv) {
 			sc.Shared.RecordRolledBack(r.Name)
 		}
 		if r.Problem {
+			sc.AddFailedPackage(state.FailedPackage{Kind: r.Kind, Name: r.Name, OldVer: r.OldVer, NewVer: r.NewVer, Reason: r.Message})
 			sc.Warn(r.Message)
 		} else {
 			sc.Note(r.Message)

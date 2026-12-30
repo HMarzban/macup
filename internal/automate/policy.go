@@ -137,6 +137,11 @@ func EvaluatePolicy(in PolicyInput) PolicyDecision {
 			dec.Explanation = assess.Reason
 			return dec
 		}
+		if state.VersionNeedsReview(in.OldVer, in.NewVer) && override != state.PolicyAlwaysAuto {
+			dec.Action = ActionDefer
+			dec.Explanation = assess.Reason
+			return dec
+		}
 		if in.RunningApp {
 			dec.Action = ActionStageForQuit
 			grace := in.Schedule.AppQuitGraceMin

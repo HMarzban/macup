@@ -55,6 +55,8 @@ type NotifyDecision struct {
 	Reason   string
 }
 
+const quietHoursReason = "quiet hours"
+
 // InQuietHours reports whether now falls inside [startHHMM, endHHMM).
 // Supports overnight wrap-around ranges such as "22:00" -> "08:00".
 // When start == end or either value is invalid, quiet hours are disabled (returns false).
@@ -121,7 +123,7 @@ func DecideNotification(in NotifyInput) NotifyDecision {
 		return NotifyDecision{Send: false, Reason: "policy off"}
 	}
 	if InQuietHours(now, in.QuietStart, in.QuietEnd) {
-		return NotifyDecision{Send: false, Reason: "quiet hours"}
+		return NotifyDecision{Send: false, Reason: quietHoursReason}
 	}
 
 	var criticalItems []ActionableItem

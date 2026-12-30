@@ -655,6 +655,8 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 			sc.Shared.SetUnmanagedApps(apps)
 			skippedRemote := aborted && sc.Config.CheckSparkleUpdates && !reusedPlan
 			if skippedRemote {
+				// Without the feeds, a known app update would read as current.
+				sc.SetScan(state.SourceStatus{State: state.SourceFailed, Reason: "offline: app update feeds were not checked"})
 				sc.Note("Skipped remote Sparkle/Electron feed checks (" + offlineReason(captive) + ")")
 			}
 

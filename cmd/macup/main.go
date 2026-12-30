@@ -190,6 +190,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	printConfigWarnings(os.Stderr, cfg)
 	steps, catalog := providers.BuildSteps(ctx, cfg, execRunner, brew)
 
 	if fl.subcmd == "check" {
@@ -262,7 +263,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 
 	rules, err := store.LoadRules()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "macup: cannot read update rules")
+		fmt.Fprintln(os.Stderr, "macup:", err)
 		return 1, ui.RelaunchNone
 	}
 	ascii := mode == ui.ModeASCII
@@ -346,9 +347,10 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 	go func() {
 		defer close(engDone)
 		defer close(readyCh)
+		var hookErr error
 		if !fl.dryRun {
 			defer keepAwake()()
-			runPreHooks(runCtx, cfg, execRunner, host)
+			hookErr = runPreHooks(runCtx, cfg, execRunner, host)
 		}
 		plan, _ := store.LoadPlan()
 		netMaxWait := time.Duration(0)
@@ -380,7 +382,12 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 			NetworkMaxWait:   netMaxWait,
 		}
 		applyNetworkOptions(&opts, execRunner)
-		rec := engine.Execute(runCtx, opts)
+		var rec *state.RunRecord
+		if hookErr != nil {
+			rec = preRunFailureRecord(runCtx, runStart, len(steps), hookErr)
+		} else {
+			rec = engine.Execute(runCtx, opts)
+		}
 		close(events)
 
 		// Enrich, snapshot, persist, and release macup.lock BEFORE handing off to Interactive Report!
@@ -393,7 +400,10 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		rec.LogPath = logPath
 		rec.LogShort = state.ShortPath(logPath)
 		rec.MDPath = state.ShortPath(store.LastMDPath())
-		rec.EstTotalSec = estTotal
+		// Estimates come from live runs, so a check is not judged against them.
+		if !fl.dryRun {
+			rec.EstTotalSec = estTotal
+		}
 		rec.DiskBeforeKiB = diskBefore
 		rec.DiskAfterKiB = state.FreeDiskKiB()
 		asked, pwCount, pwMaybe := sudoMgr.Stats()
@@ -402,36 +412,27 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		rec.PasswordMaybe = pwMaybe
 		rec.RebootNotice = detectRebootNotice(logPath)
 
-		if !fl.dryRun && cfg.AutoSnapshot && rec.Result != "interrupted" && rec.SelectedSteps == rec.TotalSteps {
-			brewBin, brewPrefix := "", ""
-			if brew != nil {
-				brewBin = brew.Bin
-				brewPrefix = brew.Prefix
-			}
-			snapOpts := state.SnapshotOptions{
-				BrewPrefix: brewPrefix,
-				NeutralDir: neutralDir,
-			}
-			if _, err := state.CaptureSnapshot(context.Background(), store, brewBin, cfg.NVMDir, host, macosVer, shared.GetUnmanagedApps(), snapOpts); err == nil {
-				rec.SnapshotPath = state.ShortPath(store.SnapshotPath())
-			}
+		if !fl.dryRun && hookErr == nil && cfg.AutoSnapshot && rec.Result != "interrupted" && rec.SelectedSteps == rec.TotalSteps {
+			captureRunSnapshot(store, rec, cfg, brew, neutralDir, host, macosVer, shared.GetUnmanagedApps())
 		}
 
 		netAborted, _ := shared.NetworkAborted()
 		summaryASCII := persistRunRecord(store, rec, !fl.dryRun)
 		nowDone := time.Now()
 		var runProj *triage.Projection
+		syncOpts := automate.SyncOpts{Disabled: automate.DisabledSources(cfg), NetworkAborted: netAborted}
 		if !fl.dryRun {
-			if !netAborted || rec.TotalChanges > 0 {
-				_, runProj, cacheErr = automate.SyncPendingFromRun(store, rec, rules, "manual", false, nowDone)
+			// A run pre_run stopped checked nothing, so the cache stays as it is.
+			if hookErr == nil {
+				_, runProj, cacheErr = automate.SyncPendingFromRun(store, rec, rules, "manual", false, nowDone, syncOpts)
 			}
 			if rec.Result != "interrupted" {
 				runPostHooks(context.Background(), cfg, execRunner, rec)
 			}
-		} else if !fl.exitCode && !offlineDryRun && !netAborted && rec.SelectedSteps == rec.TotalSteps {
+		} else if !fl.exitCode && !offlineDryRun {
 			// Persist read-only check findings so `macup status` works right after `macup check`!
 			// Never overwrite pending.json during scripted `macup check --exit-code`.
-			_, runProj, cacheErr = automate.SyncPendingFromRun(store, rec, rules, "check", false, nowDone)
+			_, runProj, cacheErr = automate.SyncPendingFromRun(store, rec, rules, "check", false, nowDone, syncOpts)
 		}
 		if runProj == nil {
 			runProj = triage.FromRun(rec, rules, nowDone)

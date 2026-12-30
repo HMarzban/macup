@@ -22,11 +22,11 @@ func explainDaemonPolicy(ctx context.Context, cfg *config.Config, store *state.S
 	now := time.Now()
 	rules, err := store.LoadRules()
 	if err != nil {
-		return nil, fmt.Errorf("cannot read rules.json")
+		return nil, err
 	}
 	ds, err := store.LoadDaemonState()
 	if err != nil {
-		return nil, fmt.Errorf("cannot read daemon-state.json")
+		return nil, err
 	}
 
 	decisions, err := providers.ExplainBrewPolicy(ctx, cfg, store, r, brew, rules, ds, now)
@@ -137,6 +137,8 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 		}
 	}
 
+	printConfigWarnings(os.Stderr, cfg)
+
 	// Use the same mode for policy evaluation and execution without editing user settings.
 	cfgCopy := *cfg
 	cfgCopy.Schedule.Mode = daemonMode
@@ -174,6 +176,8 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 		return automate.IsCaskSafeForCoWBackup(appPath, store.RollbacksDir())
 	}
 
+	hooks := &daemonHooks{cfg: cfg, store: store, runner: execRunner}
+	start := time.Now()
 	tickRes := automate.RunTick(ctx, automate.TickDeps{
 		Config:      cfg,
 		Store:       store,
@@ -185,6 +189,7 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 		BrewPrefix:  brewPrefix,
 		BrewBin:     brewBin,
 		AcquireLock: true,
+		BeforeApply: hooks.beforeApply,
 		ApplyProxyEnv: func(proxyEnv []string) {
 			applyDaemonProxyEnv(execRunner, proxyEnv)
 		},
@@ -197,10 +202,43 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 			return automate.TickPrefetchResult{Pending: pfPending, Plan: plan}
 		},
 		RunSmartApply: func(c context.Context, rules *state.RuleSet, ds *state.DaemonState, guard automate.GuardResult, evicted map[string]bool, now time.Time) automate.TickSmartApplyResult {
-			return runDaemonSmartApply(c, cfg, store, execRunner, brew, rules, ds, guard, isCoWEligible, evicted, now)
+			return runDaemonSmartApply(c, cfg, store, execRunner, brew, rules, ds, guard, isCoWEligible, evicted, now, hooks)
 		},
 	})
+	recordStagedApply(context.Background(), store, hooks, start, tickRes.StagedApplied, tickRes.StagedRolledBack)
+	hooks.close(context.Background())
 	return tickRes.ExitCode
+}
+
+// daemonEngineOptions holds everything that keeps an unattended run safe: safe
+// mode, the autonomy floor, rollback kegs and the per-package policy.
+func daemonEngineOptions(cfg *config.Config, rules *state.RuleSet, ds *state.DaemonState, guard automate.GuardResult, now time.Time) engine.Options {
+	floor := engine.AutonomySafe
+	if guard.IsIdleWindow {
+		floor = engine.AutonomyIdleOnly
+	}
+	return engine.Options{
+		Parallel:         true,
+		MaxWorkers:       cfg.MaxParallelSteps,
+		SafeMode:         true,
+		MinAutonomy:      floor,
+		KeepRollbackKegs: true,
+		Config:           cfg,
+		Rules:            rules,
+		DaemonState:      ds,
+		CheckPolicy: func(in engine.PolicyCheckInput) state.RiskAssessment {
+			dec := automate.EvaluatePolicy(automate.PolicyInput{
+				Name: in.Name, Kind: in.Kind, OldVer: in.OldVer, NewVer: in.NewVer,
+				NeedsSudo: in.NeedsSudo, RunningApp: in.RunningApp, PureAppSafe: in.SafeCask,
+				Deprecated: in.Deprecated, Disabled: in.Disabled, DependentsCount: in.DependentsCount,
+				Replacement: in.Replacement, Schedule: cfg.Schedule, Rules: rules, Daemon: ds, Now: now,
+			})
+			a := dec.Assessment
+			a.SafeForAuto = dec.Action == automate.ActionAutoApply
+			a.Reason = dec.Explanation
+			return a
+		},
+	}
 }
 
 func runDaemonSmartApply(
@@ -215,6 +253,7 @@ func runDaemonSmartApply(
 	isCoWEligible func(tok, appName string) (bool, string),
 	evictedThisTick map[string]bool,
 	now time.Time,
+	hooks *daemonHooks,
 ) automate.TickSmartApplyResult {
 	steps, _ := providers.BuildStepsForMode(ctx, cfg, execRunner, brew, true)
 	sel := make(map[string]bool, len(steps))
@@ -224,7 +263,7 @@ func runDaemonSmartApply(
 	estMap := store.LoadEstimates()
 	runStart := time.Now()
 	diskBefore := state.FreeDiskKiB()
-	logFile, logPath, lerr := store.CreateLogFile(runStart)
+	logFile, logPath, lerr := store.CreateDaemonLogFile(runStart)
 	if lerr != nil {
 		fmt.Fprintf(os.Stderr, "macup daemon: couldn't create log: %v\n", lerr)
 		return automate.TickSmartApplyResult{}
@@ -237,48 +276,13 @@ func runDaemonSmartApply(
 		shared.BrewPrefix = brew.Prefix
 	}
 	cachedPlan, _ := store.LoadPlan()
-	minAut := engine.AutonomySafe
-	if guard.IsIdleWindow {
-		minAut = engine.AutonomyIdleOnly
-	}
-
-	checkPolicy := func(in engine.PolicyCheckInput) state.RiskAssessment {
-		dec := automate.EvaluatePolicy(automate.PolicyInput{
-			Name: in.Name, Kind: in.Kind, OldVer: in.OldVer, NewVer: in.NewVer,
-			NeedsSudo: in.NeedsSudo, RunningApp: in.RunningApp, PureAppSafe: in.SafeCask,
-			Deprecated: in.Deprecated, Disabled: in.Disabled, DependentsCount: in.DependentsCount,
-			Replacement: in.Replacement, Schedule: cfg.Schedule, Rules: rules, Daemon: ds, Now: now,
-		})
-		a := dec.Assessment
-		a.SafeForAuto = dec.Action == automate.ActionAutoApply
-		a.Reason = dec.Explanation
-		return a
-	}
-
 	neutralDir, cleanupNeutralDir := runner.PrepareNeutralWorkDir(cfg.StateDir)
 	defer cleanupNeutralDir()
 
-	opts := engine.Options{
-		Steps:            steps,
-		Selected:         sel,
-		Estimates:        estMap,
-		Parallel:         true,
-		MaxWorkers:       cfg.MaxParallelSteps,
-		SafeMode:         true,
-		MinAutonomy:      minAut,
-		KeepRollbackKegs: true,
-		NeutralDir:       neutralDir,
-		LogWriter:        logFile,
-		Shared:           shared,
-		Store:            store,
-		Plan:             cachedPlan,
-		Rules:            rules,
-		DaemonState:      ds,
-		CheckPolicy:      checkPolicy,
-		Config:           cfg,
-		Runner:           execRunner,
-		RunStart:         runStart,
-	}
+	opts := daemonEngineOptions(cfg, rules, ds, guard, now)
+	opts.Steps, opts.Selected, opts.Estimates = steps, sel, estMap
+	opts.NeutralDir, opts.LogWriter, opts.RunStart = neutralDir, logFile, runStart
+	opts.Shared, opts.Store, opts.Plan, opts.Runner = shared, store, cachedPlan, execRunner
 	applyNetworkOptions(&opts, execRunner)
 	rec := engine.Execute(ctx, opts)
 	rec.Trigger = "daemon"
@@ -347,7 +351,7 @@ func runDaemonSmartApply(
 	}
 	if rec.TotalChanges > 0 || (!netAborted && len(rec.Failures) > 0) || len(rolledBack) > 0 || newSecAlert {
 		persistRunRecord(store, rec, true)
-		runPostHooks(ctx, cfg, execRunner, rec)
+		hooks.report(ctx, rec)
 	}
 	fmt.Printf("[%s] macup daemon smart-apply complete: %d updated, %d pending, %d rolled back\n",
 		time.Now().Format(time.RFC3339), rec.TotalChanges, pending.TotalPending, len(rolledBack))

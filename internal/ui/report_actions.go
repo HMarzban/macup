@@ -751,7 +751,11 @@ func patchRunRecordForRetry(rec *state.RunRecord, records []state.StepRecord) {
 	rec.Failures = []string{}
 	rec.TotalChanges = 0
 	for _, st := range rec.Steps {
-		rec.TotalChanges += len(st.Changes)
+		for _, ch := range st.Changes {
+			if !ch.RolledBack {
+				rec.TotalChanges++
+			}
+		}
 		for _, p := range st.Problems {
 			if p.Severity == state.StatusFail {
 				rec.Failures = append(rec.Failures, p.Message)

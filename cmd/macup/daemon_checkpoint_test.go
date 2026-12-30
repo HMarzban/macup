@@ -36,7 +36,7 @@ func TestSmartApplyLogFailurePreservesPriorScan(t *testing.T) {
 			return automate.GuardResult{Allowed: true, Online: true, ApplyAllowed: true}
 		},
 		RunSmartApply: func(ctx context.Context, rules *state.RuleSet, ds *state.DaemonState, guard automate.GuardResult, evicted map[string]bool, now time.Time) automate.TickSmartApplyResult {
-			return runDaemonSmartApply(ctx, cfg, store, r, nil, rules, ds, guard, nil, evicted, now)
+			return runDaemonSmartApply(ctx, cfg, store, r, nil, rules, ds, guard, nil, evicted, now, &daemonHooks{cfg: cfg, store: store, runner: r})
 		},
 	})
 	ds, err := store.LoadDaemonState()

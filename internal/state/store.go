@@ -30,12 +30,19 @@ type Store struct {
 func readStateObject(path string, dst any) error {
 	data, err := ReadSafeFile(filepath.Dir(path), filepath.Base(path), 8<<20)
 	if err != nil {
-		return err
+		// Callers test for a missing file with os.IsNotExist, which does not unwrap.
+		if os.IsNotExist(err) {
+			return err
+		}
+		return &FileError{path, err}
 	}
 	if data = bytes.TrimSpace(data); len(data) == 0 || data[0] != '{' {
-		return fmt.Errorf("invalid %s: expected an object", filepath.Base(path))
+		return &FileError{path, errors.New("expected a JSON object")}
 	}
-	return json.Unmarshal(data, dst)
+	if err := json.Unmarshal(data, dst); err != nil {
+		return &FileError{path, err}
+	}
+	return nil
 }
 
 func NewStore(stateDir, logDir string, runsKeep, logsKeep int) *Store {
@@ -113,9 +120,21 @@ func (l *Lock) Release() {
 	l.file = nil
 }
 
+const daemonLogPrefix = "macup-bg-"
+
 // CreateLogFile creates a timestamped log file and prunes old logs + orphan .act/.vers files.
 func (s *Store) CreateLogFile(ts time.Time) (*os.File, string, error) {
-	name := fmt.Sprintf("macup-%s.log", ts.Format("20060102-150405"))
+	return s.createLog("macup-", ts)
+}
+
+// CreateDaemonLogFile is CreateLogFile for a background pass. Those logs have
+// their own limit, so frequent passes never push out the ones a person made.
+func (s *Store) CreateDaemonLogFile(ts time.Time) (*os.File, string, error) {
+	return s.createLog(daemonLogPrefix, ts)
+}
+
+func (s *Store) createLog(prefix string, ts time.Time) (*os.File, string, error) {
+	name := prefix + ts.Format("20060102-150405") + ".log"
 	path := filepath.Join(s.LogDir, name)
 	f, err := openStateFile(s.LogDir, name, os.O_APPEND|os.O_WRONLY)
 	if err != nil {
@@ -130,7 +149,14 @@ func (s *Store) pruneLogs() {
 	if err != nil {
 		return
 	}
-	var logs []string
+	// A log that a saved run points at lives as long as the run.
+	referenced := make(map[string]bool)
+	for _, rec := range s.LoadRecentRuns(0) {
+		if rec.LogPath != "" {
+			referenced[filepath.Base(rec.LogPath)] = true
+		}
+	}
+	var logs, background []string
 	for _, e := range entries {
 		name := e.Name()
 		// Clean up orphan v3 .act / .vers temp files left over from interrupted runs.
@@ -140,13 +166,21 @@ func (s *Store) pruneLogs() {
 			}
 			continue
 		}
-		if strings.HasPrefix(name, "macup-") && strings.HasSuffix(name, ".log") {
+		switch {
+		case !strings.HasSuffix(name, ".log"):
+		case strings.HasPrefix(name, daemonLogPrefix):
+			background = append(background, name)
+		case strings.HasPrefix(name, "macup-"):
 			logs = append(logs, name)
 		}
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(logs)))
-	for i := s.LogsKeep; i < len(logs); i++ {
-		_ = os.Remove(filepath.Join(s.LogDir, logs[i]))
+	for _, group := range [][]string{logs, background} {
+		sort.Sort(sort.Reverse(sort.StringSlice(group)))
+		for i := s.LogsKeep; i < len(group); i++ {
+			if !referenced[group[i]] {
+				_ = os.Remove(filepath.Join(s.LogDir, group[i]))
+			}
+		}
 	}
 }
 
@@ -204,7 +238,7 @@ func (s *Store) ListRunFiles() []string {
 			files = append(files, filepath.Join(s.RunsDir, e.Name()))
 		}
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(files)))
+	sortNewestFirst(files, "start")
 	return files
 }
 
@@ -338,11 +372,12 @@ func (s *Store) LoadEstimates() map[string]int {
 	samplesNewestFirst := make(map[string][]int)
 	for _, path := range s.ListRunFiles() {
 		rec, err := loadRunJSON(path)
-		if err != nil || rec.DryRun {
+		// Only work that finished says how long it takes.
+		if err != nil || rec.DryRun || rec.Result == "interrupted" {
 			continue
 		}
 		for _, st := range rec.Steps {
-			if st.Status == StatusSkip || st.Status == StatusPending {
+			if st.Status == StatusSkip || st.Status == StatusPending || st.Status == StatusFail {
 				continue
 			}
 			if len(samplesNewestFirst[st.ID]) < 10 {

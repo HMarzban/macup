@@ -476,6 +476,7 @@ func buildCustomStep(cs config.CustomStep) *engine.Step {
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			workDir, dirOK := resolveCustomDir()
 			if !dirOK {
+				sc.AddFailedPackage(state.FailedPackage{Kind: "other", Name: name, Reason: "working directory not found"})
 				sc.Warn(fmt.Sprintf("%s working directory not found: %s", name, workDir))
 				sc.SetHeadline("invalid dir")
 				return
@@ -507,7 +508,9 @@ func buildCustomStep(cs config.CustomStep) *engine.Step {
 			}
 			res := sc.RunCmd(ctx, runner.CmdSpec{Name: "/bin/bash", Args: []string{"-c", cs.UpdateCmd}, Dir: workDir, Timeout: timeout})
 			if res.ExitCode != 0 {
-				sc.Warn(fmt.Sprintf("%s failed: %s", name, firstErrorLine(res.Output, res.ExitCode)))
+				reason := firstErrorLine(res.Output, res.ExitCode)
+				sc.AddFailedPackage(state.FailedPackage{Kind: "other", Name: name, Reason: reason})
+				sc.Warn(fmt.Sprintf("%s failed: %s", name, reason))
 				if cs.FixHint != "" {
 					sc.AddFix(cs.FixHint)
 				} else {

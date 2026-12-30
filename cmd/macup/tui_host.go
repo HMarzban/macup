@@ -452,7 +452,7 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 	rules, err := runStore.LoadRules()
 	if err != nil {
 		lockGuard.releaseActive()
-		return nil, fmt.Errorf("macup: cannot read update rules")
+		return nil, fmt.Errorf("macup: %w", err)
 	}
 
 	runStart := time.Now()
@@ -601,9 +601,10 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 		case <-runCtx.Done():
 		}
 
+		var hookErr error
 		if !req.DryRun {
 			defer keepAwake()()
-			runPreHooks(runCtx, runCfg, h.execRunner, h.opts.Host)
+			hookErr = runPreHooks(runCtx, runCfg, h.execRunner, h.opts.Host)
 		}
 		plan, _ := runStore.LoadPlan()
 		netMaxWait := time.Duration(0)
@@ -635,7 +636,12 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 			NetworkMaxWait:   netMaxWait,
 		}
 		applyNetworkOptions(&opts, h.execRunner)
-		rec := h.executeEngine(runCtx, opts)
+		var rec *state.RunRecord
+		if hookErr != nil {
+			rec = preRunFailureRecord(runCtx, execStart, len(steps), hookErr)
+		} else {
+			rec = h.executeEngine(runCtx, opts)
+		}
 		close(events)
 
 		if rec == nil {
@@ -650,7 +656,9 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 		rec.LogPath = logPath
 		rec.LogShort = state.ShortPath(logPath)
 		rec.MDPath = state.ShortPath(runStore.LastMDPath())
-		rec.EstTotalSec = estTotal
+		if !req.DryRun {
+			rec.EstTotalSec = estTotal
+		}
 		rec.DiskBeforeKiB = diskBefore
 		rec.DiskAfterKiB = state.FreeDiskKiB()
 		asked, pwCount, pwMaybe := sudoMgr.Stats()
@@ -659,19 +667,8 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 		rec.PasswordMaybe = pwMaybe
 		rec.RebootNotice = detectRebootNotice(logPath)
 
-		if !req.DryRun && runCfg.AutoSnapshot && rec.Result != "interrupted" && rec.SelectedSteps == rec.TotalSteps {
-			brewBin, brewPrefix := "", ""
-			if h.brew != nil {
-				brewBin = h.brew.Bin
-				brewPrefix = h.brew.Prefix
-			}
-			snapOpts := state.SnapshotOptions{
-				BrewPrefix: brewPrefix,
-				NeutralDir: neutralDir,
-			}
-			if _, err := state.CaptureSnapshot(context.Background(), runStore, brewBin, runCfg.NVMDir, h.opts.Host, h.opts.MacOS, shared.GetUnmanagedApps(), snapOpts); err == nil {
-				rec.SnapshotPath = state.ShortPath(runStore.SnapshotPath())
-			}
+		if !req.DryRun && hookErr == nil && runCfg.AutoSnapshot && rec.Result != "interrupted" && rec.SelectedSteps == rec.TotalSteps {
+			captureRunSnapshot(runStore, rec, runCfg, h.brew, neutralDir, h.opts.Host, h.opts.MacOS, shared.GetUnmanagedApps())
 		}
 
 		netAborted, _ := shared.NetworkAborted()
@@ -681,15 +678,17 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 			runProj  *triage.Projection
 			cacheErr error
 		)
+		syncOpts := automate.SyncOpts{Disabled: automate.DisabledSources(runCfg), NetworkAborted: netAborted}
 		if !req.DryRun {
-			if !netAborted || rec.TotalChanges > 0 {
-				_, runProj, cacheErr = automate.SyncPendingFromRun(runStore, rec, rules, "manual", false, nowDone)
+			// A run pre_run stopped checked nothing, so the cache stays as it is.
+			if hookErr == nil {
+				_, runProj, cacheErr = automate.SyncPendingFromRun(runStore, rec, rules, "manual", false, nowDone, syncOpts)
 			}
 			if rec.Result != "interrupted" {
 				runPostHooks(context.Background(), runCfg, h.execRunner, rec)
 			}
-		} else if !h.opts.Fl.exitCode && !netAborted && rec.SelectedSteps == rec.TotalSteps {
-			_, runProj, cacheErr = automate.SyncPendingFromRun(runStore, rec, rules, "check", false, nowDone)
+		} else if !h.opts.Fl.exitCode {
+			_, runProj, cacheErr = automate.SyncPendingFromRun(runStore, rec, rules, "check", false, nowDone, syncOpts)
 		}
 		if runProj == nil {
 			runProj = triage.FromRun(rec, rules, nowDone)

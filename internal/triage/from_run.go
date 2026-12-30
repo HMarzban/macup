@@ -116,7 +116,31 @@ func FromRun(rec *state.RunRecord, rules *state.RuleSet, now time.Time) *Project
 	}
 	p.collectFormulaVulns()
 	p.collectAdvisoryOnlyMacOS()
+	pr.Sources = sourcesFromRun(rec, now)
+	pr.stampItems()
 	return pr
+}
+
+// stampItems records which source reported each item and when.
+func (p *Projection) stampItems() {
+	for i := range p.Items {
+		it := &p.Items[i]
+		if it.Disposition == DispDiagnostic {
+			continue
+		}
+		if it.Source == "" {
+			it.Source = SourceForStep(it.StepID)
+		}
+		if it.Source == "" {
+			it.Source = sourceForKind(it.Kind)
+		}
+		if it.SeenAt.IsZero() {
+			it.SeenAt = p.Sources[it.Source].CheckedAt
+		}
+		if it.SeenAt.IsZero() {
+			it.SeenAt = p.Now
+		}
+	}
 }
 
 func (p *runProjector) collectStep(st state.StepRecord) {
@@ -136,6 +160,7 @@ func (p *runProjector) collectStep(st state.StepRecord) {
 		emitted += p.collectDryRunBrewDetails(st, stepName)
 	}
 	emitted += p.collectMAS(st, stepName)
+	emitted += p.collectFailed(st, stepName)
 	p.collectPendingFallback(st, stepName, emitted)
 	p.collectStepDiagnostics(st, stepName)
 }
@@ -256,6 +281,8 @@ func (p *runProjector) collectDeferred(st state.StepRecord, stepName string) int
 			RiskTier:         dc.RiskTier,
 			RiskTags:         append([]state.RiskTag(nil), dc.RiskTags...),
 			DependentsCount:  dc.DependentsCount,
+			Failed:           slices.Contains(dc.RiskTags, state.TagQuarantined),
+			FailReason:       quarantineReason(dc.RiskTags, reason),
 		}, pkgKind, dc.Cask, "", dc.New, blocked, snoozedByReason)
 
 		normKey := NormalizeFormulaKey(dc.Cask)
@@ -272,6 +299,13 @@ func (p *runProjector) collectDeferred(st state.StepRecord, stepName string) int
 		}
 	}
 	return emitted
+}
+
+func quarantineReason(tags []state.RiskTag, reason string) string {
+	if slices.Contains(tags, state.TagQuarantined) {
+		return reason
+	}
+	return ""
 }
 
 func (p *runProjector) collectDryRunBrewDetails(st state.StepRecord, stepName string) int {
@@ -362,6 +396,50 @@ func (p *runProjector) collectMAS(st state.StepRecord, stepName string) int {
 	return masN
 }
 
+// collectFailed keeps a package whose upgrade did not work in the findings,
+// with the reason, even though the run no longer lists it anywhere else.
+func (p *runProjector) collectFailed(st state.StepRecord, stepName string) int {
+	added := 0
+	for _, f := range st.FailedPackages {
+		if f.Kind == "" {
+			continue // a failed command, not a package
+		}
+		name := state.ToASCIIPlain(f.Name)
+		reason := state.ToASCIIPlain(f.Reason)
+		known := false
+		for i := range p.pr.Items {
+			it := &p.pr.Items[i]
+			if it.Kind == f.Kind && NormalizeFormulaKey(it.Name) == NormalizeFormulaKey(name) {
+				it.Failed, it.FailReason, it.Reason = true, reason, "upgrade failed: "+reason
+				known = true
+			}
+		}
+		if known || name == "" {
+			continue
+		}
+		idx := p.appendWithRule(Item{
+			Kind:        f.Kind,
+			Name:        name,
+			StepID:      st.ID,
+			StepName:    stepName,
+			OldVer:      state.ToASCIIPlain(f.OldVer),
+			NewVer:      state.ToASCIIPlain(f.NewVer),
+			Reason:      "upgrade failed: " + reason,
+			Installable: true,
+			Failed:      true,
+			FailReason:  reason,
+		}, f.Kind, name, "", f.NewVer, false, false)
+		switch f.Kind {
+		case KindFormula:
+			p.formulaIdx[NormalizeFormulaKey(name)] = append(p.formulaIdx[NormalizeFormulaKey(name)], idx)
+		case KindCask:
+			p.seenCask[NormalizeFormulaKey(name)] = true
+		}
+		added++
+	}
+	return added
+}
+
 func (p *runProjector) collectPendingFallback(st state.StepRecord, stepName string, emitted int) {
 	if p.rec.DryRun && len(st.Changes) > 0 && emitted == 0 {
 		for _, ch := range st.Changes {
@@ -439,6 +517,7 @@ func (p *runProjector) collectFormulaVulns() {
 			}
 			p.appendWithRule(Item{
 				Kind:             KindFormula,
+				Source:           state.SourceHomebrewSecurity,
 				Name:             state.ToASCIIPlain(fv.Formula),
 				StepID:           st.ID,
 				StepName:         stepName,
@@ -518,6 +597,7 @@ func (p *runProjector) collectAdvisoryOnlyMacOS() {
 	kevs := sanitizeSlice(p.latestAdv.ActivelyExploitedCVEs)
 	p.appendWithRule(Item{
 		Kind:                  KindMacOS,
+		Source:                state.SourceMacOSSecurity,
 		Name:                  "macOS",
 		StepID:                p.advStepID,
 		StepName:              fallback(p.advStepName, "macOS"),

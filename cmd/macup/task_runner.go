@@ -803,10 +803,6 @@ func reconcilePendingPackages(store *state.Store, resolved []ui.CachedUpgradeTar
 	if store == nil || len(resolved) == 0 {
 		return
 	}
-	pending, err := store.LoadPending()
-	if err != nil || pending == nil || pending.CheckedAt.IsZero() {
-		return
-	}
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -830,6 +826,16 @@ func reconcilePendingPackages(store *state.Store, resolved []ui.CachedUpgradeTar
 		}
 	}
 
+	_ = store.UpdatePending(func(pending *state.PendingStatus) *state.PendingStatus {
+		if pending == nil || pending.CheckedAt.IsZero() {
+			return nil
+		}
+		return dropResolved(pending, rules, formulaSet, caskSet, now)
+	})
+}
+
+// dropResolved returns pending without the named packages, or nil when unchanged.
+func dropResolved(pending *state.PendingStatus, rules *state.RuleSet, formulaSet, caskSet map[string]bool, now time.Time) *state.PendingStatus {
 	proj := triage.FromPending(pending, rules, now)
 	before := len(proj.Items)
 	proj.Items = slices.DeleteFunc(proj.Items, func(it triage.Item) bool {
@@ -865,7 +871,7 @@ func reconcilePendingPackages(store *state.Store, resolved []ui.CachedUpgradeTar
 	}
 
 	if len(proj.Items) == before && !stagedChanged {
-		return
+		return nil
 	}
 
 	fresh := proj.ToPendingStatus(triage.PendingOpts{
@@ -878,7 +884,7 @@ func reconcilePendingPackages(store *state.Store, resolved []ui.CachedUpgradeTar
 	fresh.SkippedReason = pending.SkippedReason
 	fresh.LastGuardAt = pending.LastGuardAt
 	fresh.StagedReady = pending.StagedReady
-	_ = store.SavePending(fresh)
+	return fresh
 }
 
 func resolveTaskRunner(r runner.Runner) runner.Runner {

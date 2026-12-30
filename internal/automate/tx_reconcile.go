@@ -14,6 +14,8 @@ import (
 // Reconciled reports what became of an interrupted transaction.
 type Reconciled struct {
 	Kind, Name string
+	OldVer     string
+	NewVer     string
 	Message    string
 	RolledBack bool
 	Problem    bool // needs the user's attention
@@ -56,7 +58,7 @@ func (tm *TxManager) Reconcile(ctx context.Context) []Reconciled {
 			got = tm.reconcileCask(ctx, rec)
 		}
 		if got != nil {
-			got.Kind, got.Name = rec.Kind, rec.Name
+			got.Kind, got.Name, got.OldVer, got.NewVer = rec.Kind, rec.Name, rec.OldVer, rec.NewVer
 			out = append(out, *got)
 		}
 	}

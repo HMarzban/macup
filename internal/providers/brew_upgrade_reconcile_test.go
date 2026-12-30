@@ -58,4 +58,11 @@ func TestBrewUpgradeStepChecksInterruptedUpgradesFirst(t *testing.T) {
 	if got := store.ListRollbacks()[0].Status; got != "rolled_back" {
 		t.Fatalf("status = %s", got)
 	}
+	// Nothing else reports it, so it counts as a failure and stays in status.
+	if len(step.FailedPackages) != 1 || len(rec.Failures) != 1 {
+		t.Fatalf("failed = %+v, run failures = %v", step.FailedPackages, rec.Failures)
+	}
+	if f := step.FailedPackages[0]; f.Kind != "formula" || f.Name != "app" || f.OldVer != "1.0" || f.NewVer != "2.0" || f.Reason == "" {
+		t.Fatalf("failed package = %+v", f)
+	}
 }
