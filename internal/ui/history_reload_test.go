@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/HMarzban/macup/internal/state"
@@ -21,4 +23,13 @@ func TestHistoryIsReadAgainAfterATask(t *testing.T) {
 		}
 	}
 	t.Fatal("history was not read again")
+}
+
+func TestOneCurrentToolIsSingular(t *testing.T) {
+	d := DigestRun(&state.RunRecord{Result: "ok", Steps: []state.StepRecord{
+		{ID: "brew-upgrade", Status: state.StatusOK, Current: []state.CurrentItem{{Name: "Homebrew"}}},
+	}})
+	if got := buildKPICells(&state.RunRecord{}, d, NewTheme(ModeASCII))[0]; !strings.Contains(fmt.Sprint(got), "1 tool verified current") {
+		t.Fatalf("updates card = %+v", got)
+	}
 }
