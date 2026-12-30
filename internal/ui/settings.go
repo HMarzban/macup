@@ -283,7 +283,7 @@ func (s *SettingsModel) resetDefaults() {
 	s.cur.Icons = def.Icons
 	s.cur.UIDensity = def.UIDensity
 	s.cur.MaxWidth = def.MaxWidth
-	s.cur.ScheduleMode = def.Schedule.Mode
+	// ScheduleMode stays: it decides whether a background agent exists.
 	s.cur.ScheduleIntervalHours = def.Schedule.IntervalHours
 	s.cur.NotifyPolicy = def.Schedule.NotifyPolicy
 	s.cur.QuietStart = def.Schedule.QuietStart

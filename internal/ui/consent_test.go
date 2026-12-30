@@ -330,3 +330,13 @@ func TestAutopilotConfirmsUnattendedUpgradesAndAgentInstall(t *testing.T) {
 		}
 	}
 }
+
+// N-M18: "reset defaults" is about preferences. The autopilot mode decides
+// whether a background agent exists, so only picking it may change it.
+func TestResetDefaultsKeepsAutopilotMode(t *testing.T) {
+	m := NewSettingsModel(AppSettings{ScheduleMode: "off", ScheduleIntervalHours: 12, FetchJobs: 2}, NewTheme(ModeColor), true, nil)
+	m.resetDefaults()
+	if got := m.Current().ScheduleMode; got != "off" {
+		t.Fatalf("reset defaults changed autopilot mode to %q", got)
+	}
+}

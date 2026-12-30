@@ -115,7 +115,7 @@ func settingsSchema() []settingRow {
 		{id: "max_width", section: "APPEARANCE & PERSONALIZATION", label: "Max Layout Width", desc: "0 (auto) uses your full terminal width up to 220 cols; cap at 100–160 for ultrawide monitors.", hint: "←/→ cycle width cap"},
 		{id: "font_info", section: "APPEARANCE & PERSONALIZATION", label: "Terminal & Font", desc: "Font family & size are controlled by your terminal (iTerm2: ⌘+/⌘-, Ghostty: font-size in config). Run 'macup icons setup' for Symbols Nerd Font.", hint: "info · live detected"},
 
-		{id: "sched_mode", section: "AUTOPILOT & NOTIFICATIONS", label: "Autopilot Mode", desc: "off = manual only; prefetch = zero-mutation cache pre-warm; smart-apply = silent safe CLI + app-quit cask apply.", hint: "←/→ cycle mode"},
+		{id: "sched_mode", section: "AUTOPILOT & NOTIFICATIONS", label: "Autopilot Mode", desc: "off: manual only. prefetch: download ahead, install nothing. smart-apply: install safe updates. Saving a new mode adds or removes the background agent.", hint: "←/→ cycle mode"},
 		{id: "sched_cadence", section: "AUTOPILOT & NOTIFICATIONS", label: "Autopilot Cadence", desc: "Interval between background Autopilot checks when on a periodic schedule.", hint: "←/→ adjust 2h..24h"},
 		{id: "notify_policy", section: "AUTOPILOT & NOTIFICATIONS", label: "Notification Policy", desc: "actionable = unsnoozed updates; critical = macOS/failures/rollbacks only; weekly = digest; off = silent.", hint: "←/→ cycle policy"},
 		{id: "quiet_hours", section: "AUTOPILOT & NOTIFICATIONS", label: "Quiet Hours", desc: "Suppress background Notification Center alerts during overnight quiet window.", hint: "←/→ cycle window"},

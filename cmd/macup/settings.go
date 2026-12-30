@@ -154,20 +154,19 @@ func saveAppSettings(cfg *config.Config, s ui.AppSettings) error {
 	return nil
 }
 
-// saveAppSettingsAndSync persists config.toml AND reconciles the launchd agent whenever
-// [schedule] mode or cadence changed so Settings Studio and Autopilot never drift.
+// saveAppSettingsAndSync persists config.toml and, only when [schedule] mode was
+// changed, installs, resumes or removes the launchd agent to match. A cadence
+// change is config only: the agent reads it on every tick.
 func saveAppSettingsAndSync(ctx context.Context, r runner.Runner, cfg *config.Config, s ui.AppSettings) (string, error) {
 	if cfg == nil {
 		return "", fmt.Errorf("config unavailable")
 	}
 	prevMode := config.NormalizeScheduleMode(cfg.Schedule.Mode)
-	prevInterval := cfg.Schedule.IntervalHours
 	if err := saveAppSettings(cfg, s); err != nil {
 		return "", err
 	}
 	newMode := config.NormalizeScheduleMode(cfg.Schedule.Mode)
-	scheduleChanged := prevMode != newMode || prevInterval != cfg.Schedule.IntervalHours
-	if !scheduleChanged || r == nil || (prevMode == "off" && newMode == "off") {
+	if prevMode == newMode || r == nil {
 		return "✔ Saved preferences to " + cfg.ConfigPath, nil
 	}
 	sctx, cancel := context.WithTimeout(ctx, 12*time.Second)
