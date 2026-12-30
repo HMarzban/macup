@@ -66,7 +66,7 @@ macup -i                        # Choose which steps to run
 
 Quick setup leaves existing settings, shell files, Touch ID, and scheduling alone. The guided wizard is still available with `macup init`.
 
-**Upgrading from 6.4.** Read the behaviour changes in the [changelog](CHANGELOG.md) first: some updates now wait for review, failed upgrades exit `1`, and unknown flags exit `2`. Settings, schedules, snoozes and quarantine records carry over. If you installed with aqua or mise and use Autopilot, run `macup schedule install` again.
+**Upgrading from 6.4.** Read the behaviour changes in the [changelog](CHANGELOG.md) first: some updates now wait for review, failed Homebrew, App Store and npm upgrades exit `1`, and unknown flags exit `2`. Settings, schedules, snoozes and quarantine records carry over. If you installed with aqua or mise and use Autopilot, run `macup schedule install` again.
 
 **Update plan.** `macup plan` groups cached findings by security urgency, items to review, and routine updates. Each entry shows risk, impact, and what rollback would require. For example, a security fix that changes a major version still warrants a compatibility check. Run `macup rollback --list` to see actual backups. Snoozed and blocked items stay out of the plan. Use `macup plan --json` or the `recommendations` field in `macup status --json` for scripts. A full `macup check` refreshes the cache. A filtered check or `check --exit-code` leaves it alone.
 
@@ -163,7 +163,7 @@ macup check --exit-code           # 0 = clean, 10 = updates available, 1 = error
 macup status --json               # stable JSON schema (schema_version: 2)
 ```
 
-A run exits `0` on success, `1` when an update, command or `pre_run` hook failed, `2` for an unknown command or flag, and `130` when interrupted.
+A run exits `0` on success, `1` when a Homebrew, App Store or npm global update, a custom command or a `pre_run` hook failed, `2` for an unknown command or flag, and `130` when interrupted. Other tool updates, such as gcloud, rustup, uv, pipx and gem, only warn when they fail and do not change the exit code.
 
 Browse all CLI commands, flags, and TUI shortcuts in the [CLI Reference](https://hmarzban.github.io/macup/docs/#cli) and [TUI Guide](https://hmarzban.github.io/macup/docs/#tui).
 

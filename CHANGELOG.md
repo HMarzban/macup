@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **More versions wait for review.** A version that cannot be read (such as `r3108` or `latest`), a pre-release, and a move from 0.x to 1.x are no longer applied unattended unless an always-auto rule allows it.
 - **Smart-apply holds more major upgrades:** uv and pipx tools, mise tools, GitHub CLI extensions, npm itself and Google Cloud SDK, unless `auto_apply_major = true`. When a tool cannot say what is outdated, nothing in it is upgraded unattended.
 - **A failed `pre_run` hook stops the run** before anything is changed. It also stops a background change.
-- **Failed upgrades and custom commands exit `1`** and run `on_failure`. This includes a failed App Store or npm global update, also while offline; npm global failures show as one item.
+- **Failed Homebrew, App Store and npm global upgrades and custom commands exit `1`** and run `on_failure`. This includes failures while offline; npm global failures show as one item. Other tool updates, such as gcloud, rustup, uv, pipx and gem, only warn when they fail and do not change the exit code.
 - **Unknown commands, flags and extra arguments exit `2`.** Before, a mistyped flag or a stray word was accepted, and `macup --plain -- name` ran a full upgrade.
 - **More commands can exit `1`.** `macup snapshot` does when packages from untrusted taps are left out of the Brewfile. `macup report N` and `macup report --last N` (N above 1) do when that run does not exist.
 - **The prompt badge can show `?`.** With nothing to upgrade it shows `?`, not an empty string, when no check has run, the last one is older than 24 hours (`max_check_age_hours`) or it was partial.
@@ -32,7 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - One confirmation checklist for downloaded updates, in the report and in `macup autopilot`, with versions, major bumps, dependents, apps that will quit and password needs.
 - After a stopped run, each package is reported as upgraded, unknown or not started.
 - `macup doctor` reports unfinished upgrades and rollbacks, the size of rollback backups, untrusted taps, a stale completion file, the owner of an unwritable Homebrew, and a missing or outdated agent binary.
-- `macup status` and `macup plan` say which sources the last check did not cover, how old each failed one is, and how many formulae the CVE check cannot cover.
+- `macup plan`, `macup status --md` and `macup status --json` say which sources the last check did not cover, how old each failed one is, and how many formulae the CVE check cannot cover.
 - `t` in the report opens a rule chooser for the selected package.
 - `macup help all` prints every command and option; `macup --help` is now one screen.
 - Running under `go install` from an untagged commit shows `+unreleased` with the commit.
@@ -63,7 +63,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - **Homebrew:** Final check waits for the upgrade to finish and no longer suggests a raw `brew upgrade`. Interrupted upgrades are verified on the next run. A cask upgrade that left an app damaged is reported. Updates hidden by untrusted taps are flagged instead of reading as up to date.
-- **Rollback:** Rolling back a cask no longer discards a later update without `--force`; a damaged app is restored without it. Rolling back a forced adoption removes the receipt it created. Snapshots of apps an upgrade never changed are dropped. Old snapshots expire after any saved run; the saved copy of a cask upgrade that has not passed its check is kept. Rolled-back updates are no longer reported as installed.
+- **Rollback:** Rolling back a cask no longer discards a later update without `--force`; a damaged app is restored without it. Rolling back a forced adoption removes the receipt it created. Snapshots of apps an upgrade never changed are dropped. Old snapshots expire after any saved run; the saved copy of a cask upgrade that has not passed its check is kept. Rolled-back updates are no longer reported as installed. A cask left stuck by an interrupted install now suggests `macup rollback` when that can restore it.
 - **Adopt:** An older cask is never forced over a newer installed app.
 - **Reporting:** A partial, interrupted or failed run no longer erases earlier findings. Failed upgrades stay listed with their reason. Snapshots say which parts could not be read and exit `1`. A stale or partial cache shows `?` in the prompt badge instead of nothing. When Homebrew cannot be found, its cached updates and security flags are kept and marked as not checked.
 - **Providers:** Local Go builds are not replaced. npm warns when it blocked an install script. pnpm 11 global packages are detected. rustup 1.29 results are read. The removed `elan update` command is no longer run. Neovim plugins are updated, not synced, so unlisted plugins are kept. Supabase upgrades respect pins, snoozes and rollback.

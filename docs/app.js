@@ -116,8 +116,8 @@ const RELEASE_PILLARS = {
   },
   upgrade: {
     summary: 'Behaviour changes to check if you use macup in scripts or with Autopilot.',
-    before: 'Failed upgrades and mistyped flags could still exit 0.',
-    now: 'Failed upgrades and custom commands exit 1, unknown commands and flags exit 2, and a failed pre_run hook stops the run.',
+    before: 'Failed Homebrew upgrades and mistyped flags could still exit 0.',
+    now: 'Failed Homebrew, App Store and npm upgrades and custom commands exit 1, unknown commands and flags exit 2, and a failed pre_run hook stops the run. Some other tools, such as gcloud and rustup, only warn.',
     bullets: [
       { lead: 'Waiting for review:', parts: [' Unreadable versions, pre-releases and 0.x to 1.x moves, and ', { code: 'smart-apply' }, ' holds more major upgrades.'] },
       { lead: 'Config:', parts: [' Unknown keys warn, and an unrecognized ', { code: 'schedule.mode' }, ' means off.'] },
