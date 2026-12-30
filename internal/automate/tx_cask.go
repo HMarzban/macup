@@ -46,6 +46,7 @@ type CaskUpgradeResult struct {
 	Deferred       bool
 	TeamIDMismatch bool
 	RollbackNote   string
+	FixHint        string // command that repairs damage macup could not undo
 	ErrorTriage    BrewErrorTriage
 	Err            error
 }
@@ -60,6 +61,7 @@ type caskUpgradeTarget struct {
 	appPath         string
 	oldVer          string
 	newVer          string
+	intactBefore    bool
 }
 
 // A failed process probe cannot establish that a bundle is safe to replace.
@@ -129,6 +131,7 @@ func (tm *TxManager) UpgradeCask(ctx context.Context, req CaskUpgradeReq) CaskUp
 		env = appendEnvIfMissing(env, "HOMEBREW_NO_INSTALL_CLEANUP=1")
 	}
 
+	target.intactBefore = target.appPath != "" && IsAppBundleIntact(target.appPath)
 	output, exitCode, timedOut := tm.execBrew(ctx, req.BrewExec, args, env, req.OnWarning)
 	upgradeOK := exitCode == 0
 
@@ -421,7 +424,7 @@ func (tm *TxManager) handleInterruptedCaskUpgrade(ctx context.Context, req CaskU
 		tm.evictStaged(req.Token, target.short)
 	}
 	if rbRec == nil {
-		return out
+		return reportDamageWithoutSnapshot(req.Token, target, out)
 	}
 	if v.HardFailure || !IsAppBundleIntact(target.appPath) {
 		if req.EvictStaged {
@@ -496,6 +499,19 @@ func (tm *TxManager) handleFailedCaskUpgrade(ctx context.Context, req CaskUpgrad
 	if rbRec != nil {
 		rbRec.Error = out.Err.Error()
 		_ = tm.Store.SaveRollback(rbRec)
+		return out
 	}
+	return reportDamageWithoutSnapshot(req.Token, target, out)
+}
+
+// reportDamageWithoutSnapshot adds the repair command when brew broke an app
+// that macup had no snapshot of.
+func reportDamageWithoutSnapshot(token string, target caskUpgradeTarget, out CaskUpgradeResult) CaskUpgradeResult {
+	if !target.intactBefore || IsAppBundleIntact(target.appPath) {
+		return out
+	}
+	out.FixHint = "brew reinstall --cask " + token
+	out.RollbackNote = "the app was left damaged and there is no snapshot; run: " + out.FixHint
+	out.Err = fmt.Errorf("%w; %s", out.Err, out.RollbackNote)
 	return out
 }

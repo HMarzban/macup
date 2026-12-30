@@ -354,6 +354,9 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 			} else {
 				sc.Warn(msg)
 			}
+			if res.FixHint != "" {
+				sc.AddFix(res.FixHint)
+			}
 		case res.Upgraded:
 			recordBrewChange(sc, c, cat, nil)
 			tr.upgraded = append(tr.upgraded, c.Name)
