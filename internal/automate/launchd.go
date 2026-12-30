@@ -649,9 +649,10 @@ func ResumeAgent(ctx context.Context, r runner.Runner) error {
 	return launchctlAction(ctx, r, "bootstrap", guiDomain(), plist)
 }
 
-// KickstartAgent triggers an immediate LaunchAgent run.
+// KickstartAgent triggers an immediate LaunchAgent run. A run already in
+// progress is left alone: "-k" would kill it halfway.
 func KickstartAgent(ctx context.Context, r runner.Runner) error {
-	return launchctlAction(ctx, r, "kickstart", "-k", serviceTarget())
+	return launchctlAction(ctx, r, "kickstart", serviceTarget())
 }
 
 var (
