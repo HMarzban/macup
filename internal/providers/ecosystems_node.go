@@ -16,6 +16,7 @@ import (
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 )
 
 const maxEcosystemJSONBytes = 256 * 1024
@@ -362,7 +363,11 @@ func npmGlobalStep(brew *BrewEnv) *engine.Step {
 				res := sc.RunMutation(ctx, spec)
 				if res.ExitCode != 0 {
 					failedTargets++
-					sc.Warn("npm update -g failed: " + firstErrorLine(res.Output, res.ExitCode))
+					reason := firstErrorLine(res.Output, res.ExitCode)
+					sc.Warn("npm update -g failed: " + reason)
+					if ctx.Err() == nil {
+						sc.AddFailedPackage(state.FailedPackage{Kind: triage.KindOther, Name: "npm global packages", Reason: reason})
+					}
 					sc.AddFix("npm update -g -- " + strings.Join(act.pkgs, " "))
 					continue
 				}

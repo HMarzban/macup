@@ -13,6 +13,7 @@ import (
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 )
 
 var (
@@ -485,6 +486,9 @@ func masStep() *engine.Step {
 				}
 				sc.Warn(msg)
 				failedApps = append(failedApps, a.Name)
+				if ctx.Err() == nil {
+					sc.AddFailedPackage(state.FailedPackage{Kind: triage.KindMAS, Name: a.Name, Reason: why})
+				}
 			}
 
 			if doneN > 0 {
