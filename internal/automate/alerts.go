@@ -52,6 +52,9 @@ func UnsettledCasks(store *state.Store, brewPrefix string, runActive bool) []sta
 			alert.Critical = true
 			alert.Message = rec.AppName + " is missing or damaged after an upgrade"
 			alert.Fix = caskRepair(rec)
+		case !rec.Rechecks():
+			alert.Message = "the rollback of " + rec.AppName + " did not finish"
+			alert.Fix = caskRepair(rec)
 		default:
 			alert.Message = "the upgrade of " + rec.AppName + " has not been verified"
 			alert.Fix = "macup --only brew-upgrade"

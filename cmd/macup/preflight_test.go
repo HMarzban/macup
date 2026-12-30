@@ -495,7 +495,7 @@ func TestRollbackHooksTransientFailureSkipsQuarantineStrike(t *testing.T) {
 	}
 
 	// 4. A network error after brew swapped the app keeps a usable snapshot
-	// through the normal retention period, without a strike.
+	// until a health check settles it, without a strike.
 	tx.UpgradeCask(baseCtx, automate.CaskUpgradeReq{
 		Token: "demoapp", OldVer: "1.0", NewVer: "1.1",
 		BrewExec: func(c context.Context, args, env []string) (string, int, bool) {
@@ -508,11 +508,14 @@ func TestRollbackHooksTransientFailureSkipsQuarantineStrike(t *testing.T) {
 		!automate.IsAppBundleIntact(filepath.Join(records[0].BackupPath, records[0].AppName)) {
 		t.Fatalf("missing recoverable cask after transient failure: %+v", records)
 	}
-	if count, err := store.PruneRollbacks(records[0].ExpiresAt.Add(time.Second), false); err != nil || count != 1 {
-		t.Fatalf("expected snapshot to expire normally: pruned %d, err=%v", count, err)
+	expired := records[0].ExpiresAt.Add(time.Second)
+	if count, err := store.PruneRollbacks(expired, false); err != nil || count != 0 {
+		t.Fatalf("an unchecked upgrade lost its snapshot to age: pruned %d, err=%v", count, err)
 	}
-	if _, err := os.Stat(records[0].BackupPath); !os.IsNotExist(err) {
-		t.Fatalf("expired backup directory still present: %v", err)
+	// The app still is the saved version and passes, so the copy is not needed.
+	tx.Reconcile(baseCtx)
+	if _, err := os.Stat(records[0].BackupPath); !os.IsNotExist(err) || len(store.ListRollbacks()) != 0 {
+		t.Fatalf("checked snapshot still present: %v", err)
 	}
 	if q, ok := ds.Quarantine[state.RuleKey("cask", "demoapp")]; ok || q.FailCount != 0 {
 		t.Fatalf("expected transient cask (with CoW) failure to skip strike, got %+v", q)

@@ -136,6 +136,7 @@ func (tm *TxManager) replacementBackup(ctx context.Context, token, path string) 
 	before := InspectAppSignature(ctx, tm.Runner, path)
 	rec.TeamIDBefore = before.TeamID
 	rec.BundleIDBefore = before.BundleID
+	rec.SignedBefore, rec.TrustedBefore = before.Valid, before.GatekeeperOK
 	if err = ctx.Err(); err == nil {
 		err = tm.Store.SaveRollback(rec)
 	}

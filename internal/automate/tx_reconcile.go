@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 
 	"github.com/HMarzban/macup/internal/state"
@@ -38,8 +39,10 @@ func brewLockHeld(brewPrefix, name, kind string) bool {
 
 // Reconcile checks every upgrade that ended before macup could verify it: a
 // record still marked "intent", or one an interrupt left unverified. A cask
-// found broken stays "failed" and is checked again every run until the app is
-// healthy or rolled back. The caller must hold the macup run lock.
+// stays "failed", and keeps its saved copy, until the app is verifiably at least
+// as good as that copy or has been rolled back. A rollback the user asked for is
+// only settled by a rollback or by the old version returning. The caller must
+// hold the macup run lock.
 func (tm *TxManager) Reconcile(ctx context.Context) []Reconciled {
 	if tm == nil || tm.Store == nil || tm.Runner == nil || tm.BrewPrefix == "" {
 		return nil
@@ -111,20 +114,26 @@ func (tm *TxManager) reconcileCask(ctx context.Context, rec *state.RollbackRecor
 		brewLockHeld(tm.BrewPrefix, rec.Name, "cask") || (rec.Status == "failed" && caskUninstalled(tm.BrewPrefix, rec)) {
 		return nil
 	}
-	wasBroken := rec.Status == "failed"
+	wasBroken, settles := rec.Status == "failed", rec.Rechecks()
 	app := filepath.Join(rec.AppDir, rec.AppName)
-	broken := func(why string) *Reconciled {
-		rec.Status, rec.Error = "failed", why
+	saved := filepath.Join(rec.BackupPath, rec.AppName)
+	keep := func(why string) string {
+		rec.Status, rec.Error, rec.Recheck = "failed", why, settles
 		if err := tm.Store.SaveRollback(rec); err != nil {
 			why += "; " + err.Error()
 		}
+		return why
+	}
+	broken := func(why string) *Reconciled {
+		why = keep(why)
 		fix := caskRepair(rec)
 		return &Reconciled{Message: fmt.Sprintf("%s: %s; restore it with: %s", rec.Name, why, fix), Problem: true, Fix: fix}
 	}
 	if !IsAppBundleIntact(app) {
 		return broken("the app was left missing or damaged by an interrupted upgrade")
 	}
-	before := AppSigInfo{TeamID: rec.TeamIDBefore, BundleID: rec.BundleIDBefore}
+	before := AppSigInfo{TeamID: rec.TeamIDBefore, BundleID: rec.BundleIDBefore,
+		Valid: rec.SignedBefore, GatekeeperOK: rec.TrustedBefore}
 	if tm.TrustTeamID {
 		before.TeamID = ""
 	}
@@ -135,10 +144,29 @@ func (tm *TxManager) reconcileCask(ctx context.Context, rec *state.RollbackRecor
 	if v.HardFailure {
 		return broken(v.FailureReason)
 	}
+	// The team check reports a timeout as a warning, which proves nothing here.
+	why, worse := "", false
+	if before.TeamID != "" && !slices.Contains(v.Checks, "team-id") {
+		why = "codesign gave no answer about the developer team of " + rec.AppName
+	} else if !v.AfterSig.Valid || !v.AfterSig.GatekeeperOK {
+		why, worse = tm.worseThanCopy(ctx, app, saved)
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	if worse {
+		return broken(why)
+	}
+	if why != "" {
+		return &Reconciled{Message: fmt.Sprintf("%s: %s; the saved copy is kept", rec.Name, keep(why)), Problem: true, Fix: "macup --only brew-upgrade"}
+	}
 	// Version and build both: a cask can ship a new build under the same version.
-	if current := bundleVersions(app); current != "" && current == bundleVersions(filepath.Join(rec.BackupPath, rec.AppName)) {
+	if current := bundleVersions(app); current != "" && current == bundleVersions(saved) {
 		tm.cleanupRollbackRecord(rec)
 		return nil
+	}
+	if !settles {
+		return nil // the user wants the old version, which no check can provide
 	}
 	if err := MarkRollbackActive(tm.Store, rec); err != nil {
 		return nil

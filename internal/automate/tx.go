@@ -360,9 +360,12 @@ func (tm *TxManager) restoreCask(ctx context.Context, rec *state.RollbackRecord)
 		rec.BundleIDAfter = InspectAppSignature(rbCtx, nil, target).BundleID
 	}
 	err := RollbackCask(rbCtx, tm.Runner, tm.Store, tm.BrewPrefix, rec.AppDir, rec, true)
-	if err != nil && rec.Status != "failed" {
-		rec.Status = "failed"
-		rec.Error = err.Error()
+	if err != nil {
+		if rec.Status != "failed" {
+			rec.Status = "failed"
+			rec.Error = err.Error()
+		}
+		rec.Recheck = true // macup asked for this restore, so its checks can settle it
 		_ = tm.Store.SaveRollback(rec)
 	}
 	return err
@@ -682,7 +685,7 @@ func (tm *TxManager) verifyUpgradedFormula(ctx context.Context, t FormulaTarget,
 				rbCancel()
 				if rbErr != nil {
 					rec.Status = "failed"
-					rec.Error = v.FailureReason + "; rollback failed: " + rbErr.Error()
+					rec.Error = v.FailureReason + state.RestoreFailedInfix + rbErr.Error()
 				} else if rec.Error != "" {
 					rec.Error = v.FailureReason + " — " + rec.Error
 				} else {
@@ -825,6 +828,10 @@ func (tm *TxManager) Rollback(ctx context.Context, req RollbackReq) RollbackResu
 	}
 	tm.rbMu.Unlock()
 	if err != nil {
+		if req.Record.Status == "failed" && req.Record.Recheck {
+			req.Record.Recheck = false // only a rollback answers what the user asked for
+			_ = tm.Store.SaveRollback(req.Record)
+		}
 		res.Err = err
 		return res
 	}

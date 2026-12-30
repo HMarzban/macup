@@ -412,6 +412,7 @@ func (tm *TxManager) prepareCaskCoWBackup(ctx context.Context, req CaskUpgradeRe
 		// Persist pre-upgrade signing identity BEFORE running brew!
 		rbRec.TeamIDBefore = beforeSig.TeamID
 		rbRec.BundleIDBefore = beforeSig.BundleID
+		rbRec.SignedBefore, rbRec.TrustedBefore = beforeSig.Valid, beforeSig.GatekeeperOK
 		if err := tm.Store.SaveRollback(rbRec); err != nil {
 			tm.cleanupRollbackRecord(rbRec)
 			if req.EvictStaged {
@@ -460,8 +461,8 @@ func (tm *TxManager) handleInterruptedCaskUpgrade(ctx context.Context, req CaskU
 	if tm.discardUnusedSnapshot(target, rbRec) {
 		return out
 	}
-	// Keep Status "intent" so intact-bundle snapshots remain recoverable
-	// yet expire normally under retention instead of leaking unprunable backups.
+	// Keep Status "intent": the next run checks the app against this snapshot,
+	// and only then does retention apply to it.
 	rbRec.Error = intErr.Error()
 	_ = tm.Store.SaveRollback(rbRec)
 	return out
@@ -472,7 +473,7 @@ func (tm *TxManager) handleHardFailureCaskUpgrade(ctx context.Context, req CaskU
 	rbRec.TeamIDAfter = v.AfterSig.TeamID
 	rbRec.BundleIDAfter = v.AfterSig.BundleID
 	if rbErr != nil {
-		rbRec.Error = v.FailureReason + "; rollback failed: " + rbErr.Error()
+		rbRec.Error = v.FailureReason + state.RestoreFailedInfix + rbErr.Error()
 	} else {
 		rbRec.Error = v.FailureReason
 	}
