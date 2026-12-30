@@ -357,8 +357,13 @@ func upgradeSupabaseFormulaIfOutdated(ctx context.Context, sc *engine.StepContex
 		return
 	}
 	cat := LoadBrew7Catalog()
-	formulae, _ := partitionBrewOutdated(ctx, sc, brew, &only, cat, nil)
-	upgradeBrewFormulae(ctx, sc, brew, formulae, cat, nil, &brewUpgradeTracker{total: len(formulae)})
+	holds := make(map[string]string)
+	formulae, _ := partitionBrewOutdated(ctx, sc, brew, &only, cat, nil, holds)
+	if len(formulae) == 0 {
+		return
+	}
+	tr := &brewUpgradeTracker{total: len(formulae), holdReasons: holds}
+	upgradeBrewFormulae(ctx, sc, brew, formulae, heldBrewFormulae(out, formulae, tr), cat, nil, tr)
 }
 
 func supabaseCLIStep(brew *BrewEnv) *engine.Step {

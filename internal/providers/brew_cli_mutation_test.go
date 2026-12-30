@@ -29,7 +29,7 @@ func supabaseRun(t *testing.T, rules *state.RuleSet) (state.StepRecord, []string
 			return runner.Result{Output: "1.0.0\n"}
 		case strings.HasPrefix(line, "outdated"):
 			return runner.Result{Output: outdatedSupabase, Stdout: outdatedSupabase}
-		case strings.HasPrefix(line, "upgrade"):
+		case strings.HasPrefix(line, "upgrade") && !slices.Contains(spec.Args, "--dry-run"):
 			upgrades = append(upgrades, line)
 			return runner.Result{Output: "curl: (56) Recv failure: Connection reset by peer", ExitCode: 1}
 		}
@@ -61,6 +61,37 @@ func TestSupabaseUpgradeHonoursSnooze(t *testing.T) {
 	}
 	if !strings.Contains(recordText(rec), "snoozed") {
 		t.Errorf("the hold is not reported:\n%s", recordText(rec))
+	}
+}
+
+// brew-upgrade ran first, so anything else still outdated was held on purpose.
+// Upgrading supabase must not pull it along.
+func TestSupabaseUpgradeDoesNotDragHeldFormulae(t *testing.T) {
+	const outdated = `{"formulae":[{"name":"supabase","installed_versions":["1.0.0"],"current_version":"1.1.0","pinned":false},{"name":"node","installed_versions":["22.0.0"],"current_version":"24.0.0","pinned":false}],"casks":[]}`
+	const plan = "==> Would upgrade 1 dependency:\nnode 22.0.0 -> 24.0.0\n==> Would upgrade 1 requested outdated package\nsupabase 1.0.0 -> 1.1.0\n"
+	isolateEcosystemEnv(t)
+	cfg := testIsolatedConfig(t)
+	brew := &BrewEnv{Bin: "/fake/brew", Prefix: t.TempDir()}
+	var upgrades []string
+	r := fnRunner("supabase", "/fake/supabase", func(spec runner.CmdSpec) runner.Result {
+		line := strings.Join(spec.Args, " ")
+		switch {
+		case spec.Name == "supabase":
+			return runner.Result{Output: "1.0.0\n"}
+		case strings.HasPrefix(line, "outdated"):
+			return runner.Result{Output: outdated, Stdout: outdated}
+		case slices.Contains(spec.Args, "--dry-run"):
+			return runner.Result{Output: plan, Stdout: plan}
+		case strings.HasPrefix(line, "upgrade"):
+			upgrades = append(upgrades, line)
+		}
+		return runner.Result{}
+	})
+	run := engine.Execute(t.Context(), engine.Options{
+		Steps: []*engine.Step{supabaseCLIStep(brew)}, Runner: r, Config: cfg, Feeds: jsonFeeds(nil),
+	})
+	if len(upgrades) != 0 {
+		t.Errorf("upgrading supabase would move the held node: %q\n%s", upgrades, recordText(run.Steps[0]))
 	}
 }
 
