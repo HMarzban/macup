@@ -15,6 +15,31 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 )
 
+type rustupState int
+
+const (
+	rustupUnknown rustupState = iota
+	rustupCurrent
+	rustupOutdated
+)
+
+// checkRustup reads `rustup check`. 1.29 prints lower-case status words and
+// exits 100 when something is outdated; 1.28 capitalises them and exits 0.
+func checkRustup(res runner.Result) rustupState {
+	if res.TimedOut || res.Stalled || res.ExitCode != 0 && res.ExitCode != 100 {
+		return rustupUnknown
+	}
+	out := strings.ToLower(res.Output)
+	switch {
+	case res.ExitCode == 100 || strings.Contains(out, "update available"):
+		return rustupOutdated
+	case strings.Contains(out, "cannot identify"):
+		return rustupUnknown
+	default:
+		return rustupCurrent
+	}
+}
+
 func rustStep() *engine.Step {
 	return &engine.Step{
 		ID:        "rust",
@@ -47,13 +72,19 @@ func rustStep() *engine.Step {
 			before := rustcVer()
 			if sc.DryRun {
 				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "rustup", Args: []string{"check"}, Timeout: 30 * time.Second})
-				if strings.Contains(res.Output, "Update available") {
+				switch checkRustup(res) {
+				case rustupOutdated:
 					sc.AddPendingUpdates(1)
 					sc.OK("rustup update available (on " + fallbackStr(before, "?") + ")")
 					sc.SetHeadline("update available (dry-run)")
-				} else {
+				case rustupCurrent:
 					sc.OK("rustc " + fallbackStr(before, "?") + " up to date")
 					sc.SetHeadline("rustc " + fallbackStr(before, "?"))
+				default:
+					sc.MarkIncomplete()
+					sc.Warn("rustup check failed: " + firstErrorLine(res.Output, res.ExitCode))
+					sc.AddFix("rustup check")
+					sc.SetHeadline("not checked")
 				}
 				return
 			}
