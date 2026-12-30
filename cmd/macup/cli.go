@@ -79,6 +79,13 @@ func printJSON(v any) int {
 // persistRunRecord renders and saves the ASCII summary, full ASCII, and Markdown artifacts for rec.
 // Returns summaryASCII so callers can append it to the run log file without re-rendering.
 func persistRunRecord(store *state.Store, rec *state.RunRecord, saveToStore bool) string {
+	// A saved run holds the run lock, so snapshots can expire here even when
+	// nothing was upgraded.
+	if saveToStore {
+		if _, err := store.PruneRollbacks(time.Now(), false); err != nil {
+			rec.Warnings = append(rec.Warnings, "couldn't remove expired rollback snapshots: "+err.Error())
+		}
+	}
 	summaryASCII := ui.RenderReport(rec, ui.ReportOptions{Width: 100, Mode: ui.ModeASCII, Full: false, CardMode: "auto"})
 	if !saveToStore {
 		return summaryASCII
