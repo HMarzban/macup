@@ -874,11 +874,14 @@ func (m PickerModel) View() string {
 			kh("↑/↓", "move"), kh("←/→", "lane"), kh("Space", "toggle"),
 			kh("/", "filter"),
 			kh(fmt.Sprintf("1–%d", max1(laneMax)), "lane"),
-			kh("f", "no-sudo"), kh("b/t", "brew/tools"), kh("a/n", "all/none"), kh("q", "cancel"),
+			kh("f", "no-sudo"), kh("b/t", "brew/tools"), kh("a/n", "all/none"),
 		)
 	}
-	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
-	b.WriteString(RenderShellFooter(m.theme, left, right, w))
+	quit := ""
+	if !m.searching {
+		quit = kh("q", "cancel")
+	}
+	b.WriteString(renderHintFooter(m.theme, hints, quit, []string{right}, w))
 	return ShellMargin(b.String(), m.width)
 }
 

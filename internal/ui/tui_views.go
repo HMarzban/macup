@@ -828,7 +828,6 @@ func (m TUIModel) footerBar(w int) string {
 	} else {
 		hints = append(hints, kh("Enter/l", "full-log"))
 	}
-	hints = append(hints, kh("f", "filter["+m.filter.label()+"]"), kh("q", "stop"))
-	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
-	return RenderShellFooter(m.theme, left, right, w)
+	hints = append(hints, kh("f", "filter["+m.filter.label()+"]"))
+	return renderHintFooter(m.theme, hints, kh("q", "stop"), []string{right}, w)
 }

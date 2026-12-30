@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/HMarzban/macup/internal/state"
@@ -648,9 +649,9 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 			hints = append(hints, kh("q", exitLbl))
 		}
 	}
-	right := kha(":", "palette") + "   " + kh("?", "help")
-	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
-	return RenderShellFooter(m.theme, left, right, w)
+	quit := kh("q", exitLbl)
+	hints = slices.DeleteFunc(hints, func(h string) bool { return h == quit })
+	return renderHintFooter(m.theme, hints, quit, []string{kha(":", "palette"), kh("?", "help")}, w)
 }
 
 func sliceViewport(lines []string, scroll, height int, theme Theme) string {
