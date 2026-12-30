@@ -117,8 +117,10 @@ var appStates = []struct {
 	name string
 	set  func(t *testing.T, r *recovery)
 	sig  signatures
-	// settles: the next upgrade run can tell the app is fine, or gone for good.
+	// settles: the next upgrade run can tell the app is fine.
 	settles bool
+	// removed: app and cask are gone. A failed reinstall leaves the same, so
+	// nobody is told and the copy is never pruned.
 	removed bool
 }{
 	{name: "healthy, old version back", settles: true, set: func(t *testing.T, r *recovery) {
@@ -144,7 +146,7 @@ var appStates = []struct {
 		writeTxTestApp(t, r.app, "Demo", "com.example.demo", "2.0")
 	}},
 	{name: "missing, cask still listed", set: func(t *testing.T, r *recovery) { r.remove(t, r.app) }},
-	{name: "removed by the user", settles: true, removed: true, set: func(t *testing.T, r *recovery) {
+	{name: "app and cask both gone", removed: true, set: func(t *testing.T, r *recovery) {
 		r.remove(t, r.app, r.cask())
 	}},
 }
@@ -205,6 +207,12 @@ func TestCaskRecoveryTransitions(t *testing.T) {
 				t.Helper()
 				r.tx.Runner = realCopyRunner(at.sig.run)
 				got := r.tx.Reconcile(t.Context())
+				if at.removed {
+					if len(got) != 0 || r.alerts(t) || !r.kept(t, later) {
+						t.Fatalf("run reported %+v, or alerted, or deleted the only copy", got)
+					}
+					return
+				}
 				if len(got) != 1 || got[0].Problem == at.settles {
 					t.Fatalf("run reported %+v", got)
 				}

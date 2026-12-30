@@ -69,6 +69,20 @@ func TestDoctorReportsUncheckedUpgradesAndLeftovers(t *testing.T) {
 	}
 }
 
+// An app and cask that are both gone are not reported: the record only keeps
+// the saved copy.
+func TestDoctorIgnoresTheRecordOfARemovedApp(t *testing.T) {
+	tmp, cfg, store := rollbackFixture(t)
+	writeFiles(t, map[string]string{filepath.Join(tmp, "brew", "Caskroom", "other", "1.0", "x"): "x"})
+	for id, status := range map[string]string{"a": "intent", "b": "failed"} {
+		saveRecord(t, store, state.RollbackRecord{ID: id, Kind: "cask", Name: "demo", AppDir: filepath.Join(tmp, "apps"), AppName: "Demo.app", OldVer: "1", NewVer: "2", Status: status})
+	}
+	got := stateDoctorCheck(cfg, store, filepath.Join(tmp, "brew"))
+	if strings.Contains(got.Detail, "demo") || strings.Contains(got.Fix, "demo") {
+		t.Fatalf("a removed app is still reported: %+v", got)
+	}
+}
+
 // A run in progress has records it has not checked yet and files it is moving.
 func TestDoctorDoesNotReportAnUpgradeThatIsStillRunning(t *testing.T) {
 	tmp, cfg, store := rollbackFixture(t)

@@ -16,10 +16,11 @@ func unsettledCask(rec *state.RollbackRecord) bool {
 		!protectedUserPath(rec.AppDir)
 }
 
-// caskUninstalled reports an app the user has removed: it is gone and Homebrew
-// no longer lists its cask. Without a Caskroom to ask, nothing is known; a
-// prefix saved with the record is preferred to brewPrefix, which may be "".
-func caskUninstalled(brewPrefix string, rec *state.RollbackRecord) bool {
+// CaskUninstalled reports an app that is gone along with Homebrew's listing of
+// its cask, usually because the user removed it. Without a Caskroom to ask,
+// nothing is known; a prefix saved with the record is preferred to brewPrefix,
+// which may be "".
+func CaskUninstalled(brewPrefix string, rec *state.RollbackRecord) bool {
 	if rec.BrewPrefix != "" {
 		brewPrefix = rec.BrewPrefix
 	}
@@ -62,7 +63,7 @@ func UnsettledCasks(store *state.Store, brewPrefix string, runActive bool) []sta
 	seen := make(map[string]bool)
 	records := store.ListRollbacks()
 	for _, rec := range records {
-		if !unsettledCask(rec) || seen[rec.Name] || (rec.Status == "intent" && runActive) || caskUninstalled(brewPrefix, rec) {
+		if !unsettledCask(rec) || seen[rec.Name] || (rec.Status == "intent" && runActive) || CaskUninstalled(brewPrefix, rec) {
 			continue
 		}
 		seen[rec.Name] = true

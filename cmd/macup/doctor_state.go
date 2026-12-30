@@ -118,6 +118,9 @@ func rollbackHealth(store *state.Store, brewPrefix, appDir string, busy bool) (n
 		} else {
 			restorable++
 		}
+		if rec.Kind == "cask" && automate.CaskUninstalled(brewPrefix, rec) {
+			continue // the record only keeps the saved copy
+		}
 		switch rec.Status {
 		case "intent":
 			unchecked = append(unchecked, rec.Name)

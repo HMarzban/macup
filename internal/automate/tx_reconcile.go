@@ -41,8 +41,8 @@ func brewLockHeld(brewPrefix, name, kind string) bool {
 // Reconcile checks every upgrade that ended before macup could verify it: a
 // record still marked "intent", or one an interrupt left unverified. An "intent"
 // or "failed" cask record keeps its saved copy until the app is verifiably at
-// least as good as that copy, has been removed, or has been rolled back. The
-// caller must hold the macup run lock.
+// least as good as that copy, or has been rolled back. The caller must hold the
+// macup run lock.
 func (tm *TxManager) Reconcile(ctx context.Context) []Reconciled {
 	if tm == nil || tm.Store == nil || tm.Runner == nil || tm.BrewPrefix == "" {
 		return nil
@@ -131,8 +131,10 @@ func (tm *TxManager) reconcileCask(ctx context.Context, records []*state.Rollbac
 		}
 		return &Reconciled{Message: message}
 	}
-	if caskUninstalled(tm.BrewPrefix, rec) {
-		return settle(fmt.Sprintf("%s was removed; its saved copy is kept for %d more days", rec.Name, tm.retentionDays()))
+	// A removal and a reinstall that failed half-way look alike, so the record
+	// stays unsettled: nothing is reported and its copy is never pruned.
+	if CaskUninstalled(tm.BrewPrefix, rec) {
+		return nil
 	}
 	keep := func(why string) string {
 		rec.Status, rec.Error = "failed", why

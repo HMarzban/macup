@@ -366,7 +366,7 @@ func (tm *TxManager) restoreCask(ctx context.Context, rec *state.RollbackRecord)
 			rec.Error = err.Error()
 		}
 		// An app and cask already gone now were not removed by the user.
-		rec.OwnRemoval = rec.OwnRemoval || caskUninstalled(tm.BrewPrefix, rec)
+		rec.OwnRemoval = rec.OwnRemoval || CaskUninstalled(tm.BrewPrefix, rec)
 		_ = tm.Store.SaveRollback(rec)
 	}
 	return err

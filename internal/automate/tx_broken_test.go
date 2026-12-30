@@ -53,7 +53,9 @@ func TestReconcileKeepsReportingABrokenAppUntilItIsHealthy(t *testing.T) {
 	}
 }
 
-func TestReconcileForgetsAnUninstalledCask(t *testing.T) {
+// An uninstalled cask is no longer reported, but its saved copy stays: a failed
+// reinstall leaves the same traces.
+func TestReconcileIsQuietAboutAnUninstalledCaskAndKeepsItsCopy(t *testing.T) {
 	tx, app := killedCaskUpgrade(t)
 	tx.Reconcile(t.Context())
 	for _, p := range []string{app, filepath.Join(tx.BrewPrefix, "Caskroom", "demo")} {
@@ -61,7 +63,7 @@ func TestReconcileForgetsAnUninstalledCask(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := tx.Reconcile(t.Context()); len(got) != 1 || got[0].Problem || tx.Store.ListRollbacks()[0].Status != "active" {
+	if got := tx.Reconcile(t.Context()); len(got) != 0 || tx.Store.ListRollbacks()[0].Status != "failed" {
 		t.Fatalf("got %+v", got)
 	}
 	if got := UnsettledCasks(tx.Store, tx.BrewPrefix, false); len(got) != 0 {
