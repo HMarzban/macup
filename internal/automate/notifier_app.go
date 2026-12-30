@@ -131,7 +131,8 @@ func ParseDeepLink(raw string) (route string, args []string, ok bool) {
 			return "", nil, false
 		}
 		u, err := url.Parse(s)
-		if err != nil || !strings.EqualFold(u.Scheme, "macup") {
+		// An opaque URL (macup:run://x) has no host or path and would read as "report".
+		if err != nil || u.Opaque != "" || !strings.EqualFold(u.Scheme, "macup") {
 			return "", nil, false
 		}
 		// Reject userinfo, queries, fragments, or nested paths beyond a single route token.

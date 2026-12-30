@@ -422,7 +422,14 @@ _macup_complete() {
       COMPREPLY=( $(compgen -W "status setup test --test --json --plain" -- "$cur") )
       ;;
     open)
-      COMPREPLY=( $(compgen -W "` + completionDeepLinks + `" -- "$cur") )
+      # Bash splits words at ':', so match the whole word and trim what is typed.
+      local word="${COMP_LINE:0:COMP_POINT}"
+      word="${word##* }"
+      COMPREPLY=( $(compgen -W "` + completionDeepLinks + `" -- "$word") )
+      if [[ "$word" == *:* && "$COMP_WORDBREAKS" == *:* ]]; then
+        local trim="${word%"${word##*:}"}"
+        COMPREPLY=( "${COMPREPLY[@]#"$trim"}" )
+      fi
       ;;
     report|last)
       COMPREPLY=( $(compgen -W "--tab --full --compact --full-card --no-stay --md --json --plain" -- "$cur") )
