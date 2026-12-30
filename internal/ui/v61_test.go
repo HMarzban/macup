@@ -659,6 +659,9 @@ func TestRelaunchConfirmKeysAndTUIModel(t *testing.T) {
 		rm := NewReportModel(liveRec, theme, 120, 34, ReportActions{CanRelaunch: true})
 		mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
 		mod, cmd = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{tc.key}})
+		if tc.want == RelaunchUpdate {
+			mod, cmd = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+		}
 		got := mod.(ReportModel)
 		if got.RelaunchMode() != tc.want || !got.quitting || cmd == nil {
 			t.Fatalf("key %q: relaunch=%v quitting=%v cmdNil=%v, want %v", tc.key, got.RelaunchMode(), got.quitting, cmd == nil, tc.want)
@@ -675,7 +678,7 @@ func TestRelaunchConfirmKeysAndTUIModel(t *testing.T) {
 		t.Fatalf("ctrl+c in relaunch confirm must quit with RelaunchNone, got quitting=%v relaunch=%v", rmCtrlC.quitting, rmCtrlC.RelaunchMode())
 	}
 
-	// 4. Dry-run check: 'x' shows "Run macup now?" and Enter triggers RelaunchUpdate.
+	// 4. Dry-run check: 'x' shows "Run macup now?" and Enter re-checks; updating needs u then y.
 	rmDry := NewReportModel(dryRec, theme, 120, 34, ReportActions{CanRelaunch: true})
 	mod, _ = rmDry.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
 	rmDry = mod.(ReportModel)
@@ -684,8 +687,8 @@ func TestRelaunchConfirmKeysAndTUIModel(t *testing.T) {
 	}
 	mod, cmd = rmDry.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	rmDry = mod.(ReportModel)
-	if rmDry.RelaunchMode() != RelaunchUpdate || !rmDry.quitting || cmd == nil {
-		t.Fatalf("Enter on dry-run confirm must trigger RelaunchUpdate, got relaunch=%v quitting=%v", rmDry.RelaunchMode(), rmDry.quitting)
+	if rmDry.RelaunchMode() != RelaunchCheck || !rmDry.quitting || cmd == nil {
+		t.Fatalf("Enter on dry-run confirm must trigger RelaunchCheck, got relaunch=%v quitting=%v", rmDry.RelaunchMode(), rmDry.quitting)
 	}
 
 	// 5. TUIModel.RelaunchMode() returns RelaunchNone in phaseLive and delegates in phaseReport (when StartRun == nil).
@@ -698,8 +701,8 @@ func TestRelaunchConfirmKeysAndTUIModel(t *testing.T) {
 	tmod, _ = tmod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
 	tmod, _ = tmod.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	tm = tmod.(TUIModel)
-	if tm.RelaunchMode() != RelaunchUpdate {
-		t.Fatalf("expected phaseReport TUIModel.RelaunchMode() == RelaunchUpdate, got %v", tm.RelaunchMode())
+	if tm.RelaunchMode() != RelaunchCheck {
+		t.Fatalf("expected phaseReport TUIModel.RelaunchMode() == RelaunchCheck, got %v", tm.RelaunchMode())
 	}
 
 	// 6. When StartRun != nil, TUIModel intercepts 'x' in-place (zero tea.Quit) and tracks LastLiveResult separately.
@@ -848,6 +851,9 @@ func TestRelaunchPaletteCommands(t *testing.T) {
 		}
 		rm := NewReportModel(rec, theme, 120, 34, ReportActions{CanRelaunch: true})
 		mod, cmd := rm.executePaletteCmd(id)
+		if wantMode == RelaunchUpdate {
+			mod, cmd = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+		}
 		got := mod.(ReportModel)
 		if got.RelaunchMode() != wantMode || !got.quitting || cmd == nil {
 			t.Fatalf("palette %q: relaunch=%v quitting=%v cmdNil=%v, want %v", id, got.RelaunchMode(), got.quitting, cmd == nil, wantMode)

@@ -352,7 +352,7 @@ func (m ReportModel) activePromptRect(w int) ModalRect {
 		return ModalRect{}
 	}
 	totalH := m.frameHeight()
-	fg, hits := RenderPromptModal(m.confirm, m.theme, w)
+	fg, hits := RenderPromptModal(m.promptState(), m.theme, w)
 	fgLines := strings.Split(fg, "\n")
 	fgW := minInt(w, maxVisualWidth(fgLines))
 	fgH := minInt(totalH, len(fgLines))

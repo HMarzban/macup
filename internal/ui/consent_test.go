@@ -21,6 +21,8 @@ func press(t *testing.T, m tea.Model, keys ...string) tea.Model {
 			msg = tea.KeyMsg{Type: tea.KeyEnter}
 		case "space":
 			msg = tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}}
+		case "up":
+			msg = tea.KeyMsg{Type: tea.KeyUp}
 		case "down":
 			msg = tea.KeyMsg{Type: tea.KeyDown}
 		case "esc":

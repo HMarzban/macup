@@ -315,6 +315,7 @@ func (m *ReportModel) openAutopilot() {
 	m.autopilotMod = NewAutopilotModel(snap, m.theme, false, m.actions.Autopilot)
 	m.autopilotMod.width = m.width
 	m.autopilotMod.height = m.height
+	m.autopilotMod.checkSession = m.isDryRun()
 	m.setOverlay(overlayAutopilot)
 }
 

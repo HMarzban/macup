@@ -232,6 +232,7 @@ func TestTUIModelInPlaceRelaunchLifecycle(t *testing.T) {
 	failNextRun = true
 	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
 	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	tm = mod.(ui.TUIModel)
 	if !tm.InReportPhase() || tm.LastLiveResult() != newLiveRec {
 		t.Fatal("failed StartRun must stay in phaseReport and preserve previous LastLiveResult")
@@ -562,6 +563,7 @@ func TestStandaloneReportReceiptAndExitCodeUsesLastLiveRec(t *testing.T) {
 		var mod tea.Model = m
 		mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
 		mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
+		mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 		tm := mod.(ui.TUIModel)
 		if !tm.InLivePhase() {
 			t.Fatalf("expected phaseLive after x -> u")
@@ -900,6 +902,7 @@ func TestTUIHostAuditRegressionsMultiRunInterruptAndAuthExit(t *testing.T) {
 			// Launch Run #2 in-place via x -> u and exit TUI while Run #2 is still in phaseLive.
 			mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
 			mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
+			mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 			<-run2Entered
 			return mod, nil
 		}

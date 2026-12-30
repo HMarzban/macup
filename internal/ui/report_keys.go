@@ -761,7 +761,7 @@ func (m ReportModel) retryTargets() (primary, allWarnFail []string, netOnly bool
 }
 
 func (m ReportModel) isDryRun() bool {
-	return m.rec != nil && m.rec.DryRun
+	return m.checkSession || (m.rec != nil && m.rec.DryRun)
 }
 
 func (m ReportModel) retryVerb() string {

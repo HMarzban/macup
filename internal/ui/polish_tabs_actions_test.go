@@ -39,7 +39,8 @@ func TestPolishRelaunchAndSnoozeEdgeCases(t *testing.T) {
 	rm2 := NewReportModel(liveRec, theme, 120, 34, ReportActions{CanRelaunch: true})
 	rm2.openRelaunchConfirm()
 	mod, _ = rm2.Update(tea.KeyMsg{Type: tea.KeyUp})
-	mod, cmd = mod.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	mod, cmd = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	got2 := mod.(ReportModel)
 	if cmd == nil || got2.RelaunchMode() != RelaunchUpdate {
 		t.Fatalf("expected Up+Enter on live confirmRelaunch to trigger RelaunchUpdate, got %v", got2.RelaunchMode())

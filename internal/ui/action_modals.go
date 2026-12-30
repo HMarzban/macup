@@ -813,6 +813,17 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		}
 		btns = append(btns, modalBtnSpec{id: "confirm:no", key: "Esc", label: "Cancel"})
 
+	case confirmUpdateAll:
+		title = IconPrefix(ic.StatusRunning, "Update everything")
+		meta = "Makes changes"
+		for _, ln := range wrapText(SanitizeText(cs.prompt, ascii), iw, ascii) {
+			body = append(body, theme.Bold.Render(ln))
+		}
+		btns = append(btns,
+			modalBtnSpec{id: "confirm:yes", key: "y", label: "Update all", accent: true},
+			modalBtnSpec{id: "confirm:no", key: "Esc", label: "Cancel"},
+		)
+
 	case confirmRelaunch:
 		title = IconPrefix(ic.StatusRunning, "Run macup")
 		meta = "Select mode"
@@ -830,7 +841,7 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			pickLbl = "Pick Steps..."
 		}
 		items := []menuItem{
-			{id: "run:update", key: "u", label: "Full Update", desc: "Run full parallel macup update"},
+			{id: "run:update", key: "u", label: "Full Update", desc: "Update everything (asks first)"},
 			{id: "run:check", key: "c", label: "Dry-Run Check", desc: "Read-only check for available updates"},
 			{id: "run:picker", key: "i", label: pickLbl, desc: "Choose steps interactively (-i)"},
 		}
@@ -863,6 +874,17 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: "Confirm", accent: true},
 			modalBtnSpec{id: "confirm:no", key: "Esc", label: "Cancel"},
 		)
+	}
+
+	switch cs.kind {
+	case confirmRelaunch, confirmRetry, confirmRetryAll, confirmSnooze:
+	default:
+		// Appended last so the rows above keep their click positions.
+		if cs.checkNote {
+			for _, ln := range wrapText("This session was a check. Confirming changes your Mac now.", iw, ascii) {
+				body = append(body, theme.Yellow.Render(ln))
+			}
+		}
 	}
 
 	footerLine, btnRelHits := renderModalButtonBar(btns, iw, theme)

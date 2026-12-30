@@ -745,11 +745,11 @@ func TestExecRetryPassesActiveRecordDryRun(t *testing.T) {
 		t.Fatalf("expected live retry to pass dryRun=false for [rust], got calls=%v ids=%v", calls, ranIDs)
 	}
 
-	// 3. Switching active record on the same model (History tab switch) reflects the new record's DryRun.
+	// 3. A check session stays one when History shows an older live run.
 	rm.rec = makeRec(false)
 	_ = rm.execRetryCmd([]string{"rust"})
-	if len(calls) != 3 || calls[2] {
-		t.Fatalf("expected switched live record to pass dryRun=false, got calls=%v", calls)
+	if len(calls) != 3 || !calls[2] {
+		t.Fatalf("expected a check session to keep dryRun=true, got calls=%v", calls)
 	}
 	rm.rec = makeRec(true)
 	_ = rm.execRetryCmd([]string{"rust"})

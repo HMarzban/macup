@@ -246,6 +246,9 @@ func (m ReportModel) renderTopBar(w int) string {
 	pillSty := verdictPillStyle(m.rec.DryRun, m.digest.VerdictStatus, m.theme)
 
 	var extraParts []string
+	if m.isDryRun() {
+		extraParts = append(extraParts, m.theme.RenderPill("DRY RUN", m.theme.PillDryTag))
+	}
 	if !m.viewingLatest && m.viewingRunNum > 1 {
 		extraParts = append(extraParts, m.theme.RenderPill(fmt.Sprintf("RUN #%d", m.viewingRunNum), m.theme.PillDryTag))
 	}

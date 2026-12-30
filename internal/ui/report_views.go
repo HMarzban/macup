@@ -58,7 +58,7 @@ func (m ReportModel) View() string {
 		frame, _ = compositeModalWithHits(frame, fg, hits, w, totalH, m.theme.BackdropDeep, ascii)
 	} else if m.confirm.kind != confirmNone {
 		totalH := strings.Count(frame, "\n") + 1
-		fg, hits := RenderPromptModal(m.confirm, m.theme, w)
+		fg, hits := RenderPromptModal(m.promptState(), m.theme, w)
 		frame, _ = compositeModalWithHits(frame, fg, hits, w, totalH, m.theme.BackdropDeep, ascii)
 	}
 

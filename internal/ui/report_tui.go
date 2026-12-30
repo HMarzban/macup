@@ -58,6 +58,8 @@ type ReportModel struct {
 	rules         *state.RuleSet
 	autopilotSnap *AutopilotSnapshot
 	viewingLatest bool
+	// checkSession: opened by a check, so it stays one while older runs are viewed.
+	checkSession  bool
 	viewingRunNum int // 1-based index when viewing a historical run from Tab 7
 
 	width  int
@@ -222,6 +224,7 @@ func NewReportModel(rec *state.RunRecord, theme Theme, width, height int, action
 		rules:         rules,
 		autopilotSnap: apSnap,
 		viewingLatest: true,
+		checkSession:  rec.DryRun,
 		viewingRunNum: 1,
 		width:         width,
 		height:        height,

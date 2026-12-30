@@ -125,6 +125,7 @@ const (
 	confirmPin
 	confirmRelaunch
 	confirmUnpin
+	confirmUpdateAll
 )
 
 type confirmState struct {
@@ -138,6 +139,7 @@ type confirmState struct {
 	adoptAltKey   string // "" | "u" | "f"
 	adoptAlt      adoptExecOpts
 	targets       []AdoptTarget
+	checkNote     bool // the session is a check: say the change is real
 	cachedTargets []CachedUpgradeTarget
 	reviewCur     int // selected row in the batch checklist
 	stepIDs       []string
@@ -258,7 +260,7 @@ func (m *ReportModel) execRetryCmdWithTrust(stepIDs []string, trustTeamID bool) 
 		Kind:           TaskRetry,
 		Title:          title,
 		StepIDs:        append([]string(nil), stepIDs...),
-		DryRun:         m.rec != nil && m.rec.DryRun,
+		DryRun:         m.isDryRun(),
 		TrustTeamID:    trustTeamID,
 		TargetRunStart: m.activeTaskRunStart(),
 	})
@@ -268,15 +270,13 @@ func (m *ReportModel) openRelaunchConfirm() {
 	m.searching = false
 	m.searchIn.Blur()
 	prompt := "Run macup again?  [u] update all  [c] check (dry-run)  [i] pick steps  [Esc] cancel"
-	cur := 1 // Default to Dry-Run Check on live reports
 	if m.isDryRun() {
-		prompt = "Run macup now?  [u/Enter] update all  [c] re-check  [i] pick steps  [Esc] cancel"
-		cur = 0 // Default to Full Update on dry-run reports
+		prompt = "Run macup now?  [u] update all  [c] re-check  [i] pick steps  [Esc] cancel"
 	}
 	m.confirm = confirmState{
 		kind:       confirmRelaunch,
 		prompt:     prompt,
-		runMenuCur: cur,
+		runMenuCur: 1, // the highlighted choice is always the read-only one
 	}
 }
 
@@ -294,6 +294,15 @@ func relaunchModeForIndex(idx int) RelaunchMode {
 }
 
 func (m *ReportModel) requestRelaunch(mode RelaunchMode) tea.Cmd {
+	// Updating everything is the largest batch there is, so it asks for y first.
+	if mode == RelaunchUpdate && m.confirm.kind != confirmUpdateAll {
+		scope := "Runs every step."
+		if r := m.rec; r != nil && r.SelectedSteps < r.TotalSteps {
+			scope = fmt.Sprintf("Runs all %d steps. This run covered %d.", r.TotalSteps, r.SelectedSteps)
+		}
+		m.confirm = confirmState{kind: confirmUpdateAll, prompt: scope}
+		return nil
+	}
 	m.confirm = confirmState{}
 	m.relaunch = mode
 	m.quitting = true
@@ -372,6 +381,9 @@ func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if c.kind == confirmBatchCached && len(includedTargets(c.cachedTargets)) == 0 {
 			return m, nil
+		}
+		if c.kind == confirmUpdateAll {
+			return m, m.requestRelaunch(RelaunchUpdate)
 		}
 		m.confirm = confirmState{}
 		switch c.kind {
@@ -870,4 +882,11 @@ func markCaskAdoptedOnRecord(rec *state.RunRecord, cask string) {
 			}
 		}
 	}
+}
+
+// promptState is the open dialog as it should be drawn in this session.
+func (m ReportModel) promptState() confirmState {
+	c := m.confirm
+	c.checkNote = m.isDryRun()
+	return c
 }

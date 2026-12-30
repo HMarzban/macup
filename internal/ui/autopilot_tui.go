@@ -89,6 +89,8 @@ type AutopilotModel struct {
 	taskSeq    int
 	review     confirmState // open batch dialog, kind confirmNone when closed
 	flushable  bool         // downloaded updates are waiting
+	// checkSession marks an overlay opened from a check report.
+	checkSession bool
 
 	modeCursor  string // highlighted mode, "" when on the current one
 	confirmMode string // mode waiting for y
@@ -845,7 +847,9 @@ func (a AutopilotModel) View() string {
 	frame := top + "\n" + RenderRule(t, w) + "\n\n" + body + "\n\n" + foot
 	if a.taskModal == nil && a.review.kind != confirmNone {
 		totalH := max(strings.Count(frame, "\n")+1, a.height-2)
-		fg, hits := RenderPromptModal(a.review, t, w)
+		review := a.review
+		review.checkNote = a.checkSession
+		fg, hits := RenderPromptModal(review, t, w)
 		frame, _ = compositeModalWithHits(frame, fg, hits, w, totalH, t.BackdropDeep, t.IsASCII())
 	}
 	if a.taskModal != nil {

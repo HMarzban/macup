@@ -128,7 +128,7 @@ func versionArrow(t CachedUpgradeTarget) string {
 // at once, a major upgrade, a migration and a rollback.
 func (c confirmState) needsExplicitYes() bool {
 	switch c.kind {
-	case confirmBatchCached, confirmBatchAdopt, confirmMigrate, confirmRollback:
+	case confirmBatchCached, confirmBatchAdopt, confirmMigrate, confirmRollback, confirmUpdateAll:
 		return true
 	case confirmDeferredUpgrade:
 		return slices.ContainsFunc(c.cachedTargets, func(t CachedUpgradeTarget) bool { return t.Major })
