@@ -110,6 +110,7 @@ type TUIModel struct {
 	host             string
 	macos            string
 	logShort         string
+	diskWarning      string
 	dryRun           bool
 	parallel         bool
 	estTotal         int
@@ -171,6 +172,7 @@ type TUIConfig struct {
 	DryRun        bool
 	Parallel      bool
 	AutoExit      bool
+	DiskWarning   string
 	Actions       ReportActions
 }
 
@@ -228,6 +230,7 @@ func NewTUIModel(cfg TUIConfig) TUIModel {
 		logShort:    cfg.LogShort,
 		dryRun:      cfg.DryRun,
 		parallel:    cfg.Parallel,
+		diskWarning: cfg.DiskWarning,
 		estTotal:    cfg.EstTotal,
 		actions:     cfg.Actions,
 		rows:        rows,

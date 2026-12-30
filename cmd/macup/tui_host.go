@@ -221,6 +221,7 @@ func (h *unifiedTUIHost) run(ctx context.Context) int {
 		tuiCfg.LogShort = sess.LogShort
 		tuiCfg.DryRun = sess.DryRun
 		tuiCfg.Parallel = sess.Parallel
+		tuiCfg.DiskWarning = sess.DiskWarning
 		tuiCfg.AutoExit = sess.AutoExit
 		tuiCfg.Actions = sess.Actions
 	}
@@ -715,7 +716,13 @@ func (h *unifiedTUIHost) startRun(parentCtx context.Context, req ui.LiveRunReque
 		readyCh <- rec
 	}()
 
+	diskWarning := ""
+	if !req.DryRun {
+		diskWarning = lowDiskBadge(runCfg)
+	}
+
 	return &ui.LiveRunSession{
+		DiskWarning: diskWarning,
 		Theme:       runTheme,
 		Steps:       steps,
 		Selected:    selected,

@@ -303,6 +303,10 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		}
 	}
 
+	if line := lowDiskLine(cfg); line != "" && !fl.dryRun {
+		fmt.Fprintln(os.Stderr, "macup: "+line)
+	}
+
 	runStart := time.Now()
 	logFile, logPath, err := store.CreateLogFile(runStart)
 	if err != nil {

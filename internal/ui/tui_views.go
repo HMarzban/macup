@@ -135,6 +135,9 @@ func (m TUIModel) renderLiveBaseFrame() string {
 	if m.dryRun {
 		extra = m.theme.RenderPill("DRY RUN", m.theme.PillDryTag)
 	}
+	if m.diskWarning != "" {
+		extra = m.theme.RenderPill(m.diskWarning, m.theme.PillWarn)
+	}
 
 	b.WriteString(RenderShellMasthead(m.theme, config.Version, statusPill, statusStyle, extra, strings.Join(metaParts, " · "), w))
 	b.WriteString("\n")
