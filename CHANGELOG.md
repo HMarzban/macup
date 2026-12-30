@@ -15,7 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Smart-apply holds more major upgrades:** uv and pipx tools, mise tools, GitHub CLI extensions, npm itself and Google Cloud SDK, unless `auto_apply_major = true`. When a tool cannot say what is outdated, nothing in it is upgraded unattended.
 - **A failed `pre_run` hook stops the run** before anything is changed. It also stops a background change.
 - **Failed upgrades and custom commands exit `1`** and run `on_failure`. This includes a failed App Store or npm global update, also while offline; npm global failures show as one item.
-- **Unknown commands and flags exit `2`** with a suggestion. A mistyped flag was accepted before.
+- **Unknown commands, flags and extra arguments exit `2`.** Before, a mistyped flag or a stray word was accepted, and `macup --plain -- name` ran a full upgrade.
 - **More commands can exit `1`.** `macup snapshot` does when packages from untrusted taps are left out of the Brewfile. `macup report N` and `macup report --last N` (N above 1) do when that run does not exist.
 - **The prompt badge can show `?`.** With nothing to upgrade it shows `?`, not an empty string, when no check has run, the last one is older than 24 hours (`max_check_age_hours`) or it was partial.
 - **Closed apps stay closed.** Raycast and container engines are only reopened when this run's cask upgrade quit them. Remote container engines are not started, changed or pruned.
@@ -72,6 +72,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Background agent:** Alerts raised in quiet hours are sent afterwards. Apps installed from the queue are recorded and summarized. A failed enable no longer leaves a half-configured schedule.
 - **Terminal:** Closing the window cancels like Ctrl+C. Ctrl+C at the password prompt exits. Enter no longer confirms stopping a run. Fix commands are one per line and copy only the command. Messages show above open overlays.
 - **Commands:** `macup rollback --last` and Changes only offer snapshots that exist. A missing run number exits `1`, and empty history prints valid Markdown and JSON. Shell completion, the login greeting, fleet summaries with one bad report, and a symlinked `config.toml` are handled correctly.
+- **Failed and blocked updates:** `status` and `plan` name failed and quarantined updates instead of calling them ready. An app left damaged by an interrupted cask upgrade stays reported until it is healthy or rolled back. An upgrade that needs a pinned or held formula names it, and `plan` and `daemon --explain` no longer call it automatic.
+- **After an interrupt:** An upgrade that finished but was not checked is checked on the next run instead of staying failed. An interrupted background run no longer logs that nothing is pending.
+- **Output:** `--plain` prints no escape codes on a terminal. Run warnings, such as an incomplete snapshot, are listed in Attention. History is read again after a task, and suggests only runs that exist.
+- **Alerts:** With `report_macos = false`, a failed CVE lookup no longer clears a known high-severity flag. The rollback alert clears once a later background run installs a good release.
 
 ### Security
 

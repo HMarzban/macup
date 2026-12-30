@@ -188,11 +188,11 @@
         <div>
           <div class="cl-jump-menu__group">Filter by category</div>
           <div class="cl-filters" role="group" aria-label="Mobile category filter">
-            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">242</span></button>
+            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">246</span></button>
             <button type="button" class="cl-filter" data-category="added" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>Added</span><span class="cl-filter__count" data-count-for="added">108</span></button>
             <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">61</span></button>
             <button type="button" class="cl-filter" data-category="security" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>Security</span><span class="cl-filter__count" data-count-for="security">24</span></button>
-            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">49</span></button>
+            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">53</span></button>
           </div>
         </div>
         <div>
@@ -241,11 +241,11 @@
         <div class="cl-sidebar__group">
           <span class="cl-sidebar__label">Filter</span>
           <div class="cl-filters" role="group" aria-label="Filter by change category">
-            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">242</span></button>
+            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">246</span></button>
             <button type="button" class="cl-filter" data-category="added" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>Added</span><span class="cl-filter__count" data-count-for="added">108</span></button>
             <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">61</span></button>
             <button type="button" class="cl-filter" data-category="security" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>Security</span><span class="cl-filter__count" data-count-for="security">24</span></button>
-            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">49</span></button>
+            <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">53</span></button>
           </div>
         </div>
 
@@ -347,7 +347,7 @@
               <button type="button" class="release__stat" data-filter-cat="added"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>8 Added</span></button>
               <button type="button" class="release__stat" data-filter-cat="changed"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>35 Changed</span></button>
               <button type="button" class="release__stat" data-filter-cat="security"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>6 Security</span></button>
-              <button type="button" class="release__stat" data-filter-cat="fixed"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>10 Fixed</span></button>
+              <button type="button" class="release__stat" data-filter-cat="fixed"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>14 Fixed</span></button>
             </div>
           </header>
 
@@ -363,7 +363,7 @@
                 <li class="cl-item"><strong>Smart-apply holds more major upgrades:</strong> uv and pipx tools, mise tools, GitHub CLI extensions, npm itself and Google Cloud SDK, unless <code>auto_apply_major = true</code>. When a tool cannot say what is outdated, nothing in it is upgraded unattended.</li>
                 <li class="cl-item"><strong>A failed <code>pre_run</code> hook stops the run</strong> before anything is changed. It also stops a background change.</li>
                 <li class="cl-item"><strong>Failed upgrades and custom commands exit <code>1</code></strong> and run <code>on_failure</code>. This includes a failed App Store or npm global update, also while offline; npm global failures show as one item.</li>
-                <li class="cl-item"><strong>Unknown commands and flags exit <code>2</code></strong> with a suggestion. A mistyped flag was accepted before.</li>
+                <li class="cl-item"><strong>Unknown commands, flags and extra arguments exit <code>2</code>.</strong> Before, a mistyped flag or a stray word was accepted, and <code>macup --plain -- name</code> ran a full upgrade.</li>
                 <li class="cl-item"><strong>More commands can exit <code>1</code>.</strong> <code>macup snapshot</code> does when packages from untrusted taps are left out of the Brewfile. <code>macup report N</code> and <code>macup report --last N</code> (N above 1) do when that run does not exist.</li>
                 <li class="cl-item"><strong>The prompt badge can show <code>?</code>.</strong> With nothing to upgrade it shows <code>?</code>, not an empty string, when no check has run, the last one is older than 24 hours (<code>max_check_age_hours</code>) or it was partial.</li>
                 <li class="cl-item"><strong>Closed apps stay closed.</strong> Raycast and container engines are only reopened when this run's cask upgrade quit them. Remote container engines are not started, changed or pruned.</li>
@@ -422,7 +422,7 @@
             <section class="cl-section" data-section="fixed">
               <div class="cl-section__head">
                 <span class="cl-badge cl-badge--fixed">Fixed</span>
-                <span class="cl-section__count">10 items</span>
+                <span class="cl-section__count">14 items</span>
               </div>
               <ul class="cl-list">
                 <li class="cl-item"><strong>Homebrew:</strong> Final check waits for the upgrade to finish and no longer suggests a raw <code>brew upgrade</code>. Interrupted upgrades are verified on the next run. A cask upgrade that left an app damaged is reported. Updates hidden by untrusted taps are flagged instead of reading as up to date.</li>
@@ -435,6 +435,10 @@
                 <li class="cl-item"><strong>Background agent:</strong> Alerts raised in quiet hours are sent afterwards. Apps installed from the queue are recorded and summarized. A failed enable no longer leaves a half-configured schedule.</li>
                 <li class="cl-item"><strong>Terminal:</strong> Closing the window cancels like Ctrl+C. Ctrl+C at the password prompt exits. Enter no longer confirms stopping a run. Fix commands are one per line and copy only the command. Messages show above open overlays.</li>
                 <li class="cl-item"><strong>Commands:</strong> <code>macup rollback --last</code> and Changes only offer snapshots that exist. A missing run number exits <code>1</code>, and empty history prints valid Markdown and JSON. Shell completion, the login greeting, fleet summaries with one bad report, and a symlinked <code>config.toml</code> are handled correctly.</li>
+                <li class="cl-item"><strong>Failed and blocked updates:</strong> <code>status</code> and <code>plan</code> name failed and quarantined updates instead of calling them ready. An app left damaged by an interrupted cask upgrade stays reported until it is healthy or rolled back. An upgrade that needs a pinned or held formula names it, and <code>plan</code> and <code>daemon --explain</code> no longer call it automatic.</li>
+                <li class="cl-item"><strong>After an interrupt:</strong> An upgrade that finished but was not checked is checked on the next run instead of staying failed. An interrupted background run no longer logs that nothing is pending.</li>
+                <li class="cl-item"><strong>Output:</strong> <code>--plain</code> prints no escape codes on a terminal. Run warnings, such as an incomplete snapshot, are listed in Attention. History is read again after a task, and suggests only runs that exist.</li>
+                <li class="cl-item"><strong>Alerts:</strong> With <code>report_macos = false</code>, a failed CVE lookup no longer clears a known high-severity flag. The rollback alert clears once a later background run installs a good release.</li>
               </ul>
             </section>
             <section class="cl-section" data-section="security">
