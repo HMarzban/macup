@@ -358,6 +358,15 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 	kh := func(k, l string) string { return m.theme.RenderKeyHint(k, l, false) }
 	kha := func(k, l string) string { return m.theme.RenderKeyHint(k, l, true) }
 
+	// A message outranks the hints of whatever is open, for its few seconds.
+	if m.toastText != "" {
+		sty := m.theme.ToastOK
+		if m.toastWarn {
+			sty = m.theme.ToastWarn
+		}
+		return RenderShellFooter(m.theme, sty.Render(ClipRunes(SanitizeText(m.toastText, ascii), w, ascii)), "", w)
+	}
+
 	// Overlay-specific keycap footers so bottom bar NEVER shows stale tab hints!
 	if ovFooter, ok := m.renderOverlayFooter(w); ok {
 		return ovFooter
@@ -367,13 +376,6 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 		right := kh("Esc", "clear")
 		left := FitKeyHints([]string{kha("Enter", "apply filter"), kh("type", "live search")}, w-lipgloss.Width(right)-3)
 		return RenderShellFooter(m.theme, left, right, w)
-	}
-	if m.toastText != "" {
-		sty := m.theme.ToastOK
-		if m.toastWarn {
-			sty = m.theme.ToastWarn
-		}
-		return RenderShellFooter(m.theme, sty.Render(ClipRunes(SanitizeText(m.toastText, ascii), w, ascii)), "", w)
 	}
 
 	exitLbl := "exit"
