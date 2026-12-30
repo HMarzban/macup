@@ -139,7 +139,9 @@ func TestPolishTaskModalClipboardToastFeedback(t *testing.T) {
 func TestPolishTab2InspectorMouseGuardAndZeroChangesScroll(t *testing.T) {
 	rec := makePolishNavRecord()
 	m := NewReportModel(rec, NewThemeWithIcons(ModeColor, IconNerd), 118, 30, ReportActions{
-		LoadRollbacks: func() ([]*state.RollbackRecord, []state.QuarantineEntry) { return nil, nil },
+		LoadRollbacks: func() ([]*state.RollbackRecord, []state.QuarantineEntry) {
+			return []*state.RollbackRecord{{Kind: "formula", Name: "jq", Status: "active", ExpiresAt: time.Now().Add(time.Hour)}}, nil
+		},
 		HasReleaseNotesTarget: func(state.ReleaseNoteRequest) bool {
 			return true
 		},

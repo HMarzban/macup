@@ -144,6 +144,8 @@ type confirmState struct {
 	adoptAlt      adoptExecOpts
 	targets       []AdoptTarget
 	checkNote     bool // the session is a check: say the change is real
+	securityFix   bool // the rollback removes a security fix
+	olderRun      string
 	cachedTargets []CachedUpgradeTarget
 	reviewCur     int // selected row in the batch checklist
 	stepIDs       []string
@@ -900,5 +902,8 @@ func markCaskAdoptedOnRecord(rec *state.RunRecord, cask string) {
 func (m ReportModel) promptState() confirmState {
 	c := m.confirm
 	c.checkNote = m.isDryRun()
+	if !m.viewingLatest && m.rec != nil {
+		c.olderRun = m.rec.Start.Format("2 Jan 15:04")
+	}
 	return c
 }

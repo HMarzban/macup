@@ -256,7 +256,11 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 			return nil, nil
 		}
 		ds, _ := store.LoadDaemonState()
-		return store.ListRollbacks(), ds.ActiveQuarantined(time.Now())
+		records := store.ListRollbacks()
+		if brew != nil {
+			markMissingKegs(brew.Prefix, records)
+		}
+		return records, ds.ActiveQuarantined(time.Now())
 	}
 
 	actions.ClearQuarantine = func(key string) error {

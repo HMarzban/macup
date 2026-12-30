@@ -125,13 +125,15 @@ func versionArrow(t CachedUpgradeTarget) string {
 }
 
 // needsExplicitYes marks the changes Enter must not confirm: several packages
-// at once, a major upgrade, a migration and a rollback.
+// at once, a major upgrade, a migration, a rollback and quitting an app.
 func (c confirmState) needsExplicitYes() bool {
 	switch c.kind {
 	case confirmBatchCached, confirmBatchAdopt, confirmMigrate, confirmRollback, confirmUpdateAll:
 		return true
 	case confirmDeferredUpgrade:
 		return slices.ContainsFunc(c.cachedTargets, func(t CachedUpgradeTarget) bool { return t.Major })
+	case confirmAdopt:
+		return c.adoptPrimary.quitOpen // Enter must not close an app
 	}
 	return false
 }

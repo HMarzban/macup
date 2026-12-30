@@ -54,6 +54,7 @@ type cliFlags struct {
 	prune          bool
 	unquarantine   string
 	force          bool
+	yes            bool // answer a rollback --last question with yes
 	includeSnoozed bool
 	exitCode       bool
 	since          string
@@ -711,6 +712,8 @@ func parseFlags(args []string) (cliFlags, error) {
 				return fl, fmt.Errorf("--unquarantine requires a package name")
 			}
 			fl.unquarantine = strings.TrimSpace(val)
+		case arg == "--yes" || arg == "-y":
+			fl.yes = true
 		case arg == "--force":
 			fl.force = true
 		case arg == "--include-snoozed":

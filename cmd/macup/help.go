@@ -26,7 +26,7 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 		}
 	case "rollback":
 		title = "macup rollback"
-		usage = "macup rollback [pkg|--list|--last|--prune|--unquarantine <pkg>] [--dry-run] [--force] [--no-pin] [--json|--plain]"
+		usage = "macup rollback [pkg|--list|--last|--prune|--unquarantine <pkg>] [--dry-run] [--force] [--no-pin] [--yes] [--json|--plain]"
 		rows = []string{
 			"--list                  List reversible formula keg & APFS CoW cask snapshots + quarantined packages",
 			"<pkg>                   Restore the latest reversible snapshot for <pkg> offline",
@@ -36,6 +36,7 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 			"--unquarantine <pkg>    Clear 3-strike quarantine so Autopilot retries <pkg> again",
 			"--force                 Cask rollback even if the app is running or was updated since",
 			"--no-pin                Do not pin restored formula after rollback",
+			"--yes                   With --last, restore without asking",
 			"",
 			"Scope: " + rollbackScopeHint,
 			"Limit: " + rollbackLimitHint,

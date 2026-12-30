@@ -331,10 +331,6 @@ func (m *ReportModel) openRollbackInspector(filterPkg string) {
 		m.rollbackList = m.autopilotSnap.Rollbacks
 		m.rollbackQuar = m.autopilotSnap.Quarantined
 	}
-	// If filtering for a package that has no direct snapshots, show all snapshots gracefully.
-	if m.rollbackFilter != "" && len(m.filteredRollbacks()) == 0 {
-		m.rollbackFilter = ""
-	}
 	m.setOverlay(overlayRollback)
 }
 
@@ -473,6 +469,7 @@ func (m ReportModel) handleRollbackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.closeOverlay()
 			m.confirm = confirmState{
+				securityFix: m.wasSecurityFix(rec),
 				kind:        confirmRollback,
 				rollbackRec: rec,
 				prompt:      SanitizeText(fmt.Sprintf("Roll back %s (%s -> %s)?  [y] restore offline  [n/Esc] cancel", rec.Name, rec.NewVer, rec.OldVer), m.theme.IsASCII()),
@@ -513,12 +510,17 @@ func (m ReportModel) renderRollbackOverlay(w, bodyH int) string {
 	}
 
 	var lines []string
-	if len(recs) == 0 {
+	if len(recs) == 0 && m.rollbackFilter != "" && len(m.rollbackList) > 0 {
+		lines = append(lines, "",
+			"  "+t.Bold.Render(ClipRunes(SanitizeText("No snapshot for "+m.rollbackFilter+".", ascii), iw-2, ascii)),
+			"  "+t.RenderKeyHint("a", "show the others", true), "")
+	} else if len(recs) == 0 {
 		lines = append(lines,
 			"",
 			"  "+t.Dim.Render("No reversible rollback snapshots available."),
 			"  "+t.Subtle.Render(ClipRunes("Covers Homebrew formulae (Cellar) & pure-.app casks (APFS snapshot) for 7d.", iw-2, ascii)),
 			"  "+t.Subtle.Render(ClipRunes("Language & toolchain ecosystems self-manage their own versions.", iw-2, ascii)),
+			"  "+t.Subtle.Render(ClipRunes("A formula snapshot is lost once brew removes the old version.", iw-2, ascii)),
 		)
 	} else {
 		narrow := iw < 80
@@ -614,4 +616,35 @@ func (m ReportModel) renderRollbackOverlay(w, bodyH int) string {
 		out = append(out, padLeft+cl)
 	}
 	return padToHeight(strings.Join(out, "\n"), bodyH)
+}
+
+// hasSnapshot reports whether macup can restore a previous version of name.
+func (m ReportModel) hasSnapshot(kind, name string) bool {
+	if m.actions.LoadRollbacks == nil {
+		return false
+	}
+	recs, _ := m.actions.LoadRollbacks()
+	for _, r := range recs {
+		if r.Kind == kind && strings.EqualFold(r.Name, name) && r.CanRestore() {
+			return true
+		}
+	}
+	return false
+}
+
+// wasSecurityFix reports whether restoring rec undoes an update that fixed one.
+func (m ReportModel) wasSecurityFix(rec *state.RollbackRecord) bool {
+	for _, run := range append([]*state.RunRecord{m.rec}, m.histRuns...) {
+		if run == nil {
+			continue
+		}
+		for _, st := range run.Steps {
+			for _, c := range st.Changes {
+				if c.SecurityFix && strings.EqualFold(c.Name, rec.Name) && c.New == rec.NewVer {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

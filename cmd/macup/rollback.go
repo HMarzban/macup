@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -19,6 +22,40 @@ const rollbackScopeHint = "Offline rollback covers Homebrew formulae and eligibl
 
 // Formula snapshots are Homebrew's own old kegs, so the 7 days are not guaranteed.
 const rollbackLimitHint = "A formula snapshot is lost if brew cleanup or a later upgrade removes the old version."
+
+// markMissingKegs shows, without saving, which formula snapshots brew has
+// already removed.
+func markMissingKegs(prefix string, records []*state.RollbackRecord) {
+	if prefix == "" {
+		return
+	}
+	for _, rec := range records {
+		if rec.Kind != "formula" || !rec.CanRestore() {
+			continue
+		}
+		keg := filepath.Join(prefix, "Cellar", automate.RollbackFormulaToken(rec.Name), rec.OldVer)
+		if _, err := os.Lstat(keg); os.IsNotExist(err) {
+			rec.Status = "keg removed"
+		}
+	}
+}
+
+// confirmRollbackLast asks before rollback --last restores a package. Only an
+// explicit yes counts.
+func confirmRollbackLast(rec *state.RollbackRecord, pin bool, in io.Reader, out io.Writer) bool {
+	note := ""
+	switch {
+	case rec.Kind == "formula" && pin:
+		note = " It will be pinned."
+	case rec.Kind == "cask":
+		note = " This version of the update will then be skipped."
+	}
+	_, _ = fmt.Fprintf(out, "Restore %s %s -> %s?%s [y/N] ", state.SanitizeSingleLine(rec.Name),
+		state.SanitizeSingleLine(rec.NewVer), state.SanitizeSingleLine(rec.OldVer), note)
+	answer, _ := bufio.NewReader(in).ReadString('\n')
+	answer = strings.ToLower(strings.TrimSpace(answer))
+	return answer == "y" || answer == "yes"
+}
 
 // Clearing quarantine must not race a scheduled run that checkpoints its own map.
 func clearQuarantine(store *state.Store, keys ...string) (bool, error) {
@@ -170,6 +207,9 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 			return 1
 		}
 		quarantined := ds.ActiveQuarantined(now)
+		if brew != nil {
+			markMissingKegs(brew.Prefix, records)
+		}
 		if fl.jsonOut {
 			return printJSON(map[string]any{
 				"snapshots":   records,
@@ -240,6 +280,13 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 	if brew == nil {
 		fmt.Fprintln(os.Stderr, "macup rollback: Homebrew not found")
 		return 1
+	}
+
+	// --last picks the package for you, so say which one before restoring it.
+	// Scripts keep working: nothing is asked without a terminal.
+	if lastMode && !fl.yes && !fl.jsonOut && isInteractiveTTYFn() && !confirmRollbackLast(target, !noPin, os.Stdin, os.Stdout) {
+		fmt.Println("Nothing was changed.")
+		return 0
 	}
 
 	tx := newCLITxManager(cfg, store, r, nil, brew, nil, false)

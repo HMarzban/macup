@@ -639,7 +639,7 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		body = append(body, ColorizeArrows(ClipRunes(SanitizeText(delta, ascii), iw, ascii), theme, theme.Bold))
 		note := "Installs replacement first, then removes deprecated package."
 		if kind == "cask" {
-			note = "Backs up shared app, removes old cask, then installs replacement."
+			note = "Backs up the app, removes the old cask, installs the replacement. The backup is deleted when it succeeds."
 			bdrS, bdrC = theme.BorderWarn, theme.BorderWarnC
 		}
 		for _, ln := range wrapText(note, iw, ascii) {
@@ -669,8 +669,20 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 				body = append(body, theme.Bold.Render(ln))
 			}
 		}
-		for _, ln := range wrapText("Restores offline snapshot safely without network access.", iw, ascii) {
+		for _, ln := range wrapText("Restores the saved copy. No download.", iw, ascii) {
 			body = append(body, theme.Dim.Render(ln))
+		}
+		if r := cs.rollbackRec; r != nil {
+			after := fmt.Sprintf("macup then skips %s until a newer version ships.", r.NewVer)
+			if r.Kind == "formula" {
+				after = fmt.Sprintf("%s stays pinned at %s and stops updating until you unpin it.", r.Name, r.OldVer)
+			}
+			if cs.securityFix {
+				after = "This removes a security fix. " + after
+			}
+			for _, ln := range wrapText(SanitizeText(after, ascii), iw, ascii) {
+				body = append(body, theme.Yellow.Render(ln))
+			}
 		}
 		addAuthLine()
 		btns = append(btns,
@@ -880,6 +892,11 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 	case confirmRelaunch, confirmRetry, confirmRetryAll, confirmSnooze:
 	default:
 		// Appended last so the rows above keep their click positions.
+		if cs.olderRun != "" {
+			for _, ln := range wrapText("From an older run ("+cs.olderRun+"). It may be out of date.", iw, ascii) {
+				body = append(body, theme.Yellow.Render(ln))
+			}
+		}
 		if cs.checkNote {
 			for _, ln := range wrapText("This session was a check. Confirming changes your Mac now.", iw, ascii) {
 				body = append(body, theme.Yellow.Render(ln))

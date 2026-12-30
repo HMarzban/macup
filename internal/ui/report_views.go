@@ -463,7 +463,11 @@ func (m ReportModel) renderChangesInspector(iw int) string {
 		}
 		parts = append(parts, "Policy: "+pol)
 		if m.actions.LoadRollbacks != nil {
-			parts = append(parts, "Rollback: available")
+			state := "Rollback: no snapshot"
+			if m.hasSnapshot(k, r.change.Name) {
+				state = "Rollback: available"
+			}
+			parts = append(parts, state)
 		}
 	} else if r.group != "" {
 		parts = append(parts, "Group: "+r.group)
