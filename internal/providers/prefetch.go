@@ -259,11 +259,12 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 		})
 	}
 
-	// 2. Unmanaged /Applications 4-tier audit.
-	if cfg.AuditUnmanagedApps && cfg.CheckSparkleUpdates {
+	// 2. Unmanaged /Applications 4-tier audit. With feed checks off it still
+	// runs, as the live step does, so the apps source keeps getting newer.
+	if cfg.AuditUnmanagedApps {
 		wg.Go(func() {
 			appsStep.Status = state.StatusOK
-			plan.UnmanagedApps = scanUnmanagedAppsWithFeeds(ctx, r, cfg, brew, true, feeds)
+			plan.UnmanagedApps = scanUnmanagedAppsWithFeeds(ctx, r, cfg, brew, cfg.CheckSparkleUpdates, feeds)
 			for _, a := range plan.UnmanagedApps {
 				if a.Outdated {
 					appsStep.SparkleUpdates = append(appsStep.SparkleUpdates, state.SparkleUpdate{
