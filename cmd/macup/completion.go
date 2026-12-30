@@ -606,6 +606,9 @@ func staleShellCompletion() (path, shellName string, ok bool) {
 	return "", "", false
 }
 
+// bashSourceLine loads the installed completion in a bash without bash-completion.
+const bashSourceLine = `source "$HOME/.local/share/bash-completion/completions/macup"`
+
 // installShellCompletion writes the completion file for zsh, bash, or fish and returns
 // the destination path, any profile update note, and any error.
 func installShellCompletion(targetShell string) (destPath string, rcNote string, err error) {
@@ -619,7 +622,7 @@ func installShellCompletion(targetShell string) (destPath string, rcNote string,
 		if err := state.WriteAtomic(destPath, []byte(bashCompletionScript), 0o644); err != nil {
 			return "", "", err
 		}
-		return destPath, "Ensure bash-completion is sourced in ~/.bashrc (or source " + state.ShortPath(destPath) + ")", nil
+		return destPath, "Stock macOS bash does not load it. Add this line to ~/.bash_profile:", nil
 
 	case "fish":
 		destPath = filepath.Join(home, ".config", "fish", "completions", "macup.fish")
@@ -733,6 +736,10 @@ func cmdCompletion(fl cliFlags) int {
 		}
 		fmt.Println()
 		fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Terminal, "macup completion install"), target, lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
+		if target == "bash" {
+			// Outside the card, so a narrow terminal cannot cut the line.
+			fmt.Println(bashSourceLine)
+		}
 		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "macup completion: unsupported target %q (supported: zsh, bash, fish, install)\n", sub)
