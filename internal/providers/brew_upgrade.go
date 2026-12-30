@@ -75,7 +75,7 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				go func() {
 					defer vulnsWg.Done()
 					var unavailable bool
-					scannedVulns, unavailable = scanBrewFormulaVulns(ctx, sc.Runner, brew, outFormulae, cat, workDir)
+					scannedVulns, unavailable = scanBrewFormulaVulns(ctx, sc.Runner, brew, outFormulae, cat, workDir, newVulnsCache(resolveStateDir(sc.Store, sc.Config), sc.DryRun))
 					if unavailable {
 						sc.MarkIncomplete()
 					}

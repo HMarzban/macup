@@ -228,7 +228,7 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			defer cancel()
 			if cfg.CheckSecurityAdvisories && len(out.Formulae) > 0 {
 				vulnsWg.Go(func() {
-					brewStep.FormulaVulns, unavailable = scanBrewFormulaVulns(vulnsCtx, r, brew, out.Formulae, cat, "/")
+					brewStep.FormulaVulns, unavailable = scanBrewFormulaVulns(vulnsCtx, r, brew, out.Formulae, cat, "/", newVulnsCache(resolveStateDir(nil, cfg), false))
 				})
 			}
 

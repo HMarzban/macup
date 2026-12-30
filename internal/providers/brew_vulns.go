@@ -14,8 +14,10 @@ import (
 )
 
 const (
-	brewVulnsChunkSize    = 64
-	brewVulnsTotalTimeout = 15 * time.Second
+	// Output only arrives when a whole chunk is done, so chunks stay small.
+	brewVulnsChunkSize    = 4
+	brewVulnsChunkTimeout = 20 * time.Second
+	brewVulnsTotalTimeout = 45 * time.Second
 	brewVulnsMaxBytes     = 4 * 1024 * 1024
 	brewVulnsDetailLimit  = 25
 	// Entries of the limit reserved for advisories with no verified fix.
@@ -295,6 +297,7 @@ func scanBrewFormulaVulns(
 	outdated []BrewOutdatedFormula,
 	cat *Brew7Catalog,
 	workDir string,
+	cache *vulnsCache,
 ) (vulns []state.FormulaVuln, unavailable bool) {
 	if r == nil || brew == nil || brew.Bin == "" || len(outdated) == 0 {
 		return nil, false
@@ -354,16 +357,48 @@ func scanBrewFormulaVulns(
 	}
 
 	byFormula := make(map[string]state.FormulaVuln)
+	record := func(norm string, f brewVulnsFinding) {
+		// A patch-only row is clean.
+		if f.Vulnerabilities != nil && len(f.Vulnerabilities) == 0 && len(f.Patched) > 0 {
+			return
+		}
+		meta := metaByNorm[norm]
+		fv, seen := byFormula[norm]
+		if !seen {
+			fv = state.FormulaVuln{
+				Formula:        meta.rawName,
+				InstalledVer:   fallbackStr(state.SanitizeSingleLine(f.Version), meta.installed),
+				FixedInVersion: meta.targetVer,
+				Pinned:         meta.pinned,
+			}
+			fv.RepoURL, _ = state.ValidatePublicHTTPSURL(f.RepoURL)
+		}
+		if !retainBrewFixes(&fv, f.Vulnerabilities) {
+			unavailable = true
+		}
+		if len(fv.Vulnerabilities) > 0 {
+			byFormula[norm] = fv
+		}
+	}
 
-	for start := 0; start < len(tokens); start += brewVulnsChunkSize {
+	var unchecked []string
+	for _, tok := range tokens {
+		norm := normalizeBrewFormulaName(tok)
+		if finding, ok := cache.get(norm, metaByNorm[norm].installed); !ok {
+			unchecked = append(unchecked, tok)
+		} else if finding != nil {
+			record(norm, *finding)
+		}
+	}
+
+	for start := 0; start < len(unchecked); start += brewVulnsChunkSize {
 		if scanCtx.Err() != nil {
 			unavailable = true
 			break
 		}
-		end := min(start+brewVulnsChunkSize, len(tokens))
-		chunk := tokens[start:end]
+		chunk := unchecked[start:min(start+brewVulnsChunkSize, len(unchecked))]
 
-		args := make([]string, 0, 4+len(chunk))
+		args := make([]string, 0, 3+len(chunk))
 		// No --fix-available: it drops records whose fix is only a commit range,
 		// which includes NVD's higher ratings.
 		args = append(args, "vulns", "--json", "--")
@@ -374,12 +409,17 @@ func scanBrewFormulaVulns(
 			Args:            args,
 			Dir:             dir,
 			Env:             []string{"HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_INSTALL_CLEANUP=1", "HOMEBREW_NO_ENV_HINTS=1", "SUDO_ASKPASS=/usr/bin/false"},
+			Timeout:         brewVulnsChunkTimeout,
 			DisableStall:    true,
 			SeparateStreams: true,
 		})
-		if res.TimedOut || scanCtx.Err() != nil {
+		if scanCtx.Err() != nil {
 			unavailable = true
 			break
+		}
+		if res.TimedOut {
+			unavailable = true
+			continue
 		}
 		if res.ExitCode != 0 && strings.TrimSpace(res.Stdout) == "" && isBrewVulnsUnsupportedStderr(res.Stderr) {
 			brew.vulnsUnsupported.Store(true)
@@ -395,7 +435,7 @@ func scanBrewFormulaVulns(
 			unavailable = true
 			continue
 		}
-		// A patch-only row is clean. Exit 1 requires an open finding.
+		// Exit 1 requires an open finding.
 		hasOpen := slices.ContainsFunc(parsed.Findings, func(f brewVulnsFinding) bool {
 			return len(f.Vulnerabilities) > 0
 		})
@@ -404,36 +444,30 @@ func scanBrewFormulaVulns(
 			continue
 		}
 
-		if !parsed.Complete || parsed.Checked != len(chunk) {
+		complete := parsed.Complete && parsed.Checked == len(chunk)
+		if !complete {
 			unavailable = true
 		}
+		found := map[string]*brewVulnsFinding{}
 		for _, f := range parsed.Findings {
 			// Only accept the bare requested token or its core-qualified name.
 			norm := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(f.Formula)), "homebrew/core/")
 			meta, ok := metaByNorm[norm]
 			if !ok || !slices.Contains(chunk, meta.rawName) {
 				unavailable = true
+				complete = false
 				continue
 			}
-			if f.Vulnerabilities != nil && len(f.Vulnerabilities) == 0 && len(f.Patched) > 0 {
-				continue
+			record(norm, f)
+			found[norm] = &f
+		}
+		// Only a complete answer says anything about the formulae it left out.
+		if complete {
+			for _, tok := range chunk {
+				norm := normalizeBrewFormulaName(tok)
+				cache.put(norm, metaByNorm[norm].installed, found[norm])
 			}
-			fv, seen := byFormula[norm]
-			if !seen {
-				fv = state.FormulaVuln{
-					Formula:        meta.rawName,
-					InstalledVer:   fallbackStr(state.SanitizeSingleLine(f.Version), meta.installed),
-					FixedInVersion: meta.targetVer,
-					Pinned:         meta.pinned,
-				}
-				fv.RepoURL, _ = state.ValidatePublicHTTPSURL(f.RepoURL)
-			}
-			if !retainBrewFixes(&fv, f.Vulnerabilities) {
-				unavailable = true
-			}
-			if len(fv.Vulnerabilities) > 0 {
-				byFormula[norm] = fv
-			}
+			cache.save()
 		}
 	}
 
