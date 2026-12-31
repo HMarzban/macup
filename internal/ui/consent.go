@@ -101,7 +101,7 @@ func changeNotes(t CachedUpgradeTarget, withQuit bool) []string {
 	if withQuit && t.Kind == "cask" {
 		switch {
 		case t.Running:
-			notes = append(notes, "will quit and reopen")
+			notes = append(notes, "will quit and reopen if running")
 		case t.AppName != "":
 			notes = append(notes, "quits if running")
 		}
