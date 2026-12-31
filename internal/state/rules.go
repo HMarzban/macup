@@ -53,22 +53,45 @@ func RuleKey(kind, name string) string {
 	return k + ":" + n
 }
 
-// IsSnoozed reports whether key is actively snoozed at time now for targetVersion.
+// ruleKeys is key, plus its short form for a tap package: a rule saved under the
+// short name covers "user/tap/name" as well.
+func ruleKeys(key string) []string {
+	key = strings.ToLower(strings.TrimSpace(key))
+	kind, name, _ := strings.Cut(key, ":")
+	if i := strings.LastIndexByte(name, '/'); (kind == "formula" || kind == "cask") && i >= 0 && i+1 < len(name) {
+		return []string{key, kind + ":" + name[i+1:]}
+	}
+	return []string{key}
+}
+
+// ActiveSnooze returns the SnoozeRule holding key at time now for targetVersion.
 // A time-based snooze expires once now >= Until; a version-based snooze expires once
 // targetVersion is non-empty and differs from IgnoreVersion.
-func (r *RuleSet) IsSnoozed(key, targetVersion string, now time.Time) bool {
+func (r *RuleSet) ActiveSnooze(key, targetVersion string, now time.Time) (SnoozeRule, bool) {
 	if r == nil || len(r.Snoozes) == 0 {
-		return false
+		return SnoozeRule{}, false
 	}
-	rule, ok := r.Snoozes[strings.ToLower(strings.TrimSpace(key))]
-	if !ok {
-		return false
+	for _, k := range ruleKeys(key) {
+		rule, ok := r.Snoozes[k]
+		if !ok {
+			continue
+		}
+		if rule.IgnoreVersion != "" {
+			tv := strings.TrimSpace(targetVersion)
+			if tv == "" || strings.EqualFold(tv, strings.TrimSpace(rule.IgnoreVersion)) {
+				return rule, true
+			}
+		} else if !rule.Until.IsZero() && now.Before(rule.Until) {
+			return rule, true
+		}
 	}
-	if rule.IgnoreVersion != "" {
-		tv := strings.TrimSpace(targetVersion)
-		return tv == "" || strings.EqualFold(tv, strings.TrimSpace(rule.IgnoreVersion))
-	}
-	return !rule.Until.IsZero() && now.Before(rule.Until)
+	return SnoozeRule{}, false
+}
+
+// IsSnoozed reports whether key is actively snoozed at time now for targetVersion.
+func (r *RuleSet) IsSnoozed(key, targetVersion string, now time.Time) bool {
+	_, ok := r.ActiveSnooze(key, targetVersion, now)
+	return ok
 }
 
 // PolicyFor returns the configured AutoPolicy for key, defaulting to PolicyDefault.
@@ -76,11 +99,12 @@ func (r *RuleSet) PolicyFor(key string) AutoPolicy {
 	if r == nil || len(r.Policies) == 0 {
 		return PolicyDefault
 	}
-	p, ok := r.Policies[strings.ToLower(strings.TrimSpace(key))]
-	if !ok || (p != PolicyAlwaysAuto && p != PolicyManualOnly) {
-		return PolicyDefault
+	for _, k := range ruleKeys(key) {
+		if p := r.Policies[k]; p == PolicyAlwaysAuto || p == PolicyManualOnly {
+			return p
+		}
 	}
-	return p
+	return PolicyDefault
 }
 
 // SetSnooze adds or replaces a SnoozeRule.

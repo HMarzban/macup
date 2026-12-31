@@ -120,3 +120,29 @@ func TestBrewUpgradeStepNeverMovesHeldFormulae(t *testing.T) {
 		}
 	}
 }
+
+// A rule saved under the short name covers the tap formula it names, which
+// Homebrew lists by its full name.
+func TestBrewUpgradeHonoursShortNameSnoozeOfTapFormula(t *testing.T) {
+	const outdated = `{"formulae":[
+		{"name":"acme/tap/sleepy","installed_versions":["1.0.0"],"current_version":"1.0.1"},
+		{"name":"jq","installed_versions":["1.0.0"],"current_version":"1.0.1"}],"casks":[]}`
+	for _, safeMode := range []bool{true, false} {
+		isolateEcosystemEnv(t)
+		cfg := testIsolatedConfig(t)
+		cfg.CheckSecurityAdvisories = false
+		rules := state.NewRuleSet()
+		rules.SetSnooze(state.SnoozeRule{Key: state.RuleKey("formula", "sleepy"), Until: time.Now().Add(time.Hour)})
+		m := &brewPlanMock{outdated: outdated}
+		engine.Execute(t.Context(), engine.Options{
+			Steps:    []*engine.Step{brewUpgradeStep(&BrewEnv{Bin: "/fake/brew", Prefix: filepath.Join(t.TempDir(), "brew")})},
+			SafeMode: safeMode,
+			Config:   cfg,
+			Rules:    rules,
+			Runner:   &ecoMockRunner{allFound: true, runFn: m.run},
+		})
+		if !slices.Equal(m.upgraded, []string{"jq"}) {
+			t.Errorf("safe=%v: brew upgrade ran for %v, want only jq", safeMode, m.upgraded)
+		}
+	}
+}

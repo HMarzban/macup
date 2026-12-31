@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [6.5.0] - Unreleased
+## [6.5.0] - 2027-01-01
 
 ### Behaviour changes to check when upgrading
 
@@ -63,6 +63,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - **Homebrew:** Final check waits for the upgrade to finish and no longer suggests a raw `brew upgrade`. Interrupted upgrades are verified on the next run. A cask upgrade that left an app damaged is reported. Updates hidden by untrusted taps are flagged instead of reading as up to date.
+- **Tap packages:** A snooze or update rule saved under a short name now applies to a formula or cask from a tap. Before, `status` showed it as snoozed and the upgrade ran anyway.
 - **Missing rollback:** A manual upgrade that cannot be rolled back because its record or snapshot could not be saved now ends with a warning naming the packages.
 - **Rollback:** Rolling back a cask no longer discards a later update without `--force`; a damaged app is restored without it. Rolling back a forced adoption removes the receipt it created. Snapshots of apps an upgrade never changed are dropped. Old snapshots expire after any saved run; the saved copy of a cask upgrade that has not passed its check is kept. Rolled-back updates are no longer reported as installed. A cask left stuck by an interrupted install now suggests `macup rollback` when that can restore it.
 - **Adopt:** An older cask is never forced over a newer installed app. An older copy of a self-updating app is no longer linked, which hid its pending update; macup shows both versions and the `--force` command that updates it. `adopt --all` leaves it alone and still exits `0`; naming the app exits `1`.

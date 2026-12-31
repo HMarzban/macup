@@ -6,7 +6,7 @@
 
 ## Quick Facts
 
-- **Current Version:** `6.5.0` (release pending)
+- **Current Version:** `6.5.0` (released `2027-01-01`)
 - **Requirements:** macOS and Homebrew. Homebrew-based updates, app updates and rollback depend on it.
 - **Provider testing:** Homebrew formulae and casks have the most coverage. `uv`, `pipx`, `rustup`, Go tools and `brew vulns` output parsers are also checked against captured real-tool output. All other providers are best effort: tests use stand-in tools, some have no test of their update step, and CI does not run real package managers. CI runs on Apple Silicon only.
 - **Language & Binary:** Go 1.26 (`CGO_ENABLED=0`, built on latest patched Go `1.26.x` with `GOTOOLCHAIN=local`, logged `go version` / `go version -m`, and release-tag `govulncheck`), universal macOS binary (`darwin/arm64` + `darwin/amd64`), build provenance attestations (SLSA build level 2)

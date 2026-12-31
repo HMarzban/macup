@@ -204,14 +204,12 @@ func CheckRule(rules *state.RuleSet, keys []string, version string, now time.Tim
 		if policy == state.PolicyDefault {
 			policy = rules.PolicyFor(key)
 		}
-		if !snoozed && rules.IsSnoozed(key, version, now) {
+		if sr, ok := rules.ActiveSnooze(key, version, now); ok && !snoozed {
 			snoozed = true
-			if sr, ok := rules.Snoozes[key]; ok {
-				if sr.IgnoreVersion != "" {
-					note = state.ToASCIIPlain("snoozed until next version (ignoring " + sr.IgnoreVersion + ")")
-				} else if !sr.Until.IsZero() {
-					note = "snoozed until " + sr.Until.Format("Mon 02 Jan")
-				}
+			if sr.IgnoreVersion != "" {
+				note = state.ToASCIIPlain("snoozed until next version (ignoring " + sr.IgnoreVersion + ")")
+			} else {
+				note = "snoozed until " + sr.Until.Format("Mon 02 Jan")
 			}
 		}
 	}

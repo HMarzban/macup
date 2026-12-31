@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -20,7 +21,10 @@ func TestRunMainHelperProcess(t *testing.T) {
 	if args == "" {
 		t.Skip("helper process only")
 	}
-	os.Exit(runMain(strings.Fields(args)))
+	code := runMain(strings.Fields(args))
+	// Under -cover the test binary still writes to the closed pipe on exit.
+	signal.Ignore(syscall.SIGPIPE)
+	os.Exit(code)
 }
 
 // Closing the terminal mid-update sends SIGHUP and breaks stdout/stderr. macup
