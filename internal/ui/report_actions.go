@@ -898,6 +898,8 @@ func markCaskAdoptedOnRecord(rec *state.RunRecord, cask string) {
 			}
 		}
 		step.SparkleUpdates = kept
+		// A count left behind would be saved as an update with no name.
+		step.PendingUpdates = max(0, step.PendingUpdates-(before-len(kept)))
 		if len(kept) == 0 {
 			var keptProbs []state.Problem
 			for _, p := range step.Problems {
