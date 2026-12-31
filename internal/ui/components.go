@@ -251,7 +251,7 @@ func buildKPICells(rec *state.RunRecord, d RunDigest, theme Theme) [4]kpiCell {
 	}
 	durSub := strings.Join(durSubParts, " · ")
 	if durSub == "" {
-		durSub = fmt.Sprintf("%d steps ran", len(d.RanByDur))
+		durSub = pluralStr(len(d.RanByDur), "step ran", "steps ran")
 	}
 
 	// 2: SPACE

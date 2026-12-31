@@ -90,6 +90,9 @@ func (m ReportModel) renderOverlayFooter(w int) (string, bool) {
 		left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
 		return RenderShellFooter(m.theme, left, right, w), true
 	case overlayAutopilot:
+		if hints, asking := m.autopilotMod.questionHints(); asking {
+			return RenderShellFooter(m.theme, hints, "", w), true
+		}
 		right := kh("Esc", "close")
 		snap := m.autopilotMod.Snapshot()
 		pauseLbl := "pause"
@@ -99,8 +102,10 @@ func (m ReportModel) renderOverlayFooter(w int) (string, bool) {
 		hints := []string{kha("m/←→", "mode")}
 		if m.autopilotMod.modeCursor != "" {
 			hints = append(hints, kha("Enter", "apply"))
+		} else if m.autopilotMod.agentMissing() != "" && config.NormalizeScheduleMode(snap.Mode) != "off" {
+			hints = append(hints, kha("Enter", "install"))
 		}
-		if config.NormalizeScheduleMode(snap.Mode) != "off" {
+		if config.NormalizeScheduleMode(snap.Mode) != "off" && m.autopilotMod.agentMissing() == "" {
 			hints = append(hints, kh("p", pauseLbl))
 			if m.actions.Autopilot.RunNow != nil {
 				hints = append(hints, kh("r", "run now"))
@@ -122,8 +127,11 @@ func (m ReportModel) renderOverlayFooter(w int) (string, bool) {
 		right := kh("Esc", "close")
 		recs := m.filteredRollbacks()
 		var hints []string
+		if len(recs) > 1 {
+			hints = append(hints, kh("↑/↓", "select"))
+		}
 		if len(recs) > 0 {
-			hints = append(hints, kh("↑/↓", "select"), kha("Enter", "rollback"))
+			hints = append(hints, kha("Enter", "rollback"))
 			if m.actions.ClearQuarantine != nil && m.rollbackCur >= 0 && m.rollbackCur < len(recs) {
 				if _, isQ := m.isRollbackQuarantined(recs[m.rollbackCur]); isQ {
 					hints = append(hints, kh("u", "un-quarantine"))
@@ -141,7 +149,10 @@ func (m ReportModel) renderOverlayFooter(w int) (string, bool) {
 		return RenderShellFooter(m.theme, left, right, w), true
 	case overlayDoctor:
 		right := kh("Esc", "return")
-		hints := []string{kh("↑/↓", "scroll")}
+		var hints []string
+		if m.doctorMaxScroll() > 0 {
+			hints = append(hints, kh("↑/↓", "scroll"))
+		}
 		if m.actions.RunDoctor != nil {
 			hints = append(hints, kh("r", "re-run"))
 		}
@@ -157,7 +168,11 @@ func (m ReportModel) renderOverlayFooter(w int) (string, bool) {
 		return m.providersOv.RenderFooter(m.theme, w), true
 	case overlayHelp:
 		right := kh("Esc", "close")
-		left := FitKeyHints([]string{kh("↑/↓", "scroll"), kh("?", "toggle")}, w-lipgloss.Width(right)-3)
+		hints := []string{kh("?", "toggle")}
+		if m.helpMaxScroll() > 0 {
+			hints = append([]string{kh("↑/↓", "scroll")}, hints...)
+		}
+		left := FitKeyHints(hints, w-lipgloss.Width(right)-3)
 		return RenderShellFooter(m.theme, left, right, w), true
 	default:
 		return "", false

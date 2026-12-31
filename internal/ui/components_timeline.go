@@ -328,7 +328,7 @@ func BuildSlowestLines(rec *state.RunRecord, d RunDigest, innerW int, full bool,
 		lines = append(lines, row)
 	}
 
-	capParts := []string{fmt.Sprintf("%d of %d steps", len(shown), len(d.RanByDur))}
+	capParts := []string{fmt.Sprintf("%d of %s", len(shown), pluralStr(len(d.RanByDur), "step", "steps"))}
 	if d.SpeedupRatio >= 1.15 {
 		sp := fmt.Sprintf("%.1f× faster via DAG", d.SpeedupRatio)
 		if ascii {
@@ -409,7 +409,7 @@ func RenderEveryStepCard(rec *state.RunRecord, outerW int, theme Theme) string {
 			}
 		}
 	}
-	return RenderTitledCard("Every step", fmt.Sprintf("%d steps", len(rec.Steps)), body, outerW, 0, theme.Border, theme.BorderFg, theme)
+	return RenderTitledCard("Every step", pluralStr(len(rec.Steps), "step", "steps"), body, outerW, 0, theme.Border, theme.BorderFg, theme)
 }
 
 // RenderFooterRail draws the quiet unboxed 1-2 line utility rail below the Bento cards.

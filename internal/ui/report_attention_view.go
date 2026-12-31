@@ -667,10 +667,10 @@ func (m ReportModel) attentionActionLines(selItem AttentionItem) []string {
 		}
 		batchInserted = true
 		if n := m.batchReadyCount(); n >= 2 {
-			lines = append(lines, "  "+m.theme.RenderKeyHint("U", fmt.Sprintf("Apply all %d cached updates", n), false))
+			lines = append(lines, "  "+m.theme.RenderKeyHint("U", "Apply "+pluralWord(n, "", "all ")+pluralStr(n, "cached update", "cached updates"), false))
 		}
 		if len(m.digest.NetFailStepIDs) >= 2 && m.actions.StartTask != nil {
-			lines = append(lines, "  "+m.theme.RenderKeyHint("R", fmt.Sprintf("Retry all %d network-dropped steps", len(m.digest.NetFailStepIDs)), false))
+			lines = append(lines, "  "+m.theme.RenderKeyHint("R", "Retry "+pluralWord(len(m.digest.NetFailStepIDs), "", "all ")+pluralStr(len(m.digest.NetFailStepIDs), "network-dropped step", "network-dropped steps"), false))
 		}
 	}
 	for _, act := range plan.Enabled() {

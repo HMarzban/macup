@@ -63,7 +63,7 @@ func AppSettingsFromConfig(cfg *config.Config) AppSettings {
 	}
 	det := DetectTerminalIconSupport(nil)
 	bg := DetectTerminalBgRGB(nil)
-	fontSum := fmt.Sprintf("%d Nerd fonts installed", det.TotalNerdFonts)
+	fontSum := pluralStr(det.TotalNerdFonts, "Nerd font installed", "Nerd fonts installed")
 	if det.ConfiguredNerd && det.Reason != "" {
 		fontSum = det.Reason
 	} else if det.BuiltinNerd {

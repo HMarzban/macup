@@ -85,6 +85,25 @@ func (a *AutopilotModel) handleModeKey(key string) bool {
 	return true
 }
 
+// agentMissing says why pause and run-now cannot act yet, or "".
+func (a AutopilotModel) agentMissing() string {
+	switch {
+	case a.snap.Installed || a.snap.Loaded || a.snap.Paused:
+		return ""
+	case config.NormalizeScheduleMode(a.snap.Mode) == "off":
+		return "Autopilot is off: choose a mode with ←/→, then Enter"
+	}
+	return "Agent not installed: press Enter to install it"
+}
+
+// questionHints is the footer while a mode change waits for y: no other key acts.
+func (a AutopilotModel) questionHints() (string, bool) {
+	if a.confirmMode == "" {
+		return "", false
+	}
+	return a.theme.RenderKeyHint("y", "yes", true) + "   " + a.theme.RenderKeyHint("Esc", "no", false), true
+}
+
 // modeHelpLine describes the highlighted mode, or asks the pending question.
 func (a AutopilotModel) modeHelpLine() (string, bool) {
 	if a.confirmMode != "" {

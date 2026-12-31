@@ -176,6 +176,10 @@ func (a *AutopilotModel) applyMode(target string) {
 }
 
 func (a *AutopilotModel) togglePause() {
+	if why := a.agentMissing(); why != "" {
+		a.setStatus(why, true)
+		return
+	}
 	wantPause := !a.snap.Paused
 	if a.actions.TogglePause != nil {
 		msg, err := a.actions.TogglePause(wantPause)
@@ -219,7 +223,9 @@ func (a *AutopilotModel) HandleKey(msg tea.KeyMsg) (AutopilotIntent, string) {
 		a.togglePause()
 		return AutopilotNone, a.statusMsg
 	case "r":
-		if a.actions.RunNow != nil {
+		if why := a.agentMissing(); why != "" {
+			a.setStatus(why, true)
+		} else if a.actions.RunNow != nil {
 			out, err := a.actions.RunNow()
 			if err != nil {
 				a.setStatus("Run-now failed: "+err.Error(), true)
@@ -611,13 +617,28 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 		statusPill = t.RenderPill("PAUSED", t.PillWarn)
 	}
 	lines = append(lines, FitLineLeftRight(strings.Join(modeSegs, " "), statusPill, iw))
-	modeDescIdx := len(lines)
+	ranks := map[int]int{} // line index -> drop rank on a short screen
+	optional := func(rank int, l string) {
+		ranks[len(lines)] = rank
+		lines = append(lines, l)
+	}
 	if help, asking := a.modeHelpLine(); asking {
-		for _, l := range wrapText(help, iw, ascii) {
+		const keys = "  y yes · Esc no"
+		parts := wrapText(help, iw, ascii)
+		if len(parts) > 1 { // keep both answers on one line
+			parts = append(wrapText(strings.TrimSuffix(help, keys), iw, ascii), SanitizeText(strings.TrimSpace(keys), ascii))
+		}
+		for _, l := range parts {
 			lines = append(lines, t.YellowB.Render(l))
 		}
 	} else {
-		lines = append(lines, t.Dim.Render(ClipRunes(SanitizeText(help, ascii), iw, ascii)))
+		rank := dropModeDesc
+		if a.modeCursor != "" {
+			rank = 0 // the Enter hint must stay
+		}
+		for _, l := range wrapText(help, iw, ascii) {
+			optional(rank, t.Dim.Render(l))
+		}
 	}
 
 	// Cadence & schedule telemetry line (fit cleanly within iw with zero mid-word clipping on 78-col)
@@ -652,15 +673,12 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 			}
 		}
 	}
-	schedIdx := -1
 	if len(schedBits) > 0 {
-		schedIdx = len(lines)
-		lines = append(lines, t.Subtle.Render(ClipRunes(SanitizeText(strings.Join(schedBits, sep), ascii), iw, ascii)))
+		optional(dropSchedule, t.Subtle.Render(ClipRunes(SanitizeText(strings.Join(schedBits, sep), ascii), iw, ascii)))
 	}
 
 	// 2. Live macOS Guard Matrix (2x3 when mw >= 72, 1-col when < 72)
-	guardHairIdx := len(lines)
-	lines = append(lines, RenderHairline(t, iw))
+	optional(dropGuardHair, RenderHairline(t, iw))
 	guardPill := t.RenderPill("ALL GUARDS CLEAR", t.PillSoftOK)
 	if !a.snap.GuardsClear && a.snap.GuardReason != "" {
 		guardPill = t.RenderPill("DEFERRED: "+ClipRunes(a.snap.GuardReason, 24, ascii), t.PillSoftWarn)
@@ -673,47 +691,17 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 			{ID: "power", Label: "Power & LPM", Value: "press [g] to probe", OK: true},
 		}
 	}
-	renderGuardCell := func(g GuardRow, cellW int) string {
-		st := state.StatusOK
-		valSty := t.Dim
-		if !g.OK {
-			st = state.StatusWarn
-			valSty = t.Yellow
+	rows, clear := a.guardMatrix(guards, mw, iw)
+	for i, row := range rows {
+		rank := 0
+		if clear[i] {
+			rank = dropClearGuard // the header pill already sums them up
 		}
-		sg, ss := t.StatusGlyph(st)
-		gi := a.guardIcon(g.ID)
-		lbl := SanitizeText(g.Label, ascii)
-		val := SanitizeText(g.Value, ascii)
-		pre := ss.Render(sg) + " "
-		if gi != "" && !ascii {
-			pre += t.Subtle.Render(gi) + " "
-		}
-		lblW := 13
-		if cellW < 34 {
-			lblW = 11
-		}
-		valW := maxInt(8, cellW-lipgloss.Width(pre)-lblW-1)
-		cell := pre + t.Bold.Render(PadRightRunes(lbl, lblW, ascii)) + " " + valSty.Render(ClipRunes(val, valW, ascii))
-		return PadRightStyled(cell, cellW)
-	}
-	if mw >= 72 && len(guards) >= 2 {
-		colW := (iw - 2) / 2
-		for i := 0; i < len(guards); i += 2 {
-			if i+1 < len(guards) {
-				lines = append(lines, renderGuardCell(guards[i], colW)+"  "+renderGuardCell(guards[i+1], colW))
-			} else {
-				lines = append(lines, renderGuardCell(guards[i], colW))
-			}
-		}
-	} else {
-		for _, g := range guards {
-			lines = append(lines, renderGuardCell(g, iw))
-		}
+		optional(rank, row)
 	}
 
 	// 3. Staged Queue, Rollbacks & Rules Summary
-	stagedHairIdx := len(lines)
-	lines = append(lines, RenderHairline(t, iw))
+	optional(dropStagedHair, RenderHairline(t, iw))
 	stagedHdr := IconPrefix(ic.Cached, "STAGED QUEUE & RULES")
 	stagedRight := t.Subtle.Render(fmt.Sprintf("%d staged", len(a.snap.Staged)))
 	if len(a.snap.Staged) >= 2 && t.Mode == ModeColor && (!a.standalone || a.flushable) {
@@ -722,7 +710,7 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 	lines = append(lines, FitLineLeftRight(t.LaneHdr.Render(stagedHdr), stagedRight, iw))
 
 	if len(a.snap.Staged) == 0 {
-		lines = append(lines, t.Dim.Render("  No GUI casks waiting for app quit — cache is clear."))
+		optional(dropEmptyQueue, t.Dim.Render("  No GUI casks waiting for app quit — cache is clear."))
 	} else {
 		maxShow := minInt(3, len(a.snap.Staged))
 		if bodyH <= 16 {
@@ -772,47 +760,26 @@ func (a AutopilotModel) RenderOverlay(w, bodyH int) string {
 		snz, autoC, manC = a.snap.Rules.ActiveCounts(time.Now())
 	}
 	ruleLine := fmt.Sprintf("Rules: %d snoozed · %d always-auto · %d manual-only · %d pinned", snz, autoC, manC, a.snap.PinnedCount)
-	lines = append(lines, "  "+t.Subtle.Render(ClipRunes(SanitizeText(ruleLine, ascii), iw-2, ascii)))
-	lines = append(lines, "  "+t.Subtle.Render(ClipRunes(SanitizeText("Rollback: "+rollbackScopeNote, ascii), iw-2, ascii)))
+	if lipgloss.Width(ruleLine) > iw-2 {
+		ruleLine = fmt.Sprintf("Rules: %d snoozed · %d auto · %d manual · %d pinned", snz, autoC, manC, a.snap.PinnedCount)
+	}
+	optional(dropRules, "  "+t.Subtle.Render(ClipRunes(SanitizeText(ruleLine, ascii), iw-2, ascii)))
+	scope := "Rollback: " + rollbackScopeNote
+	if lipgloss.Width(scope) > iw-2 {
+		scope = "Rollback: Homebrew formulae & pure-.app casks."
+	}
+	optional(dropScopeNote, "  "+t.Subtle.Render(ClipRunes(SanitizeText(scope, ascii), iw-2, ascii)))
 
-	statusHairIdx := -1
-	if a.standalone && a.statusMsg != "" {
-		statusHairIdx = len(lines)
-		lines = append(lines, RenderHairline(t, iw))
+	hasStatus := a.standalone && a.statusMsg != ""
+	if hasStatus {
+		optional(dropStatusHair, RenderHairline(t, iw))
 		sty := t.GreenBold
 		if a.statusWarn {
 			sty = t.YellowB
 		}
 		lines = append(lines, sty.Render(ClipRunes(SanitizeText(a.statusMsg, ascii), iw, ascii)))
 	}
-
-	// On compact viewports (80x24 -> bodyH <= 16), drop non-essential dividers and secondary
-	// copy before RenderTitledCard so the Rollback scope note and bottom border never clip.
-	if bodyH <= 16 {
-		if a.modeCursor != "" || a.confirmMode != "" {
-			modeDescIdx = -1 // the question or the Enter hint must stay
-		}
-		maxBody := maxInt(1, bodyH-CardChromeRows(t))
-		dropAt := func(idx int) {
-			if idx < 0 || idx >= len(lines) || len(lines) <= maxBody {
-				return
-			}
-			lines = append(lines[:idx], lines[idx+1:]...)
-			for _, p := range []*int{&modeDescIdx, &schedIdx, &guardHairIdx, &stagedHairIdx, &statusHairIdx} {
-				if *p > idx {
-					*p--
-				} else if *p == idx {
-					*p = -1
-				}
-			}
-		}
-		for _, idxPtr := range []*int{&guardHairIdx, &statusHairIdx, &stagedHairIdx, &modeDescIdx, &schedIdx} {
-			if len(lines) <= maxBody {
-				break
-			}
-			dropAt(*idxPtr)
-		}
-	}
+	lines = fitPanelLines(lines, ranks, maxInt(1, bodyH-CardChromeRows(t)), hasStatus)
 
 	bdrS, bdrC := t.BorderFocus, t.BorderFocusC
 	if a.snap.Paused || (!a.snap.GuardsClear && a.snap.GuardReason != "") {
@@ -887,8 +854,10 @@ func (a AutopilotModel) baseFrame(w int) string {
 	hints := []string{kha("m/←→", "mode")}
 	if a.modeCursor != "" {
 		hints = append(hints, kha("Enter", "apply"))
+	} else if a.agentMissing() != "" && config.NormalizeScheduleMode(a.snap.Mode) != "off" {
+		hints = append(hints, kha("Enter", "install"))
 	}
-	if config.NormalizeScheduleMode(a.snap.Mode) != "off" {
+	if config.NormalizeScheduleMode(a.snap.Mode) != "off" && a.agentMissing() == "" {
 		hints = append(hints, kh("p", pauseLbl))
 		if a.actions.RunNow != nil {
 			hints = append(hints, kh("r", "run now"))
@@ -899,6 +868,12 @@ func (a AutopilotModel) baseFrame(w int) string {
 		hints = append(hints, kha("U", "apply"))
 	}
 	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
+	if question, asking := a.questionHints(); asking {
+		left, right = question, ""
+	}
+	if a.review.kind != confirmNone || a.taskModal != nil {
+		left, right = "", "" // the dialog takes every key and shows its own
+	}
 	foot := RenderShellFooter(t, left, right, w)
 	return top + "\n" + RenderRule(t, w) + "\n\n" + body + "\n\n" + foot
 }

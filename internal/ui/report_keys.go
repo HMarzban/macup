@@ -199,10 +199,8 @@ func (m ReportModel) buildDeferredConfirm(it AttentionItem) (confirmState, bool)
 	target := targetFromAttention(it)
 	openWarn := ""
 	if kind == "cask" && it.AppName != "" {
+		// Never "is running": that is from the saved run and may be out of date.
 		openWarn = it.AppName + " will quit and reopen if it is running"
-		if target.Running {
-			openWarn = it.AppName + " is running: it will quit and reopen"
-		}
 	}
 	return confirmState{
 		kind:          confirmDeferredUpgrade,

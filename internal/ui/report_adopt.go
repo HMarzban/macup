@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -129,6 +130,23 @@ func (m *ReportModel) markCaskAdopted(cask string) {
 	}
 	markCaskAdoptedOnRecord(m.rec, cask)
 	m.recomputeUnresolved()
+}
+
+// dropReplacedVersions overwrites the scanned version of apps this request had
+// Homebrew install over, so their rows do not show the old one until a rescan.
+func (m *ReportModel) dropReplacedVersions(req TaskRequest) {
+	apps := slices.Clone(m.appsList) // the scan's slice may be a shared cache
+	for _, t := range req.Targets {
+		if !(req.Force || t.Outdated) || !m.appsAdopted[t.Cask] {
+			continue
+		}
+		for i := range apps {
+			if apps[i].HomebrewCask == t.Cask {
+				apps[i].Version = "updated"
+			}
+		}
+	}
+	m.appsList = apps
 }
 
 func (m *ReportModel) applyAdoptOutcome(o AdoptOutcome, keepSelectedOpen, markRunningFallback bool) AdoptOutcome {
@@ -345,14 +363,14 @@ func (m ReportModel) buildAppsApproveConfirm(apps []state.UnmanagedApp) (ReportM
 	switch {
 	case readyN == 0:
 		cs.adoptPrimary = adoptExecOpts{quitOpen: true}
-		cs.prompt = formatBatchAdoptPrompt(fmt.Sprintf("Quit & update %d open apps", n), "", "  [y] quit & reopen  [n/Esc]", maxW)
+		cs.prompt = formatBatchAdoptPrompt(fmt.Sprintf("Quit & update %d open %s", n, pluralWord(n, "app", "apps")), "", "  [y] quit & reopen  [n/Esc]", maxW)
 	case needQuitN > 0:
 		cs.adoptAltKey = "u"
 		cs.adoptAlt = adoptExecOpts{quitOpen: true}
 		cs.openWarning = fmt.Sprintf("%d ready · %d open — [y] ready only, [u] quit+update all", readyN, needQuitN)
 		cs.prompt = formatBatchAdoptPrompt(fmt.Sprintf("Approve %d apps", n), fmt.Sprintf(" (%d open)", needQuitN), fmt.Sprintf("  [y] %d ready  [u] quit+update all  [n/Esc]", readyN), maxW)
 	case outdatedN == n:
-		cs.prompt = formatBatchAdoptPrompt(fmt.Sprintf("Update & adopt %d apps", n), "", "  [y] update all  [n/Esc]", maxW)
+		cs.prompt = formatBatchAdoptPrompt("Update & adopt "+pluralStr(n, "app", "apps"), "", "  [y] update all  [n/Esc]", maxW)
 	case outdatedN > 0 && openAnyN == 0:
 		cs.adoptAltKey = "f"
 		cs.adoptAlt = adoptExecOpts{force: true}
@@ -369,7 +387,7 @@ func (m ReportModel) buildAppsApproveConfirm(apps []state.UnmanagedApp) (ReportM
 	case openAnyN == 0:
 		cs.adoptAltKey = "f"
 		cs.adoptAlt = adoptExecOpts{force: true}
-		cs.prompt = formatBatchAdoptPrompt(fmt.Sprintf("Adopt %d apps", n), "", "  [y] link all  [f] reinstall  [n/Esc]", maxW)
+		cs.prompt = formatBatchAdoptPrompt("Adopt "+pluralStr(n, "app", "apps"), "", "  [y] link all  [f] reinstall  [n/Esc]", maxW)
 	default:
 		cs.adoptAltKey = "u"
 		cs.adoptAlt = adoptExecOpts{force: true, quitOpen: true}
@@ -378,7 +396,7 @@ func (m ReportModel) buildAppsApproveConfirm(apps []state.UnmanagedApp) (ReportM
 		} else {
 			cs.openWarning = fmt.Sprintf("%d open — [y] links safely", openAnyN)
 		}
-		cs.prompt = formatBatchAdoptPrompt(fmt.Sprintf("Adopt %d apps", n), fmt.Sprintf(" (%d open)", openAnyN), "  [y] link safely  [u] quit+reinstall  [n/Esc]", maxW)
+		cs.prompt = formatBatchAdoptPrompt("Adopt "+pluralStr(n, "app", "apps"), fmt.Sprintf(" (%d open)", openAnyN), "  [y] link safely  [u] quit+reinstall  [n/Esc]", maxW)
 	}
 	m.confirm = cs
 	return m, nil

@@ -101,7 +101,7 @@ func changeNotes(t CachedUpgradeTarget, withQuit bool) []string {
 	if withQuit && t.Kind == "cask" {
 		switch {
 		case t.Running:
-			notes = append(notes, "will quit and reopen")
+			notes = append(notes, "will quit and reopen if running")
 		case t.AppName != "":
 			notes = append(notes, "quits if running")
 		}
@@ -241,7 +241,7 @@ func reviewBody(c confirmState, theme Theme, iw int) ([]string, []HitBox) {
 	var out []string
 	var hits []HitBox
 	if start > 0 {
-		out = append(out, theme.Subtle.Render(fmt.Sprintf("  %d more lines above", start)))
+		out = append(out, theme.Subtle.Render("  "+pluralStr(start, "more line above", "more lines above")))
 	}
 	for i := start; i < end; i++ {
 		if owner[i] >= 0 {
@@ -250,7 +250,7 @@ func reviewBody(c confirmState, theme Theme, iw int) ([]string, []HitBox) {
 		out = append(out, lines[i])
 	}
 	if end < len(lines) {
-		out = append(out, theme.Subtle.Render(fmt.Sprintf("  %d more lines below", len(lines)-end)))
+		out = append(out, theme.Subtle.Render("  "+pluralStr(len(lines)-end, "more line below", "more lines below")))
 	}
 	return out, hits
 }

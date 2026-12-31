@@ -35,7 +35,8 @@ func TestPickerAndRunFootersNeverDropQuit(t *testing.T) {
 	steps := []*engine.Step{{ID: "brew-update", Name: "Brew update", ShortName: "Brew", Lane: state.LaneBrew}}
 	for _, width := range []int{60, 80} {
 		picker := NewPickerModel(PickerConfig{Theme: theme, Steps: steps, Width: width, Height: 30})
-		if line := lastLine(picker.View()); !regexp.MustCompile(`q\s+cancel`).MatchString(line) || !strings.Contains(line, "…") {
+		// At 80 columns a second row holds every key; at 60 some are still dropped.
+		if line := lastLine(picker.View()); !regexp.MustCompile(`q\s+cancel`).MatchString(line) || strings.Contains(line, "…") != (width == 60) {
 			t.Errorf("%d columns: picker footer must keep quit and mark what it dropped: %q", width, line)
 		}
 		events := make(chan engine.Event)

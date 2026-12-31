@@ -49,7 +49,7 @@ func RenderAutopilotCard(snap AutopilotSnapshot, theme Theme, w int) string {
 		lines = append(lines, "  "+ss.Render(sg)+" "+PadRightRunes(SanitizeText(g.Label, ascii), 14, ascii)+" "+SanitizeText(g.Value, ascii))
 	}
 	if len(snap.Staged) > 0 {
-		lines = append(lines, theme.Dim.Render("Staged      ")+fmt.Sprintf("%d GUI casks awaiting quit", len(snap.Staged)))
+		lines = append(lines, theme.Dim.Render("Staged      ")+pluralStr(len(snap.Staged), "GUI cask awaiting quit", "GUI casks awaiting quit"))
 	}
 	snz, autoC, manC := 0, 0, 0
 	if snap.Rules != nil {
@@ -207,7 +207,7 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 				parts = append(parts, pluralStr(bd.Casks, "cask", "casks"))
 			}
 			if bd.Apps > 0 {
-				parts = append(parts, fmt.Sprintf("%d apps", bd.Apps))
+				parts = append(parts, pluralStr(bd.Apps, "app", "apps"))
 			}
 			if bd.MacOS > 0 {
 				parts = append(parts, fmt.Sprintf("%d macOS", bd.MacOS))
@@ -357,12 +357,12 @@ func RenderRollbackCard(records []*state.RollbackRecord, quarantine []state.Quar
 		}
 		lines = append(lines, theme.YellowB.Render(fmt.Sprintf("QUARANTINED (%d)", len(quarantine))))
 		for _, q := range quarantine {
-			lines = append(lines, "  "+theme.Yellow.Render(SanitizeText(fmt.Sprintf("%s @ %s (%d failures): %s", q.Key, q.BadVersion, q.FailCount, q.LastError), ascii)))
+			lines = append(lines, "  "+theme.Yellow.Render(SanitizeText(fmt.Sprintf("%s @ %s (%s): %s", q.Key, q.BadVersion, pluralStr(q.FailCount, "failure", "failures"), q.LastError), ascii)))
 		}
 	}
 	lines = append(lines, RenderHairline(theme, iw))
 	lines = append(lines, theme.Subtle.Render(ClipRunes(SanitizeText("Scope: "+rollbackScopeNote, ascii), iw, ascii)))
-	return RenderTitledCard(IconPrefix(ic.Rollback, "macup rollback"), fmt.Sprintf("%d snapshots", len(records)), lines, w, 0, theme.Border, theme.BorderFg, theme)
+	return RenderTitledCard(IconPrefix(ic.Rollback, "macup rollback"), pluralStr(len(records), "snapshot", "snapshots"), lines, w, 0, theme.Border, theme.BorderFg, theme)
 }
 
 // HumanAge formats a duration into a compact human-readable age ("42s", "15m", "7h", "2d").

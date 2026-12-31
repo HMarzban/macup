@@ -314,7 +314,7 @@ func (m *ReportModel) requestRelaunch(mode RelaunchMode) tea.Cmd {
 	if mode == RelaunchUpdate && m.confirm.kind != confirmUpdateAll {
 		scope := "Runs every step."
 		if r := m.rec; r != nil && r.SelectedSteps < r.TotalSteps {
-			scope = fmt.Sprintf("Runs all %d steps. This run covered %d.", r.TotalSteps, r.SelectedSteps)
+			scope = fmt.Sprintf("Runs all %s. This run covered %d.", pluralStr(r.TotalSteps, "step", "steps"), r.SelectedSteps)
 		}
 		m.confirm = confirmState{kind: confirmUpdateAll, prompt: scope}
 		return nil
@@ -676,7 +676,11 @@ func (m *ReportModel) reconcileTaskOutcome(req TaskRequest, out *TaskOutcome) te
 							m.setPendingToast(fmt.Sprintf("! %s %s%s — %s (%s)", pastVerb, nr.ShortName, dryTag, nr.Status, nr.Summary), true)
 						}
 					} else {
-						m.setPendingToast(fmt.Sprintf("✔ %s %s%s", pastVerb, pluralStr(len(out.Retry.Records), "step", "steps"), dryTag), false)
+						if note := retryWarning(req, out); note != "" {
+							m.setPendingToast(fmt.Sprintf("! %s%s — %s", pastVerb, dryTag, note), true)
+						} else {
+							m.setPendingToast(fmt.Sprintf("✔ %s %s%s", pastVerb, pluralStr(len(out.Retry.Records), "step", "steps"), dryTag), false)
+						}
 					}
 				}
 			}
@@ -741,6 +745,7 @@ func (m *ReportModel) reconcileTaskOutcome(req TaskRequest, out *TaskOutcome) te
 		if m.reconcileAdoptOutcome(out, targetRec, isViewed, cancelled) {
 			persistTarget = true
 		}
+		m.dropReplacedVersions(req)
 
 	case TaskUnpin:
 		if out.Err == nil && len(out.Unpinned) > 0 && targetRec != nil {
