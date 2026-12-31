@@ -162,6 +162,9 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 		info := automate.InspectAgent(ctx, r, cfg.LogDir, cfg.Schedule)
 		guard := automate.EvaluateGuards(ctx, r, cfg.Schedule)
 		pending, _ := store.LoadPending()
+		if pending != nil {
+			pending.Mode = cfg.Team.EffectiveMode(cfg.Schedule.Mode)
+		}
 		ds, _ := store.LoadDaemonState()
 		nextRun := automate.NextScheduledRun(time.Now(), cfg.Schedule, ds)
 		if fl.jsonOut {
@@ -389,6 +392,9 @@ func buildAutopilotSnapshot(ctx context.Context, cfg *config.Config, store *stat
 	mode := config.NormalizeScheduleMode(cfg.Schedule.Mode)
 	if !info.Installed && mode == "" {
 		mode = "off"
+	}
+	if pending != nil {
+		pending.Mode = mode
 	}
 	guardReason := guard.Reason
 	if guardReason == "" && !guard.ApplyAllowed {
