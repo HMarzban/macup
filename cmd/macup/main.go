@@ -113,6 +113,10 @@ func runMain(args []string) int {
 		return cmdFleet(cfg, store, fl, os.Stdin)
 	case "menubar":
 		return cmdMenuBar(cfg, store, fl)
+	case "rollback":
+		if fl.complete {
+			return rollbackCompletions(store)
+		}
 	case "init":
 		if fl.quick || fl.dryRun || fl.jsonOut {
 			return quickSetup(cfg, fl)
@@ -186,6 +190,9 @@ func runMain(args []string) int {
 		steps, catalog := providers.BuildSteps(ctx, cfg, execRunner, brew)
 		if fl.subcmd == "providers" {
 			return cmdProviders(cfg, catalog, fl)
+		}
+		if fl.complete {
+			return listCompletions(steps, catalog)
 		}
 		return cmdList(cfg, steps, fl)
 	}

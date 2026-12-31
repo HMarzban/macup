@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -598,6 +599,24 @@ func cmdProviders(cfg *config.Config, catalog []providers.ProviderInfo, fl cliFl
 	}
 	fmt.Println()
 	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.LaneToolchains, "macup providers"), meta, lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
+	return 0
+}
+
+// completionGroups are the group names --only completion may offer.
+var completionGroups = []string{"brew", "python", "node", "go", "jvm", "ruby", "rust", "k8s", "editors", "shell", "docker", "apps", "macos", "clean"}
+
+// listCompletions prints the --only values that select something on this Mac.
+func listCompletions(steps []*engine.Step, catalog []providers.ProviderInfo) int {
+	for _, g := range completionGroups {
+		if len(matchOnlyToken(g, steps, catalog)) > 0 {
+			fmt.Println(g)
+		}
+	}
+	for _, st := range steps {
+		if providers.IsValidBrewToken(st.ID) && !slices.Contains(completionGroups, st.ID) {
+			fmt.Println(st.ID)
+		}
+	}
 	return 0
 }
 

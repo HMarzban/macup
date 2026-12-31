@@ -78,6 +78,26 @@ func clearQuarantine(store *state.Store, keys ...string) (bool, error) {
 	return cleared && err == nil, err
 }
 
+// rollbackCompletions prints the packages that still have a snapshot to restore.
+func rollbackCompletions(store *state.Store) int {
+	records, _ := store.LoadRollbacks()
+	seen := map[string]bool{}
+	for _, rec := range records {
+		if !rec.CanRestore() {
+			continue
+		}
+		name := rec.Name
+		if rec.Kind == "formula" {
+			name = automate.RollbackFormulaToken(name)
+		}
+		if providers.IsValidBrewToken(name) && !seen[name] {
+			seen[name] = true
+			fmt.Println(name)
+		}
+	}
+	return 0
+}
+
 // cmdRollback inspects, prunes, un-quarantines, or executes offline rollbacks of
 // Homebrew formulae (Cellar offline relink) and pure-.app casks (APFS CoW swap).
 func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv, fl cliFlags) int {

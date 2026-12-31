@@ -114,9 +114,9 @@ func TestCompletionScriptsAndExplainCardASCII(t *testing.T) {
 		script string
 		tokens []string
 	}{
-		"zsh":  {zshCompletionScript, []string{"autopilot", "rollback", "--greeting", "--explain", "--unquarantine", "smart-apply", "--active", "--stay", "--include-snoozed", "--exit-code", "For check or fleet", "menubar)", "--dry-run", `if [ "$funcstack[1]" = "_macup" ]; then`, "--force[Bypass offline pre-flight check]", "brew python node go jvm ruby rust k8s editors"}},
-		"bash": {bashCompletionScript, []string{"autopilot", "rollback", "--greeting", "--explain", "--unquarantine", "smart-apply", "--active", "--stay", "--include-snoozed", "--exit-code", "--exit-code --include-snoozed --force", "menubar)", "--dry-run --json --plain", "--tab)", "overview changes attention steps logs apps history", "brew python node go jvm ruby rust k8s editors"}},
-		"fish": {fishCompletionScript, []string{"autopilot", "rollback", "-l greeting", "-l explain", "-l unquarantine", "smart-apply", "-l active", "-l stay", "-l include-snoozed", "-l exit-code", "For check or fleet", "bypass offline pre-flight", "brew python node go jvm ruby rust k8s editors"}},
+		"zsh":  {zshCompletionScript, []string{"autopilot", "rollback", "--greeting", "--explain", "--unquarantine", "smart-apply", "--active", "--stay", "--include-snoozed", "--exit-code", "For check or fleet", "menubar)", "--dry-run", `if [ "$funcstack[1]" = "_macup" ]; then`, "--force[Bypass offline pre-flight check]", "macup list --complete"}},
+		"bash": {bashCompletionScript, []string{"autopilot", "rollback", "--greeting", "--explain", "--unquarantine", "smart-apply", "--active", "--stay", "--include-snoozed", "--exit-code", "--exit-code --include-snoozed --force", "menubar)", "--dry-run --json --plain", "--tab)", "overview changes attention steps logs apps history", "macup list --complete"}},
+		"fish": {fishCompletionScript, []string{"autopilot", "rollback", "-l greeting", "-l explain", "-l unquarantine", "smart-apply", "-l active", "-l stay", "-l include-snoozed", "-l exit-code", "For check or fleet", "bypass offline pre-flight", "macup list --complete"}},
 	}
 	for name, tc := range checks {
 		for _, tok := range append(tc.tokens, "macup://plan", "macup://check") {

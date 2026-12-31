@@ -48,14 +48,14 @@ var commandFlags = map[string][]string{
 	"history":    {"-n", "--dry-run"},
 	"init":       {"-n", "--dry-run", "--quick"},
 	"last":       {"--last", "--tab"},
-	"list":       {"-n", "--dry-run", "--list"},
+	"list":       {"-n", "--dry-run", "--list", "--complete"},
 	"menubar":    {"-n", "--dry-run"},
 	"notify":     {"--test"},
 	"pin":        {"--list"},
 	"plan":       {"-n", "--dry-run"},
 	"providers":  {"-n", "--dry-run", "--list"},
 	"report":     {"--last", "--tab"},
-	"rollback":   {"-n", "--dry-run", "--force", "--yes", "-y", "--prune", "--unquarantine", "--list", "--last"},
+	"rollback":   {"-n", "--dry-run", "--force", "--yes", "-y", "--prune", "--unquarantine", "--list", "--last", "--complete"},
 	"status":     {"-n", "--dry-run", "--prompt", "--greeting"},
 	"touchid":    {"--touchid", "--enable", "--disable"},
 	"unpin":      {"--list"},
@@ -63,7 +63,7 @@ var commandFlags = map[string][]string{
 
 // flagOwners names the command each other flag belongs to.
 var flagOwners = map[string]string{
-	"--complete": "macup adopt", "--deep": "macup audit", "--disable": "macup touchid",
+	"--complete": "macup adopt, list and rollback", "--deep": "macup audit", "--disable": "macup touchid",
 	"--enable": "macup touchid", "--exit-code": "macup check and macup fleet",
 	"--explain": "macup autopilot and macup daemon", "--greeting": "macup status",
 	"--prompt": "macup status", "--prune": "macup rollback", "--since": "macup diff",

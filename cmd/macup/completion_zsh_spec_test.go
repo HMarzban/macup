@@ -17,7 +17,7 @@ func TestZshCompletionOffersOnlyRealStepsAndTheScheduleFlags(t *testing.T) {
 	// _values has no "--" separator: whatever it is given is offered as a value.
 	cmd := exec.Command("/bin/zsh", "-f", "-c", `compdef() { }
 _values() { print -rl -- "$@" }
-macup() { print -r -- " 1  brew-update           Homebrew: update" }
+macup() { print -r -- brew-update }
 source "$1"
 _macup_only_steps`, "zsh", script)
 	cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin"}
