@@ -70,12 +70,13 @@ func appendReportChanges(rec *state.RunRecord, changes []state.Change) {
 // recordApplied keeps a report's changes in history. A run gets them appended;
 // a check changed nothing and is not history, so they become their own entry.
 // It reports whether target changed and needs saving.
-func (m *ReportModel) recordApplied(target *state.RunRecord, changes []state.Change) bool {
+func (m *ReportModel) recordApplied(target *state.RunRecord, changes []state.Change, notice string) bool {
 	if len(changes) == 0 {
 		return false
 	}
 	if target != nil && !target.DryRun {
 		appendReportChanges(target, changes)
+		warnRun(target, notice)
 		if target == m.rec {
 			m.digest = DigestRunWithRules(m.rec, m.rules, time.Now())
 			if m.chgStepMap != nil {
@@ -95,6 +96,18 @@ func (m *ReportModel) recordApplied(target *state.RunRecord, changes []state.Cha
 		entry.Version, entry.Host, entry.MacOS = target.Version, target.Host, target.MacOS
 	}
 	appendReportChanges(entry, changes)
+	warnRun(entry, notice)
 	m.actions.RecordAction(entry)
 	return false
+}
+
+// warnRun keeps a task's warning with a run, so that run no longer reads all good.
+func warnRun(rec *state.RunRecord, notice string) {
+	if notice == "" {
+		return
+	}
+	rec.AddNotice(notice)
+	if rec.Result == "ok" {
+		rec.Result = "warnings"
+	}
 }

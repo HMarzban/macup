@@ -218,6 +218,13 @@ type brewUpgradeParams struct {
 	lockErr    error
 	onLine     func(string)
 	out        io.Writer
+	noRecord   *[]string // collects upgrades that cannot be rolled back
+}
+
+func (p brewUpgradeParams) addNoRecord(name string) {
+	if p.noRecord != nil {
+		*p.noRecord = append(*p.noRecord, name)
+	}
 }
 
 func newCLITxManager(
@@ -468,6 +475,9 @@ func upgradeManagedFormulae(p brewUpgradeParams, targets []automate.FormulaTarge
 	}
 	// Homebrew changes more than was chosen; say when one of those went wrong.
 	for _, o := range res.Outcomes {
+		if o.NoRecord {
+			p.addNoRecord(o.Name)
+		}
 		if _, extra := unclaimed[key(o.Name)]; extra && o.Err != nil {
 			_, _ = fmt.Fprintf(out, "==> %s, changed along with your selection: %v\n", o.Name, o.Err)
 		}
@@ -526,6 +536,9 @@ func upgradeManagedCask(p brewUpgradeParams, cask, appName, oldVer, newVer strin
 		}
 		_, _ = fmt.Fprintf(out, "==> Rolled back %s: %s\n", cask, note)
 		return errors.New(note)
+	}
+	if res.NoRecord {
+		p.addNoRecord(cask)
 	}
 	return res.Err
 }

@@ -106,3 +106,47 @@ exit 0`)
 		t.Fatalf("summary = %q err = %v\n%s\n%s", out.Summary, out.Err, logs, readFileText(calls))
 	}
 }
+
+// The report's apply keys upgrade without a background run's rollback guard, so
+// they have to say when an upgrade cannot be undone.
+func TestReportUpgradeNamesWhatCannotBeRolledBack(t *testing.T) {
+	const cannot = "cannot be rolled back: jq"
+	for _, unwritable := range []bool{true, false} {
+		for _, single := range []bool{true, false} {
+			cfg, store, _, _ := newIsolatedRuntimeFixture(t)
+			prefix := t.TempDir()
+			for _, dir := range []string{"Cellar/jq/1.0", "opt"} {
+				if err := os.MkdirAll(filepath.Join(prefix, dir), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			brewBin, _ := writeFakeBrew(t, `p="`+prefix+`"
+case "$*" in
+*--dry-run*) printf '==> Would upgrade 1 requested outdated package\njq  1.0 -> 1.1\n' ;;
+"upgrade "*) mkdir -p "$p/Cellar/jq/1.1" && ln -sfn "../Cellar/jq/1.1" "$p/opt/jq" ;;
+esac
+exit 0`)
+			if err := os.MkdirAll(store.RollbacksDir(), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if unwritable {
+				if err := os.Chmod(store.RollbacksDir(), 0o500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(store.RollbacksDir(), 0o700) })
+			}
+			starter := startReportTask(execActionBase{cfg: cfg, store: store, execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
+				brew: &providers.BrewEnv{Bin: brewBin, Prefix: prefix}}, nil, ui.NewTheme(ui.ModeASCII))
+			req := ui.TaskRequest{Kind: ui.TaskUpgrade, CachedTargets: []ui.CachedUpgradeTarget{{Kind: "formula", Name: "jq"}}}
+			if single {
+				req.PkgKind = "formula"
+			}
+			out, _, logs := runTaskToOutcome(t, starter, context.Background(), req)
+			said := strings.Contains(out.Summary, cannot)
+			noted := strings.Contains(out.Notice, cannot)
+			if out.Err != nil || said != unwritable || noted != unwritable {
+				t.Fatalf("unwritable=%v single=%v: summary %q notice %q err %v\n%s", unwritable, single, out.Summary, out.Notice, out.Err, logs)
+			}
+		}
+	}
+}

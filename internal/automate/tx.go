@@ -150,6 +150,7 @@ type FormulaOutcome struct {
 	ErrorTriage  BrewErrorTriage
 	Err          error
 	Extra        bool // changed by Homebrew as a dependency or dependent, not requested
+	NoRecord     bool // upgraded, with no rollback record to undo it
 }
 
 // FormulaUpgradeResult aggregates all per-formula outcomes from UpgradeFormulae.
@@ -719,6 +720,7 @@ func (tm *TxManager) verifyUpgradedFormula(ctx context.Context, t FormulaTarget,
 	}
 	tm.clearQuarantine(state.RuleKey("formula", t.Name))
 	out.Upgraded = true
+	out.NoRecord = rec == nil
 	return out
 }
 

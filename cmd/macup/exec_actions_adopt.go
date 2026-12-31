@@ -515,6 +515,20 @@ func runTaskUpgrade(
 		onLine:     pump.PushLine,
 		out:        w,
 	}
+	var noRecord []string
+	params.noRecord = &noRecord
+	defer func() {
+		if len(noRecord) == 0 || base.store == nil {
+			return
+		}
+		out.Notice = providers.NoRollbackWarning(noRecord)
+		pump.PushLine(out.Notice)
+		short := "cannot be rolled back: " + strings.Join(noRecord, ", ")
+		if out.Summary != "" {
+			short = out.Summary + "; " + short
+		}
+		out.Summary = short
+	}()
 
 	if isSingleDeferred {
 		t := req.CachedTargets[0]

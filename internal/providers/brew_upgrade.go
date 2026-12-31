@@ -31,6 +31,7 @@ type brewUpgradeTracker struct {
 	upgraded      []string
 	failed        []string
 	deferred      []string
+	noRecord      []string // upgraded, but cannot be rolled back
 	vulnByFormula map[string]state.FormulaVuln
 	holdReasons   map[string]string // formula -> why it was deferred in this run
 }
@@ -250,6 +251,11 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				upgradeBrewCasks(ctx, sc, brew, casks, cat, fetchFailSet, tr)
 			}
 
+			// Background runs hold back what they cannot record; a manual run says so.
+			if !sc.SafeMode && sc.Store != nil && len(tr.noRecord) > 0 {
+				sc.Warn(NoRollbackWarning(tr.noRecord))
+			}
+
 			// Invalidate plan.json after any mutating package upgrade so stale plans are never reused.
 			if len(tr.upgraded) > 0 && sc.Store != nil {
 				_ = sc.Store.InvalidatePlan()
@@ -293,6 +299,11 @@ func deferBrewPkg(sc *engine.StepContext, tr *brewUpgradeTracker, item state.Def
 		tr.deferred = append(tr.deferred, item.Cask)
 		tr.doneInstall++
 	}
+}
+
+// NoRollbackWarning names upgrades that were applied with nothing to undo them.
+func NoRollbackWarning(names []string) string {
+	return "Upgraded without a rollback record, so cannot be rolled back: " + strings.Join(names, ", ")
 }
 
 func finalizeFormulaUpgrade(sc *engine.StepContext, f brewPkg, cat *Brew7Catalog, graph *CellarGraph, tr *brewUpgradeTracker, rolledBack bool, note string) {
@@ -577,6 +588,9 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 			sc.Warn(fmt.Sprintf("%s verification failed: %s", f.Name, o.RollbackNote))
 		case o.Upgraded:
 			finalizeFormulaUpgrade(sc, f, cat, graph, tr, false, "")
+			if o.NoRecord {
+				tr.noRecord = append(tr.noRecord, f.Name)
+			}
 		case ctx.Err() == nil:
 			tr.failed = append(tr.failed, f.Name)
 			sc.AddFailedPackage(failedBrewPkg(f, fallbackStr(o.ErrorTriage.Summary, "upgrade failed")))

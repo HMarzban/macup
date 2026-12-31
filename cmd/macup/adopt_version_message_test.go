@@ -48,3 +48,55 @@ func TestAdoptMismatchHintShowsBothVersions(t *testing.T) {
 		})
 	}
 }
+
+// Homebrew would link a self-updating app whatever its version, so neither the
+// run nor its preview may offer to do that for an older one.
+func TestAdoptHoldsBackAnOlderSelfUpdatingApp(t *testing.T) {
+	isolatedCLIHome(t)
+	dir := evalTempDir(t)
+	app := filepath.Join(dir, "Zz Demo.app")
+	writeMinimalTestBundle(t, app, "ZzDemo", "com.example.zzdemo", "0.15.3")
+	brewBin, installs := filepath.Join(dir, "brew"), filepath.Join(dir, "installs")
+	script := "#!/bin/sh\ncase \"$1\" in info) echo '{\"casks\":[{\"version\":\"0.29.0\",\"auto_updates\":true}]}'; exit 0 ;; esac\necho \"$@\" >> '" + installs + "'\n"
+	if err := os.WriteFile(brewBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.StateDir = t.TempDir()
+	store := state.NewStore(cfg.StateDir, cfg.StateDir, 5, 5)
+	r := runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"})
+	brew := &providers.BrewEnv{Bin: brewBin, Prefix: t.TempDir()}
+	found := []state.UnmanagedApp{{Name: "Zz Demo", Path: app, HomebrewCask: "zz-demo"}}
+	prevScan := scanUnmanagedAppsFn
+	scanUnmanagedAppsFn = func(context.Context, runner.Runner, *config.Config, *providers.BrewEnv, bool) []state.UnmanagedApp {
+		return found
+	}
+	t.Cleanup(func() { scanUnmanagedAppsFn = prevScan })
+
+	said := map[string]string{}
+	_, said["run"] = captureStdout(t, func() int {
+		if _, _, failed := runAdoptTargets(context.Background(), cfg, store, r, brew, found, false, nil, ui.NewTheme(ui.ModeASCII)); failed != 1 {
+			t.Errorf("failed = %d, want 1", failed)
+		}
+		return 0
+	})
+	_, said["dry run"] = captureStdout(t, func() int {
+		return cmdAdopt(context.Background(), cfg, store, r, brew, cliFlags{subcmd: "adopt", subArgs: []string{"zz-demo"}, dryRun: true, plain: true})
+	})
+	for name, out := range said {
+		for _, want := range []string{"0.15.3", "0.29.0", "macup adopt zz-demo --force"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s must show %q:\n%s", name, want, out)
+			}
+		}
+		if strings.Contains(out, "--adopt") {
+			t.Errorf("%s offers to link an older app:\n%s", name, out)
+		}
+		if i := strings.IndexFunc(out, func(c rune) bool { return c > 0x7f }); i >= 0 {
+			t.Errorf("%s is not 7-bit ASCII:\n%s", name, out)
+		}
+	}
+	if data, err := os.ReadFile(installs); !os.IsNotExist(err) {
+		t.Fatalf("brew was asked to change something: %q %v", data, err)
+	}
+}
