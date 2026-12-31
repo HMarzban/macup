@@ -176,6 +176,10 @@ func (a *AutopilotModel) applyMode(target string) {
 }
 
 func (a *AutopilotModel) togglePause() {
+	if why := a.agentMissing(); why != "" {
+		a.setStatus(why, true)
+		return
+	}
 	wantPause := !a.snap.Paused
 	if a.actions.TogglePause != nil {
 		msg, err := a.actions.TogglePause(wantPause)
@@ -219,7 +223,9 @@ func (a *AutopilotModel) HandleKey(msg tea.KeyMsg) (AutopilotIntent, string) {
 		a.togglePause()
 		return AutopilotNone, a.statusMsg
 	case "r":
-		if a.actions.RunNow != nil {
+		if why := a.agentMissing(); why != "" {
+			a.setStatus(why, true)
+		} else if a.actions.RunNow != nil {
 			out, err := a.actions.RunNow()
 			if err != nil {
 				a.setStatus("Run-now failed: "+err.Error(), true)
@@ -848,8 +854,10 @@ func (a AutopilotModel) baseFrame(w int) string {
 	hints := []string{kha("m/←→", "mode")}
 	if a.modeCursor != "" {
 		hints = append(hints, kha("Enter", "apply"))
+	} else if a.agentMissing() != "" && config.NormalizeScheduleMode(a.snap.Mode) != "off" {
+		hints = append(hints, kha("Enter", "install"))
 	}
-	if config.NormalizeScheduleMode(a.snap.Mode) != "off" {
+	if config.NormalizeScheduleMode(a.snap.Mode) != "off" && a.agentMissing() == "" {
 		hints = append(hints, kh("p", pauseLbl))
 		if a.actions.RunNow != nil {
 			hints = append(hints, kh("r", "run now"))

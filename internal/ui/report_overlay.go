@@ -102,8 +102,10 @@ func (m ReportModel) renderOverlayFooter(w int) (string, bool) {
 		hints := []string{kha("m/←→", "mode")}
 		if m.autopilotMod.modeCursor != "" {
 			hints = append(hints, kha("Enter", "apply"))
+		} else if m.autopilotMod.agentMissing() != "" && config.NormalizeScheduleMode(snap.Mode) != "off" {
+			hints = append(hints, kha("Enter", "install"))
 		}
-		if config.NormalizeScheduleMode(snap.Mode) != "off" {
+		if config.NormalizeScheduleMode(snap.Mode) != "off" && m.autopilotMod.agentMissing() == "" {
 			hints = append(hints, kh("p", pauseLbl))
 			if m.actions.Autopilot.RunNow != nil {
 				hints = append(hints, kh("r", "run now"))
