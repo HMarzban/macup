@@ -354,17 +354,28 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, store *state.Store, r run
 		}
 		var lines []string
 		appSys := automate.DefaultMacAppSystem(r)
+		tx := newCLITxManager(cfg, store, r, appSys, brew, nil, false)
 		for _, a := range adoptable {
-			_, appDirFlag := appSys.ResolveAdoptAppDir(a.Name, a.Path)
+			appPath, appDirFlag := appSys.ResolveAdoptAppDir(a.Name, a.Path)
 			cmdStr := "brew install --cask "
 			if appDirFlag != "" {
 				cmdStr += runner.ShellQuote(appDirFlag) + " "
 			}
 			cmdStr += "--adopt " + a.HomebrewCask
+			held := ""
+			if !wantForce {
+				if reason := tx.AdoptNeedsForce(ctx, a.HomebrewCask, appPath); reason != "" {
+					held, _, _ = strings.Cut(reason, "; ")
+					cmdStr = "macup adopt " + a.HomebrewCask + " --force"
+				}
+			}
 			lines = append(lines, fmt.Sprintf("%s  %s  %s",
 				theme.Bold.Render(ui.PadRightRunes(ui.SanitizeText(a.Name, ascii), 26, ascii)),
 				theme.Subtle.Render(theme.Icons.Arrow),
 				theme.Cyan.Render(ui.SanitizeText(cmdStr, ascii))))
+			if held != "" {
+				lines = append(lines, theme.Yellow.Render("    "+ui.SanitizeText("needs --force: "+held, ascii)))
+			}
 		}
 		if !fl.dryRun {
 			lines = append(lines, "", theme.Dim.Render("Run 'macup adopt <cask>...' to adopt specific apps, '--all' for all, or '--force' to upgrade version-mismatched apps."))

@@ -37,7 +37,7 @@ type AdoptResult struct {
 	// Set when replacing the app was considered, so both sides can be reported.
 	InstalledVersion string
 	CaskVersion      string
-	KeptInstalled    bool // the app is not older than the cask, so it was never forced
+	KeptInstalled    bool // the app was left as it was: neither linked nor replaced
 	ManualClose      bool
 	RolledBack       bool
 	Reason           string
@@ -243,6 +243,19 @@ func (tm *TxManager) AdoptCask(ctx context.Context, req AdoptReq) AdoptResult {
 		versions = tm.adoptVersions(ctx, short, resolvedPath)
 		refused = versions.refusal()
 		force = refused == ""
+	}
+	// Homebrew compares versions itself, except for casks that update themselves.
+	if !req.Force {
+		if v, reason := tm.unverifiedAdoption(ctx, req.Token, resolvedPath); reason != "" {
+			return AdoptResult{
+				Status:           "failed",
+				KeptInstalled:    true,
+				VersionMismatch:  req.SmartVersionMismatchRetry,
+				InstalledVersion: v.installed(),
+				CaskVersion:      v.cask,
+				Reason:           runner.CleanActivityLine(reason),
+			}
+		}
 	}
 	if !force {
 		var timedOut bool
