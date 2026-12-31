@@ -644,7 +644,7 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 			if sc.Plan != nil && sc.Plan.IsAppsFresh(time.Now(), CurrentPlanFingerprint(sc.Config, brew), 60*time.Minute) {
 				apps = append([]state.UnmanagedApp(nil), sc.Plan.UnmanagedApps...)
 				reusedPlan = true
-				sc.Logf("   reused fresh prefetch apps audit (%d unmanaged apps)", len(apps))
+				sc.Logf("   reused fresh prefetch apps audit (%s)", plural(len(apps), "unmanaged app", "unmanaged apps"))
 			} else {
 				if checkSparkle {
 					sc.SetActivity("scanning /Applications & checking app feeds…")
@@ -692,7 +692,7 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 			}
 
 			if unchecked > 0 {
-				sc.Note(fmt.Sprintf("%d app update feeds could not be checked; showing the last known results", unchecked))
+				sc.Note(plural(unchecked, "app update feed", "app update feeds") + " could not be checked; showing the last known results")
 			}
 
 			suffix := ""
@@ -703,16 +703,16 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 			}
 			if outdated > 0 {
 				sc.AddPendingUpdates(outdated)
-				sc.Warn(fmt.Sprintf("%s outside Brew/MAS have updates available", plural(outdated, "app", "apps")))
+				sc.Warn(plural(outdated, "app outside Brew/MAS has", "apps outside Brew/MAS have") + " updates available")
 				if adoptable > 0 {
 					sc.AddFix("macup adopt")
 				}
 				sc.AddFix("macup audit")
 				sc.SetHeadline(fmt.Sprintf("%d outdated (%d unmanaged, %d adoptable)%s", outdated, len(apps), adoptable, suffix))
 			} else {
-				sc.OK(fmt.Sprintf("%d unmanaged apps scanned (%d adoptable via Homebrew)", len(apps), adoptable))
+				sc.OK(fmt.Sprintf("%s scanned (%d adoptable via Homebrew)", plural(len(apps), "unmanaged app", "unmanaged apps"), adoptable))
 				if adoptable > 0 {
-					sc.AddDetail(fmt.Sprintf("%d unmanaged apps have Homebrew casks — run 'macup adopt' to let macup update them automatically", adoptable))
+					sc.AddDetail(plural(adoptable, "unmanaged app has a Homebrew cask", "unmanaged apps have Homebrew casks") + " — run 'macup adopt' to let macup update them automatically")
 				}
 				sc.SetHeadline(fmt.Sprintf("%d unmanaged · %d adoptable%s", len(apps), adoptable, suffix))
 			}

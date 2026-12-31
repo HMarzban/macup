@@ -143,7 +143,7 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 					return
 				}
 				if n := pinnedOutdated(out); n > 0 {
-					sc.OK(fmt.Sprintf("Nothing to upgrade; %d pinned package(s) are outdated", n))
+					sc.OK(fmt.Sprintf("Nothing to upgrade; %s outdated", plural(n, "pinned package is", "pinned packages are")))
 					sc.SetHeadline(fmt.Sprintf("%d pinned", n))
 					return
 				}
@@ -169,7 +169,7 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 						sc.AddDetail(fmt.Sprintf("%s %s: %s", p.Kind, p.Name, disp))
 					}
 				}
-				msg := fmt.Sprintf("%d outdated (%d formulae, %d casks)", total, len(formulae), len(casks))
+				msg := fmt.Sprintf("%d outdated (%s, %s)", total, plural(len(formulae), "formula", "formulae"), plural(len(casks), "cask", "casks"))
 				sc.OK(msg)
 				sc.SetHeadline(msg)
 				return

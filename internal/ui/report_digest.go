@@ -362,7 +362,7 @@ func computeRunVerdict(d *RunDigest, rec *state.RunRecord) {
 	if partial {
 		nns = minInt(rec.TotalSteps-rec.SelectedSteps, d.SkipCount)
 	}
-	headCnt := fmt.Sprintf("%d steps:", len(rec.Steps))
+	headCnt := pluralStr(len(rec.Steps), "step", "steps") + ":"
 	if partial {
 		headCnt = fmt.Sprintf("%d of %d steps:", rec.SelectedSteps, rec.TotalSteps)
 	}

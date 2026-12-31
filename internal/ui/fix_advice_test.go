@@ -150,3 +150,10 @@ func TestNoCommandNamesAStepThatDoesNotExist(t *testing.T) {
 		}
 	}
 }
+
+func TestOneStepIsSingular(t *testing.T) {
+	rec := &state.RunRecord{Steps: []state.StepRecord{{ID: "rust", Status: state.StatusOK}}}
+	if got := DigestRun(rec).CountsText; got != "1 step: 1 ok" {
+		t.Errorf("CountsText = %q", got)
+	}
+}
