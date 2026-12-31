@@ -65,6 +65,10 @@ func TestCaskWithoutSnapshotIsStillVerified(t *testing.T) {
 			if !strings.Contains(said, "no rollback snapshot for demo: upgrading it needs administrator access") {
 				t.Fatalf("warnings = %q", said)
 			}
+			// An upgrade that never gets a snapshot is not news on every run.
+			if res.NoRecord {
+				t.Fatalf("expected no snapshot warning for an administrator upgrade: %+v", res)
+			}
 			damaged := tc.damage != ""
 			if res.Upgraded == damaged || (res.Err != nil) != damaged || res.RolledBack {
 				t.Fatalf("result = %+v", res)

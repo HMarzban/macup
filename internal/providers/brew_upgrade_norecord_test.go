@@ -24,7 +24,7 @@ func TestBrewUpgradeStepWarnsAboutUpgradesWithoutARollbackRecord(t *testing.T) {
 		{"recorded", false, false, false, []string{"jq", "yq"}, nil},
 		{"unwritable rollbacks", true, false, false, []string{"jq", "yq"}, []string{"jq", "yq"}},
 		{"background run", true, true, false, nil, nil},
-		{"cask without a snapshot", false, false, true, []string{"font-demo"}, []string{"font-demo"}},
+		{"cask that never gets a snapshot", false, false, true, []string{"font-demo"}, nil},
 	} {
 		for _, batch := range []bool{true, false} {
 			t.Run(tc.name+map[bool]string{true: "/batch", false: "/single"}[batch], func(t *testing.T) {

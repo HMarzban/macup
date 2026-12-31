@@ -46,7 +46,7 @@ type CaskUpgradeResult struct {
 	SkippedOnDisk  bool
 	Deferred       bool
 	TeamIDMismatch bool
-	NoRecord       bool // upgraded, with no rollback snapshot to undo it
+	NoRecord       bool // upgraded, but the snapshot that should undo it was not taken
 	RollbackNote   string
 	FixHint        string // command that repairs what the failed upgrade left behind
 	ErrorTriage    BrewErrorTriage
@@ -186,7 +186,7 @@ func (tm *TxManager) UpgradeCask(ctx context.Context, req CaskUpgradeReq) CaskUp
 		_, _ = fmt.Fprintf(w, "==> Reopening %s in background…\n", target.safeApp)
 		tm.appSys().ReopenDetached(target.resolvedAppName, postPath)
 	}
-	return CaskUpgradeResult{Upgraded: true, NoRecord: rbRec == nil}
+	return CaskUpgradeResult{Upgraded: true, NoRecord: wantCoW && rbRec == nil}
 }
 
 func (tm *TxManager) resolveCaskUpgradeTarget(req CaskUpgradeReq) (caskUpgradeTarget, error) {

@@ -340,6 +340,9 @@ func TestTxManagerUpgradeCaskCoWContractTeamIDPersistOnDiskSkipAndGreedy(t *test
 		if !res.Upgraded {
 			t.Fatalf("expected upgrade to proceed when CoW unavailable & RequireCoWBackup=false, got %+v", res)
 		}
+		if !res.NoRecord {
+			t.Fatalf("a snapshot that was wanted and not taken must be reported: %+v", res)
+		}
 		if !slices.Contains(gotArgs, "--greedy") {
 			t.Fatalf("expected GreedyCasks=all to pass --greedy, got args=%v", gotArgs)
 		}
