@@ -127,10 +127,7 @@ func (v *HistoryDiffView) ToggleSnapshot(loadFn func() (state.SnapshotDiff, bool
 // HandleKey processes navigation, baseline stepping, snapshot toggle, and exit inside Tab 7 diff view.
 func (v *HistoryDiffView) HandleKey(msg tea.KeyMsg, runs []*state.RunRecord, w, bodyH int, theme Theme, loadSnap func() (state.SnapshotDiff, bool)) (closed bool, cmd tea.Cmd) {
 	key := msg.String()
-	viewH := maxInt(4, bodyH-CardChromeRows(theme))
-	contentH := maxInt(1, viewH-2)
-	lines := v.bodyLines(runs, CardInnerWidth(w, theme), theme)
-	maxOff := maxInt(0, len(lines)-contentH)
+	maxOff, contentH := v.maxScroll(runs, w, bodyH, theme)
 
 	if scrollOffset(&v.Scroll, maxOff, maxInt(1, contentH-1), key) {
 		return false, nil
@@ -150,6 +147,17 @@ func (v *HistoryDiffView) HandleKey(msg tea.KeyMsg, runs []*state.RunRecord, w, 
 		return false, v.ToggleSnapshot(loadSnap)
 	}
 	return false, nil
+}
+
+// maxScroll returns how far the diff can scroll and how many lines it shows.
+func (v HistoryDiffView) maxScroll(runs []*state.RunRecord, w, bodyH int, theme Theme) (maxOff, contentH int) {
+	contentH = maxInt(1, maxInt(4, bodyH-CardChromeRows(theme))-2)
+	return maxInt(0, len(v.bodyLines(runs, CardInnerWidth(w, theme), theme))-contentH), contentH
+}
+
+func (v HistoryDiffView) scrolls(runs []*state.RunRecord, w, bodyH int, theme Theme) bool {
+	maxOff, _ := v.maxScroll(runs, w, bodyH, theme)
+	return maxOff > 0
 }
 
 func (v HistoryDiffView) bodyLines(runs []*state.RunRecord, iw int, theme Theme) []string {

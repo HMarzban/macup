@@ -899,6 +899,12 @@ func (a AutopilotModel) baseFrame(w int) string {
 		hints = append(hints, kha("U", "apply"))
 	}
 	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
+	if question, asking := a.questionHints(); asking {
+		left, right = question, ""
+	}
+	if a.review.kind != confirmNone || a.taskModal != nil {
+		left, right = "", "" // the dialog takes every key and shows its own
+	}
 	foot := RenderShellFooter(t, left, right, w)
 	return top + "\n" + RenderRule(t, w) + "\n\n" + body + "\n\n" + foot
 }

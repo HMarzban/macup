@@ -85,6 +85,14 @@ func (a *AutopilotModel) handleModeKey(key string) bool {
 	return true
 }
 
+// questionHints is the footer while a mode change waits for y: no other key acts.
+func (a AutopilotModel) questionHints() (string, bool) {
+	if a.confirmMode == "" {
+		return "", false
+	}
+	return a.theme.RenderKeyHint("y", "yes", true) + "   " + a.theme.RenderKeyHint("Esc", "no", false), true
+}
+
 // modeHelpLine describes the highlighted mode, or asks the pending question.
 func (a AutopilotModel) modeHelpLine() (string, bool) {
 	if a.confirmMode != "" {

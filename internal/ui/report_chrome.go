@@ -367,6 +367,11 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 		return RenderShellFooter(m.theme, sty.Render(ClipRunes(SanitizeText(m.toastText, ascii), w, ascii)), "", w)
 	}
 
+	// A dialog or task window takes every key and shows its own.
+	if m.confirm.kind != confirmNone || m.taskModal != nil {
+		return RenderShellFooter(m.theme, "", "", w)
+	}
+
 	// Overlay-specific keycap footers so bottom bar NEVER shows stale tab hints!
 	if ovFooter, ok := m.renderOverlayFooter(w); ok {
 		return ovFooter
@@ -421,7 +426,7 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 
 	case tabChanges:
 		if m.digest.TotalChanges == 0 {
-			if len(m.digest.AllCurrent) > 0 || m.digest.Check != nil {
+			if lines, _ := m.changesZeroLines(w); len(lines) > maxInt(4, m.bodyHeight()-CardChromeRows(m.theme)) {
 				hints = append(hints, kh("↑/↓", "scroll"))
 			}
 			if m.actions.LoadRollbacks != nil {
@@ -469,7 +474,9 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 			}
 			hints = append(hints, kh("q", exitLbl))
 		} else {
-			hints = append(hints, kh("↑/↓", "nav"))
+			if len(items) > 1 {
+				hints = append(hints, kh("↑/↓", "nav"))
+			}
 			if m.attnCursor >= 0 && m.attnCursor < len(items) {
 				it := items[m.attnCursor]
 				plan := m.planForAttentionItem(it)
@@ -518,7 +525,9 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 	case tabSteps:
 		steps := m.filteredSteps()
 		if len(steps) > 0 {
-			hints = append(hints, kh("↑/↓", "nav"))
+			if len(steps) > 1 {
+				hints = append(hints, kh("↑/↓", "nav"))
+			}
 			if m.stepCursor >= 0 && m.stepCursor < len(steps) {
 				st := steps[m.stepCursor]
 				if len(st.Changes) > 0 || len(st.Problems) > 0 || len(st.Details) > 0 || st.Retries > 0 {
@@ -542,7 +551,9 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 		if len(m.logStepList) > 1 {
 			hints = append(hints, kh("[/]", "step"))
 		}
-		if len(m.currentLogLines()) > 0 {
+		viewH := maxInt(4, m.bodyHeight()-CardChromeRows(m.theme))
+		logW := m.logContentWidth(w)
+		if m.logVisualCount(m.currentLogLines(), logW) > viewH {
 			hints = append(hints, kh("↑/↓", "scroll"))
 		}
 		hints = append(hints, kh("/", "search"))
@@ -553,7 +564,9 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 		if len(m.currentLogLines()) > 0 {
 			hints = append(hints, kh("y", "copy"))
 		}
-		if m.rec.LogPath != "" || len(m.allLogs) > 0 {
+		// Nowhere to jump when every step's lines are already on screen.
+		allShown := m.logStepIdx == 0 && m.logVisualCount(m.allLogs, logW) <= viewH
+		if (m.rec.LogPath != "" || len(m.allLogs) > 0) && !allShown {
 			hints = append(hints, kh("e", "full log"))
 		}
 
@@ -621,8 +634,11 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 
 	case tabHistory:
 		if m.histDiffMode {
-			hints = append(hints, kh("↑/↓", "scroll"))
-			if !m.histDiff.SnapshotMode {
+			if m.histDiff.scrolls(m.histRuns, w, m.bodyHeight(), m.theme) {
+				hints = append(hints, kh("↑/↓", "scroll"))
+			}
+			// With two runs there is only one baseline.
+			if !m.histDiff.SnapshotMode && len(m.histRuns) > 2 {
 				hints = append(hints, kh("</>", "baseline"))
 			}
 			if m.histDiff.SnapshotMode {
@@ -636,7 +652,10 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 			}
 			hints = append(hints, kh("q", exitLbl))
 		} else if len(m.histRuns) > 0 {
-			hints = append(hints, kh("↑/↓", "nav"), kha("Enter", "load run"))
+			if len(m.histRuns) > 1 {
+				hints = append(hints, kh("↑/↓", "nav"))
+			}
+			hints = append(hints, kha("Enter", "load run"))
 			if len(m.histRuns) >= 2 {
 				hints = append(hints, kh("d", "changelog diff"))
 			}
