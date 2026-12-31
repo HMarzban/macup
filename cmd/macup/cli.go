@@ -821,7 +821,7 @@ func parseFlags(args []string) (cliFlags, error) {
 		if err := checkOperands(fl); err != nil {
 			return fl, err
 		}
-		if err := checkRunFlags(fl, args); err != nil {
+		if err := checkFlags(fl, args); err != nil {
 			return fl, err
 		}
 	}

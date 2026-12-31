@@ -21,11 +21,44 @@ var commandWords = map[string][]string{
 	"touchid": {"enable", "disable", "status"},
 }
 
+// outputFlags only change how results look, so any command tolerates them.
+var outputFlags = []string{
+	"--plain", "--json", "--md", "-v", "--verbose", "--icons", "--full", "--compact", "--full-card",
+	"--stay", "--no-stay", "-h", "--help", "-V", "--version",
+}
+
 // runFlags change how an update run or a check behaves.
 var runFlags = []string{
 	"-i", "--interactive", "-n", "--dry-run", "--only", "--include-snoozed", "--force", "--serial",
 	"-v", "--verbose", "--plain", "--icons", "--json", "--md", "--full", "--compact", "--full-card",
 	"--stay", "--no-stay",
+}
+
+// commandFlags are the flags, besides the output ones, that each command reads.
+// --dry-run is also listed for commands that never change anything.
+var commandFlags = map[string][]string{
+	"adopt":      {"-n", "--dry-run", "--force", "--complete"},
+	"audit":      {"-n", "--dry-run", "--deep"},
+	"autopilot":  {"-n", "--dry-run", "--explain"},
+	"completion": {"-n", "--dry-run"},
+	"daemon":     {"-n", "--dry-run", "--explain", "--force"},
+	"diff":       {"-n", "--dry-run", "--since"},
+	"doctor":     {"-n", "--dry-run"},
+	"fleet":      {"--exit-code"},
+	"history":    {"-n", "--dry-run"},
+	"init":       {"-n", "--dry-run", "--quick"},
+	"last":       {"--last", "--tab"},
+	"list":       {"-n", "--dry-run", "--list"},
+	"menubar":    {"-n", "--dry-run"},
+	"notify":     {"--test"},
+	"pin":        {"--list"},
+	"plan":       {"-n", "--dry-run"},
+	"providers":  {"-n", "--dry-run", "--list"},
+	"report":     {"--last", "--tab"},
+	"rollback":   {"-n", "--dry-run", "--force", "--yes", "-y", "--prune", "--unquarantine", "--list", "--last"},
+	"status":     {"-n", "--dry-run", "--prompt", "--greeting"},
+	"touchid":    {"--touchid", "--enable", "--disable"},
+	"unpin":      {"--list"},
 }
 
 // flagOwners names the command each other flag belongs to.
@@ -38,34 +71,54 @@ var flagOwners = map[string]string{
 	"--yes": "macup rollback", "-y": "macup rollback",
 }
 
-// checkRunFlags refuses what a run or check would silently ignore. A flag of
-// another command must never start an upgrade.
-func checkRunFlags(fl cliFlags, args []string) error {
-	switch fl.subcmd {
-	case "", "run", "check":
-	default:
+// checkFlags refuses what a command would silently ignore. A flag of another
+// command must never start an upgrade or let a change go ahead unexplained.
+func checkFlags(fl cliFlags, args []string) error {
+	if fl.version {
 		return nil
 	}
+	cmd := fl.subcmd
+	if cmd == "run" || cmd == "check" {
+		cmd = ""
+	}
 	// These forms show or set something else and never start a run.
-	if fl.version || fl.list || fl.last || fl.touchID {
-		return nil
+	showsOnly := false
+	if cmd == "" {
+		switch {
+		case fl.touchID:
+			cmd = "touchid"
+		case fl.last:
+			cmd, showsOnly = "report", true
+		case fl.list:
+			cmd, showsOnly = "list", true
+		}
 	}
 	for _, arg := range args {
 		if arg == "--" {
 			break
 		}
 		name, _, _ := strings.Cut(arg, "=")
-		if !isFlagArg(name) || slices.Contains(runFlags, name) ||
-			name == "--exit-code" && (fl.dryRun || fl.subcmd == "check") {
+		if !isFlagArg(name) {
 			continue
 		}
-		owner := flagOwners[name]
-		if owner == "" {
-			owner = "another command"
+		if cmd == "" {
+			if slices.Contains(runFlags, name) || name == "--exit-code" && (fl.dryRun || fl.subcmd == "check") {
+				continue
+			}
+		} else if slices.Contains(outputFlags, name) || slices.Contains(commandFlags[cmd], name) ||
+			slices.Contains(subArgFlags[fl.subcmd], name) ||
+			showsOnly && (name == "-i" || name == "--interactive") {
+			continue
 		}
-		return fmt.Errorf("flag %q only works with %s. Nothing changed.", name, owner)
+		if owner := flagOwners[name]; owner != "" {
+			return fmt.Errorf("flag %q only works with %s. Nothing changed.", name, owner)
+		}
+		if cmd == "" {
+			return fmt.Errorf("flag %q only works with another command. Nothing changed.", name)
+		}
+		return fmt.Errorf("flag %q does not work with macup %s. Nothing changed.", name, cmd)
 	}
-	if fl.interactive && !isInteractiveTTYFn() {
+	if cmd == "" && fl.interactive && !isInteractiveTTYFn() {
 		return fmt.Errorf("-i needs an interactive terminal. Nothing changed.")
 	}
 	return nil
