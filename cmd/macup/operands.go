@@ -21,6 +21,56 @@ var commandWords = map[string][]string{
 	"touchid": {"enable", "disable", "status"},
 }
 
+// runFlags change how an update run or a check behaves.
+var runFlags = []string{
+	"-i", "--interactive", "-n", "--dry-run", "--only", "--include-snoozed", "--force", "--serial",
+	"-v", "--verbose", "--plain", "--icons", "--json", "--md", "--full", "--compact", "--full-card",
+	"--stay", "--no-stay",
+}
+
+// flagOwners names the command each other flag belongs to.
+var flagOwners = map[string]string{
+	"--complete": "macup adopt", "--deep": "macup audit", "--disable": "macup touchid",
+	"--enable": "macup touchid", "--exit-code": "macup check and macup fleet",
+	"--explain": "macup autopilot and macup daemon", "--greeting": "macup status",
+	"--prompt": "macup status", "--prune": "macup rollback", "--since": "macup diff",
+	"--tab": "macup report", "--test": "macup notify", "--unquarantine": "macup rollback",
+	"--yes": "macup rollback", "-y": "macup rollback",
+}
+
+// checkRunFlags refuses what a run or check would silently ignore. A flag of
+// another command must never start an upgrade.
+func checkRunFlags(fl cliFlags, args []string) error {
+	switch fl.subcmd {
+	case "", "run", "check":
+	default:
+		return nil
+	}
+	// These forms show or set something else and never start a run.
+	if fl.version || fl.list || fl.last || fl.touchID {
+		return nil
+	}
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		name, _, _ := strings.Cut(arg, "=")
+		if !isFlagArg(name) || slices.Contains(runFlags, name) ||
+			name == "--exit-code" && (fl.dryRun || fl.subcmd == "check") {
+			continue
+		}
+		owner := flagOwners[name]
+		if owner == "" {
+			owner = "another command"
+		}
+		return fmt.Errorf("flag %q only works with %s. Nothing changed.", name, owner)
+	}
+	if fl.interactive && !isInteractiveTTYFn() {
+		return fmt.Errorf("-i needs an interactive terminal. Nothing changed.")
+	}
+	return nil
+}
+
 // checkOperands refuses what a command would silently ignore. A stray word
 // after a bare "macup" must never start an upgrade.
 func checkOperands(fl cliFlags) error {

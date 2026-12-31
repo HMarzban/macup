@@ -92,9 +92,9 @@ func cmdStatus(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	}
 	p.Alerts = currentAlerts(cfg, store)
 	mode := cfg.Team.EffectiveMode(cfg.Schedule.Mode)
-	if p.Mode == "" {
-		p.Mode = mode
-	}
+	// pending.json records "manual" or "check" after a run; views report the
+	// configured mode.
+	p.Mode = mode
 	proj := triage.FromPending(p, rules, now)
 	warning := cfg.Team.CheckAgeReason(p.CheckedAt, now)
 	proj.Stale = warning != ""
