@@ -141,3 +141,37 @@ func TestEnvironmentSwitchesAcceptOnAndOff(t *testing.T) {
 		t.Fatalf("warnings = %q", got)
 	}
 }
+
+func TestEnvironmentValuesWithNoEffectWarn(t *testing.T) {
+	for name, value := range map[string]string{
+		"MACUP_THEME": "nope", "MACUP_ICONS": "emoji", "MACUP_DENSITY": "tight", "MACUP_BRAND_ICON": "cat",
+		"MACUP_SCHEDULE_MODE": "bogus", "MACUP_FETCH_JOBS": "abc", "MACUP_JOBS": "0", "MACUP_MAX_WIDTH": "-1",
+		"NODE_CHANNEL": "nightly", "GREEDY_CASKS": "some",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, value)
+			cfg, _, err := loadFrom(t, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := warningLines(cfg)
+			if len(got) != 1 || !strings.HasPrefix(got[0], name+`="`+value+`": `) || !cfg.Warnings[0].Env {
+				t.Fatalf("warnings = %q", got)
+			}
+		})
+	}
+}
+
+func TestValidEnvironmentValuesStayQuiet(t *testing.T) {
+	for name, value := range map[string]string{
+		"MACUP_THEME": "Tokyo", "MACUP_ICONS": " ascii ", "MACUP_DENSITY": "compact", "MACUP_BRAND_ICON": "bolt",
+		"MACUP_SCHEDULE_MODE": "safe-apply", "MACUP_FETCH_JOBS": "08", "MACUP_STALL_SECS": "0",
+		"NODE_CHANNEL": "current", "GREEDY_CASKS": "none",
+	} {
+		t.Setenv(name, value)
+	}
+	cfg, _, err := loadFrom(t, "")
+	if err != nil || len(cfg.Warnings) != 0 {
+		t.Fatalf("warnings = %q, err = %v", warningLines(cfg), err)
+	}
+}

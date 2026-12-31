@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -319,6 +320,9 @@ func (c *Config) applyEnv() {
 			})
 		}
 	}
+	warnEnv := func(k, problem string) {
+		c.Warnings = append(c.Warnings, Warning{Setting: fmt.Sprintf("%s=%+q", k, os.Getenv(k)), Problem: problem, Env: true})
+	}
 	envInt := func(k string, dst *int, minVal int) {
 		v := strings.TrimSpace(os.Getenv(k))
 		if v == "" {
@@ -327,6 +331,26 @@ func (c *Config) applyEnv() {
 		// Base 10 explicitly: avoids octal bug on leading zeros like "08".
 		if n, err := strconv.ParseInt(v, 10, 32); err == nil && int(n) >= minVal {
 			*dst = int(n)
+		} else {
+			warnEnv(k, fmt.Sprintf("not a whole number of %d or more, keeping %d", minVal, *dst))
+		}
+	}
+	envChoice := func(k string, dst *string, valid func(string) bool) {
+		switch v := strings.TrimSpace(strings.ToLower(os.Getenv(k))); {
+		case v == "":
+		case valid(v):
+			*dst = v
+		default:
+			warnEnv(k, fmt.Sprintf("not a valid value, keeping %+q", *dst))
+		}
+	}
+	// normalize replaces an unknown value of these, so name what it will use.
+	for _, e := range []struct{ name, path, fallback string }{
+		{"NODE_CHANNEL", "node_channel", "lts"},
+		{"GREEDY_CASKS", "greedy_casks", "auto-updates"},
+	} {
+		if v := strings.TrimSpace(strings.ToLower(os.Getenv(e.name))); v != "" && !slices.Contains(settingChoices[e.path], v) {
+			warnEnv(e.name, fmt.Sprintf("not a valid value, using %+q", e.fallback))
 		}
 	}
 
@@ -359,20 +383,14 @@ func (c *Config) applyEnv() {
 	envInt("MACUP_UV_PRUNE_SECS", &c.UVPruneTimeoutSec, 5)
 	envInt("MACUP_MAS_SECS", &c.MASTimeoutSec, 30)
 
-	if v := strings.TrimSpace(strings.ToLower(os.Getenv("MACUP_ICONS"))); isValidIconMode(v) {
-		c.Icons = v
-	}
-	if v := strings.TrimSpace(strings.ToLower(os.Getenv("MACUP_THEME"))); isValidTheme(v) {
-		c.Theme = v
-	}
-	if v := strings.TrimSpace(strings.ToLower(os.Getenv("MACUP_DENSITY"))); isValidDensity(v) {
-		c.UIDensity = v
-	}
-	if v := strings.TrimSpace(strings.ToLower(os.Getenv("MACUP_BRAND_ICON"))); isValidBrandIcon(v) {
-		c.BrandIcon = v
-	}
+	envChoice("MACUP_ICONS", &c.Icons, isValidIconMode)
+	envChoice("MACUP_THEME", &c.Theme, isValidTheme)
+	envChoice("MACUP_DENSITY", &c.UIDensity, isValidDensity)
+	envChoice("MACUP_BRAND_ICON", &c.BrandIcon, isValidBrandIcon)
 	if v := strings.TrimSpace(strings.ToLower(os.Getenv("MACUP_SCHEDULE_MODE"))); IsValidScheduleMode(v) {
 		c.Schedule.Mode = NormalizeScheduleMode(v)
+	} else if v != "" {
+		warnEnv("MACUP_SCHEDULE_MODE", fmt.Sprintf("not a valid value, keeping %+q", NormalizeScheduleMode(c.Schedule.Mode)))
 	}
 	envInt("MACUP_MAX_WIDTH", &c.MaxWidth, 0)
 	envBool("MACUP_NOTIFY", &c.Notify)

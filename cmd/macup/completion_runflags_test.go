@@ -47,7 +47,7 @@ _arguments() {
   print -rl -- "$@"
 }
 source "$1"
-_macup`, "/bin/zsh", "-f")
+_macup || true`, "/bin/zsh", "-f")
 	option := regexp.MustCompile(`^(?:\([^)]*\))?(-{1,2}[a-z][a-z-]*)`)
 	var out []string
 	for _, spec := range specs {
@@ -61,7 +61,11 @@ _macup`, "/bin/zsh", "-f")
 // fishOptions applies each completion's condition to a line holding sub.
 func fishOptions(t *testing.T, sub string) []string {
 	t.Helper()
-	general := regexp.MustCompile(`set -l general -c macup -n "([^"]*)"`).FindStringSubmatch(fishCompletionScript)
+	shared := map[string]string{}
+	for _, m := range regexp.MustCompile(`set -l (\w+) -c macup -n "([^"]*)"`).FindAllStringSubmatch(fishCompletionScript, -1) {
+		shared["complete $"+m[1]] = m[2]
+	}
+	variable := regexp.MustCompile(`^complete \$\w+`)
 	condition := regexp.MustCompile(` -n "([^"]*)"`)
 	flag := regexp.MustCompile(` -([ls]) ([a-z-]+)`)
 	holds := func(cond string) bool {
@@ -85,8 +89,8 @@ func fishOptions(t *testing.T, sub string) []string {
 			continue
 		}
 		cond := ""
-		if strings.HasPrefix(line, "complete $general ") {
-			cond = general[1]
+		if name := variable.FindString(line); name != "" {
+			cond = shared[name]
 		} else if m := condition.FindStringSubmatch(line); m != nil {
 			cond = m[1]
 		}

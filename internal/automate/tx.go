@@ -810,8 +810,7 @@ func (tm *TxManager) Rollback(ctx context.Context, req RollbackReq) RollbackResu
 	if req.Record.Kind == "cask" {
 		if version, newer := updatedSince(req.Record); newer {
 			if !req.ForceIfRunning {
-				res.Err = fmt.Errorf("%s %s is newer than what this snapshot's upgrade installed; to go back to %s anyway run: macup rollback %s --force",
-					req.Record.Name, version, req.Record.OldVer, req.Record.Name)
+				res.Err = caskMovedOn(req.Record, version)
 				return res
 			}
 			var err error

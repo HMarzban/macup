@@ -30,13 +30,20 @@ _macup_steps() {
 
 _macup_only_steps() {
   local -aU ids
-  local line id
-  ids=(brew python node go jvm ruby rust k8s editors shell docker apps macos clean)
-  while IFS= read -r line; do
-    id="${${=line}[2]}"
-    [[ -n "$id" && "$id" != -* ]] && ids+=("$id")
-  done < <(macup --list --plain 2>/dev/null)
-  _values -s , "step" "${ids[@]}"
+  local id
+  while IFS= read -r id; do
+    [[ -n "$id" && "$id" != -* ]] && ids+=("${id//:/\\:}")
+  done < <(macup list --complete 2>/dev/null)
+  (( $#ids )) && _values -s , "step" "${ids[@]}"
+}
+
+_macup_rollback_packages() {
+  local -a names
+  local name
+  while IFS= read -r name; do
+    [[ -n "$name" && "$name" != -* ]] && names+=("$name")
+  done < <(macup rollback --complete 2>/dev/null)
+  compadd -a names
 }
 
 _macup_adoptable_casks() {
@@ -114,6 +121,10 @@ _macup() {
     args)
       case "$words[1]" in
         icons)
+          if (( CURRENT > 2 )); then
+            _arguments '--mode[Icon tier]:mode:(auto nerd unicode ascii)' '--json[JSON]' '--plain[ASCII]'
+            return
+          fi
           local -a sub
           sub=(
             'status:Show detected terminal, effective icon tier, and installed Nerd Fonts'
@@ -123,6 +134,16 @@ _macup() {
           _describe -t icons-sub 'icons action' sub
           ;;
         settings)
+          if (( CURRENT > 2 )); then
+            case "$words[2]" in
+              theme) _values 'theme' cyberwarm midnight tokyo gruvbox catppuccin mono ;;
+              brand) _values 'brand' sparkle bolt rocket fire apple terminal ;;
+              icons) _values 'icons' auto nerd unicode ascii ;;
+              density) _values 'density' compact comfortable spacious ;;
+              width) _values 'width' 0 80 100 120 ;;
+            esac
+            return
+          fi
           local -a sub
           sub=(
             'theme:List or set background-adaptive color theme'
@@ -172,7 +193,8 @@ _macup() {
             '--no-pin[Do not pin restored formula after rollback]' \
             '(-y --yes)'{-y,--yes}'[With --last, restore without asking]' \
             '(-n --dry-run)'{-n,--dry-run}'[Preview offline rollback without mutating]' \
-            '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
+            '--json[JSON]' '--md[Markdown]' '--plain[ASCII]' \
+            '1:package:_macup_rollback_packages'
           ;;
         init)
           _arguments '--quick[Create only the starter config]' '--dry-run[Preview without writes]' '--json[JSON]' '--plain[ASCII]'
@@ -304,7 +326,6 @@ _macup_complete() {
   cmd="${COMP_WORDS[1]}"
 
   local commands="run init plan menubar fleet settings icons report status autopilot rollback schedule daemon check audit adopt pin unpin diff doctor snapshot providers history last list config touchid notify open completion"
-  local global_flags="-n --dry-run -i --interactive --only --list --last --since --tab --test --icons --deep --prompt --greeting --explain --prune --unquarantine --include-snoozed --exit-code --full --md --json --compact --full-card --stay --no-stay -v --verbose --plain --serial --enable --disable --all --force --version -h --help"
   local run_flags="` + bashRunFlags + `"
 
   if [[ $COMP_CWORD -eq 1 ]]; then
@@ -328,12 +349,9 @@ _macup_complete() {
     --only)
       local item
       COMPREPLY=()
-      for item in brew python node go jvm ruby rust k8s editors shell docker apps macos clean; do
-        [[ "$item" == "$cur"* ]] && COMPREPLY+=("$item")
-      done
       while IFS= read -r item; do
-        [[ -n "$item" && "$item" == "$cur"* && " ${COMPREPLY[*]} " != *" $item "* ]] && COMPREPLY+=("$item")
-      done < <(macup --list --plain 2>/dev/null | awk '{print $2}')
+        [[ -n "$item" && "$item" == "$cur"* ]] && COMPREPLY+=("$item")
+      done < <(macup list --complete 2>/dev/null)
       return 0
       ;;
     --since)
@@ -366,13 +384,27 @@ _macup_complete() {
       COMPREPLY=( $(compgen -W "status preview setup --mode --json --md --plain --icons" -- "$cur") )
       ;;
     settings)
-      COMPREPLY=( $(compgen -W "theme brand icons density width font show --json --plain" -- "$cur") )
+      case "$prev" in
+        theme) COMPREPLY=( $(compgen -W "cyberwarm midnight tokyo gruvbox catppuccin mono" -- "$cur") ) ;;
+        brand) COMPREPLY=( $(compgen -W "sparkle bolt rocket fire apple terminal" -- "$cur") ) ;;
+        icons) COMPREPLY=( $(compgen -W "auto nerd unicode ascii" -- "$cur") ) ;;
+        density) COMPREPLY=( $(compgen -W "compact comfortable spacious" -- "$cur") ) ;;
+        width) COMPREPLY=( $(compgen -W "0 80 100 120" -- "$cur") ) ;;
+        *) COMPREPLY=( $(compgen -W "theme brand icons density width font show --json --plain" -- "$cur") ) ;;
+      esac
       ;;
     autopilot)
       COMPREPLY=( $(compgen -W "off prefetch smart-apply pause resume run-now status --explain --json --plain" -- "$cur") )
       ;;
     rollback)
-      COMPREPLY=( $(compgen -W "--list --last --prune --unquarantine --force --no-pin --yes --dry-run --json --md --plain" -- "$cur") )
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--list --last --prune --unquarantine --force --no-pin --yes --dry-run --json --md --plain" -- "$cur") )
+      else
+        local item
+        while IFS= read -r item; do
+          [[ -n "$item" && "$item" == "$cur"* ]] && COMPREPLY+=("$item")
+        done < <(macup rollback --complete 2>/dev/null)
+      fi
       ;;
     schedule)
       COMPREPLY=( $(compgen -W "status install pause resume uninstall run-now --mode --every --at --json --plain" -- "$cur") )
@@ -453,8 +485,14 @@ _macup_complete() {
         done < <(macup adopt --complete 2>/dev/null | cut -s -f1)
       fi
       ;;
+    diff)
+      COMPREPLY=( $(compgen -W "--since --json --md --plain" -- "$cur") )
+      ;;
+    history|list)
+      COMPREPLY=( $(compgen -W "--json --md --plain" -- "$cur") )
+      ;;
     *)
-      COMPREPLY=( $(compgen -W "$global_flags" -- "$cur") )
+      COMPREPLY=( $(compgen -W "--help" -- "$cur") )
       ;;
   esac
 }
@@ -502,10 +540,20 @@ complete -c macup -n "__fish_use_subcommand" -a "open" -d "Open a macup:// deepl
 complete -c macup -n "__fish_use_subcommand" -a "completion" -d "Generate or install shell completions"
 
 # Subcommand arguments
-complete -c macup -n "__fish_seen_subcommand_from icons" -a "status preview setup"
-complete -c macup -n "__fish_seen_subcommand_from settings" -a "theme brand icons density width font show"
+complete -c macup -n "__fish_seen_subcommand_from icons; and not __fish_seen_subcommand_from settings" -a "status preview setup"
+complete -c macup -n "__fish_seen_subcommand_from icons; and not __fish_seen_subcommand_from settings" -l mode -d "Icon tier" -xa "auto nerd unicode ascii"
+complete -c macup -n "__fish_seen_subcommand_from settings; and not __fish_seen_subcommand_from theme brand icons density width font show" -a "theme brand icons density width font show"
+complete -c macup -n "__fish_seen_subcommand_from settings; and __fish_seen_subcommand_from theme" -a "cyberwarm midnight tokyo gruvbox catppuccin mono"
+complete -c macup -n "__fish_seen_subcommand_from settings; and __fish_seen_subcommand_from brand" -a "sparkle bolt rocket fire apple terminal"
+complete -c macup -n "__fish_seen_subcommand_from settings; and __fish_seen_subcommand_from icons" -a "auto nerd unicode ascii"
+complete -c macup -n "__fish_seen_subcommand_from settings; and __fish_seen_subcommand_from density" -a "compact comfortable spacious"
+complete -c macup -n "__fish_seen_subcommand_from settings; and __fish_seen_subcommand_from width" -a "0 80 100 120"
 complete -c macup -n "__fish_seen_subcommand_from autopilot" -a "off prefetch smart-apply pause resume run-now status"
 complete -c macup -n "__fish_seen_subcommand_from schedule" -a "status install pause resume uninstall run-now"
+complete -c macup -n "__fish_seen_subcommand_from schedule daemon" -l mode -d "Schedule mode" -xa "off prefetch smart-apply"
+complete -c macup -n "__fish_seen_subcommand_from schedule" -l every -d "Scan every N hours" -xa "4h 6h 12h"
+complete -c macup -n "__fish_seen_subcommand_from schedule" -l at -d "Daily time, 24h HH:MM" -x
+complete -c macup -n "__fish_seen_subcommand_from rollback" -a "(macup rollback --complete 2>/dev/null)"
 complete -c macup -n "__fish_seen_subcommand_from snapshot" -a "diff list"
 complete -c macup -n "__fish_seen_subcommand_from config" -a "show init edit path"
 complete -c macup -n "__fish_seen_subcommand_from completion" -a "zsh bash fish install"
@@ -522,13 +570,14 @@ complete -c macup -n "__fish_seen_subcommand_from notify" -a "status setup test"
 complete -c macup -n "__fish_seen_subcommand_from notify" -l test -d "Send a test macOS notification banner"
 complete -c macup -n "__fish_seen_subcommand_from open" -xa "` + completionDeepLinks + `"
 
-# These four commands accept a narrower set of options.
-set -l general -c macup -n "not __fish_seen_subcommand_from init plan menubar fleet"
-complete -c macup -n "not __fish_seen_subcommand_from fleet snapshot config settings icons open notify schedule pin unpin touchid" -s n -l dry-run -d "Preview updates without making changes"
-complete $general -s i -l interactive -d "Open native Step Picker"
-complete $general -l only -d "Run only matching steps or groups" -xa "(string join \n brew python node go jvm ruby rust k8s editors shell docker apps macos clean; macup --list --plain 2>/dev/null | awk '{print \$2}')"
-complete $general -l list -d "List active steps or rollback snapshots"
-complete $general -l last -d "Open or print Nth newest run (or roll back latest snapshot)"
+# Offer a flag only where macup reads it; every other command refuses it.
+set -l general -c macup -n "not __fish_seen_subcommand_from init plan menubar fleet snapshot"
+set -l runs -c macup -n "not __fish_seen_subcommand_from init plan menubar fleet settings icons report status autopilot rollback schedule daemon audit adopt pin unpin diff doctor snapshot providers history last list config touchid notify open completion"
+complete -c macup -n "not __fish_seen_subcommand_from fleet snapshot config settings icons open notify schedule pin unpin touchid report last autopilot daemon completion" -s n -l dry-run -d "Preview updates without making changes"
+complete $runs -s i -l interactive -d "Open native Step Picker"
+complete $runs -l only -d "Run only matching steps or groups" -xa "(macup list --complete 2>/dev/null)"
+complete -c macup -n "not __fish_seen_subcommand_from init plan menubar fleet settings icons report status autopilot schedule daemon audit adopt pin unpin diff doctor snapshot history last config touchid notify open completion" -l list -d "List active steps or rollback snapshots"
+complete -c macup -n "not __fish_seen_subcommand_from init plan menubar fleet settings icons status autopilot schedule daemon audit adopt pin unpin diff doctor snapshot providers history list config touchid notify open completion" -l last -d "Open or print Nth newest run (or roll back latest snapshot)"
 complete -c macup -n "__fish_seen_subcommand_from diff" -l since -d "Time window for diff" -xa "24h 3d 7d 14d 30d"
 complete -c macup -n "__fish_seen_subcommand_from audit" -l deep -d "Deep hygiene audit (deprecated brew, Rosetta apps & Go tools, orphans)"
 complete -c macup -n "__fish_seen_subcommand_from status" -l prompt -d "Compact shell prompt badge"
@@ -541,17 +590,17 @@ complete $general -l compact -d "Force compact Hero+KPI card"
 complete $general -l full-card -d "Force full Bento card"
 complete $general -l stay -d "Keep interactive report open after live run"
 complete $general -l no-stay -d "Auto-exit after live run and print static Bento card"
-complete $general -l md -d "Output GitHub-flavored Markdown"
+complete -c macup -n "not __fish_seen_subcommand_from init plan menubar fleet" -l md -d "Output GitHub-flavored Markdown"
 complete -c macup -l json -d "Output structured JSON"
 complete -c macup -l plain -d "Pure 7-bit ASCII, no color"
 complete -c macup -l icons -d "Icon tier override" -xa "auto nerd unicode ascii"
 complete -c macup -s v -l verbose -d "Stream raw command output"
-complete $general -l serial -d "Disable DAG parallelism"
+complete $runs -l serial -d "Disable DAG parallelism"
 complete -c macup -n "__fish_seen_subcommand_from touchid" -l enable -d "Enable Touch ID in /etc/pam.d/sudo_local"
 complete -c macup -n "__fish_seen_subcommand_from touchid" -l disable -d "Disable Touch ID in /etc/pam.d/sudo_local"
 complete -c macup -n "__fish_seen_subcommand_from adopt" -l all -d "Adopt all adoptable apps"
-complete $general -l force -d "Force upgrade, bypass offline pre-flight, or bypass daemon guards"
-complete $general -l include-snoozed -d "Bypass active rules.json snoozes for this run"
+complete -c macup -n "not __fish_seen_subcommand_from init plan menubar fleet settings icons report status autopilot schedule audit pin unpin diff doctor snapshot providers history last list config touchid notify open completion" -l force -d "Force upgrade, bypass offline pre-flight, or bypass daemon guards"
+complete $runs -l include-snoozed -d "Bypass active rules.json snoozes for this run"
 complete -c macup -n "__fish_seen_subcommand_from check fleet" -l exit-code -d "For check or fleet, exit 10 for pending items or policy review"
 complete -c macup -l version -d "Print version and exit"
 complete -c macup -s h -l help -d "Show help"

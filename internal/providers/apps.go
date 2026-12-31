@@ -87,6 +87,20 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 	return scanUnmanagedAppsWithFeeds(ctx, r, cfg, brew, checkSparkle, nil)
 }
 
+// isWebShortcut reports the .app launchers Google Drive and Chromium browsers
+// make for web pages ("Google Docs"). There is no app in them to update.
+func isWebShortcut(bundleID string) bool {
+	if strings.HasPrefix(bundleID, "com.google.drivefs.shortcuts.") {
+		return true
+	}
+	for _, browser := range []string{"com.google.Chrome.", "com.microsoft.edgemac.", "com.brave.Browser.", "com.vivaldi.Vivaldi.", "org.chromium.Chromium."} {
+		if rest, ok := strings.CutPrefix(bundleID, browser); ok && strings.Contains("."+rest, ".app.") {
+			return true
+		}
+	}
+	return false
+}
+
 // appNeedsAdmin reports a bundle only root can change.
 var appNeedsAdmin = automate.IsMDMOrRootOwnedApp
 
@@ -167,8 +181,8 @@ func scanUnmanagedAppsWithFeeds(ctx context.Context, r runner.Runner, cfg *confi
 			}
 			plistPath := filepath.Join(p, "Contents", "Info.plist")
 			meta := readPlistMeta(ctx, plistPath)
-			// Skip Apple first-party apps (Safari, Xcode, etc.).
-			if strings.HasPrefix(meta.BundleID, "com.apple.") {
+			// Skip Apple first-party apps (Safari, Xcode, etc.) and web shortcuts.
+			if strings.HasPrefix(meta.BundleID, "com.apple.") || isWebShortcut(meta.BundleID) {
 				return
 			}
 			base := filepath.Base(p)

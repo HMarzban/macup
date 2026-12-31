@@ -36,6 +36,39 @@ func SnapshotUnavailableReason(brewPrefix string, rec *state.RollbackRecord) str
 	return ""
 }
 
+// RollbackRefusal reports why restoring rec would be refused before anything
+// changes, so a preview and the restore agree. It reads only.
+func RollbackRefusal(brewPrefix string, rec *state.RollbackRecord, force bool) error {
+	if reason := SnapshotUnavailableReason(brewPrefix, rec); reason != "" {
+		return fmt.Errorf("cannot restore %s: %s", rec.Name, reason)
+	}
+	switch rec.Kind {
+	case "formula":
+		if token := RollbackFormulaToken(rec.Name); brewPrefix != "" && token != "" {
+			return formulaMovedOn(brewPrefix, token, rec)
+		}
+	case "cask":
+		if version, newer := updatedSince(rec); newer && !force {
+			return caskMovedOn(rec, version)
+		}
+	}
+	return nil
+}
+
+// formulaMovedOn refuses a snapshot the formula has been upgraded past.
+func formulaMovedOn(brewPrefix, token string, rec *state.RollbackRecord) error {
+	if current := DetectCurrentFormulaVersion(brewPrefix, token); rec.NewVer != "" && current != "" && current != rec.OldVer && current != rec.NewVer {
+		return fmt.Errorf("%s is now at %s, not the %s this snapshot covers; nothing was changed", rec.Name, current, rec.NewVer)
+	}
+	return nil
+}
+
+// caskMovedOn refuses to discard a newer app without --force.
+func caskMovedOn(rec *state.RollbackRecord, version string) error {
+	return fmt.Errorf("%s %s is newer than what this snapshot's upgrade installed; to go back to %s anyway run: macup rollback %s --force",
+		rec.Name, version, rec.OldVer, rec.Name)
+}
+
 var reSwapLeftover = regexp.MustCompile(`^\..+\.macup-(restore|broken|move|trash|relink)-\d+$`)
 
 // SwapLeftovers lists the files a restore renames aside and removes, found

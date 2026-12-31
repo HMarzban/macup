@@ -32,6 +32,8 @@ var (
 	runUnifiedTUIFn = runUnifiedTUI
 
 	detectSystemProxy = automate.DetectMacOSProxyEnv
+	geteuidFn         = os.Geteuid
+
 	// usingSystemProxy records that the proxy came from System Settings.
 	usingSystemProxy bool
 )
@@ -62,6 +64,13 @@ func runMain(args []string) int {
 	if fl.version {
 		fmt.Printf("macup %s\n", config.BuildVersionString())
 		return 0
+	}
+	// As root, macup would leave files in your home folder that you cannot
+	// read afterwards. It calls sudo itself for the steps that need it.
+	installs := fl.subcmd == "completion" && len(fl.subArgs) > 0 && strings.EqualFold(fl.subArgs[0], "install")
+	if geteuidFn() == 0 && (fl.subcmd != "completion" || installs) {
+		fmt.Fprintln(os.Stderr, "macup: do not run macup with sudo or as root; it asks for your password when a step needs it. Nothing changed.")
+		return 2
 	}
 	if fl.subcmd == "completion" {
 		return cmdCompletion(fl)
@@ -104,6 +113,10 @@ func runMain(args []string) int {
 		return cmdFleet(cfg, store, fl, os.Stdin)
 	case "menubar":
 		return cmdMenuBar(cfg, store, fl)
+	case "rollback":
+		if fl.complete {
+			return rollbackCompletions(store)
+		}
 	case "init":
 		if fl.quick || fl.dryRun || fl.jsonOut {
 			return quickSetup(cfg, fl)
@@ -177,6 +190,9 @@ func runMain(args []string) int {
 		steps, catalog := providers.BuildSteps(ctx, cfg, execRunner, brew)
 		if fl.subcmd == "providers" {
 			return cmdProviders(cfg, catalog, fl)
+		}
+		if fl.complete {
+			return listCompletions(steps, catalog)
 		}
 		return cmdList(cfg, steps, fl)
 	}

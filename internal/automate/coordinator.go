@@ -395,9 +395,7 @@ func (te *tickExec) runDueTickScan(ctx context.Context, scanDue bool, prevPendin
 	}
 
 	if te.deps.BrewPrefix != "" {
-		if healed := HealStaleBrewLocks(te.deps.BrewPrefix, 30*time.Minute, te.now); len(healed) > 0 {
-			_, _ = fmt.Fprintf(te.logW, "[%s] macup daemon: healed stale brew locks: %s\n", te.nowFn().Format(time.RFC3339), strings.Join(healed, ", "))
-		}
+		logBrewLockCleanup(te.logW, te.nowFn().Format(time.RFC3339), HealStaleBrewLocks(te.deps.BrewPrefix, 30*time.Minute, te.now))
 	}
 
 	effectiveRunMode := te.daemonMode
@@ -636,4 +634,10 @@ func recordTickNetworkAbort(logW io.Writer, ds *state.DaemonState, now time.Time
 	delay := ds.RecordBackoff(now, reason, true)
 	_, _ = fmt.Fprintf(logW, "[%s] macup daemon %s — %s (backoff %s)\n",
 		nowFn().Format(time.RFC3339), phase, reason, delay)
+}
+
+func logBrewLockCleanup(w io.Writer, stamp string, removed []string) {
+	if len(removed) > 0 {
+		_, _ = fmt.Fprintf(w, "[%s] macup daemon: removed %d unused Homebrew lock files\n", stamp, len(removed))
+	}
 }
