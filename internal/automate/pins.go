@@ -3,6 +3,7 @@ package automate
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/HMarzban/macup/internal/state"
@@ -93,4 +94,40 @@ func rollbackPin(records []*state.RollbackRecord, daemon *state.DaemonState, nam
 		}
 	}
 	return pin, false
+}
+
+// PinsMacupMade splits the pinned formulae into those a rollback record shows
+// macup pinned and the rest, which may be the user's own holds.
+func PinsMacupMade(store *state.Store, brewPrefix string) (ours, others []string) {
+	dir := filepath.Join(brewPrefix, "var", "homebrew", "pinned")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil
+	}
+	var records []*state.RollbackRecord
+	var daemon *state.DaemonState
+	if store != nil {
+		records = store.ListRollbacks()
+		if daemon, err = store.LoadDaemonState(); err != nil {
+			daemon = nil
+		}
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !isSafePathComponent(name) || strings.HasPrefix(name, "-") {
+			continue
+		}
+		target, err := os.Readlink(filepath.Join(dir, name))
+		version := filepath.Base(target)
+		_, automatic := rollbackPin(records, daemon, name, version)
+		manual := slices.ContainsFunc(records, func(r *state.RollbackRecord) bool {
+			return r.Kind == "formula" && r.Status == "rolled_back" && RollbackFormulaToken(r.Name) == name && r.OldVer == version
+		})
+		if err == nil && (automatic || manual) {
+			ours = append(ours, name)
+		} else {
+			others = append(others, name)
+		}
+	}
+	return ours, others
 }

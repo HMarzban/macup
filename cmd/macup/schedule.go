@@ -147,15 +147,20 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 			return 1
 		}
 		fmt.Printf("%s Removed LaunchAgent %s.\n", okMark, automate.AgentLabel)
-		printLeftoverPins(cfg, execRunner)
+		printLeftoverPins(cfg, store, execRunner)
 		return 0
 
 	case "run-now":
-		if err := runAgentNow(ctx, cfg, store, execRunner); err != nil {
-			fmt.Fprintf(os.Stderr, "macup schedule run-now: %v (tip: run 'macup daemon --force' directly)\n", err)
+		msg, err := runAgentNow(ctx, cfg, store, execRunner)
+		if err != nil {
+			tip := ""
+			if cfg.Team.EffectiveMode(cfg.Schedule.Mode) != "off" {
+				tip = " (tip: run 'macup daemon --force' directly)"
+			}
+			fmt.Fprintf(os.Stderr, "macup schedule run-now: %v%s\n", err, tip)
 			return 1
 		}
-		fmt.Printf("%s %s (LaunchAgent %s).\n", okMark, triggeredMessage(cfg), automate.AgentLabel)
+		fmt.Printf("%s %s (LaunchAgent %s).\n", okMark, msg, automate.AgentLabel)
 		return 0
 
 	default:
@@ -295,7 +300,7 @@ func applyScheduleMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 
 // printLeftoverPins names the formulae Homebrew still holds. A rollback pins
 // what it restores, and that pin stays after macup is removed.
-func printLeftoverPins(cfg *config.Config, r runner.Runner) {
+func printLeftoverPins(cfg *config.Config, store *state.Store, r runner.Runner) {
 	if r == nil {
 		return
 	}
@@ -303,19 +308,12 @@ func printLeftoverPins(cfg *config.Config, r runner.Runner) {
 	if err != nil {
 		return
 	}
-	entries, err := os.ReadDir(filepath.Join(brew.Prefix, "var", "homebrew", "pinned"))
-	if err != nil {
-		return
+	ours, others := automate.PinsMacupMade(store, brew.Prefix)
+	if len(ours) > 0 {
+		fmt.Printf("Homebrew still holds what macup pinned. Release with: brew unpin %s\n", strings.Join(ours, " "))
 	}
-	var names []string
-	for _, e := range entries {
-		if providers.IsValidBrewToken(e.Name()) {
-			names = append(names, e.Name())
-		}
-	}
-	if len(names) > 0 {
-		fmt.Printf("Homebrew still holds pinned formulae (macup rollback pins what it restores). Release with: brew unpin %s\n",
-			strings.Join(names, " "))
+	if len(others) > 0 {
+		fmt.Printf("Also pinned, possibly by you: %s (release only if you did not mean to hold them)\n", strings.Join(others, ", "))
 	}
 }
 
@@ -329,17 +327,25 @@ func realRunner(r runner.Runner) runner.Runner {
 
 // runAgentNow starts the background agent and asks it for a scan. Without the
 // request it would exit quietly whenever no scan is due. Guards still apply.
-func runAgentNow(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner) error {
+func runAgentNow(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner) (string, error) {
 	if cfg.Team.EffectiveMode(cfg.Schedule.Mode) == "off" {
-		return errors.New("Autopilot is off, so nothing was triggered (turn it on with: macup autopilot prefetch)")
+		return "", errors.New("Autopilot is off, so nothing was triggered (turn it on with: macup autopilot prefetch)")
 	}
 	if err := store.UpdateDaemonState(func(ds *state.DaemonState) {
 		ds.ScanRequestedAt = time.Now()
 		ds.ResetBackoff()
 	}); err != nil {
-		return fmt.Errorf("cannot save the request: %w", err)
+		return "", fmt.Errorf("cannot save the request: %w", err)
 	}
-	return automate.KickstartAgent(ctx, r)
+	err := automate.KickstartAgent(ctx, r)
+	// launchd holds back a restart soon after a pass, and the call times out.
+	if errors.Is(err, automate.ErrLaunchctlTimeout) || errors.Is(err, context.DeadlineExceeded) {
+		return "Request saved; the background agent starts the pass shortly", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return triggeredMessage(cfg), nil
 }
 
 // stopAgent unloads the agent, which also kills a pass that is running. It holds

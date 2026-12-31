@@ -90,7 +90,7 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 				return ui.DoctorCheck{
 					Name:   "PATH & completions",
 					Status: state.StatusWarn,
-					Detail: fmt.Sprintf("%d duplicate PATH entries · shell completion not installed", dups),
+					Detail: countOf(dups, "duplicate PATH entry", "duplicate PATH entries") + " · shell completion not installed",
 					Fix:    "macup completion install",
 				}
 			case !compOK:
@@ -104,7 +104,7 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 				return ui.DoctorCheck{
 					Name:   "PATH & completions",
 					Status: state.StatusWarn,
-					Detail: fmt.Sprintf("%d duplicate PATH entries (add 'typeset -U path PATH' to ~/.zshrc)", dups),
+					Detail: countOf(dups, "duplicate PATH entry", "duplicate PATH entries") + " (add 'typeset -U path PATH' to ~/.zshrc)",
 				}
 			}
 		},

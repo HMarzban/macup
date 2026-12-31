@@ -3,6 +3,7 @@ package automate
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -539,6 +540,9 @@ func agentLoaded(ctx context.Context, r runner.Runner) (bool, error) {
 	return true, nil
 }
 
+// ErrLaunchctlTimeout is a launchctl call that did not answer in time.
+var ErrLaunchctlTimeout = errors.New("timed out")
+
 func launchctlAction(ctx context.Context, r runner.Runner, action string, args ...string) error {
 	timeout := 5 * time.Second
 	if action == "bootstrap" || action == "kickstart" {
@@ -549,7 +553,7 @@ func launchctlAction(ctx context.Context, r runner.Runner, action string, args .
 		return ctx.Err()
 	}
 	if res.TimedOut || res.Stalled {
-		return fmt.Errorf("launchctl %s timed out", action)
+		return fmt.Errorf("launchctl %s %w", action, ErrLaunchctlTimeout)
 	}
 	if res.ExitCode == 0 && res.Err == nil {
 		return nil

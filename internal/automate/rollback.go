@@ -305,6 +305,30 @@ func backupCaskroom(ctx context.Context, r runner.Runner, brewPrefix, token, bac
 	return checkDirectoryCopy(res, dst)
 }
 
+// otherAppAt refuses to replace an app that is not the one the copy was taken
+// from. A missing or damaged app still needs to be recoverable.
+func otherAppAt(ctx context.Context, rec *state.RollbackRecord, copyPath, targetApp string) error {
+	info, err := os.Lstat(targetApp)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("refusing to replace a non-directory at %s", rec.AppName)
+	}
+	expected := rec.BundleIDBefore
+	if expected == "" {
+		expected = InspectAppSignature(ctx, nil, copyPath).BundleID
+	}
+	current := InspectAppSignature(ctx, nil, targetApp).BundleID
+	if expected != "" && current != "" && !strings.EqualFold(current, expected) && !strings.EqualFold(current, rec.BundleIDAfter) {
+		return fmt.Errorf("a different application now occupies %s", rec.AppName)
+	}
+	return nil
+}
+
 func checkCaskCopy(ctx context.Context, path, bundleID string) error {
 	if !IsAppBundleIntact(path) {
 		return errors.New("incomplete app bundle")
@@ -460,21 +484,8 @@ func restoreCaskFiles(ctx context.Context, r runner.Runner, brewPrefix string, r
 	}
 	// An old snapshot can outlive the original installation. Check the live
 	// identity after staging, even when --force bypasses the running-app check.
-	// A missing or damaged app still needs to be recoverable.
-	if info, statErr := os.Lstat(targetApp); statErr == nil {
-		if !info.IsDir() {
-			return fmt.Errorf("refusing to replace a non-directory at %s", rec.AppName)
-		}
-		expected := rec.BundleIDBefore
-		if expected == "" {
-			expected = InspectAppSignature(ctx, nil, paths[0].staged).BundleID
-		}
-		current := InspectAppSignature(ctx, nil, targetApp).BundleID
-		if expected != "" && current != "" && !strings.EqualFold(current, expected) && !strings.EqualFold(current, rec.BundleIDAfter) {
-			return fmt.Errorf("a different application now occupies %s", rec.AppName)
-		}
-	} else if !os.IsNotExist(statErr) {
-		return statErr
+	if err := otherAppAt(ctx, rec, paths[0].staged, targetApp); err != nil {
+		return err
 	}
 	for _, p := range paths {
 		if _, statErr := os.Lstat(p.target); statErr == nil {

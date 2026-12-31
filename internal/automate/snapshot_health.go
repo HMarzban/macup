@@ -1,6 +1,7 @@
 package automate
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"os"
@@ -50,6 +51,16 @@ func RollbackRefusal(brewPrefix string, rec *state.RollbackRecord, force bool) e
 	case "cask":
 		if version, newer := updatedSince(rec); newer && !force {
 			return caskMovedOn(rec, version)
+		}
+		if rec.BackupPath == "" || !isSafePathComponent(rec.AppName) {
+			return nil
+		}
+		saved := filepath.Join(rec.BackupPath, rec.AppName)
+		if err := checkCaskCopy(context.Background(), saved, rec.BundleIDBefore); err != nil {
+			return fmt.Errorf("restore %s: %w", rec.AppName, err)
+		}
+		if filepath.IsAbs(rec.AppDir) {
+			return otherAppAt(context.Background(), rec, saved, filepath.Join(rec.AppDir, rec.AppName))
 		}
 	}
 	return nil

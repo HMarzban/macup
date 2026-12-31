@@ -77,14 +77,15 @@ func cmdAutopilot(ctx context.Context, cfg *config.Config, store *state.Store, r
 			return 0
 
 		case "run-now":
-			if err := runAgentNow(ctx, cfg, store, r); err != nil {
+			msg, err := runAgentNow(ctx, cfg, store, r)
+			if err != nil {
 				fmt.Fprintf(os.Stderr, "macup autopilot: %v\n", err)
 				return 1
 			}
 			if fl.jsonOut {
 				return printJSON(map[string]any{"triggered": true})
 			}
-			fmt.Println(" " + triggeredMessage(cfg))
+			fmt.Println(" " + msg)
 			return 0
 
 		case "status", "show":
@@ -194,10 +195,7 @@ func buildAutopilotActions(ctx context.Context, cfg *config.Config, store *state
 		RunNow: func() (string, error) {
 			kctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			if err := runAgentNow(kctx, cfg, store, r); err != nil {
-				return "", err
-			}
-			return triggeredMessage(cfg), nil
+			return runAgentNow(kctx, cfg, store, r)
 		},
 		FlushCandidates: func() []ui.CachedUpgradeTarget { return collectCachedTargetsFromStore(store, brew) },
 		StartFlushTask:  startAutopilotFlushTask(ctx, cfg, store, r, brew, sudoMgr, themeOpt...),

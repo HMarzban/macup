@@ -56,3 +56,9 @@ func commandPackages(cmd string) []string {
 	}
 	return out
 }
+
+// onlySnoozed reports that all a step left undone is what the user snoozed.
+func onlySnoozed(st state.StepRecord) bool {
+	return st.Status != state.StatusFail && len(st.Problems) == 0 && len(st.FailedPackages) == 0 && len(st.DeferredCasks) > 0 &&
+		!slices.ContainsFunc(st.DeferredCasks, func(d state.DeferredCask) bool { return d.Reason != "snoozed by user rule" })
+}

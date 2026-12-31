@@ -328,7 +328,7 @@ func retryCommand(st state.StepRecord) string {
 		return "macup check" // see what is left before changing anything again
 	case st.ID == "pre-run":
 		return "macup config edit" // the hook is a setting, not a step
-	case retryCannotHelp(st) || !canRetryStep(st.ID):
+	case retryCannotHelp(st) || onlySnoozed(st) || !canRetryStep(st.ID):
 		return ""
 	}
 	return "macup --only " + st.ID
