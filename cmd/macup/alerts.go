@@ -71,6 +71,7 @@ func currentAlerts(cfg *config.Config, store *state.Store) []state.Alert {
 	_, running := runLockState(store.LockPath())
 	prefix := brewPrefixOnDisk(cfg)
 	alerts := automate.UnsettledCasks(store, prefix, running)
+	alerts = append(alerts, automate.UncheckedFormulae(store, prefix, running)...)
 	seen := make(map[string]bool)
 	for _, dir := range pinPrefixes(store, prefix) {
 		for _, pin := range automate.RollbackPins(store, dir) {

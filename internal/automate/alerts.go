@@ -92,6 +92,38 @@ func caskroomVersions(dir string) (n int, interrupted bool) {
 	return n, interrupted
 }
 
+// UncheckedFormulae lists the formulae whose upgrade was cut off before it
+// could be checked, as by kill -9, which also leaves no run in history. It only
+// reads files. runActive says a run holds the lock and is still at work.
+func UncheckedFormulae(store *state.Store, brewPrefix string, runActive bool) []state.Alert {
+	if store == nil || runActive {
+		return nil
+	}
+	var out []state.Alert
+	seen := make(map[string]bool)
+	for _, rec := range store.ListRollbacks() {
+		token := RollbackFormulaToken(rec.Name)
+		if rec.Kind != "formula" || rec.Status != "intent" || token == "" || seen[token] {
+			continue
+		}
+		seen[token] = true
+		prefix := rec.BrewPrefix
+		if prefix == "" {
+			prefix = brewPrefix
+		}
+		// A run checks the new version or clears an unchanged one. Any other
+		// version means it was changed or removed since.
+		if prefix != "" {
+			if v := DetectCurrentFormulaVersion(prefix, token); v != rec.OldVer && v != rec.NewVer {
+				continue
+			}
+		}
+		out = append(out, state.Alert{Kind: "formula", Name: rec.Name,
+			Message: "the upgrade was interrupted and has not been checked", Fix: "macup --only brew-upgrade"})
+	}
+	return out
+}
+
 // UnsettledCasks lists the apps an earlier upgrade left damaged or unverified.
 // It only reads files. runActive says a run holds the lock, so its own
 // unverified records are not leftovers.
