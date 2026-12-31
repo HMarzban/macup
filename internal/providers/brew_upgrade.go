@@ -81,6 +81,7 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				vulnsStarted bool
 				uncovered    []string
 				unavailable  bool
+				unconfirmed  []string
 			)
 			netAborted, _ := sc.NetworkAborted()
 			checkVulns := sc.Config.CheckSecurityAdvisories && len(out.Formulae) > 0
@@ -98,7 +99,7 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				vulnsWg.Add(1)
 				go func() {
 					defer vulnsWg.Done()
-					scannedVulns, uncovered, unavailable = scanBrewFormulaVulns(ctx, sc.Runner, brew, outFormulae, cat, workDir, newVulnsCache(resolveStateDir(sc.Store, sc.Config), sc.DryRun))
+					scannedVulns, uncovered, unavailable, unconfirmed = scanBrewFormulaVulns(ctx, sc.Runner, brew, outFormulae, cat, workDir, newVulnsCache(resolveStateDir(sc.Store, sc.Config), sc.DryRun))
 					if unavailable {
 						sc.MarkIncomplete()
 					}
@@ -111,7 +112,7 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				if vulnsStarted {
 					vulnsWg.Wait()
 					vulnsStarted = false
-					reportVulnScan(sc, brew, out.Formulae, cat, uncovered, unavailable)
+					reportVulnScan(sc, brew, out.Formulae, cat, uncovered, unavailable, unconfirmed)
 				}
 				if len(scannedVulns) == 0 {
 					return nil

@@ -320,6 +320,8 @@ func unverifiedFixNote(vulns []state.FormulaVuln) string {
 // scanBrewFormulaVulns runs `brew vulns --json -- <tokens...>` scoped to
 // outdated core Homebrew formulae. It never returns an error that fails a run; failures degrade
 // silently via unavailable=true. uncovered names the formulae it has no data source for.
+// unconfirmed names formulae with a fix it could not confirm, and is empty when
+// anything else also made the lookup unavailable.
 func scanBrewFormulaVulns(
 	ctx context.Context,
 	r runner.Runner,
@@ -328,12 +330,12 @@ func scanBrewFormulaVulns(
 	cat *Brew7Catalog,
 	workDir string,
 	cache *vulnsCache,
-) (vulns []state.FormulaVuln, uncovered []string, unavailable bool) {
+) (vulns []state.FormulaVuln, uncovered []string, unavailable bool, unconfirmed []string) {
 	if r == nil || brew == nil || brew.Bin == "" || len(outdated) == 0 {
-		return nil, nil, false
+		return nil, nil, false, nil
 	}
 	if brew.vulnsUnsupported.Load() {
-		return nil, nil, true
+		return nil, nil, true, nil
 	}
 
 	type formulaMeta struct {
@@ -365,7 +367,7 @@ func scanBrewFormulaVulns(
 		}
 	}
 	if len(tokens) == 0 {
-		return nil, nil, false
+		return nil, nil, false, nil
 	}
 	sort.Strings(tokens)
 
@@ -378,6 +380,8 @@ func scanBrewFormulaVulns(
 	}
 
 	byFormula := make(map[string]state.FormulaVuln)
+	// incomplete is every gap other than a fix that could not be confirmed.
+	incomplete := false
 	record := func(norm string, f brewVulnsFinding) {
 		// A patch-only row is clean.
 		if f.Vulnerabilities != nil && len(f.Vulnerabilities) == 0 && len(f.Patched) > 0 {
@@ -394,8 +398,12 @@ func scanBrewFormulaVulns(
 			}
 			fv.RepoURL, _ = state.ValidatePublicHTTPSURL(f.RepoURL)
 		}
-		if !retainBrewFixes(&fv, f.Vulnerabilities) {
-			unavailable = true
+		switch {
+		case retainBrewFixes(&fv, f.Vulnerabilities):
+		case len(f.Vulnerabilities) == 0:
+			incomplete = true
+		default:
+			unconfirmed = append(unconfirmed, meta.rawName)
 		}
 		if len(fv.Vulnerabilities) > 0 {
 			byFormula[norm] = fv
@@ -416,7 +424,7 @@ func scanBrewFormulaVulns(
 
 	for start := 0; start < len(unchecked); start += brewVulnsChunkSize {
 		if scanCtx.Err() != nil {
-			unavailable = true
+			incomplete = true
 			break
 		}
 		chunk := unchecked[start:min(start+brewVulnsChunkSize, len(unchecked))]
@@ -437,25 +445,25 @@ func scanBrewFormulaVulns(
 			SeparateStreams: true,
 		})
 		if scanCtx.Err() != nil {
-			unavailable = true
+			incomplete = true
 			break
 		}
 		if res.TimedOut {
-			unavailable = true
+			incomplete = true
 			continue
 		}
 		if res.ExitCode != 0 && strings.TrimSpace(res.Stdout) == "" && isBrewVulnsUnsupportedStderr(res.Stderr) {
 			brew.vulnsUnsupported.Store(true)
-			unavailable = true
+			incomplete = true
 			break
 		}
 		if len(res.Stdout) == 0 || len(res.Stdout) >= brewVulnsMaxBytes {
-			unavailable = true
+			incomplete = true
 			continue
 		}
 		var parsed brewVulnsJSON
 		if err := json.Unmarshal([]byte(res.Stdout), &parsed); err != nil || parsed.Findings == nil {
-			unavailable = true
+			incomplete = true
 			continue
 		}
 		// Exit 1 requires an open finding.
@@ -463,20 +471,20 @@ func scanBrewFormulaVulns(
 			return len(f.Vulnerabilities) > 0
 		})
 		if res.ExitCode != 0 && !(res.ExitCode == 1 && hasOpen) {
-			unavailable = true
+			incomplete = true
 			continue
 		}
 
 		skipped, complete := brewVulnsCoverage(parsed, chunk)
 		if !complete {
-			unavailable = true
+			incomplete = true
 		}
 		found := map[string]*brewVulnsFinding{}
 		for _, f := range parsed.Findings {
 			norm := brewVulnsFormulaName(f.Formula)
 			meta, ok := metaByNorm[norm]
 			if !ok || !slices.Contains(chunk, meta.rawName) || skipped[norm] {
-				unavailable = true
+				incomplete = true
 				complete = false
 				continue
 			}
@@ -513,5 +521,15 @@ func scanBrewFormulaVulns(
 		return out[i].Formula < out[j].Formula
 	})
 	slices.Sort(uncovered)
-	return out, uncovered, unavailable
+	slices.Sort(unconfirmed)
+	unconfirmed = slices.Compact(unconfirmed)
+	if incomplete {
+		return out, uncovered, true, nil
+	}
+	return out, uncovered, len(unconfirmed) > 0, unconfirmed
+}
+
+// unconfirmedFixReason says why a lookup that answered is still not trusted.
+func unconfirmedFixReason(names []string) string {
+	return "fix not confirmed for " + strings.Join(names, ", ")
 }

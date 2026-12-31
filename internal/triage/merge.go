@@ -90,10 +90,10 @@ func Merge(prev, fresh *state.PendingStatus, opts MergeOpts) *state.PendingStatu
 			case !hadPrev:
 				was = now
 			case scanned && now.State == state.SourceFailed:
-				was.State, was.Reason = now.State, now.Reason
+				was.State, was.Reason, was.Unconfirmed = now.State, now.Reason, now.Unconfirmed
 			case !scanned && opts.FullRun && was.State != state.SourceNotChecked:
 				if why := notFound(name, fresh.Sources, opts.Unreachable); why != "" {
-					was.State, was.Reason = state.SourceFailed, why
+					was.State, was.Reason, was.Unconfirmed = state.SourceFailed, why, nil
 				}
 			}
 			sources[name] = was

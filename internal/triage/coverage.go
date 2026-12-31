@@ -34,12 +34,15 @@ func (p *Projection) SecurityUnverified() bool {
 }
 
 // FailedSourceNote is one line about a source that did not complete. A list
-// that is only incomplete is not called a failed check.
+// that is only incomplete, or a lookup whose only gap is an unconfirmed fix, is
+// not called a failed check.
 func FailedSourceNote(source string, s state.SourceStatus) string {
 	reason := state.ToASCIIPlain(s.Reason)
 	switch {
 	case reason == "":
 		return SourceLabel(source) + " failed"
+	case len(s.Unconfirmed) > 0:
+		return SourceLabel(source) + ": " + reason
 	case strings.HasSuffix(reason, listIncomplete):
 		return reason
 	}
@@ -56,9 +59,11 @@ func (p *Projection) CoverageNotes() []string {
 		s := p.Sources[name]
 		if s.State == state.SourceFailed {
 			note := FailedSourceNote(name, s)
-			if s.CheckedAt.IsZero() {
+			switch {
+			case len(s.Unconfirmed) > 0: // the lookup did run
+			case s.CheckedAt.IsZero():
 				note += " (never completed)"
-			} else {
+			default:
 				note += " (last complete " + s.CheckedAt.Local().Format("2006-01-02 15:04") + ")"
 			}
 			notes = append(notes, note)

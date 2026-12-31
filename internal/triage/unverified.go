@@ -36,16 +36,24 @@ func (p *Projection) unverifiedNames(includeSnoozed bool) []string {
 	return out[:min(len(out), securitySampleLimit)]
 }
 
-// mergeUnverified keeps the advisories of the last lookup that completed.
+// mergeUnverified records the advisories this run found. Cached ones stay
+// unless this lookup can settle them.
 func mergeUnverified(merged, old, fresh *state.PendingStatus, lookup state.SourceStatus) {
-	from := fresh.Security
-	if lookup.State != state.SourceOK {
-		from = old.Security
-	}
+	// With only unconfirmed fixes every listed formula was looked up, so the
+	// new list is current, unless the listing had gaps or a newer scan is saved.
+	current := len(fresh.Sources[state.SourceHomebrewSecurity].Unconfirmed) > 0 &&
+		fresh.Sources[state.SourceHomebrew].State == state.SourceOK &&
+		!fresh.CheckedAt.Before(old.Sources[state.SourceHomebrewSecurity].CheckedAt)
 	var names []string
-	if from != nil && (fresh.SecurityChecksEnabled || lookup.State != "") {
-		names = slices.Clone(from.UnverifiedFormulae)
+	add := func(p *state.PendingStatus) {
+		if p.Security != nil && (fresh.SecurityChecksEnabled || lookup.State != "") {
+			names = append(names, p.Security.UnverifiedFormulae...)
+		}
 	}
+	if lookup.State != state.SourceOK && !current {
+		add(old)
+	}
+	add(fresh)
 	if merged.Security == nil && len(names) == 0 {
 		return
 	}
@@ -53,6 +61,6 @@ func mergeUnverified(merged, old, fresh *state.PendingStatus, lookup state.Sourc
 	if merged.Security != nil {
 		sec = *merged.Security
 	}
-	sec.UnverifiedFormulae = names
+	sec.UnverifiedFormulae = names // FromPending drops repeats
 	merged.Security = &sec
 }
