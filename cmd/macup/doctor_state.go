@@ -57,7 +57,7 @@ func stateDoctorCheck(cfg *config.Config, store *state.Store, brewPrefix string)
 	if locked {
 		lockNote = "macup.lock active (" + holder + ")"
 	}
-	detail := []string{fmt.Sprintf("%d saved runs", len(runs)), "snapshot.json " + snapAge, lockNote, cowNote, rollbacks}
+	detail := []string{countOf(len(runs), "saved run", "saved runs"), "snapshot.json " + snapAge, lockNote, cowNote, rollbacks}
 	check := ui.DoctorCheck{Name: "State & snapshot", Status: state.StatusOK, Detail: strings.Join(append(problems, detail...), " · "), Fix: fix}
 	if locked || !cowOK || len(problems) > 0 {
 		check.Status = state.StatusWarn

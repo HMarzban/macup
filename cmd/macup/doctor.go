@@ -404,10 +404,10 @@ func cmdDoctor(ctx context.Context, cfg *config.Config, store *state.Store, r ru
 	pillTxt := fmt.Sprintf("%s %d/%d HEALTHY", okG, rep.Healthy, len(rep.Checks))
 	pillSty := theme.PillOK
 	if rep.Failures > 0 {
-		pillTxt = fmt.Sprintf("%s %d FAILURES", failG, rep.Failures)
+		pillTxt = failG + " " + countOf(rep.Failures, "FAILURE", "FAILURES")
 		pillSty = theme.PillFail
 	} else if rep.Warnings > 0 {
-		pillTxt = fmt.Sprintf("%s %d WARNINGS", warnG, rep.Warnings)
+		pillTxt = warnG + " " + countOf(rep.Warnings, "WARNING", "WARNINGS")
 		pillSty = theme.PillWarn
 	}
 	meta := fmt.Sprintf("%s · macOS %s · icons: %s", readHostName(), readMacOSVersion(), theme.IconMode.String())

@@ -324,7 +324,7 @@ func cmdHistory(cfg *config.Config, store *state.Store, fl cliFlags) int {
 		return 0
 	}
 	if fl.md {
-		fmt.Printf("# macup history (last %d runs)\n\n", len(runs))
+		fmt.Printf("# macup history (%s)\n\n", lastRuns(len(runs)))
 		fmt.Println("| # | When | Result | Time | Changes | Issues |")
 		fmt.Println("|---|---|---|---|---|---|")
 		for i, rec := range runs {
@@ -372,7 +372,7 @@ func cmdHistory(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	lines = append(lines, "", theme.Dim.Render("Inspect any run: ")+theme.Cyan.Render(inspect)+
 		theme.Dim.Render(ui.SanitizeText(" · Diff changes: ", ascii))+theme.Cyan.Render("macup diff --since 7d"))
 	fmt.Println()
-	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.TabHistory, "macup history"), fmt.Sprintf("last %d runs", len(runs)), lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
+	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.TabHistory, "macup history"), lastRuns(len(runs)), lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 	return 0
 }
 
@@ -748,4 +748,19 @@ func cmdTouchID(cfg *config.Config, fl cliFlags) int {
 	fmt.Println()
 	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.TouchID, "macup touchid"), "sudo authentication", lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 	return 0
+}
+
+func lastRuns(n int) string {
+	if n == 1 {
+		return "last run"
+	}
+	return fmt.Sprintf("last %d runs", n)
+}
+
+// countOf is a number with the noun that agrees with it.
+func countOf(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
 }

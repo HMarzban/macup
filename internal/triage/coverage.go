@@ -1,7 +1,6 @@
 package triage
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -84,15 +83,10 @@ func (p *Projection) CoverageNotes() []string {
 			}
 			notes = append(notes, note)
 		}
-		if name == state.SourceHomebrewSecurity && s.Skipped > 0 {
-			noun := "formulae are"
-			if s.Skipped == 1 {
-				noun = "formula is"
+		if name == state.SourceHomebrewSecurity {
+			if note := state.CVECoverageNote(s.Skipped, s.Uncovered); note != "" {
+				notes = append(notes, note)
 			}
-			notes = append(notes, fmt.Sprintf("%d %s not covered by the CVE check (tap or third-party)", s.Skipped, noun))
-		}
-		if note := state.UncoveredCVENote(s.Uncovered); name == state.SourceHomebrewSecurity && note != "" {
-			notes = append(notes, note)
 		}
 	}
 	return notes

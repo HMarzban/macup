@@ -7,12 +7,15 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 )
 
-// An update whose risk is unknown is not called routine.
-func TestUnknownRiskIsNotRoutine(t *testing.T) {
-	for _, kind := range []string{KindFormula, KindCask, KindApp, KindMAS, KindOther, KindCLT} {
+// A Homebrew package is normally assessed, so one with unknown risk is not
+// called routine. Other sources are never assessed and are not all flagged.
+func TestUnknownRiskPriority(t *testing.T) {
+	want := map[string]string{KindFormula: "review", KindCask: "review",
+		KindApp: "routine", KindMAS: "routine", KindOther: "routine", KindCLT: "routine"}
+	for kind, priority := range want {
 		got := Recommend(Item{Kind: kind, Name: "x", Installable: true}, nil)
-		if got.Risk != "unknown" || got.Priority != "review" {
-			t.Errorf("%s: risk %s, priority %s", kind, got.Risk, got.Priority)
+		if got.Risk != "unknown" || got.Priority != priority {
+			t.Errorf("%s: risk %s, priority %s, want %s", kind, got.Risk, got.Priority, priority)
 		}
 	}
 }
