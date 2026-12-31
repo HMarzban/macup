@@ -254,7 +254,7 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 
 			// Background runs hold back what they cannot record; a manual run says so.
 			if !sc.SafeMode && sc.Store != nil && len(tr.noRecord) > 0 {
-				sc.Warn(NoRollbackWarning(tr.noRecord))
+				sc.WarnNoRetry(NoRollbackWarning(tr.noRecord))
 			}
 
 			// Invalidate plan.json after any mutating package upgrade so stale plans are never reused.

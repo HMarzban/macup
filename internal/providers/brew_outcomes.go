@@ -54,7 +54,8 @@ func reportVulnScan(sc *engine.StepContext, brew *BrewEnv, outdated []BrewOutdat
 	case brew.vulnsUnsupported.Load():
 		reason, report = "this Homebrew has no vulns command", sc.Note
 	case len(unconfirmed) > 0:
-		reason, lead = unconfirmedFixReason(unconfirmed), "Homebrew CVE check: "
+		// The lookup finished, so another run would answer the same.
+		reason, lead, report = unconfirmedFixReason(unconfirmed), "Homebrew CVE check: ", sc.WarnNoRetry
 	}
 	sc.SetAdvisory(state.SourceStatus{State: state.SourceFailed, Reason: reason, Skipped: skipped, Uncovered: uncovered, Unconfirmed: unconfirmed})
 	report(lead + reason)

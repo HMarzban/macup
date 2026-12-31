@@ -136,8 +136,12 @@ type Problem struct {
 	StepID   string `json:"step_id"`
 	StepName string `json:"step_name"`
 	Message  string `json:"message"`
-	Category string `json:"category,omitempty"` // "" | "network"
+	Category string `json:"category,omitempty"` // "" | "network" | ProblemNoRetry
 }
+
+// ProblemNoRetry marks a warning that running its step again cannot clear, so no
+// command is offered with it.
+const ProblemNoRetry = "no-retry"
 
 type HealthEntry struct {
 	Key   string `json:"key"`

@@ -84,6 +84,7 @@ type AttentionItem struct {
 	Policy                state.AutoPolicy
 	Resolved              bool
 	ResolvedNote          string
+	NoRetry               bool // running the step again is not offered
 }
 
 func (it AttentionItem) upgradeRestriction() string {
@@ -757,7 +758,7 @@ func appendStepDiagnosticAttention(secFails, fails, warns []AttentionItem, st st
 				cleanMsg = strings.TrimSpace(cleanMsg[len(pfx):])
 			}
 		}
-		itemFixes := fixes
+		itemFixes := problemFixes(st, p, fixes)
 		var itemUnpin []string
 		if len(unpinTargets) > 0 && ((hasExplicitUnpin && strings.Contains(low, "unpin")) || (!hasExplicitUnpin && !unpinAttached && p.Severity == state.StatusFail)) {
 			itemUnpin = append([]string(nil), unpinTargets...)
@@ -779,6 +780,7 @@ func appendStepDiagnosticAttention(secFails, fails, warns []AttentionItem, st st
 			ErrorTag:       errTag,
 			UnpinTargets:   itemUnpin,
 			FixCommands:    itemFixes,
+			NoRetry:        p.Category == state.ProblemNoRetry || !canRetryStep(st.ID),
 		}
 		switch {
 		case teamMismatch:

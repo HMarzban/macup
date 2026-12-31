@@ -115,6 +115,10 @@ func TestBrewUpgradeStepWarnsAboutUpgradesWithoutARollbackRecord(t *testing.T) {
 				if want := "cannot be rolled back: " + strings.Join(tc.noRecord, ", "); !strings.Contains(warnings, want) {
 					t.Fatalf("warnings %q must say %q", warnings, want)
 				}
+				// The upgrade already happened; running the step again changes other things.
+				if p := step.Problems[0]; p.Category != state.ProblemNoRetry {
+					t.Fatalf("the warning must not invite a retry: %+v", p)
+				}
 			})
 		}
 	}

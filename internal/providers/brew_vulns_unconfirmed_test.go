@@ -61,8 +61,13 @@ func TestBrewVulnsSaysWhenOnlyTheFixIsUnconfirmed(t *testing.T) {
 				t.Fatalf("the step must stay incomplete: %+v", step)
 			}
 			check("step", *step.Advisory)
-			if !slices.ContainsFunc(step.Problems, func(p state.Problem) bool { return strings.Contains(p.Message, tc.reason) }) {
-				t.Errorf("no warning says %q: %+v", tc.reason, step.Problems)
+			i := slices.IndexFunc(step.Problems, func(p state.Problem) bool { return strings.Contains(p.Message, tc.reason) })
+			if i < 0 {
+				t.Fatalf("no warning says %q: %+v", tc.reason, step.Problems)
+			}
+			// Another run cannot confirm a fix, but it can finish a lookup.
+			if got := step.Problems[i].Category == state.ProblemNoRetry; got != (tc.unconfirmed != nil) {
+				t.Errorf("no-retry = %v for %q", got, tc.reason)
 			}
 
 			p, _ := RunPrefetchPlan(t.Context(), cfg, stub, brew, nil)
