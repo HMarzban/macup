@@ -41,34 +41,54 @@ type checkSummary struct {
 	total      int
 	rows       []checkRow
 	notChecked []string
+	failed     []string // tried to check and could not
 	notes      []string
 
 	brewUnlisted bool // Homebrew could not say what is outdated
 }
 
-// Steps that maintain or repeat other results and never look for updates.
-var checkMaintenanceSteps = []string{"brew-update", "brew-cleanup", "housekeeping", "final-check", "prefetch"}
+// Steps that maintain, check health or repeat other results. They never look
+// for updates, so they cannot fail to.
+var checkNoVersionSteps = []string{"brew-update", "brew-cleanup", "housekeeping", "final-check", "prefetch",
+	"docker", "containers", "raycast"}
 
-// comparedVersions reports whether a dry-run step looked for newer versions.
-// Most tool steps only confirm the tool exists during a check.
-func comparedVersions(st state.StepRecord) bool {
-	if st.Status == state.StatusFail || st.Incomplete {
+// notChecked reports that a check asked this step's tool nothing. The header
+// count and the "Not checked" list both use it. A step that succeeded is never
+// listed: the same report shows it as OK.
+func notChecked(st state.StepRecord) bool {
+	return st.Status == state.StatusSkip && st.NotChecked
+}
+
+// checkFailed reports that a step set out to look for updates and got no
+// complete answer. These are counted as warnings, failures or skips, so they
+// are listed apart from the steps that were not checked.
+func checkFailed(st state.StepRecord) bool {
+	switch {
+	case slices.Contains(checkNoVersionSteps, st.ID) || notChecked(st):
 		return false
-	}
-	if st.PendingUpdates > 0 || len(st.Changes) > 0 {
+	case st.Status == state.StatusSkip:
+		return st.Summary == "cancelled" || strings.HasSuffix(st.Summary, " failed)")
+	case st.Scan != nil: // the step says whether its listing completed
+		return st.Scan.State == state.SourceFailed
+	case st.Incomplete:
 		return true
-	}
-	if st.Status != state.StatusOK {
+	case st.PendingUpdates > 0 || len(st.Changes) > 0:
 		return false
+	case st.Status == state.StatusWarn:
+		// These warn about what they found and mark a failed listing above.
+		return !slices.Contains([]string{"apps-audit", "macos-updates", "mas", "rust"}, st.ID)
 	}
+	return st.Status == state.StatusFail
+}
+
+func checkStepName(st state.StepRecord) string {
 	switch st.ID {
-	case "brew-upgrade", "macos-updates", "apps-audit", "mas", "rust":
-		return true
+	case "brew-upgrade":
+		return "Homebrew"
+	case "apps-audit":
+		return "apps outside Homebrew"
 	}
-	sum := strings.ToLower(st.Summary)
-	return slices.ContainsFunc([]string{"up to date", "latest", "current", "nothing outdated"}, func(s string) bool {
-		return strings.Contains(sum, s)
-	})
+	return fallbackStr(st.ShortName, st.ID)
 }
 
 func buildCheckSummary(rec *state.RunRecord, rules *state.RuleSet) checkSummary {
@@ -135,22 +155,15 @@ func buildCheckSummary(rec *state.RunRecord, rules *state.RuleSet) checkSummary 
 			s.total += st.PendingUpdates
 			s.rows = append(s.rows, toolRow(st))
 		}
-		if slices.Contains(checkMaintenanceSteps, st.ID) {
-			continue
+		switch {
+		case notChecked(st):
+			s.notChecked = append(s.notChecked, checkStepName(st))
+		case checkFailed(st):
+			s.failed = append(s.failed, checkStepName(st))
+			if st.ID == "brew-upgrade" {
+				s.brewUnlisted = st.Scan != nil && st.Scan.State == state.SourceFailed
+			}
 		}
-		skippedByFailure := st.Status == state.StatusSkip && strings.HasSuffix(st.Summary, " failed)")
-		if (st.Status == state.StatusSkip && !skippedByFailure) || comparedVersions(st) {
-			continue
-		}
-		name := st.ShortName
-		switch st.ID {
-		case "brew-upgrade":
-			name = "Homebrew"
-			s.brewUnlisted = st.Scan != nil && st.Scan.State == state.SourceFailed
-		case "apps-audit":
-			name = "apps outside Homebrew"
-		}
-		s.notChecked = append(s.notChecked, fallbackStr(name, st.ID))
 	}
 
 	// Rows that carry a security fix or cross a major version lead their group.
@@ -190,7 +203,7 @@ func toolRow(st state.StepRecord) checkRow {
 	return row
 }
 
-// checkNotes explains gaps that no step name on the not-checked list covers.
+// checkNotes explains gaps that no step name on either list covers.
 func checkNotes(p *triage.Projection, rec *state.RunRecord) []string {
 	var notes []string
 	add := func(source string) {
@@ -200,7 +213,7 @@ func checkNotes(p *triage.Projection, rec *state.RunRecord) []string {
 	}
 	listed := func(stepID string) bool {
 		return slices.ContainsFunc(rec.Steps, func(st state.StepRecord) bool {
-			return st.ID == stepID && !comparedVersions(st)
+			return st.ID == stepID && (notChecked(st) || checkFailed(st))
 		})
 	}
 	if !listed("brew-upgrade") {
@@ -295,6 +308,9 @@ func (s checkSummary) lines(width int, theme Theme) []string {
 	if len(s.notChecked) > 0 {
 		out = append(out, hangingList("  Not checked: ", s.notChecked, width, ascii)...)
 	}
+	if len(s.failed) > 0 {
+		out = append(out, hangingList("  Could not check: ", s.failed, width, ascii)...)
+	}
 	for _, note := range s.notes {
 		for _, l := range wrapText(note, width-2, ascii) {
 			out = append(out, "  "+l)
@@ -372,6 +388,9 @@ func (s checkSummary) markdown() []string {
 	}
 	if len(s.notChecked) > 0 {
 		out = append(out, "", "Not checked: "+EscapeMarkdown(strings.Join(s.notChecked, ", ")))
+	}
+	if len(s.failed) > 0 {
+		out = append(out, "", "Could not check: "+EscapeMarkdown(strings.Join(s.failed, ", ")))
 	}
 	for _, note := range s.notes {
 		out = append(out, "", EscapeMarkdown(note))

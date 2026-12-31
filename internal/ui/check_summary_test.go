@@ -30,14 +30,18 @@ func checkRecord() *state.RunRecord {
 	npm.PendingUpdates = 1
 	macos := step(3, "macos-updates", "macOS updates", state.StatusWarn, "couldn't check")
 	macos.Incomplete = true
+	detectOnly := func(st state.StepRecord) state.StepRecord {
+		st.Status, st.Summary, st.NotChecked = state.StatusSkip, "not checked", true
+		return st
+	}
 	return &state.RunRecord{
 		Version: "6.5.0", DryRun: true, Result: "warnings",
 		Start: time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 30, 9, 1, 0, 0, time.UTC),
 		SelectedSteps: 8, TotalSteps: 8,
 		Steps: []state.StepRecord{
 			brew, npm, macos,
-			step(4, "claude-code", "Claude Code", state.StatusOK, "Claude Code 2.1.0 (native binary, dry-run)"),
-			step(5, "gcloud", "gcloud", state.StatusOK, "gcloud detected (dry-run)"),
+			detectOnly(step(4, "claude-code", "Claude Code", state.StatusOK, "")),
+			detectOnly(step(5, "gcloud", "gcloud", state.StatusOK, "")),
 			step(6, "ruby-gems", "RubyGems", state.StatusOK, "RubyGems up to date (dry-run)"),
 			step(7, "housekeeping", "Housekeeping", state.StatusSkip, "skipped (dry-run)"),
 			step(8, "final-check", "Final check", state.StatusOK, "4 outdated in Homebrew (nothing was changed)"),

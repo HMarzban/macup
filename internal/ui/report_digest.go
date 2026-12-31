@@ -254,7 +254,7 @@ func summarizeStepRecords(d *RunDigest, rec *state.RunRecord) (hSeen []string) {
 			d.FailCount++
 		default:
 			d.SkipCount++
-			if st.NotChecked {
+			if notChecked(st) {
 				d.NotCheckedCount++
 			}
 		}
