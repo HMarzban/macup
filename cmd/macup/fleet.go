@@ -22,16 +22,19 @@ import (
 // The report is an explicit allowlist. Never embed host inventory, cached entries,
 // raw errors, account names, installation paths, or a system-generated device ID.
 type fleetReport struct {
-	Incomplete       bool      `json:"incomplete"`
-	Schema           int       `json:"schema_version"`
-	Device           string    `json:"device"`
-	CheckedAt        time.Time `json:"checked_at"`
-	Mode             string    `json:"mode"`
-	ChecksEnabled    bool      `json:"security_checks_enabled"`
-	Pending          int       `json:"pending"`
-	Snoozed          int       `json:"snoozed"`
-	SecurityFindings int       `json:"security_findings"`
-	Review           []string  `json:"review"`
+	Incomplete    bool      `json:"incomplete"`
+	Schema        int       `json:"schema_version"`
+	Device        string    `json:"device"`
+	CheckedAt     time.Time `json:"checked_at"`
+	Mode          string    `json:"mode"`
+	ChecksEnabled bool      `json:"security_checks_enabled"`
+	// CheckIncomplete is left out of a healthy report, so older collectors
+	// still accept it and reject one they would misread.
+	CheckIncomplete  bool     `json:"security_check_incomplete,omitempty"`
+	Pending          int      `json:"pending"`
+	Snoozed          int      `json:"snoozed"`
+	SecurityFindings int      `json:"security_findings"`
+	Review           []string `json:"review"`
 }
 
 var fleetAlias = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}$`)
@@ -48,6 +51,9 @@ func (r *fleetReport) evaluate(policy config.TeamPolicy, now time.Time) {
 	if !r.ChecksEnabled {
 		r.Review = append(r.Review, "security checks disabled or unconfirmed")
 	}
+	if r.CheckIncomplete {
+		r.Review = append(r.Review, "security check did not complete")
+	}
 	if r.SecurityFindings > policy.MaxSecurityFindings {
 		r.Review = append(r.Review, "security threshold exceeded")
 	}
@@ -63,7 +69,8 @@ func localFleetReport(alias string, cfg *config.Config, p *state.PendingStatus, 
 		Device:           alias,
 		CheckedAt:        p.CheckedAt.UTC(),
 		Mode:             cfg.Team.EffectiveMode(cfg.Schedule.Mode),
-		ChecksEnabled:    p.SecurityChecksEnabled && cfg.SecurityChecksEnabled() && !proj.SecurityUnverified(),
+		ChecksEnabled:    p.SecurityChecksEnabled && cfg.SecurityChecksEnabled(),
+		CheckIncomplete:  proj.SecurityUnverified(),
 		Pending:          len(proj.Actionable()),
 		Snoozed:          len(proj.Snoozed()),
 		SecurityFindings: proj.FleetSecurityFindings(),
@@ -78,6 +85,7 @@ func decodeFleetReport(raw []byte, r *fleetReport) string {
 		"device": &r.Device, "checked_at": &r.CheckedAt, "mode": &r.Mode,
 		"security_checks_enabled": &r.ChecksEnabled, "pending": &r.Pending,
 		"snoozed": &r.Snoozed, "security_findings": &r.SecurityFindings, "review": &r.Review,
+		"security_check_incomplete": &r.CheckIncomplete,
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if first, err := dec.Token(); err != nil || first != json.Delim('{') {
@@ -98,6 +106,7 @@ func decodeFleetReport(raw []byte, r *fleetReport) string {
 	if last, err := dec.Token(); err != nil || last != json.Delim('}') {
 		return "not a report object"
 	}
+	delete(fields, "security_check_incomplete") // optional
 	if len(fields) > 0 {
 		return "missing field" + fleetFieldName(slices.Sorted(maps.Keys(fields))[0])
 	}

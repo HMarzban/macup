@@ -186,6 +186,8 @@ func (m *ReportModel) markPackageResolved(kind, pkg, replacement string) {
 	}
 	for i := range m.digest.AttentionItems {
 		it := &m.digest.AttentionItems[i]
+		// Other items of the step carry its commands too.
+		it.FixCommands = dropUpgradeCommands(it.FixCommands, kind, matches)
 		if (it.Kind != AttnDeferred && it.Kind != AttnSecurity) || it.PackageKind != kind || !matches(it.PackageName) {
 			continue
 		}
@@ -898,6 +900,8 @@ func markCaskAdoptedOnRecord(rec *state.RunRecord, cask string) {
 			}
 		}
 		step.SparkleUpdates = kept
+		// A count left behind would be saved as an update with no name.
+		step.PendingUpdates = max(0, step.PendingUpdates-(before-len(kept)))
 		if len(kept) == 0 {
 			var keptProbs []state.Problem
 			for _, p := range step.Problems {

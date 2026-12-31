@@ -305,7 +305,7 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 		},
 		"agent_warning":   s.agentWarning,
 		"coverage":        coverage,
-		"items":           s.unsnoozed,
+		"items":           automate.ActionableItems(triage.FoldUnnamed(s.proj.Actionable())),
 		"recommendations": s.proj.Recommendations(s.ds),
 	}
 	if s.unsnoozedSec != nil && !s.unsnoozedSec.IsEmpty() {
@@ -378,8 +378,12 @@ func printStatusMarkdown(s *statusSnapshot) int {
 			fmt.Printf("- **Failed to update:** %s (see `macup report`)\n", ui.EscapeMarkdown(strings.Join(s.bd.Failed, ", ")))
 		}
 		if s.bd.Total > 0 {
-			fmt.Printf("- **Pending:** %d (%d formulae, %d casks, %d apps, %d macOS, %d CLT)\n",
-				s.bd.Total, s.bd.Formulae, s.bd.Casks, s.bd.Apps, s.bd.MacOS, s.bd.CLT)
+			other := ""
+			if n := s.bd.Total - s.bd.Formulae - s.bd.Casks - s.bd.Apps - s.bd.MacOS - s.bd.CLT; n > 0 {
+				other = fmt.Sprintf(", %d other", n)
+			}
+			fmt.Printf("- **Pending:** %d (%d formulae, %d casks, %d apps, %d macOS, %d CLT%s)\n",
+				s.bd.Total, s.bd.Formulae, s.bd.Casks, s.bd.Apps, s.bd.MacOS, s.bd.CLT, other)
 		}
 		if len(s.bd.MajorBumps) > 0 {
 			fmt.Printf("- **Major bumps:** %s\n", ui.EscapeMarkdown(strings.Join(s.bd.MajorBumps, ", ")))

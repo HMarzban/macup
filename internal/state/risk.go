@@ -402,7 +402,7 @@ func AssessRisk(in RiskInput) RiskAssessment {
 	case in.Deprecated:
 		return RiskAssessment{Tier: tier, Tags: tags, Reason: "deprecated package (review replacement)", SafeForAuto: false}
 	case kind == "cask" && !in.SafeCask:
-		return RiskAssessment{Tier: maxRisk(tier, RiskMedium), Tags: tags, Reason: "non-pure-app cask (pre-fetched only)", SafeForAuto: false}
+		return RiskAssessment{Tier: maxRisk(tier, RiskMedium), Tags: tags, Reason: "not verified as an app-only cask (pre-fetched only)", SafeForAuto: false}
 	case kind == "cask" && in.RunningApp:
 		return RiskAssessment{Tier: maxRisk(tier, RiskMedium), Tags: tags, Reason: "app is running (staged until closed)", SafeForAuto: false}
 	case downgrade:

@@ -450,6 +450,7 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 	cat := providers.LoadBrew7Catalog()
 	tx := newCLITxManager(cfg, store, r, nil, brew, cat, false)
 	forced := false
+	var done []ui.CachedUpgradeTarget
 
 	for _, a := range adoptable {
 		if ctx.Err() != nil {
@@ -487,6 +488,7 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 		forced = forced || res.UsedForce
 		if res.Status == "adopted" {
 			adopted++
+			done = append(done, ui.CachedUpgradeTarget{Kind: "cask", Name: a.HomebrewCask, AppName: a.Name})
 			fmt.Println(okSty.Render(okGlyph + " adopted"))
 			continue
 		}
@@ -522,6 +524,7 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 	}
 	if adopted > 0 && store != nil {
 		_ = store.InvalidatePlan()
+		reconcilePendingPackages(store, done, time.Now())
 	}
 	return adopted, skipped, held, failed
 }

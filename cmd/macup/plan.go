@@ -70,7 +70,7 @@ func cmdPlan(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	if p.CheckedAt.IsZero() {
 		fmt.Println("No check time available. Run macup check to refresh.")
 	} else {
-		fmt.Printf("Last checked %s | %d pending | %d snoozed\n", p.CheckedAt.Local().Format("2006-01-02 15:04 -0700"), len(items), len(proj.Snoozed()))
+		fmt.Printf("Last checked %s | %d pending | %d snoozed\n", p.CheckedAt.Local().Format("2006-01-02 15:04 -0700"), len(proj.Actionable()), len(proj.Snoozed()))
 		if ageReason != "" {
 			fmt.Println("Check time is stale or in the future. Run macup check to refresh.")
 		}

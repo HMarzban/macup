@@ -849,6 +849,9 @@ func dropResolved(pending *state.PendingStatus, rules *state.RuleSet, formulaSet
 				short = low[idx+1:]
 			}
 			matched = caskSet[low] || caskSet[short]
+		case triage.KindApp:
+			// The app is Homebrew's to update from here on.
+			matched = it.AltCask != "" && caskSet[strings.ToLower(it.AltCask)]
 		}
 		if matched && (it.Cached || it.NewVer == "") && proj.PrefetchedCount > 0 {
 			proj.PrefetchedCount--
