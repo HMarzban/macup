@@ -208,13 +208,8 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 			for _, n := range fetchFailed {
 				fetchFailSet[n] = true
 			}
-			if len(fetchTimedOut) > 0 {
-				sc.Warn(fmt.Sprintf("Download timed out after %ds for %s; retried during install", sc.Config.FetchTimeoutSec, strings.Join(fetchTimedOut, ", ")))
-			}
-			if len(fetchFailed) > 0 {
-				sc.Warn(fmt.Sprintf("Download failed for %s; retried during install", strings.Join(fetchFailed, ", ")))
-			}
 			if ctx.Err() != nil {
+				warnFetchRetries(sc, fetchTimedOut, fetchFailed, nil)
 				sc.RecordStopped(nil, brewNames(formulae, casks))
 				return
 			}
@@ -251,6 +246,8 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 			} else if len(casks) > 0 {
 				upgradeBrewCasks(ctx, sc, brew, casks, cat, fetchFailSet, tr)
 			}
+
+			warnFetchRetries(sc, fetchTimedOut, fetchFailed, tr.failed)
 
 			// Background runs hold back what they cannot record; a manual run says so.
 			if !sc.SafeMode && sc.Store != nil && len(tr.noRecord) > 0 {

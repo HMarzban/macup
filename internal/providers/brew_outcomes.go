@@ -1,6 +1,8 @@
 package providers
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/HMarzban/macup/internal/engine"
@@ -59,4 +61,18 @@ func reportVulnScan(sc *engine.StepContext, brew *BrewEnv, outdated []BrewOutdat
 	}
 	sc.SetAdvisory(state.SourceStatus{State: state.SourceFailed, Reason: reason, Skipped: skipped, Uncovered: uncovered, Unconfirmed: unconfirmed})
 	report(lead + reason)
+}
+
+// warnFetchRetries names the downloads that failed first and went on to the
+// install. A package that then failed is reported by its own error instead.
+func warnFetchRetries(sc *engine.StepContext, timedOut, failed, reported []string) {
+	left := func(names []string) string {
+		return strings.Join(slices.DeleteFunc(slices.Clone(names), func(n string) bool { return slices.Contains(reported, n) }), ", ")
+	}
+	if names := left(timedOut); names != "" {
+		sc.Warn(fmt.Sprintf("Download timed out after %ds for %s; retried during install", sc.Config.FetchTimeoutSec, names))
+	}
+	if names := left(failed); names != "" {
+		sc.Warn(fmt.Sprintf("Download failed for %s; retried during install", names))
+	}
 }
