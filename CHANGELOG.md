@@ -15,12 +15,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Smart-apply holds more major upgrades:** uv and pipx tools, mise tools, GitHub CLI extensions, npm itself and Google Cloud SDK, unless `auto_apply_major = true`. When a tool cannot say what is outdated, nothing in it is upgraded unattended.
 - **A failed `pre_run` hook stops the run** before anything is changed. It also stops a background change.
 - **Failed Homebrew, App Store and npm global upgrades and custom commands exit `1`** and run `on_failure`. This includes failures while offline; npm global failures show as one item. Most other tool updates, such as gcloud, rustup, uv, pipx and gem, only warn when they fail and do not change the exit code.
-- **Unknown commands, flags and extra arguments exit `2`.** Before, a mistyped flag or a stray word was accepted, and `macup --plain -- name` ran a full upgrade.
+- **Unknown commands, flags and extra arguments exit `2`.** Before, a mistyped flag or a stray word was accepted, and `macup --plain -- name` ran a full upgrade. `macup`, `macup run` and `macup check` also refuse a flag that belongs to another command, such as `--explain`, and `-i` without an interactive terminal. A live run refuses `--exit-code`.
 - **More commands can exit `1`.** `macup snapshot` does when packages from untrusted taps are left out of the Brewfile. `macup report N` and `macup report --last N` (N above 1) do when that run does not exist.
 - **The prompt badge can show `?`.** With nothing to upgrade it shows `?`, not an empty string, when no check has run, the last one is older than 24 hours (`max_check_age_hours`) or it was partial.
 - **Closed apps stay closed.** Raycast and container engines are only reopened when this run's cask upgrade quit them. Remote container engines are not started, changed or pruned.
 - **`macup://run` is removed.** No link can start an upgrade.
-- **More changes ask first.** Batch, major, migrate and rollback confirmations need `y`, not Enter, and so does any change to an app that is open. `macup rollback --last` asks at a terminal; `--yes` skips the question.
+- **More changes ask first.** Batch, major, migrate and rollback confirmations need `y`, not Enter, and so does any change to an app that is open. Adopting or updating an app needs `y` whenever it can replace the installed copy, as does retrying the Homebrew or App Store step. `macup rollback --last` asks at a terminal; `--yes` skips the question.
 - **A pinned nvm default stays.** macup rewrites the `default` alias only when it is unset or already follows `node_channel`.
 - **Config mistakes are reported.** Unknown keys, keys in the wrong table and invalid values warn. An unrecognized `schedule.mode` now means `off`, not `prefetch`. One key written in two letter cases now stops the config from loading.
 - **An unrecognized environment switch keeps the configured value** and is reported. Before, it meant `false`.
@@ -63,8 +63,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - **Homebrew:** Final check waits for the upgrade to finish and no longer suggests a raw `brew upgrade`. Interrupted upgrades are verified on the next run. A cask upgrade that left an app damaged is reported. Updates hidden by untrusted taps are flagged instead of reading as up to date.
+- **Missing rollback:** A manual upgrade that cannot be rolled back because its record or snapshot could not be saved now ends with a warning naming the packages.
 - **Rollback:** Rolling back a cask no longer discards a later update without `--force`; a damaged app is restored without it. Rolling back a forced adoption removes the receipt it created. Snapshots of apps an upgrade never changed are dropped. Old snapshots expire after any saved run; the saved copy of a cask upgrade that has not passed its check is kept. Rolled-back updates are no longer reported as installed. A cask left stuck by an interrupted install now suggests `macup rollback` when that can restore it.
-- **Adopt:** An older cask is never forced over a newer installed app.
+- **Adopt:** An older cask is never forced over a newer installed app. An older copy of a self-updating app is no longer linked, which hid its pending update; macup shows both versions and the `--force` command that updates it.
 - **Reporting:** A partial, interrupted or failed run no longer erases earlier findings. Failed upgrades stay listed with their reason. Snapshots say which parts could not be read and exit `1`. A stale or partial cache shows `?` in the prompt badge instead of nothing. When Homebrew cannot be found, its cached updates and security flags are kept and marked as not checked.
 - **Providers:** Local Go builds are not replaced. npm warns when it blocked an install script. pnpm 11 global packages are detected. rustup 1.29 results are read. The removed `elan update` command is no longer run. Neovim plugins are updated, not synced, so unlisted plugins are kept. Supabase upgrades respect pins, snoozes and rollback.
 - **App checks:** Beta, non-macOS and incompatible Sparkle releases are ignored, build numbers are compared with build numbers, and a failing feed keeps the last known update instead of reading as latest.
@@ -80,6 +81,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Security
 
 - The CVE check merges records for one CVE and takes the highest severity. It no longer drops serious advisories; ones whose fix cannot be confirmed are listed as "fix unverified". Counts can be higher than in 6.4.0.
+- A formula that `brew vulns` cannot check is listed as not covered instead of failing the whole CVE check.
 - `sudo` is requested only when something needs it, casks that need it are upgraded last, and the ticket is revoked when the run ends.
 - A declined password skips the admin casks. It is not asked again for each one and does not count as a failed upgrade.
 - Enabling Touch ID for `sudo` needs an explicit yes.
