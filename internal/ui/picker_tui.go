@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -819,14 +820,33 @@ func (m PickerModel) View() string {
 	b.WriteString("\n")
 
 	// Sub-header selection & CTA rail + continuous hairline rail + 1 breathing row!
+	verb := "Run"
+	if m.dryRun {
+		verb = "Check"
+	}
+	var runPill string
+	switch {
+	case m.searching:
+		runPill = m.theme.RenderPill("Enter  Apply Filter", m.theme.PillInfo)
+	case selN == 0:
+		runPill = m.theme.RenderPill("Select at least 1 step", m.theme.PillWarn)
+	default:
+		runPill = m.theme.RenderPill(fmt.Sprintf("Enter  %s %d %s", verb, selN, pluralWord(selN, "Step", "Steps")), m.theme.PillOK)
+	}
+	// The run button must stay whole, so the text beside it gives way.
+	room := w - lipgloss.Width(runPill) - 1
 	visN := len(m.filteredSteps())
 	var leftSub string
 	sep := m.theme.Subtle.Render(SanitizeText("  ·  ", ascii))
 	if m.searching {
 		matchTxt := fmt.Sprintf("(%d/%d shown)", visN, len(m.steps))
-		leftSub = m.theme.CyanBold.Render(m.searchIn.View()) + "  " + m.theme.Dim.Render(matchTxt)
+		leftSub = m.theme.CyanBold.Render(m.searchIn.View())
+		if withCount := leftSub + "  " + m.theme.Dim.Render(matchTxt); lipgloss.Width(withCount) <= room {
+			leftSub = withCount
+		}
 	} else {
 		subBits := []string{m.theme.Bold.Render(fmt.Sprintf("%d/%d selected", selN, len(m.steps)))}
+		estIdx := -1
 		if m.query != "" {
 			filtTxt := fmt.Sprintf("/ %s (%d/%d)", ClipRunes(SanitizeText(strings.TrimSpace(m.query), ascii), 18, ascii), visN, len(m.steps))
 			if m.theme.Mode == ModeColor {
@@ -836,6 +856,7 @@ func (m PickerModel) View() string {
 			}
 		} else {
 			if estTxt := FormatEst(estSec); estTxt != "" {
+				estIdx = len(subBits)
 				subBits = append(subBits, m.theme.Dim.Render(IconPrefix(ic.Clock, estTxt+" est")))
 			}
 			if sudoN > 0 {
@@ -852,20 +873,12 @@ func (m PickerModel) View() string {
 			}
 		}
 		leftSub = strings.Join(subBits, sep)
+		if estIdx > 0 && lipgloss.Width(leftSub) > room {
+			leftSub = strings.Join(slices.Delete(subBits, estIdx, estIdx+1), sep)
+		}
 	}
-
-	verb := "Run"
-	if m.dryRun {
-		verb = "Check"
-	}
-	var runPill string
-	switch {
-	case m.searching:
-		runPill = m.theme.RenderPill("Enter  Apply Filter", m.theme.PillInfo)
-	case selN == 0:
-		runPill = m.theme.RenderPill("Select at least 1 step", m.theme.PillWarn)
-	default:
-		runPill = m.theme.RenderPill(fmt.Sprintf("Enter  %s %d %s", verb, selN, pluralWord(selN, "Step", "Steps")), m.theme.PillOK)
+	if lipgloss.Width(leftSub) > room {
+		leftSub = TruncateStyled(leftSub, room, ascii)
 	}
 	b.WriteString(FitLineLeftRight(leftSub, runPill, w))
 	b.WriteString("\n" + RenderRule(m.theme, w) + "\n" + m.skippedSudoNote(w) + "\n")
@@ -877,7 +890,6 @@ func (m PickerModel) View() string {
 	allLines, cursorLine, _, _ := m.renderGridLayout(w)
 	scroll := keepCursorVisible(cursorLine, m.scroll, maxInt(1, bodyH-1))
 	b.WriteString(sliceNeutralViewport(allLines, scroll, bodyH, m.theme))
-	b.WriteString("\n\n")
 
 	kh := func(k, l string) string { return m.theme.RenderKeyHint(k, l, false) }
 	kha := func(k, l string) string { return m.theme.RenderKeyHint(k, l, true) }
@@ -892,18 +904,38 @@ func (m PickerModel) View() string {
 			hints = append(hints, kh("Esc", "clear"))
 		}
 		hints = append(hints,
-			kh("↑/↓", "move"), kh("←/→", "lane"), kh("Space", "toggle"),
+			kh("↑/↓ ←/→", "move"), kh("Space", "toggle"),
 			kh("/", "filter"),
 			kh(fmt.Sprintf("1–%d", max1(laneMax)), "lane"),
-			kh("f", "no-sudo"), kh("b/t", "brew/tools"), kh("a/n", "all/none"),
+			kh("f", "no-sudo"), kh("b/t", "brew/tools"), kh("a/n", "all/none"), kh("x", "invert"),
 		)
 	}
 	quit := ""
 	if !m.searching {
 		quit = kh("q", "cancel")
 	}
-	b.WriteString(renderHintFooter(m.theme, hints, quit, []string{right}, w))
+	footer := m.footer(hints, quit, right, w)
+	if strings.Count(footer, "\n") == 1 {
+		b.WriteString("\n") // the breathing row above a one-row footer
+	}
+	b.WriteString("\n" + footer)
 	return ShellMargin(b.String(), m.width)
+}
+
+// footer takes a second row, in place of the blank one above it, for keys that
+// do not fit on one.
+func (m PickerModel) footer(hints []string, quit, right string, w int) string {
+	one := renderHintFooter(m.theme, hints, quit, []string{right}, w)
+	if len(hints) == 0 || strings.Contains(one, hints[len(hints)-1]) {
+		return one
+	}
+	first := FitKeyHints(hints, w, m.theme.IsASCII())
+	n := 0
+	for n < len(hints) && strings.Contains(first, hints[n]) {
+		n++
+	}
+	_, last, _ := strings.Cut(renderHintFooter(m.theme, hints[n:], quit, []string{right}, w), "\n")
+	return RenderRule(m.theme, w) + "\n" + first + "\n" + last
 }
 
 func sliceNeutralViewport(lines []string, scroll, height int, theme Theme) string {
