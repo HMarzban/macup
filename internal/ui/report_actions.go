@@ -144,6 +144,7 @@ type confirmState struct {
 	adoptPrimary  adoptExecOpts
 	adoptAltKey   string // "" | "u" | "f"
 	adoptAlt      adoptExecOpts
+	mayReplace    bool // linking can fall back to a forced install
 	targets       []AdoptTarget
 	checkNote     bool // the session is a check: say the change is real
 	securityFix   bool // the rollback removes a security fix
@@ -323,7 +324,7 @@ func (m *ReportModel) requestRelaunch(mode RelaunchMode) tea.Cmd {
 }
 
 func (m ReportModel) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	c := m.confirm
+	c := m.promptState()
 	key := msg.String()
 	if key == "ctrl+c" {
 		m.quitting = true
