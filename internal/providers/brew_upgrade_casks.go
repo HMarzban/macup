@@ -403,6 +403,9 @@ func upgradeBrewCasks(ctx context.Context, sc *engine.StepContext, brew *BrewEnv
 			recordBrewChange(sc, c, cat, nil)
 			tr.upgraded = append(tr.upgraded, c.Name)
 			tr.nCaskUp++
+			if res.NoRecord {
+				tr.noRecord = append(tr.noRecord, c.Name)
+			}
 		case ctx.Err() == nil:
 			tr.failed = append(tr.failed, c.Name)
 			if !noTermForSudo {

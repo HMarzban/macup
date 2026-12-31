@@ -751,7 +751,7 @@ func (m *ReportModel) reconcileTaskOutcome(req TaskRequest, out *TaskOutcome) te
 	}
 
 	// After the cases above: they redraw the viewed run before it gains rows.
-	if m.recordApplied(targetRec, appliedChanges(req, out)) {
+	if m.recordApplied(targetRec, appliedChanges(req, out), out.Notice) {
 		persistTarget = true
 	}
 	if persistTarget && m.actions.PersistRun != nil && targetRec != nil {

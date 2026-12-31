@@ -67,6 +67,7 @@ type AuthResponse struct {
 type TaskOutcome struct {
 	Kind        TaskKind
 	Summary     string
+	Notice      string // warning to keep with the run the task changed
 	Err         error
 	Adopt       *AdoptExecResult
 	BatchAdopt  *BatchAdoptExecResult
