@@ -31,9 +31,13 @@ func ActionableFromProjection(pr *triage.Projection) ([]ActionableItem, int) {
 	if pr == nil {
 		return []ActionableItem{}, 0
 	}
-	act := pr.Actionable()
-	out := make([]ActionableItem, 0, len(act))
-	for _, it := range act {
+	return ActionableItems(pr.Actionable()), len(pr.Snoozed())
+}
+
+// ActionableItems is the schema_version=2 form of items, never nil.
+func ActionableItems(items []triage.Item) []ActionableItem {
+	out := make([]ActionableItem, 0, len(items))
+	for _, it := range items {
 		out = append(out, ActionableItem{
 			Kind:     it.Kind,
 			Name:     it.Name,
@@ -42,7 +46,7 @@ func ActionableFromProjection(pr *triage.Projection) ([]ActionableItem, int) {
 			Critical: it.Critical,
 		})
 	}
-	return out, len(pr.Snoozed())
+	return out
 }
 
 // SyncOpts adds what the run record cannot say about itself.

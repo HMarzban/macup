@@ -305,7 +305,7 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 		},
 		"agent_warning":   s.agentWarning,
 		"coverage":        coverage,
-		"items":           s.unsnoozed,
+		"items":           automate.ActionableItems(triage.FoldUnnamed(s.proj.Actionable())),
 		"recommendations": s.proj.Recommendations(s.ds),
 	}
 	if s.unsnoozedSec != nil && !s.unsnoozedSec.IsEmpty() {

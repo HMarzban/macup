@@ -236,15 +236,40 @@ func chooseRecAdvice(it Item, sig recSignals, risk string) string {
 	}
 }
 
+// FoldUnnamed lists the updates a step counted but could not name as one entry
+// that gives their number, instead of one identical row each. It is for lists:
+// counts still come from the unfolded items.
+func FoldUnnamed(items []Item) []Item {
+	var out []Item
+	var counts []int
+	at := make(map[string]int)
+	for _, it := range items {
+		if it.Kind == KindOther && it.OldVer == "" && it.NewVer == "" && !it.Failed {
+			key := it.Source + "\x00" + it.Name + "\x00" + it.Reason
+			if i, ok := at[key]; ok {
+				counts[i]++
+				continue
+			}
+			at[key] = len(out)
+		}
+		out = append(out, it)
+		counts = append(counts, 1)
+	}
+	for i, n := range counts {
+		if n > 1 {
+			out[i].Reason = fmt.Sprintf("%d pending updates", n)
+		}
+	}
+	return out
+}
+
 func (p *Projection) Recommendations(ds *state.DaemonState) []Recommendation {
 	if p == nil {
 		return []Recommendation{}
 	}
 	out := make([]Recommendation, 0, len(p.Items))
-	for _, it := range p.Items {
-		if it.Disposition == DispActionable {
-			out = append(out, Recommend(it, ds))
-		}
+	for _, it := range FoldUnnamed(p.Actionable()) {
+		out = append(out, Recommend(it, ds))
 	}
 	rank := map[string]int{"security": 0, "review": 1, "routine": 2}
 	sort.SliceStable(out, func(i, j int) bool { return rank[out[i].Priority] < rank[out[j].Priority] })
