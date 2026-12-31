@@ -30,7 +30,7 @@ func TestBrewVulnsSkippedFormulaIsUncoveredNotFailed(t *testing.T) {
 	// The second pass answers from the cache, which must not turn "no source"
 	// into "no advisories".
 	for pass := 1; pass <= 2; pass++ {
-		got, uncovered, failed := scanBrewFormulaVulns(t.Context(), stub, brew, nodeAndLZ4(), nil, "/", newVulnsCache(dir, false))
+		got, uncovered, failed, _ := scanBrewFormulaVulns(t.Context(), stub, brew, nodeAndLZ4(), nil, "/", newVulnsCache(dir, false))
 		if failed || len(got) != 0 || !slices.Equal(uncovered, []string{"node@24"}) {
 			t.Fatalf("pass %d: failed=%v uncovered=%q findings=%+v", pass, failed, uncovered, got)
 		}
@@ -58,7 +58,7 @@ func TestBrewVulnsOtherIncompletenessStillFails(t *testing.T) {
 		if strings.Contains(out, open) {
 			stub.handler = func(runner.CmdSpec) runner.Result { return runner.Result{ExitCode: 1, Stdout: out} }
 		}
-		_, _, failed := scanBrewFormulaVulns(t.Context(), stub, &BrewEnv{Bin: "/fake/brew"}, nodeAndLZ4(), nil, "/", nil)
+		_, _, failed, _ := scanBrewFormulaVulns(t.Context(), stub, &BrewEnv{Bin: "/fake/brew"}, nodeAndLZ4(), nil, "/", nil)
 		if !failed {
 			t.Errorf("%s: must read as a failed check", name)
 		}

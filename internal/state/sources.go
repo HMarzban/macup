@@ -39,6 +39,9 @@ type SourceStatus struct {
 	// Uncovered names formulae `brew vulns` was asked about and has no data
 	// source for. Nothing is known about their advisories.
 	Uncovered []string `json:"uncovered,omitempty"`
+	// Unconfirmed names formulae with an advisory whose fix could not be
+	// confirmed. It is set only when nothing else stopped the lookup.
+	Unconfirmed []string `json:"unconfirmed,omitempty"`
 }
 
 // UncoveredCVENote names the formulae the CVE check could not cover, or returns

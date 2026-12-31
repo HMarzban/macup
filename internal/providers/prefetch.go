@@ -228,11 +228,12 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			var vulnsWg sync.WaitGroup
 			var uncovered []string
 			var unavailable bool
+			var unconfirmed []string
 			vulnsCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
 			if cfg.CheckSecurityAdvisories && len(out.Formulae) > 0 {
 				vulnsWg.Go(func() {
-					brewStep.FormulaVulns, uncovered, unavailable = scanBrewFormulaVulns(vulnsCtx, r, brew, out.Formulae, cat, "/", newVulnsCache(resolveStateDir(nil, cfg), false))
+					brewStep.FormulaVulns, uncovered, unavailable, unconfirmed = scanBrewFormulaVulns(vulnsCtx, r, brew, out.Formulae, cat, "/", newVulnsCache(resolveStateDir(nil, cfg), false))
 				})
 			}
 
@@ -253,6 +254,9 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 				advisory := state.SourceStatus{State: state.SourceOK, Skipped: unscannableFormulae(out.Formulae, cat), Uncovered: uncovered}
 				if unavailable {
 					advisory.State, advisory.Reason = state.SourceFailed, "brew vulns did not finish"
+					if len(unconfirmed) > 0 {
+						advisory.Reason, advisory.Unconfirmed = unconfirmedFixReason(unconfirmed), unconfirmed
+					}
 				}
 				brewStep.Advisory = &advisory
 			}

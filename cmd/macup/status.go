@@ -245,7 +245,11 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 			headline += "; " + note
 		}
 	}
-	if s.proj.SecurityUnverified() {
+	switch {
+	case len(s.proj.Sources[state.SourceHomebrewSecurity].Unconfirmed) > 0 &&
+		s.proj.Sources[state.SourceMacOSSecurity].State != state.SourceFailed:
+		headline += " (security fix not confirmed)"
+	case s.proj.SecurityUnverified():
 		headline += " (security check failed)"
 	}
 	// Something broken outranks what is waiting to be updated.
