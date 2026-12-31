@@ -51,7 +51,7 @@ func TestStatusSaysWhatTheSecurityCountDoesNotCover(t *testing.T) {
 	_, fleet := captureStdout(t, func() int {
 		return cmdFleet(cfg, store, cliFlags{subArgs: []string{"report", "lab"}, jsonOut: true}, nil)
 	})
-	if !strings.Contains(fleet, `"security_checks_enabled": false`) {
+	if !strings.Contains(fleet, `"security_check_incomplete": true`) || !strings.Contains(fleet, `"security check did not complete"`) {
 		t.Errorf("a failed lookup must not read as a confirmed security check:\n%s", fleet)
 	}
 }

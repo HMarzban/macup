@@ -24,13 +24,15 @@ var menuScript string
 // Only fixed labels, numbers and dates cross the AppKit bridge. Refreshes use the
 // same executable as the parent and never run a package manager.
 type menuSnapshot struct {
-	ChecksEnabled bool   `json:"security_checks_enabled"`
-	Badge         string `json:"badge"`
-	Headline      string `json:"headline"`
-	Checked       string `json:"checked"`
-	Mode          string `json:"mode"`
-	Security      int    `json:"security"`
-	Snoozed       int    `json:"snoozed"`
+	ChecksEnabled bool `json:"security_checks_enabled"`
+	// CheckIncomplete says the last security check failed or could not confirm a fix.
+	CheckIncomplete bool   `json:"security_check_incomplete"`
+	Badge           string `json:"badge"`
+	Headline        string `json:"headline"`
+	Checked         string `json:"checked"`
+	Mode            string `json:"mode"`
+	Security        int    `json:"security"`
+	Snoozed         int    `json:"snoozed"`
 }
 
 func menuStatus(cfg *config.Config, store *state.Store, now time.Time) (menuSnapshot, error) {
@@ -43,12 +45,13 @@ func menuStatus(cfg *config.Config, store *state.Store, now time.Time) (menuSnap
 	n := len(proj.Actionable())
 	refresh := proj.Incomplete || cfg.Team.CheckAgeReason(p.CheckedAt, now) != ""
 	view := menuSnapshot{
-		ChecksEnabled: cfg.SecurityChecksEnabled() && p.SecurityChecksEnabled && !proj.SecurityUnverified(),
-		Mode:          cfg.Team.EffectiveMode(cfg.Schedule.Mode),
-		Security:      high + kev,
-		Snoozed:       len(proj.Snoozed()),
-		Badge:         proj.PromptBadge(promptNote(p), false),
-		Headline:      fmt.Sprintf("%d pending", n),
+		ChecksEnabled:   cfg.SecurityChecksEnabled() && p.SecurityChecksEnabled,
+		CheckIncomplete: proj.SecurityUnverified(),
+		Mode:            cfg.Team.EffectiveMode(cfg.Schedule.Mode),
+		Security:        high + kev,
+		Snoozed:         len(proj.Snoozed()),
+		Badge:           proj.PromptBadge(promptNote(p), false),
+		Headline:        fmt.Sprintf("%d pending", n),
 	}
 	broken, isBroken := criticalAlert(p.Alerts)
 	switch {
@@ -109,7 +112,7 @@ func cmdMenuBar(cfg *config.Config, store *state.Store, fl cliFlags) int {
 			checked = " | Checked " + view.Checked
 		}
 		security := fmt.Sprintf("Security findings: %d", view.Security)
-		if !view.ChecksEnabled {
+		if !view.ChecksEnabled || view.CheckIncomplete {
 			security += " (checks unconfirmed)"
 		}
 		fmt.Printf("%s | %s | %s | %d snoozed | %s%s\n", strings.TrimSpace("macup "+view.Badge), view.Headline, security, view.Snoozed, view.Mode, checked)

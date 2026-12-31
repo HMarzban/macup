@@ -75,7 +75,7 @@ function installMenu(app, status, launch) {
             const text = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding)
             const view = JSON.parse(ObjC.unwrap(text))
             if (!view.headline || !view.mode || !Number.isInteger(view.security) || !Number.isInteger(view.snoozed)) return unavailable()
-            const security = "Security findings: " + view.security + (view.security_checks_enabled ? "" : " (checks unconfirmed)")
+            const security = "Security findings: " + view.security + (view.security_checks_enabled && !view.security_check_incomplete ? "" : " (checks unconfirmed)")
             display(view.badge, view.headline, security + " · " + view.snoozed + " snoozed",
                 (view.checked ? "Checked " + view.checked : "Run a check") + " · " + view.mode)
         } catch (err) {
