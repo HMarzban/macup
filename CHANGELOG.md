@@ -15,14 +15,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Smart-apply holds more major upgrades:** uv and pipx tools, mise tools, GitHub CLI extensions, npm itself and Google Cloud SDK, unless `auto_apply_major = true`. When a tool cannot say what is outdated, nothing in it is upgraded unattended.
 - **A failed `pre_run` hook stops the run** before anything is changed. It also stops a background change.
 - **Failed Homebrew, App Store and npm global upgrades and custom commands exit `1`** and run `on_failure`. This includes failures while offline; npm global failures show as one item. Most other tool updates, such as gcloud, rustup, uv, pipx and gem, only warn when they fail and do not change the exit code.
-- **Unknown commands, flags and extra arguments exit `2`.** Before, a mistyped flag or a stray word was accepted, and `macup --plain -- name` ran a full upgrade. `macup`, `macup run` and `macup check` also refuse a flag that belongs to another command, such as `--explain`, and `-i` without an interactive terminal. A live run refuses `--exit-code`.
+- **Unknown commands, flags and extra arguments exit `2`.** Before, a mistyped flag or a stray word was accepted, and `macup --plain -- name` ran a full upgrade. `macup`, `macup run` and `macup check` also refuse a flag that belongs to another command, such as `--explain`, and `-i` without an interactive terminal. A live run refuses `--exit-code`. Every other command also refuses a flag it does not read, such as `schedule install --explain` or `adopt --all --explain`, instead of ignoring it and making the change.
+- **`sudo macup` is refused.** macup no longer runs as root, which left root-owned files in your home folder. It asks for the password itself when a step needs it. Help, version and printing a completion script still work.
+- **`run-now` really runs.** `schedule run-now` and `autopilot run-now` start a scan even when one ran recently; in smart-apply that pass can apply low-risk updates. With Autopilot off they say so.
+- **Older fleet collectors** reject a report whose security check did not complete, because it carries the new `security_check_incomplete` field.
 - **More commands can exit `1`.** `macup snapshot` does when packages from untrusted taps are left out of the Brewfile. `macup report N` and `macup report --last N` (N above 1) do when that run does not exist.
 - **The prompt badge can show `?`.** With nothing to upgrade it shows `?`, not an empty string, when no check has run, the last one is older than 24 hours (`max_check_age_hours`) or it was partial.
 - **Closed apps stay closed.** Raycast and container engines are only reopened when this run's cask upgrade quit them. Remote container engines are not started, changed or pruned.
 - **`macup://run` is removed.** No link can start an upgrade.
 - **More changes ask first.** Batch, major, migrate and rollback confirmations need `y`, not Enter, and so does any change to an app that is open. Adopting or updating an app needs `y` whenever it can replace the installed copy, as does retrying the Homebrew or App Store step. `macup rollback --last` asks at a terminal; `--yes` skips the question.
 - **A pinned nvm default stays.** macup rewrites the `default` alias only when it is unset or already follows `node_channel`.
-- **Config mistakes are reported.** Unknown keys, keys in the wrong table and invalid values warn. An unrecognized `schedule.mode` now means `off`, not `prefetch`. One key written in two letter cases now stops the config from loading.
+- **Config mistakes are reported.** Unknown keys, keys in the wrong table and invalid values warn. An unrecognized `schedule.mode` now means `off`, not `prefetch`. Skipped `[[custom_steps]]` entries and unusable environment settings warn too. One key written in two letter cases now stops the config from loading.
 - **An unrecognized environment switch keeps the configured value** and is reported. Before, it meant `false`.
 - **aqua and mise users:** run `macup schedule install` again so the background agent follows upgrades. It now refuses to install a launcher that cannot start.
 
@@ -56,6 +59,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Environment switches accept `on`, `off`, `yes`, `no`, `true`, `false`, `1` and `0`. Any other value keeps the current setting and is reported.
 - History and snapshots are ordered by when they happened, so a time zone or clock change does not reorder them.
 - Background runs have their own log limit and no longer push out manual run logs.
+- `macup plan` lists Homebrew updates of unknown risk for review instead of calling them routine, and shows updates that a tool only counts as one line with the number.
+- `macup audit` no longer lists Google Drive and browser web-app shortcuts as unmanaged apps.
+- `fleet report` and `menubar --json` keep `security_checks_enabled` true when a check fails or a fix is unconfirmed, and report that as `security_check_incomplete`.
+- Shell completion offers setting values and `rollback` package names, and only suggests `--only` groups that work on your Mac. Run `macup completion install` again.
+- Without the background agent, pause and run-now in Autopilot say what to do.
+- The background log no longer calls Homebrew's ordinary leftover lock files stale.
 - The Homebrew cask lists what to remove before uninstalling and supports `brew uninstall --zap`.
 - Releases are built and tested without write access, uploaded as a draft, attested, published, and only then added to the Homebrew tap.
 - Documentation now states SLSA build level 2, and states the limits of rollback, CVE checks and provider testing.
@@ -72,6 +81,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **App checks:** Beta, non-macOS and incompatible Sparkle releases are ignored, build numbers are compared with build numbers, and a failing feed keeps the last known update instead of reading as latest.
 - **Network and locks:** One offline wait no longer blocks later steps after the network returns. An orphaned `brew` keeps the run lock. Lock and password refusals no longer count toward quarantine.
 - **Background agent:** Alerts raised in quiet hours are sent afterwards. Apps installed from the queue are recorded and summarized. A failed enable no longer leaves a half-configured schedule.
+- **Suggested commands:** Warnings no longer suggest a command that cannot help. An item no longer shows another package's command, or keeps its upgrade command after the upgrade. `rollback --dry-run` refuses what the real rollback would refuse, including an app that is open.
+- **Counts:** The status card and `status --md` breakdowns add up to their totals, a failed update is no longer counted as available, an adopted app no longer stays pending, and counts of one use the singular.
+- **Small terminals:** The step picker fits 80×24, the Autopilot panel keeps its border and confirmation, and footers list only keys that work.
 - **Terminal:** Closing the window cancels like Ctrl+C. Ctrl+C at the password prompt exits. Enter no longer confirms stopping a run. Fix commands are one per line and copy only the command. Messages show above open overlays.
 - **Commands:** `macup rollback --last` and Changes only offer snapshots that exist. A missing run number exits `1`, and empty history prints valid Markdown and JSON. Shell completion, the login greeting, fleet summaries with one bad report, and a symlinked `config.toml` are handled correctly.
 - **Failed and blocked updates:** `status` and `plan` name failed and quarantined updates instead of calling them ready. A cask upgrade that has not passed its check stays reported and keeps its saved copy. Every upgrade run checks it again, including records left by 6.4.0: once the app passes the checks its saved copy passes, the alert clears and the copy is kept for one more retention period. If the app is gone and Homebrew no longer lists it, the alert clears and the copy stays in the rollback folder. A rollback that is refused, or that fails and leaves the app working, changes nothing. An upgrade that needs a pinned or held formula names it, and `plan` and `daemon --explain` no longer call it automatic.
