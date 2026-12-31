@@ -621,3 +621,25 @@ func TestRunSpecWithRetrySharedNetworkAbortedFastFail(t *testing.T) {
 		})
 	}
 }
+
+// Offline, the retry of `brew update` can find the lock the first attempt left.
+// The step must still report why the update failed.
+func TestRetryThatFindsTheUpdateLockKeepsTheOriginalError(t *testing.T) {
+	const offline = "fatal: unable to access 'https://github.com/Homebrew/brew/': Could not resolve host: github.com"
+	r := &stubRunner{fn: func(call int, _ runner.CmdSpec) runner.Result {
+		if call == 1 {
+			return runner.Result{ExitCode: 1, Output: offline}
+		}
+		return runner.Result{ExitCode: 1, Output: "lockf: 200: already locked\nError: Another `brew update` process is already running."}
+	}}
+	sc, rec := newRetrySC(r, "brew-update")
+	sc.RetrySleep = func(context.Context, time.Duration) error { return nil }
+	res := sc.RunCmdSmart(context.Background(), runner.CmdSpec{Name: "brew", Args: []string{"update"}})
+	if res.ExitCode == 0 || res.Output != offline {
+		t.Fatalf("exit %d, output %q", res.ExitCode, res.Output)
+	}
+	sc.Warn("brew update reported errors")
+	if rec.Problems[0].Category != "network" {
+		t.Errorf("the network cause was lost: %+v", rec.Problems[0])
+	}
+}
