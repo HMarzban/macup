@@ -558,7 +558,7 @@ func (s SettingsModel) valueDisplay(id string) string {
 	case "notify":
 		return boolPill(s.cur.Notify)
 	case "max_parallel":
-		return t.Bold.Render(fmt.Sprintf("%d steps", s.cur.MaxParallelSteps))
+		return t.Bold.Render(pluralStr(s.cur.MaxParallelSteps, "step", "steps"))
 	case "fetch_jobs":
 		return t.Bold.Render(fmt.Sprintf("%d workers", s.cur.FetchJobs))
 	case "greedy_casks":

@@ -430,7 +430,7 @@ func (m ReportModel) buildNotesBodyLines(iw int) []string {
 	}
 
 	if res.Truncated {
-		note := fmt.Sprintf("Showing latest %d releases — press [o] for full changelog", len(res.Entries))
+		note := "Showing latest " + pluralStr(len(res.Entries), "release", "releases") + " — press [o] for full changelog"
 		lines = append(lines, "", m.theme.Subtle.Render(ClipRunes(SanitizeText(note, ascii), iw, ascii)))
 	}
 	return lines

@@ -210,7 +210,7 @@ func (v HistoryDiffView) Render(runs []*state.RunRecord, w, bodyH int, theme The
 		if diff.RunCount <= 1 {
 			title = IconPrefix(ic.TabChanges, fmt.Sprintf("macup diff · Run #%d", maxInt(1, diff.FromRun)))
 		} else {
-			title = IconPrefix(ic.TabChanges, fmt.Sprintf("macup diff · Runs #1..#%d (%d runs)", diff.ToRun, diff.RunCount))
+			title = IconPrefix(ic.TabChanges, fmt.Sprintf("macup diff · Runs #1..#%d (%s)", diff.ToRun, pluralStr(diff.RunCount, "run", "runs")))
 		}
 		metaParts := []string{pluralStr(diff.TotalUpdates, "update", "updates")}
 		if diff.NetDiskKiB >= 51200 {

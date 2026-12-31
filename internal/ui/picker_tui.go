@@ -946,7 +946,7 @@ func sliceNeutralViewport(lines []string, scroll, height int, theme Theme) strin
 	scroll = clampScroll(scroll, len(lines), height)
 	vis := append([]string(nil), lines[scroll:scroll+height]...)
 	if scroll < maxOff && len(vis) > 0 {
-		msg := fmt.Sprintf("  ↓ %d more lines (scroll with ↑/↓)", maxOff-scroll)
+		msg := "  ↓ " + pluralStr(maxOff-scroll, "more line", "more lines") + " (scroll with ↑/↓)"
 		vis[len(vis)-1] = theme.Subtle.Render(SanitizeText(msg, theme.IsASCII()))
 	}
 	return strings.Join(vis, "\n")

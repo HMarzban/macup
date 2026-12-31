@@ -245,11 +245,11 @@ func (m TUIModel) renderLiveBaseFrame() string {
 			followMeta = m.theme.RenderPill("PAUSED · G follow", m.theme.PillSoftWarn)
 		}
 		title := IconPrefix(ic.Step(r.ID, r.Lane), fmt.Sprintf("Live Logs: %s", r.Name))
-		meta := fmt.Sprintf("%d lines", len(lines))
+		meta := pluralStr(len(lines), "line", "lines")
 		if m.theme.Mode == ModeColor {
 			meta = followMeta + "  " + m.theme.Dim.Render(meta)
 		} else {
-			meta = fmt.Sprintf("%d lines · %s", len(lines), SanitizeText(followMeta, ascii))
+			meta += " · " + SanitizeText(followMeta, ascii)
 		}
 		b.WriteString(RenderTitledCard(title, meta, logView, w, cardInnerH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme))
 		b.WriteString("\n\n" + m.footerBar(w))
@@ -775,9 +775,9 @@ func (m TUIModel) renderLiveInspectorCard(r *stepRowState, cardW, cardInnerH int
 		}
 	}
 	title := IconPrefix(ic.TabLogs, "Step Inspector")
-	meta := fmt.Sprintf("%d lines · Enter/l full", len(r.LogLines))
+	meta := pluralStr(len(r.LogLines), "line", "lines") + " · Enter/l full"
 	if m.theme.Mode == ModeColor {
-		meta = m.theme.RenderPill("FOLLOW", m.theme.PillSoftOK) + "  " + m.theme.Dim.Render(fmt.Sprintf("%d lines", len(r.LogLines)))
+		meta = m.theme.RenderPill("FOLLOW", m.theme.PillSoftOK) + "  " + m.theme.Dim.Render(pluralStr(len(r.LogLines), "line", "lines"))
 	}
 	return RenderTitledCard(title, meta, lines, cardW, cardInnerH, m.theme.Border, m.theme.BorderFg, m.theme)
 }

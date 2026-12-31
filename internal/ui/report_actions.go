@@ -312,7 +312,7 @@ func (m *ReportModel) requestRelaunch(mode RelaunchMode) tea.Cmd {
 	if mode == RelaunchUpdate && m.confirm.kind != confirmUpdateAll {
 		scope := "Runs every step."
 		if r := m.rec; r != nil && r.SelectedSteps < r.TotalSteps {
-			scope = fmt.Sprintf("Runs all %d steps. This run covered %d.", r.TotalSteps, r.SelectedSteps)
+			scope = fmt.Sprintf("Runs all %s. This run covered %d.", pluralStr(r.TotalSteps, "step", "steps"), r.SelectedSteps)
 		}
 		m.confirm = confirmState{kind: confirmUpdateAll, prompt: scope}
 		return nil

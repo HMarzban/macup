@@ -23,7 +23,7 @@ func RenderDiffCard(d state.RunDiff, title string, outerW int, full bool, theme 
 		if d.FromRun == d.ToRun {
 			title = IconPrefix(theme.Icons.TabChanges, fmt.Sprintf("macup diff · Run #%d (%s)", d.FromRun, d.ToTime.Format("Mon 02 Jan")))
 		} else {
-			title = IconPrefix(theme.Icons.TabChanges, fmt.Sprintf("macup diff · Since %s (%d runs)", d.FromTime.Format("Mon 02 Jan"), d.RunCount))
+			title = IconPrefix(theme.Icons.TabChanges, fmt.Sprintf("macup diff · Since %s (%s)", d.FromTime.Format("Mon 02 Jan"), pluralStr(d.RunCount, "run", "runs")))
 		}
 	}
 
@@ -96,7 +96,7 @@ func RenderDiffCard(d state.RunDiff, title string, outerW int, full bool, theme 
 	}
 
 	summaryBits := []string{
-		fmt.Sprintf("%d unique packages", d.UniqueItems),
+		pluralStr(d.UniqueItems, "unique package", "unique packages"),
 		fmt.Sprintf("runs #%d..#%d", d.FromRun, d.ToRun),
 	}
 	if d.TotalWarnings > 0 {
@@ -113,14 +113,14 @@ func RenderDiffCard(d state.RunDiff, title string, outerW int, full bool, theme 
 // RenderDiffMarkdown formats a RunDiff as GitHub-flavored Markdown.
 func RenderDiffMarkdown(d state.RunDiff) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# macup diff (%d runs · %d updates)\n\n", d.RunCount, d.TotalUpdates)
+	fmt.Fprintf(&b, "# macup diff (%s · %s)\n\n", pluralStr(d.RunCount, "run", "runs"), pluralStr(d.TotalUpdates, "update", "updates"))
 	if d.RunCount == 0 {
 		b.WriteString("No runs found in window.\n")
 		return b.String()
 	}
 	fmt.Fprintf(&b, "- **Window:** %s → %s (runs #%d..#%d)\n",
 		d.FromTime.Format("2006-01-02 15:04"), d.ToTime.Format("2006-01-02 15:04"), d.FromRun, d.ToRun)
-	fmt.Fprintf(&b, "- **Unique packages updated:** %d (%d total updates)\n", d.UniqueItems, d.TotalUpdates)
+	fmt.Fprintf(&b, "- **Unique packages updated:** %d (%s)\n", d.UniqueItems, pluralStr(d.TotalUpdates, "total update", "total updates"))
 	if d.NetDiskKiB != 0 {
 		sign := "+"
 		val := d.NetDiskKiB

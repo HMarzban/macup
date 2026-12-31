@@ -255,7 +255,7 @@ func (m *ReportModel) triggerBatchCachedConfirm() tea.Cmd {
 	m.confirm = confirmState{
 		kind:          confirmBatchCached,
 		cachedTargets: targets,
-		prompt:        fmt.Sprintf("Apply all %d pre-fetched cached updates now?  [y] apply batch  [n/Esc] cancel", len(targets)),
+		prompt:        "Apply " + pluralStr(len(targets), "pre-fetched cached update", "pre-fetched cached updates") + " now?  [y] apply batch  [n/Esc] cancel",
 	}
 	return nil
 }
