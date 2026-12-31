@@ -472,6 +472,16 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			target += " " + theme.Dim.Render("("+SanitizeText(cs.cask, ascii)+")")
 		}
 		body = append(body, TruncateStyled(target, iw, ascii))
+		if len(cs.targets) == 1 && adoptVersionText(cs.targets[0]) != "" {
+			for _, l := range wrapText(adoptVersionText(cs.targets[0]), iw, ascii) {
+				body = append(body, ColorizeArrows(l, theme, theme.Bold))
+			}
+		}
+		if cs.mayReplace {
+			for _, l := range wrapText("If Homebrew's version is newer, this will replace the app.", iw, ascii) {
+				body = append(body, theme.Yellow.Render(l))
+			}
+		}
 		if cs.adoptPrimary.quitOpen {
 			bdrS, bdrC = theme.BorderWarn, theme.BorderWarnC
 			addOpenWarning(lbl + " is running and will be quit and reopened")
@@ -541,9 +551,13 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		for i := 0; i < len(cs.targets); i++ {
 			t := cs.targets[i]
 			nm := fallbackStr(t.AppName, t.Cask)
+			ver := ""
+			if t.Outdated {
+				ver = SanitizeText(adoptVersionText(t), ascii)
+			}
 			if len(cs.targets) > maxShow {
 				if t.Outdated {
-					nm += " [outdated]"
+					nm += strings.TrimRight(" [outdated] "+ver, " ")
 				}
 				if t.Open || (hasOpenWarn && !anyExplicitOpen && (cs.adoptPrimary.quitOpen || t.Outdated)) {
 					nm += " (open)"
@@ -561,7 +575,15 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			if t.Open || (hasOpenWarn && !anyExplicitOpen && (cs.adoptPrimary.quitOpen || t.Outdated)) {
 				row += " " + theme.Yellow.Render("(open)")
 			}
+			if ver != "" && lipgloss.Width(row)+1+lipgloss.Width(ver) <= iw {
+				row, ver = row+" "+theme.Dim.Render(ver), ""
+			}
 			body = append(body, TruncateStyled(row, iw, ascii))
+			if ver != "" {
+				for _, l := range wrapText(ver, iw-4, ascii) {
+					body = append(body, "    "+theme.Dim.Render(l))
+				}
+			}
 		}
 		for _, ln := range packCSV(packed, iw-2, ascii) {
 			body = append(body, "  "+ln)
@@ -741,7 +763,7 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		if showTeamIDWarn {
 			priLbl = "Trust & retry"
 		}
-		btns = append(btns, modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: priLbl, accent: true})
+		btns = append(btns, modalBtnSpec{id: "confirm:yes", key: cs.yesKey(), label: priLbl, accent: true})
 		if cs.kind == confirmRetryAll && len(cs.altStepIDs) > 0 {
 			btns = append(btns, modalBtnSpec{id: "confirm:alt", key: "a", label: fmt.Sprintf("All %d", len(cs.altStepIDs))})
 		}

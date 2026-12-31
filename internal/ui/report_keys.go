@@ -419,6 +419,8 @@ func (m ReportModel) handleAttentionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				Cask:     it.HomebrewCask,
 				Path:     m.appPathFor(it.HomebrewCask, it.AppName),
 				Outdated: true,
+				OldVer:   it.OldVer,
+				NewVer:   it.NewVer,
 			})
 		}
 	case "u":

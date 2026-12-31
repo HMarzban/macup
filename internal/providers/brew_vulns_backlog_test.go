@@ -43,7 +43,7 @@ func backlog(n int, slow string) ([]BrewOutdatedFormula, *vulnsStubRunner, func(
 
 func TestCVEScanKeepsWhatItCheckedWhenOneFormulaIsSlow(t *testing.T) {
 	out, stub, asked := backlog(20, "pkg06")
-	got, partial := scanBrewFormulaVulns(t.Context(), stub, &BrewEnv{Bin: "/fake/brew"}, out, nil, "/", nil)
+	got, _, partial := scanBrewFormulaVulns(t.Context(), stub, &BrewEnv{Bin: "/fake/brew"}, out, nil, "/", nil)
 	for _, names := range asked() {
 		if len(names) > 4 {
 			t.Errorf("chunk of %d formulae", len(names))
@@ -61,10 +61,10 @@ func TestCVEScanReusesResultsPerInstalledVersion(t *testing.T) {
 	dir := t.TempDir()
 	out, stub, asked := backlog(6, "")
 	brew := &BrewEnv{Bin: "/fake/brew"}
-	first, _ := scanBrewFormulaVulns(t.Context(), stub, brew, out, nil, "/", newVulnsCache(dir, false))
+	first, _, _ := scanBrewFormulaVulns(t.Context(), stub, brew, out, nil, "/", newVulnsCache(dir, false))
 	calls := len(asked())
 
-	again, partial := scanBrewFormulaVulns(t.Context(), stub, brew, out, nil, "/", newVulnsCache(dir, false))
+	again, _, partial := scanBrewFormulaVulns(t.Context(), stub, brew, out, nil, "/", newVulnsCache(dir, false))
 	if len(asked()) != calls || partial || len(again) != len(first) {
 		t.Errorf("second scan asked brew again: %v, partial=%v, %d/%d rows", asked()[calls:], partial, len(again), len(first))
 	}

@@ -39,10 +39,13 @@ func unscannableFormulae(outdated []BrewOutdatedFormula, cat *Brew7Catalog) int 
 }
 
 // reportVulnScan states what the CVE lookup covered, and says why when it failed.
-func reportVulnScan(sc *engine.StepContext, brew *BrewEnv, outdated []BrewOutdatedFormula, cat *Brew7Catalog, unavailable bool) {
+func reportVulnScan(sc *engine.StepContext, brew *BrewEnv, outdated []BrewOutdatedFormula, cat *Brew7Catalog, uncovered []string, unavailable bool) {
 	skipped := unscannableFormulae(outdated, cat)
+	if note := state.UncoveredCVENote(uncovered); note != "" {
+		sc.Note(note)
+	}
 	if !unavailable {
-		sc.SetAdvisory(state.SourceStatus{State: state.SourceOK, Skipped: skipped})
+		sc.SetAdvisory(state.SourceStatus{State: state.SourceOK, Skipped: skipped, Uncovered: uncovered})
 		return
 	}
 	// A missing command is permanent, so it is noted rather than warned about.
@@ -50,6 +53,6 @@ func reportVulnScan(sc *engine.StepContext, brew *BrewEnv, outdated []BrewOutdat
 	if brew.vulnsUnsupported.Load() {
 		reason, report = "this Homebrew has no vulns command", sc.Note
 	}
-	sc.SetAdvisory(state.SourceStatus{State: state.SourceFailed, Reason: reason, Skipped: skipped})
+	sc.SetAdvisory(state.SourceStatus{State: state.SourceFailed, Reason: reason, Skipped: skipped, Uncovered: uncovered})
 	report("Couldn't check Homebrew vulnerabilities: " + reason)
 }

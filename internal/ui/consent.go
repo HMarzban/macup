@@ -125,8 +125,8 @@ func versionArrow(t CachedUpgradeTarget) string {
 }
 
 // needsExplicitYes marks the changes Enter must not confirm: several packages
-// at once, a major upgrade, a migration, a rollback and anything that touches a
-// running app or says so.
+// at once, a major upgrade, a migration, a rollback, anything that replaces an
+// installed app and anything that touches a running app or says so.
 func (c confirmState) needsExplicitYes() bool {
 	if c.openWarning != "" || slices.ContainsFunc(c.cachedTargets, func(t CachedUpgradeTarget) bool { return t.Running }) {
 		return true
@@ -135,9 +135,14 @@ func (c confirmState) needsExplicitYes() bool {
 	case confirmBatchCached, confirmBatchAdopt, confirmMigrate, confirmRollback, confirmUpdateAll:
 		return true
 	case confirmDeferredUpgrade:
-		return slices.ContainsFunc(c.cachedTargets, func(t CachedUpgradeTarget) bool { return t.Major })
+		// A cask upgrade replaces the app.
+		return c.pkgKind != "formula" || slices.ContainsFunc(c.cachedTargets, func(t CachedUpgradeTarget) bool { return t.Major })
 	case confirmAdopt:
-		return c.adoptPrimary.quitOpen || c.adoptAltKey == "u" // the app is open
+		// It replaces the app, may have to, or the app is open.
+		return c.adoptPrimary.force || c.adoptPrimary.quitOpen || c.mayReplace || c.adoptAltKey == "u"
+	case confirmRetry, confirmRetryAll:
+		// These two steps upgrade apps. A re-check changes nothing.
+		return !c.checkNote && slices.ContainsFunc(c.stepIDs, func(id string) bool { return id == "brew-upgrade" || id == "mas" })
 	}
 	return false
 }

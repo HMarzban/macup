@@ -70,6 +70,9 @@ func (p *Projection) CoverageNotes() []string {
 			}
 			notes = append(notes, fmt.Sprintf("%d %s not covered by the CVE check (tap or third-party)", s.Skipped, noun))
 		}
+		if note := state.UncoveredCVENote(s.Uncovered); name == state.SourceHomebrewSecurity && note != "" {
+			notes = append(notes, note)
+		}
 	}
 	return notes
 }

@@ -28,6 +28,8 @@ type vulnsCacheEntry struct {
 	CheckedAt time.Time `json:"checked_at"`
 	// Finding is nil when the formula had no advisories at all.
 	Finding *brewVulnsFinding `json:"finding,omitempty"`
+	// Uncovered: `brew vulns` has no data source, so nothing is known.
+	Uncovered bool `json:"uncovered,omitempty"`
 }
 
 // newVulnsCache loads the cache below stateDir; an empty stateDir disables it.
@@ -43,22 +45,23 @@ func newVulnsCache(stateDir string, readOnly bool) *vulnsCache {
 	return c
 }
 
-func (c *vulnsCache) get(formula, installed string) (*brewVulnsFinding, bool) {
+func (c *vulnsCache) get(formula, installed string) (vulnsCacheEntry, bool) {
 	if c == nil || installed == "" {
-		return nil, false
+		return vulnsCacheEntry{}, false
 	}
 	e, ok := c.entries[formula+"@"+installed]
 	if age := time.Since(e.CheckedAt); !ok || age < 0 || age > brewVulnsCacheTTL {
-		return nil, false
+		return vulnsCacheEntry{}, false
 	}
-	return e.Finding, true
+	return e, true
 }
 
-func (c *vulnsCache) put(formula, installed string, finding *brewVulnsFinding) {
+func (c *vulnsCache) put(formula, installed string, e vulnsCacheEntry) {
 	if c == nil || installed == "" {
 		return
 	}
-	c.entries[formula+"@"+installed] = vulnsCacheEntry{CheckedAt: time.Now(), Finding: finding}
+	e.CheckedAt = time.Now()
+	c.entries[formula+"@"+installed] = e
 }
 
 // save writes the cache; failing to is not worth failing a run over.

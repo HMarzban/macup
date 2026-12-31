@@ -1,6 +1,10 @@
 package state
 
-import "time"
+import (
+	"fmt"
+	"strings"
+	"time"
+)
 
 // SourceState says what the last scan of one update source produced.
 type SourceState string
@@ -32,6 +36,22 @@ type SourceStatus struct {
 	CheckedAt time.Time   `json:"checked_at,omitzero"`
 	Reason    string      `json:"reason,omitempty"`
 	Skipped   int         `json:"skipped,omitempty"` // items this source cannot cover
+	// Uncovered names formulae `brew vulns` was asked about and has no data
+	// source for. Nothing is known about their advisories.
+	Uncovered []string `json:"uncovered,omitempty"`
+}
+
+// UncoveredCVENote names the formulae the CVE check could not cover, or returns
+// "" when there are none.
+func UncoveredCVENote(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	noun := "formulae are"
+	if len(names) == 1 {
+		noun = "formula is"
+	}
+	return fmt.Sprintf("%d %s not covered by the CVE check: %s", len(names), noun, ToASCIIPlain(strings.Join(names, ", ")))
 }
 
 // FailedPackage is an upgrade or command that was attempted and did not work.

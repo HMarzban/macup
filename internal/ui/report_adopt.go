@@ -26,6 +26,8 @@ type AdoptTarget struct {
 	Path     string
 	Outdated bool
 	Open     bool
+
+	OldVer, NewVer string // shown in the confirmation
 }
 
 // AdoptOutcome describes the per-app result of a single or batch Homebrew Cask adoption.
@@ -211,6 +213,54 @@ func formatBatchAdoptPrompt(lead, detail, suffix string, maxW int) string {
 	return lead + "?" + suffix
 }
 
+// scannedApp finds the audit entry behind an adopt target.
+func (m ReportModel) scannedApp(t AdoptTarget) state.UnmanagedApp {
+	for _, a := range m.appsList {
+		if t.Path != "" && a.Path == t.Path {
+			return a
+		}
+	}
+	for _, a := range m.appsList {
+		if a.HomebrewCask == t.Cask {
+			return a
+		}
+	}
+	return state.UnmanagedApp{}
+}
+
+func (m ReportModel) withVersions(t AdoptTarget) AdoptTarget {
+	if t.OldVer == "" && t.NewVer == "" {
+		a := m.scannedApp(t)
+		t.OldVer, t.NewVer = a.Version, a.Latest
+	}
+	return t
+}
+
+// linkOnly reports that linking this app cannot replace it. Homebrew installs
+// its own version over an older app, so only a comparison with the cask catalog
+// proves that; the app's own update feed does not.
+func (m ReportModel) linkOnly(t AdoptTarget) bool {
+	a := m.scannedApp(t)
+	return a.UpdateSource == "brew-catalog" && !a.Outdated && a.Version != "" && a.Latest != ""
+}
+
+// adoptVersionText is "old -> new", marked MAJOR, or the installed version.
+func adoptVersionText(t AdoptTarget) string {
+	switch {
+	case t.Outdated && t.OldVer != "" && t.NewVer != "" && t.OldVer != t.NewVer:
+		v := t.OldVer + " -> " + t.NewVer
+		if state.IsMajorBump(t.OldVer, t.NewVer) {
+			v += "  MAJOR"
+		}
+		return v
+	case t.OldVer != "":
+		return "installed " + t.OldVer
+	case t.NewVer != "":
+		return "new version " + t.NewVer
+	}
+	return ""
+}
+
 func (m ReportModel) buildSingleAdoptConfirm(t AdoptTarget) confirmState {
 	maxW := ShellWidth(m.width)
 	ascii := m.theme.IsASCII()
@@ -221,6 +271,7 @@ func (m ReportModel) buildSingleAdoptConfirm(t AdoptTarget) confirmState {
 		appName: t.AppName,
 		appPath: t.Path,
 		cask:    t.Cask,
+		targets: []AdoptTarget{m.withVersions(t)},
 	}
 	switch {
 	case t.Outdated && open:
@@ -234,6 +285,7 @@ func (m ReportModel) buildSingleAdoptConfirm(t AdoptTarget) confirmState {
 		cs.adoptAlt = adoptExecOpts{force: true, quitOpen: true}
 		cs.prompt = formatSingleAdoptPrompt("Adopt ", t.AppName, t.Cask, true, "  [y] link safely  [u] quit+reinstall  [n/Esc]", maxW, ascii)
 	default:
+		cs.mayReplace = !m.linkOnly(t)
 		cs.adoptAltKey = "f"
 		cs.adoptAlt = adoptExecOpts{force: true}
 		cs.prompt = formatSingleAdoptPrompt("Adopt ", t.AppName, t.Cask, false, "  [y] link  [f] reinstall  [n/Esc]", maxW, ascii)
@@ -271,6 +323,7 @@ func (m ReportModel) buildAppsApproveConfirm(apps []state.UnmanagedApp) (ReportM
 	n := len(targets)
 	needQuitN, openAnyN, outdatedN := 0, 0, 0
 	for i := range targets {
+		targets[i] = m.withVersions(targets[i])
 		open := m.isTargetOpen(targets[i].AppName, targets[i].Path)
 		targets[i].Open = open
 		if open {

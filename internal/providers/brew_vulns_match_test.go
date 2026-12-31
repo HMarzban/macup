@@ -17,7 +17,7 @@ func scanOne(t *testing.T, name, installed, target, stdout string) ([]state.Form
 		return runner.Result{ExitCode: 1, Stdout: stdout}
 	}}
 	out := []BrewOutdatedFormula{{Name: name, InstalledVersions: []string{installed}, CurrentVersion: target}}
-	got, _ := scanBrewFormulaVulns(t.Context(), stub, &BrewEnv{Bin: "/fake/brew"}, out, nil, "/", nil)
+	got, _, _ := scanBrewFormulaVulns(t.Context(), stub, &BrewEnv{Bin: "/fake/brew"}, out, nil, "/", nil)
 	return got, stub
 }
 
