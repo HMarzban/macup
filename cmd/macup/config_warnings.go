@@ -17,6 +17,7 @@ import (
 // disable_steps entries that name no step.
 func configWarnings(cfg *config.Config) []config.Warning {
 	all := slices.Clone(cfg.Warnings)
+	all = append(all, providers.CustomStepWarnings(cfg)...)
 	all = append(all, cfg.DisabledStepWarnings(providers.KnownStepIDs(cfg))...)
 	for i, w := range all {
 		all[i] = config.Warning{Setting: ui.SanitizeText(w.Setting, true), Problem: ui.SanitizeText(w.Problem, true), Env: w.Env}

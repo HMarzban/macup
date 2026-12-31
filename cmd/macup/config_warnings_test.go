@@ -103,3 +103,13 @@ func TestDoctorWarnsAboutSettingsWithNoEffect(t *testing.T) {
 		t.Fatalf("clean config: %v %q", clean.Status, clean.Detail)
 	}
 }
+
+func TestSkippedCustomStepsAreReported(t *testing.T) {
+	cfg := loadConfigFixture(t, "[[custom_steps]]\nid = \"mine\"\n")
+	got := configNotice(cfg)
+	check := configDoctorCheck(cfg)
+	wantAll(t, "doctor", check.Detail, `"mine"`, "update_cmd")
+	if got == "" || check.Status != state.StatusWarn {
+		t.Fatalf("notice=%q status=%v", got, check.Status)
+	}
+}
