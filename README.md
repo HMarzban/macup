@@ -91,7 +91,7 @@ macup fleet report lab-01 --json > lab-01.json
 cat lab-01.json lab-02.json | macup fleet summary --exit-code
 ```
 
-The summary applies the reviewing Mac's policy. Reports contain the alias, last check time, settings, counts, and review reasons. They omit the hostname, paths, and package names. No reports are uploaded. Missing, partial, stale, or future-dated checks, disabled or unconfirmed security checks, and policy violations require review. To confirm advisory coverage, keep `report_macos` and `check_security_advisories` enabled (without disabling `macos-updates` or `brew-upgrade`) before checking. Security counts include snoozed high or critical Homebrew formula fixes and actively exploited macOS issues. Counts cover cached findings only. Local settings and reports are editable and provide no device attestation.
+The summary applies the reviewing Mac's policy. Reports contain the alias, last check time, settings, counts, and review reasons. They omit the hostname, paths, and package names. No reports are uploaded. A check that did not complete is marked `security_check_incomplete`; a 6.4.0 reviewing Mac rejects such a report, so update that Mac first. Missing, partial, stale, or future-dated checks, disabled or unconfirmed security checks, and policy violations require review. To confirm advisory coverage, keep `report_macos` and `check_security_advisories` enabled (without disabling `macos-updates` or `brew-upgrade`) before checking. Security counts include snoozed high or critical Homebrew formula fixes and actively exploited macOS issues. Counts cover cached findings only. Local settings and reports are editable and provide no device attestation.
 
 Both fleet commands accept `--json` and `--exit-code`. With `--exit-code`, a review returns 10 and a pass returns 0. Invalid input returns 1 or 2. Summary accepts up to 10,000 uniquely labeled reports and 8 MiB total.
 
@@ -164,7 +164,9 @@ macup check --exit-code           # 0 = clean, 10 = updates available, 1 = error
 macup status --json               # stable JSON schema (schema_version: 2)
 ```
 
-A run exits `0` on success, `1` when a Homebrew, App Store or npm global update, a custom command or a `pre_run` hook failed, `2` for an unknown command or flag, and `130` when interrupted. Most other tool updates, such as gcloud, rustup, uv, pipx and gem, only warn when they fail and do not change the exit code.
+A run exits `0` on success, `1` when a Homebrew, App Store or npm global update, a custom command or a `pre_run` hook failed, `2` for an unknown command or a flag the command does not read, and `130` when interrupted. Most other tool updates, such as gcloud, rustup, uv, pipx and gem, only warn when they fail and do not change the exit code.
+
+Run `macup` as your own user: it refuses `sudo` and root, and asks for your password when a step needs it.
 
 Browse all CLI commands, flags, and TUI shortcuts in the [CLI Reference](https://hmarzban.github.io/macup/docs/#cli) and [TUI Guide](https://hmarzban.github.io/macup/docs/#tui).
 

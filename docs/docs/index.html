@@ -367,7 +367,7 @@ make install</code></pre>
             <div class="doc-strip-3__item">
               <span class="doc-strip__kicker">03 · UPDATE</span>
               <h3 class="doc-strip__title">Run in parallel</h3>
-              <p class="doc-strip__desc">Run <code>macup</code> to update everything at once and inspect results in the interactive report.</p>
+              <p class="doc-strip__desc">Run <code>macup</code> to update everything at once and inspect results in the interactive report. Run it as your own user; <code>sudo macup</code> is refused.</p>
             </div>
           </div>
 
@@ -833,6 +833,7 @@ macup fleet report lab-01 --json &gt; lab-01.json</code></pre>
               <p class="doc-p">
                 The reviewing Mac applies its own <a href="#team">team policy</a>. Security counts include snoozed findings.
                 Stale, incomplete, or missing checks and unconfirmed security coverage require review.
+                A security check that did not complete is marked <code>security_check_incomplete</code>; a 6.4.0 reviewing Mac rejects such a report.
                 To refresh older results, run <code>macup check</code> with <code>report_macos</code> and <code>check_security_advisories</code> enabled (and without disabling <code>macos-updates</code> or <code>brew-upgrade</code>).
                 With <code>--exit-code</code>, a pass returns 0 and a review returns 10.
               </p>
@@ -895,11 +896,11 @@ macup fleet report lab-01 --json &gt; lab-01.json</code></pre>
 
                   <tr data-cli-group="autopilot"><td><code>macup autopilot [mode|status|pause|resume|run-now|--explain]</code></td><td>Interactive Autopilot Control Plane, status card, or policy preview (<code>off</code>, <code>prefetch</code>, <code>smart-apply</code>)</td></tr>
                   <tr data-cli-group="autopilot"><td><code>macup rollback [--list|&lt;pkg&gt;|--last|--prune|--unquarantine]</code></td><td>Inspect or restore saved backups (<code>--last</code> asks first; <code>--force</code> if the app is running or has a later update)</td></tr>
-                  <tr data-cli-group="autopilot"><td><code>macup schedule [status|install|pause|resume|uninstall|run-now]</code></td><td>Manage the background LaunchAgent (<code>--mode</code>, <code>--every 6h</code>, <code>--at HH:MM</code>)</td></tr>
+                  <tr data-cli-group="autopilot"><td><code>macup schedule [status|install|pause|resume|uninstall|run-now]</code></td><td>Manage the background LaunchAgent (<code>--mode</code>, <code>--every 6h</code>, <code>--at HH:MM</code>). <code>run-now</code> starts a scan even if one ran recently; in <code>smart-apply</code> that pass can apply low-risk updates</td></tr>
                   <tr data-cli-group="autopilot"><td><code>macup daemon [--mode ...|--explain|--force]</code></td><td>Run one background pass or preview policy decisions with <code>--explain</code></td></tr>
 
                   <tr data-cli-group="hygiene"><td><code>macup fleet report &lt;alias&gt;</code> / <code>macup fleet summary</code></td><td>Evaluate <a href="#fleet">offline reports</a> against local policy (supports <code>--json</code> and <code>--exit-code</code>)</td></tr>
-                  <tr data-cli-group="hygiene"><td><code>macup audit [--deep]</code></td><td>Find unmanaged apps (<code>--deep</code> adds deprecated Brew, broken links, stale Dock icons, Rosetta apps &amp; Go tools, orphans, stale nvm)</td></tr>
+                  <tr data-cli-group="hygiene"><td><code>macup audit [--deep]</code></td><td>Find unmanaged apps (<code>--deep</code> adds deprecated Brew, broken links, stale Dock icons, Rosetta apps &amp; Go tools, orphans, stale nvm). Google Drive and browser web-app shortcuts are not listed</td></tr>
                   <tr data-cli-group="hygiene"><td><code>macup adopt [cask...] [--all|--force|--dry-run]</code></td><td>Move unmanaged <code>/Applications</code> apps under Homebrew Cask management (verifies Bundle ID &amp; target name; skips root-owned apps and disabled or <code>.pkg</code>-only casks)</td></tr>
                   <tr data-cli-group="hygiene"><td><code>macup pin / unpin [--list|--app|--go|--mas] &lt;pkg...&gt;</code></td><td>Pin or ignore formulae, casks, apps, Go tools, or App Store IDs (<code>--list</code> shows all rules)</td></tr>
                   <tr data-cli-group="hygiene"><td><code>macup diff [A] [B] [--since 7d]</code></td><td>See a combined changelog across past runs or a time window (<code>24h</code>, <code>7d</code>, <code>30d</code>)</td></tr>

@@ -23,7 +23,8 @@ Behaviour changes to check when upgrading:
 
 - Held, snoozed or quarantined formulae can now delay formulae that depend on them or that they depend on.
 - Unreadable versions, pre-releases and 0.x to 1.x moves wait for review; `smart-apply` holds more major upgrades.
-- A failed `pre_run` hook stops the run; failed Homebrew, App Store and npm global upgrades and custom commands exit `1` (most other tool updates, such as gcloud, rustup, uv, pipx and gem, only warn); unknown commands and flags exit `2`.
+- A failed `pre_run` hook stops the run; failed Homebrew, App Store and npm global upgrades and custom commands exit `1` (most other tool updates, such as gcloud, rustup, uv, pipx and gem, only warn); unknown commands and flags exit `2`, including a flag the command does not read; `sudo macup` and root are refused.
+- `schedule run-now` and `autopilot run-now` start a scan even when one ran recently.
 - Closed apps and container engines are not reopened; `macup://run` is removed.
 - Batch, major, migrate and rollback confirmations, and any change to an open app, need `y`; `macup rollback --last` asks at a terminal unless `--yes` is passed.
 - An unrecognized `schedule.mode` means `off`; an unrecognized environment switch keeps the configured value; one config key in two letter cases is an error.
@@ -97,15 +98,15 @@ First-run commands:
 
 - `macup` — Run full parallel update and open the 7-Tab Interactive Report (`--dry-run`, `-i` with live `/` filter, `--only` with step numbers/IDs/group aliases like `python`, `go`, `node`, `k8s`, `jvm`, `ruby`, `editors`, `--include-snoozed`, `--force` to bypass offline pre-flight, `--json`, `--md`, `--plain`, `--serial`).
 - `macup providers [--active] [--json|--md|--plain]` — List all 65 built-in and auto-detected providers plus `[[custom_steps]]` with status (`active`, `dormant`, `disabled`) and Autopilot tier (`safe`, `idle-only`, `interactive`).
-- `macup autopilot [mode|pause|resume|run-now|status]` — Autopilot Control Plane and guard status (`--explain`).
+- `macup autopilot [mode|pause|resume|run-now|status]` — Autopilot Control Plane and guard status (`--explain`). `run-now` starts a scan even when one ran recently; in `smart-apply` it can apply low-risk updates.
 - `macup rollback [--list|<pkg>|--last|--prune|--unquarantine <pkg>]` — Inspect or restore offline Homebrew Cellar and APFS CoW snapshots. `--last` restores the newest single snapshot and asks first at a terminal (`--yes` skips the question).
 - `macup status [--prompt|--greeting|--json]` — Cached status digest, prompt badge, startup greeting, or `schema_version: 2` JSON.
 - `macup settings [theme|brand|icons|density|width|font]` — Live-preview Preferences & Theme Studio (`cyberwarm`, `midnight`, `tokyo`, `gruvbox`, `catppuccin`, `mono`) with live LaunchAgent sync.
 - `macup check [--exit-code] [--force]` — Parallel check that installs nothing; it does not run `brew update`, and it says which tools it did not check (`--exit-code`: `0` clean, `10` updates available, `1` error or offline). Unknown commands and flags exit `2`.
 - `macup plan [--json|--plain]` — Rank cached updates by security urgency, review needs, and routine work with risk, impact, and rollback notes.
 - `macup menubar [--plain|--json|--dry-run]` — Opt-in foreground macOS menu bar item reading cached status every minute, or one-shot snapshot.
-- `macup fleet report <alias> [--json|--exit-code]` & `macup fleet summary [--json|--exit-code]` — Offline local policy evaluation and multi-Mac summary via stdin (`[team]` settings).
-- `macup audit [--deep]` — Depth-2 unmanaged `/Applications` & `~/Applications` audit with Bundle-ID-verified cask matching (`--deep` adds deprecated Brew packages, broken Caskroom/CLI links, stale Dock icons, Rosetta `x86_64` apps and Go tools with ARM64 hints, orphaned leaves, stale `nvm` versions).
+- `macup fleet report <alias> [--json|--exit-code]` & `macup fleet summary [--json|--exit-code]` — Offline local policy evaluation and multi-Mac summary via stdin (`[team]` settings). A security check that did not complete is reported as `security_check_incomplete`, which 6.4.0 reviewers reject.
+- `macup audit [--deep]` — Depth-2 unmanaged `/Applications` & `~/Applications` audit with Bundle-ID-verified cask matching (`--deep` adds deprecated Brew packages, broken Caskroom/CLI links, stale Dock icons, Rosetta `x86_64` apps and Go tools with ARM64 hints, orphaned leaves, stale `nvm` versions). Google Drive and browser web-app shortcuts are not listed.
 - `macup adopt [cask...]` — Adopt unmanaged `/Applications` & `~/Applications` apps into Homebrew Cask preserving `--appdir` (verifies exact target `.app` name and `CFBundleIdentifier` upfront; excludes root-owned, disabled, `.pkg`-only, mismatched-identity, and target-renamed duplicate-creating casks; Tab 6 shows per-app outcomes and offers verified quit & reopen for open apps).
 - `macup report [N] [--tab <tab>]` — Re-open the 7-tab report for run `#N` (default latest), optionally opening a specific tab (`overview`, `changes`, `attention`, `steps`, `logs`, `apps`, `history`), with global `x` / clickable `x run` (`x update` on dry-runs) to launch a fresh live update, check, or Step Picker directly from the report.
 - `macup notify [status|setup|--test]` & `macup open [macup://route]` — Manage or test the `macup.app` notification helper (`AppIcon.icns`) and open `macup://` deeplinks directly in your terminal.
@@ -117,7 +118,7 @@ First-run commands:
 
 ## Security & Privacy Guarantees
 
-- Zero CLI telemetry and zero stored credentials; admin elevation uses `/usr/bin/sudo` (with opt-in atomic `0444` Touch ID `sudo_local` on macOS 14+).
+- Zero CLI telemetry and zero stored credentials; macup itself refuses to run as root; admin elevation uses `/usr/bin/sudo` (with opt-in atomic `0444` Touch ID `sudo_local` on macOS 14+).
 - Runs system binaries by absolute path, ignores relative `PATH` entries, passes `--` before package/path arguments, runs built-in providers/snapshots/retries in a per-user `0700` working directory (`[[custom_steps]]` preserve caller folder or accept `dir`), stores local files `0700`/`0600` with symlink protection and file locks, verifies root ownership for opt-in `macports`, blocks local/private/cloud-metadata redirects on external HTTPS/webhooks, strips untrusted terminal escape codes, and escapes Markdown output.
 - Redacts tokens, passwords, and API keys before truncating logs, TUI status lines, and webhooks.
 - Runtime paths: `~/.config/macup/config.toml`, `~/.local/share/macup/`, `~/Library/Logs/macup/`, opt-in `~/Library/LaunchAgents/dev.macup.agent.plist`, and `~/Library/Application Support/macup/macup.app` (ad-hoc signed notification helper with `AppIcon.icns` and `macup://` click deeplinks).
