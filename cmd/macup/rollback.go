@@ -297,6 +297,14 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 		return 1
 	}
 	if fl.dryRun {
+		prefix := ""
+		if brew != nil {
+			prefix = brew.Prefix
+		}
+		if err := automate.RollbackRefusal(prefix, target, force); err != nil {
+			fmt.Fprintf(os.Stderr, "macup rollback %s: %s\n", display(target.Name), display(err.Error()))
+			return 1
+		}
 		if fl.jsonOut {
 			return printJSON(map[string]any{"dry_run": true, "snapshot": target})
 		}

@@ -146,8 +146,8 @@ func RollbackFormula(ctx context.Context, r runner.Runner, store *state.Store, b
 		return fmt.Errorf("prior keg %s no longer exists in Cellar (`brew cleanup` or a later `brew upgrade` removes old versions)", oldKeg)
 	}
 	// Refuse before touching anything: `brew link` would select the newer keg.
-	if current := DetectCurrentFormulaVersion(brewPrefix, token); rec.NewVer != "" && current != "" && current != rec.OldVer && current != rec.NewVer {
-		return fmt.Errorf("%s is now at %s, not the %s this snapshot covers; nothing was changed", rec.Name, current, rec.NewVer)
+	if err := formulaMovedOn(brewPrefix, token, rec); err != nil {
+		return err
 	}
 	fail := func(cause error) error {
 		rec.Status, rec.Error = "failed", cause.Error()
