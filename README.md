@@ -142,9 +142,10 @@ A check lists some tools as "not checked": macup only detects them and updates t
 
 ```zsh
 # Pick specific lanes, inspect active providers, or run selected steps / group aliases
+# (--only names must match a tool found on this Mac; `macup list` shows them)
 macup -i
 macup providers --active
-macup --only brew,python,go
+macup --only brew,apps
 
 # Configure scheduled Autopilot and inspect why packages are applied or held
 macup autopilot
