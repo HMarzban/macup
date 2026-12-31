@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/HMarzban/macup/internal/state"
@@ -88,13 +89,6 @@ _macup() {
     '--only[Run only matching steps]:steps:_macup_only_steps' \
     '--list[List active steps and exit]' \
     '--last[Open/print Nth newest run]::run number:' \
-    '--since[Time window for macup diff (e.g. 7d, 2w, 24h)]:duration:(24h 3d 7d 14d 30d)' \
-    '--deep[Deep hygiene audit: deprecated brew, Rosetta apps & Go tools, Intel Brew, orphaned leaves]' \
-    '--prompt[Compact prompt badge for shell prompt (macup status --prompt)]' \
-    '--greeting[Single-line login greeting (macup status --greeting)]' \
-    '--explain[Explain Autopilot risk tiers & policy verdicts without executing]' \
-    '--prune[Prune expired rollback snapshots]' \
-    '--unquarantine[Clear 3-strike quarantine for a package]:package:' \
     '--full[Static full Bento report]' \
     '--md[Output GitHub-flavored Markdown]' \
     '--json[Output structured JSON]' \
@@ -106,12 +100,8 @@ _macup() {
     '--plain[Pure 7-bit ASCII, no color, no TUI]' \
     '--icons[Icon tier override]:mode:(auto nerd unicode ascii)' \
     '--serial[Disable DAG parallelism]' \
-    '--enable[Enable Touch ID in /etc/pam.d/sudo_local]' \
-    '--disable[Disable Touch ID in /etc/pam.d/sudo_local]' \
-    '--all[Adopt all adoptable unmanaged apps]' \
     '--force[Force upgrade, bypass offline pre-flight, or bypass daemon guards]' \
     '--include-snoozed[Bypass active rules.json snoozes for this run]' \
-    '--exit-code[For check or fleet: exit 10 for pending updates or policy review, 0 if clean]' \
     '--version[Print version and exit]' \
     '(-h --help)'{-h,--help}'[Show help]' \
     '1:command:->cmd' \
@@ -282,7 +272,7 @@ _macup() {
           _arguments '1::deeplink:(` + completionDeepLinks + `)'
           ;;
         check)
-          _arguments '--exit-code[Exit 10 if updates pending, 0 if clean]' '--include-snoozed[Bypass active snoozes]' '--force[Bypass offline pre-flight check]' '--only[Steps or groups]:steps:_macup_only_steps' '--stay[Keep interactive report open]' '--no-stay[Auto-exit to static Bento card]' '--serial[Disable DAG parallelism]' '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
+          _arguments '--exit-code[For check or fleet: exit 10 for pending updates or policy review, 0 if clean]' '--include-snoozed[Bypass active snoozes]' '--force[Bypass offline pre-flight check]' '--only[Steps or groups]:steps:_macup_only_steps' '--stay[Keep interactive report open]' '--no-stay[Auto-exit to static Bento card]' '--serial[Disable DAG parallelism]' '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
           ;;
         pin|unpin)
           _arguments '--list[Show all pinned/ignored items & active snoozes]' '--app[Unmanaged app name]:app:' '--go[Go tool binary]:tool:' '--mas[Mac App Store numeric ID]:id:' '--json[JSON]' '--plain[ASCII]'
@@ -299,7 +289,11 @@ else
 fi
 `
 
-const bashCompletionScript = `# Native Bash completion for macup v6.0+
+// bashRunFlags are the flags a bare macup accepts, taken from the list the
+// parser checks. The last five show something else instead of starting a run.
+var bashRunFlags = strings.Join(slices.Concat(runFlags, []string{"--list", "--last", "--version", "-h", "--help"}), " ")
+
+var bashCompletionScript = `# Native Bash completion for macup v6.0+
 # Generated via: macup completion bash
 
 _macup_complete() {
@@ -311,14 +305,23 @@ _macup_complete() {
 
   local commands="run init plan menubar fleet settings icons report status autopilot rollback schedule daemon check audit adopt pin unpin diff doctor snapshot providers history last list config touchid notify open completion"
   local global_flags="-n --dry-run -i --interactive --only --list --last --since --tab --test --icons --deep --prompt --greeting --explain --prune --unquarantine --include-snoozed --exit-code --full --md --json --compact --full-card --stay --no-stay -v --verbose --plain --serial --enable --disable --all --force --version -h --help"
+  local run_flags="` + bashRunFlags + `"
 
   if [[ $COMP_CWORD -eq 1 ]]; then
     if [[ "$cur" == -* ]]; then
-      COMPREPLY=( $(compgen -W "$global_flags" -- "$cur") )
+      COMPREPLY=( $(compgen -W "$run_flags" -- "$cur") )
     else
       COMPREPLY=( $(compgen -W "$commands" -- "$cur") )
     fi
     return 0
+  fi
+
+  # Flags may come before the command.
+  if [[ "$cmd" == -* ]]; then
+    local word
+    for word in "${COMP_WORDS[@]:2:COMP_CWORD-2}"; do
+      [[ " $commands " == *" $word "* ]] && cmd="$word" && break
+    done
   fi
 
   case "$prev" in
@@ -356,6 +359,9 @@ _macup_complete() {
   esac
 
   case "$cmd" in
+    run|-*)
+      COMPREPLY=( $(compgen -W "$run_flags" -- "$cur") )
+      ;;
     icons)
       COMPREPLY=( $(compgen -W "status preview setup --mode --json --md --plain --icons" -- "$cur") )
       ;;
@@ -523,13 +529,13 @@ complete $general -s i -l interactive -d "Open native Step Picker"
 complete $general -l only -d "Run only matching steps or groups" -xa "(string join \n brew python node go jvm ruby rust k8s editors shell docker apps macos clean; macup --list --plain 2>/dev/null | awk '{print \$2}')"
 complete $general -l list -d "List active steps or rollback snapshots"
 complete $general -l last -d "Open or print Nth newest run (or roll back latest snapshot)"
-complete $general -l since -d "Time window for diff" -xa "24h 3d 7d 14d 30d"
-complete $general -l deep -d "Deep hygiene audit (deprecated brew, Rosetta apps & Go tools, orphans)"
-complete $general -l prompt -d "Compact shell prompt badge"
-complete $general -l greeting -d "Single-line login greeting for status"
-complete $general -l explain -d "Explain Autopilot risk & policy verdicts without applying"
-complete $general -l prune -d "Delete expired rollback snapshots"
-complete $general -l unquarantine -d "Clear 3-strike quarantine for a package"
+complete -c macup -n "__fish_seen_subcommand_from diff" -l since -d "Time window for diff" -xa "24h 3d 7d 14d 30d"
+complete -c macup -n "__fish_seen_subcommand_from audit" -l deep -d "Deep hygiene audit (deprecated brew, Rosetta apps & Go tools, orphans)"
+complete -c macup -n "__fish_seen_subcommand_from status" -l prompt -d "Compact shell prompt badge"
+complete -c macup -n "__fish_seen_subcommand_from status" -l greeting -d "Single-line login greeting for status"
+complete -c macup -n "__fish_seen_subcommand_from autopilot daemon" -l explain -d "Explain Autopilot risk & policy verdicts without applying"
+complete -c macup -n "__fish_seen_subcommand_from rollback" -l prune -d "Delete expired rollback snapshots"
+complete -c macup -n "__fish_seen_subcommand_from rollback" -l unquarantine -d "Clear 3-strike quarantine for a package"
 complete $general -l full -d "Static full Bento report"
 complete $general -l compact -d "Force compact Hero+KPI card"
 complete $general -l full-card -d "Force full Bento card"
@@ -541,9 +547,9 @@ complete -c macup -l plain -d "Pure 7-bit ASCII, no color"
 complete -c macup -l icons -d "Icon tier override" -xa "auto nerd unicode ascii"
 complete -c macup -s v -l verbose -d "Stream raw command output"
 complete $general -l serial -d "Disable DAG parallelism"
-complete $general -l enable -d "Enable Touch ID in /etc/pam.d/sudo_local"
-complete $general -l disable -d "Disable Touch ID in /etc/pam.d/sudo_local"
-complete $general -l all -d "Adopt all adoptable apps"
+complete -c macup -n "__fish_seen_subcommand_from touchid" -l enable -d "Enable Touch ID in /etc/pam.d/sudo_local"
+complete -c macup -n "__fish_seen_subcommand_from touchid" -l disable -d "Disable Touch ID in /etc/pam.d/sudo_local"
+complete -c macup -n "__fish_seen_subcommand_from adopt" -l all -d "Adopt all adoptable apps"
 complete $general -l force -d "Force upgrade, bypass offline pre-flight, or bypass daemon guards"
 complete $general -l include-snoozed -d "Bypass active rules.json snoozes for this run"
 complete -c macup -n "__fish_seen_subcommand_from check fleet" -l exit-code -d "For check or fleet, exit 10 for pending items or policy review"
