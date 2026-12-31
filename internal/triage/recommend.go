@@ -184,7 +184,7 @@ func chooseRecPriority(it Item, sig recSignals, risk string) string {
 	switch {
 	case it.HasKEV || it.HasHighCVE && it.Kind == KindFormula:
 		return "security"
-	case risk == "high" || risk == "medium" || sig.running || it.Restart || it.DependentsCount > 0 ||
+	case risk != "low" || sig.running || it.Restart || it.DependentsCount > 0 ||
 		sig.has(state.TagHeldDependency) || it.Policy == state.PolicyManualOnly || it.AdvisoryOnly || it.Kind == KindDeprecated:
 		return "review"
 	default:
