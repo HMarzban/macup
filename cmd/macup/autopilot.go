@@ -84,7 +84,7 @@ func cmdAutopilot(ctx context.Context, cfg *config.Config, store *state.Store, r
 			if fl.jsonOut {
 				return printJSON(map[string]any{"triggered": true})
 			}
-			fmt.Println(" Triggered immediate Autopilot pass in background")
+			fmt.Println(" " + triggeredMessage(cfg))
 			return 0
 
 		case "status", "show":
@@ -197,7 +197,7 @@ func buildAutopilotActions(ctx context.Context, cfg *config.Config, store *state
 			if err := runAgentNow(kctx, cfg, store, r); err != nil {
 				return "", err
 			}
-			return "Triggered background Autopilot pass", nil
+			return triggeredMessage(cfg), nil
 		},
 		FlushCandidates: func() []ui.CachedUpgradeTarget { return collectCachedTargetsFromStore(store, brew) },
 		StartFlushTask:  startAutopilotFlushTask(ctx, cfg, store, r, brew, sudoMgr, themeOpt...),
@@ -268,4 +268,13 @@ func renderExplainPolicyCard(decisions []automate.PolicyDecision, cfg *config.Co
 	summary := fmt.Sprintf("mode:%s  ·  %d auto-apply  ·  %d stage-for-quit  ·  %d defer/skip  ·  read-only dry-run", mode, autoN, stageN, deferN)
 	lines = append(lines, theme.Subtle.Render(ui.SanitizeText(summary, ascii)))
 	return ui.RenderTitledCard(ui.IconPrefix(ic.Autopilot, "macup autopilot --explain"), fmt.Sprintf("%d packages", len(decisions)), lines, w, 0, theme.BorderFocus, theme.BorderFocusC, theme)
+}
+
+// triggeredMessage says what a requested pass may do, since in smart-apply it
+// updates without asking again.
+func triggeredMessage(cfg *config.Config) string {
+	if cfg.Team.EffectiveMode(cfg.Schedule.Mode) == "smart-apply" {
+		return "Triggered a background Autopilot pass; it may apply low-risk updates now"
+	}
+	return "Triggered background Autopilot pass"
 }

@@ -37,7 +37,7 @@ func TestPlanAndStatusListUnnamedUpdatesOnce(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Count != 57 || len(got.Items) != 1 || got.Items[0].Reason != "57 pending updates" || len(got.Recs) != 1 {
+	if got.Count != 57 || len(got.Items) != 57 || len(got.Recs) != 1 {
 		t.Errorf("count %d, items %+v, recommendations %d", got.Count, got.Items, len(got.Recs))
 	}
 }

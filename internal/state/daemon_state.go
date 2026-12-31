@@ -222,6 +222,7 @@ func (s *Store) SaveTickState(tick *DaemonState) error {
 		next.LastGreetingAt, next.LastGreetingHash = current.LastGreetingAt, current.LastGreetingHash
 		next.PreferredTerminal = current.PreferredTerminal
 		next.CustomStepLastRun = current.CustomStepLastRun
+		next.ScanRequestedAt = current.ScanRequestedAt
 		*current = next
 	})
 }

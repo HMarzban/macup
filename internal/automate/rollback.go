@@ -315,6 +315,19 @@ func checkCaskCopy(ctx context.Context, path, bundleID string) error {
 	return nil
 }
 
+// RunningRefusal is why a cask cannot be restored while its app is open. The
+// preview and the restore both ask it.
+func RunningRefusal(ctx context.Context, r runner.Runner, rec *state.RollbackRecord, force bool) error {
+	if force || r == nil || rec.Kind != "cask" {
+		return nil
+	}
+	running, err := checkCaskRunning(ctx, r, rec.AppName)
+	if running {
+		return fmt.Errorf("%s is currently running; quit it before rolling back", rec.AppName)
+	}
+	return err
+}
+
 // RollbackCask atomically restores a pure-.app bundle and its Caskroom metadata from an APFS
 // CoW backup, refusing if the app is currently running (unless forceIfRunning is true), and
 // refreshes LaunchServices via `lsregister -f`.
@@ -336,16 +349,7 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 		return fmt.Errorf("CoW backup missing or invalid: %s", backupApp)
 	}
 
-	checkClosed := func() error {
-		if forceIfRunning || r == nil {
-			return nil
-		}
-		running, err := checkCaskRunning(ctx, r, rec.AppName)
-		if running {
-			return fmt.Errorf("%s is currently running; quit it before rolling back", rec.AppName)
-		}
-		return err
-	}
+	checkClosed := func() error { return RunningRefusal(ctx, r, rec, forceIfRunning) }
 	if err := checkClosed(); err != nil {
 		return err
 	}

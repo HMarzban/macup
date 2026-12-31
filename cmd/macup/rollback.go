@@ -301,7 +301,11 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 		if brew != nil {
 			prefix = brew.Prefix
 		}
-		if err := automate.RollbackRefusal(prefix, target, force); err != nil {
+		err := automate.RollbackRefusal(prefix, target, force)
+		if err == nil {
+			err = automate.RunningRefusal(ctx, realRunner(r), target, force)
+		}
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "macup rollback %s: %s\n", display(target.Name), display(err.Error()))
 			return 1
 		}

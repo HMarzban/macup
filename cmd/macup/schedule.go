@@ -155,7 +155,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 			fmt.Fprintf(os.Stderr, "macup schedule run-now: %v (tip: run 'macup daemon --force' directly)\n", err)
 			return 1
 		}
-		fmt.Printf("%s Triggered LaunchAgent %s in background.\n", okMark, automate.AgentLabel)
+		fmt.Printf("%s %s (LaunchAgent %s).\n", okMark, triggeredMessage(cfg), automate.AgentLabel)
 		return 0
 
 	default:
