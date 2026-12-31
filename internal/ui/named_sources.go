@@ -15,7 +15,8 @@ func otherParts(proj *triage.Projection) []string {
 	var names []string
 	count := map[string]int{}
 	for _, it := range proj.Items {
-		if it.Disposition != triage.DispActionable || it.Kind != triage.KindOther {
+		// A failed update is listed on its own and is not in the total.
+		if it.Disposition != triage.DispActionable || it.Kind != triage.KindOther || it.Failed {
 			continue
 		}
 		name := it.StepName
