@@ -666,7 +666,7 @@ func TestDeferredBatchCachedAndCmdAdoptParity(t *testing.T) {
 	cfg.StateDir = storeDir
 	var adopted, skipped, failed int
 	_, out := captureStdout(t, func() int {
-		adopted, skipped, failed = runAdoptTargets(context.Background(), cfg, store, mr, &providers.BrewEnv{Bin: "/opt/homebrew/bin/brew"}, []state.UnmanagedApp{
+		adopted, skipped, _, failed = runAdoptTargets(context.Background(), cfg, store, mr, &providers.BrewEnv{Bin: "/opt/homebrew/bin/brew"}, []state.UnmanagedApp{
 			{Name: "GoodApp", HomebrewCask: "good-app"},
 			{Name: "MidOpen", HomebrewCask: "mid-open"},
 			{Name: "DeadApp", HomebrewCask: "dead-app"},

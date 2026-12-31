@@ -75,7 +75,7 @@ func cmdPlan(cfg *config.Config, store *state.Store, fl cliFlags) int {
 			fmt.Println("Check time is stale or in the future. Run macup check to refresh.")
 		}
 	}
-	if proj.Incomplete {
+	if proj.Incomplete && !triage.OnlyUnconfirmed(proj.Sources) {
 		fmt.Println("Partial results. Run macup check for a full plan.")
 	}
 	for _, note := range proj.CoverageNotes() {

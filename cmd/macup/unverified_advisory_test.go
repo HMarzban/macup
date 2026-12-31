@@ -60,6 +60,11 @@ func TestPinnedUnverifiedAdvisoryNeverReadsUpToDate(t *testing.T) {
 		if code != 0 || !strings.Contains(out, "openssl@3") || strings.Contains(out, "Up to date") {
 			t.Errorf("%s: code %d\n%s", name, code, out)
 		}
+		// Another check would answer the same, so none is suggested.
+		if strings.Contains(out, "Run macup check") || strings.Contains(out, "Run `macup check`") ||
+			strings.Contains(out, "with macup check.") {
+			t.Errorf("%s suggests a check that cannot help:\n%s", name, out)
+		}
 		if strings.Contains(out, "did not finish") || strings.Contains(out, "check failed") {
 			t.Errorf("%s calls a lookup that answered a failure:\n%s", name, out)
 		}

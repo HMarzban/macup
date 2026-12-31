@@ -35,6 +35,11 @@ type statusSnapshot struct {
 	agentWarning string
 }
 
+// checkWouldHelp reports whether to suggest running a check.
+func (s statusSnapshot) checkWouldHelp() bool {
+	return s.ageReason != "" || !triage.OnlyUnconfirmed(s.proj.Sources)
+}
+
 func buildStatusSnapshot(cfg *config.Config, p *state.PendingStatus, proj *triage.Projection, ds *state.DaemonState, mode string, now time.Time) statusSnapshot {
 	ageReason := cfg.Team.CheckAgeReason(p.CheckedAt, now)
 	refresh := proj.Incomplete || ageReason != ""
@@ -226,8 +231,10 @@ func printStatusJSON(s *statusSnapshot, plain bool) int {
 		headline = fmt.Sprintf("%d %s available (%d cached)", ready, updWord, cached)
 	case ready > 0:
 		headline = fmt.Sprintf("%d %s available", ready, updWord)
-	case s.proj.Incomplete:
+	case s.proj.Incomplete && s.checkWouldHelp():
 		headline = "Partial results. Run macup check."
+	case s.proj.Incomplete:
+		headline = "Partial results"
 	case s.refresh:
 		headline = "Run macup check to refresh."
 	case len(s.p.AutoAppliedRecent) > 0:
@@ -326,7 +333,7 @@ func printStatusMarkdown(s *statusSnapshot) int {
 	if !s.p.CheckedAt.IsZero() {
 		fmt.Printf("- **Checked:** %s (%s ago, mode `%s`)\n", s.p.CheckedAt.Format("2006-01-02 15:04"), ui.HumanAge(s.now.Sub(s.p.CheckedAt)), s.mode)
 	}
-	if s.refresh {
+	if s.refresh && s.checkWouldHelp() {
 		fmt.Println("- Results need a refresh. Run `macup check`.")
 	}
 	if s.agentWarning != "" {

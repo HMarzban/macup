@@ -38,6 +38,7 @@ type AdoptResult struct {
 	InstalledVersion string
 	CaskVersion      string
 	KeptInstalled    bool // the app was left as it was: neither linked nor replaced
+	HeldOlder        bool // kept because it updates itself and is older than the cask
 	ManualClose      bool
 	RolledBack       bool
 	Reason           string
@@ -250,6 +251,7 @@ func (tm *TxManager) AdoptCask(ctx context.Context, req AdoptReq) AdoptResult {
 			return AdoptResult{
 				Status:           "failed",
 				KeptInstalled:    true,
+				HeldOlder:        true,
 				VersionMismatch:  req.SmartVersionMismatchRetry,
 				InstalledVersion: v.installed(),
 				CaskVersion:      v.cask,

@@ -98,3 +98,33 @@ func TestUnconfirmedFixIsNotCalledAFailedCheck(t *testing.T) {
 		t.Fatalf("notes = %q", notes)
 	}
 }
+
+// With only unconfirmed fixes the lookup did run: its coverage and time are
+// current, and running another check cannot change the answer.
+func TestUnconfirmedLookupRefreshesCoverageAndTime(t *testing.T) {
+	t.Parallel()
+	before := unverifiedScan("curl", true, mergeT0)
+	before.Sources[state.SourceHomebrewSecurity] = state.SourceStatus{
+		State: state.SourceOK, CheckedAt: mergeT0, Skipped: 1, Uncovered: []string{"sqlite"}}
+	prev := Merge(nil, before, MergeOpts{Now: mergeT0})
+	got := Merge(prev, unverifiedScan("openssl@3", true, mergeT1), MergeOpts{Now: mergeT1})
+	s := got.Sources[state.SourceHomebrewSecurity]
+	if s.State != state.SourceFailed || !got.Incomplete {
+		t.Fatalf("must stay a failed lookup: %+v", s)
+	}
+	if s.Skipped != 0 || len(s.Uncovered) != 0 || !s.CheckedAt.Equal(mergeT1) {
+		t.Fatalf("coverage and time are stale: %+v", s)
+	}
+	if !OnlyUnconfirmed(got.Sources) {
+		t.Fatalf("another check cannot confirm the fix: %+v", got.Sources)
+	}
+	other := Merge(got, unverifiedScan("openssl@3", false, mergeT1), MergeOpts{Now: mergeT1})
+	if OnlyUnconfirmed(other.Sources) {
+		t.Fatalf("a failed lookup is worth running again: %+v", other.Sources)
+	}
+	// An interrupted pass fails the sources that had completed.
+	MarkScanAborted(got, "run was interrupted")
+	if OnlyUnconfirmed(got.Sources) {
+		t.Fatalf("interrupted results need a check: %+v", got.Sources)
+	}
+}

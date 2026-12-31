@@ -423,17 +423,18 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, store *state.Store, r run
 		releaseLock = nextRelease
 	}
 
-	_, skipped, failed := runAdoptTargets(ctx, cfg, store, r, brew, adoptable, wantForce, sudo.manager, theme)
+	_, skipped, held, failed := runAdoptTargets(ctx, cfg, store, r, brew, adoptable, wantForce, sudo.manager, theme)
 	if skipped > 0 {
 		fmt.Printf("\n %s\n", theme.Dim.Render(fmt.Sprintf("%d skipped because the app is currently open; quit and re-run 'macup adopt <cask>'.", skipped)))
 	}
-	if failed > 0 {
+	// Under --all, leaving an older self-updating app alone is the expected result.
+	if failed > 0 || (held > 0 && !wantAll) {
 		return 1
 	}
 	return 0
 }
 
-func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, brew *providers.BrewEnv, adoptable []state.UnmanagedApp, wantForce bool, sudoMgr *runner.SudoManager, theme ui.Theme) (adopted, skipped, failed int) {
+func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, brew *providers.BrewEnv, adoptable []state.UnmanagedApp, wantForce bool, sudoMgr *runner.SudoManager, theme ui.Theme) (adopted, skipped, held, failed int) {
 	ascii := theme.IsASCII()
 	neutralDir, cleanupNeutralDir := runner.PrepareNeutralWorkDir(stateDirOf(cfg))
 	defer cleanupNeutralDir()
@@ -494,7 +495,11 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 			fmt.Println(warnSty.Render(warnGlyph + " skipped (running)"))
 			continue
 		}
-		failed++
+		if res.HeldOlder {
+			held++
+		} else {
+			failed++
+		}
 		scrubbed := runner.RedactSecrets(lastRawOut)
 		sep := "— "
 		if ascii {
@@ -518,7 +523,7 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 	if adopted > 0 && store != nil {
 		_ = store.InvalidatePlan()
 	}
-	return adopted, skipped, failed
+	return adopted, skipped, held, failed
 }
 
 func runAdoptBrew(ctx context.Context, r runner.Runner, brewBin, neutralDir string, timeout time.Duration, cfg *config.Config, sudoMgr *runner.SudoManager, args, extraEnv []string) runner.Result {

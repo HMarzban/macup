@@ -75,14 +75,31 @@ func TestAdoptHoldsBackAnOlderSelfUpdatingApp(t *testing.T) {
 
 	said := map[string]string{}
 	_, said["run"] = captureStdout(t, func() int {
-		if _, _, failed := runAdoptTargets(context.Background(), cfg, store, r, brew, found, false, nil, ui.NewTheme(ui.ModeASCII)); failed != 1 {
-			t.Errorf("failed = %d, want 1", failed)
+		if _, _, held, failed := runAdoptTargets(context.Background(), cfg, store, r, brew, found, false, nil, ui.NewTheme(ui.ModeASCII)); held != 1 || failed != 0 {
+			t.Errorf("held = %d, failed = %d, want 1 and 0", held, failed)
 		}
 		return 0
 	})
 	_, said["dry run"] = captureStdout(t, func() int {
 		return cmdAdopt(context.Background(), cfg, store, r, brew, cliFlags{subcmd: "adopt", subArgs: []string{"zz-demo"}, dryRun: true, plain: true})
 	})
+	prevSudo := newAdoptSudoFn
+	newAdoptSudoFn = func(*config.Config, bool) adoptSudoHooks {
+		return adoptSudoHooks{valid: func() bool { return true }, isTTY: func() bool { return false }, stop: func() {}}
+	}
+	t.Cleanup(func() { newAdoptSudoFn = prevSudo })
+	// Leaving it alone is what --all should do, so that is not a failed command.
+	for _, tc := range []struct {
+		args []string
+		rc   int
+	}{{[]string{"zz-demo"}, 1}, {[]string{"--all"}, 0}} {
+		rc, out := captureStdout(t, func() int {
+			return cmdAdopt(context.Background(), cfg, store, r, brew, cliFlags{subcmd: "adopt", subArgs: tc.args, plain: true})
+		})
+		if rc != tc.rc || !strings.Contains(out, "macup adopt zz-demo --force") {
+			t.Errorf("%v: rc = %d, want %d:\n%s", tc.args, rc, tc.rc, out)
+		}
+	}
 	for name, out := range said {
 		for _, want := range []string{"0.15.3", "0.29.0", "macup adopt zz-demo --force"} {
 			if !strings.Contains(out, want) {

@@ -15,6 +15,7 @@ import (
 	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 )
 
 //go:embed menubar.js
@@ -66,7 +67,7 @@ func menuStatus(cfg *config.Config, store *state.Store, now time.Time) (menuSnap
 	}
 	if !p.CheckedAt.IsZero() {
 		view.Checked = p.CheckedAt.Local().Format("Jan 2, 2006 15:04")
-		if refresh {
+		if refresh && (cfg.Team.CheckAgeReason(p.CheckedAt, now) != "" || !triage.OnlyUnconfirmed(proj.Sources)) {
 			view.Checked += " (refresh needed)"
 		}
 	}

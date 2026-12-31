@@ -33,6 +33,22 @@ func (p *Projection) SecurityUnverified() bool {
 		p.Sources[state.SourceMacOSSecurity].State == state.SourceFailed
 }
 
+// OnlyUnconfirmed reports that the one thing missing is a fix the CVE lookup
+// answered for but could not confirm, so another check would say the same.
+func OnlyUnconfirmed(sources map[string]state.SourceStatus) bool {
+	unconfirmed := false
+	for name, s := range sources {
+		switch {
+		case s.State != state.SourceFailed:
+		case name == state.SourceHomebrewSecurity && len(s.Unconfirmed) > 0:
+			unconfirmed = true
+		default:
+			return false
+		}
+	}
+	return unconfirmed
+}
+
 // FailedSourceNote is one line about a source that did not complete. A list
 // that is only incomplete, or a lookup whose only gap is an unconfirmed fix, is
 // not called a failed check.

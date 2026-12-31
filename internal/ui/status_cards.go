@@ -179,7 +179,7 @@ func RenderStatusCard(in StatusCardInput, theme Theme, w int) string {
 	}
 
 	refresh := in.Refresh || proj.Incomplete
-	if refresh {
+	if refresh && (proj.Stale || !triage.OnlyUnconfirmed(proj.Sources)) {
 		lines = append(lines, theme.Yellow.Render("Refresh results with macup check."))
 	}
 	snoozedN := len(proj.Snoozed())
