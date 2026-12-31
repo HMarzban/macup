@@ -478,7 +478,7 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			}
 		}
 		if cs.mayReplace {
-			for _, l := range wrapText("If Homebrew's version is newer, this will replace the app.", iw, ascii) {
+			for _, l := range wrapText("If Homebrew's version is newer, linking may replace the app, unless Homebrew marks it as self-updating.", iw, ascii) {
 				body = append(body, theme.Yellow.Render(l))
 			}
 		}
