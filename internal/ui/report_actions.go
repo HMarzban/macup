@@ -743,6 +743,7 @@ func (m *ReportModel) reconcileTaskOutcome(req TaskRequest, out *TaskOutcome) te
 		if m.reconcileAdoptOutcome(out, targetRec, isViewed, cancelled) {
 			persistTarget = true
 		}
+		m.dropReplacedVersions(req)
 
 	case TaskUnpin:
 		if out.Err == nil && len(out.Unpinned) > 0 && targetRec != nil {

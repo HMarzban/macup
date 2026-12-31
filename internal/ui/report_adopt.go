@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -129,6 +130,23 @@ func (m *ReportModel) markCaskAdopted(cask string) {
 	}
 	markCaskAdoptedOnRecord(m.rec, cask)
 	m.recomputeUnresolved()
+}
+
+// dropReplacedVersions overwrites the scanned version of apps this request had
+// Homebrew install over, so their rows do not show the old one until a rescan.
+func (m *ReportModel) dropReplacedVersions(req TaskRequest) {
+	apps := slices.Clone(m.appsList) // the scan's slice may be a shared cache
+	for _, t := range req.Targets {
+		if !(req.Force || t.Outdated) || !m.appsAdopted[t.Cask] {
+			continue
+		}
+		for i := range apps {
+			if apps[i].HomebrewCask == t.Cask {
+				apps[i].Version = "updated"
+			}
+		}
+	}
+	m.appsList = apps
 }
 
 func (m *ReportModel) applyAdoptOutcome(o AdoptOutcome, keepSelectedOpen, markRunningFallback bool) AdoptOutcome {
