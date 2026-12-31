@@ -98,8 +98,32 @@ func mentionsName(msg, name string) bool {
 	}
 }
 
-// clearFailedPackageOnRecord drops a failure once the package was upgraded.
+// dropUpgradeCommands removes the suggestions to upgrade a package that has
+// since been upgraded. A command that names other packages too stays.
+func dropUpgradeCommands(fixes []string, kind string, matches func(string) bool) []string {
+	return slices.DeleteFunc(slices.Clone(fixes), func(fix string) bool {
+		i := strings.LastIndex(fix, "brew upgrade ")
+		if i < 0 {
+			return false
+		}
+		var names []string
+		sameKind := false
+		for _, arg := range strings.Fields(fix[i+len("brew upgrade "):]) {
+			switch {
+			case arg == "--"+kind:
+				sameKind = true
+			case !strings.HasPrefix(arg, "-"):
+				names = append(names, arg)
+			}
+		}
+		return sameKind && len(names) == 1 && matches(names[0])
+	})
+}
+
+// clearFailedPackageOnRecord drops a failure, and the commands to upgrade the
+// package, once it was upgraded.
 func clearFailedPackageOnRecord(rec *state.RunRecord, step *state.StepRecord, matches func(string) bool, kind string) {
+	step.FixHints = dropUpgradeCommands(step.FixHints, kind, matches)
 	step.FailedPackages = slices.DeleteFunc(slices.Clone(step.FailedPackages), func(f state.FailedPackage) bool {
 		if f.Kind != kind || !matches(f.Name) {
 			return false

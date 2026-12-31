@@ -186,6 +186,8 @@ func (m *ReportModel) markPackageResolved(kind, pkg, replacement string) {
 	}
 	for i := range m.digest.AttentionItems {
 		it := &m.digest.AttentionItems[i]
+		// Other items of the step carry its commands too.
+		it.FixCommands = dropUpgradeCommands(it.FixCommands, kind, matches)
 		if (it.Kind != AttnDeferred && it.Kind != AttnSecurity) || it.PackageKind != kind || !matches(it.PackageName) {
 			continue
 		}
