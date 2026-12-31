@@ -674,7 +674,11 @@ func (m *ReportModel) reconcileTaskOutcome(req TaskRequest, out *TaskOutcome) te
 							m.setPendingToast(fmt.Sprintf("! %s %s%s — %s (%s)", pastVerb, nr.ShortName, dryTag, nr.Status, nr.Summary), true)
 						}
 					} else {
-						m.setPendingToast(fmt.Sprintf("✔ %s %s%s", pastVerb, pluralStr(len(out.Retry.Records), "step", "steps"), dryTag), false)
+						if note := retryWarning(req, out); note != "" {
+							m.setPendingToast(fmt.Sprintf("! %s%s — %s", pastVerb, dryTag, note), true)
+						} else {
+							m.setPendingToast(fmt.Sprintf("✔ %s %s%s", pastVerb, pluralStr(len(out.Retry.Records), "step", "steps"), dryTag), false)
+						}
 					}
 				}
 			}
