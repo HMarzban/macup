@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -150,7 +151,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 		return 0
 
 	case "run-now":
-		if err := automate.KickstartAgent(ctx, execRunner); err != nil {
+		if err := runAgentNow(ctx, cfg, store, execRunner); err != nil {
 			fmt.Fprintf(os.Stderr, "macup schedule run-now: %v (tip: run 'macup daemon --force' directly)\n", err)
 			return 1
 		}
@@ -324,6 +325,21 @@ func realRunner(r runner.Runner) runner.Runner {
 		return nil
 	}
 	return r
+}
+
+// runAgentNow starts the background agent and asks it for a scan. Without the
+// request it would exit quietly whenever no scan is due. Guards still apply.
+func runAgentNow(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner) error {
+	if cfg.Team.EffectiveMode(cfg.Schedule.Mode) == "off" {
+		return errors.New("Autopilot is off, so nothing was triggered (turn it on with: macup autopilot prefetch)")
+	}
+	if err := store.UpdateDaemonState(func(ds *state.DaemonState) {
+		ds.ScanRequestedAt = time.Now()
+		ds.ResetBackoff()
+	}); err != nil {
+		return fmt.Errorf("cannot save the request: %w", err)
+	}
+	return automate.KickstartAgent(ctx, r)
 }
 
 // stopAgent unloads the agent, which also kills a pass that is running. It holds

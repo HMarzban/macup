@@ -25,6 +25,10 @@ func dailySlot(now time.Time, sc config.ScheduleConfig, ds *state.DaemonState) (
 	return slot, ds != nil && !ds.LastScanAt.Before(slot)
 }
 
+// scanRequestTTL is how long a run-now request waits for a pass that could not
+// start, for example while a guard says no.
+const scanRequestTTL = time.Hour
+
 // ShouldRunScan evaluates the 15m launchd fast-tick against ScheduleConfig and DaemonState
 // in pure Go (<1ms, 0 subprocesses) to decide whether a full discovery/apply pass is due.
 func ShouldRunScan(now time.Time, sc config.ScheduleConfig, ds *state.DaemonState, force bool) (due bool, nextRun time.Time, reason string) {
@@ -44,6 +48,9 @@ func ShouldRunScan(now time.Time, sc config.ScheduleConfig, ds *state.DaemonStat
 			nextRun = ds.NextEligibleAt
 		}
 		return false, nextRun, fmt.Sprintf("backoff until %s (%s)", ds.NextEligibleAt.Format("15:04"), ds.LastGuardReason)
+	}
+	if ds != nil && ds.ScanRequestedAt.After(ds.LastScanAt) && now.Sub(ds.ScanRequestedAt) < scanRequestTTL {
+		return true, now, "requested by run-now"
 	}
 
 	if sc.Hour >= 0 && sc.Hour <= 23 {

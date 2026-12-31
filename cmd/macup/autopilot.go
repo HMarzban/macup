@@ -77,7 +77,7 @@ func cmdAutopilot(ctx context.Context, cfg *config.Config, store *state.Store, r
 			return 0
 
 		case "run-now":
-			if err := automate.KickstartAgent(ctx, r); err != nil {
+			if err := runAgentNow(ctx, cfg, store, r); err != nil {
 				fmt.Fprintf(os.Stderr, "macup autopilot: %v\n", err)
 				return 1
 			}
@@ -194,7 +194,7 @@ func buildAutopilotActions(ctx context.Context, cfg *config.Config, store *state
 		RunNow: func() (string, error) {
 			kctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			if err := automate.KickstartAgent(kctx, r); err != nil {
+			if err := runAgentNow(kctx, cfg, store, r); err != nil {
 				return "", err
 			}
 			return "Triggered background Autopilot pass", nil

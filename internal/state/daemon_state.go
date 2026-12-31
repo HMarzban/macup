@@ -49,6 +49,7 @@ type DaemonState struct {
 	WasOffline        bool                       `json:"was_offline,omitempty"`
 	BackoffLevel      int                        `json:"backoff_level,omitempty"` // 0..4 -> 0m, 5m, 15m, 30m, 60m
 	NextEligibleAt    time.Time                  `json:"next_eligible_at,omitempty"`
+	ScanRequestedAt   time.Time                  `json:"scan_requested_at,omitempty"` // set by run-now
 	StagedCasks       map[string]StagedCask      `json:"staged_casks,omitempty"`
 	Quarantine        map[string]QuarantineEntry `json:"quarantine,omitempty"`
 	LastNotifyHash    string                     `json:"last_notify_hash,omitempty"`
