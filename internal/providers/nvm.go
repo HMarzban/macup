@@ -331,7 +331,7 @@ func pruneNVM(sc *engine.StepContext, nvmCmd func(string, time.Duration, ...stri
 		return
 	}
 	if !sc.Config.NvmPruneOld {
-		sc.AddDetail(fmt.Sprintf("%d superseded nvm patch versions installed (%s); set nvm_prune_old = true in config.toml to auto-prune", len(pruneable), strings.Join(pruneable, ", ")))
+		sc.AddDetail(fmt.Sprintf("%s installed (%s); set nvm_prune_old = true in config.toml to auto-prune", plural(len(pruneable), "superseded nvm patch version", "superseded nvm patch versions"), strings.Join(pruneable, ", ")))
 		return
 	}
 	var pruned []string
@@ -344,7 +344,7 @@ func pruneNVM(sc *engine.StepContext, nvmCmd func(string, time.Duration, ...stri
 		}
 	}
 	if len(pruned) > 0 {
-		sc.AddDetail(fmt.Sprintf("Pruned %d superseded nvm patch versions: %s", len(pruned), strings.Join(pruned, ", ")))
+		sc.AddDetail(fmt.Sprintf("Pruned %s: %s", plural(len(pruned), "superseded nvm patch version", "superseded nvm patch versions"), strings.Join(pruned, ", ")))
 	}
 }
 

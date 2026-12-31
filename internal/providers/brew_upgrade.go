@@ -143,7 +143,7 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 					return
 				}
 				if n := pinnedOutdated(out); n > 0 {
-					sc.OK(fmt.Sprintf("Nothing to upgrade; %d pinned package(s) are outdated", n))
+					sc.OK(fmt.Sprintf("Nothing to upgrade; %s outdated", plural(n, "pinned package is", "pinned packages are")))
 					sc.SetHeadline(fmt.Sprintf("%d pinned", n))
 					return
 				}
@@ -169,7 +169,7 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 						sc.AddDetail(fmt.Sprintf("%s %s: %s", p.Kind, p.Name, disp))
 					}
 				}
-				msg := fmt.Sprintf("%d outdated (%d formulae, %d casks)", total, len(formulae), len(casks))
+				msg := fmt.Sprintf("%d outdated (%s, %s)", total, plural(len(formulae), "formula", "formulae"), plural(len(casks), "cask", "casks"))
 				sc.OK(msg)
 				sc.SetHeadline(msg)
 				return
@@ -208,13 +208,8 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 			for _, n := range fetchFailed {
 				fetchFailSet[n] = true
 			}
-			if len(fetchTimedOut) > 0 {
-				sc.Warn(fmt.Sprintf("Download timed out after %ds for %s; retried during install", sc.Config.FetchTimeoutSec, strings.Join(fetchTimedOut, ", ")))
-			}
-			if len(fetchFailed) > 0 {
-				sc.Warn(fmt.Sprintf("Download failed for %s; retried during install", strings.Join(fetchFailed, ", ")))
-			}
 			if ctx.Err() != nil {
+				warnFetchRetries(sc, fetchTimedOut, fetchFailed, nil)
 				sc.RecordStopped(nil, brewNames(formulae, casks))
 				return
 			}
@@ -252,9 +247,11 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				upgradeBrewCasks(ctx, sc, brew, casks, cat, fetchFailSet, tr)
 			}
 
+			warnFetchRetries(sc, fetchTimedOut, fetchFailed, tr.failed)
+
 			// Background runs hold back what they cannot record; a manual run says so.
 			if !sc.SafeMode && sc.Store != nil && len(tr.noRecord) > 0 {
-				sc.Warn(NoRollbackWarning(tr.noRecord))
+				sc.WarnNoRetry(NoRollbackWarning(tr.noRecord))
 			}
 
 			// Invalidate plan.json after any mutating package upgrade so stale plans are never reused.

@@ -212,7 +212,7 @@ func uvStep() *engine.Step {
 					return
 				}
 				sc.NotChecked()
-				sc.SetHeadline(fmt.Sprintf("%d uv tools installed", countNonIndented(res.Output)))
+				sc.SetHeadline(plural(countNonIndented(res.Output), "uv tool", "uv tools") + " installed")
 				return
 			}
 			args := uvUpgradeArgs(ctx, sc)

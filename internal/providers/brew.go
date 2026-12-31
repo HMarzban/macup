@@ -333,7 +333,7 @@ func brewUpdateStep(brew *BrewEnv) *engine.Step {
 						warnUntrustedTaps(ctx, sc, brew)
 						sc.Shared.SetExtra("brew_plan_reused", "1")
 						ageMin := int(now.Sub(sc.Plan.GeneratedAt).Minutes())
-						sc.OK(fmt.Sprintf("Reused fresh prefetch plan (%dm ago): %d formulae, %d casks", ageMin, nf, nc))
+						sc.OK(fmt.Sprintf("Reused fresh prefetch plan (%dm ago): %s, %s", ageMin, plural(nf, "formula", "formulae"), plural(nc, "cask", "casks")))
 						sc.SetHeadline(fmt.Sprintf("reused prefetch plan (%dm ago)", ageMin))
 						return
 					}
@@ -349,8 +349,8 @@ func brewUpdateStep(brew *BrewEnv) *engine.Step {
 				}
 				nf, nc := publishOutdated(sc, out)
 				warnUntrustedTaps(ctx, sc, brew)
-				sc.OK(fmt.Sprintf("Planned %d formulae, %d casks", nf, nc))
-				sc.SetHeadline(fmt.Sprintf("%d formulae, %d casks outdated (dry-run)", nf, nc))
+				sc.OK(fmt.Sprintf("Planned %s, %s", plural(nf, "formula", "formulae"), plural(nc, "cask", "casks")))
+				sc.SetHeadline(fmt.Sprintf("%s, %s outdated (dry-run)", plural(nf, "formula", "formulae"), plural(nc, "cask", "casks")))
 				return
 			}
 

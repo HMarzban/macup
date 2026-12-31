@@ -465,7 +465,7 @@ func containersStep() *engine.Step {
 					if len(restarting) == 0 {
 						return
 					}
-					sc.SetActivity(fmt.Sprintf("waiting for %d restarting containers…", len(restarting)))
+					sc.SetActivity("waiting for " + plural(len(restarting), "restarting container", "restarting containers") + "…")
 					if !sleepCtx(ctx, 5*time.Second) {
 						return
 					}
@@ -496,12 +496,13 @@ func containersStep() *engine.Step {
 				want = sc.Config.ExpectedContainers
 			}
 			if len(running) >= want {
-				sc.OK(fmt.Sprintf("%d/%d containers running", len(running), want))
-				sc.AddHealth("Containers", fmt.Sprintf("%d/%d containers running", len(running), want))
+				up := fmt.Sprintf("%d/%s running", len(running), plural(want, "container", "containers"))
+				sc.OK(up)
+				sc.AddHealth("Containers", up)
 			} else {
-				sc.Fail(fmt.Sprintf("Only %d/%d containers running (filter: %s)", len(running), want, filter))
+				sc.Fail(fmt.Sprintf("Only %d/%s running (filter: %s)", len(running), plural(want, "container", "containers"), filter))
 				sc.AddFix(cli + " ps -a --filter name=" + filter)
-				sc.AddHealth("Containers", fmt.Sprintf("only %d/%d containers running", len(running), want))
+				sc.AddHealth("Containers", fmt.Sprintf("only %d/%s running", len(running), plural(want, "container", "containers")))
 			}
 			hl := fmt.Sprintf("%d/%d running", len(running), want)
 			if started > 0 {

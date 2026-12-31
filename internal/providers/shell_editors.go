@@ -356,7 +356,7 @@ func tmuxPluginsStep() *engine.Step {
 			}
 			if sc.DryRun {
 				sc.NotChecked()
-				sc.SetHeadline(fmt.Sprintf("%d plugins (dry-run)", len(repos)))
+				sc.SetHeadline(plural(len(repos), "plugin", "plugins") + " (dry-run)")
 				return
 			}
 			pu, pc, fn := pullGitReposParallel(ctx, sc, "tmux plugins", repos)
@@ -551,10 +551,10 @@ func editorExtensionsStep() *engine.Step {
 					sc.AddChange(u)
 				}
 				if len(r.updated) > 0 {
-					sc.OK(fmt.Sprintf("%s: %d of %d extensions updated", r.ed.Label, len(r.updated), r.total))
+					sc.OK(fmt.Sprintf("%s: %d of %s updated", r.ed.Label, len(r.updated), plural(r.total, "extension", "extensions")))
 					parts = append(parts, fmt.Sprintf("%s %d updated", r.ed.Label, len(r.updated)))
 				} else {
-					sc.OK(fmt.Sprintf("%s: %d extensions current", r.ed.Label, r.total))
+					sc.OK(fmt.Sprintf("%s: %s current", r.ed.Label, plural(r.total, "extension", "extensions")))
 					sc.AddCurrent(r.ed.Label+" extensions", fmt.Sprintf("%d current", r.total))
 					parts = append(parts, fmt.Sprintf("%s (%d)", r.ed.Label, r.total))
 				}

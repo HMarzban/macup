@@ -504,3 +504,14 @@ func TestStepContextSanitizesMacOSSparkleAndDeferredRecords(t *testing.T) {
 		t.Errorf("AddDeferredCask mutated caller's BundleIDs slice in place")
 	}
 }
+
+// The network error seen last belongs to the next ordinary warning, not to one
+// that a retry cannot help.
+func TestWarnNoRetryLeavesTheNetworkErrorForTheNextWarning(t *testing.T) {
+	sc := &StepContext{rec: &state.StepRecord{}, lastNetErr: true}
+	sc.WarnNoRetry("fix not confirmed for jq")
+	sc.Warn("something failed")
+	if got := sc.rec.Problems; got[0].Category != state.ProblemNoRetry || got[1].Category != "network" || got[0].Severity != state.StatusWarn {
+		t.Fatalf("problems %+v", got)
+	}
+}

@@ -227,7 +227,7 @@ func PlanAttentionActions(it AttentionItem, ctx AttentionPlanContext) AttentionP
 	}
 
 	// 6. Step retry / trust-transfer retry [r].
-	if !it.Resolved && it.StepID != "" && ctx.CanRetry && (it.Kind == AttnFail || it.Kind == AttnWarn) {
+	if !it.Resolved && !it.NoRetry && it.StepID != "" && ctx.CanRetry && (it.Kind == AttnFail || it.Kind == AttnWarn) {
 		fLbl := retryVerb
 		dLbl := fmt.Sprintf("Retry step '%s' now", it.StepID)
 		if ctx.DryRun {

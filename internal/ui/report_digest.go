@@ -84,6 +84,7 @@ type AttentionItem struct {
 	Policy                state.AutoPolicy
 	Resolved              bool
 	ResolvedNote          string
+	NoRetry               bool // running the step again is not offered
 }
 
 func (it AttentionItem) upgradeRestriction() string {
@@ -361,7 +362,7 @@ func computeRunVerdict(d *RunDigest, rec *state.RunRecord) {
 	if partial {
 		nns = minInt(rec.TotalSteps-rec.SelectedSteps, d.SkipCount)
 	}
-	headCnt := fmt.Sprintf("%d steps:", len(rec.Steps))
+	headCnt := pluralStr(len(rec.Steps), "step", "steps") + ":"
 	if partial {
 		headCnt = fmt.Sprintf("%d of %d steps:", rec.SelectedSteps, rec.TotalSteps)
 	}
@@ -757,7 +758,7 @@ func appendStepDiagnosticAttention(secFails, fails, warns []AttentionItem, st st
 				cleanMsg = strings.TrimSpace(cleanMsg[len(pfx):])
 			}
 		}
-		itemFixes := fixes
+		itemFixes := problemFixes(st, p, fixes)
 		var itemUnpin []string
 		if len(unpinTargets) > 0 && ((hasExplicitUnpin && strings.Contains(low, "unpin")) || (!hasExplicitUnpin && !unpinAttached && p.Severity == state.StatusFail)) {
 			itemUnpin = append([]string(nil), unpinTargets...)
@@ -779,6 +780,7 @@ func appendStepDiagnosticAttention(secFails, fails, warns []AttentionItem, st st
 			ErrorTag:       errTag,
 			UnpinTargets:   itemUnpin,
 			FixCommands:    itemFixes,
+			NoRetry:        p.Category == state.ProblemNoRetry || !canRetryStep(st.ID),
 		}
 		switch {
 		case teamMismatch:

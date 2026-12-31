@@ -103,8 +103,8 @@ func reportNoMacOSUpdate(sc *engine.StepContext, ver string, adv *state.MacOSSec
 		sc.Warn(fmt.Sprintf("Apple SOFA reports macOS %s patches %d actively exploited CVE(s) (not yet offered by softwareupdate)", adv.LatestVersion, len(adv.ActivelyExploitedCVEs)))
 		sc.SetHeadline(fmt.Sprintf("KEV advisory (macOS %s)", adv.LatestVersion))
 	case adv != nil:
-		sc.OK(fmt.Sprintf("No update offered; macOS %s lists %d CVEs fixed since %s", adv.LatestVersion, adv.UniqueCVECount, ver))
-		sc.SetHeadline(fmt.Sprintf("no update offered (%s lists %d CVEs)%s", adv.LatestVersion, adv.UniqueCVECount, cached))
+		sc.OK(fmt.Sprintf("No update offered; macOS %s lists %s fixed since %s", adv.LatestVersion, plural(adv.UniqueCVECount, "CVE", "CVEs"), ver))
+		sc.SetHeadline(fmt.Sprintf("no update offered (%s lists %s)%s", adv.LatestVersion, plural(adv.UniqueCVECount, "CVE", "CVEs"), cached))
 	default:
 		sc.OK("macOS is up to date" + strings.ReplaceAll(cached, " · cached", " (cached)"))
 		if ver != "" {
@@ -443,7 +443,7 @@ func masStep() *engine.Step {
 				for _, a := range apps {
 					sc.AddDetail(fmt.Sprintf("%s (%s)", a.Name, fallbackStr(a.Version, "update")))
 				}
-				sc.OK(fmt.Sprintf("%d App Store updates available (dry-run)", len(apps)))
+				sc.OK(plural(len(apps), "App Store update", "App Store updates") + " available (dry-run)")
 				sc.SetHeadline(fmt.Sprintf("%d available (dry-run)", len(apps)))
 				return
 			}

@@ -50,11 +50,31 @@ func UncoveredCVENote(names []string) string {
 	if len(names) == 0 {
 		return ""
 	}
-	noun := "formulae are"
-	if len(names) == 1 {
-		noun = "formula is"
+	return notCoveredByCVECheck(len(names)) + ": " + ToASCIIPlain(strings.Join(names, ", "))
+}
+
+// CVECoverageNote says in one line what the CVE check could not cover: the
+// formulae it named and the skipped ones from taps or third parties.
+func CVECoverageNote(skipped int, uncovered []string) string {
+	switch {
+	case skipped <= 0:
+		return UncoveredCVENote(uncovered)
+	case len(uncovered) == 0:
+		return notCoveredByCVECheck(skipped) + " (tap or third-party)"
 	}
-	return fmt.Sprintf("%d %s not covered by the CVE check: %s", len(names), noun, ToASCIIPlain(strings.Join(names, ", ")))
+	from := "from taps or third parties"
+	if skipped == 1 {
+		from = "from a tap or third party"
+	}
+	return fmt.Sprintf("%s: %s, and %d %s", notCoveredByCVECheck(len(uncovered)+skipped),
+		ToASCIIPlain(strings.Join(uncovered, ", ")), skipped, from)
+}
+
+func notCoveredByCVECheck(n int) string {
+	if n == 1 {
+		return "1 formula is not covered by the CVE check"
+	}
+	return fmt.Sprintf("%d formulae are not covered by the CVE check", n)
 }
 
 // FailedPackage is an upgrade or command that was attempted and did not work.

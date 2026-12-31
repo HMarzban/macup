@@ -327,7 +327,7 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 	var body []string
 	var retryIDs []string
 	for _, st := range d.AttentionSteps {
-		if st.ID != "macos-updates" && st.ID != "apps-audit" {
+		if st.ID != "macos-updates" && st.ID != "apps-audit" && !retryCannotHelp(st) && canRetryStep(st.ID) {
 			retryIDs = append(retryIDs, st.ID)
 		}
 	}

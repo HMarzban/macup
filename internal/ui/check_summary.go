@@ -223,11 +223,8 @@ func checkNotes(p *triage.Projection, rec *state.RunRecord) []string {
 	if !listed("macos-updates") {
 		add(state.SourceMacOSSecurity)
 	}
-	if n := p.Sources[state.SourceHomebrewSecurity].Skipped; n > 0 {
-		notes = append(notes, fmt.Sprintf("%s not covered by the CVE check (tap or third-party)",
-			pluralStr(n, "formula is", "formulae are")))
-	}
-	if note := state.UncoveredCVENote(p.Sources[state.SourceHomebrewSecurity].Uncovered); note != "" {
+	cve := p.Sources[state.SourceHomebrewSecurity]
+	if note := state.CVECoverageNote(cve.Skipped, cve.Uncovered); note != "" {
 		notes = append(notes, note)
 	}
 	return notes
