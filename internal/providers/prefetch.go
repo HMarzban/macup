@@ -226,12 +226,13 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			}
 
 			var vulnsWg sync.WaitGroup
+			var uncovered []string
 			var unavailable bool
 			vulnsCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
 			if cfg.CheckSecurityAdvisories && len(out.Formulae) > 0 {
 				vulnsWg.Go(func() {
-					brewStep.FormulaVulns, unavailable = scanBrewFormulaVulns(vulnsCtx, r, brew, out.Formulae, cat, "/", newVulnsCache(resolveStateDir(nil, cfg), false))
+					brewStep.FormulaVulns, uncovered, unavailable = scanBrewFormulaVulns(vulnsCtx, r, brew, out.Formulae, cat, "/", newVulnsCache(resolveStateDir(nil, cfg), false))
 				})
 			}
 
@@ -244,9 +245,12 @@ func RunPrefetchPlan(ctx context.Context, cfg *config.Config, r runner.Runner, b
 			if note := unverifiedFixNote(brewStep.FormulaVulns); note != "" {
 				brewStep.Notes = append(brewStep.Notes, note)
 			}
+			if note := state.UncoveredCVENote(uncovered); note != "" {
+				brewStep.Notes = append(brewStep.Notes, note)
+			}
 			brewStep.Incomplete = brewStep.Incomplete || unavailable
 			if cfg.CheckSecurityAdvisories {
-				advisory := state.SourceStatus{State: state.SourceOK, Skipped: unscannableFormulae(out.Formulae, cat)}
+				advisory := state.SourceStatus{State: state.SourceOK, Skipped: unscannableFormulae(out.Formulae, cat), Uncovered: uncovered}
 				if unavailable {
 					advisory.State, advisory.Reason = state.SourceFailed, "brew vulns did not finish"
 				}

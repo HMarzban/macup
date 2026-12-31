@@ -30,6 +30,36 @@ type brewVulnsJSON struct {
 	Findings []brewVulnsFinding `json:"findings"`
 	Checked  int                `json:"checked"`
 	Complete bool               `json:"complete"`
+	// The three reasons Homebrew reports complete=false.
+	Skipped    []string          `json:"skipped_formulae"`
+	NoSBOM     []string          `json:"outdated_without_sbom"`
+	Unresolved map[string]string `json:"unscanned_formulae"`
+}
+
+// brewVulnsFormulaName accepts only the bare requested token or its
+// core-qualified name.
+func brewVulnsFormulaName(name string) string {
+	return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(name)), "homebrew/core/")
+}
+
+// brewVulnsCoverage reports whether p answers for all of chunk. Formulae with
+// no supported source are answered as such and returned in skipped; any other
+// reason for a partial answer makes ok false.
+func brewVulnsCoverage(p brewVulnsJSON, chunk []string) (skipped map[string]bool, ok bool) {
+	skipped = map[string]bool{}
+	for _, name := range p.Skipped {
+		norm := brewVulnsFormulaName(name)
+		if !slices.ContainsFunc(chunk, func(t string) bool { return normalizeBrewFormulaName(t) == norm }) {
+			return nil, false
+		}
+		skipped[norm] = true
+	}
+	ok = len(p.NoSBOM) == 0 && len(p.Unresolved) == 0 &&
+		p.Complete == (len(p.Skipped) == 0) && p.Checked == len(chunk)-len(skipped)
+	if !ok {
+		return nil, false
+	}
+	return skipped, true
 }
 
 type brewVulnsFinding struct {
@@ -289,7 +319,7 @@ func unverifiedFixNote(vulns []state.FormulaVuln) string {
 
 // scanBrewFormulaVulns runs `brew vulns --json -- <tokens...>` scoped to
 // outdated core Homebrew formulae. It never returns an error that fails a run; failures degrade
-// silently via unavailable=true.
+// silently via unavailable=true. uncovered names the formulae it has no data source for.
 func scanBrewFormulaVulns(
 	ctx context.Context,
 	r runner.Runner,
@@ -298,12 +328,12 @@ func scanBrewFormulaVulns(
 	cat *Brew7Catalog,
 	workDir string,
 	cache *vulnsCache,
-) (vulns []state.FormulaVuln, unavailable bool) {
+) (vulns []state.FormulaVuln, uncovered []string, unavailable bool) {
 	if r == nil || brew == nil || brew.Bin == "" || len(outdated) == 0 {
-		return nil, false
+		return nil, nil, false
 	}
 	if brew.vulnsUnsupported.Load() {
-		return nil, true
+		return nil, nil, true
 	}
 
 	type formulaMeta struct {
@@ -335,7 +365,7 @@ func scanBrewFormulaVulns(
 		}
 	}
 	if len(tokens) == 0 {
-		return nil, false
+		return nil, nil, false
 	}
 	sort.Strings(tokens)
 
@@ -375,10 +405,12 @@ func scanBrewFormulaVulns(
 	var unchecked []string
 	for _, tok := range tokens {
 		norm := normalizeBrewFormulaName(tok)
-		if finding, ok := cache.get(norm, metaByNorm[norm].installed); !ok {
+		if e, ok := cache.get(norm, metaByNorm[norm].installed); !ok {
 			unchecked = append(unchecked, tok)
-		} else if finding != nil {
-			record(norm, *finding)
+		} else if e.Uncovered {
+			uncovered = append(uncovered, metaByNorm[norm].rawName)
+		} else if e.Finding != nil {
+			record(norm, *e.Finding)
 		}
 	}
 
@@ -435,16 +467,15 @@ func scanBrewFormulaVulns(
 			continue
 		}
 
-		complete := parsed.Complete && parsed.Checked == len(chunk)
+		skipped, complete := brewVulnsCoverage(parsed, chunk)
 		if !complete {
 			unavailable = true
 		}
 		found := map[string]*brewVulnsFinding{}
 		for _, f := range parsed.Findings {
-			// Only accept the bare requested token or its core-qualified name.
-			norm := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(f.Formula)), "homebrew/core/")
+			norm := brewVulnsFormulaName(f.Formula)
 			meta, ok := metaByNorm[norm]
-			if !ok || !slices.Contains(chunk, meta.rawName) {
+			if !ok || !slices.Contains(chunk, meta.rawName) || skipped[norm] {
 				unavailable = true
 				complete = false
 				continue
@@ -456,7 +487,10 @@ func scanBrewFormulaVulns(
 		if complete {
 			for _, tok := range chunk {
 				norm := normalizeBrewFormulaName(tok)
-				cache.put(norm, metaByNorm[norm].installed, found[norm])
+				if skipped[norm] {
+					uncovered = append(uncovered, metaByNorm[norm].rawName)
+				}
+				cache.put(norm, metaByNorm[norm].installed, vulnsCacheEntry{Finding: found[norm], Uncovered: skipped[norm]})
 			}
 			cache.save()
 		}
@@ -478,5 +512,6 @@ func scanBrewFormulaVulns(
 		}
 		return out[i].Formula < out[j].Formula
 	})
-	return out, unavailable
+	slices.Sort(uncovered)
+	return out, uncovered, unavailable
 }

@@ -214,6 +214,9 @@ func checkNotes(p *triage.Projection, rec *state.RunRecord) []string {
 		notes = append(notes, fmt.Sprintf("%s not covered by the CVE check (tap or third-party)",
 			pluralStr(n, "formula is", "formulae are")))
 	}
+	if note := state.UncoveredCVENote(p.Sources[state.SourceHomebrewSecurity].Uncovered); note != "" {
+		notes = append(notes, note)
+	}
 	return notes
 }
 
