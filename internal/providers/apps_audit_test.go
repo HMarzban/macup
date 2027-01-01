@@ -176,8 +176,11 @@ func TestAppsAuditSaysWhenFeedsCouldNotBeChecked(t *testing.T) {
 	cfg := testIsolatedConfig(t)
 	cfg.AuditUnmanagedApps, cfg.CheckSparkleUpdates = true, true
 	rec := execStepWithNeutralDir(t, appsAuditStep(nil), cfg, emptyRunner(), true, "")
-	if !strings.Contains(recordText(rec), "update feeds could not be checked") {
-		t.Errorf("failed feeds are not reported:\n%s", recordText(rec))
+	// The scan also reads the host's /Applications, so the count, and with it
+	// singular or plural, depends on the machine.
+	text := recordText(rec)
+	if !strings.Contains(text, "app update feed") || !strings.Contains(text, "could not be checked") {
+		t.Errorf("failed feeds are not reported:\n%s", text)
 	}
 }
 
