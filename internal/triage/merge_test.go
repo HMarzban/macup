@@ -347,3 +347,29 @@ func TestMergeClearsARollbackNoteOnceItsPackagesInstall(t *testing.T) {
 		}
 	}
 }
+
+// A stopped run left "interrupted" on container steps. While the engine stays
+// off, later runs skip them, and that note used to stay for good.
+func TestMergeDropsAnOldStopOnceTheStepIsSkipped(t *testing.T) {
+	stopped := mergeRecord()
+	stopped.Steps = append(stopped.Steps,
+		state.StepRecord{ID: "containers", Status: state.StatusSkip, Summary: "cancelled"},
+		state.StepRecord{ID: "docker", Status: state.StatusFail, Summary: "interrupted"})
+	prev := scanStatus(stopped, mergeT0)
+	skipped := mergeRecord()
+	skipped.Steps = append(skipped.Steps,
+		state.StepRecord{ID: "containers", Status: state.StatusSkip, Summary: "skipped (engine not running)"},
+		state.StepRecord{ID: "docker", Status: state.StatusSkip, Summary: "not running"})
+
+	for _, full := range []bool{true, false} {
+		got := Merge(prev, scanStatus(skipped, mergeT1), MergeOpts{Now: mergeT1, FullRun: full})
+		for _, name := range []string{"containers", "docker"} {
+			if failed := got.Sources[name].State == state.SourceFailed; failed == full {
+				t.Errorf("full run %v: %s failed = %v (%+v)", full, name, failed, got.Sources[name])
+			}
+		}
+		if got.Incomplete == full {
+			t.Errorf("full run %v: incomplete = %v", full, got.Incomplete)
+		}
+	}
+}

@@ -54,7 +54,7 @@ func stepScan(st state.StepRecord) state.SourceStatus {
 	case state.StatusSkip:
 		switch {
 		case st.Summary == "cancelled":
-			return failed("run was interrupted")
+			return failed(notStarted)
 		case strings.HasPrefix(st.Summary, "skipped (") && strings.HasSuffix(st.Summary, " failed)"):
 			return failed(st.Summary)
 		case st.Scan == nil && st.PendingUpdates == 0 && len(st.Changes) == 0:
@@ -123,6 +123,9 @@ func sourcesFromRun(rec *state.RunRecord, now time.Time) map[string]state.Source
 }
 
 const listIncomplete = "the list may be incomplete"
+
+// notStarted is the reason of a step that a stopped run never reached.
+const notStarted = "run was interrupted"
 
 // homebrewListGap explains why the outdated list cannot be fully trusted, or
 // returns "" when the update step completed.

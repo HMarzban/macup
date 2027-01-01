@@ -87,6 +87,11 @@ func Merge(prev, fresh *state.PendingStatus, opts MergeOpts) *state.PendingStatu
 				if len(now.Unconfirmed) > 0 { // the lookup did run, so its coverage is current
 					was.Skipped, was.Uncovered, was.CheckedAt = now.Skipped, now.Uncovered, fresh.CheckedAt
 				}
+			case scanned && now.State == state.SourceNotChecked && opts.FullRun &&
+				(was.Reason == notStarted || was.Reason == "interrupted"):
+				// A later full run reached the step and had nothing to check, such
+				// as a stopped container engine, so the old stop says nothing now.
+				was.State, was.Reason = state.SourceNotChecked, ""
 			case !scanned && opts.FullRun && was.State != state.SourceNotChecked:
 				if why := notFound(name, fresh.Sources, opts.Unreachable); why != "" {
 					was.State, was.Reason, was.Unconfirmed = state.SourceFailed, why, nil
