@@ -256,9 +256,10 @@ func TestSparkleMultiLocaleAndLinkCache(t *testing.T) {
   </channel>
 </rss>`)
 
-	ver, dl, notesURL := parseSparkleFeedMeta(appcast, "15.2")
+	rel := parseSparkleRelease(appcast, "15.2")
+	ver, dl, notesURL := rel.Version, rel.DownloadURL, rel.NotesURL
 	if ver != "3.1.0" || dl != "https://updates.example.com/App-3.1.0.zip" || notesURL != "https://updates.example.com/en.html" {
-		t.Fatalf("parseSparkleFeedMeta = (%q, %q, %q)", ver, dl, notesURL)
+		t.Fatalf("parseSparkleRelease = (%q, %q, %q)", ver, dl, notesURL)
 	}
 
 	// Verify Source A link fetch + cache + ETag 304 + non-text rejection + SSRF rejection.

@@ -10,8 +10,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -409,17 +407,10 @@ func goToolsStep() *engine.Step {
 				sc.SetHeadline("no Go tools")
 				return
 			}
-			var rosettaBins []string
 			if runtime.GOARCH == "arm64" {
-				for _, t := range slices.Concat(tools, localBuilds) {
-					if t.Arch == "amd64" || t.Arch == "x86_64" {
-						rosettaBins = append(rosettaBins, t.Binary)
-					}
+				if bins := rosettaBinaries(tools, localBuilds); len(bins) > 0 {
+					sc.Note(fmt.Sprintf("Rosetta (amd64) Go binaries in $GOBIN: %s (reinstall for native arm64)", strings.Join(bins, ", ")))
 				}
-			}
-			if len(rosettaBins) > 0 {
-				sort.Strings(rosettaBins)
-				sc.Note(fmt.Sprintf("Rosetta (amd64) Go binaries in $GOBIN: %s (reinstall for native arm64)", strings.Join(rosettaBins, ", ")))
 			}
 			if len(localBuilds) > 0 {
 				names := make([]string, len(localBuilds))

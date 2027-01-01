@@ -72,3 +72,39 @@ func TestRollbackListDisclosesThatFormulaSnapshotsCanDisappear(t *testing.T) {
 		t.Fatalf("limit not disclosed (code=%d):\n%s", code, out)
 	}
 }
+
+// The note a Report rollback leaves must clear once the package installs again.
+func TestReportRollbackNoteNamesThePackageFirst(t *testing.T) {
+	isolatedCLIHome(t)
+	prefix := t.TempDir()
+	for _, v := range []string{"1.0", "2.0"} {
+		if err := os.MkdirAll(filepath.Join(prefix, "Cellar", "jq", v), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tmp := t.TempDir()
+	store := state.NewStore(tmp, tmp, 5, 5)
+	rec := &state.RollbackRecord{ID: "rb-jq", Timestamp: time.Now(), Kind: "formula", Name: "jq", OldVer: "1.0", NewVer: "2.0",
+		KegOnly: true, Status: "active", ExpiresAt: time.Now().Add(time.Hour)}
+	if err := store.SaveRollback(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SavePending(&state.PendingStatus{CheckedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.StateDir = tmp
+	brewBin, _ := writeFakeBrew(t, "exit 0")
+	base := execActionBase{cfg: cfg, store: store, execRunner: runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}),
+		brew: &providers.BrewEnv{Bin: brewBin, Prefix: prefix}}
+	runTaskToOutcome(t, startReportTask(base, nil, ui.NewTheme(ui.ModeASCII)), context.Background(),
+		ui.TaskRequest{Kind: ui.TaskRollback, RollbackRec: rec})
+
+	p, err := store.LoadPending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.LastRollbackNote != "jq restored to 1.0" {
+		t.Fatalf("note = %q", p.LastRollbackNote)
+	}
+}

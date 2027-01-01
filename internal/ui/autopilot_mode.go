@@ -39,7 +39,7 @@ func (a AutopilotModel) modeQuestion(mode string) string {
 
 func (a *AutopilotModel) chooseMode(mode string) {
 	mode = config.NormalizeScheduleMode(mode)
-	a.modeCursor = ""
+	a.modeCursor, a.confirmMode = "", ""
 	if strings.EqualFold(mode, a.snap.Mode) && (a.snap.Installed || mode == "off") {
 		return
 	}
@@ -73,12 +73,8 @@ func (a *AutopilotModel) handleModeKey(key string) bool {
 	case "1", "2", "3":
 		a.highlightMode(autopilotModes[key[0]-'1'])
 	case "enter":
-		if a.modeCursor == "" {
-			// Enter on the current mode installs the agent if it is missing.
-			a.chooseMode(a.snap.Mode)
-			return true
-		}
-		a.chooseMode(a.modeCursor)
+		// Enter on the current mode installs the agent if it is missing.
+		a.chooseMode(a.highlightedMode())
 	default:
 		return false
 	}

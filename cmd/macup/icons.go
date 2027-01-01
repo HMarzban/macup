@@ -318,7 +318,7 @@ func runIconsSetupInteractive(ctx context.Context, cfg *config.Config, fl cliFla
 	}
 
 	// Step 3: Terminal-specific wiring (explicit opt-in for VS Code/Cursor; 1-step instructions for all others).
-	printOrWireTerminalFallback(det, theme, prompt.rd, askYN)
+	printOrWireTerminalFallback(det, theme, askYN)
 
 	// Step 4: Save preference in config.toml.
 	if askYN("Enable icons = \"nerd\" in "+state.ShortPath(cfg.ConfigPath)+" now (takes effect after terminal font reload)?", true) {
@@ -453,7 +453,7 @@ func isValidSFNTFont(data []byte) bool {
 		string(data[:4]) == "true" || string(data[:4]) == "OTTO"
 }
 
-func printOrWireTerminalFallback(det ui.TerminalIconReport, theme ui.Theme, rd *bufio.Reader, askYN func(string, bool) bool) {
+func printOrWireTerminalFallback(det ui.TerminalIconReport, theme ui.Theme, askYN func(string, bool) bool) {
 	w := ui.StaticWidth(termWidth())
 	if strings.EqualFold(det.TermProgram, "vscode") {
 		editorName, settingsPath := ui.DetectVSCodeSettingsPath(nil)

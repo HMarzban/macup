@@ -3,6 +3,7 @@ package automate
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -128,12 +129,7 @@ func probeMacupVersion(ctx context.Context, r runner.Runner, bin string, env map
 	if user := os.Getenv("USER"); user != "" {
 		args = append(args, "USER="+user)
 	}
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
+	for _, k := range slices.Sorted(maps.Keys(env)) {
 		args = append(args, k+"="+env[k])
 	}
 	res := r.Run(ctx, runner.CmdSpec{Name: "/usr/bin/env", Args: append(args, bin, "--version"), Timeout: 20 * time.Second})

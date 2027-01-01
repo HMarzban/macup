@@ -177,7 +177,7 @@ func withDependentDeps(query FormulaPlanFunc) FormulaPlanFunc {
 
 // planFormulae drops every target whose Homebrew plan would change a held formula
 // and returns the other formulae the remaining targets will change.
-func (tm *TxManager) planFormulae(ctx context.Context, req FormulaUpgradeReq) (keep, extras []FormulaTarget, dropped []DroppedTarget) {
+func planFormulae(ctx context.Context, req FormulaUpgradeReq) (keep, extras []FormulaTarget, dropped []DroppedTarget) {
 	held := make(map[string]string, len(req.Held))
 	for name, why := range req.Held {
 		label := name
@@ -277,7 +277,7 @@ func PlanHeld(ctx context.Context, targets []FormulaTarget, held map[string]stri
 	if len(targets) == 0 || len(held) == 0 {
 		return nil
 	}
-	_, _, dropped := (&TxManager{}).planFormulae(ctx, FormulaUpgradeReq{Targets: targets, Held: held, QueryPlan: query})
+	_, _, dropped := planFormulae(ctx, FormulaUpgradeReq{Targets: targets, Held: held, QueryPlan: query})
 	return dropped
 }
 

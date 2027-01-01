@@ -40,14 +40,8 @@ func (s recSignals) has(tag state.RiskTag) bool {
 
 func extractRecSignals(it Item, ds *state.DaemonState) recSignals {
 	sig := recSignals{tags: it.RiskTags}
-	sig.quarantined = sig.has(state.TagQuarantined)
+	sig.quarantined = isQuarantined(it, ds)
 	sig.failed = it.Failed
-	for _, key := range it.RuleKeys {
-		if ds.IsQuarantined(key, it.NewVer) {
-			sig.quarantined = true
-			break
-		}
-	}
 	sig.bump = state.ClassifyVersionBump(it.OldVer, it.NewVer)
 	sig.major = it.Major || sig.bump == state.BumpMajor
 	sig.downgrade = sig.bump == state.BumpUnknown && state.IsVersionDowngrade(it.OldVer, it.NewVer)
@@ -236,10 +230,10 @@ func chooseRecAdvice(it Item, sig recSignals, risk string) string {
 	}
 }
 
-// FoldUnnamed lists the updates a step counted but could not name as one entry
+// foldUnnamed lists the updates a step counted but could not name as one entry
 // that gives their number, instead of one identical row each. It is for lists:
 // counts still come from the unfolded items.
-func FoldUnnamed(items []Item) []Item {
+func foldUnnamed(items []Item) []Item {
 	var out []Item
 	var counts []int
 	at := make(map[string]int)
@@ -268,7 +262,7 @@ func (p *Projection) Recommendations(ds *state.DaemonState) []Recommendation {
 		return []Recommendation{}
 	}
 	out := make([]Recommendation, 0, len(p.Items))
-	for _, it := range FoldUnnamed(p.Actionable()) {
+	for _, it := range foldUnnamed(p.Actionable()) {
 		out = append(out, Recommend(it, ds))
 	}
 	rank := map[string]int{"security": 0, "review": 1, "routine": 2}

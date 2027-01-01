@@ -417,8 +417,10 @@ func scanBrewFormulaVulns(
 			unchecked = append(unchecked, tok)
 		} else if e.Uncovered {
 			uncovered = append(uncovered, metaByNorm[norm].rawName)
-		} else if e.Finding != nil {
-			record(norm, *e.Finding)
+		} else {
+			for _, row := range e.Findings {
+				record(norm, row)
+			}
 		}
 	}
 
@@ -479,7 +481,7 @@ func scanBrewFormulaVulns(
 		if !complete {
 			incomplete = true
 		}
-		found := map[string]*brewVulnsFinding{}
+		found := map[string][]brewVulnsFinding{}
 		for _, f := range parsed.Findings {
 			norm := brewVulnsFormulaName(f.Formula)
 			meta, ok := metaByNorm[norm]
@@ -489,7 +491,7 @@ func scanBrewFormulaVulns(
 				continue
 			}
 			record(norm, f)
-			found[norm] = &f
+			found[norm] = append(found[norm], f)
 		}
 		// Only a complete answer says anything about the formulae it left out.
 		if complete {
@@ -498,7 +500,7 @@ func scanBrewFormulaVulns(
 				if skipped[norm] {
 					uncovered = append(uncovered, metaByNorm[norm].rawName)
 				}
-				cache.put(norm, metaByNorm[norm].installed, vulnsCacheEntry{Finding: found[norm], Uncovered: skipped[norm]})
+				cache.put(norm, metaByNorm[norm].installed, vulnsCacheEntry{Findings: found[norm], Uncovered: skipped[norm]})
 			}
 			cache.save()
 		}

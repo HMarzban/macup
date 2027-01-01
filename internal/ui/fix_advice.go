@@ -8,7 +8,9 @@ import (
 )
 
 // canRetryStep reports whether --only accepts this record's ID.
-func canRetryStep(id string) bool { return id != "pre-run" && id != "staged-apply" }
+func canRetryStep(id string) bool {
+	return id != "pre-run" && id != "staged-apply" && id != reportStepID
+}
 
 // retryCannotHelp reports that every problem of a step is one that running it
 // again cannot clear.
@@ -25,14 +27,14 @@ func problemFixes(st state.StepRecord, p state.Problem, fixes []string) []string
 	}
 	subject := p.Message
 	for _, f := range st.FailedPackages {
-		if len(f.Reason) > 8 && strings.Contains(p.Message, f.Reason) {
+		if quotesReason(p.Message, f) {
 			subject += " " + f.Name
 		}
 	}
 	var out []string
 	for _, fix := range fixes {
 		targets := commandPackages(fix)
-		if len(targets) == 0 || slices.ContainsFunc(targets, func(name string) bool { return mentionsName(subject, name) }) {
+		if len(targets) == 0 || slices.ContainsFunc(targets, func(name string) bool { return state.MentionsName(subject, name) }) {
 			out = append(out, fix)
 		}
 	}

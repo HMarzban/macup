@@ -3,6 +3,7 @@ package automate
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/HMarzban/macup/internal/runner"
@@ -26,10 +27,8 @@ func (tm *TxManager) askSignature(ctx context.Context, tool string, args []strin
 	if res.ExitCode == 0 && res.Err == nil {
 		return signatureAccepted
 	}
-	for _, code := range refusals {
-		if res.ExitCode == code {
-			return signatureRefused
-		}
+	if slices.Contains(refusals, res.ExitCode) {
+		return signatureRefused
 	}
 	return signatureUnknown
 }

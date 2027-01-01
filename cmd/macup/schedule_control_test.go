@@ -19,6 +19,7 @@ type launchctlFake struct {
 	calls     []string
 	agentPID  string
 	bootstrap int // exit code of bootstrap
+	notLoaded bool
 }
 
 func (f *launchctlFake) Run(ctx context.Context, spec runner.CmdSpec) runner.Result {
@@ -28,6 +29,9 @@ func (f *launchctlFake) Run(ctx context.Context, spec runner.CmdSpec) runner.Res
 	f.calls = append(f.calls, strings.Join(spec.Args, " "))
 	switch spec.Args[0] {
 	case "print":
+		if f.notLoaded {
+			return runner.Result{ExitCode: 113}
+		}
 		if f.agentPID != "" {
 			return runner.Result{Output: "\tpid = " + f.agentPID + "\n"}
 		}
@@ -143,5 +147,45 @@ func TestFailedInstallLeavesModeAndAgentUnchanged(t *testing.T) {
 				t.Errorf("plist left behind: %v", err)
 			}
 		})
+	}
+}
+
+// Both autopilot pause paths refuse like `schedule pause` does.
+func TestAutopilotPauseLeavesARunningAgentAlone(t *testing.T) {
+	cfg, store := scheduleFixture(t)
+	lock, err := store.AcquireLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	fake := &launchctlFake{agentPID: "4242"}
+	prev := autopilotRunner
+	autopilotRunner = func(*runner.ExecRunner) runner.Runner { return fake }
+	t.Cleanup(func() { autopilotRunner = prev })
+
+	code := cmdAutopilot(context.Background(), cfg, store, nil, nil, cliFlags{subcmd: "autopilot", subArgs: []string{"pause"}, plain: true})
+	_, err = buildAutopilotActions(context.Background(), cfg, store, nil, nil, nil).TogglePause(true)
+	if code == 0 || err == nil || fake.did("bootout") || fake.did("disable") {
+		t.Fatalf("code=%d err=%v calls=%v", code, err, fake.calls)
+	}
+}
+
+func TestFailedResumeLeavesModeUnchanged(t *testing.T) {
+	cfg, _ := scheduleFixture(t)
+	bin := filepath.Join(os.Getenv("HOME"), "bin", "macup")
+	writeFiles(t, map[string]string{bin: "#!/bin/sh\n"})
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fake := &launchctlFake{notLoaded: true, bootstrap: 5}
+	if err := applyScheduleMode(context.Background(), cfg, fake, "smart-apply"); err == nil || !fake.did("bootstrap") {
+		t.Fatalf("err=%v calls=%v", err, fake.calls)
+	}
+	data, err := os.ReadFile(cfg.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Schedule.Mode != "prefetch" || !strings.Contains(string(data), `mode = "prefetch"`) {
+		t.Fatalf("mode=%q config:\n%s", cfg.Schedule.Mode, data)
 	}
 }

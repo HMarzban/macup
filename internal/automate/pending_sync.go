@@ -215,14 +215,11 @@ func RecordRollbackPending(store *state.Store, rules *state.RuleSet, note string
 }
 
 // RecordGuardSkipPending persists guard-deferral telemetry without clobbering CheckedAt.
-func RecordGuardSkipPending(store *state.Store, prev *state.PendingStatus, mode, reason string, at time.Time) error {
+func RecordGuardSkipPending(store *state.Store, mode, reason string, at time.Time) error {
 	if store == nil {
 		return nil
 	}
 	return store.UpdatePending(func(p *state.PendingStatus) *state.PendingStatus {
-		if p == nil {
-			p = prev
-		}
 		if p == nil {
 			p = &state.PendingStatus{}
 		}

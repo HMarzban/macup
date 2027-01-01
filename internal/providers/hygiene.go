@@ -358,6 +358,11 @@ func ScanRosettaGoBinaries(ctx context.Context, r runner.Runner, cfg *config.Con
 	if err != nil {
 		return nil
 	}
+	return rosettaBinaries(tools, localBuilds)
+}
+
+// rosettaBinaries names the Intel-only binaries among the discovered Go tools.
+func rosettaBinaries(tools, localBuilds []GoToolInfo) []string {
 	var found []string
 	for _, t := range slices.Concat(tools, localBuilds) {
 		if t.Arch == "amd64" || t.Arch == "x86_64" {

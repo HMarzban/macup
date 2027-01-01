@@ -144,6 +144,43 @@ func TestGHExtensionsHoldMajorUpgradesUnattended(t *testing.T) {
 		[]string{"extension upgrade --all", "extension upgrade dash"}, "dash v3.0.0 -> v4.0.0")
 }
 
+// A hint after a failed unattended upgrade must not apply the held major.
+func TestFailedUpgradeHintsKeepHeldMajors(t *testing.T) {
+	failed := runner.Result{Output: "error: boom", ExitCode: 1}
+	miseJSON := `{"node":{"name":"node","current":"20.1.0","latest":"22.0.0"},"ruff":{"name":"ruff","current":"0.5.0","latest":"0.5.7"}}`
+	ghDry := "[  dash]: would have upgraded from v3.0.0 to v4.0.0\n" +
+		"[  poi]: would have upgraded from v0.9.0 to v0.9.1\n" +
+		"[ grep]: would have upgraded from v1.0.0 to v1.0.1\n"
+	for _, tc := range []struct {
+		name    string
+		step    *engine.Step
+		bin     string
+		replies map[string]runner.Result
+		want    []string
+	}{
+		{"uv", uvStep(), "uv", map[string]runner.Result{
+			"tool list --outdated": uvReplies["tool list --outdated"], "tool list": uvReplies["tool list"],
+			"tool upgrade": failed,
+		}, []string{"uv tool upgrade nano-pdf ruff"}},
+		{"mise", ecosystemStep(t, "mise"), "mise", map[string]runner.Result{
+			"outdated --json": {Output: miseJSON, Stdout: miseJSON}, "upgrade": failed,
+		}, []string{"mise upgrade ruff"}},
+		{"gh upgrade", ecosystemStep(t, "gh-extensions"), "gh", map[string]runner.Result{
+			"extension upgrade --all --dry-run": {Output: ghDry}, "extension upgrade poi": failed,
+		}, []string{"gh extension upgrade poi", "gh extension upgrade grep"}},
+		{"gh dry run", ecosystemStep(t, "gh-extensions"), "gh", map[string]runner.Result{
+			"extension upgrade --all --dry-run": failed,
+		}, []string{"gh extension upgrade --all --dry-run"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec, _ := toolRun(t, tc.step, tc.bin, true, nil, tc.replies)
+			if !slices.Equal(rec.FixHints, tc.want) {
+				t.Errorf("hints = %q, want %q\n%s", rec.FixHints, tc.want, recordText(rec))
+			}
+		})
+	}
+}
+
 func TestGcloudIsNotUpdatedUnattendedWhileMajorsAreHeld(t *testing.T) {
 	rec, calls := toolRun(t, ecosystemStep(t, "gcloud"), "gcloud", true, nil, nil)
 	wantCalls(t, rec, calls, nil, []string{"components update --quiet"}, "gcloud components update")

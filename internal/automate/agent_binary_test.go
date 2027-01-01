@@ -216,3 +216,22 @@ func TestFailedReinstallKeepsThePreviousAgent(t *testing.T) {
 		t.Fatalf("the previous agent was loaded and must be loaded again, bootstraps=%d", bootstraps)
 	}
 }
+
+func TestInspectAgentUnescapesTheBinaryPath(t *testing.T) {
+	home := agentHome(t)
+	bin := writeFakeMacup(t, filepath.Join(home, "O'Brien & co", "macup"), "6.4.0")
+	if err := os.MkdirAll(filepath.Dir(PlistPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	src := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>ProgramArguments</key><array><string>` + xmlEscape(bin) + `</string><string>daemon</string></array>
+</dict></plist>`
+	if err := os.WriteFile(PlistPath(), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info := InspectAgent(t.Context(), nil, home)
+	if info.BinaryPath != bin || info.BinaryWarning != "" {
+		t.Fatalf("path = %q, warning = %q; want %q and none", info.BinaryPath, info.BinaryWarning, bin)
+	}
+}

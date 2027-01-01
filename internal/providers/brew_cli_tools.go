@@ -366,6 +366,9 @@ func upgradeSupabaseFormulaIfOutdated(ctx context.Context, sc *engine.StepContex
 	}
 	tr := &brewUpgradeTracker{total: len(formulae), holdReasons: holds}
 	upgradeBrewFormulae(ctx, sc, brew, formulae, heldBrewFormulae(out, formulae, tr), cat, nil, tr)
+	if !sc.SafeMode && sc.Store != nil && len(tr.noRecord) > 0 {
+		sc.WarnNoRetry(NoRollbackWarning(tr.noRecord))
+	}
 }
 
 func supabaseCLIStep(brew *BrewEnv) *engine.Step {

@@ -522,9 +522,9 @@ func (m PickerModel) skippedSudoNote(w int) string {
 	for _, st := range m.steps {
 		if st.NeedsSudo {
 			names = append(names, st.ShortName)
-		}
-		if st.ID == "brew-upgrade" && st.NeedsSudo {
-			note = "Formulae are not upgraded. "
+			if st.ID == "brew-upgrade" {
+				note = "Formulae are not upgraded. "
+			}
 		}
 	}
 	note += "Skipped, may need a password: " + strings.Join(names, ", ")

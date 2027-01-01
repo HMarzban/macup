@@ -222,11 +222,7 @@ func (m ReportModel) collectCachedTargets() []CachedUpgradeTarget {
 			add(CachedUpgradeTarget{Kind: "cask", Name: sc.Token, AppName: sc.AppName, OldVer: sc.OldVer, NewVer: sc.NewVer})
 		}
 	}
-	rules := m.rules
-	if rules == nil && m.actions.LoadRules != nil {
-		rules = m.actions.LoadRules()
-	}
-	return ReviewTargets(out, rules, time.Now())
+	return ReviewTargets(out, m.rules, time.Now())
 }
 
 func quarantinedIn(entries []state.QuarantineEntry, kind, name, version string) bool {
@@ -302,7 +298,6 @@ func (m *ReportModel) openAutopilot() {
 	m.autopilotMod = NewAutopilotModel(snap, m.theme, false, m.actions.Autopilot)
 	m.autopilotMod.width = m.width
 	m.autopilotMod.height = m.height
-	m.autopilotMod.checkSession = m.isDryRun()
 	m.setOverlay(overlayAutopilot)
 }
 

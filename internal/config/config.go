@@ -152,15 +152,13 @@ type Config struct {
 
 	// Paths (derived unless overridden)
 	ConfigPath string `toml:"-"`
-	// Warnings lists settings in the file that will have no effect.
-	Warnings  []Warning `toml:"-"`
-	StateDir  string    `toml:"-"`
-	LogDir    string    `toml:"-"`
-	BackupDir string    `toml:"-"`
-	PAMDir    string    `toml:"-"`
-	BrewBin   string    `toml:"brew_bin"`
-	NVMDir    string    `toml:"nvm_dir"`
-	ZSHDir    string    `toml:"zsh_dir"`
+	StateDir   string `toml:"-"`
+	LogDir     string `toml:"-"`
+	BackupDir  string `toml:"-"`
+	PAMDir     string `toml:"-"`
+	BrewBin    string `toml:"brew_bin"`
+	NVMDir     string `toml:"nvm_dir"`
+	ZSHDir     string `toml:"zsh_dir"`
 
 	// Filtering & extensibility
 	DisableSteps  []string     `toml:"disable_steps"`
@@ -169,6 +167,9 @@ type Config struct {
 	IgnoreApps    []string     `toml:"ignore_apps"`
 	IgnoreMAS     []string     `toml:"ignore_mas"`
 	CustomSteps   []CustomStep `toml:"custom_steps"`
+
+	// Warnings lists settings in the file that will have no effect.
+	Warnings []Warning `toml:"-"`
 }
 
 func Default() *Config {
@@ -335,10 +336,10 @@ func (c *Config) applyEnv() {
 			warnEnv(k, fmt.Sprintf("not a whole number of %d or more, keeping %d", minVal, *dst))
 		}
 	}
-	envChoice := func(k string, dst *string, valid func(string) bool) {
+	envChoice := func(k string, dst *string, path string) {
 		switch v := strings.TrimSpace(strings.ToLower(os.Getenv(k))); {
 		case v == "":
-		case valid(v):
+		case slices.Contains(settingChoices[path], v):
 			*dst = v
 		default:
 			warnEnv(k, fmt.Sprintf("not a valid value, keeping %+q", *dst))
@@ -383,10 +384,10 @@ func (c *Config) applyEnv() {
 	envInt("MACUP_UV_PRUNE_SECS", &c.UVPruneTimeoutSec, 5)
 	envInt("MACUP_MAS_SECS", &c.MASTimeoutSec, 30)
 
-	envChoice("MACUP_ICONS", &c.Icons, isValidIconMode)
-	envChoice("MACUP_THEME", &c.Theme, isValidTheme)
-	envChoice("MACUP_DENSITY", &c.UIDensity, isValidDensity)
-	envChoice("MACUP_BRAND_ICON", &c.BrandIcon, isValidBrandIcon)
+	envChoice("MACUP_ICONS", &c.Icons, "icons")
+	envChoice("MACUP_THEME", &c.Theme, "theme")
+	envChoice("MACUP_DENSITY", &c.UIDensity, "ui_density")
+	envChoice("MACUP_BRAND_ICON", &c.BrandIcon, "brand_icon")
 	if v := strings.TrimSpace(strings.ToLower(os.Getenv("MACUP_SCHEDULE_MODE"))); IsValidScheduleMode(v) {
 		c.Schedule.Mode = NormalizeScheduleMode(v)
 	} else if v != "" {
@@ -438,19 +439,19 @@ func (c *Config) normalize() {
 		c.SparkleTimeoutS = 6
 	}
 	c.Icons = strings.TrimSpace(strings.ToLower(c.Icons))
-	if !isValidIconMode(c.Icons) {
+	if !slices.Contains(settingChoices["icons"], c.Icons) {
 		c.Icons = "auto"
 	}
 	c.Theme = strings.TrimSpace(strings.ToLower(c.Theme))
-	if !isValidTheme(c.Theme) {
+	if !slices.Contains(settingChoices["theme"], c.Theme) {
 		c.Theme = "cyberwarm"
 	}
 	c.UIDensity = strings.TrimSpace(strings.ToLower(c.UIDensity))
-	if !isValidDensity(c.UIDensity) {
+	if !slices.Contains(settingChoices["ui_density"], c.UIDensity) {
 		c.UIDensity = "comfortable"
 	}
 	c.BrandIcon = strings.TrimSpace(strings.ToLower(c.BrandIcon))
-	if !isValidBrandIcon(c.BrandIcon) {
+	if !slices.Contains(settingChoices["brand_icon"], c.BrandIcon) {
 		c.BrandIcon = "sparkle"
 	}
 	if c.MaxWidth < 0 {
@@ -571,16 +572,6 @@ func NormalizeNotifyPolicy(raw string) string {
 	}
 }
 
-// IsValidNotifyPolicy reports whether raw is an accepted notification policy tier.
-func IsValidNotifyPolicy(raw string) bool {
-	switch strings.TrimSpace(strings.ToLower(raw)) {
-	case "actionable", "critical", "security-only", "weekly", "off":
-		return true
-	default:
-		return false
-	}
-}
-
 // IsValidClockHHMM checks whether s is a valid 24-hour clock string "HH:MM" (00:00..23:59).
 func IsValidClockHHMM(s string) bool {
 	parts := strings.Split(strings.TrimSpace(s), ":")
@@ -590,42 +581,6 @@ func IsValidClockHHMM(s string) bool {
 	h, err1 := strconv.Atoi(parts[0])
 	m, err2 := strconv.Atoi(parts[1])
 	return err1 == nil && err2 == nil && h >= 0 && h <= 23 && m >= 0 && m <= 59
-}
-
-func isValidIconMode(v string) bool {
-	switch v {
-	case "auto", "nerd", "unicode", "ascii":
-		return true
-	default:
-		return false
-	}
-}
-
-func isValidTheme(v string) bool {
-	switch v {
-	case "cyberwarm", "midnight", "tokyo", "gruvbox", "catppuccin", "mono":
-		return true
-	default:
-		return false
-	}
-}
-
-func isValidDensity(v string) bool {
-	switch v {
-	case "compact", "comfortable", "spacious":
-		return true
-	default:
-		return false
-	}
-}
-
-func isValidBrandIcon(v string) bool {
-	switch v {
-	case "sparkle", "bolt", "rocket", "fire", "apple", "terminal":
-		return true
-	default:
-		return false
-	}
 }
 
 // EffectiveContainerFilter returns container_filter or the legacy supabase_filter alias.

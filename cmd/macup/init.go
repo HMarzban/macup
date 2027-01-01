@@ -214,7 +214,6 @@ func cmdInit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pro
 			skipLine("Couldn't install schedule: " + err.Error())
 		}
 	} else if prompt.stopped {
-		done["schedule"] = false
 		return stopped()
 	} else {
 		skipLine("Background schedule off (enable anytime: macup schedule install)")

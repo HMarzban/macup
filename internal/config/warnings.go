@@ -46,13 +46,15 @@ var settingChoices = map[string][]string{
 	"hooks.webhook_format":   {"auto", "json", "slack", "discord", "ntfy", "pushover"},
 }
 
-func tomlFields(t reflect.Type) map[string]int {
-	fields := make(map[string]int)
+// tomlFields returns the sorted keys a table reads.
+func tomlFields(t reflect.Type) []string {
+	var fields []string
 	for i := range t.NumField() {
 		if tag, _, _ := strings.Cut(t.Field(i).Tag.Get("toml"), ","); tag != "" && tag != "-" {
-			fields[tag] = i
+			fields = append(fields, tag)
 		}
 	}
+	slices.Sort(fields)
 	return fields
 }
 
@@ -150,19 +152,14 @@ func unknownKeyWarnings(md toml.MetaData) []Warning {
 
 func unknownKeyProblem(current string, typ reflect.Type, name string) string {
 	for _, other := range configTables {
-		if _, ok := tomlFields(other.typ)[strings.ToLower(name)]; ok && other.name != current {
+		if other.name != current && slices.Contains(tomlFields(other.typ), strings.ToLower(name)) {
 			if other.name == "" {
 				return "this key belongs at the top of the file"
 			}
 			return "this key belongs under " + tableLabel(other.name)
 		}
 	}
-	var known []string
-	for field := range tomlFields(typ) {
-		known = append(known, field)
-	}
-	slices.Sort(known)
-	if near := nearest(name, known); near != "" {
+	if near := nearest(name, tomlFields(typ)); near != "" {
 		return "unknown. Did you mean " + near + "?"
 	}
 	return "unknown"

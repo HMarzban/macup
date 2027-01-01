@@ -201,24 +201,7 @@ func (m *ReportModel) markPackageResolved(kind, pkg, replacement string) {
 			it.ResolvedNote = "upgraded"
 		}
 	}
-	for si := range m.rec.Steps {
-		step := &m.rec.Steps[si]
-		var kept []state.DeferredCask
-		for _, dc := range step.DeferredCasks {
-			if dc.EffectiveKind() != kind || !matches(dc.Cask) {
-				kept = append(kept, dc)
-			}
-		}
-		step.DeferredCasks = kept
-		clearFailedPackageOnRecord(m.rec, step, matches, kind)
-		if kind == "formula" {
-			for vi := range step.FormulaVulns {
-				if matches(step.FormulaVulns[vi].Formula) {
-					step.FormulaVulns[vi].ResolvedInRun = true
-				}
-			}
-		}
-	}
+	markPackageResolvedOnRecord(m.rec, kind, pkg)
 	m.recomputeUnresolved()
 }
 

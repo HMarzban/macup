@@ -40,6 +40,8 @@ func unscannableFormulae(outdated []BrewOutdatedFormula, cat *Brew7Catalog) int 
 	return n
 }
 
+const vulnsUnsupportedReason = "this Homebrew has no vulns command"
+
 // reportVulnScan states what the CVE lookup covered, and says why when it failed.
 func reportVulnScan(sc *engine.StepContext, brew *BrewEnv, outdated []BrewOutdatedFormula, cat *Brew7Catalog, uncovered []string, unavailable bool, unconfirmed []string) {
 	skipped := unscannableFormulae(outdated, cat)
@@ -54,7 +56,7 @@ func reportVulnScan(sc *engine.StepContext, brew *BrewEnv, outdated []BrewOutdat
 	reason, report, lead := "brew vulns did not finish", sc.Warn, "Couldn't check Homebrew vulnerabilities: "
 	switch {
 	case brew.vulnsUnsupported.Load():
-		reason, report = "this Homebrew has no vulns command", sc.Note
+		reason, report = vulnsUnsupportedReason, sc.Note
 	case len(unconfirmed) > 0:
 		// The lookup finished, so another run would answer the same.
 		reason, lead, report = unconfirmedFixReason(unconfirmed), "Homebrew CVE check: ", sc.WarnNoRetry

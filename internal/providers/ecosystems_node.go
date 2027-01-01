@@ -598,8 +598,7 @@ func fnmStep() *engine.Step {
 			// fnm default is always an explicit version and fnm cannot move global
 			// packages, so it only moves when nothing would be left behind.
 			if IsValidNodeVersion(target) && before != "" && before != target {
-				have := fnmGlobalPackages(target)
-				lost := slices.DeleteFunc(fnmGlobalPackages(before), func(n string) bool { return slices.Contains(have, n) })
+				lost := without(fnmGlobalPackages(before), fnmGlobalPackages(target))
 				if len(lost) > 0 {
 					sc.Note(fmt.Sprintf("Installed Node %s; default stays on %s because global packages would be left behind: %s",
 						target, before, strings.Join(lost, ", ")))

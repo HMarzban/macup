@@ -124,7 +124,7 @@ func cmdConfig(cfg *config.Config, fl cliFlags) int {
 			}
 			if warnings := configWarnings(saved); len(warnings) > 0 {
 				wg, wgs := theme.StatusGlyph(state.StatusWarn)
-				fmt.Printf("%s Saved %s. %s will have no effect:\n", wgs.Render(wg), shortPath, settingsCount(len(warnings)))
+				fmt.Printf("%s Saved %s. %s will have no effect:\n", wgs.Render(wg), shortPath, countOf(len(warnings), "setting", "settings"))
 				for _, warning := range warnings {
 					fmt.Printf("  %-23s %s\n", warning.Setting, warning.Problem)
 				}

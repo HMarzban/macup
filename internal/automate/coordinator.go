@@ -232,7 +232,7 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 	if !deps.Force && !guard.Allowed {
 		delay := ds.RecordBackoff(now, guard.Reason, !guard.Online)
 		ds.LastTickAt = now
-		if err := RecordGuardSkipPending(deps.Store, prevPending, daemonMode, guard.Reason, now); err != nil {
+		if err := RecordGuardSkipPending(deps.Store, daemonMode, guard.Reason, now); err != nil {
 			res.ExitCode = 1
 			fmt.Fprintln(logW, "macup daemon: cannot save guard status")
 		}
@@ -256,7 +256,6 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 	}
 
 	// Activity without a complete scan must not manufacture a fresh, clean report.
-	res.StagedApplied = stagedApplied
 	res.RolledBack = rolledBackAll
 	sort.Strings(res.EvictedStaged)
 	// A blocked tick changed and scanned nothing, so the cached check still holds.
@@ -264,7 +263,9 @@ func RunTick(ctx context.Context, deps TickDeps) TickResult {
 	if res.BlockedBy != nil {
 		failuresAll = append(failuresAll, "pre_run hook failed")
 	}
-	if interrupted || (!res.RanSmartApply && (len(stagedApplied) > 0 || len(rolledBackAll) > 0)) {
+	// A blocked tick with no cached check still needs a status to alert from.
+	if interrupted || (res.BlockedBy != nil && pending == nil) ||
+		(!res.RanSmartApply && (len(stagedApplied) > 0 || len(rolledBackAll) > 0)) {
 		if pending == nil {
 			pending = &state.PendingStatus{Mode: daemonMode}
 		}
@@ -477,8 +478,8 @@ func (te *tickExec) runDueTickScan(ctx context.Context, scanDue bool, prevPendin
 		if saRes.Pending != nil {
 			// Keep cached findings, minus what was installed before the abort.
 			triage.MarkScanAborted(saRes.Pending, "the background run did not finish")
-			if merged := te.mergeScan(pending, saRes.Pending, saRes.Record); len(saRes.Pending.Sources) > 0 {
-				pending = merged
+			if len(saRes.Pending.Sources) > 0 {
+				pending = te.mergeScan(pending, saRes.Pending, saRes.Record)
 			} else if len(saRes.Pending.AutoAppliedRecent) > 0 {
 				if pending == nil {
 					pending = &state.PendingStatus{Mode: te.daemonMode}

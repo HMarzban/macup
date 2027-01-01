@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	brewVulnsCacheFile = "brew-vulns.json"
+	brewVulnsCacheFile = "brew-vulns-v2.json"
 	// New advisories appear daily, so a result is not trusted for long.
 	brewVulnsCacheTTL   = 12 * time.Hour
 	brewVulnsCacheBytes = 8 * 1024 * 1024
@@ -26,8 +26,8 @@ type vulnsCache struct {
 
 type vulnsCacheEntry struct {
 	CheckedAt time.Time `json:"checked_at"`
-	// Finding is nil when the formula had no advisories at all.
-	Finding *brewVulnsFinding `json:"finding,omitempty"`
+	// Findings holds every row for the formula; none means no advisories.
+	Findings []brewVulnsFinding `json:"findings,omitempty"`
 	// Uncovered: `brew vulns` has no data source, so nothing is known.
 	Uncovered bool `json:"uncovered,omitempty"`
 }

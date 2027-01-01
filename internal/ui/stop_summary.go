@@ -20,11 +20,7 @@ func buildStopSummary(rec *state.RunRecord) *stopSummary {
 	s := &stopSummary{notRun: rec.NotRun}
 	for _, st := range rec.Steps {
 		for _, c := range st.Changes {
-			line := c.Name
-			if c.Old != "" && c.New != "" {
-				line += " " + c.Old + " -> " + c.New
-			}
-			s.upgraded = append(s.upgraded, line)
+			s.upgraded = append(s.upgraded, nameWithVersions(c.Name, c.Old, c.New))
 		}
 		s.unknown = append(s.unknown, st.Unknown...)
 		s.notStarted = append(s.notStarted, st.NotStarted...)
@@ -39,7 +35,10 @@ func buildStopSummary(rec *state.RunRecord) *stopSummary {
 	return s
 }
 
-type stopRow struct{ label, value string }
+type stopRow struct {
+	label, value string
+	command      bool // the value is a command to run
+}
 
 // untouched is a stop that caught no package or step in the middle of a change.
 func (s stopSummary) untouched() bool { return len(s.upgraded)+len(s.unknown) == 0 }
@@ -52,9 +51,9 @@ func (s stopSummary) rows() []stopRow {
 	case len(s.upgraded) > 0:
 		upgraded = strings.Join(s.upgraded, ", ")
 	}
-	rows := []stopRow{{fmt.Sprintf("Upgraded (%d)", len(s.upgraded)), upgraded}}
+	rows := []stopRow{{label: fmt.Sprintf("Upgraded (%d)", len(s.upgraded)), value: upgraded}}
 	if len(s.unknown) > 0 {
-		rows = append(rows, stopRow{"State unknown", strings.Join(s.unknown, ", ") + " (was installing when you stopped)"})
+		rows = append(rows, stopRow{label: "State unknown", value: strings.Join(s.unknown, ", ") + " (was installing when you stopped)"})
 	}
 	var left []string
 	if len(s.notStarted) > 0 {
@@ -64,12 +63,14 @@ func (s stopSummary) rows() []stopRow {
 		left = append(left, pluralStr(len(s.stepsLeft), "step", "steps")+": "+strings.Join(s.stepsLeft, ", "))
 	}
 	if len(left) > 0 {
-		rows = append(rows, stopRow{"Not started", strings.Join(left, "; ")})
+		rows = append(rows, stopRow{label: "Not started", value: strings.Join(left, "; ")})
 	}
 	if len(s.notRun) > 0 {
-		rows = append(rows, stopRow{"Not run", strings.Join(s.notRun, ", ")})
+		rows = append(rows, stopRow{label: "Not run", value: strings.Join(s.notRun, ", ")})
 	}
-	return append(rows, stopRow{"Check first", "macup rollback --list"}, stopRow{"Then", "macup check"})
+	return append(rows,
+		stopRow{label: "Check first", value: "macup rollback --list", command: true},
+		stopRow{label: "Then", value: "macup check", command: true})
 }
 
 const stopLabelW = 15
@@ -83,7 +84,7 @@ func (s stopSummary) lines(width int, theme Theme) []string {
 			if i == 0 {
 				label = r.label
 			}
-			if r.label == "Check first" || r.label == "Then" {
+			if r.command {
 				ln = theme.Cyan.Render(ln)
 			}
 			out = append(out, theme.Bold.Render(PadRightRunes(label, stopLabelW, ascii))+ln)

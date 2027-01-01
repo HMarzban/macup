@@ -212,6 +212,23 @@ func IsPrerelease(v string) bool {
 	return prereleaseMarker.MatchString(v)
 }
 
+// numberedPrerelease splits "2.0.0-beta3" into "2.0.0-beta" and "3".
+var numberedPrerelease = regexp.MustCompile(`(?i)^(.*(?:^|[\d._+ -])(?:rc|alpha|beta|preview|pre|ea|nightly|snapshot|dev)[._ -]?)(\d+)$`)
+
+// laterPrerelease reports whether have is a higher number than want in the same
+// pre-release series. Anything else is left unordered.
+func laterPrerelease(have, want string) bool {
+	want, _, _ = strings.Cut(want, ",")
+	h := numberedPrerelease.FindStringSubmatch(have)
+	w := numberedPrerelease.FindStringSubmatch(want)
+	if h == nil || w == nil || !strings.EqualFold(h[1], w[1]) {
+		return false
+	}
+	hn, herr := strconv.Atoi(h[2])
+	wn, werr := strconv.Atoi(w[2])
+	return herr == nil && werr == nil && hn > wn
+}
+
 // hyphenBuild returns the number in a trailing "-<digits>" build suffix.
 func hyphenBuild(v string) (int, bool) {
 	i := strings.LastIndexByte(v, '-')
@@ -227,7 +244,7 @@ func hyphenBuild(v string) (int, bool) {
 func sameReleaseInstalled(primary, onDiskBuild, targetVer string) bool {
 	if IsPrerelease(targetVer) {
 		// A final release on disk is newer than any of its pre-releases.
-		return !IsPrerelease(primary)
+		return !IsPrerelease(primary) || laterPrerelease(primary, targetVer)
 	}
 	if IsPrerelease(primary) {
 		return false

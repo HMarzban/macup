@@ -1,12 +1,16 @@
 package providers
 
 import (
+	"encoding/json"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 )
 
@@ -88,7 +92,7 @@ func TestSparkleSkipsBetaForeignAndTooNewItems(t *testing.T) {
 		"macOS too old":       `<sparkle:minimumSystemVersion>99.0</sparkle:minimumSystemVersion>` + enclosure("3.0", "300"),
 	} {
 		t.Run(name, func(t *testing.T) {
-			ver, _, _ := parseSparkleFeedMeta([]byte(appcast(item, mac)), "15.2")
+			ver := parseSparkleRelease([]byte(appcast(item, mac)), "15.2").Version
 			if ver != "2.0" {
 				t.Errorf("version = %q, want the macOS stable release 2.0", ver)
 			}
@@ -96,7 +100,8 @@ func TestSparkleSkipsBetaForeignAndTooNewItems(t *testing.T) {
 	}
 	both := `<enclosure url="https://updates.example.com/a.zip" sparkle:shortVersionString="4.0" sparkle:version="400"/>` +
 		`<enclosure url="https://updates.example.com/w.exe" sparkle:os="windows" sparkle:shortVersionString="9.0" sparkle:version="900"/>`
-	ver, dl, _ := parseSparkleFeedMeta([]byte(appcast(both)), "15.2")
+	rel := parseSparkleRelease([]byte(appcast(both)), "15.2")
+	ver, dl := rel.Version, rel.DownloadURL
 	if ver != "4.0" || dl != "https://updates.example.com/a.zip" {
 		t.Errorf("got %q %q, want the macOS enclosure", ver, dl)
 	}
@@ -241,5 +246,27 @@ func TestLongOrLargeAppcastIsReadToTheEnd(t *testing.T) {
 				t.Errorf("latest=%q outdated=%v failed=%v, want 9.0 from the last item", a.Latest, a.Outdated, a.CheckFailed)
 			}
 		})
+	}
+}
+
+// An entry written by an older parser must not survive a 304.
+func TestFeedCacheFromAnOlderParserIsReadAgain(t *testing.T) {
+	const feedURL = "https://updates.example.com/appcast.xml"
+	client := feedTestClient(t, feedURL, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-None-Match") != "" || r.Header.Get("If-Modified-Since") != "" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = w.Write([]byte(appcast(enclosure("2.0", "200"), `<sparkle:channel>beta</sparkle:channel>`+enclosure("3.0", "300"))))
+	})
+	path := filepath.Join(t.TempDir(), "feeds.json")
+	old, err := json.Marshal(map[string]FeedCacheEntry{feedURL: {ETag: `"old"`, Latest: "3.0", Build: "300", CheckedAt: time.Now()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mkFile(t, path, string(old), 0o600)
+	rel, ok, failed := fetchSparkleLatestCached(t.Context(), runner.NewFeedClient(runner.FeedClientOptions{HTTPClient: client}), LoadFeedCache(path), feedURL, "15.2")
+	if !ok || failed || rel.Version != "2.0" {
+		t.Fatalf("release = %+v ok=%v failed=%v, want 2.0 parsed again", rel, ok, failed)
 	}
 }

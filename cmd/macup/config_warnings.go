@@ -49,7 +49,7 @@ func configNotice(cfg *config.Config) string {
 	if n > 1 {
 		verb = "have"
 	}
-	return fmt.Sprintf("config.toml: %s %s no effect. Press D for details.", settingsCount(n), verb)
+	return fmt.Sprintf("config.toml: %s %s no effect. Press D for details.", countOf(n, "setting", "settings"), verb)
 }
 
 // configDoctorCheck reports whether config.toml parses and takes effect.
@@ -74,18 +74,11 @@ func configDoctorCheck(cfg *config.Config) ui.DoctorCheck {
 		for i, warning := range warnings {
 			lines[i] = warning.String()
 		}
-		check.Detail = settingsCount(len(warnings)) + " with no effect: " + strings.Join(lines, "; ")
+		check.Detail = countOf(len(warnings), "setting", "settings") + " with no effect: " + strings.Join(lines, "; ")
 		check.Fix = "macup config edit"
 		return check
 	}
 	check.Detail = fmt.Sprintf("Valid TOML · fetch_jobs=%d · max_parallel=%d · nvm_prune=%v · touchid=%v",
 		cfg.FetchJobs, cfg.MaxParallelSteps, cfg.NvmPruneOld, cfg.PreferTouchID)
 	return check
-}
-
-func settingsCount(n int) string {
-	if n == 1 {
-		return "1 setting"
-	}
-	return fmt.Sprintf("%d settings", n)
 }

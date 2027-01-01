@@ -128,7 +128,7 @@ func rollbackHealth(store *state.Store, brewPrefix, appDir string, busy bool) (n
 			failed = append(failed, rec.Name)
 		}
 	}
-	note = fmt.Sprintf("%d rollback snapshots (backups %s)", restorable, providers.FormatKiB(automate.TreeKiB(store.RollbacksDir())))
+	note = fmt.Sprintf("%s (backups %s)", countOf(restorable, "rollback snapshot", "rollback snapshots"), providers.FormatKiB(automate.TreeKiB(store.RollbacksDir())))
 	if unavailable > 0 {
 		note += fmt.Sprintf(", %d more cannot be restored", unavailable)
 	}

@@ -144,23 +144,24 @@ func (h *daemonHooks) beforeApply(ctx context.Context) error {
 	}
 	start := time.Now()
 	h.ran = true
-	err := runPreHooks(ctx, h.cfg, h.runner, readHostName())
+	host := readHostName()
+	err := runPreHooks(ctx, h.cfg, h.runner, host)
 	if err == nil {
 		return nil
 	}
 	rec := preRunFailureRecord(ctx, start, 0, err)
-	rec.Trigger, rec.Host, rec.MacOS = "daemon", readHostName(), readMacOSVersion()
+	rec.Trigger, rec.Host, rec.MacOS = "daemon", host, readMacOSVersion()
 	// A hook that keeps failing must not push real runs out of the history.
 	last, lastErr := h.store.LoadRun(1)
 	if lastErr != nil || last.Trigger != "daemon" || !slices.Equal(last.Failures, rec.Failures) {
 		persistRunRecord(h.store, rec, true)
 	}
-	h.report(ctx, rec)
+	h.report(rec)
 	return err
 }
 
 // report queues a saved background run for the post-run hooks and webhook.
-func (h *daemonHooks) report(_ context.Context, rec *state.RunRecord) {
+func (h *daemonHooks) report(rec *state.RunRecord) {
 	h.records = append(h.records, rec)
 }
 
@@ -203,7 +204,7 @@ func combineRuns(records []*state.RunRecord) *state.RunRecord {
 
 // recordStagedApply saves what a background tick installed from the staged app
 // queue, which no other run record covers.
-func recordStagedApply(ctx context.Context, store *state.Store, hooks *daemonHooks, start time.Time, applied []state.Change, rolledBack []string) {
+func recordStagedApply(store *state.Store, hooks *daemonHooks, start time.Time, applied []state.Change, rolledBack []string) {
 	if len(applied) == 0 && len(rolledBack) == 0 {
 		return
 	}
@@ -228,5 +229,5 @@ func recordStagedApply(ctx context.Context, store *state.Store, hooks *daemonHoo
 	}
 	rec.Steps = []state.StepRecord{step}
 	persistRunRecord(store, rec, true)
-	hooks.report(ctx, rec)
+	hooks.report(rec)
 }

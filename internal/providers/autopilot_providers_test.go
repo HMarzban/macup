@@ -405,9 +405,10 @@ func TestSparkleMinOSVersionElectronAndFeedCache(t *testing.T) {
     </item>
   </channel>
 </rss>`)
-	ver, dl := ParseSparkleFeedDetails(xmlFeed, "15.2")
+	rel := parseSparkleRelease(xmlFeed, "15.2")
+	ver, dl := rel.Version, rel.DownloadURL
 	if ver != "4.2.1" || dl != "https://example.com/compat.zip" {
-		t.Fatalf("ParseSparkleFeedDetails = (%q, %q), want (4.2.1, https://example.com/compat.zip)", ver, dl)
+		t.Fatalf("parseSparkleRelease = (%q, %q), want (4.2.1, https://example.com/compat.zip)", ver, dl)
 	}
 
 	// Electron app-update.yml parsing (GitHub + generic).

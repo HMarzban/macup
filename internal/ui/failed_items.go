@@ -14,7 +14,7 @@ func appendFailedPackageAttention(secFails, fails, warns []AttentionItem, st sta
 	for _, f := range st.FailedPackages {
 		covers := func(it AttentionItem) bool {
 			return it.StepID == st.ID &&
-				(mentionsName(it.Detail, f.Name) || len(f.Reason) > 8 && strings.Contains(it.Detail, f.Reason))
+				(state.MentionsName(it.Detail, f.Name) || quotesReason(it.Detail, f))
 		}
 		if slices.ContainsFunc(secFails, covers) || slices.ContainsFunc(fails, covers) {
 			continue
@@ -47,11 +47,21 @@ func appendFailedPackageAttention(secFails, fails, warns []AttentionItem, st sta
 }
 
 func failedPackageLine(f state.FailedPackage) string {
-	line := f.Name
-	if f.OldVer != "" && f.NewVer != "" {
-		line += " " + f.OldVer + " -> " + f.NewVer
+	return nameWithVersions(f.Name, f.OldVer, f.NewVer) + ": " + fallbackStr(f.Reason, "failed")
+}
+
+// nameWithVersions adds "old -> new" to a name when both versions are known.
+func nameWithVersions(name, oldVer, newVer string) string {
+	if oldVer != "" && newVer != "" {
+		name += " " + oldVer + " -> " + newVer
 	}
-	return line + ": " + fallbackStr(f.Reason, "failed")
+	return name
+}
+
+// quotesReason reports whether msg repeats a failure's reason. A short reason
+// is too common to identify a package.
+func quotesReason(msg string, f state.FailedPackage) bool {
+	return len(f.Reason) > 8 && strings.Contains(msg, f.Reason)
 }
 
 // withFailedPackages returns the step with each failed package among its
@@ -63,7 +73,7 @@ func withFailedPackages(st state.StepRecord) state.StepRecord {
 	st.Problems = slices.Clone(st.Problems)
 	for _, f := range st.FailedPackages {
 		i := slices.IndexFunc(st.Problems, func(p state.Problem) bool {
-			return mentionsName(p.Message, f.Name) || len(f.Reason) > 8 && strings.Contains(p.Message, f.Reason)
+			return state.MentionsName(p.Message, f.Name) || quotesReason(p.Message, f)
 		})
 		if i < 0 {
 			st.Problems = append(st.Problems, state.Problem{Severity: state.StatusFail, Message: failedPackageLine(f)})
@@ -72,30 +82,6 @@ func withFailedPackages(st state.StepRecord) state.StepRecord {
 		st.Problems[i].Severity = state.StatusFail
 	}
 	return st
-}
-
-// mentionsName reports whether msg names a package as a whole word, so that
-// "go" is not found inside "google-chrome".
-func mentionsName(msg, name string) bool {
-	if name == "" {
-		return false
-	}
-	inName := func(b byte) bool {
-		return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' ||
-			b == '-' || b == '_' || b == '@' || b == '+'
-	}
-	for from := 0; ; {
-		i := strings.Index(msg[from:], name)
-		if i < 0 {
-			return false
-		}
-		i += from
-		end := i + len(name)
-		if (i == 0 || !inName(msg[i-1])) && (end == len(msg) || !inName(msg[end])) {
-			return true
-		}
-		from = i + 1
-	}
 }
 
 // dropUpgradeCommands removes the suggestions to upgrade a package that has

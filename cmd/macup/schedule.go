@@ -164,9 +164,8 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 		return 0
 
 	default:
-		r := execRunner
-		info := automate.InspectAgent(ctx, r, cfg.LogDir, cfg.Schedule)
-		guard := automate.EvaluateGuards(ctx, r, cfg.Schedule)
+		info := automate.InspectAgent(ctx, execRunner, cfg.LogDir, cfg.Schedule)
+		guard := automate.EvaluateGuards(ctx, execRunner, cfg.Schedule)
 		pending, _ := store.LoadPending()
 		if pending != nil {
 			pending.Mode = cfg.Team.EffectiveMode(cfg.Schedule.Mode)
@@ -258,16 +257,16 @@ func applyScheduleMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 		return err
 	}
 	norm := config.NormalizeScheduleMode(mode)
-	save := func() error {
-		if err := config.SetTOMLSectionString(cfg.ConfigPath, "schedule", "mode", norm); err != nil {
+	save := func(mode string) error {
+		if err := config.SetTOMLSectionString(cfg.ConfigPath, "schedule", "mode", mode); err != nil {
 			return err
 		}
-		cfg.Schedule.Mode = norm
+		cfg.Schedule.Mode = mode
 		return nil
 	}
 	r = realRunner(r)
 	if r == nil {
-		return save()
+		return save(norm)
 	}
 	info := automate.InspectAgent(ctx, r, cfg.LogDir, cfg.Schedule)
 	// A reinstall rewrites the captured environment, so only a broken agent gets one.
@@ -280,9 +279,10 @@ func applyScheduleMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 		if err := automate.InstallAgent(ctx, r, automate.ResolveStableBinaryPath(exePath), cfg.LogDir, extraEnv); err != nil {
 			return err
 		}
-		return save()
+		return save(norm)
 	}
-	if err := save(); err != nil {
+	prev := cfg.Schedule.Mode
+	if err := save(norm); err != nil {
 		return err
 	}
 	if norm == "off" {
@@ -293,7 +293,9 @@ func applyScheduleMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 		return nil
 	}
 	if info.Paused || !info.Loaded {
-		return automate.ResumeAgent(ctx, r)
+		if err := automate.ResumeAgent(ctx, r); err != nil {
+			return errors.Join(err, save(prev))
+		}
 	}
 	return nil
 }

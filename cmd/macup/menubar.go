@@ -43,7 +43,8 @@ func menuStatus(cfg *config.Config, store *state.Store, now time.Time) (menuSnap
 	p.Alerts = currentAlerts(cfg, store)
 	high, kev, _, _, _, _ := proj.SecurityCounts()
 	n := len(proj.Actionable())
-	refresh := proj.Incomplete || cfg.Team.CheckAgeReason(p.CheckedAt, now) != ""
+	proj.Stale = cfg.Team.CheckAgeReason(p.CheckedAt, now) != ""
+	refresh := proj.Incomplete || proj.Stale
 	view := menuSnapshot{
 		ChecksEnabled:   cfg.SecurityChecksEnabled() && p.SecurityChecksEnabled,
 		CheckIncomplete: proj.SecurityUnverified(),
@@ -70,12 +71,9 @@ func menuStatus(cfg *config.Config, store *state.Store, now time.Time) (menuSnap
 	}
 	if !p.CheckedAt.IsZero() {
 		view.Checked = p.CheckedAt.Local().Format("Jan 2, 2006 15:04")
-		if refresh && (cfg.Team.CheckAgeReason(p.CheckedAt, now) != "" || !triage.OnlyUnconfirmed(proj.Sources)) {
+		if refresh && (proj.Stale || !triage.OnlyUnconfirmed(proj.Sources)) {
 			view.Checked += " (refresh needed)"
 		}
-	}
-	if refresh && view.Badge == "" {
-		view.Badge = "?"
 	}
 	return view, nil
 }

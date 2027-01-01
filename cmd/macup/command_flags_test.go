@@ -120,3 +120,12 @@ func TestCompletionOffersOnlyFlagsEachCommandAccepts(t *testing.T) {
 		}
 	}
 }
+
+func TestSwitchFlagsRefuseAValue(t *testing.T) {
+	for _, args := range [][]string{{"--json=1"}, {"audit", "--deep=true"}, {"rollback", "--yes=true"}, {"pin", "--list=x"}} {
+		name, _, _ := strings.Cut(args[len(args)-1], "=")
+		if _, err := parseFlags(args); err == nil || !strings.Contains(err.Error(), name+" takes no value") {
+			t.Errorf("%v: err = %v", args, err)
+		}
+	}
+}

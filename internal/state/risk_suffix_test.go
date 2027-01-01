@@ -21,6 +21,13 @@ func TestOnDiskComparisonReadsSuffixes(t *testing.T) {
 		{"2.0.0", "", "2.0.0-rc.1", true},
 		{"2.0.0-rc1", "", "2.0.0-rc2", false},
 		{"2.0.0-rc2", "", "2.0.0-rc2", true},
+		{"2.0.0-beta3", "", "2.0.0-beta2", true},
+		{"2.0.0-beta.10", "", "2.0.0-beta.9", true},
+		{"2.0.0rc3", "", "2.0.0rc2,77", true},
+		{"2.0.0-beta2", "", "2.0.0-beta3", false},
+		// Different series or unnumbered: not ordered.
+		{"2.0.0-rc1", "", "2.0.0-beta2", false},
+		{"2.0.0-beta", "", "2.0.0-beta2", false},
 		// Unchanged behaviour.
 		{"1.2.3", "", "1.2.3", true},
 		{"1.2.3", "9", "1.2.3,9", true},

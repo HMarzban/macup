@@ -496,7 +496,7 @@ func (tm *TxManager) UpgradeFormulae(ctx context.Context, req FormulaUpgradeReq)
 		env = appendEnvIfMissing(env, "HOMEBREW_NO_INSTALL_CLEANUP=1")
 	}
 
-	targets, extras, dropped := tm.planFormulae(ctx, req)
+	targets, extras, dropped := planFormulae(ctx, req)
 	result.Dropped = dropped
 	if len(targets) == 0 {
 		return result
@@ -515,7 +515,7 @@ func (tm *TxManager) UpgradeFormulae(ctx context.Context, req FormulaUpgradeReq)
 		}
 		if req.RequireRollback && len(unrecorded) > 0 {
 			var refused []DroppedTarget
-			targets, refused = tm.dropUnrecorded(targets, extras, intents, unrecorded)
+			targets, extras, refused = tm.dropUnrecorded(ctx, req, targets, extras, intents, unrecorded)
 			result.Dropped = append(result.Dropped, refused...)
 			if len(targets) == 0 {
 				return result
@@ -602,9 +602,10 @@ func (tm *TxManager) unverifiedFormulaBatch(targets []FormulaTarget, intents map
 	return result
 }
 
-// dropUnrecorded removes the targets that have no rollback record. A missing
+// dropUnrecorded removes the targets that have no rollback record, then plans the
+// rest with those held so Homebrew cannot move one as a dependency. A missing
 // record for a package Homebrew would change on the side drops every target.
-func (tm *TxManager) dropUnrecorded(targets, extras []FormulaTarget, intents map[string]formulaIntent, unrecorded map[string]error) (keep []FormulaTarget, dropped []DroppedTarget) {
+func (tm *TxManager) dropUnrecorded(ctx context.Context, req FormulaUpgradeReq, targets, extras []FormulaTarget, intents map[string]formulaIntent, unrecorded map[string]error) (keep, keepExtras []FormulaTarget, dropped []DroppedTarget) {
 	var extraErr error
 	for _, t := range extras {
 		if err := unrecorded[t.Name]; err != nil {
@@ -622,12 +623,27 @@ func (tm *TxManager) dropUnrecorded(targets, extras []FormulaTarget, intents map
 		}
 		dropped = append(dropped, DroppedTarget{FormulaTarget: t, Reason: "could not save a rollback record: " + err.Error()})
 	}
-	if len(keep) == 0 {
-		for _, intent := range intents {
+	if len(keep) > 0 {
+		held := make(map[string]string, len(req.Held)+len(dropped))
+		maps.Copy(held, req.Held)
+		for _, d := range dropped {
+			held[d.Name] = "no rollback record"
+		}
+		req.Targets, req.Held = keep, held
+		var blocked []DroppedTarget
+		keep, keepExtras, blocked = planFormulae(ctx, req)
+		dropped = append(dropped, blocked...)
+	}
+	stay := make(map[string]bool, len(keep)+len(keepExtras))
+	for _, t := range append(append([]FormulaTarget(nil), keep...), keepExtras...) {
+		stay[t.Name] = true
+	}
+	for name, intent := range intents {
+		if !stay[name] {
 			tm.cleanupRollbackRecord(intent.record)
 		}
 	}
-	return keep, dropped
+	return keep, keepExtras, dropped
 }
 
 func (tm *TxManager) captureFormulaUpgradeIntent(t FormulaTarget, onLog func(string)) (formulaIntent, error) {
@@ -730,12 +746,6 @@ func (tm *TxManager) upgradeSingleFormula(ctx context.Context, req FormulaUpgrad
 	}
 	if req.OnProgress != nil {
 		req.OnProgress(t.Name, label)
-	}
-	if intent.record == nil {
-		intent, _ = tm.captureFormulaUpgradeIntent(t, req.OnLog)
-	}
-	if ctx.Err() != nil {
-		return tm.unverifiedFormulaOutcome(t, intent, ctx.Err())
 	}
 	output, exitCode, timedOut := tm.execBrew(ctx, req.BrewExec, []string{"upgrade", "--formula", "--", t.Name}, env, req.OnLog)
 	if err := brewInterruption(ctx, exitCode, timedOut); err != nil {

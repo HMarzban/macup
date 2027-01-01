@@ -216,7 +216,7 @@ func cmdDaemon(ctx context.Context, cfg *config.Config, store *state.Store, exec
 			return runDaemonSmartApply(c, cfg, store, execRunner, brew, rules, ds, guard, isCoWEligible, evicted, now, hooks)
 		},
 	})
-	recordStagedApply(context.Background(), store, hooks, start, tickRes.StagedApplied, tickRes.StagedRolledBack)
+	recordStagedApply(store, hooks, start, tickRes.StagedApplied, tickRes.StagedRolledBack)
 	hooks.close(context.Background())
 	return tickRes.ExitCode
 }
@@ -363,7 +363,7 @@ func runDaemonSmartApply(
 	}
 	if rec.TotalChanges > 0 || (!netAborted && len(rec.Failures) > 0) || len(rolledBack) > 0 || newSecAlert {
 		persistRunRecord(store, rec, true)
-		hooks.report(ctx, rec)
+		hooks.report(rec)
 	}
 	// A cancelled run scanned nothing to the end, so it has no pending count.
 	if ctx.Err() != nil {

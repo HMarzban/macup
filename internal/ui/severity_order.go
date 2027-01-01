@@ -2,10 +2,8 @@ package ui
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/HMarzban/macup/internal/state"
-	"github.com/charmbracelet/x/ansi"
 )
 
 // orderAttentionSteps puts the static card's steps in the order of the
@@ -37,23 +35,4 @@ func orderAttentionSteps(d RunDigest) ([]state.StepRecord, int) {
 		}
 	}
 	return steps, before
-}
-
-// shortTerminalRows is the height below which the Overview gives its room to
-// the items that need attention instead of to the four tiles.
-const shortTerminalRows = 30
-
-// renderKPILine is the tiles on one line. Health is already in the header.
-func renderKPILine(rec *state.RunRecord, d RunDigest, w int, theme Theme) string {
-	cells := buildKPICells(rec, d, theme)
-	sep := theme.Subtle.Render(SanitizeText("  ·  ", theme.IsASCII()))
-	var vals []string
-	for _, c := range cells[:3] {
-		// A tile with nothing measured shows a dash, which says nothing inline.
-		if v := ansi.Strip(c.val); v != "—" && v != "-" {
-			vals = append(vals, c.val)
-		}
-	}
-	line := strings.Join(vals, sep)
-	return " " + TruncateStyled(line, w-1, theme.IsASCII())
 }

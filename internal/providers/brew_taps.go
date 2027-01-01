@@ -21,10 +21,13 @@ const maxUntrustedNamed = 20
 func warnUntrustedTaps(ctx context.Context, sc *engine.StepContext, brew *BrewEnv) {
 	var names, fixes []string
 	formulae, casks := UntrustedInstalled(ctx, sc.Runner, brew)
-	for kind, hidden := range [][]string{formulae, casks} {
-		if len(hidden) > 0 {
-			names = append(names, hidden...)
-			fixes = append(fixes, "brew trust --"+[]string{"formula", "cask"}[kind]+" "+strings.Join(hidden, " "))
+	for _, group := range []struct {
+		flag   string
+		hidden []string
+	}{{"--formula", formulae}, {"--cask", casks}} {
+		if len(group.hidden) > 0 {
+			names = append(names, group.hidden...)
+			fixes = append(fixes, "brew trust "+group.flag+" "+strings.Join(group.hidden, " "))
 		}
 	}
 	if len(names) == 0 {

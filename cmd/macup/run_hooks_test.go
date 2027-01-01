@@ -119,7 +119,7 @@ func TestDaemonPairsPostRunWithPreRun(t *testing.T) {
 	if err := recorded.beforeApply(ctx); err != nil {
 		t.Fatal(err)
 	}
-	recorded.report(ctx, preRunFailureRecord(ctx, time.Now(), 1, context.Canceled))
+	recorded.report(preRunFailureRecord(ctx, time.Now(), 1, context.Canceled))
 	recorded.close(ctx)
 	if got := post(); len(got) != 2 {
 		t.Fatalf("post_run = %v", got)
@@ -182,7 +182,7 @@ func TestStagedAppUpdatesAreRecordedAndHooked(t *testing.T) {
 		t.Fatal(err)
 	}
 	applied := []state.Change{{Group: "Casks", Name: "lab", Old: "1.0", New: "1.1", Display: "lab 1.0 -> 1.1", AutoApplied: true}}
-	recordStagedApply(ctx, store, hooks, time.Now(), applied, []string{"pad"})
+	recordStagedApply(store, hooks, time.Now(), applied, []string{"pad"})
 
 	rec, err := store.LoadRun(1)
 	if err != nil {
@@ -197,7 +197,7 @@ func TestStagedAppUpdatesAreRecordedAndHooked(t *testing.T) {
 	}
 
 	// A smart-apply run later in the same tick shares one post_run.
-	hooks.report(ctx, preRunFailureRecord(ctx, time.Now(), 0, context.Canceled))
+	hooks.report(preRunFailureRecord(ctx, time.Now(), 0, context.Canceled))
 	hooks.close(ctx)
 	if got := post(); len(got) != 1 || got[0] != "failed 2" {
 		t.Fatalf("post_run = %v", got)

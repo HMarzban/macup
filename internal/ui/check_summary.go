@@ -313,11 +313,8 @@ func (s checkSummary) lines(width int, theme Theme) []string {
 			out = append(out, "  "+l)
 		}
 	}
-	next := []string{"macup plan (risks)", "macup -i (choose)", "macup (update all)"}
-	if s.total == 0 {
-		next = next[:0]
-	}
-	if len(next) > 0 {
+	if s.total > 0 {
+		next := []string{"macup plan (risks)", "macup -i (choose)", "macup (update all)"}
 		row := "  Next:  " + strings.Join(next, "   ")
 		if lipgloss.Width(row) <= width {
 			out = append(out, row)
@@ -411,8 +408,8 @@ func (s checkSummary) receiptLine(width int, ascii bool) string {
 	return line + oneLineItems(width-lipgloss.Width(line), items, ascii)
 }
 
-func (m ReportModel) changesCardTitle() string {
-	if m.digest.Check != nil {
+func (d RunDigest) changesCardTitle() string {
+	if d.Check != nil {
 		return "Available"
 	}
 	return "What changed"

@@ -93,7 +93,11 @@ func advisoryStatus(unavailable bool) state.SourceStatus {
 
 // reportNoMacOSUpdate words the result when softwareupdate offers nothing,
 // which alone does not mean the system is patched.
-func reportNoMacOSUpdate(sc *engine.StepContext, ver string, adv *state.MacOSSecurityAdvisory, unsupported bool, cached string) {
+func reportNoMacOSUpdate(sc *engine.StepContext, ver string, adv *state.MacOSSecurityAdvisory, unsupported, fromPlan bool) {
+	cached, note := "", ""
+	if fromPlan {
+		cached, note = " · cached", " (cached)"
+	}
 	sc.AddCurrent("macOS", fallbackStr(ver, "current"))
 	switch {
 	case unsupported:
@@ -106,7 +110,7 @@ func reportNoMacOSUpdate(sc *engine.StepContext, ver string, adv *state.MacOSSec
 		sc.OK(fmt.Sprintf("No update offered; macOS %s lists %s fixed since %s", adv.LatestVersion, plural(adv.UniqueCVECount, "CVE", "CVEs"), ver))
 		sc.SetHeadline(fmt.Sprintf("no update offered (%s lists %s)%s", adv.LatestVersion, plural(adv.UniqueCVECount, "CVE", "CVEs"), cached))
 	default:
-		sc.OK("macOS is up to date" + strings.ReplaceAll(cached, " · cached", " (cached)"))
+		sc.OK("macOS is up to date" + note)
 		if ver != "" {
 			sc.SetHeadline("up to date (macOS " + ver + cached + ")")
 		} else {
@@ -173,7 +177,7 @@ func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 					if ver == "" {
 						ver = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "/usr/bin/sw_vers", Args: []string{"-productVersion"}, Timeout: 5 * time.Second}).Output)
 					}
-					reportNoMacOSUpdate(sc, ver, fetchSOFA(ver), unsupported, "")
+					reportNoMacOSUpdate(sc, ver, fetchSOFA(ver), unsupported, false)
 					return
 				}
 				if len(updates) == 0 {
@@ -188,7 +192,7 @@ func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 
 			if len(updates) == 0 {
 				ver := macOSVersion()
-				reportNoMacOSUpdate(sc, ver, fetchSOFA(ver), unsupported, " · cached")
+				reportNoMacOSUpdate(sc, ver, fetchSOFA(ver), unsupported, true)
 				return
 			}
 

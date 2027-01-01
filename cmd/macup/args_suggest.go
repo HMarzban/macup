@@ -27,6 +27,15 @@ var globalFlags = []string{
 	"--include-snoozed", "--exit-code", "--tab", "--test", "--quick", "--interactive",
 }
 
+// switchFlags take no value.
+var switchFlags = []string{
+	"-i", "--interactive", "-v", "--verbose", "-y", "--yes", "-h", "--help", "-V", "--version",
+	"--json", "--plain", "--md", "--full", "--compact", "--full-card", "--stay", "--no-stay", "--serial",
+	"--force", "--include-snoozed", "--exit-code", "--test", "--quick", "--explain", "--prune", "--list",
+	"--complete", "--deep", "--prompt", "--greeting", "--touchid", "--enable", "--disable",
+	"--all", "--app", "--go", "--mas", "--active", "--no-pin",
+}
+
 func isFlagArg(arg string) bool {
 	rest := strings.TrimLeft(arg, "-")
 	return strings.HasPrefix(arg, "-") && rest != "" && (rest[0] < '0' || rest[0] > '9')

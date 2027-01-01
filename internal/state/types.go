@@ -290,12 +290,36 @@ func (r *RunRecord) PromoteFailedOperations() {
 	for _, st := range r.Steps {
 		for _, f := range st.FailedPackages {
 			reported := slices.ContainsFunc(st.Problems, func(p Problem) bool {
-				return p.Severity == StatusFail && strings.Contains(p.Message, f.Name)
+				return p.Severity == StatusFail && MentionsName(p.Message, f.Name)
 			})
 			if !reported {
 				r.Failures = append(r.Failures, f.Name+": "+f.Reason)
 			}
 		}
+	}
+}
+
+// MentionsName reports whether msg names a package as a whole word, so that
+// "go" is not found inside "google-chrome".
+func MentionsName(msg, name string) bool {
+	if name == "" {
+		return false
+	}
+	inName := func(b byte) bool {
+		return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' ||
+			b == '-' || b == '_' || b == '@' || b == '+'
+	}
+	for from := 0; ; {
+		i := strings.Index(msg[from:], name)
+		if i < 0 {
+			return false
+		}
+		i += from
+		end := i + len(name)
+		if (i == 0 || !inName(msg[i-1])) && (end == len(msg) || !inName(msg[end])) {
+			return true
+		}
+		from = i + 1
 	}
 }
 

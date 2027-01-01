@@ -33,10 +33,7 @@ func RollbackPinFor(store *state.Store, name, version string) (RollbackPin, bool
 	if store == nil || token == "" || version == "" {
 		return RollbackPin{}, false
 	}
-	daemon, err := store.LoadDaemonState()
-	if err != nil {
-		daemon = nil
-	}
+	daemon, _ := store.LoadDaemonState() // empty, not nil, on a read error
 	return rollbackPin(store.ListRollbacks(), daemon, token, version)
 }
 
@@ -51,10 +48,7 @@ func RollbackPins(store *state.Store, brewPrefix string) []RollbackPin {
 		return nil
 	}
 	records := store.ListRollbacks()
-	daemon, err := store.LoadDaemonState()
-	if err != nil {
-		daemon = nil
-	}
+	daemon, _ := store.LoadDaemonState()
 	var out []RollbackPin
 	for _, e := range entries {
 		name := e.Name()
@@ -108,9 +102,7 @@ func PinsMacupMade(store *state.Store, brewPrefix string) (ours, others []string
 	var daemon *state.DaemonState
 	if store != nil {
 		records = store.ListRollbacks()
-		if daemon, err = store.LoadDaemonState(); err != nil {
-			daemon = nil
-		}
+		daemon, _ = store.LoadDaemonState()
 	}
 	for _, e := range entries {
 		name := e.Name()
@@ -118,12 +110,16 @@ func PinsMacupMade(store *state.Store, brewPrefix string) (ours, others []string
 			continue
 		}
 		target, err := os.Readlink(filepath.Join(dir, name))
+		if err != nil {
+			others = append(others, name)
+			continue
+		}
 		version := filepath.Base(target)
 		_, automatic := rollbackPin(records, daemon, name, version)
 		manual := slices.ContainsFunc(records, func(r *state.RollbackRecord) bool {
 			return r.Kind == "formula" && r.Status == "rolled_back" && RollbackFormulaToken(r.Name) == name && r.OldVer == version
 		})
-		if err == nil && (automatic || manual) {
+		if automatic || manual {
 			ours = append(ours, name)
 		} else {
 			others = append(others, name)

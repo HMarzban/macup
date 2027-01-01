@@ -91,7 +91,7 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 	}
 
 	allClean := !m.rec.DryRun && m.rec.SelectedSteps == m.rec.TotalSteps &&
-		m.digest.VerdictStatus == state.StatusOK && m.digest.TotalChanges == 0 && m.digest.SnoozedAttn == 0 &&
+		m.digest.VerdictStatus == state.StatusOK && len(m.digest.Groups) == 0 && m.digest.SnoozedAttn == 0 &&
 		(len(m.digest.AllCurrent) > 0 || m.digest.HealthMap["Homebrew"] == "0 outdated")
 
 	// Compact 3-row Overview Autopilot Pulse (0 rows when off & manual; merged into All-Clean banner when spotless!).
@@ -187,13 +187,13 @@ func (m ReportModel) overviewLines(w, bodyH int) []string {
 		rLines := BuildHealthLines(m.digest, CardInnerWidth(rightW, m.theme), m.theme)
 		h := maxInt(len(lLines), len(rLines))
 		blocks = append(blocks, lipgloss.JoinHorizontal(lipgloss.Top,
-			RenderTitledCard(IconPrefix(ic.TabChanges, m.changesCardTitle()), chgMeta, lLines, leftW, h, m.theme.Border, m.theme.BorderFg, m.theme),
+			RenderTitledCard(IconPrefix(ic.TabChanges, m.digest.changesCardTitle()), chgMeta, lLines, leftW, h, m.theme.Border, m.theme.BorderFg, m.theme),
 			strings.Repeat(" ", BentoGap),
 			RenderTitledCard(IconPrefix(ic.KPIHealth, "System health"), hlMeta, rLines, rightW, h, m.theme.Border, m.theme.BorderFg, m.theme),
 		))
 	} else {
 		lLines := BuildWhatChangedLinesEx(m.rec, m.digest, CardInnerWidth(w, m.theme), false, 6, true, m.theme)
-		blocks = append(blocks, RenderTitledCard(IconPrefix(ic.TabChanges, m.changesCardTitle()), chgMeta, lLines, w, 0, m.theme.Border, m.theme.BorderFg, m.theme))
+		blocks = append(blocks, RenderTitledCard(IconPrefix(ic.TabChanges, m.digest.changesCardTitle()), chgMeta, lLines, w, 0, m.theme.Border, m.theme.BorderFg, m.theme))
 		if len(m.digest.HealthRows) > 0 {
 			rLines := BuildHealthLines(m.digest, CardInnerWidth(w, m.theme), m.theme)
 			blocks = append(blocks, RenderTitledCard(IconPrefix(ic.KPIHealth, "System health"), hlMeta, rLines, w, 0, m.theme.Border, m.theme.BorderFg, m.theme))
@@ -295,7 +295,7 @@ func (m ReportModel) renderChangesTab(w, bodyH int) string {
 	iw := CardInnerWidth(w, m.theme)
 	viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
 
-	if m.digest.TotalChanges == 0 {
+	if len(m.digest.Groups) == 0 {
 		lines, title := m.changesZeroLines(w)
 		scroll := clampScroll(m.chgScroll, len(lines), viewH)
 		meta := fmt.Sprintf("0 updates · %d verified", len(m.digest.AllCurrent))

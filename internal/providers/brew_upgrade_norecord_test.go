@@ -123,3 +123,52 @@ func TestBrewUpgradeStepWarnsAboutUpgradesWithoutARollbackRecord(t *testing.T) {
 		}
 	}
 }
+
+func TestSupabaseUpgradeWarnsWithoutARollbackRecord(t *testing.T) {
+	isolateEcosystemEnv(t)
+	tmp := t.TempDir()
+	prefix := filepath.Join(tmp, "brew")
+	link := func(ver string) {
+		keg := filepath.Join(prefix, "Cellar", "supabase", ver)
+		opt := filepath.Join(prefix, "opt", "supabase")
+		if err := os.MkdirAll(keg, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(opt), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(opt)
+		if err := os.Symlink(keg, opt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link("1.0.0")
+	store := state.NewStore(filepath.Join(tmp, "state"), filepath.Join(tmp, "logs"), 5, 5)
+	if err := os.MkdirAll(store.RollbacksDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(store.RollbacksDir(), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(store.RollbacksDir(), 0o700) })
+	plan := &brewPlanMock{outdated: outdatedSupabase}
+	rec := engine.Execute(t.Context(), engine.Options{
+		Steps:  []*engine.Step{supabaseCLIStep(&BrewEnv{Bin: "/fake/brew", Prefix: prefix})},
+		Config: testIsolatedConfig(t),
+		Store:  store,
+		Runner: fnRunner("supabase", "/fake/supabase", func(spec runner.CmdSpec) runner.Result {
+			if spec.Name == "supabase" {
+				return runner.Result{Output: "1.0.0\n"}
+			}
+			res := plan.run(spec)
+			if len(spec.Args) > 0 && spec.Args[0] == "upgrade" && !slices.Contains(spec.Args, "--dry-run") {
+				link("1.1.0")
+			}
+			return res
+		}),
+	})
+	warnings := strings.Join(rec.Warnings, "\n")
+	if !strings.Contains(warnings, "cannot be rolled back: supabase") {
+		t.Fatalf("warnings %q must say the upgrade cannot be rolled back\n%s", warnings, recordText(rec.Steps[0]))
+	}
+}

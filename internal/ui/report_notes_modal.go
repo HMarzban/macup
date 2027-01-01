@@ -44,7 +44,7 @@ func (m ReportModel) selectedReleaseNoteRequest() (state.ReleaseNoteRequest, boo
 	var req state.ReleaseNoteRequest
 	switch m.activeTab {
 	case tabChanges:
-		if m.digest.TotalChanges == 0 || m.chgCursor < 0 || m.chgCursor >= len(m.chgRows) {
+		if len(m.digest.Groups) == 0 || m.chgCursor < 0 || m.chgCursor >= len(m.chgRows) {
 			return state.ReleaseNoteRequest{}, false
 		}
 		r := m.chgRows[m.chgCursor]
@@ -250,7 +250,7 @@ func (m ReportModel) handleNotesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if safeURL := m.notesBestURL(); safeURL != "" {
 				lbl := SanitizeText(fallbackStr(m.notes.req.DisplayName, m.notes.req.Name), true)
 				return m, func() tea.Msg {
-					return openNotesToast(safeURL, lbl, startOpenURL)
+					return openNotesToast(safeURL, lbl, openURL)
 				}
 			}
 		}
@@ -275,7 +275,7 @@ func (m ReportModel) handleNotesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func startOpenURL(safeURL string) error { return runOpen("--", safeURL) }
+func openURL(safeURL string) error { return runOpen("--", safeURL) }
 
 func openNotesToast(safeURL, lbl string, openFn func(string) error) toastMsg {
 	if err := openFn(safeURL); err != nil {

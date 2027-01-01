@@ -679,9 +679,6 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 			adoptable := 0
 			unchecked := 0
 			for _, a := range apps {
-				if a.MDMManaged {
-					continue
-				}
 				if a.CheckFailed {
 					unchecked++
 				}

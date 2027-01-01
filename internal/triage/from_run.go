@@ -253,6 +253,11 @@ func (p *runProjector) collectDeferred(st state.StepRecord, stepName string) int
 				reason = "outdated cask"
 			}
 		}
+		quarantined := slices.Contains(dc.RiskTags, state.TagQuarantined)
+		failReason := ""
+		if quarantined {
+			failReason = reason
+		}
 		idx := p.appendWithRule(Item{
 			Kind:             pkgKind,
 			Name:             state.ToASCIIPlain(dc.Cask),
@@ -280,8 +285,8 @@ func (p *runProjector) collectDeferred(st state.StepRecord, stepName string) int
 			RiskTier:         dc.RiskTier,
 			RiskTags:         append([]state.RiskTag(nil), dc.RiskTags...),
 			DependentsCount:  dc.DependentsCount,
-			Failed:           slices.Contains(dc.RiskTags, state.TagQuarantined),
-			FailReason:       quarantineReason(dc.RiskTags, reason),
+			Failed:           quarantined,
+			FailReason:       failReason,
 		}, pkgKind, dc.Cask, "", dc.New, blocked)
 
 		normKey := NormalizeFormulaKey(dc.Cask)
@@ -298,13 +303,6 @@ func (p *runProjector) collectDeferred(st state.StepRecord, stepName string) int
 		}
 	}
 	return emitted
-}
-
-func quarantineReason(tags []state.RiskTag, reason string) string {
-	if slices.Contains(tags, state.TagQuarantined) {
-		return reason
-	}
-	return ""
 }
 
 func (p *runProjector) collectDryRunBrewDetails(st state.StepRecord, stepName string) int {

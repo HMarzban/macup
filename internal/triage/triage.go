@@ -388,11 +388,8 @@ func (p *Projection) UnsnoozedSecurity() *state.PendingSecurity {
 const securitySampleLimit = 20
 
 func (p *Projection) pendingSecurity(includeSnoozed bool) *state.PendingSecurity {
-	_, macosKEV, macosCVEs, highFormulae, kevIDs, macosLatest := p.securityCounts(includeSnoozed)
+	_, _, macosCVEs, highFormulae, kevIDs, macosLatest := p.securityCounts(includeSnoozed)
 	unverified := p.unverifiedNames(includeSnoozed)
-	if len(highFormulae) == 0 && macosKEV == 0 && macosCVEs == 0 && len(unverified) == 0 {
-		return nil
-	}
 	ps := &state.PendingSecurity{
 		HighFormulae:  highFormulae[:min(len(highFormulae), securitySampleLimit)],
 		MacOSLatest:   macosLatest,

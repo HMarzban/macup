@@ -90,8 +90,6 @@ type AutopilotModel struct {
 	taskSeq    int
 	review     confirmState // open batch dialog, kind confirmNone when closed
 	flushable  bool         // downloaded updates are waiting
-	// checkSession marks an overlay opened from a check report.
-	checkSession bool
 
 	modeCursor  string // highlighted mode, "" when on the current one
 	confirmMode string // mode waiting for y
@@ -347,9 +345,7 @@ func (a AutopilotModel) handleReviewMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd)
 // a click lands on what is drawn.
 func (a AutopilotModel) withReview(frame string, w int) (string, ModalRect) {
 	totalH := max(strings.Count(frame, "\n")+1, a.height-2)
-	review := a.review
-	review.checkNote = a.checkSession
-	fg, hits := RenderPromptModal(review, a.theme, w)
+	fg, hits := RenderPromptModal(a.review, a.theme, w)
 	return compositeModalWithHits(frame, fg, hits, w, totalH, a.theme.BackdropDeep, a.theme.IsASCII())
 }
 

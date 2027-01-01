@@ -19,6 +19,9 @@ import (
 	"golang.org/x/term"
 )
 
+// autopilotRunner carries the pause request to launchctl; tests replace it.
+var autopilotRunner = func(r *runner.ExecRunner) runner.Runner { return realRunner(r) }
+
 func cmdAutopilot(ctx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv, fl cliFlags) int {
 	mode, _, theme := resolveUI(cfg, fl)
 	cols := termWidth()
@@ -55,7 +58,7 @@ func cmdAutopilot(ctx context.Context, cfg *config.Config, store *state.Store, r
 			return 0
 
 		case "pause":
-			if err := automate.PauseAgent(ctx, r); err != nil {
+			if err := stopAgent(ctx, cfg, store, autopilotRunner(r), automate.PauseAgent); err != nil {
 				fmt.Fprintf(os.Stderr, "macup autopilot: %v\n", err)
 				return 1
 			}
@@ -174,7 +177,7 @@ func buildAutopilotActions(ctx context.Context, cfg *config.Config, store *state
 			pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
 			if pause {
-				if err := automate.PauseAgent(pctx, r); err != nil {
+				if err := stopAgent(pctx, cfg, store, autopilotRunner(r), automate.PauseAgent); err != nil {
 					return "", err
 				}
 				return "Autopilot paused", nil

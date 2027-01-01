@@ -18,10 +18,8 @@ func appliedChanges(req TaskRequest, out *TaskOutcome) []state.Change {
 			group = "Casks"
 		}
 		if what == "" {
-			what = name
-			if oldVer != "" && newVer != "" {
-				what += " " + oldVer + " -> " + newVer
-			} else {
+			what = nameWithVersions(name, oldVer, newVer)
+			if what == name {
 				what += " upgraded"
 			}
 		}
@@ -77,14 +75,6 @@ func (m *ReportModel) recordApplied(target *state.RunRecord, changes []state.Cha
 	if target != nil && !target.DryRun {
 		appendReportChanges(target, changes)
 		warnRun(target, notice)
-		if target == m.rec {
-			m.digest = DigestRunWithRules(m.rec, m.rules, time.Now())
-			if m.chgStepMap != nil {
-				for _, c := range changes {
-					m.chgStepMap[c.Group+"\x00"+c.Display] = reportStepID
-				}
-			}
-		}
 		return true
 	}
 	if m.actions.RecordAction == nil {

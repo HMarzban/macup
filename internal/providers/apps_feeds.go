@@ -23,6 +23,10 @@ import (
 
 const feedCacheTTL = 60 * time.Minute
 
+// feedParserVersion changes when a parser would read the same feed differently.
+// Older entries are then fetched and parsed again.
+const feedParserVersion = 1
+
 // FeedCacheEntry persists conditional HTTP validators and parsed latest version metadata
 // for Sparkle appcasts and Electron update manifests.
 type FeedCacheEntry struct {
@@ -33,6 +37,7 @@ type FeedCacheEntry struct {
 	DownloadURL     string    `json:"download_url,omitempty"`
 	ReleaseNotesURL string    `json:"release_notes_url,omitempty"`
 	CheckedAt       time.Time `json:"checked_at"`
+	Parser          int       `json:"parser,omitempty"`
 }
 
 // FeedCache manages ~/.local/share/macup/cache/feeds.json safely across concurrent goroutines
@@ -73,7 +78,7 @@ func (fc *FeedCache) GetFresh(rawURL string, now time.Time, ttl time.Duration) (
 	fc.mu.Lock()
 	defer fc.mu.Unlock()
 	e, ok := fc.entries[rawURL]
-	if !ok || e.CheckedAt.IsZero() || e.Latest == "" {
+	if !ok || e.Parser != feedParserVersion || e.CheckedAt.IsZero() || e.Latest == "" {
 		return FeedCacheEntry{}, false
 	}
 	if age := now.Sub(e.CheckedAt); age < 0 || age > ttl {
@@ -93,11 +98,12 @@ func (fc *FeedCache) Get(rawURL string) (FeedCacheEntry, bool) {
 	return e, ok
 }
 
-// Put stores an updated entry and marks the cache dirty.
+// Put stores an entry the current parser produced and marks the cache dirty.
 func (fc *FeedCache) Put(rawURL string, e FeedCacheEntry) {
 	if fc == nil || rawURL == "" {
 		return
 	}
+	e.Parser = feedParserVersion
 	fc.mu.Lock()
 	fc.entries[rawURL] = e
 	fc.dirty = true
@@ -168,7 +174,9 @@ func fetchCachedFeedMeta(
 		MaxDecodedBytes: maxDecodedBytes,
 	}
 	prev, hasPrev := fc.Get(rawURL)
-	if hasPrev {
+	// An entry from an older parser must not be confirmed by a 304.
+	current := hasPrev && prev.Parser == feedParserVersion
+	if current {
 		req.IfNoneMatch = prev.ETag
 		req.IfModifiedSince = prev.LastModified
 	}
@@ -182,7 +190,7 @@ func fetchCachedFeedMeta(
 	if err != nil {
 		return stale()
 	}
-	if resp.NotModified && hasPrev && prev.Latest != "" {
+	if resp.NotModified && current && prev.Latest != "" {
 		prev.CheckedAt = now
 		fc.Put(rawURL, prev)
 		return prev.release(), true, false
@@ -192,6 +200,9 @@ func fetchCachedFeedMeta(
 	}
 	rel = parse(resp.Body)
 	if rel.Version == "" {
+		if !current {
+			return feedRelease{}, false, true
+		}
 		return stale()
 	}
 	fc.Put(rawURL, FeedCacheEntry{
@@ -371,7 +382,7 @@ func extractGitHubTagFromLocation(loc string) string {
 
 // releaseTagVersion reads the version out of a release tag such as
 // "desktop-v2.1.0" or "@acme/app@2.1.0". "" means the tag names no version of
-// this app, so the app was not checked.
+// this app.
 func releaseTagVersion(tag, repo string) string {
 	if dec, err := url.PathUnescape(tag); err == nil {
 		tag = dec
@@ -617,19 +628,6 @@ func parseSparkleItemsBounded(xmlData []byte) []sparkleParsedItem {
 	return items
 }
 
-// ParseSparkleFeed extracts the highest non-prerelease version from a Sparkle XML appcast.
-func ParseSparkleFeed(xmlData []byte) string {
-	ver, _ := ParseSparkleFeedDetails(xmlData, "")
-	return ver
-}
-
-// ParseSparkleFeedDetails extracts the highest compatible non-prerelease version and enclosure download URL,
-// honoring sparkle:minimumSystemVersion when macosVer is non-empty.
-func ParseSparkleFeedDetails(xmlData []byte, macosVer string) (version, downloadURL string) {
-	version, downloadURL, _ = parseSparkleFeedMeta(xmlData, macosVer)
-	return version, downloadURL
-}
-
 // newerThan orders releases the way Sparkle does: by build number when both
 // have one.
 func (r feedRelease) newerThan(o feedRelease) bool {
@@ -664,11 +662,6 @@ func parseSparkleRelease(xmlData []byte, macosVer string) feedRelease {
 		best = rel
 	}
 	return best
-}
-
-func parseSparkleFeedMeta(xmlData []byte, macosVer string) (version, downloadURL, releaseNotesURL string) {
-	rel := parseSparkleRelease(xmlData, macosVer)
-	return rel.Version, rel.DownloadURL, rel.NotesURL
 }
 
 // Appcasts with full release history and inline notes run to several MiB.

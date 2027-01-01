@@ -222,8 +222,10 @@ func uvStep() *engine.Step {
 			}
 			res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: "uv", Args: args, Timeout: 300 * time.Second})
 			if res.ExitCode != 0 {
-				sc.Warn("uv tool upgrade --all failed: " + firstErrorLine(res.Output, res.ExitCode))
-				sc.AddFix("uv tool upgrade --all")
+				// A held major leaves a narrower command; do not suggest --all then.
+				command := "uv " + strings.Join(args, " ")
+				sc.Warn(command + " failed: " + firstErrorLine(res.Output, res.ExitCode))
+				sc.AddFix(command)
 				sc.SetHeadline("upgrade failed")
 				return
 			}

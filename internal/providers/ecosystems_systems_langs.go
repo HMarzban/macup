@@ -297,10 +297,10 @@ func systemsLangEcosystemSteps(brew *BrewEnv) []*engine.Step {
 					return
 				}
 
-				lean := parseElanLeanVersion(probeToolOutput(ctx, sc.Runner, cmdBin, nil, 15*time.Second, "show"))
 				// elan 4 has no `update` command: toolchains are installed when a
 				// project asks for them, so only elan itself is updated here.
 				if isBrewManagedBinary(resolvedPath, brew) || isManagedByToolWrapper(resolvedPath) {
+					lean := parseElanLeanVersion(probeToolOutput(ctx, sc.Runner, cmdBin, nil, 15*time.Second, "show"))
 					sc.OK("Elan is updated by its package manager")
 					sc.AddCurrent("Lean", fallbackStr(lean, "toolchains"))
 					sc.SetHeadline(fallbackStr(lean, "installed"))

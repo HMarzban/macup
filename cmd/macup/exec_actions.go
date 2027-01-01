@@ -417,9 +417,6 @@ func upgradeManagedFormulae(p brewUpgradeParams, targets []automate.FormulaTarge
 		out = io.Discard
 	}
 	current := func(name string) string {
-		if p.brew == nil {
-			return ""
-		}
 		return automate.DetectCurrentFormulaVersion(p.brew.Prefix, automate.BrewShortToken(name))
 	}
 	before := make(map[string]string, len(names))

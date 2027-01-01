@@ -33,22 +33,15 @@ const (
 // Merge is the single way a new scan becomes the cached status. A source that
 // completed replaces its own entries. Every other source keeps what it had,
 // with its age, so a partial, failed or interrupted run never reads as clean.
-// A nil fresh only applies Resolved to the cache.
 func Merge(prev, fresh *state.PendingStatus, opts MergeOpts) *state.PendingStatus {
 	if opts.Now.IsZero() {
 		opts.Now = time.Now()
 	}
 	// A status built without source data is taken as it is.
-	if fresh != nil && len(fresh.Sources) == 0 {
+	if len(fresh.Sources) == 0 {
 		return fresh
 	}
 	prev = withSources(prev, opts.Rules, opts.Now)
-	if fresh == nil {
-		if prev == nil {
-			return nil
-		}
-		return finishMerge(prev, prev, nil, prev.Sources, slices.Clone(prev.Entries), opts)
-	}
 	old := prev
 	if old == nil {
 		old = &state.PendingStatus{}
@@ -187,7 +180,6 @@ func finishMerge(old, fresh, prev *state.PendingStatus, sources map[string]state
 		Mode: merged.Mode, CheckedAt: merged.CheckedAt, Prev: &merged, PreserveAutonomous: true,
 	})
 	out.CheckedAt = merged.CheckedAt
-	out.Incomplete = merged.Incomplete
 	out.SkippedReason, out.LastGuardAt = fresh.SkippedReason, fresh.LastGuardAt
 	out.PrefetchedCount = max(out.PrefetchedCount, prefetched)
 	out.DeprecatedCount = max(out.DeprecatedCount, fresh.DeprecatedCount)

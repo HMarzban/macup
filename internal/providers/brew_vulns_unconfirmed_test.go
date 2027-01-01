@@ -78,3 +78,23 @@ func TestBrewVulnsSaysWhenOnlyTheFixIsUnconfirmed(t *testing.T) {
 		})
 	}
 }
+
+func TestPrefetchSaysHomebrewHasNoVulnsCommand(t *testing.T) {
+	isolateEcosystemEnv(t)
+	cfg := testFetchCfg(t, 1)
+	cfg.AuditUnmanagedApps, cfg.ReportMacOS, cfg.CheckSecurityAdvisories = false, false, true
+	r := &vulnsStubRunner{handler: func(spec runner.CmdSpec) runner.Result {
+		switch {
+		case len(spec.Args) > 0 && spec.Args[0] == "outdated":
+			out := `{"formulae":[{"name":"jq","installed_versions":["1.0"],"current_version":"2.0"}],"casks":[]}`
+			return runner.Result{Output: out, Stdout: out}
+		case len(spec.Args) > 0 && spec.Args[0] == "vulns":
+			return runner.Result{ExitCode: 1, Stderr: "Error: Unknown command: vulns"}
+		}
+		return runner.Result{}
+	}}
+	p, _ := RunPrefetchPlan(t.Context(), cfg, r, &BrewEnv{Bin: "/fake/brew", Prefix: t.TempDir()}, nil)
+	if got := p.Sources[state.SourceHomebrewSecurity]; got.Reason != "this Homebrew has no vulns command" {
+		t.Fatalf("security source = %+v", got)
+	}
+}

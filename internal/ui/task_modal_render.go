@@ -196,8 +196,6 @@ func taskModalButtons(t *taskModalState, iw int, theme Theme) (string, []HitBox)
 	return footerLine, relHits
 }
 
-// RenderTaskModal renders modalTask across Phase 0 (inline Auth), Phase 1 (live compact / expanded),
-// and Phase 2 (calm green success summary / amber cancel summary / auto-expanded red failure sheet).
 // retryWarning describes retried steps that did not end cleanly, or "". The
 // task itself ran, so it carries no error.
 func retryWarning(req TaskRequest, out *TaskOutcome) string {
@@ -223,6 +221,8 @@ func retryWarning(req TaskRequest, out *TaskOutcome) string {
 	return fmt.Sprintf("%d of %s finished with warnings", len(bad), pluralStr(len(out.Retry.Records), "step", "steps"))
 }
 
+// RenderTaskModal renders modalTask across Phase 0 (inline Auth), Phase 1 (live compact / expanded),
+// and Phase 2 (calm green success summary / amber cancel summary / auto-expanded red failure sheet).
 func RenderTaskModal(t *taskModalState, theme Theme, w, totalH int) (string, []HitBox) {
 	if t == nil {
 		return "", nil

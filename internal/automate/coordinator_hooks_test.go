@@ -152,3 +152,20 @@ func TestPreRunRunsOncePerTickAndOnlyBeforeChanges(t *testing.T) {
 		})
 	}
 }
+
+func TestFailedPreRunIsReportedWithoutACachedCheck(t *testing.T) {
+	h := newHookTick(t, false, true)
+	h.hookErr = errors.New("hook exited 1")
+	h.deps.Config.Schedule.NotifyPolicy = config.Default().Schedule.NotifyPolicy
+	sent := 0
+	h.deps.SendNotify = func(context.Context, runner.Runner, Notification, NotifierConfig) (bool, error) {
+		sent++
+		return true, nil
+	}
+	if res := RunTick(t.Context(), h.deps); !res.Notified || sent != 1 {
+		t.Fatalf("sent %d alerts, tick %+v", sent, res)
+	}
+	if pending, err := h.store.LoadPending(); err != nil || !pending.Incomplete {
+		t.Fatalf("pending = %+v, %v; want an incomplete check", pending, err)
+	}
+}

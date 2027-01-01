@@ -31,10 +31,6 @@ type ProviderInfo struct {
 	Autonomy       engine.Autonomy
 }
 
-func isStepPolicyDisabled(id string, cfg *config.Config) bool {
-	return cfg != nil && cfg.StepOff(id)
-}
-
 // BuildSteps constructs the full DAG of active built-in, auto-discovered, and custom steps.
 // Optional ecosystems only activate when detected on the user's Mac so every machine gets
 // a clean, tailored step list with zero "not installed" clutter.
@@ -84,48 +80,30 @@ func builtinCoreSteps(cfg *config.Config, r runner.Runner, brew *BrewEnv, safeMo
 			_, err := os.Stat(filepath.Join(c.NVMDir, "nvm.sh"))
 			return err == nil
 		}),
-		withDetect(rustStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
-			if !c.UpdateRust {
-				return false
-			}
+		withDetect(rustStep(), func(_ context.Context, rr runner.Runner, _ *config.Config) bool {
 			_, err := rr.LookPath("rustup")
 			return err == nil
 		}),
-		withDetect(uvStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
-			if !c.UpdateUVTools {
-				return false
-			}
+		withDetect(uvStep(), func(_ context.Context, rr runner.Runner, _ *config.Config) bool {
 			_, err := rr.LookPath("uv")
 			return err == nil
 		}),
-		withDetect(pipxStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
-			if !c.UpdatePipx {
-				return false
-			}
+		withDetect(pipxStep(), func(_ context.Context, rr runner.Runner, _ *config.Config) bool {
 			_, err := rr.LookPath("pipx")
 			return err == nil
 		}),
-		withDetect(bunStep(brew), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
-			if !c.UpdateBun {
-				return false
-			}
+		withDetect(bunStep(brew), func(_ context.Context, rr runner.Runner, _ *config.Config) bool {
 			_, err := rr.LookPath("bun")
 			return err == nil
 		}),
-		withDetect(goToolsStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
-			if !c.UpdateGoTools {
-				return false
-			}
+		withDetect(goToolsStep(), func(_ context.Context, rr runner.Runner, _ *config.Config) bool {
 			_, ok := resolveUserToolBin(rr, "go", "/usr/local/go/bin/go")
 			return ok
 		}),
 		withDetect(shellPluginsStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
 			return hasAnyShellPluginManager(rr, c)
 		}),
-		withDetect(editorExtensionsStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
-			if !c.UpdateEditorExtensions {
-				return false
-			}
+		withDetect(editorExtensionsStep(), func(_ context.Context, rr runner.Runner, _ *config.Config) bool {
 			return hasAnyKnownEditor(rr)
 		}),
 		macOSStep(cfg, safeMode),
@@ -157,7 +135,7 @@ func BuildStepsForMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 	var catalog []ProviderInfo
 	registerSteps := func(steps []*engine.Step, autoDiscovered bool) {
 		for _, st := range steps {
-			disabled := isStepPolicyDisabled(st.ID, cfg)
+			disabled := cfg.StepOff(st.ID)
 			detected := !disabled && (st.Detect == nil || st.Detect(ctx, r, cfg))
 			catalog = append(catalog, ProviderInfo{
 				ID: st.ID, Name: st.Name, ShortName: st.ShortName,

@@ -284,9 +284,12 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 					sc.SetHeadline("upgrades held")
 					return
 				}
-				for _, args := range cmds {
+				// retry is what the hint names: never more than this run would do.
+				retry := [][]string{{"extension", "upgrade", "--all", "--dry-run"}}
+				for i, args := range cmds {
 					res = sc.RunCmdSmart(ctx, runner.CmdSpec{Name: "gh", Args: args, Env: nonInteractiveEnv(), Timeout: 120 * time.Second})
 					if res.ExitCode != 0 {
+						retry = cmds[i:]
 						break
 					}
 				}
@@ -298,7 +301,9 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 					sc.AddFix(fix)
 				} else {
 					sc.Warn("gh extension upgrade failed: " + firstErrorLine(res.Output, res.ExitCode))
-					sc.AddFix("gh extension upgrade --all")
+					for _, args := range retry {
+						sc.AddFix("gh " + strings.Join(args, " "))
+					}
 				}
 			},
 		},
@@ -433,8 +438,9 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 					sc.OK("mise tools upgraded")
 					sc.SetHeadline("upgraded")
 				} else {
-					sc.Warn("mise upgrade failed: " + firstErrorLine(res.Output, res.ExitCode))
-					sc.AddFix("mise upgrade")
+					command := "mise " + strings.Join(args, " ")
+					sc.Warn(command + " failed: " + firstErrorLine(res.Output, res.ExitCode))
+					sc.AddFix(command)
 					sc.SetHeadline("upgrade failed")
 				}
 			},

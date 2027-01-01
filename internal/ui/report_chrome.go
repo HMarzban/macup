@@ -425,7 +425,7 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 		hints = append(hints, kh("c", "copy md"), kh("q", exitLbl))
 
 	case tabChanges:
-		if m.digest.TotalChanges == 0 {
+		if len(m.digest.Groups) == 0 {
 			if lines, _ := m.changesZeroLines(w); len(lines) > maxInt(4, m.bodyHeight()-CardChromeRows(m.theme)) {
 				hints = append(hints, kh("↑/↓", "scroll"))
 			}
@@ -535,7 +535,7 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 				}
 			}
 			hints = append(hints, kh("s", "sort"), kh("f", "filter"), kh("/", "search"))
-			if m.actions.StartTask != nil {
+			if m.actions.StartTask != nil && m.stepCursor >= 0 && m.stepCursor < len(steps) && canRetryStep(steps[m.stepCursor].ID) {
 				hints = append(hints, kh("r", m.retryVerb()))
 			}
 			hints = append(hints, kh("l", "logs"))

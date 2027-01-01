@@ -290,14 +290,12 @@ func globalNodePackages(root string) []string {
 }
 
 func missingGlobals(nvmDir, from, to string) []string {
-	have := nvmGlobalPackages(nvmDir, to)
-	var missing []string
-	for _, name := range nvmGlobalPackages(nvmDir, from) {
-		if !slices.Contains(have, name) {
-			missing = append(missing, name)
-		}
-	}
-	return missing
+	return without(nvmGlobalPackages(nvmDir, from), nvmGlobalPackages(nvmDir, to))
+}
+
+// without removes the names found in have, reusing the storage of names.
+func without(names, have []string) []string {
+	return slices.DeleteFunc(names, func(n string) bool { return slices.Contains(have, n) })
 }
 
 // carryNVMGlobals reinstalls from's global packages into to and returns the
@@ -311,7 +309,7 @@ func carryNVMGlobals(sc *engine.StepContext, nvmNetCmd func(string, time.Duratio
 	sc.SetActivity(fmt.Sprintf("reinstalling global packages for Node %s…", to))
 	res := nvmNetCmd(`nvm use "$3" >/dev/null && export PATH="$NVM_DIR/versions/node/$3/bin:$PATH" && hash -r && nvm reinstall-packages "$4"`, 600*time.Second, to, from)
 	warnBlockedScripts(sc, res.Output, "nvm use "+to+" && npm",
-		filepath.Join(sc.Config.NVMDir, "versions", "node", to, "lib", "node_modules"),
+		filepath.Join(nvmDir, "versions", "node", to, "lib", "node_modules"),
 		func(string) bool { return true })
 	if still := missingGlobals(nvmDir, from, to); len(still) > 0 {
 		return still
@@ -394,7 +392,7 @@ func FindSupersededNvmVersions(nvmDir, keepVer string) []string {
 		if len(vers) <= 1 {
 			continue
 		}
-		sort.Slice(vers, func(i, j int) bool { return CompareSemver(vers[i], vers[j]) < 0 })
+		slices.SortFunc(vers, CompareSemver)
 		newest := vers[len(vers)-1]
 		for _, v := range vers[:len(vers)-1] {
 			if v != keepVer && !named[v] && len(missingGlobals(nvmDir, v, newest)) == 0 {

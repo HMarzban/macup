@@ -189,19 +189,10 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 	runLines := func(section, name string, args ...string) []string {
 		out, err := runOutput(name, args...)
 		if err != nil {
-			if section != "" {
-				fail(section)
-			}
+			fail(section)
 			return nil
 		}
-		var lines []string
-		for _, l := range strings.Split(string(out), "\n") {
-			if t := strings.TrimSpace(l); t != "" {
-				lines = append(lines, t)
-			}
-		}
-		sort.Strings(lines)
-		return lines
+		return sortedLines(out)
 	}
 
 	runAsync := func(fn func()) {
@@ -228,12 +219,9 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 		runAsync(func() {
 			out, listErr := runOutput(brewBin, "list", "--cask", "--versions")
 			var casks []string
-			for _, line := range strings.Split(string(out), "\n") {
-				if line = strings.TrimSpace(line); line != "" && listErr == nil {
-					casks = append(casks, line)
-				}
+			if listErr == nil {
+				casks = sortedLines(out)
 			}
-			sort.Strings(casks)
 			if len(casks) == 0 {
 				// Fallback to direct Caskroom scan when one unavailable tap cask makes `brew list --cask --versions` exit 1!
 				prefix := resolveSnapshotBrewPrefix(brewBin, opt.BrewPrefix)
@@ -424,6 +412,18 @@ func lookPathAbs(file string) (string, error) {
 		}
 	}
 	return "", exec.ErrNotFound
+}
+
+// sortedLines splits command output into trimmed, non-empty, sorted lines.
+func sortedLines(out []byte) []string {
+	var lines []string
+	for _, l := range strings.Split(string(out), "\n") {
+		if t := strings.TrimSpace(l); t != "" {
+			lines = append(lines, t)
+		}
+	}
+	sort.Strings(lines)
+	return lines
 }
 
 func resolveSnapshotWorkDir(optDir string) string {

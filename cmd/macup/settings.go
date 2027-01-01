@@ -181,7 +181,7 @@ func saveAppSettingsAndSync(ctx context.Context, r runner.Runner, cfg *config.Co
 	}
 	info := automate.InspectAgent(sctx, r, cfg.LogDir, cfg.Schedule)
 	var syncErr error
-	if !info.Installed || info.StalePath {
+	if !info.Installed || info.StalePath || automate.AgentBinaryWarning() != "" {
 		extraEnv, _ := automate.CaptureLaunchdEnv(os.Environ())
 		syncErr = automate.InstallAgent(sctx, r, "", cfg.LogDir, extraEnv)
 	} else if info.Paused || !info.Loaded {

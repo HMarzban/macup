@@ -41,7 +41,7 @@ func isExecutableRegularFile(p string) bool {
 func FindBrew(cfg *config.Config, r runner.Runner) (*BrewEnv, []string, error) {
 	bin := strings.TrimSpace(cfg.BrewBin)
 	isWorkbrew := false
-	if configured := bin; configured != "" {
+	if bin != "" {
 		if !strings.Contains(bin, "/") {
 			if p, err := r.LookPath(bin); err == nil {
 				bin = p
@@ -49,7 +49,7 @@ func FindBrew(cfg *config.Config, r runner.Runner) (*BrewEnv, []string, error) {
 		}
 		// Never guess another brew for a mistyped setting.
 		if !isExecutableRegularFile(bin) {
-			return nil, nil, fmt.Errorf("brew_bin %+q is not an executable file", configured)
+			return nil, nil, brewBinError(strings.TrimSpace(cfg.BrewBin))
 		}
 	}
 	if bin == "" {
@@ -283,6 +283,10 @@ var (
 	reVersionNum  = regexp.MustCompile(`^v?\d+\.\d+`)
 )
 
+func brewBinError(brewBin string) error {
+	return fmt.Errorf("brew_bin %+q is not an executable file", brewBin)
+}
+
 // brewUnusableStep stands in for the Homebrew steps when brew_bin cannot be run,
 // so the run records that Homebrew was not checked.
 func brewUnusableStep(brewBin string) *engine.Step {
@@ -294,7 +298,7 @@ func brewUnusableStep(brewBin string) *engine.Step {
 		LocalOnly: true,
 		Autonomy:  engine.AutonomySafe,
 		Run: func(_ context.Context, sc *engine.StepContext) {
-			reason := fmt.Sprintf("brew_bin %+q is not an executable file", brewBin)
+			reason := brewBinError(brewBin).Error()
 			sc.MarkIncomplete()
 			sc.SetScan(state.SourceStatus{State: state.SourceFailed, Reason: reason})
 			sc.Warn("Homebrew was not checked: " + reason)

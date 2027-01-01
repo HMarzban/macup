@@ -1,8 +1,8 @@
 package main
 
 import (
+	"maps"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -130,12 +130,7 @@ func collectCachedTargetsFromStore(store *state.Store, brew *providers.BrewEnv) 
 	}
 
 	var cands []ui.CachedUpgradeTarget
-	keys := make([]string, 0, len(byKey))
-	for k := range byKey {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
+	for _, k := range slices.Sorted(maps.Keys(byKey)) {
 		t := byKey[k]
 		// A download that no scan lists as outdated has already been applied.
 		if dropped[k] || (len(listed) > 0 && !listed[k] && t.NewVer == "") {

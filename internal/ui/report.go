@@ -81,10 +81,7 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 	}
 
 	// Band 2: Bento Row A — What changed (58%) | Health (42%), or stacked when narrow.
-	chgTitle, chgMeta := "What changed", "0 applied"
-	if d.Check != nil {
-		chgTitle = "Available"
-	}
+	chgTitle, chgMeta := d.changesCardTitle(), "0 applied"
 	if d.TotalChanges > 0 {
 		chgMeta = pluralStr(d.TotalChanges, "update", "updates")
 	} else if rec.DryRun {
@@ -169,7 +166,7 @@ func renderMarkdown(rec *state.RunRecord, rules *state.RuleSet) string {
 	}
 	if d.Check != nil && d.TotalChanges == 0 {
 		o = append(o, d.Check.markdown()...)
-	} else {
+	} else if d.Stop == nil || len(d.Groups) > 0 {
 		o = append(o, fmt.Sprintf("## What changed (%d)", d.TotalChanges), "")
 	}
 	if len(d.Groups) == 0 && d.Check == nil && d.Stop == nil {

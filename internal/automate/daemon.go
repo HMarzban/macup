@@ -399,7 +399,7 @@ func BuildGreetingLine(p *state.PendingStatus, rules *state.RuleSet, ds *state.D
 	clean := func(text string) string {
 		text = state.SanitizeSingleLine(text)
 		if plain {
-			text = toASCIIPlain(text)
+			text = state.ToASCIIPlain(text)
 		}
 		return text
 	}
@@ -432,8 +432,4 @@ func shortNames(labels []string) []string {
 		out[i] = name[strings.LastIndexByte(name, '/')+1:]
 	}
 	return out
-}
-
-func toASCIIPlain(s string) string {
-	return state.ToASCIIPlain(s)
 }

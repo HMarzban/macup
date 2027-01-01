@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
 )
 
 // backlog is n outdated formulae and a `brew vulns` stub that reports one open
@@ -86,5 +87,29 @@ func TestCVEScanCacheIsNotWrittenWhenReadOnly(t *testing.T) {
 	scanBrewFormulaVulns(t.Context(), stub, brew, out, nil, "/", newVulnsCache(dir, true))
 	if len(asked()) != 2 {
 		t.Errorf("a read-only run must not persist results: %v", asked())
+	}
+}
+
+// Homebrew can report one formula in several rows; a cached answer must be the
+// same as the first one.
+func TestCVEScanCacheKeepsEveryRowOfAFormula(t *testing.T) {
+	dir := t.TempDir()
+	doc := brewVulnsJSON{Checked: 1, Complete: true}
+	for _, item := range []brewVulnsItem{
+		{ID: "CVE-2026-1000", Severity: "CRITICAL", FixedVersions: []string{"2.0"}},
+		{ID: "CVE-2026-1001", Severity: "LOW", FixedVersions: []string{"2.0"}},
+	} {
+		doc.Findings = append(doc.Findings, brewVulnsFinding{Formula: "jq", Version: "1.0", Vulnerabilities: []brewVulnsItem{item}})
+	}
+	body, _ := json.Marshal(doc)
+	stub := &vulnsStubRunner{handler: func(runner.CmdSpec) runner.Result {
+		return runner.Result{Stdout: string(body), ExitCode: 1}
+	}}
+	out := []BrewOutdatedFormula{{Name: "jq", InstalledVersions: []string{"1.0"}, CurrentVersion: "2.0"}}
+	for _, run := range []string{"first", "cached"} {
+		got, _, _, _ := scanBrewFormulaVulns(t.Context(), stub, &BrewEnv{Bin: "/fake/brew"}, out, nil, "/", newVulnsCache(dir, false))
+		if len(got) != 1 || got[0].MaxSeverity != state.SeverityCritical || len(got[0].Vulnerabilities) != 2 {
+			t.Errorf("%s run: %+v, want both advisories, CRITICAL first", run, got)
+		}
 	}
 }

@@ -663,7 +663,6 @@ var (
 	reInterval   = regexp.MustCompile(`<key>StartInterval</key>\s*<integer>(\d+)</integer>`)
 	reCalHour    = regexp.MustCompile(`<key>Hour</key>\s*<integer>(\d+)</integer>`)
 	reCalMinute  = regexp.MustCompile(`<key>Minute</key>\s*<integer>(\d+)</integer>`)
-	reProgFirst  = regexp.MustCompile(`<key>ProgramArguments</key>\s*<array>\s*<string>([^<]+)</string>`)
 	reLaunchPID  = regexp.MustCompile(`(?m)^\s*pid\s*=\s*(\d+)`)
 	reLaunchExit = regexp.MustCompile(`(?m)^\s*last exit code\s*=\s*(-?\d+)`)
 )
@@ -677,14 +676,13 @@ func InspectAgent(ctx context.Context, r runner.Runner, logDir string, scOpt ...
 		PlistPath: plist,
 		LogPath:   filepath.Join(logDir, "daemon.log"),
 	}
+	var env map[string]string
 	data, err := os.ReadFile(plist)
 	if err == nil {
 		info.Installed = true
 		src := string(data)
-		if m := reProgFirst.FindStringSubmatch(src); len(m) == 2 {
-			info.BinaryPath = strings.TrimSpace(m[1])
-			info.StalePath = IsVersionedBinaryPath(info.BinaryPath)
-		}
+		info.BinaryPath, env, _ = readAgentPlist()
+		info.StalePath = IsVersionedBinaryPath(info.BinaryPath)
 		if len(scOpt) > 0 {
 			info.Mode = config.NormalizeScheduleMode(scOpt[0].Mode)
 			info.Schedule = FormatScheduleCadence(scOpt[0])
@@ -713,18 +711,14 @@ func InspectAgent(ctx context.Context, r runner.Runner, logDir string, scOpt ...
 		}
 	}
 
+	if info.BinaryPath != "" {
+		info.BinaryWarning = binaryWarning(info.BinaryPath)
+	}
 	if r == nil {
-		if info.BinaryPath != "" {
-			info.BinaryWarning = binaryWarning(info.BinaryPath)
-		}
 		return info
 	}
-
-	if info.BinaryPath != "" {
-		if info.BinaryWarning = binaryWarning(info.BinaryPath); info.BinaryWarning == "" {
-			_, env, _ := readAgentPlist()
-			info.BinaryWarning = agentVersionWarning(ctx, r, info.BinaryPath, env)
-		}
+	if info.BinaryPath != "" && info.BinaryWarning == "" {
+		info.BinaryWarning = agentVersionWarning(ctx, r, info.BinaryPath, env)
 	}
 
 	// Check runtime loaded state.

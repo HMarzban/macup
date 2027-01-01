@@ -48,7 +48,8 @@ func TestParseSparkleFeedRejectsUnsafeDownloadURL(t *testing.T) {
     </item>
   </channel>
 </rss>`)
-	ver, dl := ParseSparkleFeedDetails(xmlData, "15.2")
+	rel := parseSparkleRelease(xmlData, "15.2")
+	ver, dl := rel.Version, rel.DownloadURL
 	if ver != "2.0.0" {
 		t.Fatalf("expected version 2.0.0, got %q", ver)
 	}

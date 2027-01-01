@@ -69,6 +69,15 @@ func TestDoctorReportsUncheckedUpgradesAndLeftovers(t *testing.T) {
 	}
 }
 
+func TestDoctorCountsOneRollbackSnapshot(t *testing.T) {
+	tmp, cfg, store := rollbackFixture(t)
+	saveRecord(t, store, state.RollbackRecord{ID: "a", Kind: "formula", Name: "jq", OldVer: "1.0", NewVer: "2.0", Status: "active"})
+	writeFiles(t, map[string]string{filepath.Join(tmp, "brew", "Cellar", "jq", "1.0", "bin", "jq"): "x"})
+	if got := stateDoctorCheck(cfg, store, filepath.Join(tmp, "brew")); !strings.Contains(got.Detail, "1 rollback snapshot (") {
+		t.Fatalf("detail = %s", got.Detail)
+	}
+}
+
 // An app and cask that are both gone are not reported: the record only keeps
 // the saved copy.
 func TestDoctorIgnoresTheRecordOfARemovedApp(t *testing.T) {

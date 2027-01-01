@@ -55,3 +55,17 @@ func TestSettingsCadenceChangeDoesNotTouchTheAgent(t *testing.T) {
 		})
 	}
 }
+
+// A loaded agent whose binary was deleted is reinstalled, not reported synced.
+func TestSettingsModeChangeReinstallsAnAgentWithoutItsBinary(t *testing.T) {
+	cfg, _ := scheduleFixture(t)
+	var calls []string
+	s := ui.AppSettingsFromConfig(cfg)
+	s.ScheduleMode = "smart-apply"
+	if _, err := saveAppSettingsAndSync(context.Background(), launchctlRecorder{&calls}, cfg, s); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(calls, "\n"), "bootstrap ") {
+		t.Fatalf("calls=%v", calls)
+	}
+}

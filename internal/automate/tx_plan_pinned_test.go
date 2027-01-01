@@ -14,7 +14,7 @@ func TestPinnedDependencyIsNamedInTheSkipReason(t *testing.T) {
 	r := &mockRunner{handler: func(runner.CmdSpec) runner.Result {
 		return runner.Result{ExitCode: 1, Stderr: refusal, Output: refusal}
 	}}
-	_, _, dropped := (&TxManager{}).planFormulae(context.Background(), FormulaUpgradeReq{
+	_, _, dropped := planFormulae(context.Background(), FormulaUpgradeReq{
 		Targets:   []FormulaTarget{{Name: "dee", OldVer: "1.0", NewVer: "1.1"}},
 		Held:      map[string]string{"held": "pinned"},
 		QueryPlan: BrewDryRunPlan(r, "/fake/brew", "", nil),

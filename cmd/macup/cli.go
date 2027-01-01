@@ -744,8 +744,10 @@ func parseFlags(args []string) (cliFlags, error) {
 		case arg == "all" && fl.help && fl.subcmd == "":
 			fl.helpAll = true
 		default:
-			name, _, _ := strings.Cut(arg, "=")
+			name, _, hasValue := strings.Cut(arg, "=")
 			switch {
+			case hasValue && slices.Contains(switchFlags, name):
+				return fl, fmt.Errorf("%s takes no value. Nothing changed.", name)
 			case isFlagArg(arg) && !slices.Contains(subArgFlags[fl.subcmd], name):
 				return fl, unknownFlag(fl.subcmd, arg)
 			case subcmdsAcceptingArgs[fl.subcmd]:

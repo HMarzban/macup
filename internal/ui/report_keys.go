@@ -227,7 +227,7 @@ func (m ReportModel) handleOverviewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.digest.UnresolvedAttn > 0 {
 			return m, m.switchTab(tabAttention)
 		}
-		if m.digest.TotalChanges > 0 {
+		if len(m.digest.Groups) > 0 {
 			return m, m.switchTab(tabChanges)
 		}
 		return m, m.switchTab(tabSteps)
@@ -267,7 +267,7 @@ func changeKindForGroup(group string) string {
 func (m ReportModel) handleChangesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	bodyH := m.bodyHeight()
-	if m.digest.TotalChanges == 0 {
+	if len(m.digest.Groups) == 0 {
 		viewH := maxInt(4, bodyH-CardChromeRows(m.theme))
 		lines, _ := m.changesZeroLines(ShellWidth(m.width))
 		maxOff := maxInt(0, len(lines)-viewH)
@@ -553,7 +553,7 @@ func (m ReportModel) handleStepsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.jumpToStepLogs(steps[m.stepCursor].ID)
 		}
 	case "r":
-		if m.stepCursor >= 0 && m.stepCursor < len(steps) && m.actions.StartTask != nil {
+		if m.stepCursor >= 0 && m.stepCursor < len(steps) && m.actions.StartTask != nil && canRetryStep(steps[m.stepCursor].ID) {
 			st := steps[m.stepCursor]
 			m.confirm = confirmState{
 				kind:    confirmRetry,
@@ -723,14 +723,14 @@ func (m ReportModel) copyActiveLogsCmd() tea.Cmd {
 }
 
 // retryTargets partitions retryable AttentionItems into primary (fail/net) and all warn+fail step IDs,
-// excluding resolved, snoozed, TeamIDMismatch, deferred/Sparkle/macOS/reboot rows, and apps-audit.
+// excluding resolved, snoozed, TeamIDMismatch, NoRetry, deferred/Sparkle/macOS/reboot rows, and apps-audit.
 func (m ReportModel) retryTargets() (primary, allWarnFail []string, netOnly bool) {
 	teamBlocked := teamBlockedSteps(m.digest.AttentionItems)
 	seenPri, seenAll, seenNet := make(map[string]bool), make(map[string]bool), make(map[string]bool)
 	var netIDs, priIDs []string
 
 	for _, it := range m.digest.AttentionItems {
-		if it.Resolved || it.Snoozed || it.TeamIDMismatch ||
+		if it.Resolved || it.Snoozed || it.TeamIDMismatch || it.NoRetry ||
 			(it.Kind != AttnFail && it.Kind != AttnWarn) ||
 			it.StepID == "" || it.StepID == "apps-audit" || teamBlocked[it.StepID] {
 			continue

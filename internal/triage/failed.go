@@ -18,11 +18,16 @@ func (p *Projection) ApplyQuarantine(ds *state.DaemonState) {
 		if it.Disposition != DispActionable {
 			continue
 		}
-		if slices.Contains(it.RiskTags, state.TagQuarantined) ||
-			slices.ContainsFunc(it.RuleKeys, func(key string) bool { return ds.IsQuarantined(key, it.NewVer) }) {
+		if isQuarantined(*it, ds) {
 			it.Failed = true
 		}
 	}
+}
+
+// isQuarantined reports that automatic runs no longer attempt this version.
+func isQuarantined(it Item, ds *state.DaemonState) bool {
+	return slices.Contains(it.RiskTags, state.TagQuarantined) ||
+		slices.ContainsFunc(it.RuleKeys, func(key string) bool { return ds.IsQuarantined(key, it.NewVer) })
 }
 
 // failedLabel names a version that did not install.
