@@ -40,7 +40,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `macup plan`, `macup status --md` and `macup status --json` say which sources the last check did not cover, how old each failed one is, and how many formulae the CVE check cannot cover.
 - `t` in the report opens a rule chooser for the selected package.
 - `macup help all` prints every command and option; `macup --help` is now one screen.
-- Running under `go install` from an untagged commit shows `+unreleased` with the commit.
+- A binary built with `go install` or `go build` shows the commit and its date after the version.
 
 ### Changed
 

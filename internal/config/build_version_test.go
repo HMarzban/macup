@@ -5,15 +5,15 @@ import (
 	"testing"
 )
 
-func TestBuildVersionStringMarksAGoInstallBuild(t *testing.T) {
+func TestBuildVersionStringShowsTheCommitOfASourceBuild(t *testing.T) {
 	origInfo, origVersion, origCommit, origDate := readBuildInfo, Version, Commit, BuildDate
 	t.Cleanup(func() { readBuildInfo, Version, Commit, BuildDate = origInfo, origVersion, origCommit, origDate })
 	Version, Commit, BuildDate = "6.4.0", "dev", ""
 
 	for module, want := range map[string]string{
-		// go install @latest builds the default branch, not the last release.
-		"v0.0.0-20261229101500-abcdef123456":       "6.4.0+unreleased (abcdef123456, 2026-12-29)",
-		"v0.0.0-20261229101500-abcdef123456+dirty": "6.4.0+unreleased (abcdef123456, 2026-12-29)",
+		// Tagged or not: Go gives every commit of this module a pseudo-version.
+		"v0.0.0-20261229101500-abcdef123456":       "6.4.0 (abcdef123456, 2026-12-29)",
+		"v0.0.0-20261229101500-abcdef123456+dirty": "6.4.0 (abcdef123456, 2026-12-29)",
 		"(devel)": "6.4.0",
 		"":        "6.4.0",
 	} {

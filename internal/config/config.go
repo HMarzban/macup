@@ -31,16 +31,18 @@ func BuildVersionString() string {
 		return fmt.Sprintf("%s (%s)", Version, Commit)
 	}
 	// Without ldflags (go install, go build), Version only names the last
-	// release; the module pseudo-version says which commit was really built.
+	// release; the module pseudo-version says which commit was built. It does
+	// not say whether that commit is released: the module path has no /v6, so
+	// Go ignores the v6 tags and gives a tagged commit a pseudo-version too.
 	if info, ok := readBuildInfo(); ok {
 		if m := pseudoVersion.FindStringSubmatch(info.Main.Version); m != nil {
-			return fmt.Sprintf("%s+unreleased (%s, %s-%s-%s)", Version, m[4], m[1], m[2], m[3])
+			return fmt.Sprintf("%s (%s, %s-%s-%s)", Version, m[4], m[1], m[2], m[3])
 		}
 	}
 	return Version
 }
 
-// pseudoVersion matches the yyyymmddhhmmss-hash tail Go gives an untagged commit.
+// pseudoVersion matches the yyyymmddhhmmss-hash tail of a Go pseudo-version.
 var pseudoVersion = regexp.MustCompile(`[-.](\d{4})(\d{2})(\d{2})\d{6}-([0-9a-f]{12})(\+[\w.]+)?$`)
 
 // ScheduleConfig governs the autonomous macOS launchd background agent and notifications.

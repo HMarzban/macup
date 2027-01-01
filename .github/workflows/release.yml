@@ -54,8 +54,9 @@ jobs:
           go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
           go test -race -count=1 ./...
           mkdir -p completions
-          CGO_ENABLED=0 go build -trimpath -o "${RUNNER_TEMP}/macup-gen" ./cmd/macup
           # GoReleaser overrides the version, so check a plain source build first.
+          # -buildvcs=false keeps the commit out of the --version output.
+          CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "${RUNNER_TEMP}/macup-gen" ./cmd/macup
           source_version="$("${RUNNER_TEMP}/macup-gen" --version)"
           if [ "$source_version" != "macup ${GITHUB_REF_NAME#v}" ]; then
             echo "::error::Source reports '$source_version' but the release tag is '$GITHUB_REF_NAME'. Check internal/config/config.go before tagging."
