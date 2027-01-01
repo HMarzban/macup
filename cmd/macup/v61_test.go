@@ -199,7 +199,12 @@ func TestV61DetectPathShadowsAndIsolatedSettingsSync(t *testing.T) {
 	if err := os.MkdirAll(agentsDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	existingPlist := automate.BuildLaunchdPlist("/opt/homebrew/bin/macup", cfg.LogDir, map[string]string{
+	// The agent's binary must exist on any machine: a broken agent is reinstalled.
+	agentBin := filepath.Join(dirA, "macup")
+	if err := os.WriteFile(agentBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	existingPlist := automate.BuildLaunchdPlist(agentBin, cfg.LogDir, map[string]string{
 		"HOMEBREW_API_DOMAIN": "https://mirror.corp.example/api",
 		"SSL_CERT_FILE":       filepath.Join(tmp, "corp-ca.pem"),
 	})
