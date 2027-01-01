@@ -11,13 +11,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
-	"github.com/BurntSushi/toml"
 	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/providers"
@@ -43,31 +40,7 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 			}
 		},
 		// 1. Config TOML
-		func() ui.DoctorCheck {
-			if _, err := os.Stat(cfg.ConfigPath); os.IsNotExist(err) {
-				return ui.DoctorCheck{
-					Name:   "Config (config.toml)",
-					Status: state.StatusOK,
-					Detail: fmt.Sprintf("Built-in defaults (no file at %s)", state.ShortPath(cfg.ConfigPath)),
-					Fix:    "macup config init",
-				}
-			}
-			var tmp config.Config
-			if _, err := toml.DecodeFile(cfg.ConfigPath, &tmp); err != nil {
-				return ui.DoctorCheck{
-					Name:   "Config (config.toml)",
-					Status: state.StatusFail,
-					Detail: fmt.Sprintf("Invalid TOML: %v", err),
-					Fix:    "macup config edit",
-				}
-			}
-			return ui.DoctorCheck{
-				Name:   "Config (config.toml)",
-				Status: state.StatusOK,
-				Detail: fmt.Sprintf("Valid TOML · fetch_jobs=%d · max_parallel=%d · nvm_prune=%v · touchid=%v",
-					cfg.FetchJobs, cfg.MaxParallelSteps, cfg.NvmPruneOld, cfg.PreferTouchID),
-			}
-		},
+		func() ui.DoctorCheck { return configDoctorCheck(cfg) },
 		// 2. Touch ID for sudo
 		func() ui.DoctorCheck {
 			if runner.TouchIDEnabled(cfg.PAMDir) {
@@ -98,6 +71,14 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 				}
 			}
 			compPath, compSh, compOK := findShellCompletion()
+			if stale, shell, ok := staleShellCompletion(); ok && dups == 0 {
+				return ui.DoctorCheck{
+					Name:   "PATH & completions",
+					Status: state.StatusWarn,
+					Detail: fmt.Sprintf("%s completion at %s is from another macup version and is used instead of the current one", shell, state.ShortPath(stale)),
+					Fix:    "macup completion install " + shell,
+				}
+			}
 			switch {
 			case dups == 0 && compOK:
 				return ui.DoctorCheck{
@@ -109,7 +90,7 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 				return ui.DoctorCheck{
 					Name:   "PATH & completions",
 					Status: state.StatusWarn,
-					Detail: fmt.Sprintf("%d duplicate PATH entries · shell completion not installed", dups),
+					Detail: countOf(dups, "duplicate PATH entry", "duplicate PATH entries") + " · shell completion not installed",
 					Fix:    "macup completion install",
 				}
 			case !compOK:
@@ -123,46 +104,12 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 				return ui.DoctorCheck{
 					Name:   "PATH & completions",
 					Status: state.StatusWarn,
-					Detail: fmt.Sprintf("%d duplicate PATH entries (add 'typeset -U path PATH' to ~/.zshrc)", dups),
+					Detail: countOf(dups, "duplicate PATH entry", "duplicate PATH entries") + " (add 'typeset -U path PATH' to ~/.zshrc)",
 				}
 			}
 		},
 		// 4. Homebrew & Caskroom
-		func() ui.DoctorCheck {
-			if brew == nil {
-				return ui.DoctorCheck{
-					Name:   "Homebrew & Caskroom",
-					Status: state.StatusFail,
-					Detail: "brew binary not found in PATH or standard prefixes",
-				}
-			}
-			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			ver := "installed"
-			if out, err := exec.CommandContext(cctx, brew.Bin, "--version").Output(); err == nil {
-				first := strings.SplitN(strings.TrimSpace(string(out)), "\n", 2)[0]
-				ver = strings.TrimPrefix(first, "Homebrew ")
-			}
-			cellarN := countDirEntries(filepath.Join(brew.Prefix, "Cellar"))
-			caskN := countDirEntries(filepath.Join(brew.Prefix, "Caskroom"))
-			prefixNote := brew.Prefix
-			if brew.IsWorkbrew {
-				prefixNote = fmt.Sprintf("Workbrew (%s -> %s)", brew.Bin, brew.Prefix)
-			}
-			if providers.DetectIntelBrewCoexistence() {
-				return ui.DoctorCheck{
-					Name:   "Homebrew & Caskroom",
-					Status: state.StatusWarn,
-					Detail: fmt.Sprintf("Homebrew %s (%s) · Intel /usr/local Homebrew also present on Apple Silicon", ver, prefixNote),
-					Fix:    "macup audit --deep",
-				}
-			}
-			return ui.DoctorCheck{
-				Name:   "Homebrew & Caskroom",
-				Status: state.StatusOK,
-				Detail: fmt.Sprintf("Homebrew %s · %d formulae · %d casks (%s)", ver, cellarN, caskN, prefixNote),
-			}
-		},
+		func() ui.DoctorCheck { return doctorBrewCheck(ctx, cfg, brew, r) },
 		// 5. Container runtime (OrbStack / Docker Desktop / Colima / Podman)
 		func() ui.DoctorCheck {
 			if cfg.SkipDocker {
@@ -223,58 +170,13 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 				Detail: det,
 			}
 		},
-		// 6. State, Snapshot, Lock & APFS CoW readiness (strictly read-only)
+		// 6. State, snapshots, lock & APFS CoW readiness (strictly read-only)
 		func() ui.DoctorCheck {
-			runs := store.ListRunFiles()
-			snapAge := "not generated yet"
-			if info, err := os.Stat(store.SnapshotPath()); err == nil {
-				snapAge = fmt.Sprintf("updated %s ago", ui.HumanAge(time.Since(info.ModTime())))
+			prefix := ""
+			if brew != nil {
+				prefix = brew.Prefix
 			}
-			appDir := automate.ParseHomebrewCaskAppDir(os.Getenv("HOMEBREW_CASK_OPTS"))
-			if appDir == "" {
-				appDir = "/Applications"
-			}
-			cowOK, cowReason := automate.CheckCoWPathReadiness(appDir, store.RollbacksDir())
-			cowNote := "APFS CoW ready"
-			cowFix := ""
-			if !cowOK {
-				cowNote = fmt.Sprintf("cask CoW off (%s)", cowReason)
-				cowFix = "Use the same APFS volume for Applications & MACUP_STATE_DIR"
-			}
-			// Probe kernel flock directly (never recommend `rm macup.lock`, which would break inode-level flock exclusion).
-			if lf, err := os.OpenFile(store.LockPath(), os.O_RDONLY|syscall.O_NOFOLLOW, 0); err == nil {
-				locked := false
-				if ferr := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); ferr != nil {
-					locked = true
-				} else {
-					_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
-				}
-				_ = lf.Close()
-				if locked {
-					pidDetail := "active"
-					if lockBytes, rerr := os.ReadFile(store.LockPath()); rerr == nil {
-						if pid, perr := strconv.Atoi(strings.TrimSpace(string(lockBytes))); perr == nil && pid > 0 {
-							pidDetail = fmt.Sprintf("PID %d running", pid)
-						}
-					}
-					return ui.DoctorCheck{
-						Name:   "State & snapshot",
-						Status: state.StatusWarn,
-						Detail: fmt.Sprintf("macup.lock active (%s) · %d saved runs · snapshot %s · %s", pidDetail, len(runs), snapAge, cowNote),
-						Fix:    cowFix,
-					}
-				}
-			}
-			status := state.StatusOK
-			if !cowOK {
-				status = state.StatusWarn
-			}
-			return ui.DoctorCheck{
-				Name:   "State & snapshot",
-				Status: status,
-				Detail: fmt.Sprintf("%d saved runs · snapshot.json %s · no active lock · %s", len(runs), snapAge, cowNote),
-				Fix:    cowFix,
-			}
+			return stateDoctorCheck(cfg, store, prefix)
 		},
 		// 7. Unmanaged /Applications drift (fast local check — no network stall!)
 		func() ui.DoctorCheck {
@@ -316,46 +218,7 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 		},
 		// 8. Autonomous Background Schedule (launchd)
 		func() ui.DoctorCheck {
-			info := automate.InspectAgent(ctx, r, cfg.LogDir, cfg.Schedule)
-			switch {
-			case info.Installed && info.StalePath:
-				return ui.DoctorCheck{
-					Name:   "Background schedule",
-					Status: state.StatusWarn,
-					Detail: fmt.Sprintf("LaunchAgent points into versioned Cellar (%s) — will break after brew upgrade", state.ShortPath(info.BinaryPath)),
-					Fix:    "macup schedule install",
-				}
-			case info.Installed && info.Paused:
-				return ui.DoctorCheck{
-					Name:   "Background schedule",
-					Status: state.StatusWarn,
-					Detail: fmt.Sprintf("Paused (%s · %s)", info.Mode, info.Schedule),
-					Fix:    "macup autopilot resume",
-				}
-			case info.Installed && info.Loaded && info.LastExit != 0:
-				return ui.DoctorCheck{
-					Name:   "Background schedule",
-					Status: state.StatusWarn,
-					Detail: fmt.Sprintf("Active (%s · %s) but last daemon run exited %d — inspect %s", info.Mode, info.Schedule, info.LastExit, state.ShortPath(info.LogPath)),
-					Fix:    fmt.Sprintf("tail -n 50 %s", state.ShortPath(info.LogPath)),
-				}
-			case info.Installed && info.Loaded:
-				notifyNote := " · macup.app notifier ready"
-				if !automate.NotifierInstalled("") {
-					notifyNote = " · notifier registers on first alert (or 'macup notify setup')"
-				}
-				return ui.DoctorCheck{
-					Name:   "Background schedule",
-					Status: state.StatusOK,
-					Detail: fmt.Sprintf("Active (%s · %s)%s", info.Mode, info.Schedule, notifyNote),
-				}
-			default:
-				return ui.DoctorCheck{
-					Name:   "Background schedule",
-					Status: state.StatusOK,
-					Detail: "Off (optional — run 'macup autopilot' to enable background pre-warm or smart-apply)",
-				}
-			}
+			return agentDoctorCheck(automate.InspectAgent(ctx, r, cfg.LogDir, cfg.Schedule))
 		},
 		// 9. Deprecated / disabled Homebrew packages, dangling Caskroom links & stale Dock icons (fast local checks, ~25ms)
 		func() ui.DoctorCheck {
@@ -363,8 +226,14 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 			brokenLinks := providers.FindBrokenCaskLinks(brew)
 			brokenDock := providers.FindBrokenDockApps("")
 			total := len(depF) + len(depC)
-			if total > 0 || len(brokenLinks) > 0 || len(brokenDock) > 0 {
+			unchecked := providers.BrewCatalogUnavailable(brew)
+			if unchecked || total > 0 || len(brokenLinks) > 0 || len(brokenDock) > 0 {
 				var parts []string
+				fix := "macup audit --deep"
+				if unchecked {
+					parts = append(parts, "deprecated/disabled packages not checked (no Homebrew package catalog)")
+					fix = "brew update"
+				}
 				if total > 0 {
 					var names []string
 					for _, f := range depF {
@@ -402,7 +271,7 @@ func runDoctorReport(ctx context.Context, cfg *config.Config, store *state.Store
 					Name:   "Brew hygiene",
 					Status: state.StatusWarn,
 					Detail: strings.Join(parts, " · "),
-					Fix:    "macup audit --deep",
+					Fix:    fix,
 				}
 			}
 			return ui.DoctorCheck{
@@ -535,10 +404,10 @@ func cmdDoctor(ctx context.Context, cfg *config.Config, store *state.Store, r ru
 	pillTxt := fmt.Sprintf("%s %d/%d HEALTHY", okG, rep.Healthy, len(rep.Checks))
 	pillSty := theme.PillOK
 	if rep.Failures > 0 {
-		pillTxt = fmt.Sprintf("%s %d FAILURES", failG, rep.Failures)
+		pillTxt = failG + " " + countOf(rep.Failures, "FAILURE", "FAILURES")
 		pillSty = theme.PillFail
 	} else if rep.Warnings > 0 {
-		pillTxt = fmt.Sprintf("%s %d WARNINGS", warnG, rep.Warnings)
+		pillTxt = warnG + " " + countOf(rep.Warnings, "WARNING", "WARNINGS")
 		pillSty = theme.PillWarn
 	}
 	meta := fmt.Sprintf("%s · macOS %s · icons: %s", readHostName(), readMacOSVersion(), theme.IconMode.String())
@@ -785,7 +654,11 @@ func diagnoseCorporateTLS(ctx context.Context, r runner.Runner) ui.DoctorCheck {
 
 	var parts []string
 	if proxy != "" {
-		parts = append(parts, "proxy env set")
+		source := "proxy env set"
+		if usingSystemProxy {
+			source = "macOS system proxy in use"
+		}
+		parts = append(parts, source)
 		if pacURL != "" {
 			parts = append(parts, fmt.Sprintf("macOS PAC auto-proxy active (%s)", pacURL))
 		}
@@ -826,4 +699,99 @@ func classifyTLSProbeError(derr error, proxy, corpCAHint string) (ui.DoctorCheck
 		return tlsCheck(state.StatusWarn, fmt.Sprintf("Proxy connection failed (%s) — verify proxy env and VPN connectivity", redacted), "Check HTTPS_PROXY / HTTP_PROXY / NO_PROXY and corporate VPN state"), true
 	}
 	return ui.DoctorCheck{}, false
+}
+
+// doctorBrewCheck reports whether Homebrew can actually be run.
+func doctorBrewCheck(ctx context.Context, cfg *config.Config, brew *providers.BrewEnv, r runner.Runner) ui.DoctorCheck {
+	broken := func(status state.Status, detail string) ui.DoctorCheck {
+		check := ui.DoctorCheck{Name: "Homebrew & Caskroom", Status: status, Detail: detail}
+		if strings.TrimSpace(cfg.BrewBin) != "" {
+			check.Fix = "macup config edit"
+		}
+		return check
+	}
+	if brew == nil {
+		if bin := strings.TrimSpace(cfg.BrewBin); bin != "" {
+			return broken(state.StatusFail, fmt.Sprintf("brew_bin %+q is not an executable file", bin))
+		}
+		return broken(state.StatusFail, "brew binary not found in PATH or standard prefixes")
+	}
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, brew.Bin, "--version").Output()
+	if err != nil {
+		return broken(state.StatusFail, fmt.Sprintf("%s --version failed: %v", brew.Bin, err))
+	}
+	ver, isBrew := strings.CutPrefix(strings.SplitN(strings.TrimSpace(string(out)), "\n", 2)[0], "Homebrew ")
+	if !isBrew {
+		return broken(state.StatusWarn, fmt.Sprintf("%s --version does not report a Homebrew version", brew.Bin))
+	}
+	cellarN := countDirEntries(filepath.Join(brew.Prefix, "Cellar"))
+	caskN := countDirEntries(filepath.Join(brew.Prefix, "Caskroom"))
+	prefixNote := brew.Prefix
+	if brew.IsWorkbrew {
+		prefixNote = fmt.Sprintf("Workbrew (%s -> %s)", brew.Bin, brew.Prefix)
+	}
+	if dir, owner := providers.UnwritableBrewDir(brew); dir != "" {
+		return ui.DoctorCheck{
+			Name:   "Homebrew & Caskroom",
+			Status: state.StatusWarn,
+			Detail: fmt.Sprintf("%s is owned by %s, so packages cannot be upgraded from this account", state.ShortPath(dir), owner),
+		}
+	}
+	if formulae, casks := providers.UntrustedInstalled(ctx, r, brew); len(formulae)+len(casks) > 0 {
+		var fixes []string
+		if len(formulae) > 0 {
+			fixes = append(fixes, "brew trust --formula "+strings.Join(formulae, " "))
+		}
+		if len(casks) > 0 {
+			fixes = append(fixes, "brew trust --cask "+strings.Join(casks, " "))
+		}
+		return ui.DoctorCheck{
+			Name:   "Homebrew & Caskroom",
+			Status: state.StatusWarn,
+			Detail: fmt.Sprintf("Homebrew %s ignores installed packages from untrusted taps, so they are never updated: %s", ver, strings.Join(append(formulae, casks...), ", ")),
+			Fix:    strings.Join(fixes, " && "),
+		}
+	}
+	if providers.DetectIntelBrewCoexistence() {
+		return ui.DoctorCheck{
+			Name:   "Homebrew & Caskroom",
+			Status: state.StatusWarn,
+			Detail: fmt.Sprintf("Homebrew %s (%s) · Intel /usr/local Homebrew also present on Apple Silicon", ver, prefixNote),
+			Fix:    "macup audit --deep",
+		}
+	}
+	return ui.DoctorCheck{
+		Name:   "Homebrew & Caskroom",
+		Status: state.StatusOK,
+		Detail: fmt.Sprintf("Homebrew %s · %d formulae · %d casks (%s)", ver, cellarN, caskN, prefixNote),
+	}
+}
+
+// agentDoctorCheck reports whether the background agent will do its work.
+func agentDoctorCheck(info automate.AgentInfo) ui.DoctorCheck {
+	check := func(status state.Status, detail, fix string) ui.DoctorCheck {
+		return ui.DoctorCheck{Name: "Background schedule", Status: status, Detail: detail, Fix: fix}
+	}
+	// A paused or unloaded agent that is meant to be off needs nothing.
+	off := check(state.StatusOK, "Off (optional - run 'macup autopilot' to enable background pre-warm or smart-apply)", "")
+	switch {
+	case !info.Installed || info.Mode == "off":
+		return off
+	case info.BinaryWarning != "":
+		return check(state.StatusWarn, info.BinaryWarning, "macup schedule install")
+	case info.Paused:
+		return check(state.StatusWarn, fmt.Sprintf("Paused (%s · %s)", info.Mode, info.Schedule), "macup autopilot resume")
+	case !info.Loaded:
+		return check(state.StatusWarn, "Installed but not loaded, so no background checks or updates run", "macup schedule resume")
+	case info.LastExit != 0:
+		return check(state.StatusWarn, fmt.Sprintf("Active (%s · %s) but last daemon run exited %d — inspect %s", info.Mode, info.Schedule, info.LastExit, state.ShortPath(info.LogPath)),
+			fmt.Sprintf("tail -n 50 %s", state.ShortPath(info.LogPath)))
+	}
+	note := " · macup.app notifier ready"
+	if !automate.NotifierInstalled("") {
+		note = " · notifier registers on first alert (or 'macup notify setup')"
+	}
+	return check(state.StatusOK, fmt.Sprintf("Active (%s · %s)%s", info.Mode, info.Schedule, note), "")
 }

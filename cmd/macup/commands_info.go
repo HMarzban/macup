@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -102,9 +103,10 @@ func cmdConfig(cfg *config.Config, fl cliFlags) int {
 				return 1
 			}
 			// A missing file is valid on first run, but not after an edit.
+			var saved *config.Config
 			_, err := os.Stat(cfg.ConfigPath)
 			if err == nil {
-				_, err = config.Load()
+				saved, err = config.Load()
 			}
 			if err != nil {
 				fg, fgs := theme.StatusGlyph(state.StatusFail)
@@ -119,6 +121,23 @@ func cmdConfig(cfg *config.Config, fl cliFlags) int {
 					continue
 				}
 				return 1
+			}
+			if warnings := configWarnings(saved); len(warnings) > 0 {
+				wg, wgs := theme.StatusGlyph(state.StatusWarn)
+				fmt.Printf("%s Saved %s. %s will have no effect:\n", wgs.Render(wg), shortPath, countOf(len(warnings), "setting", "settings"))
+				for _, warning := range warnings {
+					fmt.Printf("  %-23s %s\n", warning.Setting, warning.Problem)
+				}
+				if !term.IsTerminal(int(os.Stdin.Fd())) {
+					return 0
+				}
+				fmt.Print("Edit again? [Y/n] ")
+				ans, readErr := bufio.NewReader(os.Stdin).ReadString('\n')
+				ans = strings.TrimSpace(strings.ToLower(ans))
+				if readErr == nil && (ans == "" || ans == "y" || ans == "yes" || ans == "e") {
+					continue
+				}
+				return 0
 			}
 			og, ogs := theme.StatusGlyph(state.StatusOK)
 			fmt.Printf("%s Saved and validated %s\n", ogs.Render(og), shortPath)
@@ -178,13 +197,22 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 
 	rec, err := store.LoadRun(n)
 	if err != nil {
+		// Asking for a run by number that is not there is an error.
+		missing := 0
+		if len(fl.subArgs) > 0 || n > 1 {
+			missing = 1
+		}
 		if fl.jsonOut {
-			return printJSON(map[string]any{"runs": 0, "record": nil}), ui.RelaunchNone
+			return max(printJSON(map[string]any{"runs": 0, "record": nil}), missing), ui.RelaunchNone
 		}
 		if n == 1 {
 			if legacy, lerr := state.ReadSafeFile(store.StateDir, filepath.Base(store.LastSummaryPath()), 8<<20); lerr == nil && len(legacy) > 0 {
 				fmt.Print(displayDocument(legacy, fl.plain))
 				return 0, ui.RelaunchNone
+			}
+			if fl.md {
+				fmt.Println("# macup report\n\nNo macup runs recorded yet.")
+				return missing, ui.RelaunchNone
 			}
 			lines := []string{
 				theme.Dim.Render("No macup runs recorded yet."),
@@ -197,7 +225,7 @@ func cmdLastOrReport(ctx context.Context, cfg *config.Config, store *state.Store
 		} else {
 			fmt.Printf("No run #%d recorded (macup keeps the last %d).\n", n, store.RunsKeep)
 		}
-		return 0, ui.RelaunchNone
+		return missing, ui.RelaunchNone
 	}
 	if fl.jsonOut {
 		return printJSON(rec), ui.RelaunchNone
@@ -282,6 +310,10 @@ func cmdHistory(cfg *config.Config, store *state.Store, fl cliFlags) int {
 	cols := termWidth()
 	w := ui.StaticWidth(cols)
 	if len(runs) == 0 {
+		if fl.md {
+			fmt.Println("# macup history\n\nNo macup runs recorded yet.")
+			return 0
+		}
 		lines := []string{
 			theme.Dim.Render("No macup runs recorded yet (dry-runs with 'macup check' are not saved to history)."),
 			"",
@@ -292,7 +324,7 @@ func cmdHistory(cfg *config.Config, store *state.Store, fl cliFlags) int {
 		return 0
 	}
 	if fl.md {
-		fmt.Printf("# macup history (last %d runs)\n\n", len(runs))
+		fmt.Printf("# macup history (%s)\n\n", lastRuns(len(runs)))
 		fmt.Println("| # | When | Result | Time | Changes | Issues |")
 		fmt.Println("|---|---|---|---|---|---|")
 		for i, rec := range runs {
@@ -333,10 +365,14 @@ func cmdHistory(cfg *config.Config, store *state.Store, fl cliFlags) int {
 			updSty.Render(ui.PadRightRunes(fmt.Sprintf("%d", rec.TotalChanges), 8, ascii)),
 			theme.Dim.Render(issues)))
 	}
-	lines = append(lines, "", theme.Dim.Render("Inspect any run: ")+theme.Cyan.Render("macup report 2")+
+	inspect := "macup report"
+	if len(runs) > 1 {
+		inspect += " 2" // the run before the last one
+	}
+	lines = append(lines, "", theme.Dim.Render("Inspect any run: ")+theme.Cyan.Render(inspect)+
 		theme.Dim.Render(ui.SanitizeText(" · Diff changes: ", ascii))+theme.Cyan.Render("macup diff --since 7d"))
 	fmt.Println()
-	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.TabHistory, "macup history"), fmt.Sprintf("last %d runs", len(runs)), lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
+	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.TabHistory, "macup history"), lastRuns(len(runs)), lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 	return 0
 }
 
@@ -566,6 +602,24 @@ func cmdProviders(cfg *config.Config, catalog []providers.ProviderInfo, fl cliFl
 	return 0
 }
 
+// completionGroups are the group names --only completion may offer.
+var completionGroups = []string{"brew", "python", "node", "go", "jvm", "ruby", "rust", "k8s", "editors", "shell", "docker", "apps", "macos", "clean"}
+
+// listCompletions prints the --only values that select something on this Mac.
+func listCompletions(steps []*engine.Step, catalog []providers.ProviderInfo) int {
+	for _, g := range completionGroups {
+		if len(matchOnlyToken(g, steps, catalog)) > 0 {
+			fmt.Println(g)
+		}
+	}
+	for _, st := range steps {
+		if providers.IsValidBrewToken(st.ID) && !slices.Contains(completionGroups, st.ID) {
+			fmt.Println(st.ID)
+		}
+	}
+	return 0
+}
+
 func cmdList(cfg *config.Config, steps []*engine.Step, fl cliFlags) int {
 	if fl.jsonOut {
 		type stepItem struct {
@@ -694,4 +748,19 @@ func cmdTouchID(cfg *config.Config, fl cliFlags) int {
 	fmt.Println()
 	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.TouchID, "macup touchid"), "sudo authentication", lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
 	return 0
+}
+
+func lastRuns(n int) string {
+	if n == 1 {
+		return "last run"
+	}
+	return fmt.Sprintf("last %d runs", n)
+}
+
+// countOf is a number with the noun that agrees with it.
+func countOf(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
 }

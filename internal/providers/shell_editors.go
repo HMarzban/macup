@@ -139,7 +139,7 @@ func runShellPluginTool(ctx context.Context, sc *engine.StepContext, t shellPlug
 		return false, ""
 	}
 	if sc.DryRun {
-		sc.OK(t.label + " detected (dry-run)")
+		sc.NotChecked()
 		return true, t.short + " (dry-run)"
 	}
 	res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: t.bin, Args: t.args, Env: nonInteractiveEnv(), Timeout: 90 * time.Second})
@@ -188,6 +188,7 @@ func shellPluginsStep() *engine.Step {
 		Autonomy:        engine.AutonomyIdleOnly,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateOMZ {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (update_omz = false)")
 				sc.SetHeadline("skipped")
 				return
@@ -204,7 +205,7 @@ func shellPluginsStep() *engine.Step {
 					foundAny = true
 					before := gitShortHEAD(ctx, sc.Runner, zshDir)
 					if sc.DryRun {
-						sc.OK("oh-my-zsh at " + before + " (dry-run)")
+						sc.NotChecked()
 						parts = append(parts, "oh-my-zsh "+before)
 					} else {
 						upgradeSh := filepath.Join(zshDir, "tools", "upgrade.sh")
@@ -268,7 +269,7 @@ func shellPluginsStep() *engine.Step {
 						foundAny = true
 						if sc.DryRun {
 							before := gitShortHEAD(ctx, sc.Runner, preztoDir)
-							sc.OK("Prezto at " + fallbackStr(before, "installed") + " (dry-run)")
+							sc.NotChecked()
 							parts = append(parts, "prezto "+fallbackStr(before, "(dry-run)"))
 						} else {
 							pu, pc, fn := pullGitReposParallel(ctx, sc, "Prezto", []string{preztoDir})
@@ -293,6 +294,7 @@ func shellPluginsStep() *engine.Step {
 			}
 
 			if !foundAny {
+				sc.CheckedEmpty()
 				sc.Note("No shell plugin manager detected")
 				sc.SetHeadline("not installed")
 				return
@@ -340,19 +342,21 @@ func tmuxPluginsStep() *engine.Step {
 		},
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !hasUsableGit(sc.Runner) {
+				sc.CheckedEmpty()
 				sc.Note("git not available; skipping tmux plugins")
 				sc.SetHeadline("git not available")
 				return
 			}
 			repos := discoverTmuxPluginRepos()
 			if len(repos) == 0 {
+				sc.CheckedEmpty()
 				sc.Note("No tmux TPM plugin repos found")
 				sc.SetHeadline("none installed")
 				return
 			}
 			if sc.DryRun {
-				sc.OK(fmt.Sprintf("%d tmux plugin repos detected (dry-run)", len(repos)))
-				sc.SetHeadline(fmt.Sprintf("%d plugins (dry-run)", len(repos)))
+				sc.NotChecked()
+				sc.SetHeadline(plural(len(repos), "plugin", "plugins") + " (dry-run)")
 				return
 			}
 			pu, pc, fn := pullGitReposParallel(ctx, sc, "tmux plugins", repos)
@@ -449,8 +453,11 @@ func editorExtensionsStep() *engine.Step {
 		ShortName: "Editor extensions",
 		Lane:      state.LaneToolchains,
 		Autonomy:  engine.AutonomyIdleOnly,
+		// The editors' CLIs run from their app bundles and would defer the upgrade.
+		WaitForAnyOutdatedCask: true,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateEditorExtensions {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (update_editor_extensions = false)")
 				sc.SetHeadline("skipped")
 				return
@@ -469,6 +476,7 @@ func editorExtensionsStep() *engine.Step {
 				}
 			}
 			if len(active) == 0 {
+				sc.CheckedEmpty()
 				sc.Note("No VS Code-family editor CLIs found")
 				sc.SetHeadline("none detected")
 				return
@@ -535,7 +543,7 @@ func editorExtensionsStep() *engine.Step {
 					continue
 				}
 				if sc.DryRun {
-					sc.OK(fmt.Sprintf("%s: %d extensions (dry-run)", r.ed.Label, r.total))
+					sc.NotChecked()
 					parts = append(parts, fmt.Sprintf("%s (%d)", r.ed.Label, r.total))
 					continue
 				}
@@ -543,10 +551,10 @@ func editorExtensionsStep() *engine.Step {
 					sc.AddChange(u)
 				}
 				if len(r.updated) > 0 {
-					sc.OK(fmt.Sprintf("%s: %d of %d extensions updated", r.ed.Label, len(r.updated), r.total))
+					sc.OK(fmt.Sprintf("%s: %d of %s updated", r.ed.Label, len(r.updated), plural(r.total, "extension", "extensions")))
 					parts = append(parts, fmt.Sprintf("%s %d updated", r.ed.Label, len(r.updated)))
 				} else {
-					sc.OK(fmt.Sprintf("%s: %d extensions current", r.ed.Label, r.total))
+					sc.OK(fmt.Sprintf("%s: %s current", r.ed.Label, plural(r.total, "extension", "extensions")))
 					sc.AddCurrent(r.ed.Label+" extensions", fmt.Sprintf("%d current", r.total))
 					parts = append(parts, fmt.Sprintf("%s (%d)", r.ed.Label, r.total))
 				}
@@ -627,22 +635,23 @@ func nvimLazyStep() *engine.Step {
 		},
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if sc.DryRun {
-				sc.OK("lazy.nvim detected (dry-run)")
+				sc.NotChecked()
 				return
 			}
+			// Not `sync`: that also cleans, deleting plugins the config no longer lists.
 			res := sc.RunCmdSmart(ctx, runner.CmdSpec{
 				Name:         "nvim",
-				Args:         []string{"--headless", "+Lazy! sync", "+qa"},
+				Args:         []string{"--headless", "+Lazy! update", "+qa"},
 				Env:          nonInteractiveEnv(),
 				Timeout:      180 * time.Second,
 				DisableStall: true,
 			})
 			if res.ExitCode == 0 {
-				sc.OK("Neovim plugins synced")
-				sc.SetHeadline("synced")
+				sc.OK("Neovim plugins updated")
+				sc.SetHeadline("updated")
 			} else {
-				sc.Warn("Neovim lazy.nvim sync failed")
-				sc.AddFix(`nvim --headless "+Lazy! sync" +qa`)
+				sc.Warn("Neovim lazy.nvim update failed")
+				sc.AddFix(`nvim --headless "+Lazy! update" +qa`)
 			}
 		},
 	}
@@ -729,6 +738,7 @@ func vimPlugStep() *engine.Step {
 			hasNvim := hasNvimVimPlug(sc.Runner)
 			hasVim := hasVimVimPlug(sc.Runner, home)
 			if !hasNvim && !hasVim {
+				sc.CheckedEmpty()
 				sc.Note("vim-plug not detected")
 				sc.SetHeadline("not installed")
 				return
@@ -742,7 +752,7 @@ func vimPlugStep() *engine.Step {
 					targets = append(targets, "vim")
 				}
 				label := strings.Join(targets, " & ")
-				sc.OK("vim-plug detected for " + label + " (dry-run)")
+				sc.NotChecked()
 				sc.SetHeadline(label + " (dry-run)")
 				return
 			}

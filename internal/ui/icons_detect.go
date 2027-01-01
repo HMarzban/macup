@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -435,6 +436,18 @@ func DetectVSCodeSettingsPath(probe *TerminalProbe) (editorName, settingsPath st
 	return editorName, filepath.Join(home, "Library", "Application Support", appDir, "User", "settings.json")
 }
 
+// ProtectedFontPath reports that path leads into a folder macOS guards with a
+// privacy prompt. The CLI supplies it; without it, links are not followed.
+var ProtectedFontPath func(path, home string) bool
+
+func mayReadFontDir(path, home string) bool {
+	if ProtectedFontPath != nil {
+		return !ProtectedFontPath(path, home)
+	}
+	info, err := os.Lstat(path)
+	return err != nil || info.Mode()&os.ModeSymlink == 0
+}
+
 func scanInstalledNerdFonts(probe *TerminalProbe, rep *TerminalIconReport) {
 	var dirs []string
 	if probe != nil && len(probe.FontDirs) > 0 {
@@ -446,6 +459,7 @@ func scanInstalledNerdFonts(probe *TerminalProbe, rep *TerminalIconReport) {
 		dirs = append(dirs, "/Library/Fonts")
 	}
 
+	home := probe.homeDir()
 	const maxEntries = 2000
 	seen := 0
 	var matches []string
@@ -454,6 +468,9 @@ func scanInstalledNerdFonts(probe *TerminalProbe, rep *TerminalIconReport) {
 	var walk func(dir string, depth int)
 	walk = func(dir string, depth int) {
 		if depth > 2 || seen >= maxEntries {
+			return
+		}
+		if !mayReadFontDir(dir, home) {
 			return
 		}
 		entries, err := probe.readDir(dir)
@@ -474,7 +491,8 @@ func scanInstalledNerdFonts(probe *TerminalProbe, rep *TerminalIconReport) {
 				walk(full, depth+1)
 				continue
 			}
-			if depth == 0 && e.Type()&os.ModeSymlink != 0 {
+			// The guard runs first: os.Stat would follow the link.
+			if depth == 0 && e.Type()&os.ModeSymlink != 0 && mayReadFontDir(full, home) {
 				if info, serr := os.Stat(full); serr == nil && info.IsDir() {
 					walk(full, depth+1)
 					continue
@@ -514,8 +532,14 @@ func scanInstalledNerdFonts(probe *TerminalProbe, rep *TerminalIconReport) {
 	}
 }
 
+var postScriptNerdFont = regexp.MustCompile(`[A-Za-z0-9](NF|NFM|NFP)($|[-_ ])`)
+
 // ContainsNerdFontName reports whether a font family or file stem clearly identifies a Nerd Font.
 func ContainsNerdFontName(s string) bool {
+	// Terminals store PostScript names, such as "MesloLGSNFM-Regular".
+	if postScriptNerdFont.MatchString(s) {
+		return true
+	}
 	low := strings.ToLower(strings.TrimSpace(s))
 	if low == "" {
 		return false

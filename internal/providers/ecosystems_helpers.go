@@ -231,11 +231,13 @@ func standaloneSelfUpdateStep(brew *BrewEnv, cfg selfUpdateSpec) *engine.Step {
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			cmdBin, resolvedPath, ok := resolveSafeToolCmd(sc.Runner, cfg.binName, cfg.homeRel...)
 			if !ok {
+				sc.CheckedEmpty()
 				sc.Note(cfg.shortName + " not installed")
 				sc.SetHeadline("not installed")
 				return
 			}
 			if !cfg.skipExternalCheck && (isBrewManagedBinary(resolvedPath, brew, cfg.caskTokens...) || isManagedByToolWrapper(resolvedPath)) {
+				sc.CheckedEmpty()
 				sc.Note(cfg.shortName + " managed externally; skipping self update")
 				sc.SetHeadline("managed externally")
 				return
@@ -249,7 +251,7 @@ func standaloneSelfUpdateStep(brew *BrewEnv, cfg selfUpdateSpec) *engine.Step {
 			}
 			if cfg.skipVersionProbe {
 				if sc.DryRun {
-					sc.OK(cfg.shortName + " detected (dry-run)")
+					sc.NotChecked()
 					sc.SetHeadline("detected (dry-run)")
 					return
 				}
@@ -273,7 +275,7 @@ func standaloneSelfUpdateStep(brew *BrewEnv, cfg selfUpdateSpec) *engine.Step {
 			before := probeSelfUpdateVersion(ctx, sc.Runner, cmdBin, cfg)
 			if sc.DryRun {
 				v := fallbackStr(before, "installed")
-				sc.OK(cfg.shortName + " " + v + " (dry-run)")
+				sc.NotChecked()
 				sc.SetHeadline(v + " (dry-run)")
 				return
 			}
@@ -339,12 +341,13 @@ func gitManagerStep(id, name, shortName string, waitFor []string, rootFn func() 
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			repos := discoverGitRootAndPlugins(rootFn())
 			if len(repos) == 0 {
+				sc.CheckedEmpty()
 				sc.Note("No git-backed " + shortName + " repos found")
 				sc.SetHeadline("none installed")
 				return
 			}
 			if sc.DryRun {
-				sc.OK(fmt.Sprintf("%s detected (dry-run)", plural(len(repos), shortName+" git repo", shortName+" git repos")))
+				sc.NotChecked()
 				sc.SetHeadline(fmt.Sprintf("%s (dry-run)", plural(len(repos), "repo", "repos")))
 				return
 			}

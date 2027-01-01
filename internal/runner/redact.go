@@ -53,29 +53,35 @@ var secretRedactors = []struct {
 		re:   regexp.MustCompile(`\bsk-(?:ant-)?[A-Za-z0-9_-]{20,}\b`),
 		repl: `[REDACTED_API_KEY]`,
 	},
-	// 10. Generic sensitive env vars, toolchain auth keys, and secret HTTP headers
+	// 10. JSON string values under secret-looking keys
 	{
-		re:   regexp.MustCompile(`(?i)\b((?:[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|AUTH_KEY|ACCESS_KEY|SAS_TOKEN|CLIENT_SECRET|PRIVATE_TOKEN)(?:S|_[A-Z0-9_]+)*|MACUP_PUSHOVER_USER|COMPOSER_AUTH|_auth(?:Token)?|access-tokens|x-api-key|x-auth-token|private-token)\s*[:=]\s*["']?)[^\[\s'",;][^\s'",;]*`),
-		repl: `${1}[REDACTED]`,
+		re:   regexp.MustCompile(`(?i)("[A-Z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|auth[_-]?key|access[_-]?key|_auth)s?"\s*:\s*")(?:[^\["\\\r\n]|\\.)(?:[^"\\\r\n]|\\.)*(")`),
+		repl: `${1}[REDACTED]${2}`,
 	},
-	// 11. GitHub personal / OAuth / fine-grained tokens
+	// 11. Generic sensitive env vars, toolchain auth keys, secret HTTP headers and
+	// secret command-line flags; a quoted value is taken whole.
+	{
+		re:   regexp.MustCompile(`(?i)((?:\b(?:[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|AUTH_KEY|ACCESS_KEY|SAS_TOKEN|CLIENT_SECRET|PRIVATE_TOKEN)(?:S|_[A-Z0-9_]+)*|MACUP_PUSHOVER_USER|COMPOSER_AUTH|_auth(?:Token)?|access-tokens|x-api-key|x-auth-token|private-token)\s*[:=]\s*|--(?:[a-z0-9]+-)*(?:token|password|secret|api-key|access-key)\s+))(?:(")(?:[^\["\\\r\n]|\\.)(?:[^"\\\r\n]|\\.)*(")|(')[^\['\r\n][^'\r\n]*(')|(["']?)[^\[\s'",;][^\s'",;]*)`),
+		repl: `${1}${2}${4}${6}[REDACTED]${3}${5}`,
+	},
+	// 12. GitHub personal / OAuth / fine-grained tokens
 	{
 		re:   regexp.MustCompile(`\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b`),
 		repl: `[REDACTED_GH_TOKEN]`,
 	},
-	// 12. AWS access key IDs (long-term AKIA & STS ASIA)
+	// 13. AWS access key IDs (long-term AKIA & STS ASIA)
 	{
 		re:   regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`),
 		repl: `[REDACTED_AWS_KEY]`,
 	},
-	// 13. Azure Storage account keys and Shared Access Signatures
+	// 14. Azure Storage account keys and Shared Access Signatures
 	{
 		re:   regexp.MustCompile(`(?i)\b(?:(AccountKey=)[A-Za-z0-9+/=]{16,}|(SharedAccessSignature=)[^\s;"']+)`),
 		repl: `${1}${2}[REDACTED]`,
 	},
-	// 14. Provider tokens: Google OAuth (ya29.), GitLab, PyPI, Supabase, Slack, npm, RubyGems
+	// 15. Provider tokens: Google OAuth (ya29.), GitLab, PyPI, Supabase, Slack, npm, Hugging Face, RubyGems
 	{
-		re:   regexp.MustCompile(`\b(?:ya29\.[A-Za-z0-9._-]{20,}|(?:glpat-[A-Za-z0-9_-]{20,}|pypi-[A-Za-z0-9_-]{20,}|sbp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|rubygems_[a-fA-F0-9]{48})\b)`),
+		re:   regexp.MustCompile(`\b(?:ya29\.[A-Za-z0-9._-]{20,}|(?:glpat-[A-Za-z0-9_-]{20,}|pypi-[A-Za-z0-9_-]{20,}|sbp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|rubygems_[a-fA-F0-9]{48})\b)`),
 		repl: `[REDACTED_TOKEN]`,
 	},
 }

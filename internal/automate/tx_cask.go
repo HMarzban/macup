@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -45,7 +46,9 @@ type CaskUpgradeResult struct {
 	SkippedOnDisk  bool
 	Deferred       bool
 	TeamIDMismatch bool
+	NoRecord       bool // upgraded, but the snapshot that should undo it was not taken
 	RollbackNote   string
+	FixHint        string // command that repairs what the failed upgrade left behind
 	ErrorTriage    BrewErrorTriage
 	Err            error
 }
@@ -60,6 +63,9 @@ type caskUpgradeTarget struct {
 	appPath         string
 	oldVer          string
 	newVer          string
+	intactBefore    bool
+	versionBefore   string
+	contentsBefore  os.FileInfo // brew replaces this directory when it swaps the app
 }
 
 // A failed process probe cannot establish that a bundle is safe to replace.
@@ -129,22 +135,36 @@ func (tm *TxManager) UpgradeCask(ctx context.Context, req CaskUpgradeReq) CaskUp
 		env = appendEnvIfMissing(env, "HOMEBREW_NO_INSTALL_CLEANUP=1")
 	}
 
+	target.intactBefore = target.appPath != "" && IsAppBundleIntact(target.appPath)
+	target.versionBefore = bundleVersions(target.appPath)
+	target.contentsBefore, _ = os.Lstat(filepath.Join(target.appPath, "Contents"))
+	if rbRec == nil && target.intactBefore && tm.Runner != nil {
+		beforeSig = InspectAppSignature(ctx, tm.Runner, target.appPath)
+	}
 	output, exitCode, timedOut := tm.execBrew(ctx, req.BrewExec, args, env, req.OnWarning)
 	upgradeOK := exitCode == 0
 
+	// Without a snapshot nothing can be restored, but a broken app must still be reported.
 	var v VerifyResult
-	if rbRec != nil && ctx.Err() == nil {
+	checkPath := target.appPath
+	if rbRec == nil {
+		checkPath = tm.installedCaskPath(target)
+	}
+	if (rbRec != nil || target.intactBefore) && ctx.Err() == nil {
 		checkSig := beforeSig
 		if tm.TrustTeamID {
 			checkSig.TeamID = ""
 		}
-		v = VerifyCaskWithIdentity(ctx, tm.Runner, target.appPath, checkSig)
+		v = VerifyCaskWithIdentity(ctx, tm.Runner, checkPath, checkSig)
 	}
 	// A subprocess can report an interruption before its parent observes cancellation.
 	if intErr := brewInterruption(ctx, exitCode, timedOut); intErr != nil {
 		return tm.handleInterruptedCaskUpgrade(ctx, req, target, rbRec, v, intErr)
 	}
-	if v.HardFailure {
+	if v.HardFailure && rbRec == nil && upgradeOK {
+		return tm.failWithoutSnapshot(req, target, checkPath, v)
+	}
+	if v.HardFailure && rbRec != nil {
 		return tm.handleHardFailureCaskUpgrade(ctx, req, target, rbRec, v, upgradeOK, output, timedOut)
 	}
 	if !upgradeOK {
@@ -154,12 +174,7 @@ func (tm *TxManager) UpgradeCask(ctx context.Context, req CaskUpgradeReq) CaskUp
 	if rbRec != nil {
 		_ = MarkRollbackActive(tm.Store, rbRec)
 	}
-	postPath := target.appPath
-	if target.resolvedAppName != "" && tm.BrewPrefix != "" {
-		if _, resolved := ResolveInstalledCaskPath(tm.BrewPrefix, target.short, target.resolvedAppName+".app", ""); resolved != "" {
-			postPath = resolved
-		}
-	}
+	postPath := tm.installedCaskPath(target)
 	if tm.Runner != nil && postPath != "" {
 		RefreshLaunchServices(ctx, tm.Runner, postPath)
 	}
@@ -171,7 +186,7 @@ func (tm *TxManager) UpgradeCask(ctx context.Context, req CaskUpgradeReq) CaskUp
 		_, _ = fmt.Fprintf(w, "==> Reopening %s in background…\n", target.safeApp)
 		tm.appSys().ReopenDetached(target.resolvedAppName, postPath)
 	}
-	return CaskUpgradeResult{Upgraded: true}
+	return CaskUpgradeResult{Upgraded: true, NoRecord: wantCoW && rbRec == nil}
 }
 
 func (tm *TxManager) resolveCaskUpgradeTarget(req CaskUpgradeReq) (caskUpgradeTarget, error) {
@@ -350,15 +365,21 @@ func (tm *TxManager) prepareCaskCoWBackup(ctx context.Context, req CaskUpgradeRe
 	wantCoW = !req.SkipCoWBackup && tm.Store != nil && tm.Runner != nil && target.appPath != "" &&
 		(!target.hasMeta || (!target.meta.NeedsSudo && target.meta.PureAppSafe) || req.RequireCoWBackup)
 	if !wantCoW {
+		reason := "its installer changes more than the app itself"
+		if req.SkipCoWBackup || target.meta.NeedsSudo {
+			reason = "upgrading it needs administrator access"
+		}
+		warnNoSnapshot(req, target, reason)
 		return nil, AppSigInfo{}, false, CaskUpgradeResult{}, false
 	}
-	canBackup := req.RequireCoWBackup
+	canBackup, why := req.RequireCoWBackup, ""
 	if !canBackup {
 		tm.withTempHooks(func() {
-			canBackup, _ = IsCaskSafeForCoWBackup(target.appPath, tm.Store.RollbacksDir())
+			canBackup, why = IsCaskSafeForCoWBackup(target.appPath, tm.Store.RollbacksDir())
 		})
 	}
 	if !canBackup {
+		warnNoSnapshot(req, target, why)
 		return nil, AppSigInfo{}, wantCoW, CaskUpgradeResult{}, false
 	}
 
@@ -392,6 +413,7 @@ func (tm *TxManager) prepareCaskCoWBackup(ctx context.Context, req CaskUpgradeRe
 		// Persist pre-upgrade signing identity BEFORE running brew!
 		rbRec.TeamIDBefore = beforeSig.TeamID
 		rbRec.BundleIDBefore = beforeSig.BundleID
+		rbRec.SignedBefore, rbRec.TrustedBefore = beforeSig.Valid, beforeSig.GatekeeperOK
 		if err := tm.Store.SaveRollback(rbRec); err != nil {
 			tm.cleanupRollbackRecord(rbRec)
 			if req.EvictStaged {
@@ -421,7 +443,7 @@ func (tm *TxManager) handleInterruptedCaskUpgrade(ctx context.Context, req CaskU
 		tm.evictStaged(req.Token, target.short)
 	}
 	if rbRec == nil {
-		return out
+		return reportDamageWithoutSnapshot(req.Token, target, out)
 	}
 	if v.HardFailure || !IsAppBundleIntact(target.appPath) {
 		if req.EvictStaged {
@@ -437,8 +459,11 @@ func (tm *TxManager) handleInterruptedCaskUpgrade(ctx context.Context, req CaskU
 		}
 		return out
 	}
-	// Keep Status "intent" so intact-bundle snapshots remain recoverable
-	// yet expire normally under retention instead of leaking unprunable backups.
+	if tm.discardUnusedSnapshot(target, rbRec) {
+		return out
+	}
+	// Keep Status "intent": the next run checks the app against this snapshot,
+	// and only then does retention apply to it.
 	rbRec.Error = intErr.Error()
 	_ = tm.Store.SaveRollback(rbRec)
 	return out
@@ -449,7 +474,7 @@ func (tm *TxManager) handleHardFailureCaskUpgrade(ctx context.Context, req CaskU
 	rbRec.TeamIDAfter = v.AfterSig.TeamID
 	rbRec.BundleIDAfter = v.AfterSig.BundleID
 	if rbErr != nil {
-		rbRec.Error = v.FailureReason + "; rollback failed: " + rbErr.Error()
+		rbRec.Error = v.FailureReason + state.RestoreFailedInfix + rbErr.Error()
 	} else {
 		rbRec.Error = v.FailureReason
 	}
@@ -483,7 +508,7 @@ func (tm *TxManager) handleFailedCaskUpgrade(ctx context.Context, req CaskUpgrad
 	// snapshot and leave the app closed until the outcome is known.
 	out := CaskUpgradeResult{ErrorTriage: tri}
 	if !isTransientBrewFailure(ctx, output, timedOut, req.IsNetworkAborted) {
-		tm.recordStrike(state.RuleKey("cask", req.Token), target.newVer, firstLineShort(output), false)
+		tm.recordStrike(state.RuleKey("cask", req.Token), target.newVer, FirstErrorLine(output, exitCode), false)
 	}
 	if req.EvictStaged {
 		tm.evictStaged(req.Token, target.short)
@@ -494,8 +519,84 @@ func (tm *TxManager) handleFailedCaskUpgrade(ctx context.Context, req CaskUpgrad
 		out.Err = fmt.Errorf("cask %s upgrade failed: %s", req.Token, FirstErrorLine(output, exitCode))
 	}
 	if rbRec != nil {
-		rbRec.Error = out.Err.Error()
-		_ = tm.Store.SaveRollback(rbRec)
+		if !tm.discardUnusedSnapshot(target, rbRec) {
+			rbRec.Error = out.Err.Error()
+			_ = tm.Store.SaveRollback(rbRec)
+		}
+	} else {
+		out = reportDamageWithoutSnapshot(req.Token, target, out)
 	}
+	if out.FixHint == "" && strings.Contains(output, "already an App at") {
+		out.FixHint = tm.interruptedInstallRepair(target.short)
+	}
+	return out
+}
+
+// bundleVersions identifies the installed build; "" when it cannot be read.
+func bundleVersions(appPath string) string {
+	if appPath == "" || protectedUserPath(filepath.Dir(appPath)) {
+		return ""
+	}
+	dict, ok := plist.ParseFile(filepath.Join(appPath, "Contents", "Info.plist"), "CFBundleShortVersionString", "CFBundleVersion")
+	if !ok {
+		return ""
+	}
+	v := plist.String(dict, "CFBundleShortVersionString") + " " + plist.String(dict, "CFBundleVersion")
+	return strings.TrimSpace(v)
+}
+
+// discardUnusedSnapshot drops the snapshot when brew never changed the app:
+// restoring it could only undo something later.
+func (tm *TxManager) discardUnusedSnapshot(target caskUpgradeTarget, rbRec *state.RollbackRecord) bool {
+	contents, err := os.Lstat(filepath.Join(target.appPath, "Contents"))
+	if err != nil || target.contentsBefore == nil || !os.SameFile(contents, target.contentsBefore) ||
+		target.versionBefore == "" || !IsAppBundleIntact(target.appPath) || bundleVersions(target.appPath) != target.versionBefore {
+		return false
+	}
+	tm.cleanupRollbackRecord(rbRec)
+	return true
+}
+
+func warnNoSnapshot(req CaskUpgradeReq, target caskUpgradeTarget, reason string) {
+	if req.OnWarning != nil && target.appPath != "" && IsAppBundleIntact(target.appPath) {
+		req.OnWarning(fmt.Sprintf("no rollback snapshot for %s: %s", req.Token, reason))
+	}
+}
+
+// installedCaskPath follows an app whose new version was installed under another path.
+func (tm *TxManager) installedCaskPath(target caskUpgradeTarget) string {
+	if target.resolvedAppName != "" && tm.BrewPrefix != "" {
+		if _, resolved := ResolveInstalledCaskPath(tm.BrewPrefix, target.short, target.resolvedAppName+".app", ""); resolved != "" {
+			return resolved
+		}
+	}
+	return target.appPath
+}
+
+// failWithoutSnapshot reports an upgrade brew completed that left the app failing its checks.
+func (tm *TxManager) failWithoutSnapshot(req CaskUpgradeReq, target caskUpgradeTarget, path string, v VerifyResult) CaskUpgradeResult {
+	tm.recordStrike(state.RuleKey("cask", req.Token), target.newVer, v.FailureReason, true)
+	if req.EvictStaged {
+		tm.evictStaged(req.Token, target.short)
+	}
+	out := CaskUpgradeResult{TeamIDMismatch: v.TeamIDMismatch}
+	out.RollbackNote = v.FailureReason + "; there is no snapshot to restore"
+	if !IsAppBundleIntact(path) {
+		out.FixHint = "brew reinstall --cask " + req.Token
+		out.RollbackNote += "; run: " + out.FixHint
+	}
+	out.Err = errors.New(out.RollbackNote)
+	return out
+}
+
+// reportDamageWithoutSnapshot adds the repair command when brew broke an app
+// that macup had no snapshot of.
+func reportDamageWithoutSnapshot(token string, target caskUpgradeTarget, out CaskUpgradeResult) CaskUpgradeResult {
+	if !target.intactBefore || IsAppBundleIntact(target.appPath) {
+		return out
+	}
+	out.FixHint = "brew reinstall --cask " + token
+	out.RollbackNote = "the app was left damaged and there is no snapshot; run: " + out.FixHint
+	out.Err = fmt.Errorf("%w; %s", out.Err, out.RollbackNote)
 	return out
 }

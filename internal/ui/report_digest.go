@@ -61,7 +61,7 @@ type AttentionItem struct {
 	IsCLT                 bool               // Command Line Tools for Xcode
 	Blocked               bool               // triage restriction, including tag-only requirements
 	MinMacOS              string             // normalized e.g. "macOS 26+" from depends_on :macos
-	MDMManaged            bool               // Enterprise MDM / root-owned app/cask
+	MDMManaged            bool               // app or cask under device management
 	AutoRolledBack        bool               // automatically rolled back after failed verify
 	TeamIDMismatch        bool               // codesign TeamID or CFBundleIdentifier changed post-upgrade
 	BundleIDMismatch      bool               // pre-upgrade on-disk app BundleID contradicts Homebrew cask metadata
@@ -84,6 +84,7 @@ type AttentionItem struct {
 	Policy                state.AutoPolicy
 	Resolved              bool
 	ResolvedNote          string
+	NoRetry               bool // running the step again is not offered
 }
 
 func (it AttentionItem) upgradeRestriction() string {
@@ -94,6 +95,8 @@ func (it AttentionItem) upgradeRestriction() string {
 		return "on-disk app Bundle ID does not match this cask"
 	case it.MinMacOS != "":
 		return "requires " + it.MinMacOS
+	case slices.Contains(it.RiskTags, state.TagRootOwned):
+		return "owned by root; update it with an administrator account"
 	case it.Blocked:
 		return "package is unavailable for this Mac"
 	default:
@@ -170,6 +173,11 @@ type RunDigest struct {
 	WarnCount int
 	FailCount int
 	SkipCount int
+	// NotCheckedCount is the part of SkipCount a check asked nothing.
+	NotCheckedCount int
+
+	Check *checkSummary // set for dry runs: what is waiting to be updated
+	Stop  *stopSummary  // set for live runs the user stopped
 }
 
 var preferredGroupOrder = []string{
@@ -202,9 +210,15 @@ func DigestRunWithRules(rec *state.RunRecord, rules *state.RuleSet, now time.Tim
 	}
 
 	hSeen := summarizeStepRecords(&d, rec)
+	if rec.DryRun {
+		check := buildCheckSummary(rec, rules)
+		d.Check = &check
+	} else if rec.Result == "interrupted" {
+		d.Stop = buildStopSummary(rec)
+	}
 
 	// Build unified prioritized AttentionItems queue and apply active Smart Rules via internal/triage.
-	d.AttentionItems = buildAttentionItems(rec)
+	d.AttentionItems = appendRunNotices(buildAttentionItems(rec), rec)
 	for i := range d.AttentionItems {
 		it := &d.AttentionItems[i]
 		if rules == nil || it.RuleKey == "" {
@@ -241,6 +255,9 @@ func summarizeStepRecords(d *RunDigest, rec *state.RunRecord) (hSeen []string) {
 			d.FailCount++
 		default:
 			d.SkipCount++
+			if notChecked(st) {
+				d.NotCheckedCount++
+			}
 		}
 		if st.Status != state.StatusSkip && st.Status != state.StatusPending {
 			d.RanByDur = append(d.RanByDur, st)
@@ -252,15 +269,18 @@ func summarizeStepRecords(d *RunDigest, rec *state.RunRecord) (hSeen []string) {
 				d.RecoveredRetries++
 			}
 		}
-		if len(st.Problems) > 0 || len(st.MacOSUpdates) > 0 || len(st.SparkleUpdates) > 0 || len(st.DeferredCasks) > 0 || stepHasActionableSecurity(st) {
-			d.AttentionSteps = append(d.AttentionSteps, st)
+		if shown := withFailedPackages(st); len(shown.Problems) > 0 || len(st.MacOSUpdates) > 0 || len(st.SparkleUpdates) > 0 || len(st.DeferredCasks) > 0 || stepHasActionableSecurity(st) {
+			d.AttentionSteps = append(d.AttentionSteps, shown)
 		}
 		for _, ch := range st.Changes {
 			if _, ok := d.ByGroup[ch.Group]; !ok {
 				gSeen = append(gSeen, ch.Group)
 			}
+			ch.Display = markedDisplay(ch)
 			d.ByGroup[ch.Group] = append(d.ByGroup[ch.Group], ch)
-			d.TotalChanges++
+			if !ch.RolledBack {
+				d.TotalChanges++
+			}
 		}
 		d.AllCurrent = append(d.AllCurrent, st.Current...)
 		for _, h := range st.Health {
@@ -299,13 +319,16 @@ func summarizeStepRecords(d *RunDigest, rec *state.RunRecord) (hSeen []string) {
 func computeRunVerdict(d *RunDigest, rec *state.RunRecord) {
 	switch {
 	case rec.Result == "interrupted":
-		d.VerdictStatus, d.VerdictPillText, d.VerdictText = state.StatusFail, "INTERRUPTED", "Interrupted"
+		d.VerdictStatus, d.VerdictPillText, d.VerdictText = state.StatusFail, "STOPPED", "Stopped"
 		if len(rec.InterruptedIn) > 0 {
 			d.VerdictText += " during " + strings.Join(rec.InterruptedIn, ", ")
 		}
 	case len(rec.Failures) > 0 || rec.Result == "failed":
 		d.VerdictStatus = state.StatusFail
 		d.VerdictText = pluralStr(max1(len(rec.Failures)), "failure", "failures")
+		if d.KEVCount > 0 {
+			d.VerdictText = fmt.Sprintf("%d exploited, %s", d.KEVCount, d.VerdictText)
+		}
 		d.VerdictPillText = strings.ToUpper(d.VerdictText)
 		if len(rec.Warnings) > 0 {
 			d.VerdictText += ", " + pluralStr(len(rec.Warnings), "warning", "warnings")
@@ -323,7 +346,8 @@ func computeRunVerdict(d *RunDigest, rec *state.RunRecord) {
 		}
 		d.VerdictPillText = strings.ToUpper(d.VerdictText)
 	case d.Incomplete:
-		d.VerdictStatus, d.VerdictText, d.VerdictPillText = state.StatusWarn, "Partial results", "PARTIAL RESULTS"
+		d.VerdictStatus, d.VerdictText = state.StatusWarn, partialVerdict(rec)
+		d.VerdictPillText = partialPill(d.VerdictText)
 	default:
 		d.VerdictStatus = state.StatusOK
 		if rec.DryRun {
@@ -338,7 +362,7 @@ func computeRunVerdict(d *RunDigest, rec *state.RunRecord) {
 	if partial {
 		nns = minInt(rec.TotalSteps-rec.SelectedSteps, d.SkipCount)
 	}
-	headCnt := fmt.Sprintf("%d steps:", len(rec.Steps))
+	headCnt := pluralStr(len(rec.Steps), "step", "steps") + ":"
 	if partial {
 		headCnt = fmt.Sprintf("%d of %d steps:", rec.SelectedSteps, rec.TotalSteps)
 	}
@@ -349,8 +373,11 @@ func computeRunVerdict(d *RunDigest, rec *state.RunRecord) {
 	if d.FailCount > 0 {
 		cParts = append(cParts, fmt.Sprintf("%d fail", d.FailCount))
 	}
-	if d.SkipCount > nns {
-		cParts = append(cParts, fmt.Sprintf("%d skipped", d.SkipCount-nns))
+	if d.NotCheckedCount > 0 {
+		cParts = append(cParts, fmt.Sprintf("%d not checked", d.NotCheckedCount))
+	}
+	if skipped := d.SkipCount - nns - d.NotCheckedCount; skipped > 0 {
+		cParts = append(cParts, fmt.Sprintf("%d skipped", skipped))
 	}
 	d.CountsText = headCnt + " " + strings.Join(cParts, " · ")
 
@@ -376,7 +403,7 @@ func computeRunVerdict(d *RunDigest, rec *state.RunRecord) {
 func buildDigestHealthRows(d *RunDigest, rec *state.RunRecord, hSeen []string) {
 	if rec.DiskAfterKiB > 0 {
 		t := formatGB(rec.DiskAfterKiB) + " free"
-		if rec.DiskBeforeKiB > 0 {
+		if rec.DiskBeforeKiB > 0 && !rec.DryRun {
 			diff := rec.DiskAfterKiB - rec.DiskBeforeKiB
 			if diff >= 51200 {
 				t += " (+" + formatGB(diff) + ")"
@@ -392,7 +419,7 @@ func buildDigestHealthRows(d *RunDigest, rec *state.RunRecord, hSeen []string) {
 		if v := d.HealthMap["freed"]; v != "" {
 			reclaimed = append(reclaimed, "clean "+v)
 		}
-		if len(reclaimed) > 0 {
+		if len(reclaimed) > 0 && !rec.DryRun {
 			d.HealthRows = append(d.HealthRows, HealthRow{Label: "Freed", Val: strings.Join(reclaimed, " · "), Kind: "g"})
 		}
 	}
@@ -500,6 +527,7 @@ func buildAttentionItems(rec *state.RunRecord) []AttentionItem {
 		}
 		deferreds = appendDeferredAttention(deferreds, st, nextID)
 		secFails, fails, warns = appendStepDiagnosticAttention(secFails, fails, warns, st, loadStepLogs, nextID)
+		fails, warns = appendFailedPackageAttention(secFails, fails, warns, st, nextID)
 	}
 
 	var secFormula []AttentionItem
@@ -730,7 +758,7 @@ func appendStepDiagnosticAttention(secFails, fails, warns []AttentionItem, st st
 				cleanMsg = strings.TrimSpace(cleanMsg[len(pfx):])
 			}
 		}
-		itemFixes := fixes
+		itemFixes := problemFixes(st, p, fixes)
 		var itemUnpin []string
 		if len(unpinTargets) > 0 && ((hasExplicitUnpin && strings.Contains(low, "unpin")) || (!hasExplicitUnpin && !unpinAttached && p.Severity == state.StatusFail)) {
 			itemUnpin = append([]string(nil), unpinTargets...)
@@ -752,6 +780,7 @@ func appendStepDiagnosticAttention(secFails, fails, warns []AttentionItem, st st
 			ErrorTag:       errTag,
 			UnpinTargets:   itemUnpin,
 			FixCommands:    itemFixes,
+			NoRetry:        p.Category == state.ProblemNoRetry || !canRetryStep(st.ID),
 		}
 		switch {
 		case teamMismatch:

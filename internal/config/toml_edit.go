@@ -167,7 +167,7 @@ func replaceOrInsertRootKey(data []byte, key, newLine string) string {
 		if trim == "" {
 			continue
 		}
-		if k, rhs, ok := strings.Cut(trim, "="); ok && strings.TrimSpace(k) == key {
+		if k, rhs, ok := strings.Cut(trim, "="); ok && strings.EqualFold(strings.TrimSpace(k), key) {
 			replaceStart = i
 			replaceEnd = i
 			if hasUnquotedChar(rhs, '[') && !hasUnquotedChar(rhs, ']') {
@@ -229,7 +229,7 @@ func setSectionTOMLRaw(cfgPath, section, key, rawVal string) error {
 	for i, ln := range lines {
 		trim := stripTOMLComment(strings.TrimSpace(ln))
 		if secStart < 0 {
-			if trim == wantHeader {
+			if strings.EqualFold(trim, wantHeader) {
 				secStart = i
 			}
 			continue
@@ -254,7 +254,7 @@ func setSectionTOMLRaw(cfgPath, section, key, rawVal string) error {
 		if trim == "" || strings.HasPrefix(trim, "#") {
 			continue
 		}
-		if k, _, ok := strings.Cut(trim, "="); ok && strings.TrimSpace(k) == key {
+		if k, _, ok := strings.Cut(trim, "="); ok && strings.EqualFold(strings.TrimSpace(k), key) {
 			replaceIdx = i
 			break
 		}
@@ -358,6 +358,10 @@ func validateAndWriteTOML(cfgPath, out string) error {
 	if _, err := toml.Decode(out, &verify); err != nil {
 		return fmt.Errorf("validate updated config: %w", err)
 	}
+	cfgPath, err := followLinks(cfgPath)
+	if err != nil {
+		return err
+	}
 	dir := filepath.Dir(cfgPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -394,6 +398,36 @@ func validateAndWriteTOML(cfgPath, out string) error {
 	}
 	committed = true
 	return nil
+}
+
+// followLinks returns the file a symlinked config points at, so saving a
+// setting updates that file instead of replacing the link with a copy.
+func followLinks(path string) (string, error) {
+	for range 40 {
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			return path, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return path, nil
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(target) {
+			dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+			if err != nil {
+				return "", err
+			}
+			target = filepath.Join(dir, target)
+		}
+		path = target
+	}
+	return "", fmt.Errorf("too many levels of symbolic links: %s", path)
 }
 
 // DefaultTOML returns a documented starter configuration file.
@@ -493,10 +527,10 @@ max_security_findings = 0         # high-risk formula fixes plus exploited macOS
 
 # ---- Lifecycle Hooks (optional) ----
 [hooks]
-pre_run = ""                       # shell command executed before DAG run
+pre_run = ""                       # runs before anything is changed; if it fails or takes over 30s, nothing is updated
 post_run = ""                      # shell command executed after run (receives MACUP_RESULT, MACUP_CHANGES, etc.)
 on_failure = ""                    # shell command executed when any step fails
-webhook_url = ""                   # optional HTTPS POST summary URL (https:// only)
+webhook_url = ""                   # optional HTTPS POST summary URL (https:// only); see SECURITY.md for what it sends
 webhook_format = "auto"            # "auto" | "json" | "slack" | "discord" | "ntfy" | "pushover"
 
 # ---- Custom Steps (interactive-only; never run in background Autopilot) ----

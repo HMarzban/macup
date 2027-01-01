@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/HMarzban/macup/internal/config"
@@ -252,4 +253,37 @@ func FitKeyHints(hints []string, maxW int, asciiOpt ...bool) string {
 		}
 	}
 	return s3
+}
+
+// renderHintFooter lays out a footer that keeps quit on the right at any width.
+// When the hints do not fit, earlier right-hand keys give way first (the last
+// one stays), then the hints themselves, and an ellipsis says that some did.
+func renderHintFooter(theme Theme, hints []string, quit string, right []string, w int) string {
+	ascii := theme.IsASCII()
+	join := func(right []string) string {
+		if quit != "" {
+			right = append(slices.Clip(right), quit)
+		}
+		return strings.Join(right, "   ")
+	}
+	fits := func(s string) bool { return len(hints) == 0 || strings.Contains(s, hints[len(hints)-1]) }
+	var left, side string
+	var avail int
+	for {
+		side = join(right)
+		avail = max(16, w-lipgloss.Width(side)-3)
+		left = FitKeyHints(hints, avail, ascii)
+		if fits(left) || len(right) < 2 {
+			break
+		}
+		right = right[1:]
+	}
+	if !fits(left) {
+		more := "  …"
+		if ascii {
+			more = "  ..."
+		}
+		left = FitKeyHints(hints, avail-lipgloss.Width(more), ascii) + theme.Dim.Render(more)
+	}
+	return RenderShellFooter(theme, left, side, w)
 }

@@ -77,8 +77,12 @@ func cmdIcons(ctx context.Context, cfg *config.Config, fl cliFlags) int {
 		if !isTTY {
 			return printIconsSetupNonInteractive(cfg, theme)
 		}
-		rd := bufio.NewReader(os.Stdin)
-		_, ok := runIconsSetupInteractive(ctx, cfg, fl, rd)
+		prompt := &setupPrompt{ctx: ctx, rd: bufio.NewReader(os.Stdin)}
+		_, ok := runIconsSetupInteractive(ctx, cfg, fl, prompt)
+		if prompt.stopped {
+			fmt.Println("\n  Setup stopped. Nothing more was changed.")
+			return 130
+		}
 		if !ok {
 			return 1
 		}
@@ -252,25 +256,15 @@ func printIconsSetupNonInteractive(cfg *config.Config, theme ui.Theme) int {
 
 // runIconsSetupInteractive runs the guided 5-step Nerd Font setup with live visual verification,
 // opt-in Symbols Nerd Font Mono install, opt-in VS Code/Cursor fallback wiring, and atomic config save.
-func runIconsSetupInteractive(ctx context.Context, cfg *config.Config, fl cliFlags, rd *bufio.Reader) (ui.IconMode, bool) {
+func runIconsSetupInteractive(ctx context.Context, cfg *config.Config, fl cliFlags, prompt *setupPrompt) (ui.IconMode, bool) {
 	_, res, theme := resolveUI(cfg, fl)
 	w := ui.StaticWidth(termWidth())
 	nerd := ui.NerdIcons()
 	uni := ui.UnicodeIcons()
 	det := res.Detection
 
-	askYN := func(prompt string, defaultYes bool) bool {
-		hint := "[y/N]"
-		if defaultYes {
-			hint = "[Y/n]"
-		}
-		fmt.Printf("\n  %s %s ", prompt, theme.Dim.Render(hint))
-		ans, _ := rd.ReadString('\n')
-		ans = strings.TrimSpace(strings.ToLower(ans))
-		if ans == "" {
-			return defaultYes
-		}
-		return ans == "y" || ans == "yes"
+	askYN := func(question string, defaultYes bool) bool {
+		return prompt.ask("\n  "+question, defaultYes)
 	}
 
 	// Step 1: Live visual specimen directly inside the user's terminal.
@@ -303,7 +297,7 @@ func runIconsSetupInteractive(ctx context.Context, cfg *config.Config, fl cliFla
 	if det.SymbolsMonoInstalled {
 		okG, okS := theme.StatusGlyph(state.StatusOK)
 		fmt.Printf("\n  %s Symbols Nerd Font Mono is already installed in ~/Library/Fonts.\n", okS.Render(okG))
-	} else if askYN("Install Symbols Nerd Font Mono (~1.9 MB icon-only fallback — keeps your coding font unchanged)?", true) {
+	} else if askYN("Install Symbols Nerd Font Mono (~1.9 MB icon-only fallback — keeps your coding font unchanged)?", false) {
 		if err := installSymbolsNerdFontMono(ctx, cfg, os.Stdout); err != nil {
 			fmt.Fprintf(os.Stderr, "  Couldn't install Symbols Nerd Font Mono: %v\n", err)
 			fmt.Println("  You can install manually anytime: brew install --cask font-symbols-only-nerd-font")
@@ -319,8 +313,12 @@ func runIconsSetupInteractive(ctx context.Context, cfg *config.Config, fl cliFla
 		return ui.IconUnicode, true
 	}
 
+	if prompt.stopped {
+		return res.Effective, false
+	}
+
 	// Step 3: Terminal-specific wiring (explicit opt-in for VS Code/Cursor; 1-step instructions for all others).
-	printOrWireTerminalFallback(det, theme, rd, askYN)
+	printOrWireTerminalFallback(det, theme, askYN)
 
 	// Step 4: Save preference in config.toml.
 	if askYN("Enable icons = \"nerd\" in "+state.ShortPath(cfg.ConfigPath)+" now (takes effect after terminal font reload)?", true) {
@@ -455,7 +453,7 @@ func isValidSFNTFont(data []byte) bool {
 		string(data[:4]) == "true" || string(data[:4]) == "OTTO"
 }
 
-func printOrWireTerminalFallback(det ui.TerminalIconReport, theme ui.Theme, rd *bufio.Reader, askYN func(string, bool) bool) {
+func printOrWireTerminalFallback(det ui.TerminalIconReport, theme ui.Theme, askYN func(string, bool) bool) {
 	w := ui.StaticWidth(termWidth())
 	if strings.EqualFold(det.TermProgram, "vscode") {
 		editorName, settingsPath := ui.DetectVSCodeSettingsPath(nil)

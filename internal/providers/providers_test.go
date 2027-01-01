@@ -129,7 +129,7 @@ func TestParseSparkleFeed(t *testing.T) {
     </item>
   </channel>
 </rss>`
-	got := ParseSparkleFeed([]byte(xml))
+	got := parseSparkleRelease([]byte(xml), "").Version
 	if got != "3.8.2" {
 		t.Fatalf("expected highest stable 3.8.2, got %q", got)
 	}

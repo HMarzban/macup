@@ -41,6 +41,17 @@ func isExecutableRegularFile(p string) bool {
 func FindBrew(cfg *config.Config, r runner.Runner) (*BrewEnv, []string, error) {
 	bin := strings.TrimSpace(cfg.BrewBin)
 	isWorkbrew := false
+	if bin != "" {
+		if !strings.Contains(bin, "/") {
+			if p, err := r.LookPath(bin); err == nil {
+				bin = p
+			}
+		}
+		// Never guess another brew for a mistyped setting.
+		if !isExecutableRegularFile(bin) {
+			return nil, nil, brewBinError(strings.TrimSpace(cfg.BrewBin))
+		}
+	}
 	if bin == "" {
 		if wrapper := strings.TrimSpace(os.Getenv("HOMEBREW_FORCE_BREW_WRAPPER")); wrapper != "" && isExecutableRegularFile(wrapper) {
 			bin = wrapper
@@ -175,6 +186,8 @@ type BrewOutdatedCask struct {
 	Name              string   `json:"name"`
 	InstalledVersions []string `json:"installed_versions"`
 	CurrentVersion    string   `json:"current_version"`
+	Pinned            bool     `json:"pinned"`
+	PinnedVersion     string   `json:"pinned_version"`
 }
 
 // ParseBrewOutdatedJSON parses `brew outdated --json=v2` output safely.
@@ -250,11 +263,17 @@ func queryBrewOutdated(ctx context.Context, r runner.Runner, brewBin, greedyMode
 		Args:    args,
 		Env:     []string{"SUDO_ASKPASS=/usr/bin/false"},
 		Timeout: 45 * time.Second,
+		// Warnings on stderr must not end up inside the JSON.
+		SeparateStreams: true,
 	})
 	if res.ExitCode != 0 || res.TimedOut || res.Stalled {
 		return nil, fmt.Errorf("brew outdated failed (exit %d)", res.ExitCode)
 	}
-	return ParseBrewOutdatedJSON(res.Output)
+	raw := res.Stdout
+	if raw == "" {
+		raw = res.Output // runners that do not separate the streams
+	}
+	return ParseBrewOutdatedJSON(raw)
 }
 
 var (
@@ -264,6 +283,30 @@ var (
 	reVersionNum  = regexp.MustCompile(`^v?\d+\.\d+`)
 )
 
+func brewBinError(brewBin string) error {
+	return fmt.Errorf("brew_bin %+q is not an executable file", brewBin)
+}
+
+// brewUnusableStep stands in for the Homebrew steps when brew_bin cannot be run,
+// so the run records that Homebrew was not checked.
+func brewUnusableStep(brewBin string) *engine.Step {
+	return &engine.Step{
+		ID:        "brew-upgrade",
+		Name:      "Homebrew: upgrade formulae & casks",
+		ShortName: "Homebrew upgrade",
+		Lane:      state.LaneBrew,
+		LocalOnly: true,
+		Autonomy:  engine.AutonomySafe,
+		Run: func(_ context.Context, sc *engine.StepContext) {
+			reason := brewBinError(brewBin).Error()
+			sc.MarkIncomplete()
+			sc.SetScan(state.SourceStatus{State: state.SourceFailed, Reason: reason})
+			sc.Warn("Homebrew was not checked: " + reason)
+			sc.AddFix("macup doctor")
+		},
+	}
+}
+
 func brewUpdateStep(brew *BrewEnv) *engine.Step {
 	return &engine.Step{
 		ID:        "brew-update",
@@ -272,6 +315,9 @@ func brewUpdateStep(brew *BrewEnv) *engine.Step {
 		Lane:      state.LaneBrew,
 		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
+			if dir, owner := UnwritableBrewDir(brew); dir != "" {
+				sc.Warn(fmt.Sprintf("%s is owned by %s, so packages cannot be upgraded from this account", state.ShortPath(dir), owner))
+			}
 			// Capture supabase CLI version before upgrades for accurate diff if needed.
 			if _, err := sc.Runner.LookPath("supabase"); err == nil {
 				sbRes := sc.Runner.Run(ctx, runner.CmdSpec{Name: "supabase", Args: []string{"--version"}, Timeout: 5 * time.Second})
@@ -288,9 +334,10 @@ func brewUpdateStep(brew *BrewEnv) *engine.Step {
 				if sc.Plan.IsBrewFresh(now, CurrentPlanFingerprint(sc.Config, brew), 30*time.Minute) {
 					if out, err := ParseBrewOutdatedJSON(string(sc.Plan.BrewOutdated)); err == nil && out != nil {
 						nf, nc := publishOutdated(sc, out)
+						warnUntrustedTaps(ctx, sc, brew)
 						sc.Shared.SetExtra("brew_plan_reused", "1")
 						ageMin := int(now.Sub(sc.Plan.GeneratedAt).Minutes())
-						sc.OK(fmt.Sprintf("Reused fresh prefetch plan (%dm ago): %d formulae, %d casks", ageMin, nf, nc))
+						sc.OK(fmt.Sprintf("Reused fresh prefetch plan (%dm ago): %s, %s", ageMin, plural(nf, "formula", "formulae"), plural(nc, "cask", "casks")))
 						sc.SetHeadline(fmt.Sprintf("reused prefetch plan (%dm ago)", ageMin))
 						return
 					}
@@ -305,8 +352,9 @@ func brewUpdateStep(brew *BrewEnv) *engine.Step {
 					return
 				}
 				nf, nc := publishOutdated(sc, out)
-				sc.OK(fmt.Sprintf("Planned %d formulae, %d casks", nf, nc))
-				sc.SetHeadline(fmt.Sprintf("%d formulae, %d casks outdated (dry-run)", nf, nc))
+				warnUntrustedTaps(ctx, sc, brew)
+				sc.OK(fmt.Sprintf("Planned %s, %s", plural(nf, "formula", "formulae"), plural(nc, "cask", "casks")))
+				sc.SetHeadline(fmt.Sprintf("%s, %s outdated (dry-run)", plural(nf, "formula", "formulae"), plural(nc, "cask", "casks")))
 				return
 			}
 
@@ -346,6 +394,7 @@ func brewUpdateStep(brew *BrewEnv) *engine.Step {
 				sc.OK("Homebrew and taps updated")
 			} else {
 				sc.MarkIncomplete()
+				sc.AddFailedPackage(state.FailedPackage{Name: "brew update", Reason: firstErrorLine(res.Output, res.ExitCode)})
 				sc.Warn("brew update reported errors: " + firstErrorLine(res.Output, res.ExitCode))
 				sc.AddFix("brew update")
 			}
@@ -355,6 +404,7 @@ func brewUpdateStep(brew *BrewEnv) *engine.Step {
 			sc.SetActivity("checking outdated formulae and casks…")
 			if out, err := queryBrewOutdated(ctx, sc.Runner, brew.Bin, sc.Config.GreedyCasks); err == nil {
 				publishOutdated(sc, out)
+				warnUntrustedTaps(ctx, sc, brew)
 			}
 
 			if len(parts) > 0 {
@@ -375,7 +425,7 @@ func publishOutdated(sc *engine.StepContext, out *BrewOutdatedJSON) (int, int) {
 		}
 	}
 	for _, c := range out.Casks {
-		if !sc.Config.IsIgnored(sc.Config.IgnoreCasks, c.Name) {
+		if !c.Pinned && !sc.Config.IsIgnored(sc.Config.IgnoreCasks, c.Name) {
 			cs = append(cs, c.Name)
 		}
 	}

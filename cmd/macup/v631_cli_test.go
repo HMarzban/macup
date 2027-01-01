@@ -169,7 +169,7 @@ func TestV631CmdSettingsJSONAndValidation(t *testing.T) {
 	for _, args := range invalidCases {
 		fl, err := parseFlags(args)
 		if err != nil {
-			t.Fatalf("parseFlags(%v): %v", args, err)
+			continue // a mistyped flag is refused by the parser; main exits 2
 		}
 		var out string
 		rc, errOut := captureStderr(t, func() int {

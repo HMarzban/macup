@@ -430,10 +430,12 @@ func TestForcedAdoptPopulatesRollbackVersions(t *testing.T) {
 		name       string
 		plistBody  string
 		wantOldVer string
+		cask       string
 	}{
 		{
 			name:       "short version string",
 			wantOldVer: "1.0",
+			cask:       "2.5.0",
 		},
 		{
 			name: "bundle version fallback",
@@ -444,6 +446,7 @@ func TestForcedAdoptPopulatesRollbackVersions(t *testing.T) {
 <key>CFBundleVersion</key><string>420</string>
 </dict></plist>`,
 			wantOldVer: "420",
+			cask:       "500", // a build number only orders against another number
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -456,7 +459,7 @@ func TestForcedAdoptPopulatesRollbackVersions(t *testing.T) {
 			tx.AppSys = &MacAppSystem{Runner: tx.Runner, AppRoots: []string{filepath.Dir(app)}}
 			tx.LookupCask = func(token string) (CaskMeta, bool) {
 				if token == "demo" {
-					return CaskMeta{AppName: "Demo.app", Version: "2.5.0"}, true
+					return CaskMeta{AppName: "Demo.app", Version: tc.cask}, true
 				}
 				return CaskMeta{}, false
 			}
@@ -469,7 +472,7 @@ func TestForcedAdoptPopulatesRollbackVersions(t *testing.T) {
 				t.Fatalf("forced adopt failed: %+v", res)
 			}
 			records := tx.Store.ListRollbacks()
-			if len(records) != 1 || records[0].Status != "active" || records[0].OldVer != tc.wantOldVer || records[0].NewVer != "2.5.0" {
+			if len(records) != 1 || records[0].Status != "active" || records[0].OldVer != tc.wantOldVer || records[0].NewVer != tc.cask {
 				t.Fatalf("unexpected forced adopt rollback versions: %+v", records)
 			}
 			rb := tx.Rollback(t.Context(), RollbackReq{Record: records[0], ForceIfRunning: true, SnoozeCask: true})

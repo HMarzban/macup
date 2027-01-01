@@ -2,18 +2,20 @@
 # SketchyBar item for cached macup status.
 # Add to sketchybarrc:
 #   sketchybar --add item macup right \
-#              --set macup update_freq=300 script="$HOME/.config/sketchybar/plugins/sketchybar_macup.sh" \
+#              --set macup update_freq=300 updates=on script="$HOME/.config/sketchybar/plugins/sketchybar_macup.sh" \
 #                          click_script="open -a Terminal && osascript -e 'tell app \"Terminal\" to do script \"macup\"'"
 
 set -euo pipefail
-export PATH="/opt/workbrew/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/go/bin${PATH:+:$PATH}"
+data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+export PATH="/opt/workbrew/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/go/bin:${AQUA_ROOT_DIR:-$data_home/aquaproj-aqua}/bin:${MISE_DATA_DIR:-$data_home/mise}/shims${PATH:+:$PATH}"
+# Set MACUP_BIN to the full path when macup is installed somewhere else.
 
 emit_unavailable() {
   sketchybar --set "${NAME:-macup}" drawing=on "label=!" "label.color=0xffef4444"
   exit 0
 }
 
-MACUP_BIN="$(command -v macup 2>/dev/null || true)"
+MACUP_BIN="${MACUP_BIN:-$(command -v macup 2>/dev/null || true)}"
 if [ -z "$MACUP_BIN" ] || ! json="$("$MACUP_BIN" status --json 2>/dev/null)" || [ -z "$json" ]; then
   emit_unavailable
 fi
@@ -67,7 +69,7 @@ if [ -z "$badge" ]; then
 fi
 
 if [ -z "$badge" ]; then
-  sketchybar --set "${NAME:-macup}" drawing=off
+  sketchybar --set "${NAME:-macup}" drawing=off updates=on
 else
   color="0xfff59e0b"
   [ "$sev" = "critical" ] && color="0xffef4444"

@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -493,21 +494,28 @@ func TestRollbackHooksTransientFailureSkipsQuarantineStrike(t *testing.T) {
 		t.Fatalf("expected non-transient cask (no-intent) failure to record strike=1, got %+v", q)
 	}
 
-	// 4. A network error cannot prove the cask was untouched. Keep a usable
-	// snapshot through the normal retention period, without a strike.
+	// 4. A network error after brew swapped the app keeps a usable snapshot
+	// until a health check settles it, without a strike.
 	tx.UpgradeCask(baseCtx, automate.CaskUpgradeReq{
-		Token: "demoapp", OldVer: "1.0", NewVer: "1.1", BrewExec: transientExec,
+		Token: "demoapp", OldVer: "1.0", NewVer: "1.1",
+		BrewExec: func(c context.Context, args, env []string) (string, int, bool) {
+			swapAppContents(t, appPath)
+			return transientExec(c, args, env)
+		},
 	})
 	records := store.ListRollbacks()
 	if len(records) != 1 || records[0].Status != "intent" || records[0].Error == "" || records[0].ExpiresAt.IsZero() ||
 		!automate.IsAppBundleIntact(filepath.Join(records[0].BackupPath, records[0].AppName)) {
 		t.Fatalf("missing recoverable cask after transient failure: %+v", records)
 	}
-	if count, err := store.PruneRollbacks(records[0].ExpiresAt.Add(time.Second), false); err != nil || count != 1 {
-		t.Fatalf("expected snapshot to expire normally: pruned %d, err=%v", count, err)
+	expired := records[0].ExpiresAt.Add(time.Second)
+	if count, err := store.PruneRollbacks(expired, false); err != nil || count != 0 {
+		t.Fatalf("an unchecked upgrade lost its snapshot to age: pruned %d, err=%v", count, err)
 	}
-	if _, err := os.Stat(records[0].BackupPath); !os.IsNotExist(err) {
-		t.Fatalf("expired backup directory still present: %v", err)
+	// The app passes, so the record is settled and its copy expires like any other.
+	tx.Reconcile(baseCtx)
+	if got := store.ListRollbacks(); len(got) != 1 || got[0].Status != "active" || !got[0].ExpiresAt.After(time.Now()) {
+		t.Fatalf("checked snapshot not settled: %+v", got)
 	}
 	if q, ok := ds.Quarantine[state.RuleKey("cask", "demoapp")]; ok || q.FailCount != 0 {
 		t.Fatalf("expected transient cask (with CoW) failure to skip strike, got %+v", q)
@@ -799,7 +807,7 @@ func TestRetryTaskDryRunLockNeutralDirAndNetEvents(t *testing.T) {
 
 func TestHelpUsageDocumentsForceAndStaysPlainASCII(t *testing.T) {
 	_, plainOut := captureStdout(t, func() int {
-		printUsage(ui.ModeASCII, ui.NewTheme(ui.ModeASCII))
+		printAllUsage(ui.ModeASCII, ui.NewTheme(ui.ModeASCII))
 		return 0
 	})
 	if !strings.Contains(plainOut, "--force") {
@@ -808,7 +816,7 @@ func TestHelpUsageDocumentsForceAndStaysPlainASCII(t *testing.T) {
 	assertPure7BitASCII(t, "printUsage --plain", plainOut)
 
 	_, colorOut := captureStdout(t, func() int {
-		printUsage(ui.ModeColor, ui.NewTheme(ui.ModeColor))
+		printAllUsage(ui.ModeColor, ui.NewTheme(ui.ModeColor))
 		return 0
 	})
 	if !strings.Contains(colorOut, "--force") {
@@ -874,4 +882,19 @@ func TestPreflightStyledCountdownAndRetrySummary(t *testing.T) {
 			}
 		}
 	})
+}
+
+// swapAppContents replaces an app's Contents the way a cask upgrade does.
+func swapAppContents(t *testing.T, appPath string) {
+	t.Helper()
+	next := appPath + ".next"
+	if out, err := exec.Command("/bin/cp", "-Rp", "--", filepath.Join(appPath, "Contents"), next).CombinedOutput(); err != nil {
+		t.Fatalf("copy: %v %s", err, out)
+	}
+	if err := os.RemoveAll(filepath.Join(appPath, "Contents")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(next, filepath.Join(appPath, "Contents")); err != nil {
+		t.Fatal(err)
+	}
 }

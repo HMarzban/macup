@@ -5,16 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/runner"
+	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -103,7 +102,7 @@ func saveAppSettings(cfg *config.Config, s ui.AppSettings) error {
 		}
 		cfg.Schedule.Mode = normMode
 	}
-	if s.ScheduleIntervalHours > 0 && cfg.Schedule.IntervalHours != s.ScheduleIntervalHours {
+	if s.ScheduleIntervalHours > 0 && (cfg.Schedule.IntervalHours != s.ScheduleIntervalHours || s.DailyReplaced) {
 		if err := config.SetTOMLSectionInt(p, "schedule", "interval_hours", s.ScheduleIntervalHours); err != nil {
 			return err
 		}
@@ -140,7 +139,7 @@ func saveAppSettings(cfg *config.Config, s ui.AppSettings) error {
 		}
 		cfg.Schedule.QuietEnd = s.QuietEnd
 	}
-	if s.MinBatteryPct > 0 && cfg.Schedule.MinBatteryPct != s.MinBatteryPct {
+	if s.MinBatteryPct >= 0 && cfg.Schedule.MinBatteryPct != s.MinBatteryPct {
 		if err := config.SetTOMLSectionInt(p, "schedule", "min_battery_pct", s.MinBatteryPct); err != nil {
 			return err
 		}
@@ -156,33 +155,33 @@ func saveAppSettings(cfg *config.Config, s ui.AppSettings) error {
 	return nil
 }
 
-// saveAppSettingsAndSync persists config.toml AND reconciles the launchd agent whenever
-// [schedule] mode or cadence changed so Settings Studio and Autopilot never drift.
+// saveAppSettingsAndSync persists config.toml and, only when [schedule] mode was
+// changed, installs, resumes or removes the launchd agent to match. A cadence
+// change is config only: the agent reads it on every tick.
 func saveAppSettingsAndSync(ctx context.Context, r runner.Runner, cfg *config.Config, s ui.AppSettings) (string, error) {
 	if cfg == nil {
 		return "", fmt.Errorf("config unavailable")
 	}
 	prevMode := config.NormalizeScheduleMode(cfg.Schedule.Mode)
-	prevInterval := cfg.Schedule.IntervalHours
 	if err := saveAppSettings(cfg, s); err != nil {
 		return "", err
 	}
 	newMode := config.NormalizeScheduleMode(cfg.Schedule.Mode)
-	scheduleChanged := prevMode != newMode || prevInterval != cfg.Schedule.IntervalHours
-	if !scheduleChanged || r == nil || (prevMode == "off" && newMode == "off") {
+	if prevMode == newMode || r == nil {
 		return "✔ Saved preferences to " + cfg.ConfigPath, nil
 	}
 	sctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	if newMode == "off" {
-		if err := automate.UninstallAgent(sctx, r); err != nil {
+		store := state.NewStore(cfg.StateDir, cfg.LogDir, cfg.RunsKeep, cfg.LogsKeep)
+		if err := stopAgent(sctx, cfg, store, r, automate.UninstallAgent); err != nil {
 			return "✔ Saved config.toml — LaunchAgent unload failed (run 'macup schedule uninstall')", nil
 		}
 		return "✔ Saved config.toml & unloaded LaunchAgent (autopilot off)", nil
 	}
 	info := automate.InspectAgent(sctx, r, cfg.LogDir, cfg.Schedule)
 	var syncErr error
-	if !info.Installed || info.StalePath {
+	if !info.Installed || info.StalePath || automate.AgentBinaryWarning() != "" {
 		extraEnv, _ := automate.CaptureLaunchdEnv(os.Environ())
 		syncErr = automate.InstallAgent(sctx, r, "", cfg.LogDir, extraEnv)
 	} else if info.Paused || !info.Loaded {
@@ -442,7 +441,7 @@ func cmdSettings(cfg *config.Config, fl cliFlags) int {
 		return 0
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := notifyRunContext(context.Background())
 	defer stop()
 	return runSettingsTUI(ctx, cfg, cur, theme, tea.WithAltScreen(), tea.WithMouseCellMotion())
 }

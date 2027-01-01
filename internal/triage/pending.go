@@ -2,6 +2,7 @@ package triage
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -31,12 +32,26 @@ func FromPending(p *state.PendingStatus, rules *state.RuleSet, now time.Time) *P
 	pr.SecurityChecksEnabled = p.SecurityChecksEnabled
 	pr.PrefetchedCount = p.PrefetchedCount
 	pr.DeprecatedCount = p.DeprecatedCount
+	pr.Sources = maps.Clone(p.Sources)
+	if p.Security != nil {
+		for _, name := range p.Security.UnverifiedFormulae {
+			pr.addUnverified(name, rules, now)
+		}
+	}
 
 	if len(p.Entries) > 0 {
 		fromPendingEntries(pr, p, rules, now)
-		return pr
+	} else {
+		fromPendingLegacy(pr, p, rules, now)
 	}
-	fromPendingLegacy(pr, p, rules, now)
+	for i := range pr.Items {
+		if it := &pr.Items[i]; it.Disposition != DispDiagnostic {
+			it.Source = fallback(it.Source, sourceForKind(it.Kind))
+			if it.SeenAt.IsZero() {
+				it.SeenAt = p.CheckedAt
+			}
+		}
+	}
 	return pr
 }
 
@@ -79,8 +94,12 @@ func fromPendingEntries(pr *Projection, p *state.PendingStatus, rules *state.Rul
 			CVECount:              e.CVECount,
 			ActivelyExploitedCVEs: kevIDs,
 			IsCLT:                 e.Kind == KindCLT,
+			Source:                state.ToASCIIPlain(e.Source),
+			SeenAt:                e.SeenAt,
+			Failed:                e.Failed,
+			FailReason:            state.ToASCIIPlain(e.FailReason),
 		}
-		applyRule(&it, rules, now, e.Kind, ruleTarget, e.AltCask, e.Version, blocked, false)
+		applyRule(&it, rules, now, e.Kind, ruleTarget, e.AltCask, e.Version, blocked)
 		pr.Items = append(pr.Items, it)
 	}
 }
@@ -138,7 +157,7 @@ func fromPendingLegacy(pr *Projection, p *state.PendingStatus, rules *state.Rule
 				Major:       isMaj,
 				Running:     isRun,
 			}
-			applyRule(&it, rules, now, kind, name, "", "", false, false)
+			applyRule(&it, rules, now, kind, name, "", "", false)
 			pr.Items = append(pr.Items, it)
 		}
 	}
@@ -162,7 +181,7 @@ func fromPendingLegacy(pr *Projection, p *state.PendingStatus, rules *state.Rule
 				Pinned:      true,
 				HasHighCVE:  true,
 			}
-			applyRule(&it, rules, now, KindFormula, name, "", "", false, false)
+			applyRule(&it, rules, now, KindFormula, name, "", "", false)
 			pr.Items = append(pr.Items, it)
 		}
 	}
@@ -273,7 +292,7 @@ func appendLegacyMacOS(pr *Projection, p *state.PendingStatus, rules *state.Rule
 		CVECount:              p.Security.MacOSCVECount,
 		ActivelyExploitedCVEs: kevs,
 	}
-	applyRule(&it, rules, now, KindMacOS, ver, "", ver, false, false)
+	applyRule(&it, rules, now, KindMacOS, ver, "", ver, false)
 	pr.Items = append(pr.Items, it)
 	return 1
 }
@@ -336,6 +355,7 @@ func (p *Projection) ToPendingStatus(opts PendingOpts) *state.PendingStatus {
 
 	out.Incomplete = p.Incomplete
 	out.SecurityChecksEnabled = p.SecurityChecksEnabled
+	out.Sources = maps.Clone(p.Sources)
 	seenF := make(map[string]bool)
 	seenC := make(map[string]bool)
 	seenMaj := make(map[string]bool)
@@ -381,6 +401,10 @@ func (p *Projection) ToPendingStatus(opts PendingOpts) *state.PendingStatus {
 			KEVCount:        it.KEVCount,
 			KEVDigest:       it.kevDigest(),
 			CVECount:        it.CVECount,
+			Source:          it.Source,
+			SeenAt:          it.SeenAt,
+			Failed:          it.Failed,
+			FailReason:      it.FailReason,
 		})
 
 		if it.Disposition != DispActionable {

@@ -31,27 +31,45 @@ type brewUpgradeTracker struct {
 	upgraded      []string
 	failed        []string
 	deferred      []string
+	noRecord      []string // upgraded, but cannot be rolled back
 	vulnByFormula map[string]state.FormulaVuln
+	holdReasons   map[string]string // formula -> why it was deferred in this run
 }
 
 func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 	return &engine.Step{
-		ID:        "brew-upgrade",
-		Name:      "Homebrew: upgrade formulae & casks",
-		ShortName: "Homebrew upgrade",
-		Lane:      state.LaneBrew,
-		DependsOn: []string{"brew-update"},
-		NeedsSudo: true,
-		Autonomy:  engine.AutonomySafe,
+		ID:           "brew-upgrade",
+		Name:         "Homebrew: upgrade formulae & casks",
+		ShortName:    "Homebrew upgrade",
+		Lane:         state.LaneBrew,
+		DependsOn:    []string{"brew-update"},
+		NeedsSudo:    true,
+		SudoOnDemand: true,
+		Autonomy:     engine.AutonomySafe,
+		// A long background upgrade must not be cut off by the default ceiling.
+		SafeBudget: func(s *engine.SharedState) time.Duration {
+			return min(15*time.Minute+time.Duration(s.OutdatedCount())*2*time.Minute, 2*time.Hour)
+		},
 		Run: func(ctx context.Context, sc *engine.StepContext) {
+			// Only brew-update publishes the outdated list ahead of this step.
+			refreshed := sc.Shared.OutdatedPublished()
+			if sc.DryRun {
+				reportUnsettledCasks(sc, brew)
+			} else {
+				reconcileBrew(ctx, sc, brew)
+				defer pruneExpiredRollbacks(sc)
+			}
 			out, err := loadOrQueryOutdated(ctx, sc, brew)
 			if err != nil {
 				sc.MarkIncomplete()
+				sc.SetScan(state.SourceStatus{State: state.SourceFailed, Reason: err.Error()})
+				sc.AddFailedPackage(state.FailedPackage{Name: "brew outdated", Reason: err.Error()})
 				sc.Warn("Couldn't list outdated Homebrew packages: " + err.Error())
 				sc.AddFix("brew outdated --greedy")
 				return
 			}
 
+			sc.SetScan(state.SourceStatus{State: state.SourceOK})
 			cat := LoadBrew7Catalog()
 			graph := LoadCellarGraph(brew.Prefix)
 
@@ -61,11 +79,18 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				vulnsWg      sync.WaitGroup
 				scannedVulns []state.FormulaVuln
 				vulnsStarted bool
+				uncovered    []string
+				unavailable  bool
+				unconfirmed  []string
 			)
 			netAborted, _ := sc.NetworkAborted()
 			checkVulns := sc.Config.CheckSecurityAdvisories && len(out.Formulae) > 0
-			if checkVulns && netAborted {
+			switch {
+			case checkVulns && netAborted:
 				sc.MarkIncomplete()
+				sc.SetAdvisory(state.SourceStatus{State: state.SourceFailed, Reason: "network unavailable"})
+			case sc.Config.CheckSecurityAdvisories && !checkVulns:
+				sc.SetAdvisory(state.SourceStatus{State: state.SourceOK})
 			}
 			if checkVulns && !netAborted {
 				vulnsStarted = true
@@ -74,10 +99,12 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				vulnsWg.Add(1)
 				go func() {
 					defer vulnsWg.Done()
-					var unavailable bool
-					scannedVulns, unavailable = scanBrewFormulaVulns(ctx, sc.Runner, brew, outFormulae, cat, workDir)
+					scannedVulns, uncovered, unavailable, unconfirmed = scanBrewFormulaVulns(ctx, sc.Runner, brew, outFormulae, cat, workDir, newVulnsCache(resolveStateDir(sc.Store, sc.Config), sc.DryRun))
 					if unavailable {
 						sc.MarkIncomplete()
+					}
+					if note := unverifiedFixNote(scannedVulns); note != "" {
+						sc.Note(note)
 					}
 				}()
 			}
@@ -85,6 +112,7 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				if vulnsStarted {
 					vulnsWg.Wait()
 					vulnsStarted = false
+					reportVulnScan(sc, brew, out.Formulae, cat, uncovered, unavailable, unconfirmed)
 				}
 				if len(scannedVulns) == 0 {
 					return nil
@@ -101,7 +129,8 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 				}
 			}()
 
-			formulae, casks := partitionBrewOutdated(ctx, sc, brew, out, cat, graph)
+			holds := make(map[string]string)
+			formulae, casks := partitionBrewOutdated(ctx, sc, brew, out, cat, graph, holds)
 			total := len(formulae) + len(casks)
 			if total == 0 {
 				waitVulns()
@@ -113,8 +142,18 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 					sc.SetHeadline(fmt.Sprintf("%d deferred", sc.Shared.DeferredCount()))
 					return
 				}
-				sc.OK("All formulae and casks up to date")
-				sc.SetHeadline("nothing outdated")
+				if n := pinnedOutdated(out); n > 0 {
+					sc.OK(fmt.Sprintf("Nothing to upgrade; %s outdated", plural(n, "pinned package is", "pinned packages are")))
+					sc.SetHeadline(fmt.Sprintf("%d pinned", n))
+					return
+				}
+				msg, headline := "All formulae and casks up to date", "nothing outdated"
+				if !refreshed {
+					sentence, short := staleIndexNote(brew.Prefix)
+					msg, headline = msg+sentence, headline+short
+				}
+				sc.OK(msg)
+				sc.SetHeadline(headline)
 				return
 			}
 
@@ -130,11 +169,13 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 						sc.AddDetail(fmt.Sprintf("%s %s: %s", p.Kind, p.Name, disp))
 					}
 				}
-				msg := fmt.Sprintf("%d outdated (%d formulae, %d casks)", total, len(formulae), len(casks))
+				msg := fmt.Sprintf("%d outdated (%s, %s)", total, plural(len(formulae), "formula", "formulae"), plural(len(casks), "cask", "casks"))
 				sc.OK(msg)
 				sc.SetHeadline(msg)
 				return
 			}
+
+			primeSudoForCasks(ctx, sc, brew, casks, cat)
 
 			// 1. Sliding-window fetch pool: casks FIRST, skipping packages already confirmed
 			//    pre-fetched in a fresh validated PrefetchPlan!
@@ -167,26 +208,22 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 			for _, n := range fetchFailed {
 				fetchFailSet[n] = true
 			}
-			if len(fetchTimedOut) > 0 {
-				sc.Warn(fmt.Sprintf("Download timed out after %ds for %s; retried during install", sc.Config.FetchTimeoutSec, strings.Join(fetchTimedOut, ", ")))
-			}
-			if len(fetchFailed) > 0 {
-				sc.Warn(fmt.Sprintf("Download failed for %s; retried during install", strings.Join(fetchFailed, ", ")))
-			}
 			if ctx.Err() != nil {
+				warnFetchRetries(sc, fetchTimedOut, fetchFailed, nil)
+				sc.RecordStopped(nil, brewNames(formulae, casks))
 				return
 			}
 
 			// Join `brew vulns` strictly BEFORE Cellar mutation so installed versions are accurate.
 			vulnByFormula := waitVulns()
-			tr := &brewUpgradeTracker{total: total, vulnByFormula: vulnByFormula}
+			tr := &brewUpgradeTracker{total: total, vulnByFormula: vulnByFormula, holdReasons: holds}
 
 			// 2. Formulae (safe-mode policy deferral + rollback keg preservation + upgrade).
 			if sc.SafeMode && len(formulae) > 0 {
 				formulae = deferSafeModeFormulae(sc, formulae, cat, graph, fetchFailSet, tr)
 			}
 			if len(formulae) > 0 {
-				upgradeBrewFormulae(ctx, sc, brew, formulae, cat, graph, tr)
+				upgradeBrewFormulae(ctx, sc, brew, formulae, heldBrewFormulae(out, formulae, tr), cat, graph, tr)
 			}
 
 			// Mark cleanly upgraded formulae as resolved before persisting FormulaVulns.
@@ -204,8 +241,17 @@ func brewUpgradeStep(brew *BrewEnv) *engine.Step {
 			}
 
 			// 3. Casks (safe-mode deferral w/ rich risk & PureAppSafe metadata / running-app guard / local sudo detection).
-			if len(casks) > 0 && ctx.Err() == nil {
+			if ctx.Err() != nil {
+				sc.RecordStopped(nil, brewNames(casks))
+			} else if len(casks) > 0 {
 				upgradeBrewCasks(ctx, sc, brew, casks, cat, fetchFailSet, tr)
+			}
+
+			warnFetchRetries(sc, fetchTimedOut, fetchFailed, tr.failed)
+
+			// Background runs hold back what they cannot record; a manual run says so.
+			if !sc.SafeMode && sc.Store != nil && len(tr.noRecord) > 0 {
+				sc.WarnNoRetry(NoRollbackWarning(tr.noRecord))
 			}
 
 			// Invalidate plan.json after any mutating package upgrade so stale plans are never reused.
@@ -253,8 +299,14 @@ func deferBrewPkg(sc *engine.StepContext, tr *brewUpgradeTracker, item state.Def
 	}
 }
 
+// NoRollbackWarning names upgrades that were applied with nothing to undo them.
+func NoRollbackWarning(names []string) string {
+	return "Upgraded without a rollback record, so cannot be rolled back: " + strings.Join(names, ", ")
+}
+
 func finalizeFormulaUpgrade(sc *engine.StepContext, f brewPkg, cat *Brew7Catalog, graph *CellarGraph, tr *brewUpgradeTracker, rolledBack bool, note string) {
 	if rolledBack {
+		sc.AddFailedPackage(failedBrewPkg(f, "rolled back: "+fallbackStr(note, "health check failed")))
 		sc.Shared.RecordRolledBack(f.Name)
 		tr.failed = append(tr.failed, f.Name)
 		sc.Warn(fmt.Sprintf("%s rolled back after verification failure: %s", f.Name, fallbackStr(note, "health check failed")))
@@ -265,7 +317,7 @@ func finalizeFormulaUpgrade(sc *engine.StepContext, f brewPkg, cat *Brew7Catalog
 	tr.nFormulaUp++
 }
 
-func partitionBrewOutdated(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, out *BrewOutdatedJSON, cat *Brew7Catalog, graph *CellarGraph) (formulae, casks []brewPkg) {
+func partitionBrewOutdated(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, out *BrewOutdatedJSON, cat *Brew7Catalog, graph *CellarGraph, holds map[string]string) (formulae, casks []brewPkg) {
 	greedyMode := config.NormalizeGreedyCasks(sc.Config.GreedyCasks)
 	nonGreedyCasks := loadNonGreedyCaskSet(ctx, sc.Runner, brew.Bin, greedyMode, out.Casks, cat)
 
@@ -290,21 +342,29 @@ func partitionBrewOutdated(ctx context.Context, sc *engine.StepContext, brew *Br
 		Now:            now,
 	})
 
+	daemonState := brewDaemonState(sc)
 	if sc.DryRun {
-		for _, group := range [][]ClassifiedBrewItem{cls.Formulae, cls.Casks} {
-			for _, item := range group {
-				if item.SkipReason == BrewSkipNone {
-					sc.RecordBrewImpact(item.Kind, item.Name, item.Policy.Assessment, item.DependentsCnt)
-				}
-			}
-		}
+		recordBrewImpacts(ctx, sc, brew, cls, daemonState)
 	}
 	for _, f := range cls.Formulae {
 		if f.SkipReason == BrewSkipPinned {
-			sc.Note(fmt.Sprintf("Skipping pinned formula %s (%s)", f.Name, f.PinnedVersion))
+			notePinned(sc, f)
+			continue
+		}
+		// Safe mode defers every quarantined version through the risk policy.
+		if !sc.SafeMode && failedHealthCheck(daemonState, f.Name, f.NewVer) {
+			holds[f.Name] = "quarantined"
+			deferBrewPkg(sc, nil, state.DeferredCask{
+				Cask:   f.Name,
+				Kind:   "formula",
+				Old:    f.OldVer,
+				New:    f.NewVer,
+				Reason: "quarantined: this version failed its health check; waiting for a newer release",
+			}, fmt.Sprintf("Skipping quarantined formula %s (%s -> %s); it failed its health check", f.Name, f.OldVer, f.NewVer), "brew upgrade --formula "+f.Name)
 			continue
 		}
 		if enforceInteractiveSnooze && f.Snoozed {
+			holds[f.Name] = "snoozed"
 			deferBrewPkg(sc, nil, state.DeferredCask{
 				Cask:   f.Name,
 				Kind:   "formula",
@@ -314,6 +374,7 @@ func partitionBrewOutdated(ctx context.Context, sc *engine.StepContext, brew *Br
 			}, fmt.Sprintf("Skipping snoozed formula %s (%s -> %s)", f.Name, f.OldVer, f.NewVer), "")
 			continue
 		}
+		noteQuarantineRetry(sc, daemonState, "formula", f.Name, f.NewVer)
 		formulae = append(formulae, brewPkg{Kind: "formula", Name: f.Name, Installed: f.Installed, Current: f.Current})
 	}
 	casks = partitionClassifiedCasks(sc, cls.Casks, enforceInteractiveSnooze)
@@ -335,6 +396,7 @@ func deferSafeModeFormulae(sc *engine.StepContext, formulae []brewPkg, cat *Brew
 		}
 
 		if sc.Rules != nil && sc.Rules.IsSnoozed(state.RuleKey("formula", f.Name), newV, now) {
+			tr.hold(f.Name, "snoozed")
 			deferBrewPkg(sc, tr, state.DeferredCask{
 				Cask:            f.Name,
 				Kind:            "formula",
@@ -359,6 +421,7 @@ func deferSafeModeFormulae(sc *engine.StepContext, formulae []brewPkg, cat *Brew
 			Replacement:     fmeta.Replacement,
 		})
 		if !assessment.SafeForAuto {
+			tr.hold(f.Name, assessment.Reason)
 			dc := state.DeferredCask{
 				Cask:            f.Name,
 				Kind:            "formula",
@@ -423,7 +486,7 @@ func scNetworkAbortedFn(sc *engine.StepContext) func() bool {
 	}
 }
 
-func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, formulae []brewPkg, cat *Brew7Catalog, graph *CellarGraph, tr *brewUpgradeTracker) {
+func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *BrewEnv, formulae []brewPkg, held map[string]string, cat *Brew7Catalog, graph *CellarGraph, tr *brewUpgradeTracker) {
 	upgradeEnv := brewFormulaUpgradeEnv(sc)
 	pkgByName := make(map[string]brewPkg, len(formulae))
 	targets := make([]automate.FormulaTarget, 0, len(formulae))
@@ -440,14 +503,31 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 	}
 
 	tx := newBrewTxManager(sc, brew, cat)
+	watch := newFormulaWatch(targets)
 	res := tx.UpgradeFormulae(ctx, automate.FormulaUpgradeReq{
 		Targets:          targets,
 		Batch:            sc.Config.BatchBrewFormulae && len(targets) > 1,
 		KeepRollbackKegs: sc.SafeMode || sc.KeepRollbackKegs,
 		IsNetworkAborted: scNetworkAbortedFn(sc),
 		ExtraEnv:         upgradeEnv,
+		Held:             held,
+		RequireRollback:  sc.SafeMode,
+		QueryPlan:        automate.BrewDryRunPlan(sc.Runner, brew.Bin, sc.NeutralWorkDir(), upgradeEnv),
 		BrewExec: func(c context.Context, args, env []string) (string, int, bool) {
-			r := sc.RunMutation(c, runner.CmdSpec{Name: brew.Bin, Args: args, Env: env})
+			r := sc.RunMutation(c, runner.CmdSpec{Name: brew.Bin, Args: args, Env: env, OnLine: watch.line})
+			return r.Output, r.ExitCode, r.TimedOut
+		},
+		BatchBrewExec: func(c context.Context, args, env []string) (string, int, bool) {
+			names := make([]string, len(targets))
+			for i, target := range targets {
+				names[i] = target.Name
+			}
+			before := tr.doneInstall
+			count := countFinishedFormulae(names, func(done int, name string) {
+				sc.SetProgress(engine.Progress{Current: before + done, Total: tr.total, Label: "Upgrading formulae", Active: []string{name}})
+			})
+			both := func(line string) { watch.line(line); count(line) }
+			r := sc.RunMutation(c, runner.CmdSpec{Name: brew.Bin, Args: args, Env: env, OnLine: both})
 			return r.Output, r.ExitCode, r.TimedOut
 		},
 		QueryStillOutdated: func(c context.Context) (map[string]bool, error) {
@@ -467,11 +547,32 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 		OnLog: func(msg string) { sc.Log(msg) },
 	})
 
+	for _, d := range res.Dropped {
+		var tags []state.RiskTag
+		if len(d.Blockers) > 0 {
+			tags = []state.RiskTag{state.TagHeldDependency}
+		}
+		deferBrewPkg(sc, tr, state.DeferredCask{
+			Cask:     d.Name,
+			Kind:     "formula",
+			Old:      d.OldVer,
+			New:      d.NewVer,
+			Reason:   d.Reason,
+			Cached:   true,
+			RiskTags: tags,
+		}, fmt.Sprintf("Deferred formula %s (%s -> %s; %s)", d.Name, d.OldVer, d.NewVer, d.Reason), "brew upgrade --dry-run --formula "+d.Name)
+	}
+
 	for _, o := range res.Outcomes {
 		if o.Err != nil {
 			sc.MarkIncomplete()
 		}
 		f, ok := pkgByName[o.Name]
+		if o.Extra {
+			// Homebrew changed this one along with a requested formula.
+			f, ok = brewPkg{Kind: "formula", Name: o.Name, Installed: []string{o.OldVer}, Current: o.NewVer}, true
+			tr.total++
+		}
 		if !ok {
 			continue
 		}
@@ -481,14 +582,24 @@ func upgradeBrewFormulae(ctx context.Context, sc *engine.StepContext, brew *Brew
 			finalizeFormulaUpgrade(sc, f, cat, graph, tr, true, o.RollbackNote)
 		case o.RollbackNote != "":
 			tr.failed = append(tr.failed, f.Name)
+			sc.AddFailedPackage(failedBrewPkg(f, "verification failed: "+o.RollbackNote))
 			sc.Warn(fmt.Sprintf("%s verification failed: %s", f.Name, o.RollbackNote))
 		case o.Upgraded:
 			finalizeFormulaUpgrade(sc, f, cat, graph, tr, false, "")
+			if o.NoRecord {
+				tr.noRecord = append(tr.noRecord, f.Name)
+			}
 		case ctx.Err() == nil:
 			tr.failed = append(tr.failed, f.Name)
+			sc.AddFailedPackage(failedBrewPkg(f, fallbackStr(o.ErrorTriage.Summary, "upgrade failed")))
 			sc.Warn(o.ErrorTriage.Summary)
 			sc.AddFix(fallbackStr(o.ErrorTriage.FixHint, "brew upgrade --formula "+f.Name))
 		}
+	}
+	if ctx.Err() != nil {
+		recordStoppedFormulae(ctx, sc, brew, targets, res, watch, func(name string) {
+			finalizeFormulaUpgrade(sc, pkgByName[name], cat, graph, tr, false, "")
+		})
 	}
 }
 

@@ -18,10 +18,12 @@ import (
 
 // StepContext is passed to a step implementation to record structured outputs and run commands.
 type StepContext struct {
-	Config           *config.Config
-	Runner           runner.Runner
-	Feeds            *runner.FeedClient
-	Sudo             *runner.SudoManager
+	Config *config.Config
+	Runner runner.Runner
+	Feeds  *runner.FeedClient
+	Sudo   *runner.SudoManager
+	// OtherAdminSteps says another step of this run also needs the sudo ticket.
+	OtherAdminSteps  bool
 	Shared           *SharedState
 	Store            *state.Store
 	Plan             *state.PrefetchPlan
@@ -257,6 +259,14 @@ func (sc *StepContext) OK(msg string) {
 	sc.Log("   ok: " + msg)
 }
 
+// NotChecked records that a check asked this tool nothing, so it must not be
+// read as up to date. A later OK or problem replaces it.
+func (sc *StepContext) NotChecked() {
+	sc.mu.Lock()
+	sc.rec.NotChecked = true
+	sc.mu.Unlock()
+}
+
 func (sc *StepContext) Note(msg string) {
 	msg = sanitizeRecordString(msg)
 	sc.mu.Lock()
@@ -267,7 +277,10 @@ func (sc *StepContext) Note(msg string) {
 
 func (sc *StepContext) recordProblem(sev state.Status, prefix, msg string) {
 	msg = sanitizeRecordString(msg)
-	cat := sc.problemCategory(msg)
+	sc.addProblem(sev, prefix, msg, sc.problemCategory(msg))
+}
+
+func (sc *StepContext) addProblem(sev state.Status, prefix, msg, cat string) {
 	sc.mu.Lock()
 	sc.bump(sev)
 	sc.rec.Problems = append(sc.rec.Problems, state.Problem{
@@ -283,6 +296,11 @@ func (sc *StepContext) recordProblem(sev state.Status, prefix, msg string) {
 
 func (sc *StepContext) Warn(msg string) { sc.recordProblem(state.StatusWarn, "   WARN: ", msg) }
 func (sc *StepContext) Fail(msg string) { sc.recordProblem(state.StatusFail, "   FAIL: ", msg) }
+
+// WarnNoRetry is a warning that running the step again cannot clear.
+func (sc *StepContext) WarnNoRetry(msg string) {
+	sc.addProblem(state.StatusWarn, "   WARN: ", sanitizeRecordString(msg), state.ProblemNoRetry)
+}
 
 func (sc *StepContext) AddChange(ch state.Change) {
 	sanitizeFields(&ch.Group, &ch.Name, &ch.Old, &ch.New, &ch.Display, &ch.URL)

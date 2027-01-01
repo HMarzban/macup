@@ -22,7 +22,7 @@
   --text: #F6F8FB;
   --text-head-grad: linear-gradient(180deg, #FFFFFF 0%, #D5DCE8 100%);
   --muted: #98A2B3;
-  --subtle: #667085;
+  --subtle: #8792A8;
   --accent: #FF9E64;
   --accent-soft: #FFC499;
   --ok: #4EE0A8;
@@ -84,10 +84,10 @@
   --text: #0F172A;
   --text-head-grad: linear-gradient(180deg, #0B1120 0%, #334155 100%);
   --muted: #475569;
-  --subtle: #64748B;
-  --accent: #D45425;
-  --accent-soft: #B9441A;
-  --ok: #059669;
+  --subtle: #566479;
+  --accent: #B4441B;
+  --accent-soft: #9A3814;
+  --ok: #047857;
   --shadow-img:
     0 28px 64px -16px rgba(15, 23, 42, 0.24),
     0 8px 20px -6px rgba(15, 23, 42, 0.12),
@@ -153,8 +153,7 @@ body.is-lightbox-open {
 
 @media (min-width: 1024px) and (min-height: 700px) {
   html, body {
-    height: 100dvh;
-    overflow: hidden;
+    min-height: 100dvh;
   }
 }
 
@@ -194,7 +193,7 @@ button { font-family: inherit; color: inherit; }
   z-index: 1;
   width: 100%;
   max-width: 1400px;
-  height: 100dvh;
+  min-height: 100dvh;
   margin: 0 auto;
   padding:
     max(18px, env(safe-area-inset-top))
@@ -379,7 +378,7 @@ button { font-family: inherit; color: inherit; }
    MAIN HERO STAGE — Refined 42 / 58 Asymmetric Split
    -------------------------------------------------------------------------- */
 .hero {
-  flex: 1 1 0;
+  flex: 1 0 auto;
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.12fr);
@@ -456,6 +455,16 @@ button { font-family: inherit; color: inherit; }
   line-height: 1.6;
   color: var(--muted);
 }
+
+.install-next {
+  margin: 10px 2px 0;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--subtle);
+}
+
+.install-next a { text-decoration: underline; text-underline-offset: 2px; }
+.install-next code { font-family: var(--font-mono); color: var(--muted); }
 
 /* Refined Install Deck with Whisper-Quiet Method Switcher */
 .cta-group {
@@ -768,6 +777,8 @@ button { font-family: inherit; color: inherit; }
 }
 
 .preview-zoom-hint {
+  cursor: zoom-in;
+  font-family: inherit;
   position: absolute;
   right: 16px;
   bottom: 14px;
@@ -785,7 +796,8 @@ button { font-family: inherit; color: inherit; }
   transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
   pointer-events: none;
 }
-.stage-canvas:hover .preview-zoom-hint { opacity: 1; transform: translate3d(0, 0, 0); }
+.stage-canvas:hover .preview-zoom-hint,
+.preview-zoom-hint:focus-visible { opacity: 1; transform: translate3d(0, 0, 0); }
 
 /* Native macOS Notification Center preview banner (shown only on Autopilot view) */
 .mac-notify {

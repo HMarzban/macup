@@ -30,8 +30,11 @@ func hasPNPMGlobalDeps() bool {
 		)
 	}
 	for _, base := range bases {
+		// pnpm 10 and older keep one project per store version; pnpm 11 and newer
+		// give every global install its own directory under v<n>.
 		matches, _ := filepath.Glob(filepath.Join(base, "*", "package.json"))
-		for _, m := range matches {
+		isolated, _ := filepath.Glob(filepath.Join(base, "v*", "*", "package.json"))
+		for _, m := range append(matches, isolated...) {
 			if hasJSONObjectKey(m, "dependencies") {
 				return true
 			}
@@ -176,12 +179,13 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				cmdBin, _, ok := resolveSafeToolCmd(sc.Runner, "pnpm", pnpmFallbacks...)
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note("pnpm not found")
 					sc.SetHeadline("not installed")
 					return
 				}
 				if sc.DryRun {
-					sc.OK("pnpm global packages present (dry-run)")
+					sc.NotChecked()
 					return
 				}
 				args := []string{"update", "-g", "--latest"}
@@ -226,18 +230,20 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				cmdBin, _, ok := resolveSafeToolCmd(sc.Runner, "yarn")
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note("Yarn not found")
 					sc.SetHeadline("not installed")
 					return
 				}
 				ver := probeToolOutput(ctx, sc.Runner, cmdBin, nil, 10*time.Second, "--version")
 				if isYarnBerryVersion(ver) {
+					sc.CheckedEmpty()
 					sc.Note("Yarn Berry detected; 'yarn global' is Yarn v1 only")
 					sc.SetHeadline("Yarn Berry (skipped)")
 					return
 				}
 				if sc.DryRun {
-					sc.OK("Yarn global packages present (dry-run)")
+					sc.NotChecked()
 					return
 				}
 				res := sc.RunCmdSmart(ctx, runner.CmdSpec{
@@ -270,16 +276,24 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			},
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				if sc.DryRun {
-					sc.OK("gh extensions present (dry-run)")
+					sc.NotChecked()
 					return
 				}
-				res := sc.RunCmdSmart(ctx, runner.CmdSpec{
-					Name:    "gh",
-					Args:    []string{"extension", "upgrade", "--all"},
-					Env:     nonInteractiveEnv(),
-					Timeout: 120 * time.Second,
-				})
-				if res.ExitCode == 0 {
+				cmds, res, checked := ghExtensionCommands(ctx, sc)
+				if checked && len(cmds) == 0 {
+					sc.SetHeadline("upgrades held")
+					return
+				}
+				// retry is what the hint names: never more than this run would do.
+				retry := [][]string{{"extension", "upgrade", "--all", "--dry-run"}}
+				for i, args := range cmds {
+					res = sc.RunCmdSmart(ctx, runner.CmdSpec{Name: "gh", Args: args, Env: nonInteractiveEnv(), Timeout: 120 * time.Second})
+					if res.ExitCode != 0 {
+						retry = cmds[i:]
+						break
+					}
+				}
+				if checked && res.ExitCode == 0 {
 					sc.OK("GitHub CLI extensions upgraded")
 					sc.SetHeadline("extensions current")
 				} else if matched, sum, fix := automate.ClassifyGitHubAuthError(res.Output); matched {
@@ -287,7 +301,9 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 					sc.AddFix(fix)
 				} else {
 					sc.Warn("gh extension upgrade failed: " + firstErrorLine(res.Output, res.ExitCode))
-					sc.AddFix("gh extension upgrade --all")
+					for _, args := range retry {
+						sc.AddFix("gh " + strings.Join(args, " "))
+					}
 				}
 			},
 		},
@@ -310,7 +326,7 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			},
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				if sc.DryRun {
-					sc.OK("Composer global packages present (dry-run)")
+					sc.NotChecked()
 					return
 				}
 				res := sc.RunCmdSmart(ctx, runner.CmdSpec{
@@ -344,7 +360,7 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			},
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				if sc.DryRun {
-					sc.OK("asdf plugins present (dry-run)")
+					sc.NotChecked()
 					return
 				}
 				res := sc.RunCmdSmart(ctx, runner.CmdSpec{
@@ -377,6 +393,7 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				cmdBin, _, ok := resolveSafeToolCmd(sc.Runner, "mise", ".local/bin/mise")
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note("mise not found")
 					sc.SetHeadline("not installed")
 					return
@@ -405,9 +422,14 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 					}
 					return
 				}
+				args := miseUpgradeArgs(ctx, sc, cmdBin)
+				if args == nil {
+					sc.SetHeadline("upgrades held")
+					return
+				}
 				res := sc.RunCmdSmart(ctx, runner.CmdSpec{
 					Name:         cmdBin,
-					Args:         []string{"upgrade"},
+					Args:         args,
 					Env:          nonInteractiveEnv(),
 					Timeout:      300 * time.Second,
 					DisableStall: true,
@@ -416,8 +438,9 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 					sc.OK("mise tools upgraded")
 					sc.SetHeadline("upgraded")
 				} else {
-					sc.Warn("mise upgrade failed: " + firstErrorLine(res.Output, res.ExitCode))
-					sc.AddFix("mise upgrade")
+					command := "mise " + strings.Join(args, " ")
+					sc.Warn(command + " failed: " + firstErrorLine(res.Output, res.ExitCode))
+					sc.AddFix(command)
 					sc.SetHeadline("upgrade failed")
 				}
 			},
@@ -477,18 +500,25 @@ func autoDiscoveredEcosystemSteps(brew *BrewEnv) []*engine.Step {
 			Run: func(ctx context.Context, sc *engine.StepContext) {
 				cmdBin, resolvedPath, ok := resolveSafeToolCmd(sc.Runner, "gcloud", gcloudFallbacks...)
 				if !ok {
+					sc.CheckedEmpty()
 					sc.Note("gcloud not found")
 					sc.SetHeadline("not installed")
 					return
 				}
 				if isManagedByToolWrapper(resolvedPath) || isGcloudUpdaterDisabled(resolvedPath) {
+					sc.CheckedEmpty()
 					sc.Note("gcloud updater is disabled or managed externally; skipping")
 					sc.SetHeadline("updater disabled")
 					return
 				}
 				if sc.DryRun {
-					sc.OK("gcloud detected (dry-run)")
+					sc.NotChecked()
 					sc.SetHeadline("detected (dry-run)")
+					return
+				}
+				if holdsMajors(sc) {
+					sc.Note("Not updated unattended: every Google Cloud SDK release is a new major version. To apply: gcloud components update")
+					sc.SetHeadline("major updates held")
 					return
 				}
 				gcloudEnv := append(withPrependPath(sc.Runner, filepath.Dir(resolvedPath)), "CLOUDSDK_CORE_DISABLE_PROMPTS=1")

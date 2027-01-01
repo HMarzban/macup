@@ -636,7 +636,7 @@ func TestTaskRunnerRollbackSetsUninterruptibleAndDirectPendingReconcile(t *testi
 			t.Fatal(err)
 		}
 		flushFn := startAutopilotFlushTask(context.Background(), cfg, store, runner.NewExecRunner([]string{"PATH=/usr/bin:/bin"}), brew, nil)
-		handle, err := flushFn(context.Background())
+		handle, err := flushFn(context.Background(), collectCachedTargetsFromStore(store, brew))
 		if err != nil {
 			t.Fatalf("startAutopilotFlushTask err: %v", err)
 		}
@@ -896,6 +896,7 @@ func TestPartialBatchUpgradeCancelReconcilesSucceededItems(t *testing.T) {
 	}
 	firstDone := filepath.Join(t.TempDir(), "first-done")
 	brewBin, _ := writeFakeBrew(t, fmt.Sprintf(`
+case "$*" in *--dry-run*) exit 0 ;; esac
 mkdir -p %q
 if [ ! -f %q ]; then : > %q; exit 0; fi
 sleep 5

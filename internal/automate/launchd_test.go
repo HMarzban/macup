@@ -155,8 +155,9 @@ func TestInstallAgentAndWithEnvPermissionsAndLaunchctl(t *testing.T) {
 		t.Fatalf("expected InstallAgent bootstrap error, got: %v", err)
 	}
 	customPlist := filepath.Join(customAgentsDir, AgentLabel+".plist")
-	if cst, err := os.Lstat(customPlist); err != nil || cst.Mode().Perm() != 0o600 {
-		t.Fatalf("expected custom plist with 0600 perms, err=%v st=%v", err, cst)
+	// A failed first install leaves nothing for launchd to load at the next login.
+	if _, err := os.Lstat(customPlist); !os.IsNotExist(err) {
+		t.Fatalf("expected no plist after a failed install, lstat err=%v", err)
 	}
 }
 

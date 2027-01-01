@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
 	"strings"
 	"time"
 
@@ -19,6 +18,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"golang.org/x/term"
 )
+
+// autopilotRunner carries the pause request to launchctl; tests replace it.
+var autopilotRunner = func(r *runner.ExecRunner) runner.Runner { return realRunner(r) }
 
 func cmdAutopilot(ctx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv, fl cliFlags) int {
 	mode, _, theme := resolveUI(cfg, fl)
@@ -56,7 +58,7 @@ func cmdAutopilot(ctx context.Context, cfg *config.Config, store *state.Store, r
 			return 0
 
 		case "pause":
-			if err := automate.PauseAgent(ctx, r); err != nil {
+			if err := stopAgent(ctx, cfg, store, autopilotRunner(r), automate.PauseAgent); err != nil {
 				fmt.Fprintf(os.Stderr, "macup autopilot: %v\n", err)
 				return 1
 			}
@@ -78,14 +80,15 @@ func cmdAutopilot(ctx context.Context, cfg *config.Config, store *state.Store, r
 			return 0
 
 		case "run-now":
-			if err := automate.KickstartAgent(ctx, r); err != nil {
+			msg, err := runAgentNow(ctx, cfg, store, r)
+			if err != nil {
 				fmt.Fprintf(os.Stderr, "macup autopilot: %v\n", err)
 				return 1
 			}
 			if fl.jsonOut {
 				return printJSON(map[string]any{"triggered": true})
 			}
-			fmt.Println(" Triggered immediate Autopilot pass in background")
+			fmt.Println(" " + msg)
 			return 0
 
 		case "status", "show":
@@ -174,7 +177,7 @@ func buildAutopilotActions(ctx context.Context, cfg *config.Config, store *state
 			pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
 			if pause {
-				if err := automate.PauseAgent(pctx, r); err != nil {
+				if err := stopAgent(pctx, cfg, store, autopilotRunner(r), automate.PauseAgent); err != nil {
 					return "", err
 				}
 				return "Autopilot paused", nil
@@ -195,71 +198,11 @@ func buildAutopilotActions(ctx context.Context, cfg *config.Config, store *state
 		RunNow: func() (string, error) {
 			kctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			if err := automate.KickstartAgent(kctx, r); err != nil {
-				return "", err
-			}
-			return "Triggered background Autopilot pass", nil
+			return runAgentNow(kctx, cfg, store, r)
 		},
-		StartFlushTask: startAutopilotFlushTask(ctx, cfg, store, r, brew, sudoMgr, themeOpt...),
+		FlushCandidates: func() []ui.CachedUpgradeTarget { return collectCachedTargetsFromStore(store, brew) },
+		StartFlushTask:  startAutopilotFlushTask(ctx, cfg, store, r, brew, sudoMgr, themeOpt...),
 	}
-}
-
-func collectCachedTargetsFromStore(store *state.Store, brew *providers.BrewEnv) []ui.CachedUpgradeTarget {
-	if store == nil {
-		return nil
-	}
-	var cat *providers.Brew7Catalog
-	byKey := make(map[string]ui.CachedUpgradeTarget)
-	add := func(kind, name, app string) {
-		k := strings.ToLower(strings.TrimSpace(kind))
-		if k != "formula" && k != "cask" {
-			return
-		}
-		n := strings.TrimSpace(name)
-		if n == "" {
-			return
-		}
-		if k == "cask" && app == "" && brew != nil {
-			if cat == nil {
-				cat = providers.LoadBrew7Catalog()
-			}
-			app = strings.TrimSuffix(providers.FirstCaskAppName(cat, brew, n), ".app")
-		}
-		key := k + ":" + strings.ToLower(n)
-		cur, exists := byKey[key]
-		if !exists {
-			byKey[key] = ui.CachedUpgradeTarget{Kind: k, Name: n, AppName: app}
-		} else if cur.AppName == "" && app != "" {
-			cur.AppName = app
-			byKey[key] = cur
-		}
-	}
-	if plan, _ := store.LoadPlan(); plan != nil && len(plan.Fetched) > 0 {
-		for rawKey, ok := range plan.Fetched {
-			if !ok {
-				continue
-			}
-			kind, name, found := strings.Cut(rawKey, ":")
-			if found {
-				add(kind, name, "")
-			}
-		}
-	}
-	if ds, _ := store.LoadDaemonState(); ds != nil {
-		for _, sc := range ds.StagedCasks {
-			add("cask", sc.Token, automate.TrimAppSuffix(sc.AppName))
-		}
-	}
-	keys := make([]string, 0, len(byKey))
-	for k := range byKey {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	out := make([]ui.CachedUpgradeTarget, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, byKey[k])
-	}
-	return out
 }
 
 func renderExplainPolicyCard(decisions []automate.PolicyDecision, cfg *config.Config, theme ui.Theme, w int) string {
@@ -326,4 +269,13 @@ func renderExplainPolicyCard(decisions []automate.PolicyDecision, cfg *config.Co
 	summary := fmt.Sprintf("mode:%s  ·  %d auto-apply  ·  %d stage-for-quit  ·  %d defer/skip  ·  read-only dry-run", mode, autoN, stageN, deferN)
 	lines = append(lines, theme.Subtle.Render(ui.SanitizeText(summary, ascii)))
 	return ui.RenderTitledCard(ui.IconPrefix(ic.Autopilot, "macup autopilot --explain"), fmt.Sprintf("%d packages", len(decisions)), lines, w, 0, theme.BorderFocus, theme.BorderFocusC, theme)
+}
+
+// triggeredMessage says what a requested pass may do, since in smart-apply it
+// updates without asking again.
+func triggeredMessage(cfg *config.Config) string {
+	if cfg.Team.EffectiveMode(cfg.Schedule.Mode) == "smart-apply" {
+		return "Triggered a background Autopilot pass; it may apply low-risk updates now"
+	}
+	return "Triggered background Autopilot pass"
 }

@@ -304,7 +304,8 @@ func TestPersistRunPreservesStaleCheckedAtAndSyncsDryRun(t *testing.T) {
 		t.Fatalf("dry-run resolution failed to sync pending.json cleanly: %+v", p3)
 	}
 
-	// 4. Partial --only dry-run does not overwrite full pending.json.
+	// 4. A partial --only check replaces what it scanned and nothing else: brew
+	// findings update while the status stays as old as its oldest source.
 	partialRec := &state.RunRecord{
 		Version:       "6.3.0",
 		DryRun:        true,
@@ -318,8 +319,9 @@ func TestPersistRunPreservesStaleCheckedAtAndSyncsDryRun(t *testing.T) {
 		t.Fatalf("partial persistRunAndSyncPending: %v", err)
 	}
 	p4, err := store.LoadPending()
-	if err != nil || !p4.CheckedAt.Equal(checkEnd) || p4.TotalPending != 0 {
-		t.Fatalf("partial --only run overwrote full pending.json: %+v err=%v", p4, err)
+	if err != nil || !p4.CheckedAt.Equal(checkEnd) || p4.TotalPending != 1 || p4.Entries[0].Name != "git" ||
+		!p4.Sources[state.SourceApps].CheckedAt.Equal(checkEnd) || !p4.Sources[state.SourceHomebrew].CheckedAt.Equal(partialRec.End) {
+		t.Fatalf("partial --only check merged wrongly: %+v err=%v", p4, err)
 	}
 }
 
@@ -414,7 +416,7 @@ func TestUpgradeManagedThreadsKnownVersionsAndFallsBack(t *testing.T) {
 	if err := os.MkdirAll(kegDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fBrewBin, _ := writeFakeBrew(t, `mkdir -p "`+filepath.Join(brewPrefix, "Cellar", "curl", "8.12.1")+`"; exit 0`)
+	fBrewBin, _ := writeFakeBrew(t, `case "$*" in *--dry-run*) exit 0 ;; esac; mkdir -p "`+filepath.Join(brewPrefix, "Cellar", "curl", "8.12.1")+`"; exit 0`)
 	p.brew = &providers.BrewEnv{Bin: fBrewBin, Prefix: brewPrefix}
 	out.Reset()
 	_ = upgradeManagedFormula(p, "curl", "", "")

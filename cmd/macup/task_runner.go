@@ -447,6 +447,7 @@ func startReportTask(base execActionBase, allSteps []*engine.Step, theme ui.Them
 			}
 			defer cleanupAll()
 			defer cancel()
+			defer keepAwake()()
 
 			pump := newTaskEventPump(eventsCh, theme.IsASCII())
 			var outcome *ui.TaskOutcome
@@ -503,15 +504,14 @@ func startReportTask(base execActionBase, allSteps []*engine.Step, theme ui.Them
 
 // startAutopilotFlushTask returns the AutopilotActions.StartFlushTask callback so
 // standalone `macup autopilot` [U] flushes cached updates inside modalTask.
-func startAutopilotFlushTask(hostCtx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv, sudoMgr *runner.SudoManager, themeOpt ...ui.Theme) func(context.Context) (*ui.TaskHandle, error) {
+func startAutopilotFlushTask(hostCtx context.Context, cfg *config.Config, store *state.Store, r *runner.ExecRunner, brew *providers.BrewEnv, sudoMgr *runner.SudoManager, themeOpt ...ui.Theme) func(context.Context, []ui.CachedUpgradeTarget) (*ui.TaskHandle, error) {
 	theme := ui.NewTheme(ui.ModeASCII)
 	if len(themeOpt) > 0 && themeOpt[0].Icons.StatusOK != "" {
 		theme = themeOpt[0]
 	}
 	base := execActionBase{cfg: cfg, store: store, execRunner: r, brew: brew, sudoMgr: sudoMgr}
 	starter := startReportTask(base, nil, theme)
-	return wrapFlushStarterWithHostCtx(hostCtx, func(ctx context.Context) (*ui.TaskHandle, error) {
-		targets := collectCachedTargetsFromStore(store, brew)
+	return wrapFlushStarterWithHostCtx(hostCtx, func(ctx context.Context, targets []ui.CachedUpgradeTarget) (*ui.TaskHandle, error) {
 		if len(targets) == 0 {
 			return nil, errors.New("no cached updates ready to flush")
 		}
@@ -802,10 +802,6 @@ func reconcilePendingPackages(store *state.Store, resolved []ui.CachedUpgradeTar
 	if store == nil || len(resolved) == 0 {
 		return
 	}
-	pending, err := store.LoadPending()
-	if err != nil || pending == nil || pending.CheckedAt.IsZero() {
-		return
-	}
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -829,6 +825,16 @@ func reconcilePendingPackages(store *state.Store, resolved []ui.CachedUpgradeTar
 		}
 	}
 
+	_ = store.UpdatePending(func(pending *state.PendingStatus) *state.PendingStatus {
+		if pending == nil || pending.CheckedAt.IsZero() {
+			return nil
+		}
+		return dropResolved(pending, rules, formulaSet, caskSet, now)
+	})
+}
+
+// dropResolved returns pending without the named packages, or nil when unchanged.
+func dropResolved(pending *state.PendingStatus, rules *state.RuleSet, formulaSet, caskSet map[string]bool, now time.Time) *state.PendingStatus {
 	proj := triage.FromPending(pending, rules, now)
 	before := len(proj.Items)
 	proj.Items = slices.DeleteFunc(proj.Items, func(it triage.Item) bool {
@@ -843,6 +849,9 @@ func reconcilePendingPackages(store *state.Store, resolved []ui.CachedUpgradeTar
 				short = low[idx+1:]
 			}
 			matched = caskSet[low] || caskSet[short]
+		case triage.KindApp:
+			// The app is Homebrew's to update from here on.
+			matched = it.AltCask != "" && caskSet[strings.ToLower(it.AltCask)]
 		}
 		if matched && (it.Cached || it.NewVer == "") && proj.PrefetchedCount > 0 {
 			proj.PrefetchedCount--
@@ -864,7 +873,7 @@ func reconcilePendingPackages(store *state.Store, resolved []ui.CachedUpgradeTar
 	}
 
 	if len(proj.Items) == before && !stagedChanged {
-		return
+		return nil
 	}
 
 	fresh := proj.ToPendingStatus(triage.PendingOpts{
@@ -877,7 +886,7 @@ func reconcilePendingPackages(store *state.Store, resolved []ui.CachedUpgradeTar
 	fresh.SkippedReason = pending.SkippedReason
 	fresh.LastGuardAt = pending.LastGuardAt
 	fresh.StagedReady = pending.StagedReady
-	_ = store.SavePending(fresh)
+	return fresh
 }
 
 func resolveTaskRunner(r runner.Runner) runner.Runner {

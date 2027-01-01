@@ -173,7 +173,10 @@ func cmdAudit(ctx context.Context, cfg *config.Config, r runner.Runner, brew *pr
 		var hLines []string
 		depAll := append([]providers.DeprecatedBrewItem(nil), hygiene.DeprecatedFormulae...)
 		depAll = append(depAll, hygiene.DeprecatedCasks...)
-		if len(depAll) == 0 {
+		if hygiene.CatalogUnavailable {
+			g, gs := theme.StatusGlyph(state.StatusWarn)
+			hLines = append(hLines, gs.Render(g)+" "+theme.Yellow.Render(ui.SanitizeText(catalogUnavailableNote, ascii)))
+		} else if len(depAll) == 0 {
 			g, gs := theme.StatusGlyph(state.StatusOK)
 			hLines = append(hLines, gs.Render(g)+" "+theme.Green.Render("0 deprecated or disabled Homebrew packages"))
 		} else {
@@ -351,17 +354,28 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, store *state.Store, r run
 		}
 		var lines []string
 		appSys := automate.DefaultMacAppSystem(r)
+		tx := newCLITxManager(cfg, store, r, appSys, brew, nil, false)
 		for _, a := range adoptable {
-			_, appDirFlag := appSys.ResolveAdoptAppDir(a.Name, a.Path)
+			appPath, appDirFlag := appSys.ResolveAdoptAppDir(a.Name, a.Path)
 			cmdStr := "brew install --cask "
 			if appDirFlag != "" {
 				cmdStr += runner.ShellQuote(appDirFlag) + " "
 			}
 			cmdStr += "--adopt " + a.HomebrewCask
+			held := ""
+			if !wantForce {
+				if reason := tx.AdoptNeedsForce(ctx, a.HomebrewCask, appPath); reason != "" {
+					held, _, _ = strings.Cut(reason, "; ")
+					cmdStr = "macup adopt " + a.HomebrewCask + " --force"
+				}
+			}
 			lines = append(lines, fmt.Sprintf("%s  %s  %s",
 				theme.Bold.Render(ui.PadRightRunes(ui.SanitizeText(a.Name, ascii), 26, ascii)),
 				theme.Subtle.Render(theme.Icons.Arrow),
 				theme.Cyan.Render(ui.SanitizeText(cmdStr, ascii))))
+			if held != "" {
+				lines = append(lines, theme.Yellow.Render("    "+ui.SanitizeText("needs --force: "+held, ascii)))
+			}
 		}
 		if !fl.dryRun {
 			lines = append(lines, "", theme.Dim.Render("Run 'macup adopt <cask>...' to adopt specific apps, '--all' for all, or '--force' to upgrade version-mismatched apps."))
@@ -409,17 +423,18 @@ func cmdAdopt(ctx context.Context, cfg *config.Config, store *state.Store, r run
 		releaseLock = nextRelease
 	}
 
-	_, skipped, failed := runAdoptTargets(ctx, cfg, store, r, brew, adoptable, wantForce, sudo.manager, theme)
+	_, skipped, held, failed := runAdoptTargets(ctx, cfg, store, r, brew, adoptable, wantForce, sudo.manager, theme)
 	if skipped > 0 {
 		fmt.Printf("\n %s\n", theme.Dim.Render(fmt.Sprintf("%d skipped because the app is currently open; quit and re-run 'macup adopt <cask>'.", skipped)))
 	}
-	if failed > 0 {
+	// Under --all, leaving an older self-updating app alone is the expected result.
+	if failed > 0 || (held > 0 && !wantAll) {
 		return 1
 	}
 	return 0
 }
 
-func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, brew *providers.BrewEnv, adoptable []state.UnmanagedApp, wantForce bool, sudoMgr *runner.SudoManager, theme ui.Theme) (adopted, skipped, failed int) {
+func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, brew *providers.BrewEnv, adoptable []state.UnmanagedApp, wantForce bool, sudoMgr *runner.SudoManager, theme ui.Theme) (adopted, skipped, held, failed int) {
 	ascii := theme.IsASCII()
 	neutralDir, cleanupNeutralDir := runner.PrepareNeutralWorkDir(stateDirOf(cfg))
 	defer cleanupNeutralDir()
@@ -434,6 +449,8 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 	warnGlyph, warnSty := theme.StatusGlyph(state.StatusWarn)
 	cat := providers.LoadBrew7Catalog()
 	tx := newCLITxManager(cfg, store, r, nil, brew, cat, false)
+	forced := false
+	var done []ui.CachedUpgradeTarget
 
 	for _, a := range adoptable {
 		if ctx.Err() != nil {
@@ -468,8 +485,10 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 			RunningApps: &runningApps,
 			BrewExec:    brewExec,
 		})
+		forced = forced || res.UsedForce
 		if res.Status == "adopted" {
 			adopted++
+			done = append(done, ui.CachedUpgradeTarget{Kind: "cask", Name: a.HomebrewCask, AppName: a.Name})
 			fmt.Println(okSty.Render(okGlyph + " adopted"))
 			continue
 		}
@@ -478,7 +497,11 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 			fmt.Println(warnSty.Render(warnGlyph + " skipped (running)"))
 			continue
 		}
-		failed++
+		if res.HeldOlder {
+			held++
+		} else {
+			failed++
+		}
 		scrubbed := runner.RedactSecrets(lastRawOut)
 		sep := "— "
 		if ascii {
@@ -487,19 +510,23 @@ func runAdoptTargets(ctx context.Context, cfg *config.Config, store *state.Store
 		switch {
 		case res.Status == "disabled":
 			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" disabled"), theme.Dim.Render(sep+ui.SanitizeText(res.Reason, ascii)))
+		case res.KeptInstalled:
+			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" version mismatch"), theme.Dim.Render("("+ui.SanitizeText(res.Reason, ascii)+")"))
 		case !wantForce && strings.Contains(scrubbed, "bundle short version"):
-			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" version mismatch"), theme.Dim.Render("(older than Homebrew latest; run: macup adopt --force "+a.HomebrewCask+")"))
+			versions := ui.SanitizeText(fmt.Sprintf("installed %s, Homebrew has %s", res.InstalledVersion, res.CaskVersion), ascii)
+			fmt.Printf("%s %s\n", warnSty.Render(warnGlyph+" version mismatch"), theme.Dim.Render("("+versions+"; run: macup adopt --force "+a.HomebrewCask+")"))
 		default:
 			fmt.Printf("%s (%s)\n", failSty.Render(failGlyph+" failed"), theme.Dim.Render(ui.SanitizeText(res.Reason, ascii)))
 		}
 	}
-	if adopted > 0 && wantForce {
+	if adopted > 0 && forced {
 		fmt.Printf(" %s\n", theme.Dim.Render("Note: first launch after --force adopt may prompt macOS Gatekeeper once."))
 	}
 	if adopted > 0 && store != nil {
 		_ = store.InvalidatePlan()
+		reconcilePendingPackages(store, done, time.Now())
 	}
-	return adopted, skipped, failed
+	return adopted, skipped, held, failed
 }
 
 func runAdoptBrew(ctx context.Context, r runner.Runner, brewBin, neutralDir string, timeout time.Duration, cfg *config.Config, sudoMgr *runner.SudoManager, args, extraEnv []string) runner.Result {
@@ -530,8 +557,13 @@ func runAdoptBrew(ctx context.Context, r runner.Runner, brewBin, neutralDir stri
 	return res
 }
 
+const catalogUnavailableNote = "Deprecated / disabled packages not checked: no Homebrew package catalog (run brew update)"
+
 func printAuditDeepHygieneMarkdown(hygiene providers.HygieneReport) {
 	fmt.Printf("\n## Deep Hygiene (%d findings)\n\n", hygiene.TotalFindings())
+	if hygiene.CatalogUnavailable {
+		fmt.Printf("%s\n\n", catalogUnavailableNote)
+	}
 	if len(hygiene.DeprecatedFormulae) > 0 || len(hygiene.DeprecatedCasks) > 0 {
 		fmt.Println("### Deprecated / Disabled Homebrew")
 		for _, d := range append(hygiene.DeprecatedFormulae, hygiene.DeprecatedCasks...) {
@@ -627,6 +659,9 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 			if fl.jsonOut {
 				return printJSON(diff)
 			}
+			if len(diff.Skipped) > 0 {
+				fmt.Fprintf(os.Stderr, "macup: not compared, one snapshot could not read: %s\n", strings.Join(diff.Skipped, ", "))
+			}
 			if fl.md {
 				fmt.Printf("# macup snapshot diff (#%d -> #%d)\n\n", nOld, nNew)
 				fmt.Printf("- **Window:** %s → %s\n", diff.OlderAt.Format("2006-01-02 15:04"), diff.NewerAt.Format("2006-01-02 15:04"))
@@ -681,6 +716,8 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 	if brew != nil {
 		brewBin = brew.Bin
 		snapOpts.BrewPrefix = brew.Prefix
+		formulae, casks := providers.UntrustedInstalled(ctx, r, brew)
+		snapOpts.Untrusted = append(formulae, casks...)
 	}
 	unmanaged := providers.ScanUnmanagedApps(ctx, r, cfg, brew, false)
 	snap, err := state.CaptureSnapshot(ctx, store, brewBin, cfg.NVMDir, readHostName(), readMacOSVersion(), unmanaged, snapOpts)
@@ -688,19 +725,32 @@ func cmdSnapshot(ctx context.Context, cfg *config.Config, store *state.Store, br
 		fmt.Fprintf(os.Stderr, "macup: snapshot failed: %v\n", err)
 		return 1
 	}
+	exit := 0
+	if len(snap.Failed) > 0 {
+		fmt.Fprintf(os.Stderr, "macup: snapshot is incomplete, could not read: %s\n", strings.Join(snap.Failed, ", "))
+		exit = 1
+	}
+	if len(snap.BrewfileLeftOut) > 0 {
+		fmt.Fprintln(os.Stderr, "macup:", ui.SanitizeText(brewfileLeftOutNote(snap.BrewfileLeftOut), ascii))
+		exit = 1
+	}
 	if fl.jsonOut {
-		return printJSON(snap)
+		if code := printJSON(snap); code != 0 {
+			return code
+		}
+		return exit
 	}
 	lines := []string{
 		theme.Dim.Render("JSON      ") + theme.Cyan.Render(ui.SanitizeText(state.ShortPath(store.SnapshotPath()), ascii)),
 		theme.Dim.Render("Brewfile  ") + theme.Cyan.Render(ui.SanitizeText(state.ShortPath(store.BrewfilePath()), ascii)),
+		theme.Dim.Render("Restore   brew bundle installs the latest versions, not the ones recorded here"),
 		theme.Dim.Render("Archive   ") + fmt.Sprintf("%d timestamped snapshots (compare: macup snapshot diff)", len(store.ListSnapshotFiles())),
 		theme.Dim.Render("Summary   ") + ui.SanitizeText(fmt.Sprintf("%d formulae · %d casks · %d MAS apps · %d unmanaged apps · %d Go tools",
 			len(snap.BrewFormulae), len(snap.BrewCasks), len(snap.MASApps), len(snap.UnmanagedApps), len(snap.GoBinaries)), ascii),
 	}
 	fmt.Println()
 	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Package, "macup snapshot"), snap.GeneratedAt.Format("Mon 02 Jan 15:04"), lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
-	return 0
+	return exit
 }
 
 func cmdPin(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, brew *providers.BrewEnv, fl cliFlags, unpin bool) int {

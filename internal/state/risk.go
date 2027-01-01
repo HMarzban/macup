@@ -2,6 +2,7 @@ package state
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -33,7 +34,9 @@ const (
 	TagQuarantined      RiskTag = "quarantined"
 	TagMinMacOS         RiskTag = "min-macos"
 	TagMDMManaged       RiskTag = "mdm-managed"
+	TagRootOwned        RiskTag = "root-owned" // only an administrator can change the app
 	TagBundleIDMismatch RiskTag = "bundle-id-mismatch"
+	TagHeldDependency   RiskTag = "held-dependency" // upgrading it would also change a package automatic runs hold
 )
 
 // VersionBumpKind classifies the semantic or calendar nature of a version transition.
@@ -49,11 +52,14 @@ const (
 )
 
 // ClassifyVersionBump distinguishes patch, minor, pre-1.0 minor, breaking major, and CalVer transitions.
+// Leaving 0.x (0.9.1 -> 1.0.0) counts as major on purpose: it may break, and
+// holding it costs one manual upgrade.
 // Calendar versions using 4-digit years (2000..2100, e.g. 2026.11 -> 2027.1) or 8-digit dates
 // (20000101..21001231, e.g. 20260401.1 -> 20260501.1) return BumpCalVer instead of BumpMajor.
+// A bare integer is a major version (24 -> 25 is a major bump).
 func ClassifyVersionBump(oldV, newV string) VersionBumpKind {
-	oldParts, ok1 := parseVersionParts(oldV)
-	newParts, ok2 := parseVersionParts(newV)
+	oldParts, ok1 := parseBumpParts(oldV)
+	newParts, ok2 := parseBumpParts(newV)
 	if !ok1 || !ok2 {
 		return BumpUnknown
 	}
@@ -64,7 +70,7 @@ func ClassifyVersionBump(oldV, newV string) VersionBumpKind {
 	switch {
 	case isCalVerMajor(om) || isCalVerMajor(nm):
 		return BumpCalVer
-	case om == 0 && (nm > 0 || newParts[1] > oldParts[1]):
+	case om == 0 && nm == 0 && newParts[1] > oldParts[1]:
 		return BumpPre10Minor
 	case nm > om:
 		return BumpMajor
@@ -74,6 +80,35 @@ func ClassifyVersionBump(oldV, newV string) VersionBumpKind {
 		// Includes new Homebrew revisions with the same numeric version.
 		return BumpPatch
 	}
+}
+
+// parseBumpParts is parseVersionParts that also reads a bare integer as N.0.
+// CompareNumericVersion keeps requiring a dot: it matches on-disk app versions,
+// where a lone number is often a build counter.
+func parseBumpParts(v string) ([]int, bool) {
+	if parts, ok := parseVersionParts(v); ok {
+		return parts, true
+	}
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	if i := strings.IndexAny(v, ",-+ "); i >= 0 {
+		v = v[:i]
+	}
+	if v == "" || leadingDigits(v) != v {
+		return nil, false
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return nil, false
+	}
+	return []int{n, 0}, true
+}
+
+// VersionNeedsReview reports that either version cannot be read, so the size of
+// the change is unknown. Such updates are never applied without an always-auto rule.
+func VersionNeedsReview(oldV, newV string) bool {
+	_, ok1 := parseBumpParts(oldV)
+	_, ok2 := parseBumpParts(newV)
+	return !ok1 || !ok2
 }
 
 func isCalVerMajor(n int) bool {
@@ -166,6 +201,72 @@ func compareVersionParts(pa, pb []int) int {
 	return 0
 }
 
+// prereleaseMarker matches "rc", "beta" and similar words standing on their own.
+// "ea" needs a separator before it, since "5ea" is common in build hashes.
+var prereleaseMarker = regexp.MustCompile(`(?i)(?:(?:^|[\d._+ -])(?:rc|alpha|beta|preview|pre|nightly|snapshot|dev)|[._+ -]ea)(?:$|[\d._+ -])`)
+
+// IsPrerelease reports whether a version is marked as not final. Anything after
+// a "," is a build identifier and is ignored.
+func IsPrerelease(v string) bool {
+	v, _, _ = strings.Cut(strings.TrimSpace(v), ",")
+	return prereleaseMarker.MatchString(v)
+}
+
+// numberedPrerelease splits "2.0.0-beta3" into "2.0.0-beta" and "3".
+var numberedPrerelease = regexp.MustCompile(`(?i)^(.*(?:^|[\d._+ -])(?:rc|alpha|beta|preview|pre|ea|nightly|snapshot|dev)[._ -]?)(\d+)$`)
+
+// laterPrerelease reports whether have is a higher number than want in the same
+// pre-release series. Anything else is left unordered.
+func laterPrerelease(have, want string) bool {
+	want, _, _ = strings.Cut(want, ",")
+	h := numberedPrerelease.FindStringSubmatch(have)
+	w := numberedPrerelease.FindStringSubmatch(want)
+	if h == nil || w == nil || !strings.EqualFold(h[1], w[1]) {
+		return false
+	}
+	hn, herr := strconv.Atoi(h[2])
+	wn, werr := strconv.Atoi(w[2])
+	return herr == nil && werr == nil && hn > wn
+}
+
+// hyphenBuild returns the number in a trailing "-<digits>" build suffix.
+func hyphenBuild(v string) (int, bool) {
+	i := strings.LastIndexByte(v, '-')
+	if i < 0 || v[i+1:] == "" || leadingDigits(v[i+1:]) != v[i+1:] {
+		return 0, false
+	}
+	n, err := strconv.Atoi(v[i+1:])
+	return n, err == nil
+}
+
+// sameReleaseInstalled decides for equal numeric versions whether the installed
+// one is at least the target, using the suffixes the numbers leave out.
+func sameReleaseInstalled(primary, onDiskBuild, targetVer string) bool {
+	if IsPrerelease(targetVer) {
+		// A final release on disk is newer than any of its pre-releases.
+		return !IsPrerelease(primary) || laterPrerelease(primary, targetVer)
+	}
+	if IsPrerelease(primary) {
+		return false
+	}
+	// If target has ",<build>", match against CFBundleVersion when present.
+	if _, build, ok := strings.Cut(targetVer, ","); ok {
+		return onDiskBuild != "" && strings.EqualFold(strings.TrimSpace(onDiskBuild), strings.TrimSpace(build))
+	}
+	if strings.Contains(targetVer, "+") {
+		return false
+	}
+	if want, ok := hyphenBuild(targetVer); ok {
+		if have, ok := hyphenBuild(primary); ok {
+			return have >= want
+		}
+		return strings.TrimSpace(onDiskBuild) == strconv.Itoa(want)
+	}
+	pa, _ := parseVersionParts(primary)
+	pb, _ := parseVersionParts(targetVer)
+	return len(pa) >= len(pb)
+}
+
 // IsOnDiskAtOrNewer reports whether an on-disk app bundle's Info.plist version is already
 // strictly newer than targetVer (preventing silent downgrades on self-updating casks), or
 // equal when targetVer carries no extra build suffix or sub-patch component.
@@ -178,26 +279,15 @@ func IsOnDiskAtOrNewer(onDiskShort, onDiskBuild, targetVer string) bool {
 	if primary == "" {
 		primary = strings.TrimSpace(onDiskBuild)
 	}
-	if cmp, ok := CompareNumericVersion(primary, targetVer); ok {
-		if cmp > 0 {
-			return true
-		}
-		if cmp == 0 {
-			hasBuildSuffix := strings.ContainsAny(targetVer, ",+")
-			pa, _ := parseVersionParts(primary)
-			pb, _ := parseVersionParts(targetVer)
-			if !hasBuildSuffix && len(pa) >= len(pb) {
-				return true
-			}
-			// If target has ",<build>", match against CFBundleVersion when present.
-			if _, tgtBuild, hasComma := strings.Cut(targetVer, ","); hasComma && onDiskBuild != "" {
-				if strings.EqualFold(strings.TrimSpace(onDiskBuild), strings.TrimSpace(tgtBuild)) {
-					return true
-				}
-			}
-		}
+	if strings.EqualFold(primary, targetVer) {
+		_, ok := parseVersionParts(primary)
+		return ok
 	}
-	return false
+	cmp, ok := CompareNumericVersion(primary, targetVer)
+	if !ok || cmp < 0 {
+		return false
+	}
+	return cmp > 0 || sameReleaseInstalled(primary, onDiskBuild, targetVer)
 }
 
 var criticalRuntimeBases = map[string]bool{
@@ -329,13 +419,17 @@ func AssessRisk(in RiskInput) RiskAssessment {
 	case in.Deprecated:
 		return RiskAssessment{Tier: tier, Tags: tags, Reason: "deprecated package (review replacement)", SafeForAuto: false}
 	case kind == "cask" && !in.SafeCask:
-		return RiskAssessment{Tier: maxRisk(tier, RiskMedium), Tags: tags, Reason: "non-pure-app cask (pre-fetched only)", SafeForAuto: false}
+		return RiskAssessment{Tier: maxRisk(tier, RiskMedium), Tags: tags, Reason: "not verified as an app-only cask (pre-fetched only)", SafeForAuto: false}
 	case kind == "cask" && in.RunningApp:
 		return RiskAssessment{Tier: maxRisk(tier, RiskMedium), Tags: tags, Reason: "app is running (staged until closed)", SafeForAuto: false}
 	case downgrade:
 		return RiskAssessment{Tier: maxRisk(tier, RiskMedium), Tags: tags, Reason: fmt.Sprintf("version downgrade (%s -> %s) requires review", in.OldVer, in.NewVer), SafeForAuto: false}
 	case in.PolicyOverride == PolicyAlwaysAuto:
 		return RiskAssessment{Tier: tier, Tags: tags, Reason: "always-auto rule configured", SafeForAuto: true}
+	case IsPrerelease(in.NewVer):
+		return RiskAssessment{Tier: maxRisk(tier, RiskMedium), Tags: tags, Reason: fmt.Sprintf("pre-release version (%s -> %s); review before updating", in.OldVer, in.NewVer), SafeForAuto: false}
+	case VersionNeedsReview(in.OldVer, in.NewVer):
+		return RiskAssessment{Tier: maxRisk(tier, RiskMedium), Tags: tags, Reason: unreadableVersionReason(in.OldVer, in.NewVer), SafeForAuto: false}
 	case bump == BumpMajor && !in.AutoApplyMajor:
 		return RiskAssessment{Tier: RiskHigh, Tags: tags, Reason: fmt.Sprintf("major version bump (%s -> %s)", in.OldVer, in.NewVer), SafeForAuto: false}
 	case crit && in.DependentsCount >= 5 && (bump == BumpMinor || bump == BumpPre10Minor):
@@ -358,10 +452,22 @@ func AssessRisk(in RiskInput) RiskAssessment {
 	}
 }
 
+func unreadableVersionReason(oldV, newV string) string {
+	return fmt.Sprintf("version cannot be read (%s -> %s); review before updating", orUnknown(oldV), orUnknown(newV))
+}
+
+func orUnknown(v string) string {
+	if v = strings.TrimSpace(v); v == "" {
+		return "unknown"
+	}
+	return v
+}
+
 // IsVersionDowngrade reports a decrease in any numeric component, including CalVer.
 func IsVersionDowngrade(oldV, newV string) bool {
-	cmp, ok := CompareNumericVersion(oldV, newV)
-	return ok && cmp > 0
+	pa, ok1 := parseBumpParts(oldV)
+	pb, ok2 := parseBumpParts(newV)
+	return ok1 && ok2 && compareVersionParts(pa, pb) > 0
 }
 
 func maxRisk(a, b RiskTier) RiskTier {

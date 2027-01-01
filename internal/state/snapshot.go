@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,14 +34,36 @@ type MachineSnapshot struct {
 	GoBinaries    []string       `json:"go_binaries,omitempty"`
 	EditorExts    map[string]int `json:"editor_extensions_count,omitempty"`
 	UnmanagedApps []UnmanagedApp `json:"unmanaged_apps,omitempty"`
-	LocalBinaries []string       `json:"local_binaries,omitempty"`
+	// EditorExtList holds "id version" per editor, so a swap is visible in a diff.
+	EditorExtList map[string][]string `json:"editor_extensions,omitempty"`
+	LocalBinaries []string            `json:"local_binaries,omitempty"`
+	// Failed names the sections that could not be read. Their lists are not
+	// evidence that anything was removed.
+	Failed []string `json:"failed_sections,omitempty"`
+	// BrewfileLeftOut names installed packages `brew bundle dump` does not write.
+	BrewfileLeftOut []string `json:"brewfile_left_out,omitempty"`
 }
+
+// Snapshot section names, shared by capture and diff.
+const (
+	sectionFormulae = "Homebrew formulae"
+	sectionCasks    = "Homebrew casks"
+	sectionTaps     = "Homebrew taps"
+	sectionBrewfile = "Brewfile"
+	sectionMAS      = "Mac App Store"
+	sectionCargo    = "Cargo crates"
+	sectionUV       = "uv tools"
+	sectionPipx     = "pipx packages"
+	sectionEditors  = "Editor extensions"
+)
 
 // SnapshotOptions configures optional Homebrew prefix and working-directory
 // overrides for CaptureSnapshot.
 type SnapshotOptions struct {
 	BrewPrefix string
 	NeutralDir string
+	// Untrusted names installed packages from taps Homebrew does not trust.
+	Untrusted []string
 }
 
 // EditorSpec describes a supported VS Code-family editor CLI and its local extension directory.
@@ -133,7 +157,11 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 		Host:          host,
 		MacOS:         macos,
 		EditorExts:    make(map[string]int),
+		EditorExtList: make(map[string][]string),
 		UnmanagedApps: unmanaged,
+	}
+	if brewBin != "" {
+		snap.BrewfileLeftOut = opt.Untrusted
 	}
 
 	neutralDir := resolveSnapshotWorkDir(opt.NeutralDir)
@@ -148,23 +176,25 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 		}
 		return cmd.Output()
 	}
-	runLines := func(name string, args ...string) []string {
-		out, err := runOutput(name, args...)
-		if err != nil {
-			return nil
-		}
-		var lines []string
-		for _, l := range strings.Split(string(out), "\n") {
-			if t := strings.TrimSpace(l); t != "" {
-				lines = append(lines, t)
-			}
-		}
-		sort.Strings(lines)
-		return lines
-	}
-
 	var wg sync.WaitGroup
 	var mu sync.Mutex
+	fail := func(section string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !slices.Contains(snap.Failed, section) {
+			snap.Failed = append(snap.Failed, section)
+		}
+	}
+	// runLines records section as failed when the command does not succeed.
+	runLines := func(section, name string, args ...string) []string {
+		out, err := runOutput(name, args...)
+		if err != nil {
+			fail(section)
+			return nil
+		}
+		return sortedLines(out)
+	}
+
 	runAsync := func(fn func()) {
 		wg.Add(1)
 		go func() {
@@ -175,23 +205,30 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 
 	if brewBin != "" {
 		runAsync(func() {
-			taps := runLines(brewBin, "tap")
+			taps := runLines(sectionTaps, brewBin, "tap")
 			mu.Lock()
 			snap.BrewTaps = taps
 			mu.Unlock()
 		})
 		runAsync(func() {
-			formulae := runLines(brewBin, "list", "--formula", "--versions")
+			formulae := runLines(sectionFormulae, brewBin, "list", "--formula", "--versions")
 			mu.Lock()
 			snap.BrewFormulae = formulae
 			mu.Unlock()
 		})
 		runAsync(func() {
-			casks := runLines(brewBin, "list", "--cask", "--versions")
+			out, listErr := runOutput(brewBin, "list", "--cask", "--versions")
+			var casks []string
+			if listErr == nil {
+				casks = sortedLines(out)
+			}
 			if len(casks) == 0 {
 				// Fallback to direct Caskroom scan when one unavailable tap cask makes `brew list --cask --versions` exit 1!
 				prefix := resolveSnapshotBrewPrefix(brewBin, opt.BrewPrefix)
 				casks = scanCaskroomVersions(filepath.Join(prefix, "Caskroom"))
+				if listErr != nil && len(casks) == 0 {
+					fail(sectionCasks)
+				}
 			}
 			mu.Lock()
 			snap.BrewCasks = casks
@@ -202,10 +239,12 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 			cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
 			if err := os.MkdirAll(store.StateDir, 0o700); err != nil {
+				fail(sectionBrewfile)
 				return
 			}
 			tmpFile, err := os.CreateTemp(store.StateDir, ".Brewfile.tmp-*")
 			if err != nil {
+				fail(sectionBrewfile)
 				return
 			}
 			tmpPath := tmpFile.Name()
@@ -218,16 +257,18 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 				_ = os.Chmod(tmpPath, 0o600)
 				if os.Rename(tmpPath, store.BrewfilePath()) != nil {
 					_ = os.Remove(tmpPath)
+					fail(sectionBrewfile)
 				}
 			} else {
 				_ = os.Remove(tmpPath)
+				fail(sectionBrewfile)
 			}
 		})
 	}
 
 	if masBin, err := lookPathAbs("mas"); err == nil {
 		runAsync(func() {
-			apps := runLines(masBin, "list")
+			apps := runLines(sectionMAS, masBin, "list")
 			mu.Lock()
 			snap.MASApps = apps
 			mu.Unlock()
@@ -236,7 +277,7 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 	if cargoBin, err := lookPathAbs("cargo"); err == nil {
 		runAsync(func() {
 			var crates []string
-			for _, l := range runLines(cargoBin, "install", "--list") {
+			for _, l := range runLines(sectionCargo, cargoBin, "install", "--list") {
 				if strings.HasSuffix(l, ":") {
 					crates = append(crates, strings.TrimSuffix(l, ":"))
 				}
@@ -249,7 +290,7 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 	if uvBin, err := lookPathAbs("uv"); err == nil {
 		runAsync(func() {
 			var tools []string
-			for _, l := range runLines(uvBin, "tool", "list") {
+			for _, l := range runLines(sectionUV, uvBin, "tool", "list") {
 				if !strings.HasPrefix(l, "-") {
 					tools = append(tools, l)
 				}
@@ -261,7 +302,7 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 	}
 	if pipxBin, err := lookPathAbs("pipx"); err == nil {
 		runAsync(func() {
-			pkgs := runLines(pipxBin, "list", "--short")
+			pkgs := runLines(sectionPipx, pipxBin, "list", "--short")
 			mu.Lock()
 			snap.PipxPackages = pkgs
 			mu.Unlock()
@@ -290,13 +331,23 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 			mu.Unlock()
 		})
 	}
+	record := func(bin string, lines []string) {
+		if len(lines) == 0 {
+			return
+		}
+		sort.Strings(lines)
+		mu.Lock()
+		defer mu.Unlock()
+		snap.EditorExts[bin] = len(lines)
+		snap.EditorExtList[bin] = lines
+	}
 	for _, ed := range KnownEditors {
-		if count, ok := readSnapshotEditorExtCount(home, ed.ExtDir); ok {
-			if count > 0 {
-				mu.Lock()
-				snap.EditorExts[ed.Bin] = count
-				mu.Unlock()
+		if entries, ok := readSnapshotEditorExts(home, ed.ExtDir); ok {
+			lines := make([]string, len(entries))
+			for i, e := range entries {
+				lines[i] = strings.TrimSpace(e.ID + " " + e.Version)
 			}
+			record(ed.Bin, lines)
 			continue
 		}
 		edPath, err := lookPathAbs(ed.Bin)
@@ -304,11 +355,12 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 			continue
 		}
 		runAsync(func() {
-			if exts := runLines(edPath, "--list-extensions"); len(exts) > 0 {
-				mu.Lock()
-				snap.EditorExts[ed.Bin] = len(exts)
-				mu.Unlock()
+			lines := runLines(sectionEditors, edPath, "--list-extensions", "--show-versions")
+			for i, l := range lines {
+				id, version, _ := strings.Cut(l, "@")
+				lines[i] = strings.TrimSpace(strings.ToLower(id) + " " + version)
 			}
+			record(ed.Bin, lines)
 		})
 	}
 
@@ -328,6 +380,7 @@ func CaptureSnapshot(ctx context.Context, store *Store, brewBin, nvmDir, host, m
 	}
 
 	wg.Wait()
+	sort.Strings(snap.Failed)
 
 	data, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
@@ -359,6 +412,18 @@ func lookPathAbs(file string) (string, error) {
 		}
 	}
 	return "", exec.ErrNotFound
+}
+
+// sortedLines splits command output into trimmed, non-empty, sorted lines.
+func sortedLines(out []byte) []string {
+	var lines []string
+	for _, l := range strings.Split(string(out), "\n") {
+		if t := strings.TrimSpace(l); t != "" {
+			lines = append(lines, t)
+		}
+	}
+	sort.Strings(lines)
+	return lines
 }
 
 func resolveSnapshotWorkDir(optDir string) string {
@@ -423,15 +488,12 @@ func resolveSnapshotGoBinDir(home, goBin string, runOutput func(string, ...strin
 	return ""
 }
 
-func readSnapshotEditorExtCount(home, extDirRel string) (int, bool) {
+func readSnapshotEditorExts(home, extDirRel string) ([]EditorExtEntry, bool) {
 	if home == "" || extDirRel == "" {
-		return 0, false
+		return nil, false
 	}
 	entries, err := ReadEditorExtensionsJSON(filepath.Join(home, filepath.FromSlash(extDirRel), "extensions.json"))
-	if err != nil {
-		return 0, false
-	}
-	return len(entries), true
+	return entries, err == nil
 }
 
 func scanCaskroomVersions(caskroom string) []string {
@@ -487,7 +549,7 @@ func (s *Store) ListSnapshotFiles() []string {
 			files = append(files, filepath.Join(s.SnapshotsDir(), e.Name()))
 		}
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(files)))
+	sortNewestFirst(files, "generated_at")
 	return files
 }
 
@@ -526,6 +588,8 @@ type SnapshotSectionDiff struct {
 
 // SnapshotDiff captures every install, removal, and version drift between two MachineSnapshots.
 type SnapshotDiff struct {
+	// Skipped names sections that one side could not read.
+	Skipped      []string              `json:"skipped,omitempty"`
 	OlderAt      time.Time             `json:"older_at"`
 	NewerAt      time.Time             `json:"newer_at"`
 	Sections     []SnapshotSectionDiff `json:"sections"`
@@ -544,6 +608,10 @@ func ComputeSnapshotDiff(older, newer *MachineSnapshot) SnapshotDiff {
 	d.NewerAt = newer.GeneratedAt
 
 	addSec := func(sec SnapshotSectionDiff) {
+		if slices.Contains(older.Failed, sec.Category) || slices.Contains(newer.Failed, sec.Category) {
+			d.Skipped = append(d.Skipped, sec.Category)
+			return
+		}
 		if len(sec.Added) == 0 && len(sec.Removed) == 0 && len(sec.Changed) == 0 {
 			return
 		}
@@ -553,16 +621,16 @@ func ComputeSnapshotDiff(older, newer *MachineSnapshot) SnapshotDiff {
 		d.TotalChanged += len(sec.Changed)
 	}
 
-	addSec(diffVersionedLines("Homebrew formulae", older.BrewFormulae, newer.BrewFormulae))
-	addSec(diffVersionedLines("Homebrew casks", older.BrewCasks, newer.BrewCasks))
-	addSec(diffSetLines("Homebrew taps", older.BrewTaps, newer.BrewTaps))
-	addSec(diffSetLines("Mac App Store", older.MASApps, newer.MASApps))
+	addSec(diffVersionedLines(sectionFormulae, older.BrewFormulae, newer.BrewFormulae))
+	addSec(diffVersionedLines(sectionCasks, older.BrewCasks, newer.BrewCasks))
+	addSec(diffSetLines(sectionTaps, older.BrewTaps, newer.BrewTaps))
+	addSec(diffSetLines(sectionMAS, older.MASApps, newer.MASApps))
 	addSec(diffSetLines("Node (nvm) versions", older.NodeVersions, newer.NodeVersions))
 	addSec(diffSetLines("Go binaries", older.GoBinaries, newer.GoBinaries))
-	addSec(diffSetLines("Cargo crates", older.CargoCrates, newer.CargoCrates))
-	addSec(diffSetLines("uv tools", older.UVTools, newer.UVTools))
-	addSec(diffSetLines("pipx packages", older.PipxPackages, newer.PipxPackages))
-	addSec(diffEditorExts("Editor extensions", older.EditorExts, newer.EditorExts))
+	addSec(diffSetLines(sectionCargo, older.CargoCrates, newer.CargoCrates))
+	addSec(diffSetLines(sectionUV, older.UVTools, newer.UVTools))
+	addSec(diffSetLines(sectionPipx, older.PipxPackages, newer.PipxPackages))
+	addSec(diffEditorExts(sectionEditors, older, newer))
 	addSec(diffUnmanagedApps("Unmanaged /Applications", older.UnmanagedApps, newer.UnmanagedApps))
 	addSec(diffSetLines("Local binaries (~/.local/bin)", older.LocalBinaries, newer.LocalBinaries))
 	return d
@@ -594,14 +662,34 @@ func diffKeyValueMap(cat string, om, nm map[string]string) SnapshotSectionDiff {
 	return sec
 }
 
-func diffEditorExts(cat string, oldMap, newMap map[string]int) SnapshotSectionDiff {
-	om := make(map[string]string, len(oldMap))
-	for k, v := range oldMap {
-		om[k] = strconv.Itoa(v)
+// diffEditorExts compares ids and versions when both snapshots list them, and
+// only counts when one comes from a release that stored no list.
+func diffEditorExts(cat string, older, newer *MachineSnapshot) SnapshotSectionDiff {
+	om := make(map[string]string)
+	nm := make(map[string]string)
+	side := func(m map[string]string, snap *MachineSnapshot, editor string, listed bool) {
+		if !listed {
+			if n, ok := snap.EditorExts[editor]; ok {
+				m[editor] = strconv.Itoa(n)
+			}
+			return
+		}
+		for _, line := range snap.EditorExtList[editor] {
+			id, version, _ := strings.Cut(line, " ")
+			m[editor+":"+id] = version
+		}
 	}
-	nm := make(map[string]string, len(newMap))
-	for k, v := range newMap {
-		nm[k] = strconv.Itoa(v)
+	editors := maps.Clone(older.EditorExts)
+	if editors == nil {
+		editors = make(map[string]int)
+	}
+	maps.Copy(editors, newer.EditorExts)
+	for editor := range editors {
+		// An editor missing on one side has an empty list there, not an unknown one.
+		known := func(s *MachineSnapshot) bool { return s.EditorExtList[editor] != nil || s.EditorExts[editor] == 0 }
+		listed := known(older) && known(newer)
+		side(om, older, editor, listed)
+		side(nm, newer, editor, listed)
 	}
 	return diffKeyValueMap(cat, om, nm)
 }

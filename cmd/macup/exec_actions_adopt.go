@@ -82,7 +82,7 @@ func adoptSingleCask(p adoptCaskParams) ui.AdoptOutcome {
 	wantForce := p.forceAll || t.Outdated
 	action := "linking into Homebrew"
 	if wantForce {
-		action = "updating & managing via Homebrew"
+		action = "managing via Homebrew, updating if older"
 	}
 	_, _ = fmt.Fprintf(out, "==> %s (%s) — %s\n", displayName, t.Cask, action)
 
@@ -237,7 +237,7 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 		defer lock.Release()
 		rs, err := store.LoadRules()
 		if err != nil {
-			return errors.New("cannot read existing update rules")
+			return err
 		}
 		if err := edit(rs); err != nil {
 			return err
@@ -256,7 +256,11 @@ func wireAutopilotReportActions(actions *ui.ReportActions, cfg *config.Config, s
 			return nil, nil
 		}
 		ds, _ := store.LoadDaemonState()
-		return store.ListRollbacks(), ds.ActiveQuarantined(time.Now())
+		records := store.ListRollbacks()
+		if brew != nil {
+			records, _ = markUnavailableSnapshots(brew.Prefix, records)
+		}
+		return records, ds.ActiveQuarantined(time.Now())
 	}
 
 	actions.ClearQuarantine = func(key string) error {
@@ -439,7 +443,7 @@ func runTaskAdopt(
 		return out, ui.PhaseCancelled
 	}
 	if len(ba.Failed) > 0 {
-		out.Summary = fmt.Sprintf("Approved %d, %d skipped/failed", len(ba.Adopted), len(ba.Failed))
+		out.Summary = partialSummary("Approved", len(ba.Adopted), ba.Failed)
 		out.Err = fmt.Errorf("%d app(s) could not be adopted", len(ba.Failed))
 		return out, ui.PhaseFailed
 	}
@@ -511,6 +515,20 @@ func runTaskUpgrade(
 		onLine:     pump.PushLine,
 		out:        w,
 	}
+	var noRecord []string
+	params.noRecord = &noRecord
+	defer func() {
+		if len(noRecord) == 0 || base.store == nil {
+			return
+		}
+		out.Notice = providers.NoRollbackWarning(noRecord)
+		pump.PushLine(out.Notice)
+		short := "cannot be rolled back: " + strings.Join(noRecord, ", ")
+		if out.Summary != "" {
+			short = out.Summary + "; " + short
+		}
+		out.Summary = short
+	}()
 
 	if isSingleDeferred {
 		t := req.CachedTargets[0]
@@ -543,6 +561,7 @@ func runTaskUpgrade(
 		if ctx.Err() != nil {
 			res.Err = ctx.Err()
 			out.Err = ctx.Err()
+			out.Summary = "Stopped. " + t.Name + " may be part way through. Run: macup check"
 			return out, ui.PhaseCancelled
 		}
 		out.Err = uerr
@@ -551,29 +570,62 @@ func runTaskUpgrade(
 
 	bc := &ui.BatchCachedExecResult{}
 	out.BatchCached = bc
-	for i, t := range req.CachedTargets {
+	total := len(req.CachedTargets)
+	var chosen, casks []ui.CachedUpgradeTarget
+	var formulae []automate.FormulaTarget
+	for _, t := range req.CachedTargets {
+		if strings.EqualFold(strings.TrimSpace(t.Kind), "formula") {
+			chosen = append(chosen, t)
+			formulae = append(formulae, automate.FormulaTarget{Name: t.Name})
+		} else {
+			casks = append(casks, t)
+		}
+	}
+	failed := func(name string, err error) {
+		bc.Failed = append(bc.Failed, name)
+		pump.PushLine(fmt.Sprintf("Failed %s: %v", name, err))
+	}
+
+	// Formulae go together: upgrading one can upgrade another that was chosen.
+	switch {
+	case len(formulae) == 0:
+	case ctx.Err() != nil:
+		bc.NotStarted = append(bc.NotStarted, targetTokens(chosen)...)
+	default:
+		pump.SetProgress(ui.PhaseFetch, 1, total, chosen[0].Name, "Checking what Homebrew would change")
+		step := 0
+		errs := upgradeManagedFormulae(params, formulae, func(name string) {
+			step++
+			pump.SetProgress(ui.PhaseFetch, step, total, name, "Upgrading "+name)
+		})
+		for _, t := range chosen {
+			switch uerr := errs[t.Name]; {
+			case uerr == nil:
+				bc.Upgraded = append(bc.Upgraded, t)
+			case errors.Is(uerr, errNotStarted):
+				bc.NotStarted = append(bc.NotStarted, t.Name)
+			case ctx.Err() != nil && errors.Is(uerr, ctx.Err()):
+				bc.Unknown = append(bc.Unknown, t.Name)
+			default:
+				failed(t.Name, uerr)
+			}
+		}
+	}
+
+	for i, t := range casks {
 		if ctx.Err() != nil {
+			bc.NotStarted = append(bc.NotStarted, targetTokens(casks[i:])...)
 			break
 		}
-		kind := strings.ToLower(strings.TrimSpace(t.Kind))
-		if kind == "" {
-			kind = "cask"
-		}
-		pump.SetProgress(ui.PhaseFetch, i+1, len(req.CachedTargets), fallbackStr(t.AppName, t.Name), "Upgrading "+t.Name)
-		oldVer, newVer := lookupCachedPkgVersions(base.store, kind, t.Name)
-		var uerr error
-		if kind == "formula" {
-			uerr = upgradeManagedFormula(params, t.Name, oldVer, newVer)
-		} else {
-			uerr = upgradeManagedCask(params, t.Name, t.AppName, oldVer, newVer)
-		}
-		if uerr != nil {
-			if ctx.Err() == nil {
-				bc.Failed = append(bc.Failed, t.Name)
-				pump.PushLine(fmt.Sprintf("Failed %s: %v", t.Name, uerr))
-			}
-		} else {
+		pump.SetProgress(ui.PhaseFetch, len(formulae)+i+1, total, fallbackStr(t.AppName, t.Name), "Upgrading "+t.Name)
+		oldVer, newVer := lookupCachedPkgVersions(base.store, "cask", t.Name)
+		switch uerr := upgradeManagedCask(params, t.Name, t.AppName, oldVer, newVer); {
+		case uerr == nil:
 			bc.Upgraded = append(bc.Upgraded, t)
+		case ctx.Err() != nil:
+			bc.Unknown = append(bc.Unknown, t.Name)
+		default:
+			failed(t.Name, uerr)
 		}
 	}
 	if len(bc.Upgraded) > 0 && base.store != nil {
@@ -583,10 +635,12 @@ func runTaskUpgrade(
 	if ctx.Err() != nil {
 		bc.Err = ctx.Err()
 		out.Err = ctx.Err()
+		out.Summary = stoppedBatchSummary(bc)
+		pump.PushLine(out.Summary)
 		return out, ui.PhaseCancelled
 	}
 	if len(bc.Failed) > 0 {
-		out.Summary = fmt.Sprintf("Applied %d, %d failed", len(bc.Upgraded), len(bc.Failed))
+		out.Summary = partialSummary("Applied", len(bc.Upgraded), bc.Failed)
 		out.Err = fmt.Errorf("%d package(s) failed to upgrade", len(bc.Failed))
 		return out, ui.PhaseFailed
 	}
@@ -730,12 +784,44 @@ func runTaskRollback(
 	if req.RollbackRec.Error != "" {
 		pump.PushLine(state.SanitizeSingleLine(req.RollbackRec.Error))
 	} else if req.RollbackRec.Kind == "formula" {
-		pump.PushLine(fmt.Sprintf("Pinned %s in Homebrew so future upgrades skip the broken version.", name))
+		pump.PushLine(manualPinNote(name, state.SanitizeSingleLine(req.RollbackRec.OldVer)))
 	} else if res.SnoozedCask {
 		pump.PushLine(fmt.Sprintf("Snoozed %s %s so future runs skip the broken version.", name, state.SanitizeSingleLine(req.RollbackRec.NewVer)))
 	}
-	note := fmt.Sprintf("Rolled back %s to %s", name, state.SanitizeSingleLine(req.RollbackRec.OldVer))
-	_ = automate.RecordRollbackPending(base.store, nil, note, time.Now())
+	if err := base.store.MarkRolledBack(req.RollbackRec); err != nil {
+		pump.PushLine("History still lists the update: " + state.SanitizeSingleLine(err.Error()))
+	}
 	out.Summary = fmt.Sprintf("Restored %s to %s", name, state.SanitizeSingleLine(req.RollbackRec.OldVer))
 	return out, ui.PhaseDone
+}
+
+func targetTokens(targets []ui.CachedUpgradeTarget) []string {
+	names := make([]string, 0, len(targets))
+	for _, t := range targets {
+		names = append(names, t.Name)
+	}
+	return names
+}
+
+// partialSummary names what a partly successful batch could not do.
+func partialSummary(verb string, done int, failed []string) string {
+	names := failed
+	more := ""
+	if len(names) > 3 {
+		more = fmt.Sprintf(", +%d more (see the log)", len(names)-3)
+		names = names[:3]
+	}
+	return fmt.Sprintf("%s %d, %d failed: %s%s", verb, done, len(failed), strings.Join(names, ", "), more)
+}
+
+// stoppedBatchSummary says what a stopped batch apply left behind.
+func stoppedBatchSummary(bc *ui.BatchCachedExecResult) string {
+	list := func(names []string) string {
+		if len(names) == 0 {
+			return "none"
+		}
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("Stopped. Upgraded: %s. State unknown: %s. Not started: %s.",
+		list(targetTokens(bc.Upgraded)), list(bc.Unknown), list(bc.NotStarted))
 }

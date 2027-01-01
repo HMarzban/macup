@@ -31,44 +31,6 @@ type ProviderInfo struct {
 	Autonomy       engine.Autonomy
 }
 
-func isStepPolicyDisabled(id string, cfg *config.Config) bool {
-	if cfg == nil {
-		return false
-	}
-	if cfg.IsStepDisabled(id) {
-		return true
-	}
-	switch id {
-	case "rust":
-		return !cfg.UpdateRust
-	case "uv":
-		return !cfg.UpdateUVTools
-	case "pipx":
-		return !cfg.UpdatePipx
-	case "bun":
-		return !cfg.UpdateBun
-	case "go-tools":
-		return !cfg.UpdateGoTools
-	case "shell-plugins":
-		return !cfg.UpdateOMZ
-	case "editor-extensions":
-		return !cfg.UpdateEditorExtensions
-	case "macos-updates":
-		return !cfg.ReportMacOS
-	case "mas":
-		return !cfg.UpdateMAS
-	case "apps-audit":
-		return !cfg.AuditUnmanagedApps
-	case "docker":
-		return cfg.SkipDocker || cfg.IsStepDisabled("orbstack")
-	case "containers":
-		return cfg.SkipDocker || cfg.IsStepDisabled("supabase-containers")
-	case "macports":
-		return !cfg.UpdateMacPorts
-	}
-	return false
-}
-
 // BuildSteps constructs the full DAG of active built-in, auto-discovered, and custom steps.
 // Optional ecosystems only activate when detected on the user's Mac so every machine gets
 // a clean, tailored step list with zero "not installed" clutter.
@@ -96,6 +58,8 @@ func builtinCoreSteps(cfg *config.Config, r runner.Runner, brew *BrewEnv, safeMo
 				return err == nil
 			}),
 		)
+	} else if bin := strings.TrimSpace(cfg.BrewBin); bin != "" {
+		core = append(core, brewUnusableStep(bin))
 	}
 	core = append(core,
 		withDetect(claudeStep(brew), func(_ context.Context, rr runner.Runner, _ *config.Config) bool {
@@ -116,48 +80,30 @@ func builtinCoreSteps(cfg *config.Config, r runner.Runner, brew *BrewEnv, safeMo
 			_, err := os.Stat(filepath.Join(c.NVMDir, "nvm.sh"))
 			return err == nil
 		}),
-		withDetect(rustStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
-			if !c.UpdateRust {
-				return false
-			}
+		withDetect(rustStep(), func(_ context.Context, rr runner.Runner, _ *config.Config) bool {
 			_, err := rr.LookPath("rustup")
 			return err == nil
 		}),
-		withDetect(uvStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
-			if !c.UpdateUVTools {
-				return false
-			}
+		withDetect(uvStep(), func(_ context.Context, rr runner.Runner, _ *config.Config) bool {
 			_, err := rr.LookPath("uv")
 			return err == nil
 		}),
-		withDetect(pipxStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
-			if !c.UpdatePipx {
-				return false
-			}
+		withDetect(pipxStep(), func(_ context.Context, rr runner.Runner, _ *config.Config) bool {
 			_, err := rr.LookPath("pipx")
 			return err == nil
 		}),
-		withDetect(bunStep(brew), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
-			if !c.UpdateBun {
-				return false
-			}
+		withDetect(bunStep(brew), func(_ context.Context, rr runner.Runner, _ *config.Config) bool {
 			_, err := rr.LookPath("bun")
 			return err == nil
 		}),
-		withDetect(goToolsStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
-			if !c.UpdateGoTools {
-				return false
-			}
+		withDetect(goToolsStep(), func(_ context.Context, rr runner.Runner, _ *config.Config) bool {
 			_, ok := resolveUserToolBin(rr, "go", "/usr/local/go/bin/go")
 			return ok
 		}),
 		withDetect(shellPluginsStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
 			return hasAnyShellPluginManager(rr, c)
 		}),
-		withDetect(editorExtensionsStep(), func(_ context.Context, rr runner.Runner, c *config.Config) bool {
-			if !c.UpdateEditorExtensions {
-				return false
-			}
+		withDetect(editorExtensionsStep(), func(_ context.Context, rr runner.Runner, _ *config.Config) bool {
 			return hasAnyKnownEditor(rr)
 		}),
 		macOSStep(cfg, safeMode),
@@ -189,7 +135,7 @@ func BuildStepsForMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 	var catalog []ProviderInfo
 	registerSteps := func(steps []*engine.Step, autoDiscovered bool) {
 		for _, st := range steps {
-			disabled := isStepPolicyDisabled(st.ID, cfg)
+			disabled := cfg.StepOff(st.ID)
 			detected := !disabled && (st.Detect == nil || st.Detect(ctx, r, cfg))
 			catalog = append(catalog, ProviderInfo{
 				ID: st.ID, Name: st.Name, ShortName: st.ShortName,
@@ -218,12 +164,17 @@ func BuildStepsForMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 	seenIDs["final-check"] = true
 
 	// Declarative custom steps from ~/.config/macup/config.toml (fail-closed: AutonomyInteractiveOnly).
+	var knownIDs map[string]bool
+	if len(cfg.CustomSteps) > 0 {
+		knownIDs = knownStepIDs(cfg, catalog, brew)
+	}
 	for _, cs := range cfg.CustomSteps {
 		if cs.ID == "" || cs.UpdateCmd == "" || seenIDs[cs.ID] {
 			continue
 		}
 		seenIDs[cs.ID] = true
 		st := buildCustomStep(cs)
+		checkCustomDeps(st, knownIDs)
 		disabled := cfg.IsStepDisabled(cs.ID)
 		detected := false
 		if !disabled && !safeMode {
@@ -269,12 +220,26 @@ func BuildStepsForMode(ctx context.Context, cfg *config.Config, r runner.Runner,
 			grouped = append(grouped, st)
 		}
 	}
+	var wrapup []*engine.Step
+	for _, st := range active {
+		if st.Lane == state.LaneWrapup {
+			wrapup = append(wrapup, st)
+		}
+	}
 	active = grouped
 
 	// Barrier wrap-up steps: housekeeping waits for all non-wrapup steps, final-check waits for housekeeping.
 	var upIDs []string
 	for _, st := range active {
 		upIDs = append(upIDs, st.ID)
+	}
+
+	// Custom wrap-up steps run after the updates and before housekeeping.
+	updates := slices.Clone(upIDs)
+	for _, st := range wrapup {
+		upIDs = append(upIDs, st.ID)
+		st.DependsOn = append(slices.Clone(st.DependsOn), updates...)
+		active = append(active, st)
 	}
 	registerSteps([]*engine.Step{housekeepingStep(brew, upIDs), finalCheckStep(brew)}, false)
 
@@ -454,6 +419,7 @@ func buildCustomStep(cs config.CustomStep) *engine.Step {
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			workDir, dirOK := resolveCustomDir()
 			if !dirOK {
+				sc.AddFailedPackage(state.FailedPackage{Kind: "other", Name: name, Reason: "working directory not found"})
 				sc.Warn(fmt.Sprintf("%s working directory not found: %s", name, workDir))
 				sc.SetHeadline("invalid dir")
 				return
@@ -474,18 +440,18 @@ func buildCustomStep(cs config.CustomStep) *engine.Step {
 				before = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "/bin/bash", Args: []string{"-c", cs.VersionCmd}, Dir: workDir, Timeout: 10 * time.Second}).Output)
 			}
 			if sc.DryRun {
-				sc.OK(fmt.Sprintf("%s ready (dry-run%s)", name, func() string {
-					if before != "" {
-						return ", on " + before
-					}
-					return ""
-				}()))
-				sc.SetHeadline(fallbackStr(before, "ready") + " (dry-run)")
+				// The update command did not run, so the check knows nothing.
+				sc.NotChecked()
+				if before != "" {
+					sc.SetHeadline(before + " (dry-run)")
+				}
 				return
 			}
 			res := sc.RunCmd(ctx, runner.CmdSpec{Name: "/bin/bash", Args: []string{"-c", cs.UpdateCmd}, Dir: workDir, Timeout: timeout})
 			if res.ExitCode != 0 {
-				sc.Warn(fmt.Sprintf("%s failed: %s", name, firstErrorLine(res.Output, res.ExitCode)))
+				reason := firstErrorLine(res.Output, res.ExitCode)
+				sc.AddFailedPackage(state.FailedPackage{Kind: "other", Name: name, Reason: reason})
+				sc.Warn(fmt.Sprintf("%s failed: %s", name, reason))
 				if cs.FixHint != "" {
 					sc.AddFix(cs.FixHint)
 				} else {

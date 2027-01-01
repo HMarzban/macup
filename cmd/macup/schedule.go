@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,13 +13,15 @@ import (
 
 	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
+	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
 )
 
 // cmdSchedule manages the macOS LaunchAgent (`dev.macup.agent`).
-func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, execRunner *runner.ExecRunner, fl cliFlags) int {
+func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, execRunner runner.Runner, fl cliFlags) int {
+	execRunner = realRunner(execRunner)
 	sub := "status"
 	sc := cfg.Schedule
 	modeSet, everySet, atSet := false, false, false
@@ -83,20 +86,20 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 
 	switch sub {
 	case "install":
-		// Persist requested schedule flags into ~/.config/macup/config.toml so daemon/status stay in sync!
-		if modeSet || everySet || atSet || sc.Mode != cfg.Schedule.Mode {
-			if err := persistScheduleConfig(cfg.ConfigPath, sc); err != nil {
-				fmt.Fprintf(os.Stderr, "macup schedule install: save config: %v\n", err)
-				return 1
-			}
-			cfg.Schedule = sc
-		}
 		exePath, _ := os.Executable()
 		stableBin := automate.ResolveStableBinaryPath(exePath)
 		extraEnv, envWarns := automate.CaptureLaunchdEnv(os.Environ())
 		if err := automate.InstallAgent(ctx, execRunner, stableBin, cfg.LogDir, extraEnv); err != nil {
 			fmt.Fprintf(os.Stderr, "macup schedule install: %v\n", err)
 			return 1
+		}
+		// Saved only now, so a failed install leaves the old schedule in force.
+		if modeSet || everySet || atSet || sc.Mode != cfg.Schedule.Mode {
+			if err := persistScheduleConfig(cfg.ConfigPath, sc); err != nil {
+				fmt.Fprintf(os.Stderr, "macup schedule install: save config: %v\n", err)
+				return 1
+			}
+			cfg.Schedule = sc
 		}
 		cadence := automate.FormatScheduleCadence(sc)
 		lines := []string{
@@ -123,7 +126,7 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 		return 0
 
 	case "pause":
-		if err := automate.PauseAgent(ctx, execRunner); err != nil {
+		if err := stopAgent(ctx, cfg, store, execRunner, automate.PauseAgent); err != nil {
 			fmt.Fprintf(os.Stderr, "macup schedule pause: %v\n", err)
 			return 1
 		}
@@ -139,29 +142,34 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 		return 0
 
 	case "uninstall":
-		if err := automate.UninstallAgent(ctx, execRunner); err != nil {
+		if err := stopAgent(ctx, cfg, store, execRunner, automate.UninstallAgent); err != nil {
 			fmt.Fprintf(os.Stderr, "macup schedule uninstall: %v\n", err)
 			return 1
 		}
 		fmt.Printf("%s Removed LaunchAgent %s.\n", okMark, automate.AgentLabel)
+		printLeftoverPins(cfg, store, execRunner)
 		return 0
 
 	case "run-now":
-		if err := automate.KickstartAgent(ctx, execRunner); err != nil {
-			fmt.Fprintf(os.Stderr, "macup schedule run-now: %v (tip: run 'macup daemon --force' directly)\n", err)
+		msg, err := runAgentNow(ctx, cfg, store, execRunner)
+		if err != nil {
+			tip := ""
+			if cfg.Team.EffectiveMode(cfg.Schedule.Mode) != "off" {
+				tip = " (tip: run 'macup daemon --force' directly)"
+			}
+			fmt.Fprintf(os.Stderr, "macup schedule run-now: %v%s\n", err, tip)
 			return 1
 		}
-		fmt.Printf("%s Triggered LaunchAgent %s in background.\n", okMark, automate.AgentLabel)
+		fmt.Printf("%s %s (LaunchAgent %s).\n", okMark, msg, automate.AgentLabel)
 		return 0
 
 	default:
-		var r runner.Runner
-		if execRunner != nil {
-			r = execRunner
-		}
-		info := automate.InspectAgent(ctx, r, cfg.LogDir, cfg.Schedule)
-		guard := automate.EvaluateGuards(ctx, r, cfg.Schedule)
+		info := automate.InspectAgent(ctx, execRunner, cfg.LogDir, cfg.Schedule)
+		guard := automate.EvaluateGuards(ctx, execRunner, cfg.Schedule)
 		pending, _ := store.LoadPending()
+		if pending != nil {
+			pending.Mode = cfg.Team.EffectiveMode(cfg.Schedule.Mode)
+		}
 		ds, _ := store.LoadDaemonState()
 		nextRun := automate.NextScheduledRun(time.Now(), cfg.Schedule, ds)
 		if fl.jsonOut {
@@ -193,8 +201,12 @@ func cmdSchedule(ctx context.Context, cfg *config.Config, store *state.Store, ex
 			theme.Dim.Render("Plist     ") + theme.Dim.Render(state.ShortPath(info.PlistPath)),
 			theme.Dim.Render("Log       ") + theme.Dim.Render(state.ShortPath(info.LogPath)),
 		}
-		if info.StalePath {
-			lines = append(lines, theme.YellowB.Render("Warning   ")+ui.SanitizeText("Plist points inside Homebrew Cellar — run 'macup schedule install' to refresh", ascii))
+		if info.BinaryWarning != "" {
+			what, path, _ := strings.Cut(info.BinaryWarning, ": ")
+			lines = append(lines,
+				theme.YellowB.Render("Warning   ")+ui.SanitizeText(what, ascii),
+				theme.Dim.Render("          "+ui.SanitizeText(path, ascii)),
+				theme.Dim.Render("Fix       ")+theme.Cyan.Render("macup schedule install"))
 		}
 		if !nextRun.IsZero() && info.Loaded && !info.Paused {
 			lines = append(lines, theme.Dim.Render("Next run  ")+nextRun.Format("15:04"))
@@ -238,39 +250,117 @@ func persistScheduleConfig(cfgPath string, sc config.ScheduleConfig) error {
 	return config.SetTOMLSectionInt(cfgPath, "schedule", "minute", sc.Minute)
 }
 
-// applyScheduleMode atomically updates [schedule].mode in config.toml and synchronizes LaunchAgent state.
-func applyScheduleMode(ctx context.Context, cfg *config.Config, r *runner.ExecRunner, mode string) error {
+// applyScheduleMode updates [schedule].mode in config.toml and the LaunchAgent.
+// An agent that cannot be enabled leaves the mode as it was.
+func applyScheduleMode(ctx context.Context, cfg *config.Config, r runner.Runner, mode string) error {
 	if err := cfg.Team.CheckMode(mode); err != nil {
 		return err
 	}
 	norm := config.NormalizeScheduleMode(mode)
-	if err := config.SetTOMLSectionString(cfg.ConfigPath, "schedule", "mode", norm); err != nil {
-		return err
-	}
-	cfg.Schedule.Mode = norm
-
-	if r == nil {
+	save := func(mode string) error {
+		if err := config.SetTOMLSectionString(cfg.ConfigPath, "schedule", "mode", mode); err != nil {
+			return err
+		}
+		cfg.Schedule.Mode = mode
 		return nil
+	}
+	r = realRunner(r)
+	if r == nil {
+		return save(norm)
 	}
 	info := automate.InspectAgent(ctx, r, cfg.LogDir, cfg.Schedule)
-	if norm == "off" {
-		if info.Installed && !info.Paused {
-			return automate.PauseAgent(ctx, r)
-		}
-		return nil
-	}
-	if !info.Installed || info.StalePath {
+	// A reinstall rewrites the captured environment, so only a broken agent gets one.
+	if norm != "off" && (!info.Installed || automate.AgentBinaryWarning() != "") {
 		exePath, _ := os.Executable()
 		extraEnv, envWarns := automate.CaptureLaunchdEnv(os.Environ())
 		for _, wMsg := range envWarns {
 			fmt.Fprintf(os.Stderr, "macup schedule warning: %s\n", runner.RedactSecrets(wMsg))
 		}
-		return automate.InstallAgent(ctx, r, automate.ResolveStableBinaryPath(exePath), cfg.LogDir, extraEnv)
+		if err := automate.InstallAgent(ctx, r, automate.ResolveStableBinaryPath(exePath), cfg.LogDir, extraEnv); err != nil {
+			return err
+		}
+		return save(norm)
+	}
+	prev := cfg.Schedule.Mode
+	if err := save(norm); err != nil {
+		return err
+	}
+	if norm == "off" {
+		if info.Installed && !info.Paused {
+			store := state.NewStore(cfg.StateDir, cfg.LogDir, cfg.RunsKeep, cfg.LogsKeep)
+			return stopAgent(ctx, cfg, store, r, automate.PauseAgent)
+		}
+		return nil
 	}
 	if info.Paused || !info.Loaded {
-		return automate.ResumeAgent(ctx, r)
+		if err := automate.ResumeAgent(ctx, r); err != nil {
+			return errors.Join(err, save(prev))
+		}
 	}
 	return nil
+}
+
+// printLeftoverPins names the formulae Homebrew still holds. A rollback pins
+// what it restores, and that pin stays after macup is removed.
+func printLeftoverPins(cfg *config.Config, store *state.Store, r runner.Runner) {
+	if r == nil {
+		return
+	}
+	brew, _, err := providers.FindBrew(cfg, r)
+	if err != nil {
+		return
+	}
+	ours, others := automate.PinsMacupMade(store, brew.Prefix)
+	if len(ours) > 0 {
+		fmt.Printf("Homebrew still holds what macup pinned. Release with: brew unpin %s\n", strings.Join(ours, " "))
+	}
+	if len(others) > 0 {
+		fmt.Printf("Also pinned, possibly by you: %s (release only if you did not mean to hold them)\n", strings.Join(others, ", "))
+	}
+}
+
+// realRunner turns a nil *ExecRunner back into a nil Runner.
+func realRunner(r runner.Runner) runner.Runner {
+	if er, ok := r.(*runner.ExecRunner); ok && er == nil {
+		return nil
+	}
+	return r
+}
+
+// runAgentNow starts the background agent and asks it for a scan. Without the
+// request it would exit quietly whenever no scan is due. Guards still apply.
+func runAgentNow(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner) (string, error) {
+	if cfg.Team.EffectiveMode(cfg.Schedule.Mode) == "off" {
+		return "", errors.New("Autopilot is off, so nothing was triggered (turn it on with: macup autopilot prefetch)")
+	}
+	if err := store.UpdateDaemonState(func(ds *state.DaemonState) {
+		ds.ScanRequestedAt = time.Now()
+		ds.ResetBackoff()
+	}); err != nil {
+		return "", fmt.Errorf("cannot save the request: %w", err)
+	}
+	err := automate.KickstartAgent(ctx, r)
+	// launchd holds back a restart soon after a pass, and the call times out.
+	if errors.Is(err, automate.ErrLaunchctlTimeout) || errors.Is(err, context.DeadlineExceeded) {
+		return "Request saved; the background agent starts the pass shortly", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return triggeredMessage(cfg), nil
+}
+
+// stopAgent unloads the agent, which also kills a pass that is running. It holds
+// the run lock so a tick cannot start meanwhile, and refuses while the agent is
+// in the middle of one.
+func stopAgent(ctx context.Context, cfg *config.Config, store *state.Store, r runner.Runner, stop func(context.Context, runner.Runner) error) error {
+	lock, err := store.AcquireLock()
+	if err == nil {
+		defer lock.Release()
+	} else if r != nil && automate.InspectAgent(ctx, r, cfg.LogDir).PID > 0 {
+		return fmt.Errorf("the background agent is in the middle of a run; try again when it finishes (%v)", err)
+	}
+	return stop(ctx, r)
 }
 
 // buildAutopilotSnapshot assembles the decoupled pure-data UI snapshot for `macup autopilot` & Report [P].
@@ -301,7 +391,9 @@ func buildAutopilotSnapshot(ctx context.Context, cfg *config.Config, store *stat
 	var staged []state.StagedCask
 	if ds != nil {
 		for _, sc := range ds.StagedCasks {
-			staged = append(staged, sc)
+			if !goneSince(pending, "cask", sc.Token, sc.StagedAt) {
+				staged = append(staged, sc)
+			}
 		}
 		sort.Slice(staged, func(i, j int) bool { return staged[i].Token < staged[j].Token })
 	}
@@ -324,6 +416,9 @@ func buildAutopilotSnapshot(ctx context.Context, cfg *config.Config, store *stat
 	mode := config.NormalizeScheduleMode(cfg.Schedule.Mode)
 	if !info.Installed && mode == "" {
 		mode = "off"
+	}
+	if pending != nil {
+		pending.Mode = mode
 	}
 	guardReason := guard.Reason
 	if guardReason == "" && !guard.ApplyAllowed {
@@ -351,53 +446,6 @@ func buildAutopilotSnapshot(ctx context.Context, cfg *config.Config, store *stat
 		QuietHours:   cfg.Schedule.QuietStart + "-" + cfg.Schedule.QuietEnd,
 		PlistPath:    info.PlistPath,
 		LogPath:      info.LogPath,
-	}
-}
-
-func runPreHooks(ctx context.Context, cfg *config.Config, r runner.Runner, host string) {
-	if strings.TrimSpace(cfg.Hooks.PreRun) == "" {
-		return
-	}
-	if err := runner.RunShellHook(ctx, r, cfg.Hooks.PreRun, runner.HookPayload{
-		Event:   "pre_run",
-		Version: config.Version,
-		Host:    host,
-	}); err != nil {
-		fmt.Fprintf(os.Stderr, "macup: pre_run hook warning: %s\n", runner.RedactSecrets(err.Error()))
-	}
-}
-
-func runPostHooks(ctx context.Context, cfg *config.Config, r runner.Runner, rec *state.RunRecord) {
-	if rec == nil {
-		return
-	}
-	payload := runner.HookPayload{
-		Event:       "post_run",
-		Version:     rec.Version,
-		Host:        rec.Host,
-		Result:      rec.Result,
-		DurationSec: rec.DurationSec,
-		Changes:     rec.TotalChanges,
-		Warnings:    rec.Warnings,
-		Failures:    rec.Failures,
-		LogPath:     rec.LogPath,
-	}
-	if strings.TrimSpace(cfg.Hooks.PostRun) != "" {
-		if err := runner.RunShellHook(ctx, r, cfg.Hooks.PostRun, payload); err != nil {
-			fmt.Fprintf(os.Stderr, "macup: post_run hook warning: %s\n", runner.RedactSecrets(err.Error()))
-		}
-	}
-	if len(rec.Failures) > 0 && strings.TrimSpace(cfg.Hooks.OnFailure) != "" {
-		failPayload := payload
-		failPayload.Event = "on_failure"
-		if err := runner.RunShellHook(ctx, r, cfg.Hooks.OnFailure, failPayload); err != nil {
-			fmt.Fprintf(os.Stderr, "macup: on_failure hook warning: %s\n", runner.RedactSecrets(err.Error()))
-		}
-	}
-	if strings.TrimSpace(cfg.Hooks.WebhookURL) != "" {
-		if err := runner.SendWebhookWithFormat(ctx, cfg.Hooks.WebhookURL, cfg.Hooks.WebhookFormat, payload); err != nil {
-			fmt.Fprintf(os.Stderr, "macup: webhook warning: %s\n", runner.RedactSecrets(err.Error()))
-		}
 	}
 }
 

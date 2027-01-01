@@ -4,13 +4,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/HMarzban/macup/internal/state"
 	"github.com/HMarzban/macup/internal/ui"
 )
 
-const completionDeepLinks = "macup://plan macup://check macup://attention macup://report macup://rollback macup://autopilot macup://doctor macup://settings macup://run macup://status macup://changes macup://steps macup://logs macup://apps macup://history"
+const completionDeepLinks = "macup://plan macup://check macup://attention macup://report macup://rollback macup://autopilot macup://doctor macup://settings macup://status macup://changes macup://steps macup://logs macup://apps macup://history"
 
 const zshCompletionScript = `#compdef macup
 # Native Zsh completion for macup v6.0+
@@ -29,13 +30,20 @@ _macup_steps() {
 
 _macup_only_steps() {
   local -aU ids
-  local line id
-  ids=(brew python node go jvm ruby rust k8s editors shell docker apps macos clean)
-  while IFS= read -r line; do
-    id="${${=line}[2]}"
-    [[ -n "$id" && "$id" != -* ]] && ids+=("$id")
-  done < <(macup --list --plain 2>/dev/null)
-  _values -s , "step" -- "${ids[@]}"
+  local id
+  while IFS= read -r id; do
+    [[ -n "$id" && "$id" != -* ]] && ids+=("${id//:/\\:}")
+  done < <(macup list --complete 2>/dev/null)
+  (( $#ids )) && _values -s , "step" "${ids[@]}"
+}
+
+_macup_rollback_packages() {
+  local -a names
+  local name
+  while IFS= read -r name; do
+    [[ -n "$name" && "$name" != -* ]] && names+=("$name")
+  done < <(macup rollback --complete 2>/dev/null)
+  compadd -a names
 }
 
 _macup_adoptable_casks() {
@@ -88,13 +96,6 @@ _macup() {
     '--only[Run only matching steps]:steps:_macup_only_steps' \
     '--list[List active steps and exit]' \
     '--last[Open/print Nth newest run]::run number:' \
-    '--since[Time window for macup diff (e.g. 7d, 2w, 24h)]:duration:(24h 3d 7d 14d 30d)' \
-    '--deep[Deep hygiene audit: deprecated brew, Rosetta apps & Go tools, Intel Brew, orphaned leaves]' \
-    '--prompt[Compact prompt badge for shell prompt (macup status --prompt)]' \
-    '--greeting[Single-line login greeting (macup status --greeting)]' \
-    '--explain[Explain Autopilot risk tiers & policy verdicts without executing]' \
-    '--prune[Prune expired rollback snapshots]' \
-    '--unquarantine[Clear 3-strike quarantine for a package]:package:' \
     '--full[Static full Bento report]' \
     '--md[Output GitHub-flavored Markdown]' \
     '--json[Output structured JSON]' \
@@ -106,12 +107,8 @@ _macup() {
     '--plain[Pure 7-bit ASCII, no color, no TUI]' \
     '--icons[Icon tier override]:mode:(auto nerd unicode ascii)' \
     '--serial[Disable DAG parallelism]' \
-    '--enable[Enable Touch ID in /etc/pam.d/sudo_local]' \
-    '--disable[Disable Touch ID in /etc/pam.d/sudo_local]' \
-    '--all[Adopt all adoptable unmanaged apps]' \
     '--force[Force upgrade, bypass offline pre-flight, or bypass daemon guards]' \
     '--include-snoozed[Bypass active rules.json snoozes for this run]' \
-    '--exit-code[For check or fleet: exit 10 for pending updates or policy review, 0 if clean]' \
     '--version[Print version and exit]' \
     '(-h --help)'{-h,--help}'[Show help]' \
     '1:command:->cmd' \
@@ -124,6 +121,10 @@ _macup() {
     args)
       case "$words[1]" in
         icons)
+          if (( CURRENT > 2 )); then
+            _arguments '--mode[Icon tier]:mode:(auto nerd unicode ascii)' '--json[JSON]' '--plain[ASCII]'
+            return
+          fi
           local -a sub
           sub=(
             'status:Show detected terminal, effective icon tier, and installed Nerd Fonts'
@@ -133,6 +134,16 @@ _macup() {
           _describe -t icons-sub 'icons action' sub
           ;;
         settings)
+          if (( CURRENT > 2 )); then
+            case "$words[2]" in
+              theme) _values 'theme' cyberwarm midnight tokyo gruvbox catppuccin mono ;;
+              brand) _values 'brand' sparkle bolt rocket fire apple terminal ;;
+              icons) _values 'icons' auto nerd unicode ascii ;;
+              density) _values 'density' compact comfortable spacious ;;
+              width) _values 'width' 0 80 100 120 ;;
+            esac
+            return
+          fi
           local -a sub
           sub=(
             'theme:List or set background-adaptive color theme'
@@ -155,7 +166,8 @@ _macup() {
             'uninstall:Remove LaunchAgent plist and stop background runs'
             'run-now:Trigger an immediate background pass via launchctl'
           )
-          _describe -t sched-sub 'schedule action' sub
+          _arguments '--mode[Schedule mode]:mode:(off prefetch smart-apply)' '--every[Scan every N hours]:interval:(4h 6h 12h)' \
+            '--at[Daily time, 24h HH:MM]:time:' '--json[JSON]' '--plain[ASCII]' '1:schedule action:{_describe -t sched-sub "schedule action" sub}'
           ;;
         autopilot)
           local -a sub
@@ -179,8 +191,10 @@ _macup() {
             '--unquarantine[Clear 3-strike quarantine for a package]:package:' \
             '--force[Allow cask rollback even if app is running]' \
             '--no-pin[Do not pin restored formula after rollback]' \
+            '(-y --yes)'{-y,--yes}'[With --last, restore without asking]' \
             '(-n --dry-run)'{-n,--dry-run}'[Preview offline rollback without mutating]' \
-            '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
+            '--json[JSON]' '--md[Markdown]' '--plain[ASCII]' \
+            '1:package:_macup_rollback_packages'
           ;;
         init)
           _arguments '--quick[Create only the starter config]' '--dry-run[Preview without writes]' '--json[JSON]' '--plain[ASCII]'
@@ -280,7 +294,7 @@ _macup() {
           _arguments '1::deeplink:(` + completionDeepLinks + `)'
           ;;
         check)
-          _arguments '--exit-code[Exit 10 if updates pending, 0 if clean]' '--include-snoozed[Bypass active snoozes]' '--force[Bypass offline pre-flight check]' '--only[Steps or groups]:steps:_macup_only_steps' '--stay[Keep interactive report open]' '--no-stay[Auto-exit to static Bento card]' '--serial[Disable DAG parallelism]' '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
+          _arguments '--exit-code[For check or fleet: exit 10 for pending updates or policy review, 0 if clean]' '--include-snoozed[Bypass active snoozes]' '--force[Bypass offline pre-flight check]' '--only[Steps or groups]:steps:_macup_only_steps' '--stay[Keep interactive report open]' '--no-stay[Auto-exit to static Bento card]' '--serial[Disable DAG parallelism]' '--json[JSON]' '--md[Markdown]' '--plain[ASCII]'
           ;;
         pin|unpin)
           _arguments '--list[Show all pinned/ignored items & active snoozes]' '--app[Unmanaged app name]:app:' '--go[Go tool binary]:tool:' '--mas[Mac App Store numeric ID]:id:' '--json[JSON]' '--plain[ASCII]'
@@ -297,7 +311,11 @@ else
 fi
 `
 
-const bashCompletionScript = `# Native Bash completion for macup v6.0+
+// bashRunFlags are the flags a bare macup accepts, taken from the list the
+// parser checks. The last five show something else instead of starting a run.
+var bashRunFlags = strings.Join(slices.Concat(runFlags, []string{"--list", "--last", "--version", "-h", "--help"}), " ")
+
+var bashCompletionScript = `# Native Bash completion for macup v6.0+
 # Generated via: macup completion bash
 
 _macup_complete() {
@@ -308,27 +326,32 @@ _macup_complete() {
   cmd="${COMP_WORDS[1]}"
 
   local commands="run init plan menubar fleet settings icons report status autopilot rollback schedule daemon check audit adopt pin unpin diff doctor snapshot providers history last list config touchid notify open completion"
-  local global_flags="-n --dry-run -i --interactive --only --list --last --since --tab --test --icons --deep --prompt --greeting --explain --prune --unquarantine --include-snoozed --exit-code --full --md --json --compact --full-card --stay --no-stay -v --verbose --plain --serial --enable --disable --all --force --version -h --help"
+  local run_flags="` + bashRunFlags + `"
 
   if [[ $COMP_CWORD -eq 1 ]]; then
     if [[ "$cur" == -* ]]; then
-      COMPREPLY=( $(compgen -W "$global_flags" -- "$cur") )
+      COMPREPLY=( $(compgen -W "$run_flags" -- "$cur") )
     else
       COMPREPLY=( $(compgen -W "$commands" -- "$cur") )
     fi
     return 0
   fi
 
+  # Flags may come before the command.
+  if [[ "$cmd" == -* ]]; then
+    local word
+    for word in "${COMP_WORDS[@]:2:COMP_CWORD-2}"; do
+      [[ " $commands " == *" $word "* ]] && cmd="$word" && break
+    done
+  fi
+
   case "$prev" in
     --only)
       local item
       COMPREPLY=()
-      for item in brew python node go jvm ruby rust k8s editors shell docker apps macos clean; do
-        [[ "$item" == "$cur"* ]] && COMPREPLY+=("$item")
-      done
       while IFS= read -r item; do
-        [[ -n "$item" && "$item" == "$cur"* && " ${COMPREPLY[*]} " != *" $item "* ]] && COMPREPLY+=("$item")
-      done < <(macup --list --plain 2>/dev/null | awk '{print $2}')
+        [[ -n "$item" && "$item" == "$cur"* ]] && COMPREPLY+=("$item")
+      done < <(macup list --complete 2>/dev/null)
       return 0
       ;;
     --since)
@@ -354,17 +377,34 @@ _macup_complete() {
   esac
 
   case "$cmd" in
+    run|-*)
+      COMPREPLY=( $(compgen -W "$run_flags" -- "$cur") )
+      ;;
     icons)
       COMPREPLY=( $(compgen -W "status preview setup --mode --json --md --plain --icons" -- "$cur") )
       ;;
     settings)
-      COMPREPLY=( $(compgen -W "theme brand icons density width font show --json --plain" -- "$cur") )
+      case "$prev" in
+        theme) COMPREPLY=( $(compgen -W "cyberwarm midnight tokyo gruvbox catppuccin mono" -- "$cur") ) ;;
+        brand) COMPREPLY=( $(compgen -W "sparkle bolt rocket fire apple terminal" -- "$cur") ) ;;
+        icons) COMPREPLY=( $(compgen -W "auto nerd unicode ascii" -- "$cur") ) ;;
+        density) COMPREPLY=( $(compgen -W "compact comfortable spacious" -- "$cur") ) ;;
+        width) COMPREPLY=( $(compgen -W "0 80 100 120" -- "$cur") ) ;;
+        *) COMPREPLY=( $(compgen -W "theme brand icons density width font show --json --plain" -- "$cur") ) ;;
+      esac
       ;;
     autopilot)
       COMPREPLY=( $(compgen -W "off prefetch smart-apply pause resume run-now status --explain --json --plain" -- "$cur") )
       ;;
     rollback)
-      COMPREPLY=( $(compgen -W "--list --last --prune --unquarantine --force --no-pin --dry-run --json --md --plain" -- "$cur") )
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--list --last --prune --unquarantine --force --no-pin --yes --dry-run --json --md --plain" -- "$cur") )
+      else
+        local item
+        while IFS= read -r item; do
+          [[ -n "$item" && "$item" == "$cur"* ]] && COMPREPLY+=("$item")
+        done < <(macup rollback --complete 2>/dev/null)
+      fi
       ;;
     schedule)
       COMPREPLY=( $(compgen -W "status install pause resume uninstall run-now --mode --every --at --json --plain" -- "$cur") )
@@ -422,7 +462,14 @@ _macup_complete() {
       COMPREPLY=( $(compgen -W "status setup test --test --json --plain" -- "$cur") )
       ;;
     open)
-      COMPREPLY=( $(compgen -W "` + completionDeepLinks + `" -- "$cur") )
+      # Bash splits words at ':', so match the whole word and trim what is typed.
+      local word="${COMP_LINE:0:COMP_POINT}"
+      word="${word##* }"
+      COMPREPLY=( $(compgen -W "` + completionDeepLinks + `" -- "$word") )
+      if [[ "$word" == *:* && "$COMP_WORDBREAKS" == *:* ]]; then
+        local trim="${word%"${word##*:}"}"
+        COMPREPLY=( "${COMPREPLY[@]#"$trim"}" )
+      fi
       ;;
     report|last)
       COMPREPLY=( $(compgen -W "--tab --full --compact --full-card --no-stay --md --json --plain" -- "$cur") )
@@ -438,8 +485,14 @@ _macup_complete() {
         done < <(macup adopt --complete 2>/dev/null | cut -s -f1)
       fi
       ;;
+    diff)
+      COMPREPLY=( $(compgen -W "--since --json --md --plain" -- "$cur") )
+      ;;
+    history|list)
+      COMPREPLY=( $(compgen -W "--json --md --plain" -- "$cur") )
+      ;;
     *)
-      COMPREPLY=( $(compgen -W "$global_flags" -- "$cur") )
+      COMPREPLY=( $(compgen -W "--help" -- "$cur") )
       ;;
   esac
 }
@@ -487,10 +540,20 @@ complete -c macup -n "__fish_use_subcommand" -a "open" -d "Open a macup:// deepl
 complete -c macup -n "__fish_use_subcommand" -a "completion" -d "Generate or install shell completions"
 
 # Subcommand arguments
-complete -c macup -n "__fish_seen_subcommand_from icons" -a "status preview setup"
-complete -c macup -n "__fish_seen_subcommand_from settings" -a "theme brand icons density width font show"
+complete -c macup -n "__fish_seen_subcommand_from icons; and not __fish_seen_subcommand_from settings" -a "status preview setup"
+complete -c macup -n "__fish_seen_subcommand_from icons; and not __fish_seen_subcommand_from settings" -l mode -d "Icon tier" -xa "auto nerd unicode ascii"
+complete -c macup -n "__fish_seen_subcommand_from settings; and not __fish_seen_subcommand_from theme brand icons density width font show" -a "theme brand icons density width font show"
+complete -c macup -n "__fish_seen_subcommand_from settings; and __fish_seen_subcommand_from theme" -a "cyberwarm midnight tokyo gruvbox catppuccin mono"
+complete -c macup -n "__fish_seen_subcommand_from settings; and __fish_seen_subcommand_from brand" -a "sparkle bolt rocket fire apple terminal"
+complete -c macup -n "__fish_seen_subcommand_from settings; and __fish_seen_subcommand_from icons" -a "auto nerd unicode ascii"
+complete -c macup -n "__fish_seen_subcommand_from settings; and __fish_seen_subcommand_from density" -a "compact comfortable spacious"
+complete -c macup -n "__fish_seen_subcommand_from settings; and __fish_seen_subcommand_from width" -a "0 80 100 120"
 complete -c macup -n "__fish_seen_subcommand_from autopilot" -a "off prefetch smart-apply pause resume run-now status"
 complete -c macup -n "__fish_seen_subcommand_from schedule" -a "status install pause resume uninstall run-now"
+complete -c macup -n "__fish_seen_subcommand_from schedule daemon" -l mode -d "Schedule mode" -xa "off prefetch smart-apply"
+complete -c macup -n "__fish_seen_subcommand_from schedule" -l every -d "Scan every N hours" -xa "4h 6h 12h"
+complete -c macup -n "__fish_seen_subcommand_from schedule" -l at -d "Daily time, 24h HH:MM" -x
+complete -c macup -n "__fish_seen_subcommand_from rollback" -a "(macup rollback --complete 2>/dev/null)"
 complete -c macup -n "__fish_seen_subcommand_from snapshot" -a "diff list"
 complete -c macup -n "__fish_seen_subcommand_from config" -a "show init edit path"
 complete -c macup -n "__fish_seen_subcommand_from completion" -a "zsh bash fish install"
@@ -501,41 +564,43 @@ complete -c macup -n "__fish_seen_subcommand_from pin unpin" -l go -d "Target Go
 complete -c macup -n "__fish_seen_subcommand_from pin unpin" -l mas -d "Target Mac App Store ID"
 complete -c macup -n "__fish_seen_subcommand_from providers" -l active -d "Show only active providers on this Mac"
 complete -c macup -n "__fish_seen_subcommand_from rollback" -l no-pin -d "Do not pin restored formula after rollback"
+complete -c macup -n "__fish_seen_subcommand_from rollback" -s y -l yes -d "With --last, restore without asking"
 complete -c macup -n "__fish_seen_subcommand_from report last; and not __fish_seen_subcommand_from fleet" -l tab -d "Open report on specific tab" -xa "overview changes attention steps logs apps history"
 complete -c macup -n "__fish_seen_subcommand_from notify" -a "status setup test"
 complete -c macup -n "__fish_seen_subcommand_from notify" -l test -d "Send a test macOS notification banner"
 complete -c macup -n "__fish_seen_subcommand_from open" -xa "` + completionDeepLinks + `"
 
-# These four commands accept a narrower set of options.
-set -l general -c macup -n "not __fish_seen_subcommand_from init plan menubar fleet"
-complete -c macup -n "not __fish_seen_subcommand_from fleet snapshot config settings icons open notify schedule pin unpin touchid" -s n -l dry-run -d "Preview updates without making changes"
-complete $general -s i -l interactive -d "Open native Step Picker"
-complete $general -l only -d "Run only matching steps or groups" -xa "(string join \n brew python node go jvm ruby rust k8s editors shell docker apps macos clean; macup --list --plain 2>/dev/null | awk '{print \$2}')"
-complete $general -l list -d "List active steps or rollback snapshots"
-complete $general -l last -d "Open or print Nth newest run (or roll back latest snapshot)"
-complete $general -l since -d "Time window for diff" -xa "24h 3d 7d 14d 30d"
-complete $general -l deep -d "Deep hygiene audit (deprecated brew, Rosetta apps & Go tools, orphans)"
-complete $general -l prompt -d "Compact shell prompt badge"
-complete $general -l greeting -d "Single-line login greeting for status"
-complete $general -l explain -d "Explain Autopilot risk & policy verdicts without applying"
-complete $general -l prune -d "Delete expired rollback snapshots"
-complete $general -l unquarantine -d "Clear 3-strike quarantine for a package"
+# Offer a flag only where macup reads it; every other command refuses it.
+set -l general -c macup -n "not __fish_seen_subcommand_from init plan menubar fleet snapshot"
+set -l runs -c macup -n "not __fish_seen_subcommand_from init plan menubar fleet settings icons report status autopilot rollback schedule daemon audit adopt pin unpin diff doctor snapshot providers history last list config touchid notify open completion"
+complete -c macup -n "not __fish_seen_subcommand_from fleet snapshot config settings icons open notify schedule pin unpin touchid report last autopilot daemon completion" -s n -l dry-run -d "Preview updates without making changes"
+complete $runs -s i -l interactive -d "Open native Step Picker"
+complete $runs -l only -d "Run only matching steps or groups" -xa "(macup list --complete 2>/dev/null)"
+complete -c macup -n "not __fish_seen_subcommand_from init plan menubar fleet settings icons report status autopilot schedule daemon audit adopt pin unpin diff doctor snapshot history last config touchid notify open completion" -l list -d "List active steps or rollback snapshots"
+complete -c macup -n "not __fish_seen_subcommand_from init plan menubar fleet settings icons status autopilot schedule daemon audit adopt pin unpin diff doctor snapshot providers history list config touchid notify open completion" -l last -d "Open or print Nth newest run (or roll back latest snapshot)"
+complete -c macup -n "__fish_seen_subcommand_from diff" -l since -d "Time window for diff" -xa "24h 3d 7d 14d 30d"
+complete -c macup -n "__fish_seen_subcommand_from audit" -l deep -d "Deep hygiene audit (deprecated brew, Rosetta apps & Go tools, orphans)"
+complete -c macup -n "__fish_seen_subcommand_from status" -l prompt -d "Compact shell prompt badge"
+complete -c macup -n "__fish_seen_subcommand_from status" -l greeting -d "Single-line login greeting for status"
+complete -c macup -n "__fish_seen_subcommand_from autopilot daemon" -l explain -d "Explain Autopilot risk & policy verdicts without applying"
+complete -c macup -n "__fish_seen_subcommand_from rollback" -l prune -d "Delete expired rollback snapshots"
+complete -c macup -n "__fish_seen_subcommand_from rollback" -l unquarantine -d "Clear 3-strike quarantine for a package"
 complete $general -l full -d "Static full Bento report"
 complete $general -l compact -d "Force compact Hero+KPI card"
 complete $general -l full-card -d "Force full Bento card"
 complete $general -l stay -d "Keep interactive report open after live run"
 complete $general -l no-stay -d "Auto-exit after live run and print static Bento card"
-complete $general -l md -d "Output GitHub-flavored Markdown"
+complete -c macup -n "not __fish_seen_subcommand_from init plan menubar fleet" -l md -d "Output GitHub-flavored Markdown"
 complete -c macup -l json -d "Output structured JSON"
 complete -c macup -l plain -d "Pure 7-bit ASCII, no color"
 complete -c macup -l icons -d "Icon tier override" -xa "auto nerd unicode ascii"
 complete -c macup -s v -l verbose -d "Stream raw command output"
-complete $general -l serial -d "Disable DAG parallelism"
-complete $general -l enable -d "Enable Touch ID in /etc/pam.d/sudo_local"
-complete $general -l disable -d "Disable Touch ID in /etc/pam.d/sudo_local"
-complete $general -l all -d "Adopt all adoptable apps"
-complete $general -l force -d "Force upgrade, bypass offline pre-flight, or bypass daemon guards"
-complete $general -l include-snoozed -d "Bypass active rules.json snoozes for this run"
+complete $runs -l serial -d "Disable DAG parallelism"
+complete -c macup -n "__fish_seen_subcommand_from touchid" -l enable -d "Enable Touch ID in /etc/pam.d/sudo_local"
+complete -c macup -n "__fish_seen_subcommand_from touchid" -l disable -d "Disable Touch ID in /etc/pam.d/sudo_local"
+complete -c macup -n "__fish_seen_subcommand_from adopt" -l all -d "Adopt all adoptable apps"
+complete -c macup -n "not __fish_seen_subcommand_from init plan menubar fleet settings icons report status autopilot schedule audit pin unpin diff doctor snapshot providers history last list config touchid notify open completion" -l force -d "Force upgrade, bypass offline pre-flight, or bypass daemon guards"
+complete $runs -l include-snoozed -d "Bypass active rules.json snoozes for this run"
 complete -c macup -n "__fish_seen_subcommand_from check fleet" -l exit-code -d "For check or fleet, exit 10 for pending items or policy review"
 complete -c macup -l version -d "Print version and exit"
 complete -c macup -s h -l help -d "Show help"
@@ -578,6 +643,29 @@ func findShellCompletion() (path string, shellName string, ok bool) {
 	return "", "", false
 }
 
+// staleShellCompletion returns the first copy in the home folder that differs
+// from this version's script. `completion install` copies never update.
+func staleShellCompletion() (path, shellName string, ok bool) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", "", false
+	}
+	for _, c := range []struct{ rel, shell, script string }{
+		{".zsh/completions/_macup", "zsh", zshCompletionScript},
+		{".local/share/bash-completion/completions/macup", "bash", bashCompletionScript},
+		{".config/fish/completions/macup.fish", "fish", fishCompletionScript},
+	} {
+		p := filepath.Join(home, c.rel)
+		if data, err := os.ReadFile(p); err == nil && string(data) != c.script {
+			return p, c.shell, true
+		}
+	}
+	return "", "", false
+}
+
+// bashSourceLine loads the installed completion in a bash without bash-completion.
+const bashSourceLine = `source "$HOME/.local/share/bash-completion/completions/macup"`
+
 // installShellCompletion writes the completion file for zsh, bash, or fish and returns
 // the destination path, any profile update note, and any error.
 func installShellCompletion(targetShell string) (destPath string, rcNote string, err error) {
@@ -591,7 +679,7 @@ func installShellCompletion(targetShell string) (destPath string, rcNote string,
 		if err := state.WriteAtomic(destPath, []byte(bashCompletionScript), 0o644); err != nil {
 			return "", "", err
 		}
-		return destPath, "Ensure bash-completion is sourced in ~/.bashrc (or source " + state.ShortPath(destPath) + ")", nil
+		return destPath, "Stock macOS bash does not load it. Add this line to ~/.bash_profile:", nil
 
 	case "fish":
 		destPath = filepath.Join(home, ".config", "fish", "completions", "macup.fish")
@@ -605,41 +693,60 @@ func installShellCompletion(targetShell string) (destPath string, rcNote string,
 		if err := state.WriteAtomic(destPath, []byte(zshCompletionScript), 0o644); err != nil {
 			return "", "", err
 		}
-		return destPath, ensureZshCompletionFpath(filepath.Join(home, ".zshrc")), nil
+		rcDir := os.Getenv("ZDOTDIR")
+		if !filepath.IsAbs(rcDir) {
+			rcDir = home
+		}
+		return destPath, ensureZshCompletionFpath(filepath.Join(rcDir, ".zshrc")), nil
 	}
 }
 
+// ensureZshCompletionFpath adds the completion folder to fpath ahead of
+// compinit, or says which line to add when zshrc cannot be changed.
 func ensureZshCompletionFpath(zshrcPath string) string {
-	rcNote := "fpath already configured in ~/.zshrc"
+	shown := state.ShortPath(zshrcPath)
+	manual := "Add to " + shown + " before compinit: fpath=(~/.zsh/completions $fpath)"
 	writeTarget := zshrcPath
 	if resolved, rerr := filepath.EvalSymlinks(zshrcPath); rerr == nil && resolved != "" {
 		writeTarget = resolved
 	}
 	data, rerr := os.ReadFile(writeTarget)
-	if rerr != nil {
-		return rcNote
+	if rerr != nil && !os.IsNotExist(rerr) {
+		return manual
 	}
-	txt := string(data)
-	if strings.Contains(txt, ".zsh/completions") {
-		return rcNote
+	lines := strings.SplitAfter(string(data), "\n")
+	insert := -1
+	for i, ln := range lines {
+		// Only live code counts; a comment may mention either word.
+		code, _, _ := strings.Cut(strings.TrimSpace(ln), " #")
+		if strings.HasPrefix(code, "#") {
+			continue
+		}
+		if strings.Contains(code, ".zsh/completions") {
+			return "fpath already configured in " + shown
+		}
+		if insert < 0 && (strings.Contains(code, "compinit") || strings.Contains(code, "source $ZSH/oh-my-zsh.sh")) {
+			insert = i
+		}
+	}
+	snippet := "# macup zsh completions\nfpath=(~/.zsh/completions $fpath)\n"
+	var txt string
+	if insert >= 0 {
+		txt = strings.Join(lines[:insert], "") + snippet + "\n" + strings.Join(lines[insert:], "")
+	} else {
+		if txt = strings.TrimRight(string(data), "\n"); txt != "" {
+			txt += "\n\n"
+		}
+		txt += snippet + "autoload -Uz compinit && compinit\n"
 	}
 	perm := os.FileMode(0o600)
 	if st, serr := os.Stat(writeTarget); serr == nil {
 		perm = st.Mode().Perm()
 	}
-	snippet := "\n# macup zsh completions\nfpath=(~/.zsh/completions $fpath)\n"
-	if idx := strings.Index(txt, "source $ZSH/oh-my-zsh.sh"); idx >= 0 {
-		txt = txt[:idx] + snippet + "\n" + txt[idx:]
-	} else if idx := strings.Index(txt, "compinit"); idx >= 0 {
-		lineStart := max(strings.LastIndex(txt[:idx], "\n"), 0)
-		txt = txt[:lineStart] + snippet + txt[lineStart:]
-	} else {
-		txt = strings.TrimRight(txt, "\n") + snippet + "autoload -Uz compinit && compinit\n"
+	if err := state.WriteAtomic(writeTarget, []byte(txt), perm); err != nil {
+		return manual
 	}
-	if werr := state.WriteAtomic(writeTarget, []byte(txt), perm); werr == nil {
-		return "Added ~/.zsh/completions to fpath in ~/.zshrc"
-	}
-	return rcNote
+	return "Added ~/.zsh/completions to fpath in " + shown
 }
 
 func cmdCompletion(fl cliFlags) int {
@@ -686,6 +793,10 @@ func cmdCompletion(fl cliFlags) int {
 		}
 		fmt.Println()
 		fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(theme.Icons.Terminal, "macup completion install"), target, lines, w, 0, theme.Border, theme.BorderFg, theme), cols))
+		if target == "bash" {
+			// Outside the card, so a narrow terminal cannot cut the line.
+			fmt.Println(bashSourceLine)
+		}
 		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "macup completion: unsupported target %q (supported: zsh, bash, fish, install)\n", sub)

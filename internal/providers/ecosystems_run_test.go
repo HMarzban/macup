@@ -374,22 +374,27 @@ func TestEcosystemProvidersDryRunSuccessFailAndNeutralDir(t *testing.T) {
 				mkExec(t, bin)
 				mkDir(t, filepath.Join(home, ".elan", "toolchains", "leanprover--lean4---v4.13.0"))
 				showOut := "active toolchain\n----------------\nleanprover/lean4:v4.13.0 (default)\nLean (version 4.13.0, aarch64-apple-darwin)\n"
+				updated := false
 				return map[string]string{"elan": bin}, nil,
 					func(runner.CmdSpec) runner.Result { return runner.Result{Output: showOut} },
 					func(spec runner.CmdSpec) runner.Result {
 						switch {
-						case reflect.DeepEqual(spec.Args, []string{"show"}):
-							return runner.Result{Output: showOut}
+						case reflect.DeepEqual(spec.Args, []string{"self", "update"}):
+							updated = true
+							return runner.Result{}
 						case reflect.DeepEqual(spec.Args, []string{"--version"}):
+							if updated {
+								return runner.Result{Output: "elan 4.1.2\n"}
+							}
 							return runner.Result{Output: "elan 3.1.1\n"}
 						case reflect.DeepEqual(spec.Args, []string{"update"}):
-							return runner.Result{Output: "leanprover/lean4:stable updated - Lean (version 4.14.0) (from 4.13.0)\n"}
+							return runner.Result{Output: "error: unrecognized subcommand 'update'\n", ExitCode: 2}
 						default:
-							return runner.Result{}
+							return runner.Result{Output: showOut}
 						}
 					},
 					func(spec runner.CmdSpec) runner.Result {
-						if reflect.DeepEqual(spec.Args, []string{"update"}) {
+						if reflect.DeepEqual(spec.Args, []string{"self", "update"}) {
 							return runner.Result{Output: "error: github 503\n", ExitCode: 1}
 						}
 						return runner.Result{Output: showOut}
@@ -400,11 +405,11 @@ func TestEcosystemProvidersDryRunSuccessFailAndNeutralDir(t *testing.T) {
 			},
 			wantDrySubstr: "4.13.0 (dry-run)",
 			wantOK: func(t *testing.T, sr state.StepRecord, _ []runner.CmdSpec) {
-				if len(sr.Changes) != 1 || sr.Changes[0].Display != "leanprover/lean4:stable 4.13.0 -> 4.14.0" {
+				if len(sr.Changes) != 1 || sr.Changes[0].Display != "elan 3.1.1 -> 4.1.2" {
 					t.Errorf("elan changes = %+v", sr.Changes)
 				}
 			},
-			wantFailFix: "elan update",
+			wantFailFix: "elan self update",
 		},
 		versionBumpRunCase(
 			"zvm", "zvm", ".zvm/self/zvm",
@@ -489,6 +494,12 @@ func TestEcosystemProvidersDryRunSuccessFailAndNeutralDir(t *testing.T) {
 		},
 	}
 
+	// A dry run asks these tools nothing about updates.
+	notQueried := map[string]bool{}
+	for _, id := range strings.Fields("poetry pixi conda pyenv coursier jbang rbenv elixir-mix ghcup juliaup opam elan zvm tldr proto krew cocoapods") {
+		notQueried[id] = true
+	}
+
 	for _, tc := range cases {
 		t.Run(tc.id, func(t *testing.T) {
 			home := isolateEcosystemEnv(t)
@@ -499,7 +510,11 @@ func TestEcosystemProvidersDryRunSuccessFailAndNeutralDir(t *testing.T) {
 			// 1. Dry-run
 			dryR := &ecoMockRunner{paths: paths, runFn: dryFn}
 			drySR := execStepWithNeutralDir(t, st, nil, dryR, true, neutralDir)
-			if drySR.Status != state.StatusOK || !strings.Contains(drySR.Summary, tc.wantDrySubstr) {
+			want, wantSubstr := state.StatusOK, tc.wantDrySubstr
+			if notQueried[tc.id] {
+				want, wantSubstr = state.StatusSkip, strings.TrimSuffix(wantSubstr, " (dry-run)")
+			}
+			if drySR.Status != want || drySR.NotChecked != notQueried[tc.id] || !strings.Contains(drySR.Summary, wantSubstr) {
 				t.Fatalf("%s dry-run failed: status=%s summary=%q wantSubstr=%q", tc.id, drySR.Status, drySR.Summary, tc.wantDrySubstr)
 			}
 

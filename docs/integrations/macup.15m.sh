@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 # <xbar.title>macup Status</xbar.title>
-# <xbar.version>v6.4.0</xbar.version>
+# <xbar.version>v6.5.0</xbar.version>
 # <xbar.desc>Show cached macup status in the menu bar</xbar.desc>
 # <swiftbar.hideRunInTerminal>false</swiftbar.hideRunInTerminal>
 
 set -euo pipefail
-export PATH="/opt/workbrew/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/go/bin${PATH:+:$PATH}"
+data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+export PATH="/opt/workbrew/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/go/bin:${AQUA_ROOT_DIR:-$data_home/aquaproj-aqua}/bin:${MISE_DATA_DIR:-$data_home/mise}/shims${PATH:+:$PATH}"
+# Set MACUP_BIN to the full path when macup is installed somewhere else.
 
-MACUP_BIN="$(command -v macup 2>/dev/null || true)"
+MACUP_BIN="${MACUP_BIN:-$(command -v macup 2>/dev/null || true)}"
 if [ -z "$MACUP_BIN" ]; then
   echo "macup ? | color=red"
+  echo "---"
+  echo "macup not found. Set MACUP_BIN to its full path in this script."
   exit 0
 fi
 

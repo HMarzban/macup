@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/HMarzban/macup/internal/state"
@@ -246,6 +247,9 @@ func (m ReportModel) renderTopBar(w int) string {
 	pillSty := verdictPillStyle(m.rec.DryRun, m.digest.VerdictStatus, m.theme)
 
 	var extraParts []string
+	if m.isDryRun() {
+		extraParts = append(extraParts, m.theme.RenderPill("DRY RUN", m.theme.PillDryTag))
+	}
 	if !m.viewingLatest && m.viewingRunNum > 1 {
 		extraParts = append(extraParts, m.theme.RenderPill(fmt.Sprintf("RUN #%d", m.viewingRunNum), m.theme.PillDryTag))
 	}
@@ -293,7 +297,7 @@ func (m ReportModel) helpOverlayLines() []string {
 		"  f               Quick-fix (Unpin / Clear quarantine) or filter",
 		"  u / U           Upgrade deferred item / apply cached batch",
 		"  z / Z           Snooze item (7d / next ver) / show snoozed",
-		"  t               Cycle Autopilot policy (default/auto/manual)",
+		"  t               Choose Autopilot policy (auto/manual/default)",
 		"  p               Pin/ignore formula, cask, or app (Tabs 2,3,6)",
 		"  m               Migrate deprecated package -> replacement",
 		"  b               Open Rollback & Version Inspector",
@@ -354,6 +358,20 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 	kh := func(k, l string) string { return m.theme.RenderKeyHint(k, l, false) }
 	kha := func(k, l string) string { return m.theme.RenderKeyHint(k, l, true) }
 
+	// A message outranks the hints of whatever is open, for its few seconds.
+	if m.toastText != "" {
+		sty := m.theme.ToastOK
+		if m.toastWarn {
+			sty = m.theme.ToastWarn
+		}
+		return RenderShellFooter(m.theme, sty.Render(ClipRunes(SanitizeText(m.toastText, ascii), w, ascii)), "", w)
+	}
+
+	// A dialog or task window takes every key and shows its own.
+	if m.confirm.kind != confirmNone || m.taskModal != nil {
+		return RenderShellFooter(m.theme, "", "", w)
+	}
+
 	// Overlay-specific keycap footers so bottom bar NEVER shows stale tab hints!
 	if ovFooter, ok := m.renderOverlayFooter(w); ok {
 		return ovFooter
@@ -363,13 +381,6 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 		right := kh("Esc", "clear")
 		left := FitKeyHints([]string{kha("Enter", "apply filter"), kh("type", "live search")}, w-lipgloss.Width(right)-3)
 		return RenderShellFooter(m.theme, left, right, w)
-	}
-	if m.toastText != "" {
-		sty := m.theme.ToastOK
-		if m.toastWarn {
-			sty = m.theme.ToastWarn
-		}
-		return RenderShellFooter(m.theme, sty.Render(ClipRunes(SanitizeText(m.toastText, ascii), w, ascii)), "", w)
 	}
 
 	exitLbl := "exit"
@@ -393,7 +404,8 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 		}
 		for _, it := range m.visibleAttentionItems() {
 			if it.canDirectUpgrade() && !it.Snoozed {
-				hints = append(hints, kh("u", "upgrade"))
+				target := fallbackStr(it.AppName, fallbackStr(it.PackageName, it.HomebrewCask))
+				hints = append(hints, kh("u", "upgrade "+ClipRunes(target, 18, m.theme.IsASCII())))
 				break
 			}
 		}
@@ -413,8 +425,8 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 		hints = append(hints, kh("c", "copy md"), kh("q", exitLbl))
 
 	case tabChanges:
-		if m.digest.TotalChanges == 0 {
-			if len(m.digest.AllCurrent) > 0 {
+		if len(m.digest.Groups) == 0 {
+			if lines, _ := m.changesZeroLines(w); len(lines) > maxInt(4, m.bodyHeight()-CardChromeRows(m.theme)) {
 				hints = append(hints, kh("↑/↓", "scroll"))
 			}
 			if m.actions.LoadRollbacks != nil {
@@ -462,7 +474,9 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 			}
 			hints = append(hints, kh("q", exitLbl))
 		} else {
-			hints = append(hints, kh("↑/↓", "nav"))
+			if len(items) > 1 {
+				hints = append(hints, kh("↑/↓", "nav"))
+			}
 			if m.attnCursor >= 0 && m.attnCursor < len(items) {
 				it := items[m.attnCursor]
 				plan := m.planForAttentionItem(it)
@@ -511,7 +525,9 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 	case tabSteps:
 		steps := m.filteredSteps()
 		if len(steps) > 0 {
-			hints = append(hints, kh("↑/↓", "nav"))
+			if len(steps) > 1 {
+				hints = append(hints, kh("↑/↓", "nav"))
+			}
 			if m.stepCursor >= 0 && m.stepCursor < len(steps) {
 				st := steps[m.stepCursor]
 				if len(st.Changes) > 0 || len(st.Problems) > 0 || len(st.Details) > 0 || st.Retries > 0 {
@@ -519,7 +535,7 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 				}
 			}
 			hints = append(hints, kh("s", "sort"), kh("f", "filter"), kh("/", "search"))
-			if m.actions.StartTask != nil {
+			if m.actions.StartTask != nil && m.stepCursor >= 0 && m.stepCursor < len(steps) && canRetryStep(steps[m.stepCursor].ID) {
 				hints = append(hints, kh("r", m.retryVerb()))
 			}
 			hints = append(hints, kh("l", "logs"))
@@ -535,7 +551,9 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 		if len(m.logStepList) > 1 {
 			hints = append(hints, kh("[/]", "step"))
 		}
-		if len(m.currentLogLines()) > 0 {
+		viewH := maxInt(4, m.bodyHeight()-CardChromeRows(m.theme))
+		logW := m.logContentWidth(w)
+		if m.logVisualCount(m.currentLogLines(), logW) > viewH {
 			hints = append(hints, kh("↑/↓", "scroll"))
 		}
 		hints = append(hints, kh("/", "search"))
@@ -546,7 +564,9 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 		if len(m.currentLogLines()) > 0 {
 			hints = append(hints, kh("y", "copy"))
 		}
-		if m.rec.LogPath != "" || len(m.allLogs) > 0 {
+		// Nowhere to jump when every step's lines are already on screen.
+		allShown := m.logStepIdx == 0 && m.logVisualCount(m.allLogs, logW) <= viewH
+		if (m.rec.LogPath != "" || len(m.allLogs) > 0) && !allShown {
 			hints = append(hints, kh("e", "full log"))
 		}
 
@@ -614,8 +634,11 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 
 	case tabHistory:
 		if m.histDiffMode {
-			hints = append(hints, kh("↑/↓", "scroll"))
-			if !m.histDiff.SnapshotMode {
+			if m.histDiff.scrolls(m.histRuns, w, m.bodyHeight(), m.theme) {
+				hints = append(hints, kh("↑/↓", "scroll"))
+			}
+			// With two runs there is only one baseline.
+			if !m.histDiff.SnapshotMode && len(m.histRuns) > 2 {
 				hints = append(hints, kh("</>", "baseline"))
 			}
 			if m.histDiff.SnapshotMode {
@@ -629,7 +652,10 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 			}
 			hints = append(hints, kh("q", exitLbl))
 		} else if len(m.histRuns) > 0 {
-			hints = append(hints, kh("↑/↓", "nav"), kha("Enter", "load run"))
+			if len(m.histRuns) > 1 {
+				hints = append(hints, kh("↑/↓", "nav"))
+			}
+			hints = append(hints, kha("Enter", "load run"))
 			if len(m.histRuns) >= 2 {
 				hints = append(hints, kh("d", "changelog diff"))
 			}
@@ -644,9 +670,9 @@ func (m ReportModel) renderBaseBottomBar(w int) string {
 			hints = append(hints, kh("q", exitLbl))
 		}
 	}
-	right := kha(":", "palette") + "   " + kh("?", "help")
-	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
-	return RenderShellFooter(m.theme, left, right, w)
+	quit := kh("q", exitLbl)
+	hints = slices.DeleteFunc(hints, func(h string) bool { return h == quit })
+	return renderHintFooter(m.theme, hints, quit, []string{kha(":", "palette"), kh("?", "help")}, w)
 }
 
 func sliceViewport(lines []string, scroll, height int, theme Theme) string {

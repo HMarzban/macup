@@ -104,7 +104,8 @@ type NetworkGate struct {
 	outageCount        int
 	recoveredAt        time.Time
 	offlineExhaustedAt time.Time
-	outageFailed       bool
+	outageFailed       bool // network work is blocked until a probe succeeds again
+	hadOutage          bool // sticky for the run record
 	closed             bool
 
 	loopWg sync.WaitGroup
@@ -246,7 +247,8 @@ func (g *NetworkGate) enterRecovery(ctx context.Context, detail string, onWait f
 	remaining := g.cfg.MaxWait - g.totalWaited
 	if remaining <= 0 || g.inOfflineCooldownLocked(now) {
 		prevStatus := g.status
-		g.outageFailed, g.status, g.detail = true, NetworkOffline, nonEmptyDetail(detail, "no active network route")
+		g.markOutageLocked()
+		g.status, g.detail = NetworkOffline, nonEmptyDetail(detail, "no active network route")
 		if !g.inOfflineCooldownLocked(now) {
 			g.offlineExhaustedAt = now
 		}
@@ -344,7 +346,8 @@ func (g *NetworkGate) runRecoveryLoop(sess *recoverySession, loopCtx context.Con
 			g.detail = nonEmptyDetail(detail, "no active network route")
 			exhausted := elapsed >= budget
 			if exhausted {
-				g.totalWaited, g.offlineExhaustedAt, g.outageFailed = g.cfg.MaxWait, now, true
+				g.totalWaited, g.offlineExhaustedAt = g.cfg.MaxWait, now
+				g.markOutageLocked()
 				g.status, g.session, sess.outcome = NetworkOffline, nil, GateStillOffline
 			}
 			st := g.snapshotLocked(now)
@@ -409,8 +412,11 @@ func (g *NetworkGate) finishSession(sess *recoverySession, now time.Time, outcom
 func (g *NetworkGate) setCaptiveLocked(det string) {
 	msg := nonEmptyDetail(det, "captive portal detected")
 	g.captiveCache.val, g.captiveCache.detail = true, msg
-	g.outageFailed, g.status, g.detail = true, NetworkCaptive, msg
+	g.markOutageLocked()
+	g.status, g.detail = NetworkCaptive, msg
 }
+
+func (g *NetworkGate) markOutageLocked() { g.outageFailed, g.hadOutage = true, true }
 
 func (g *NetworkGate) cancelSessionLocked(sess *recoverySession, waited time.Duration) {
 	g.totalWaited += max(waited, 0)
@@ -515,14 +521,60 @@ func (g *NetworkGate) notifyState(st NetworkState) {
 	}
 }
 
-// HasOutageFailure reports whether this run hit an unrecovered offline exhaustion or captive portal.
+// HasOutageFailure reports whether network work is still blocked by an outage or
+// captive portal. After an exhausted wait it probes once more, so a link that came
+// back unblocks the steps that are still to run.
 func (g *NetworkGate) HasOutageFailure() bool {
 	if g == nil {
 		return false
 	}
 	g.mu.Lock()
+	captive, failed := g.captiveCache.val, g.outageFailed
+	g.mu.Unlock()
+	if captive {
+		return true
+	}
+	return failed && !g.tryRestore()
+}
+
+// HadOutage reports whether this run lost the network at any point, even if it
+// has come back since.
+func (g *NetworkGate) HadOutage() bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.captiveCache.val || g.outageFailed
+	return g.captiveCache.val || g.hadOutage
+}
+
+func (g *NetworkGate) tryRestore() bool {
+	online, detail, cancelled := g.runCoalescedProbe(g.baseCtx, &g.routeCache, g.cfg.ProbeFreshWindow, false, g.cfg.Probe)
+	if cancelled || !online {
+		return false
+	}
+	if g.cfg.CheckCaptive != nil {
+		captive, _, cancelled := g.runCoalescedProbe(g.baseCtx, &g.captiveCache, defaultCaptiveCheckTTL, true, g.cfg.CheckCaptive)
+		if cancelled || captive {
+			return false
+		}
+	}
+	g.mu.Lock()
+	now := g.cfg.Now()
+	restored := g.outageFailed
+	if restored {
+		g.outageFailed, g.offlineExhaustedAt, g.recoveredAt = false, time.Time{}, now
+		g.status, g.detail = NetworkOnline, nonEmptyDetail(detail, "online")
+	}
+	st := g.snapshotLocked(now)
+	g.mu.Unlock()
+	if restored {
+		if g.cfg.OnRecovered != nil {
+			g.cfg.OnRecovered()
+		}
+		g.notifyState(st)
+	}
+	return true
 }
 
 // CaptivePortal reports whether a captive portal tripped the gate during this run.

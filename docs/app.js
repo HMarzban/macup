@@ -3,48 +3,48 @@
  * Zero dependencies · Instant image preload · Keyboard-aware Lightbox
  */
 
-const LATEST_RELEASE = '6.4.0';
+const LATEST_RELEASE = '6.5.0';
 const VIEW_ORDER = ['overview', 'dag', 'autopilot', 'settings', 'plan'];
 
 const VIEWS = {
   plan: {
-    dark: './preview-plan.png?v=6.4.0',
-    light: './preview-plan-light.png?v=6.4.0',
+    dark: './preview-plan.png?v=6.5.0',
+    light: './preview-plan-light.png?v=6.5.0',
     w: 1352,
     h: 992,
     caption: 'Update plan · Ranked security fixes, review items & rollback notes',
-    alt: 'macup v6.4.0 plan output showing a security fix, a major app update to review, and a routine patch',
+    alt: 'macup v6.5.0 plan output showing a security fix, a major app update to review, and a routine patch',
   },
   overview: {
-    dark: './preview.png?v=6.4.0',
-    light: './preview-light.png?v=6.4.0',
+    dark: './preview.png?v=6.5.0',
+    light: './preview-light.png?v=6.5.0',
     w: 1916,
     h: 2044,
     caption: '7-tab report · 5 parallel lanes, triage & system health',
     alt: 'macup overview report showing parallel macOS updates, system health, and 5-lane timeline',
   },
   dag: {
-    dark: './preview-dag.png?v=6.4.0',
-    light: './preview-dag-light.png?v=6.4.0',
+    dark: './preview-dag.png?v=6.5.0',
+    light: './preview-dag-light.png?v=6.5.0',
     w: 2260,
     h: 1538,
     caption: 'Live parallel DAG · 5 lanes with split-pane step logs',
     alt: 'macup live 5-lane parallel DAG execution and step log inspector',
   },
   autopilot: {
-    dark: './preview-autopilot.png?v=6.4.0',
-    light: './preview-autopilot-light.png?v=6.4.0',
+    dark: './preview-autopilot.png?v=6.5.0',
+    light: './preview-autopilot-light.png?v=6.5.0',
     w: 1916,
     h: 1104,
     caption: 'Autopilot Control Plane · 6 macOS guards & clickable macup.app alerts',
-    alt: 'macup Autopilot control plane with privacy-prompt-free macOS guards',
+    alt: 'macup Autopilot control plane with its macOS guards',
   },
   settings: {
-    dark: './preview-settings.png?v=6.4.0',
-    light: './preview-settings-light.png?v=6.4.0',
+    dark: './preview-settings.png?v=6.5.0',
+    light: './preview-settings-light.png?v=6.5.0',
     w: 1916,
     h: 1322,
-    caption: 'Preferences Studio · Floating dimmed popover & 6 WCAG themes',
+    caption: 'Preferences Studio · Floating dimmed popover & 6 themes',
     alt: 'macup Preferences and Theme Studio floating over dimmed report with 6 adaptive themes',
   },
 };
@@ -67,65 +67,65 @@ const INSTALL_METHODS = {
     note: 'Go 1.26+ · Unpinned source build',
   },
   source: {
-    cmd: 'git clone --depth 1 --branch v6.4.0 https://github.com/HMarzban/macup.git && cd macup && make install',
+    cmd: 'git clone --depth 1 --branch v6.5.0 https://github.com/HMarzban/macup.git && cd macup && make install',
     note: 'Installs to ~/.local/bin',
   },
 };
 
-const PILLAR_ORDER = ['popovers', 'tasks', 'workflows', 'polish'];
+const PILLAR_ORDER = ['check', 'confirm', 'safety', 'upgrade'];
 
 const RELEASE_PILLARS = {
-  popovers: {
-    summary: 'Confirmations, snooze menus, and x re-runs now float over a dimmed backdrop inside one terminal session.',
-    before: 'Confirmations and re-runs dropped out of the report or wiped the screen behind full-screen overlays.',
-    now: 'Floating dimmed popovers keep the report visible, support click-outside dismiss, and relaunch x runs in place.',
+  check: {
+    summary: 'macup check and the report list every waiting update with its versions and warnings.',
+    before: 'A check could report tools it only detects as OK, and a failed run could erase earlier findings.',
+    now: 'Tools that were not checked say so, earlier findings stay, and the prompt badge shows ? when the data is old or partial.',
     bullets: [
-      { lead: 'Dimmed-backdrop popovers:', parts: [' Confirmations, snooze choices, and the ', { code: 'x' }, ' run menu float over the active screen with click-outside dismiss and anchored ', { code: 'Esc' }, ' controls.'] },
-      { lead: 'Single-session x relaunch:', parts: [' Pressing ', { code: 'x' }, ' from ', { code: 'macup' }, ' or ', { code: 'macup report' }, ' opens the Step Picker (', { code: '-i' }, ') or a fresh Live DAG run and returns to the updated report with zero terminal flash.'] },
-      { lead: 'Direct keyboard & mouse flow:', parts: [' Pressing ', { code: 'Enter' }, ' in the ', { code: 'x' }, ' run menu starts a read-only dry-run check directly on live reports, and ', { code: 'Ctrl+C' }, ' cancels active search or palette inputs first.'] },
+      { lead: 'Full list:', parts: [' Old and new versions, major and running-app warnings, and the next commands.'] },
+      { lead: 'Ordered by urgency:', parts: [' Exploited flaws first, then failures, high security fixes, restarts, warnings and deferred updates.'] },
+      { lead: 'CVE check:', parts: [' Records for one CVE are merged at the highest severity, and unconfirmed fixes show as fix unverified. Only outdated core formulae are scanned.'] },
+    ],
+    tryCmd: 'macup check',
+    docsHref: './docs/#advisories',
+    docsLabel: 'Security advisories & limits',
+  },
+  confirm: {
+    summary: 'One checklist shows what downloaded updates will do before anything changes.',
+    before: 'Some changes could be confirmed with Enter, and a link could start a run.',
+    now: 'Batch, major, migrate and rollback confirmations need y, and macup://run is removed.',
+    bullets: [
+      { lead: 'Checklist:', parts: [' Versions, major bumps, dependents, apps that will quit and password needs, in the report and in ', { code: 'macup autopilot' }, '.'] },
+      { lead: 'Rollback:', parts: [' ', { code: 'macup rollback --last' }, ' asks at a terminal; ', { code: '--yes' }, ' skips the question.'] },
+      { lead: 'Rules:', parts: [' ', { code: 't' }, ' in the report opens a rule chooser for the selected package.'] },
     ],
     tryCmd: 'macup report',
     docsHref: './docs/#tui',
     docsLabel: 'Terminal UI & shortcuts',
   },
-  tasks: {
-    summary: 'Streams package actions live in one floating modal with inline Touch ID or password authentication.',
-    before: 'Adopts, upgrades, rollbacks, and sudo prompts suspended the terminal UI to run raw shell output.',
-    now: 'A foreground streaming modal tracks every phase live with inline auth, folded tap noise, and protected rollbacks.',
+  safety: {
+    summary: 'Fixes to rollback, held packages and the background agent.',
+    before: 'Rolling back a cask could discard a later update, and an automatic rollback left the formula pinned.',
+    now: 'A later update needs --force, automatic rollbacks no longer pin, and unattended formula upgrades are skipped when a rollback record cannot be saved.',
     bullets: [
-      { lead: 'Streaming task modal:', parts: [' Adopts, upgrades, migrations, rollbacks, retries, and formula unpins run in place with a live stepper, folded untrusted-tap boilerplate, and ', { code: '[l]' }, ' expandable logs (up to 2,000 lines).'] },
-      { lead: 'Inline Touch ID & password auth:', parts: [' Uses a single open-pipe ', { code: 'sudo' }, ' session with Touch ID and an in-memory zeroable password buffer, stopping the keepalive helper as soon as each task finishes.'] },
-      { lead: 'Uninterruptible rollback protection:', parts: [' In-TUI rollback restores run under a completion guard so ', { code: 'Ctrl+C' }, ' or closing the terminal cannot abort an app or Cellar restore mid-swap.'] },
+      { lead: 'Rollback limits:', parts: [' Formulae and eligible apps, 7 days by default, one package at a time.'] },
+      { lead: 'Held packages:', parts: [' A held, snoozed or quarantined formula also holds the upgrades that would move it.'] },
+      { lead: 'Background runs:', parts: [' Closed apps stay closed, quiet-hour alerts are sent afterwards, and ', { code: 'sudo' }, ' is requested only when something needs it.'] },
     ],
-    tryCmd: 'macup',
+    tryCmd: 'macup doctor',
     docsHref: './docs/#rollback',
     docsLabel: 'Safety & rollback guide',
   },
-  workflows: {
-    summary: 'Adds Attention quick-fixes, in-tab log and diff views, and a grouped command palette with all 65 providers.',
-    before: 'Unpinning blocking formulae, checking snapshot drift, or viewing full logs meant leaving the report.',
-    now: 'Attention offers [f] quick-fixes inline, e jumps to Tab 5 logs, Tab 7 diffs runs & snapshots, and : lists all 65 providers.',
+  upgrade: {
+    summary: 'Behaviour changes to check if you use macup in scripts or with Autopilot.',
+    before: 'Failed Homebrew upgrades and mistyped flags could still exit 0.',
+    now: 'Failed Homebrew, App Store and npm upgrades and custom commands exit 1, unknown commands and flags exit 2, and a failed pre_run hook stops the run. Some other tools, such as gcloud and rustup, only warn.',
     bullets: [
-      { lead: 'Attention [f] quick-fixes & plans:', parts: [' Tab 3 shows update advice, impact, and rollback notes inline and runs validated ', { code: '[f]' }, ' fixes to unpin blocking Homebrew formulae or clear quarantine records.'] },
-      { lead: 'Tab 5 logs & Tab 7 diff/drift:', parts: [' Pressing ', { code: 'e' }, ' jumps to the bottom of Tab 5 (Logs, with ', { code: 'y' }, ' copy, wrapped scrolling, and a 4 MiB read cap; ', { code: '$PAGER' }, ' stays in ', { code: ':' }, '), while Tab 7 ', { code: 'd' }, ' opens a full-height Run Diff with ', { code: '<' }, '/', { code: '>' }, ' stepping and ', { code: '[s]' }, ' Snapshot Drift.'] },
-      { lead: 'Grouped : palette & providers:', parts: [' The Command Palette groups Tabs, Control Planes, and Utilities, adding a read-only Providers view showing all 65 providers and disabled reasons.'] },
+      { lead: 'Waiting for review:', parts: [' Unreadable versions, pre-releases and 0.x to 1.x moves, and ', { code: 'smart-apply' }, ' holds more major upgrades.'] },
+      { lead: 'Config:', parts: [' Unknown keys warn, and an unrecognized ', { code: 'schedule.mode' }, ' means off.'] },
+      { lead: 'aqua and mise:', parts: [' Run ', { code: 'macup schedule install' }, ' again so the background agent follows upgrades.'] },
     ],
-    tryCmd: 'macup providers',
-    docsHref: './docs/#tui',
-    docsLabel: 'Tabs & shortcut guide',
-  },
-  polish: {
-    summary: 'Refines theme contrast, compact layouts, partial-cancel batch safety, CLI validation, and rollback hardening.',
-    before: 'Cancelled batches looked like failures, compact 80×24 views could clip borders, and some CLI flags were lenient.',
-    now: 'All 6 themes meet WCAG AA contrast, compact layouts fit cleanly, cancelled batches retry only unfinished items, and CLI flags validate strictly.',
-    bullets: [
-      { lead: 'Themes & compact terminal fit:', parts: [' Improves Dark and Light WCAG AA contrast across all 6 themes and ', { code: 'NO_COLOR' }, ', and fits Autopilot, Tab 7 toolbars, and Tab 6 ', { code: '[R] rescan' }, ' footers at ', { code: '80×24' }, ' and ', { code: '118×36' }, '.'] },
-      { lead: 'Partial-cancel & retry safety:', parts: [' Cancelling auth or a batch renders an amber cancelled summary, preserves completed items and unstarted checkboxes, and narrows ', { code: '[r]' }, ' retries to unfinished items only.'] },
-      { lead: 'CLI & rollback hardening:', parts: [' Enforces exit code ', { code: '2' }, ' on invalid ', { code: 'settings' }, ', ', { code: 'adopt' }, ', and ', { code: 'snapshot' }, ' arguments, preserves valid dotfile config symlinks in ', { code: 'init --quick' }, ', and hardens cross-volume formula rollbacks.'] },
-    ],
-    tryCmd: 'macup settings show',
-    docsHref: './docs/#cli',
-    docsLabel: 'CLI & validation reference',
+    tryCmd: 'macup help all',
+    docsHref: './changelog/#v6.5.0',
+    docsLabel: 'All behaviour changes',
   },
 };
 
@@ -216,7 +216,10 @@ function setView(view, animate = true) {
     }
   }
   switcherBtns.forEach((b) => {
-    b.setAttribute('aria-selected', String(b.dataset.view === view));
+    const selected = b.dataset.view === view;
+    b.setAttribute('aria-selected', String(selected));
+    b.tabIndex = selected ? 0 : -1;
+    if (selected) previewFrame?.setAttribute('aria-labelledby', b.id);
   });
   positionThumb();
   updateLightboxCounter();
@@ -367,6 +370,9 @@ if (!reducedMotion && previewFrame) {
 }
 
 /* 6. Lightbox with Prev / Next, Body Scroll Lock & Touch Swipe Navigation */
+const pageEl = document.querySelector('.page');
+const expandBtn = document.getElementById('preview-expand');
+
 function openLightbox() {
   const spec = VIEWS[activeView];
   lightboxImg.src = srcForView(activeView);
@@ -374,6 +380,7 @@ function openLightbox() {
   lightboxCaption.textContent = spec.caption;
   updateLightboxCounter();
   lightbox.hidden = false;
+  if (pageEl) pageEl.inert = true;
   document.body.classList.add('is-lightbox-open');
   lightboxClose.focus();
 }
@@ -381,7 +388,8 @@ function openLightbox() {
 function closeLightbox() {
   lightbox.hidden = true;
   document.body.classList.remove('is-lightbox-open');
-  previewFrame.focus();
+  if (pageEl) pageEl.inert = false;
+  expandBtn?.focus();
 }
 
 function attachHorizontalSwipe(el, onSwipe) {
@@ -426,12 +434,6 @@ previewFrame.addEventListener('click', () => {
   if (performance.now() < suppressStageClickUntil) return;
   openLightbox();
 });
-previewFrame.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' || e.key === ' ') {
-    e.preventDefault();
-    openLightbox();
-  }
-});
 
 lightboxClose.addEventListener('click', closeLightbox);
 lightboxPrev.addEventListener('click', () => stepView(-1));
@@ -470,11 +472,19 @@ window.addEventListener('keydown', (e) => {
     else if (e.key === 'ArrowLeft') { e.preventDefault(); stepView(-1); }
     return;
   }
+  // Arrow keys change the preview only from the switcher or the preview itself.
+  const inSwitcher = switcher.contains(e.target);
+  if (!inSwitcher && !previewFrame.contains(e.target)) return;
   if (e.key === 'ArrowRight') stepView(1);
   else if (e.key === 'ArrowLeft') stepView(-1);
+  else if (inSwitcher && e.key === 'Home') setView(VIEW_ORDER[0], true);
+  else if (inSwitcher && e.key === 'End') setView(VIEW_ORDER[VIEW_ORDER.length - 1], true);
+  else return;
+  e.preventDefault();
+  if (inSwitcher) switcherBtns.find((b) => b.dataset.view === activeView)?.focus();
 });
 
-/* 6b. Interactive v6.4.0 Release Spotlight & Productivity Impact Dialog */
+/* 6b. Interactive v6.5.0 Release Spotlight & Productivity Impact Dialog */
 const releaseDialog = document.getElementById('release-dialog');
 const releaseClose = document.getElementById('release-close');
 const releaseTriggers = Array.from(document.querySelectorAll('[data-open-release]'));
@@ -494,7 +504,7 @@ const relLive = document.getElementById('rel-live');
 const relGrab = document.getElementById('rel-grab');
 const relHead = document.getElementById('rel-head');
 
-let activePillar = 'popovers';
+let activePillar = 'check';
 let pillarSwapTimer = 0;
 let relTryTimer = 0;
 let relUpgradeTimer = 0;
@@ -567,7 +577,7 @@ function createCheckIcon() {
 }
 
 function renderPillarContent(pillarKey) {
-  const spec = RELEASE_PILLARS[pillarKey] || RELEASE_PILLARS.popovers;
+  const spec = RELEASE_PILLARS[pillarKey] || RELEASE_PILLARS.check;
   if (relSummary) relSummary.textContent = spec.summary;
   if (relBefore) relBefore.textContent = spec.before;
   if (relNow) relNow.textContent = spec.now;

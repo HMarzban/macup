@@ -34,11 +34,16 @@ type AdoptResult struct {
 	Status          string // "adopted" | "skipped_open" | "disabled" | "failed"
 	UsedForce       bool
 	VersionMismatch bool
-	ManualClose     bool
-	RolledBack      bool
-	Reason          string
-	Warnings        []string
-	ErrorTriage     BrewErrorTriage
+	// Set when replacing the app was considered, so both sides can be reported.
+	InstalledVersion string
+	CaskVersion      string
+	KeptInstalled    bool // the app was left as it was: neither linked nor replaced
+	HeldOlder        bool // kept because it updates itself and is older than the cask
+	ManualClose      bool
+	RolledBack       bool
+	Reason           string
+	Warnings         []string
+	ErrorTriage      BrewErrorTriage
 }
 
 // MigrateReq configures TxManager.Migrate for deprecated formula and cask replacements.
@@ -77,6 +82,35 @@ func (tm *TxManager) receiptWarning(token string) func() string {
 	return func() string { return "" }
 }
 
+func (tm *TxManager) hasCaskReceipt(token string) bool {
+	if tm.BrewPrefix == "" {
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(tm.BrewPrefix, "Caskroom", token))
+	return err == nil
+}
+
+// removeAdoptionReceipt deletes the Caskroom entry a rolled-back adoption
+// created, unless Homebrew has since written more to it. It returns a warning.
+func removeAdoptionReceipt(brewPrefix string, rec *state.RollbackRecord) string {
+	if brewPrefix == "" || rec.NewVer == "" {
+		return ""
+	}
+	dir := filepath.Join(brewPrefix, "Caskroom", rec.Name)
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return ""
+	}
+	ours := err == nil
+	for _, e := range entries {
+		ours = ours && (e.Name() == ".metadata" || e.Name() == rec.NewVer)
+	}
+	if ours && os.RemoveAll(dir) == nil {
+		return ""
+	}
+	return fmt.Sprintf("Homebrew still lists %s in its Caskroom; to resync run: brew reinstall --cask %s", rec.Name, rec.Name)
+}
+
 // replacementBackup protects the original app before an uninstall or forced install.
 // An unsupported volume is a refusal here: both operations can remove the only copy.
 func (tm *TxManager) replacementBackup(ctx context.Context, token, path string) (*state.RollbackRecord, AppSigInfo, error) {
@@ -103,6 +137,8 @@ func (tm *TxManager) replacementBackup(ctx context.Context, token, path string) 
 	before := InspectAppSignature(ctx, tm.Runner, path)
 	rec.TeamIDBefore = before.TeamID
 	rec.BundleIDBefore = before.BundleID
+	rec.SignedBefore, rec.TrustedBefore = before.Valid, before.GatekeeperOK
+	rec.OwnRemoval = true // adopting and migrating change what Homebrew lists
 	if err = ctx.Err(); err == nil {
 		err = tm.Store.SaveRollback(rec)
 	}
@@ -200,20 +236,58 @@ func (tm *TxManager) AdoptCask(ctx context.Context, req AdoptReq) AdoptResult {
 	var output string
 	var exitCode int
 	var versionMismatch bool
+	// Never force a cask over a newer or equal app; link it with --adopt instead.
+	var versions adoptVersions
+	var refused string
+	force := req.Force
+	if force {
+		versions = tm.adoptVersions(ctx, short, resolvedPath)
+		refused = versions.refusal()
+		force = refused == ""
+	}
+	// Homebrew compares versions itself, except for casks that update themselves.
 	if !req.Force {
+		if v, reason := tm.unverifiedAdoption(ctx, req.Token, resolvedPath); reason != "" {
+			return AdoptResult{
+				Status:           "failed",
+				KeptInstalled:    true,
+				HeldOlder:        true,
+				VersionMismatch:  req.SmartVersionMismatchRetry,
+				InstalledVersion: v.installed(),
+				CaskVersion:      v.cask,
+				Reason:           runner.CleanActivityLine(reason),
+			}
+		}
+	}
+	if !force {
 		var timedOut bool
 		output, exitCode, timedOut = runBrewInstall("--adopt")
 		if err := brewInterruption(ctx, exitCode, timedOut); err != nil {
 			return AdoptResult{Status: "failed", Reason: err.Error()}
 		}
-		versionMismatch = exitCode != 0 && req.SmartVersionMismatchRetry &&
-			!IsBrewDisabledError(output) && strings.Contains(output, "bundle short version")
+		mismatch := exitCode != 0 && !IsBrewDisabledError(output) && strings.Contains(output, "bundle short version")
+		if mismatch {
+			versions = tm.adoptVersions(ctx, short, resolvedPath)
+			refused = versions.refusal()
+		}
+		versionMismatch = mismatch && req.SmartVersionMismatchRetry
+		if mismatch && refused != "" {
+			return AdoptResult{
+				Status:           "failed",
+				KeptInstalled:    true,
+				VersionMismatch:  versionMismatch,
+				InstalledVersion: versions.installed(),
+				CaskVersion:      versions.cask,
+				Reason:           runner.CleanActivityLine(refused),
+			}
+		}
 	}
 
 	var beforeSig AppSigInfo
 	var rbRec *state.RollbackRecord
 	var receiptWarning func() string
-	usedForce := req.Force || versionMismatch
+	hadReceipt := tm.hasCaskReceipt(short)
+	usedForce := force || versionMismatch
 	if usedForce {
 		// A cached running set can identify an open app, but cannot prove it stayed closed.
 		live, err := inspectRunningApps(ctx, appSys.run())
@@ -272,12 +346,14 @@ func (tm *TxManager) AdoptCask(ctx context.Context, req AdoptReq) AdoptResult {
 			status = "disabled"
 		}
 		return AdoptResult{
-			Status:          status,
-			UsedForce:       usedForce,
-			VersionMismatch: versionMismatch,
-			RolledBack:      rolledBack,
-			Reason:          runner.CleanActivityLine(reason),
-			ErrorTriage:     tri,
+			Status:           status,
+			UsedForce:        usedForce,
+			VersionMismatch:  versionMismatch,
+			InstalledVersion: versions.installed(),
+			CaskVersion:      versions.cask,
+			RolledBack:       rolledBack,
+			Reason:           runner.CleanActivityLine(reason),
+			ErrorTriage:      tri,
 		}
 	}
 
@@ -311,6 +387,10 @@ func (tm *TxManager) AdoptCask(ctx context.Context, req AdoptReq) AdoptResult {
 	}
 
 	if rbRec != nil {
+		rbRec.NewReceipt = !hadReceipt && tm.hasCaskReceipt(short)
+		if rbRec.NewReceipt && versions.cask != "" {
+			rbRec.NewVer = versions.cask // names the Caskroom directory brew wrote
+		}
 		_ = MarkRollbackActive(tm.Store, rbRec)
 	}
 	reopenIfIntact()

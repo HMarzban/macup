@@ -12,6 +12,7 @@ import (
 // SettingsModel drives both the standalone `macup settings` TUI and the in-report Settings overlay.
 type SettingsModel struct {
 	theme      Theme
+	baseIcons  IconMode
 	initial    AppSettings
 	cur        AppSettings
 	rows       []settingRow
@@ -47,12 +48,13 @@ func NewSettingsModel(cur AppSettings, theme Theme, standalone bool, saveFn func
 	if cur.QuietEnd == "" {
 		cur.QuietEnd = "08:00"
 	}
-	if cur.MinBatteryPct <= 0 {
+	if cur.MinBatteryPct < 0 {
 		cur.MinBatteryPct = 40
 	}
 	cur.GreedyCasks = config.NormalizeGreedyCasks(cur.GreedyCasks)
 	return SettingsModel{
 		theme:      theme,
+		baseIcons:  theme.IconMode,
 		initial:    cur,
 		cur:        cur,
 		rows:       settingsSchema(),
@@ -155,8 +157,9 @@ func (s *SettingsModel) applyLivePreview() Theme {
 		MaxWidth:  s.cur.MaxWidth,
 		BrandIcon: s.cur.BrandIcon,
 	})
-	im := s.theme.IconMode
-	if parsed, ok := ParseIconMode(s.cur.Icons); ok {
+	// An unchanged setting keeps what the session started with, such as --icons.
+	im := s.baseIcons
+	if parsed, ok := ParseIconMode(s.cur.Icons); ok && s.cur.Icons != s.initial.Icons {
 		if parsed == IconAuto {
 			im = DetectTerminalIconSupport(nil).AutoMode
 		} else {
@@ -237,6 +240,7 @@ func (s *SettingsModel) mutateCurrent(dir int) bool {
 		s.cur.ScheduleMode = cycleSlice(autopilotModes, s.cur.ScheduleMode, dir)
 	case "sched_cadence":
 		s.cur.ScheduleIntervalHours = cycleInts([]int{2, 4, 6, 12, 24}, s.cur.ScheduleIntervalHours, dir)
+		s.cur.DailyReplaced = s.cur.DailyAt != ""
 	case "notify_policy":
 		s.cur.NotifyPolicy = cycleSlice([]string{"actionable", "critical", "weekly", "off"}, s.cur.NotifyPolicy, dir)
 	case "quiet_hours":
@@ -283,7 +287,7 @@ func (s *SettingsModel) resetDefaults() {
 	s.cur.Icons = def.Icons
 	s.cur.UIDensity = def.UIDensity
 	s.cur.MaxWidth = def.MaxWidth
-	s.cur.ScheduleMode = def.Schedule.Mode
+	// ScheduleMode stays: it decides whether a background agent exists.
 	s.cur.ScheduleIntervalHours = def.Schedule.IntervalHours
 	s.cur.NotifyPolicy = def.Schedule.NotifyPolicy
 	s.cur.QuietStart = def.Schedule.QuietStart
@@ -526,7 +530,7 @@ func (s SettingsModel) valueDisplay(id string) string {
 		}
 		return t.RenderPill("prefetch", t.PillInfo)
 	case "sched_cadence":
-		return t.Bold.Render(fmt.Sprintf("every %dh", s.cur.ScheduleIntervalHours))
+		return t.Bold.Render(s.cur.cadence())
 	case "notify_policy":
 		return t.Cyan.Render(s.cur.NotifyPolicy)
 	case "quiet_hours":
@@ -535,6 +539,9 @@ func (s SettingsModel) valueDisplay(id string) string {
 		}
 		return t.Bold.Render(s.cur.QuietStart + "–" + s.cur.QuietEnd)
 	case "min_battery":
+		if s.cur.MinBatteryPct == 0 {
+			return t.Dim.Render("off")
+		}
 		return t.Bold.Render(fmt.Sprintf("%d%%", s.cur.MinBatteryPct))
 	case "defer_running":
 		return boolPill(s.cur.DeferRunningApps)
@@ -551,7 +558,7 @@ func (s SettingsModel) valueDisplay(id string) string {
 	case "notify":
 		return boolPill(s.cur.Notify)
 	case "max_parallel":
-		return t.Bold.Render(fmt.Sprintf("%d steps", s.cur.MaxParallelSteps))
+		return t.Bold.Render(pluralStr(s.cur.MaxParallelSteps, "step", "steps"))
 	case "fetch_jobs":
 		return t.Bold.Render(fmt.Sprintf("%d workers", s.cur.FetchJobs))
 	case "greedy_casks":

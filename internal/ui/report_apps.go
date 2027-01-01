@@ -113,6 +113,9 @@ func (m ReportModel) nonAdoptableToast(a state.UnmanagedApp) (string, bool) {
 	if isAppMDM(a) {
 		return "Managed by MDM/IT — skipping Homebrew adoption", false
 	}
+	if a.NeedsAdmin {
+		return a.Name + " is owned by root — update it with an administrator account", false
+	}
 	if out, disabled := m.disabledOutcome(a.HomebrewCask); disabled {
 		return fallbackStr(out.Reason, a.Name+" cask is disabled by Homebrew — update in-app"), true
 	}
@@ -379,7 +382,7 @@ func (m ReportModel) handleAppsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if a.HomebrewCask != "" {
 				kind, name = "cask", a.HomebrewCask
 			}
-			return m, m.cyclePolicyAction(kind, name, a.Name)
+			return m, m.openPolicyChooser(kind, name, a.Name)
 		}
 	case "z":
 		if m.appsCursor >= 0 && m.appsCursor < len(apps) {
@@ -524,6 +527,8 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 		switch {
 		case mdm && !showSrc:
 			inlineLbl = "mdm"
+		case a.NeedsAdmin:
+			inlineLbl = "needs admin"
 		case a.RosettaOnly && !adopted:
 			inlineLbl = "rosetta"
 			inlineSty = m.theme.PillSoftWarn
@@ -627,6 +632,9 @@ func (m ReportModel) renderAppsTab(w, bodyH int) string {
 	}
 	if len(rowLines) == 0 {
 		msg := "  All /Applications apps are managed by Homebrew or App Store."
+		if !m.appsScanned && len(m.appsList) == 0 {
+			msg = "  Not scanned in this view. Run: macup audit"
+		}
 		if len(m.appsList) > 0 {
 			if m.query != "" {
 				msg = fmt.Sprintf("  No apps match %q under filter '%s'. Press Esc to clear or f to switch.", m.query, m.appsFilter.label())

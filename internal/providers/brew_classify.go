@@ -61,7 +61,7 @@ type ClassifiedBrewItem struct {
 	SkipDetail    string
 	Snoozed       bool
 	MajorBump     bool
-	IsMDM         bool
+	RootOwned     bool
 	FormulaMeta   Brew7FormulaMeta
 	CaskMeta      Brew7CaskMeta
 	HasCaskMeta   bool
@@ -220,6 +220,13 @@ func classifyOutdatedCask(in BrewClassifyInput, sched config.ScheduleConfig, gre
 		HasCaskMeta: hasMeta,
 	}
 
+	if c.Pinned {
+		item.SkipReason = BrewSkipPinned
+		item.PinnedVersion = c.PinnedVersion
+		item.SkipDetail = "pinned"
+		return item
+	}
+
 	if in.Config != nil && in.Config.IsIgnored(in.Config.IgnoreCasks, c.Name) {
 		item.SkipReason = BrewSkipIgnored
 		item.SkipDetail = "ignored by config"
@@ -255,8 +262,8 @@ func classifyOutdatedCask(in BrewClassifyInput, sched config.ScheduleConfig, gre
 		}
 	}
 
-	// 4. MDM / root-owned bundle guard.
-	item.IsMDM = !meta.NeedsSudo && appName != "" && automate.IsMDMOrRootOwnedApp(bundlePath)
+	// 4. Root-owned bundle guard.
+	item.RootOwned = !meta.NeedsSudo && appName != "" && appNeedsAdmin(bundlePath)
 	item.Snoozed = in.Rules != nil && in.Rules.IsSnoozed(state.RuleKey("cask", c.Name), newV, now)
 
 	// 5. Greedy flag resolution.
@@ -275,9 +282,9 @@ func classifyOutdatedCask(in BrewClassifyInput, sched config.ScheduleConfig, gre
 		Kind:        "cask",
 		OldVer:      oldV,
 		NewVer:      newV,
-		NeedsSudo:   meta.NeedsSudo || item.IsMDM,
+		NeedsSudo:   meta.NeedsSudo || item.RootOwned,
 		RunningApp:  runningApp != "",
-		PureAppSafe: meta.PureAppSafe && !item.IsMDM,
+		PureAppSafe: meta.PureAppSafe && !item.RootOwned,
 		Deprecated:  meta.Deprecated,
 		Disabled:    meta.Disabled,
 		Replacement: meta.Replacement,
@@ -286,9 +293,9 @@ func classifyOutdatedCask(in BrewClassifyInput, sched config.ScheduleConfig, gre
 		Daemon:      in.Daemon,
 		Now:         now,
 	})
-	if item.IsMDM {
-		item.Policy.Assessment.Tags = append(append([]state.RiskTag(nil), item.Policy.Assessment.Tags...), state.TagMDMManaged)
-		item.Policy.Explanation = "MDM / root-owned app — excluded from automatic modification"
+	if item.RootOwned {
+		item.Policy.Assessment.Tags = append(append([]state.RiskTag(nil), item.Policy.Assessment.Tags...), state.TagRootOwned)
+		item.Policy.Explanation = rootOwnedReason
 		item.Policy.Assessment.Reason = item.Policy.Explanation
 		item.Policy.Assessment.SafeForAuto = false
 		if item.Policy.Action == automate.ActionAutoApply {
@@ -353,15 +360,32 @@ func ExplainBrewPolicy(
 		Now:      now,
 	})
 
+	skips := heldSkips(ctx, cls.Formulae,
+		func(f ClassifiedBrewItem) bool { return f.Policy.Action == automate.ActionAutoApply },
+		automate.BrewDryRunPlan(r, brew.Bin, "", []string{"SUDO_ASKPASS=/usr/bin/false"}))
+
 	decisions := make([]automate.PolicyDecision, 0, len(cls.Formulae)+len(cls.Casks))
 	for _, f := range cls.Formulae {
 		if f.SkipReason == BrewSkipPinned {
+			// Pins are the user's choice, except one an old rollback left behind.
+			if pin, ok := automate.RollbackPinFor(store, f.Name, f.PinnedVersion); ok {
+				held := f.Policy
+				held.Name, held.Kind, held.OldVer, held.NewVer = f.Name, "formula", f.OldVer, f.NewVer
+				held.Action, held.Assessment.SafeForAuto = automate.ActionDefer, false
+				held.Explanation = "run " + pin.Alert().Fix + ": pinned by an automatic rollback"
+				decisions = append(decisions, held)
+			}
 			continue
 		}
-		decisions = append(decisions, f.Policy)
+		decision := f.Policy
+		if skip, ok := skips[f.Name]; ok {
+			decision.Action, decision.Assessment.SafeForAuto = automate.ActionDefer, false
+			decision.Explanation = skip.Reason
+		}
+		decisions = append(decisions, decision)
 	}
 	for _, c := range cls.Casks {
-		if c.SkipReason == BrewSkipIgnored || c.SkipReason == BrewSkipOnDiskNewer {
+		if c.SkipReason == BrewSkipPinned || c.SkipReason == BrewSkipIgnored || c.SkipReason == BrewSkipOnDiskNewer {
 			continue
 		}
 		decisions = append(decisions, c.Policy)
@@ -413,8 +437,10 @@ func ValidateStagedCaskPolicy(
 	if idErr := ValidateCaskBundleIdentity(cat, sc.Token, stagedPath); idErr != nil {
 		return false, idErr.Error()
 	}
-	if stagedPath != "" && automate.IsMDMOrRootOwnedApp(stagedPath) {
-		return false, "MDM / root-owned app"
+	if stagedPath != "" && appNeedsAdmin(stagedPath) {
+		return false, rootOwnedReason
 	}
 	return true, ""
 }
+
+const rootOwnedReason = "app is owned by root; update it with an administrator account"

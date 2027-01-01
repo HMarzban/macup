@@ -47,15 +47,16 @@ func CaptureFormulaIntent(store *state.Store, brewPrefix, name, newVer string, r
 	}
 	wasLinked := isFormulaLinked(brewPrefix, token)
 	rec := &state.RollbackRecord{
-		Timestamp: now,
-		Kind:      "formula",
-		Name:      name,
-		OldVer:    oldVer,
-		NewVer:    newVer,
-		WasLinked: wasLinked,
-		KegOnly:   !wasLinked,
-		Status:    "intent",
-		ExpiresAt: now.Add(time.Duration(retentionDays) * 24 * time.Hour),
+		Timestamp:  now,
+		Kind:       "formula",
+		Name:       name,
+		OldVer:     oldVer,
+		NewVer:     newVer,
+		WasLinked:  wasLinked,
+		KegOnly:    !wasLinked,
+		BrewPrefix: brewPrefix,
+		Status:     "intent",
+		ExpiresAt:  now.Add(time.Duration(retentionDays) * 24 * time.Hour),
 	}
 	if err := store.SaveRollback(rec); err != nil {
 		return nil, err
@@ -142,7 +143,11 @@ func RollbackFormula(ctx context.Context, r runner.Runner, store *state.Store, b
 	oldKeg := filepath.Join(rack, rec.OldVer)
 	old, err := os.Lstat(oldKeg)
 	if err != nil || !old.IsDir() {
-		return fmt.Errorf("prior keg %s no longer exists in Cellar (may have been pruned)", oldKeg)
+		return fmt.Errorf("prior keg %s no longer exists in Cellar (`brew cleanup` or a later `brew upgrade` removes old versions)", oldKeg)
+	}
+	// Refuse before touching anything: `brew link` would select the newer keg.
+	if err := formulaMovedOn(brewPrefix, token, rec); err != nil {
+		return err
 	}
 	fail := func(cause error) error {
 		rec.Status, rec.Error = "failed", cause.Error()
@@ -182,7 +187,7 @@ func RollbackFormula(ctx context.Context, r runner.Runner, store *state.Store, b
 			return fmt.Errorf("brew %s %s timed out", args[0], rec.Name)
 		}
 		if res.ExitCode != 0 || res.Err != nil {
-			return fmt.Errorf("brew %s %s failed (exit %d): %s", args[0], rec.Name, res.ExitCode, firstLineShort(res.Output))
+			return fmt.Errorf("brew %s %s failed (exit %d): %s", args[0], rec.Name, res.ExitCode, FirstErrorLine(res.Output, res.ExitCode))
 		}
 		return nil
 	}
@@ -229,6 +234,9 @@ func RollbackFormula(ctx context.Context, r runner.Runner, store *state.Store, b
 			return restore(fmt.Errorf("quarantine broken keg %s: %w", newKeg, err))
 		}
 		moved = true
+		// Pruning ages the quarantine by mtime, which a rename keeps from install.
+		now := time.Now()
+		_ = os.Chtimes(quarantine, now, now)
 	}
 	if linked {
 		if err := runBrew(ctx, "link", "--overwrite"); err != nil {

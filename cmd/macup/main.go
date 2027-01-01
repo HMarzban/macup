@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/HMarzban/macup/internal/automate"
@@ -32,6 +30,12 @@ var (
 	}
 	resolveUIFn     = resolveUI
 	runUnifiedTUIFn = runUnifiedTUI
+
+	detectSystemProxy = automate.DetectMacOSProxyEnv
+	geteuidFn         = os.Geteuid
+
+	// usingSystemProxy records that the proxy came from System Settings.
+	usingSystemProxy bool
 )
 
 func main() {
@@ -50,12 +54,23 @@ func runMain(args []string) int {
 		if fl.subcmd != "" && printSubcmdUsage(fl.subcmd, theme) {
 			return 0
 		}
-		printUsage(mode, theme)
+		if fl.helpAll {
+			printAllUsage(mode, theme)
+		} else {
+			printUsage(mode, theme)
+		}
 		return 0
 	}
 	if fl.version {
 		fmt.Printf("macup %s\n", config.BuildVersionString())
 		return 0
+	}
+	// As root, macup would leave files in your home folder that you cannot
+	// read afterwards. It calls sudo itself for the steps that need it.
+	installs := fl.subcmd == "completion" && len(fl.subArgs) > 0 && strings.EqualFold(fl.subArgs[0], "install")
+	if geteuidFn() == 0 && (fl.subcmd != "completion" || installs) {
+		fmt.Fprintln(os.Stderr, "macup: do not run macup with sudo or as root; it asks for your password when a step needs it. Nothing changed.")
+		return 2
 	}
 	if fl.subcmd == "completion" {
 		return cmdCompletion(fl)
@@ -81,7 +96,7 @@ func runMain(args []string) int {
 		return cmdSettings(cfg, fl)
 	}
 	if fl.subcmd == "icons" {
-		ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		ctx, stopSignals := notifyRunContext(context.Background())
 		defer stopSignals()
 		return cmdIcons(ctx, cfg, fl)
 	}
@@ -98,6 +113,10 @@ func runMain(args []string) int {
 		return cmdFleet(cfg, store, fl, os.Stdin)
 	case "menubar":
 		return cmdMenuBar(cfg, store, fl)
+	case "rollback":
+		if fl.complete {
+			return rollbackCompletions(store)
+		}
 	case "init":
 		if fl.quick || fl.dryRun || fl.jsonOut {
 			return quickSetup(cfg, fl)
@@ -112,11 +131,11 @@ func runMain(args []string) int {
 	case "diff":
 		return cmdDiff(cfg, store, fl)
 	case "open":
-		ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		ctx, stopSignals := notifyRunContext(context.Background())
 		defer stopSignals()
 		return cmdOpen(ctx, cfg, store, runner.NewExecRunner(nil), fl)
 	case "notify":
-		ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		ctx, stopSignals := notifyRunContext(context.Background())
 		defer stopSignals()
 		return cmdNotify(ctx, cfg, store, runner.NewExecRunner(nil), fl)
 	}
@@ -130,8 +149,15 @@ func runMain(args []string) int {
 		execRunner.SetBaseEnv(providers.DefaultUserBaseEnv())
 	}
 
-	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stopSignals := notifyRunContext(context.Background())
 	defer stopSignals()
+
+	// The background agent reads the proxy itself, after its cheap no-op exit.
+	if fl.subcmd != "daemon" {
+		proxyEnv := detectSystemProxy(ctx, execRunner)
+		usingSystemProxy = len(proxyEnv) > 0
+		applyProxyEnv(execRunner, proxyEnv)
+	}
 
 	switch fl.subcmd {
 	case "init":
@@ -165,9 +191,16 @@ func runMain(args []string) int {
 		if fl.subcmd == "providers" {
 			return cmdProviders(cfg, catalog, fl)
 		}
+		if fl.complete {
+			return listCompletions(steps, catalog)
+		}
 		return cmdList(cfg, steps, fl)
 	}
 
+	if brewErr != nil {
+		// The run still covers other tools, so say what is missing.
+		fmt.Fprintf(os.Stderr, "macup: %v; Homebrew steps are skipped\n", brewErr)
+	}
 	code, _ := runInteractivePipeline(ctx, cfg, store, execRunner, brew, fl)
 	return code
 }
@@ -188,6 +221,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	printConfigWarnings(os.Stderr, cfg)
 	steps, catalog := providers.BuildSteps(ctx, cfg, execRunner, brew)
 
 	if fl.subcmd == "check" {
@@ -260,7 +294,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 
 	rules, err := store.LoadRules()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "macup: cannot read update rules")
+		fmt.Fprintln(os.Stderr, "macup:", err)
 		return 1, ui.RelaunchNone
 	}
 	ascii := mode == ui.ModeASCII
@@ -270,7 +304,7 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 	sudoNeeded := false
 	if !fl.dryRun {
 		for _, st := range steps {
-			if selected[st.ID] && st.NeedsSudo {
+			if selected[st.ID] && st.NeedsSudo && !st.SudoOnDemand {
 				sudoNeeded = true
 				break
 			}
@@ -299,6 +333,10 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 				return 3, ui.RelaunchNone
 			}
 		}
+	}
+
+	if line := lowDiskLine(cfg); line != "" && !fl.dryRun {
+		fmt.Fprintln(os.Stderr, "macup: "+line)
 	}
 
 	runStart := time.Now()
@@ -340,8 +378,10 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 	go func() {
 		defer close(engDone)
 		defer close(readyCh)
+		var hookErr error
 		if !fl.dryRun {
-			runPreHooks(runCtx, cfg, execRunner, host)
+			defer keepAwake()()
+			hookErr = runPreHooks(runCtx, cfg, execRunner, host)
 		}
 		plan, _ := store.LoadPlan()
 		netMaxWait := time.Duration(0)
@@ -373,7 +413,12 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 			NetworkMaxWait:   netMaxWait,
 		}
 		applyNetworkOptions(&opts, execRunner)
-		rec := engine.Execute(runCtx, opts)
+		var rec *state.RunRecord
+		if hookErr != nil {
+			rec = preRunFailureRecord(runCtx, runStart, len(steps), hookErr)
+		} else {
+			rec = engine.Execute(runCtx, opts)
+		}
 		close(events)
 
 		// Enrich, snapshot, persist, and release macup.lock BEFORE handing off to Interactive Report!
@@ -386,45 +431,42 @@ func runInteractivePipeline(ctx context.Context, cfg *config.Config, store *stat
 		rec.LogPath = logPath
 		rec.LogShort = state.ShortPath(logPath)
 		rec.MDPath = state.ShortPath(store.LastMDPath())
-		rec.EstTotalSec = estTotal
+		// Estimates come from live runs, so a check is not judged against them.
+		if !fl.dryRun {
+			rec.EstTotalSec = estTotal
+		}
 		rec.DiskBeforeKiB = diskBefore
 		rec.DiskAfterKiB = state.FreeDiskKiB()
-		rec.SudoNeeded = sudoNeeded
-		_, pwCount, pwMaybe := sudoMgr.Stats()
+		asked, pwCount, pwMaybe := sudoMgr.Stats()
+		rec.SudoNeeded = sudoNeeded || asked
 		rec.PasswordCount = pwCount
 		rec.PasswordMaybe = pwMaybe
 		rec.RebootNotice = detectRebootNotice(logPath)
 
-		if !fl.dryRun && cfg.AutoSnapshot && rec.Result != "interrupted" && rec.SelectedSteps == rec.TotalSteps {
-			brewBin, brewPrefix := "", ""
-			if brew != nil {
-				brewBin = brew.Bin
-				brewPrefix = brew.Prefix
-			}
-			snapOpts := state.SnapshotOptions{
-				BrewPrefix: brewPrefix,
-				NeutralDir: neutralDir,
-			}
-			if _, err := state.CaptureSnapshot(context.Background(), store, brewBin, cfg.NVMDir, host, macosVer, shared.GetUnmanagedApps(), snapOpts); err == nil {
-				rec.SnapshotPath = state.ShortPath(store.SnapshotPath())
-			}
+		if !fl.dryRun && hookErr == nil && cfg.AutoSnapshot && rec.Result != "interrupted" && rec.SelectedSteps == rec.TotalSteps {
+			captureRunSnapshot(store, rec, cfg, brew, neutralDir, host, macosVer, shared.GetUnmanagedApps())
 		}
 
+		if !fl.dryRun {
+			markSkippedWrapUp(cfg, rec)
+		}
 		netAborted, _ := shared.NetworkAborted()
 		summaryASCII := persistRunRecord(store, rec, !fl.dryRun)
 		nowDone := time.Now()
 		var runProj *triage.Projection
+		syncOpts := automate.SyncOpts{Disabled: automate.DisabledSources(cfg), NetworkAborted: netAborted}
 		if !fl.dryRun {
-			if !netAborted || rec.TotalChanges > 0 {
-				_, runProj, cacheErr = automate.SyncPendingFromRun(store, rec, rules, "manual", false, nowDone)
+			// A run pre_run stopped checked nothing, so the cache stays as it is.
+			if hookErr == nil {
+				_, runProj, cacheErr = automate.SyncPendingFromRun(store, rec, rules, "manual", false, nowDone, syncOpts)
 			}
 			if rec.Result != "interrupted" {
 				runPostHooks(context.Background(), cfg, execRunner, rec)
 			}
-		} else if !fl.exitCode && !offlineDryRun && !netAborted && rec.SelectedSteps == rec.TotalSteps {
+		} else if !fl.exitCode && !offlineDryRun {
 			// Persist read-only check findings so `macup status` works right after `macup check`!
 			// Never overwrite pending.json during scripted `macup check --exit-code`.
-			_, runProj, cacheErr = automate.SyncPendingFromRun(store, rec, rules, "check", false, nowDone)
+			_, runProj, cacheErr = automate.SyncPendingFromRun(store, rec, rules, "check", false, nowDone, syncOpts)
 		}
 		if runProj == nil {
 			runProj = triage.FromRun(rec, rules, nowDone)

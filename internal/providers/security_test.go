@@ -48,7 +48,8 @@ func TestParseSparkleFeedRejectsUnsafeDownloadURL(t *testing.T) {
     </item>
   </channel>
 </rss>`)
-	ver, dl := ParseSparkleFeedDetails(xmlData, "15.2")
+	rel := parseSparkleRelease(xmlData, "15.2")
+	ver, dl := rel.Version, rel.DownloadURL
 	if ver != "2.0.0" {
 		t.Fatalf("expected version 2.0.0, got %q", ver)
 	}
@@ -117,7 +118,7 @@ func TestPruneAgedSubdirsRefusesSymlinkRoot(t *testing.T) {
 	if err := os.Symlink(victim, linkRoot); err != nil {
 		t.Fatal(err)
 	}
-	_, removed := pruneAgedSubdirs(linkRoot, time.Now().Add(-14*24*time.Hour))
+	_, removed := pruneAgedSubdirs(linkRoot, time.Now().Add(-14*24*time.Hour), nil)
 	if removed != 0 {
 		t.Fatalf("pruneAgedSubdirs deleted %d entries through symlink root", removed)
 	}

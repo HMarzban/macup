@@ -460,6 +460,9 @@ func TestHousekeepingEcosystemCachesAndPodman(t *testing.T) {
 		podR := &ecoMockRunner{
 			paths: map[string]string{"podman": podmanBin},
 			runFn: func(spec runner.CmdSpec) runner.Result {
+				if spec.Name == "podman" && len(spec.Args) > 0 && spec.Args[0] == "system" {
+					return runner.Result{Stdout: "[]"}
+				}
 				if spec.Name == "podman" {
 					podmanCmds = append(podmanCmds, strings.Join(spec.Args, " "))
 					if len(spec.Args) > 0 && spec.Args[0] == "builder" {
@@ -492,6 +495,9 @@ func TestHousekeepingEcosystemCachesAndPodman(t *testing.T) {
 		docR := &ecoMockRunner{
 			paths: map[string]string{"colima": colimaBin, "docker": dockerBin},
 			runFn: func(spec runner.CmdSpec) runner.Result {
+				if spec.Name == "docker" && len(spec.Args) > 0 && spec.Args[0] == "context" {
+					return runner.Result{Stdout: "unix:///var/run/docker.sock\n"}
+				}
 				if spec.Name == "docker" {
 					dMu.Lock()
 					dockerCmds = append(dockerCmds, strings.Join(spec.Args, " "))
@@ -528,7 +534,7 @@ func TestShellPluginsPreztoAndOMF(t *testing.T) {
 		}
 
 		drySR := execStepWithNeutralDir(t, st, cfg, binRunner("git", gitBin), true, neutralDir)
-		if drySR.Status != state.StatusOK || !strings.Contains(drySR.Summary, "prezto 1234567") {
+		if !drySR.NotChecked || !strings.Contains(drySR.Summary, "prezto 1234567") {
 			t.Fatalf("prezto dry-run failed: status=%s summary=%q", drySR.Status, drySR.Summary)
 		}
 
@@ -573,7 +579,7 @@ func TestShellPluginsPreztoAndOMF(t *testing.T) {
 
 		st := shellPluginsStep()
 		drySR := execStepWithNeutralDir(t, st, cfg, binRunner("fish", fishBin), true, neutralDir)
-		if drySR.Status != state.StatusOK || !strings.Contains(drySR.Summary, "omf (dry-run)") {
+		if !drySR.NotChecked || !strings.Contains(drySR.Summary, "not checked · omf") {
 			t.Fatalf("omf dry-run failed: status=%s summary=%q", drySR.Status, drySR.Summary)
 		}
 

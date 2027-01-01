@@ -38,6 +38,9 @@ func TestFormulaProviderDoesNotReplayInterruptedMutations(t *testing.T) {
 					}
 					return runner.Result{Output: `{"formulae":[{"name":"alpha","installed_versions":["1.0"],"current_version":"2.0"}],"casks":[]}`}
 				case "upgrade":
+					if res, ok := dryRunPlanReply(spec, nil); ok {
+						return res
+					}
 					if len(spec.Args) == 5 {
 						batches++
 						return runner.Result{ExitCode: 1, Output: "partial failure"}

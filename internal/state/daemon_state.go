@@ -32,6 +32,7 @@ type QuarantineEntry struct {
 	FailCount   int       `json:"fail_count"`
 	LastError   string    `json:"last_error,omitempty"`
 	Quarantined bool      `json:"quarantined"`
+	HealthCheck bool      `json:"health_check,omitempty"` // this version installed and then failed verification
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
@@ -48,6 +49,7 @@ type DaemonState struct {
 	WasOffline        bool                       `json:"was_offline,omitempty"`
 	BackoffLevel      int                        `json:"backoff_level,omitempty"` // 0..4 -> 0m, 5m, 15m, 30m, 60m
 	NextEligibleAt    time.Time                  `json:"next_eligible_at,omitempty"`
+	ScanRequestedAt   time.Time                  `json:"scan_requested_at,omitempty"` // set by run-now
 	StagedCasks       map[string]StagedCask      `json:"staged_casks,omitempty"`
 	Quarantine        map[string]QuarantineEntry `json:"quarantine,omitempty"`
 	LastNotifyHash    string                     `json:"last_notify_hash,omitempty"`
@@ -135,6 +137,7 @@ func (d *DaemonState) RecordStrike(key, badVersion, errMsg string, immediate boo
 	cur.FailCount++
 	cur.LastError = errMsg
 	cur.UpdatedAt = now
+	cur.HealthCheck = cur.HealthCheck || immediate
 	if immediate || cur.FailCount >= 3 {
 		cur.Quarantined = true
 	}
@@ -219,6 +222,7 @@ func (s *Store) SaveTickState(tick *DaemonState) error {
 		next.LastGreetingAt, next.LastGreetingHash = current.LastGreetingAt, current.LastGreetingHash
 		next.PreferredTerminal = current.PreferredTerminal
 		next.CustomStepLastRun = current.CustomStepLastRun
+		next.ScanRequestedAt = current.ScanRequestedAt
 		*current = next
 	})
 }
@@ -233,7 +237,7 @@ func (s *Store) LoadDaemonState() (*DaemonState, error) {
 		return NewDaemonState(), err
 	}
 	if d.SchemaVersion < 0 || d.SchemaVersion > 1 {
-		return NewDaemonState(), fmt.Errorf("unsupported daemon state version %d", d.SchemaVersion)
+		return NewDaemonState(), &FileError{s.DaemonStatePath(), fmt.Errorf("unsupported daemon state version %d", d.SchemaVersion)}
 	}
 	if d.SchemaVersion == 0 {
 		d.SchemaVersion = 1
@@ -277,6 +281,7 @@ type RollbackRecord struct {
 	AppDir         string    `json:"app_dir,omitempty"` // resolved parent dir (/Applications, ~/Applications, or --appdir)
 	OldVer         string    `json:"old_ver"`
 	NewVer         string    `json:"new_ver"`
+	Installed      string    `json:"installed,omitempty"` // cask: "version build" the app had once the change finished
 	WasLinked      bool      `json:"was_linked,omitempty"`
 	KegOnly        bool      `json:"keg_only,omitempty"`
 	BackupPath     string    `json:"backup_path,omitempty"` // APFS CoW cask backup directory
@@ -284,11 +289,29 @@ type RollbackRecord struct {
 	TeamIDAfter    string    `json:"team_id_after,omitempty"`
 	BundleIDBefore string    `json:"bundle_id_before,omitempty"`
 	BundleIDAfter  string    `json:"bundle_id_after,omitempty"`
-	Status         string    `json:"status"` // "intent" | "active" | "rolled_back" | "failed" | "pruned"
+	NewReceipt     bool      `json:"new_receipt,omitempty"`    // the Caskroom entry did not exist before
+	BrewPrefix     string    `json:"brew_prefix,omitempty"`    // Homebrew prefix the change was made in
+	SignedBefore   bool      `json:"signed_before,omitempty"`  // passed codesign before the change
+	TrustedBefore  bool      `json:"trusted_before,omitempty"` // passed Gatekeeper before the change
+	Status         string    `json:"status"`                   // "intent" | "active" | "rolled_back" | "failed" | "pruned"
 	Error          string    `json:"error,omitempty"`
+	OwnRemoval     bool      `json:"own_removal,omitempty"` // cask: macup's change took it off Homebrew's list
 	ExpiresAt      time.Time `json:"expires_at"`
 	filePath       string    // actual on-disk manifest filename (for exact deletion in PruneExpiredRollbacks)
 }
+
+// UnverifiedUpgradePrefix starts the reason kept for an upgrade that ended
+// before macup could check it.
+const UnverifiedUpgradePrefix = "Could not verify the upgrade of "
+
+// Unverified reports a record for an upgrade that was never checked, as opposed
+// to one that was checked and failed.
+func (rec *RollbackRecord) Unverified() bool {
+	return rec != nil && rec.Status == "failed" && strings.HasPrefix(rec.Error, UnverifiedUpgradePrefix)
+}
+
+// RestoreFailedInfix joins why macup restored an app and why the restore failed.
+const RestoreFailedInfix = "; rollback failed: "
 
 // CanRestore excludes completed history from manual recovery and keg protection.
 func (rec *RollbackRecord) CanRestore() bool {
@@ -452,7 +475,9 @@ func (s *Store) canPruneRollback(rec *RollbackRecord, now time.Time) bool {
 	if rec.ExpiresAt.IsZero() || !now.After(rec.ExpiresAt) {
 		return false
 	}
-	if rec.Status != "failed" {
+	// Only a health check can tell whether an unchecked cask still needs its copy.
+	unchecked := rec.Status == "intent" && rec.Kind == "cask" && rec.AppDir != "" && filepath.IsLocal(rec.AppName)
+	if rec.Status != "failed" && !unchecked {
 		return true
 	}
 	if rec.Kind == "formula" {
@@ -470,7 +495,7 @@ func (s *Store) canPruneRollback(rec *RollbackRecord, now time.Time) bool {
 
 // PruneExpiredRollbacks removes expired or pruned rollback manifests, their CoW backup directories,
 // and aged quarantined kegs (>14 days) safely without following symlinks.
-// Intact "failed" rollbacks are preserved until manually resolved so recovery backups are never lost.
+// Intact "failed" and unchecked records are preserved until settled so recovery backups are never lost.
 func (s *Store) PruneExpiredRollbacks(now time.Time) int {
 	pruned, _ := s.PruneRollbacks(now, false)
 	return pruned

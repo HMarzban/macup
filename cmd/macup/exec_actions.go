@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,7 +17,6 @@ import (
 	"github.com/HMarzban/macup/internal/providers"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
-	"github.com/HMarzban/macup/internal/triage"
 	"github.com/HMarzban/macup/internal/ui"
 )
 
@@ -43,6 +43,7 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 	actions := ui.ReportActions{
 		PreloadedApps: preloaded,
 		ScheduleHint:  schedHint,
+		ConfigNotice:  configNotice(cfg),
 		CanRelaunch:   true,
 		StartTask:     startReportTask(base, allSteps, theme),
 		ScanApps: func(force bool) []state.UnmanagedApp {
@@ -63,9 +64,12 @@ func buildReportActions(cfg *config.Config, store *state.Store, execRunner *runn
 			return runDoctorReport(context.Background(), cfg, store, execRunner, brew)
 		},
 		PersistRun: func(rec *state.RunRecord) {
-			if err := persistRunAndSyncPending(store, rec, time.Now()); err != nil {
+			if err := persistRunAndSyncPending(store, rec, time.Now(), automate.DisabledSources(cfg)...); err != nil {
 				fmt.Fprintln(os.Stderr, "macup: could not refresh cached status and plan")
 			}
+		},
+		RecordAction: func(rec *state.RunRecord) {
+			persistRunRecord(store, rec, true)
 		},
 		HasReleaseNotesTarget: providers.HasReleaseNotesTarget,
 		FetchReleaseNotes: func(ctx context.Context, req state.ReleaseNoteRequest) state.ReleaseNoteResult {
@@ -92,9 +96,10 @@ func runScanTimestamp(rec *state.RunRecord) time.Time {
 	return rec.Start
 }
 
-// persistRunAndSyncPending persists post-action updates from the interactive report without
-// advancing pending.CheckedAt past the scan's real timestamp or overwriting a newer scan.
-func persistRunAndSyncPending(store *state.Store, rec *state.RunRecord, now time.Time) error {
+// persistRunAndSyncPending persists post-action updates from the interactive report. The
+// run keeps its own scan time, so it never advances pending.CheckedAt past the scan or
+// replaces a source that was scanned more recently.
+func persistRunAndSyncPending(store *state.Store, rec *state.RunRecord, now time.Time, disabled ...string) error {
 	if store == nil || rec == nil {
 		return nil
 	}
@@ -106,54 +111,30 @@ func persistRunAndSyncPending(store *state.Store, rec *state.RunRecord, now time
 			persistRunRecord(store, rec, true)
 		}
 	}
-	if rec.SelectedSteps > 0 && rec.TotalSteps > 0 && rec.SelectedSteps < rec.TotalSteps {
-		return nil
-	}
 	prev, err := store.LoadPending()
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	recMode := "manual"
-	if rec.DryRun {
-		recMode = "check"
-	} else if rec.Trigger == "daemon" || rec.Trigger == "autopilot" {
-		recMode = "smart-apply"
-	}
-	mode := recMode
-	if !rec.DryRun && prev != nil && prev.Mode != "" {
+	mode := "manual"
+	switch {
+	case rec.DryRun:
+		mode = "check"
+	case prev != nil && prev.Mode != "":
 		mode = prev.Mode
+	case rec.Trigger == "daemon" || rec.Trigger == "autopilot":
+		mode = "smart-apply"
 	}
+	scan := *rec
 	scanAt := runScanTimestamp(rec)
-	if !scanAt.IsZero() && scanAt.After(now) {
+	if scanAt.IsZero() && prev != nil {
+		scanAt = prev.CheckedAt
+	}
+	if scanAt.IsZero() || scanAt.After(now) {
 		scanAt = now
 	}
-	if prev != nil && !prev.CheckedAt.IsZero() && !scanAt.IsZero() && prev.CheckedAt.After(scanAt) {
-		// Allow only the small post-run snapshot gap from the same live run; never overwrite a newer scan.
-		sameRun := (prev.Mode == recMode || (!rec.DryRun && prev.Mode != "check")) && prev.CheckedAt.Sub(scanAt) <= 30*time.Second
-		if !sameRun {
-			return nil
-		}
-	}
-	checkedAt := scanAt
-	if checkedAt.IsZero() {
-		if prev != nil && !prev.CheckedAt.IsZero() {
-			checkedAt = prev.CheckedAt
-		} else {
-			checkedAt = now
-		}
-	}
-	rules, err := store.LoadRules()
-	if err != nil {
-		return err
-	}
-	proj := triage.FromRun(rec, rules, now)
-	fresh := proj.ToPendingStatus(triage.PendingOpts{
-		Mode:               mode,
-		CheckedAt:          checkedAt,
-		Prev:               prev,
-		PreserveAutonomous: true,
-	})
-	return store.SavePending(fresh)
+	scan.End = scanAt
+	_, _, err = automate.SyncPendingFromRun(store, &scan, nil, mode, true, scanAt, automate.SyncOpts{Disabled: disabled})
+	return err
 }
 
 var (
@@ -237,6 +218,13 @@ type brewUpgradeParams struct {
 	lockErr    error
 	onLine     func(string)
 	out        io.Writer
+	noRecord   *[]string // collects upgrades that cannot be rolled back
+}
+
+func (p brewUpgradeParams) addNoRecord(name string) {
+	if p.noRecord != nil {
+		*p.noRecord = append(*p.noRecord, name)
+	}
 }
 
 func newCLITxManager(
@@ -392,47 +380,106 @@ func lookupCachedPkgVersions(store *state.Store, kind, name string) (oldVer, new
 	return oldVer, newVer
 }
 
+// errNotStarted marks a formula that a stop left untouched.
+var errNotStarted = errors.New("not started")
+
 func upgradeManagedFormula(p brewUpgradeParams, name, oldVer, newVer string) error {
+	return upgradeManagedFormulae(p, []automate.FormulaTarget{{Name: name, OldVer: oldVer, NewVer: newVer}}, nil)[name]
+}
+
+// upgradeManagedFormulae upgrades the chosen formulae in one transaction, so
+// everything Homebrew would change is planned and recorded before any of them
+// changes. It returns the failures by name.
+func upgradeManagedFormulae(p brewUpgradeParams, targets []automate.FormulaTarget, onStart func(name string)) map[string]error {
+	errs := make(map[string]error)
 	if p.lockErr != nil {
-		return p.lockErr
+		for _, t := range targets {
+			errs[t.Name] = p.lockErr
+		}
+		return errs
 	}
 	ctx := p.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if oldVer == "" || newVer == "" {
-		o, n := lookupCachedPkgVersions(p.store, "formula", name)
-		if oldVer == "" {
-			oldVer = o
-		}
-		if newVer == "" {
-			newVer = n
+	targets = slices.Clone(targets)
+	names := make([]string, len(targets))
+	for i := range targets {
+		t := &targets[i]
+		names[i] = t.Name
+		if t.OldVer == "" || t.NewVer == "" {
+			o, n := lookupCachedPkgVersions(p.store, "formula", t.Name)
+			t.OldVer, t.NewVer = fallbackStr(t.OldVer, o), fallbackStr(t.NewVer, n)
 		}
 	}
 	out := p.out
 	if out == nil {
 		out = io.Discard
 	}
-	_, _ = fmt.Fprintf(out, "==> Upgrading formula %s\n", name)
+	current := func(name string) string {
+		return automate.DetectCurrentFormulaVersion(p.brew.Prefix, automate.BrewShortToken(name))
+	}
+	before := make(map[string]string, len(names))
+	for _, name := range names {
+		before[name] = current(name)
+	}
+	started := make(map[string]bool)
 	tx := newCLITxManager(p.cfg, p.store, p.execRunner, p.appSys, p.brew, nil, false)
 	res := tx.UpgradeFormulae(ctx, automate.FormulaUpgradeReq{
-		Targets:          []automate.FormulaTarget{{Name: name, OldVer: oldVer, NewVer: newVer}},
+		Targets:          targets,
 		KeepRollbackKegs: p.cfg != nil && p.cfg.Schedule.RollbackRetentionDays > 0,
 		BrewExec:         streamingBrewExecFn(p.execRunner, p.brew.Bin, p.neutralDir, p.env, p.onLine, out),
+		Held:             automate.StoredFormulaHolds(p.store, names),
+		QueryPlan:        automate.BrewDryRunPlan(resolveTaskRunner(p.execRunner), p.brew.Bin, p.neutralDir, p.env),
+		OnProgress: func(name, _ string) {
+			started[name] = true
+			_, _ = fmt.Fprintf(out, "==> Upgrading formula %s\n", name)
+			if onStart != nil {
+				onStart(name)
+			}
+		},
+		OnLog: func(msg string) { _, _ = fmt.Fprintln(out, msg) },
 	})
-	if len(res.Outcomes) == 0 {
-		return nil
+
+	key := func(name string) string { return strings.ToLower(automate.BrewShortToken(name)) }
+	skipped := make(map[string]string)
+	for _, d := range res.Dropped {
+		skipped[key(d.Name)] = d.Reason
 	}
-	o := res.Outcomes[0]
-	if o.RolledBack {
-		note := o.RollbackNote
-		if note == "" {
-			note = "post-upgrade verification failed; rolled back offline"
+	unclaimed := make(map[string]automate.FormulaOutcome)
+	for _, o := range res.Outcomes {
+		unclaimed[key(o.Name)] = o
+	}
+	for _, t := range targets {
+		o, ran := unclaimed[key(t.Name)]
+		delete(unclaimed, key(t.Name))
+		reason, dropped := skipped[key(t.Name)]
+		switch {
+		case dropped:
+			_, _ = fmt.Fprintf(out, "==> Skipped %s: %s\n", t.Name, reason)
+			errs[t.Name] = errors.New(reason)
+		case ctx.Err() != nil && !started[t.Name] && current(t.Name) == before[t.Name]:
+			errs[t.Name] = fmt.Errorf("%w: %w", errNotStarted, ctx.Err())
+		case !ran:
+			errs[t.Name] = fmt.Errorf("Homebrew did not change %s", t.Name)
+		case o.RolledBack:
+			note := fallbackStr(o.RollbackNote, "post-upgrade verification failed; rolled back offline")
+			_, _ = fmt.Fprintf(out, "==> Rolled back %s: %s\n", t.Name, note)
+			errs[t.Name] = errors.New(note)
+		case o.Err != nil:
+			errs[t.Name] = o.Err
 		}
-		_, _ = fmt.Fprintf(out, "==> Rolled back %s: %s\n", name, note)
-		return errors.New(note)
 	}
-	return o.Err
+	// Homebrew changes more than was chosen; say when one of those went wrong.
+	for _, o := range res.Outcomes {
+		if o.NoRecord {
+			p.addNoRecord(o.Name)
+		}
+		if _, extra := unclaimed[key(o.Name)]; extra && o.Err != nil {
+			_, _ = fmt.Fprintf(out, "==> %s, changed along with your selection: %v\n", o.Name, o.Err)
+		}
+	}
+	return errs
 }
 
 func upgradeManagedCask(p brewUpgradeParams, cask, appName, oldVer, newVer string) error {
@@ -486,6 +533,9 @@ func upgradeManagedCask(p brewUpgradeParams, cask, appName, oldVer, newVer strin
 		}
 		_, _ = fmt.Fprintf(out, "==> Rolled back %s: %s\n", cask, note)
 		return errors.New(note)
+	}
+	if res.NoRecord {
+		p.addNoRecord(cask)
 	}
 	return res.Err
 }

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -287,12 +288,15 @@ func TestCurrentPlanFingerprintTracksCaskroomChildMtime(t *testing.T) {
 }
 
 type mockStepRunner struct {
+	mu    sync.Mutex // the fetch pool calls Run concurrently
 	calls []runner.CmdSpec
 	fn    func(spec runner.CmdSpec) runner.Result
 }
 
 func (m *mockStepRunner) Run(_ context.Context, spec runner.CmdSpec) runner.Result {
+	m.mu.Lock()
 	m.calls = append(m.calls, spec)
+	m.mu.Unlock()
 	if m.fn != nil {
 		return m.fn(spec)
 	}

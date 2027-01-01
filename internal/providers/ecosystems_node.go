@@ -16,6 +16,7 @@ import (
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 )
 
 const maxEcosystemJSONBytes = 256 * 1024
@@ -300,6 +301,7 @@ func npmGlobalStep(brew *BrewEnv) *engine.Step {
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			targets := npmGlobalTargets(sc.Runner, sc.Config, brew)
 			if len(targets) == 0 {
+				sc.CheckedEmpty()
 				sc.Note("npm not installed in user space")
 				sc.SetHeadline("not installed")
 				return
@@ -330,7 +332,7 @@ func npmGlobalStep(brew *BrewEnv) *engine.Step {
 				return
 			}
 			if sc.DryRun {
-				sc.OK(fmt.Sprintf("%s detected (dry-run)", plural(totalPkgs, "npm global package", "npm global packages")))
+				sc.NotChecked()
 				sc.SetHeadline(fmt.Sprintf("%s (dry-run)", plural(totalPkgs, "package", "packages")))
 				return
 			}
@@ -358,15 +360,21 @@ func npmGlobalStep(brew *BrewEnv) *engine.Step {
 				if !act.target.customPrefix && hasCustomPrefixEnv {
 					spec.RemoveEnv = []string{"NPM_CONFIG_PREFIX", "npm_config_prefix"}
 				}
-				res := sc.RunCmdSmart(ctx, spec)
+				res := sc.RunMutation(ctx, spec)
 				if res.ExitCode != 0 {
 					failedTargets++
-					sc.Warn("npm update -g failed: " + firstErrorLine(res.Output, res.ExitCode))
+					reason := firstErrorLine(res.Output, res.ExitCode)
+					sc.Warn("npm update -g failed: " + reason)
+					if ctx.Err() == nil {
+						sc.AddFailedPackage(state.FailedPackage{Kind: triage.KindOther, Name: "npm global packages", Reason: reason})
+					}
 					sc.AddFix("npm update -g -- " + strings.Join(act.pkgs, " "))
 					continue
 				}
 
 				after := readNPMGlobalVersions(act.target.nodeModulesDir, act.target.brewPrefix)
+				warnBlockedScripts(sc, res.Output, runner.ShellQuote(act.target.npmBin), act.target.nodeModulesDir,
+					func(pkg string) bool { return act.before[pkg] != after[pkg] })
 				u, c := diffPackageVersions(sc, "npm global", act.pkgs, act.before, after, nil)
 				updated = append(updated, u...)
 				currentCount += c
@@ -384,7 +392,7 @@ func npmGlobalStep(brew *BrewEnv) *engine.Step {
 	}
 }
 
-func hasFNMNodeVersions() bool {
+func fnmVersionDirs() []string {
 	var dirs []string
 	if fnmDir := strings.TrimSpace(os.Getenv("FNM_DIR")); fnmDir != "" && filepath.IsAbs(fnmDir) {
 		dirs = append(dirs, filepath.Join(fnmDir, "node-versions"))
@@ -396,7 +404,23 @@ func hasFNMNodeVersions() bool {
 			filepath.Join(home, ".fnm", "node-versions"),
 		)
 	}
-	for _, d := range dirs {
+	return dirs
+}
+
+// fnmGlobalPackages lists the user's global packages of one fnm Node version.
+func fnmGlobalPackages(version string) []string {
+	if !IsValidNodeVersion(version) {
+		return nil
+	}
+	var out []string
+	for _, d := range fnmVersionDirs() {
+		out = append(out, globalNodePackages(filepath.Join(d, version, "installation", "lib", "node_modules"))...)
+	}
+	return out
+}
+
+func hasFNMNodeVersions() bool {
+	for _, d := range fnmVersionDirs() {
 		if hasNonHiddenSubdir(d) {
 			return true
 		}
@@ -466,6 +490,7 @@ func fnmStep() *engine.Step {
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			fnmBin, ok := resolveUserToolBin(sc.Runner, "fnm", fnmHomeRelPaths...)
 			if !ok {
+				sc.CheckedEmpty()
 				sc.Note("fnm not installed")
 				sc.SetHeadline("not installed")
 				return
@@ -567,6 +592,20 @@ func fnmStep() *engine.Step {
 						target = m
 						break
 					}
+				}
+			}
+
+			// fnm default is always an explicit version and fnm cannot move global
+			// packages, so it only moves when nothing would be left behind.
+			if IsValidNodeVersion(target) && before != "" && before != target {
+				lost := without(fnmGlobalPackages(before), fnmGlobalPackages(target))
+				if len(lost) > 0 {
+					sc.Note(fmt.Sprintf("Installed Node %s; default stays on %s because global packages would be left behind: %s",
+						target, before, strings.Join(lost, ", ")))
+					sc.OK("Node (fnm) default left on " + before)
+					sc.AddCurrent("Node (fnm)", before)
+					sc.SetHeadline(fmt.Sprintf("%s installed; default kept on %s", target, before))
+					return
 				}
 			}
 
@@ -707,6 +746,7 @@ func voltaStep() *engine.Step {
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			voltaBin, ok := resolveUserToolBin(sc.Runner, "volta", ".volta/bin/volta")
 			if !ok {
+				sc.CheckedEmpty()
 				sc.Note("volta not installed")
 				sc.SetHeadline("not installed")
 				return
@@ -720,7 +760,7 @@ func voltaStep() *engine.Step {
 				return
 			}
 			if sc.DryRun {
-				sc.OK(fmt.Sprintf("%s detected (%s) (dry-run)", plural(len(names), "Volta package", "Volta packages"), summarizeToolList(names, 5)))
+				sc.NotChecked()
 				sc.SetHeadline(fmt.Sprintf("%s (dry-run)", plural(len(names), "package", "packages")))
 				return
 			}

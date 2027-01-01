@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +19,46 @@ import (
 )
 
 const rollbackScopeHint = "Offline rollback covers Homebrew formulae and eligible pure-.app casks only."
+
+// Formula snapshots are Homebrew's own old kegs, so the 7 days are not guaranteed.
+const rollbackLimitHint = "A formula snapshot is lost if brew cleanup or a later upgrade removes the old version."
+
+// markUnavailableSnapshots returns copies of records with those that can no
+// longer be restored marked, and why. Nothing is saved.
+func markUnavailableSnapshots(prefix string, records []*state.RollbackRecord) ([]*state.RollbackRecord, map[string]string) {
+	reasons := map[string]string{}
+	shown := slices.Clone(records)
+	for i, rec := range shown {
+		if reason := automate.SnapshotUnavailableReason(prefix, rec); reason != "" {
+			reasons[rec.ID] = reason
+			marked := *rec
+			marked.Status = "unavailable"
+			shown[i] = &marked
+		} else if rec.Unverified() {
+			marked := *rec
+			marked.Status = "unverified"
+			shown[i] = &marked
+		}
+	}
+	return shown, reasons
+}
+
+// confirmRollbackLast asks before rollback --last restores a package. Only an
+// explicit yes counts.
+func confirmRollbackLast(rec *state.RollbackRecord, pin bool, in io.Reader, out io.Writer) bool {
+	note := ""
+	switch {
+	case rec.Kind == "formula" && pin:
+		note = " It will be pinned."
+	case rec.Kind == "cask":
+		note = " This version of the update will then be skipped."
+	}
+	_, _ = fmt.Fprintf(out, "Restore %s %s -> %s?%s [y/N] ", state.SanitizeSingleLine(rec.Name),
+		state.SanitizeSingleLine(rec.NewVer), state.SanitizeSingleLine(rec.OldVer), note)
+	answer, _ := bufio.NewReader(in).ReadString('\n')
+	answer = strings.ToLower(strings.TrimSpace(answer))
+	return answer == "y" || answer == "yes"
+}
 
 // Clearing quarantine must not race a scheduled run that checkpoints its own map.
 func clearQuarantine(store *state.Store, keys ...string) (bool, error) {
@@ -33,6 +76,26 @@ func clearQuarantine(store *state.Store, keys ...string) (bool, error) {
 		}
 	})
 	return cleared && err == nil, err
+}
+
+// rollbackCompletions prints the packages that still have a snapshot to restore.
+func rollbackCompletions(store *state.Store) int {
+	records, _ := store.LoadRollbacks()
+	seen := map[string]bool{}
+	for _, rec := range records {
+		if !rec.CanRestore() {
+			continue
+		}
+		name := rec.Name
+		if rec.Kind == "formula" {
+			name = automate.RollbackFormulaToken(name)
+		}
+		if providers.IsValidBrewToken(name) && !seen[name] {
+			seen[name] = true
+			fmt.Println(name)
+		}
+	}
+	return 0
 }
 
 // cmdRollback inspects, prunes, un-quarantines, or executes offline rollbacks of
@@ -163,21 +226,28 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 	if listMode {
 		ds, err := store.LoadDaemonState()
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "macup rollback: cannot read quarantine state")
+			fmt.Fprintln(os.Stderr, "macup rollback:", err)
 			return 1
 		}
 		quarantined := ds.ActiveQuarantined(now)
+		prefix := ""
+		if brew != nil {
+			prefix = brew.Prefix
+		}
+		shown, unavailable := markUnavailableSnapshots(prefix, records)
 		if fl.jsonOut {
 			return printJSON(map[string]any{
 				"snapshots":   records,
 				"quarantined": quarantined,
+				"unavailable": unavailable,
 			})
 		}
+		records = shown
 		if fl.md {
 			fmt.Printf("# macup rollback (%d snapshots)\n\n", len(records))
 			if len(records) == 0 {
 				fmt.Println("No rollback snapshots recorded yet.")
-				fmt.Printf("\n%s\n", rollbackScopeHint)
+				fmt.Printf("\n%s\n%s\n", rollbackScopeHint, rollbackLimitHint)
 				return 0
 			}
 			fmt.Println("| Package | Version | Kind | Status |")
@@ -197,6 +267,7 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 		if len(records) == 0 {
 			fmt.Println(ui.ShellMargin(" "+theme.Dim.Render(rollbackScopeHint), cols))
 		}
+		fmt.Println(ui.ShellMargin(" "+theme.Dim.Render(rollbackLimitHint), cols))
 		return 0
 	}
 
@@ -226,6 +297,18 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 		return 1
 	}
 	if fl.dryRun {
+		prefix := ""
+		if brew != nil {
+			prefix = brew.Prefix
+		}
+		err := automate.RollbackRefusal(prefix, target, force)
+		if err == nil {
+			err = automate.RunningRefusal(ctx, realRunner(r), target, force)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "macup rollback %s: %s\n", display(target.Name), display(err.Error()))
+			return 1
+		}
 		if fl.jsonOut {
 			return printJSON(map[string]any{"dry_run": true, "snapshot": target})
 		}
@@ -236,6 +319,13 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 	if brew == nil {
 		fmt.Fprintln(os.Stderr, "macup rollback: Homebrew not found")
 		return 1
+	}
+
+	// --last picks the package for you, so say which one before restoring it.
+	// Scripts keep working: nothing is asked without a terminal.
+	if lastMode && !fl.yes && !fl.jsonOut && isInteractiveTTYFn() && !confirmRollbackLast(target, !noPin, os.Stdin, os.Stdout) {
+		fmt.Println("Nothing was changed.")
+		return 0
 	}
 
 	tx := newCLITxManager(cfg, store, r, nil, brew, nil, false)
@@ -249,6 +339,9 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 		fmt.Fprintf(os.Stderr, "macup rollback %s: %s\n", display(target.Name), display(rbRes.Err.Error()))
 		return 1
 	}
+	if err := store.MarkRolledBack(target); err != nil {
+		fmt.Fprintln(os.Stderr, "macup rollback: history still lists the update:", display(err.Error()))
+	}
 
 	if fl.jsonOut {
 		return printJSON(target)
@@ -257,8 +350,15 @@ func cmdRollback(ctx context.Context, cfg *config.Config, store *state.Store, r 
 	if target.Error != "" {
 		fmt.Fprintln(os.Stderr, "macup rollback:", display(target.Error))
 	}
+	if target.Kind == "formula" && !noPin && target.Error == "" {
+		fmt.Println("  " + manualPinNote(display(target.Name), display(target.OldVer)))
+	}
 	if rbRes.SnoozedCask {
 		fmt.Printf("  Snoozed %s %s so future runs skip this version (clear in macup report or rules.json).\n", display(target.Name), display(target.NewVer))
 	}
 	return 0
+}
+
+func manualPinNote(name, version string) string {
+	return fmt.Sprintf("Pinned %s at %s: it will not be upgraded until you run `brew unpin %s`.", name, version, name)
 }

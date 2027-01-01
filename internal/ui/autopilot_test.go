@@ -264,9 +264,10 @@ func TestSmartRulesFormulaBug3AndAutopilotRollbackOverlays(t *testing.T) {
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	rm = mod.(ReportModel)
 
-	// Tab 3 Attention: 't' cycles AutoPolicy, 'z' + '1' snoozes node for 7d, 'Z' reveals snoozed, 'z' unsnoozes!
+	// Tab 3 Attention: 't' opens the policy chooser, 'z' + '1' snoozes node for 7d, 'Z' reveals snoozed, 'z' unsnoozes!
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
 	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
 	rm = mod.(ReportModel)
 	if rules.PolicyFor("formula:node") != state.PolicyAlwaysAuto || savedCount < 1 {
 		t.Fatalf("expected 't' to set formula:node -> always-auto, got %q (saved=%d)", rules.PolicyFor("formula:node"), savedCount)
@@ -319,6 +320,7 @@ func TestSmartRulesFormulaBug3AndAutopilotRollbackOverlays(t *testing.T) {
 		t.Fatal("expected 'P' to open Autopilot Control Plane overlay")
 	}
 	mod, _ = rm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	rm = mod.(ReportModel)
 	if gotMode != "off" {
 		t.Fatalf("expected 'm' from smart-apply to cycle to off, got %q", gotMode)
@@ -546,6 +548,7 @@ func TestWave3UXPolishRegressions(t *testing.T) {
 	// Pill widths: "off" (5) + 1 + "prefetch" (10) + 1 = offset 17 -> start of "smart-apply" pill!
 	startX := ShellMarginCols(120) + padLeft + 1 + padX + lipgloss.Width(theme.RenderPill("off", theme.PillTag)) + 1 + lipgloss.Width(theme.RenderPill("prefetch", theme.PillTag)) + 1
 	am.HandleMouse(startX+1, 6, 3, w, 27)
+	am.HandleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	if am.snap.Mode != "smart-apply" {
 		t.Fatalf("expected click at exact start of smart-apply pill (x=%d) to switch mode, got %q", startX+1, am.snap.Mode)
 	}
@@ -577,12 +580,16 @@ func TestAutopilotStandaloneActiveTaskAndFlushGate(t *testing.T) {
 	defer close(doneCh)
 	handle := &TaskHandle{Events: evCh, Done: doneCh, Cancel: func() {}}
 	withFlush := NewAutopilotModel(snap, NewThemeWithIcons(ModeColor, IconNerd), true, AutopilotActions{
-		StartFlushTask: func(_ context.Context) (*TaskHandle, error) { return handle, nil },
+		FlushCandidates: func() []CachedUpgradeTarget {
+			return []CachedUpgradeTarget{{Kind: "cask", Name: "cursor"}}
+		},
+		StartFlushTask: func(_ context.Context, _ []CachedUpgradeTarget) (*TaskHandle, error) { return handle, nil },
 	})
 	if !strings.Contains(stripANSI(withFlush.View()), "U  apply") {
 		t.Fatalf("standalone Autopilot with StartFlushTask must advertise U apply:\n%s", stripANSI(withFlush.View()))
 	}
 	mod, _ := withFlush.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'U'}})
+	mod, _ = mod.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	if got := mod.(AutopilotModel).ActiveTask(); got != handle {
 		t.Fatalf("expected ActiveTask()=%p, got %p", handle, got)
 	}

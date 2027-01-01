@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -510,6 +511,27 @@ func (m PickerModel) activePresetName() string {
 	return ""
 }
 
+// skippedSudoNote names what the no-sudo preset left out. Homebrew upgrade is
+// one step for formulae and apps, so leaving it out also skips formulae.
+func (m PickerModel) skippedSudoNote(w int) string {
+	if m.activePresetName() != "Fast no-sudo" {
+		return ""
+	}
+	var names []string
+	note := ""
+	for _, st := range m.steps {
+		if st.NeedsSudo {
+			names = append(names, st.ShortName)
+			if st.ID == "brew-upgrade" {
+				note = "Formulae are not upgraded. "
+			}
+		}
+	}
+	note += "Skipped, may need a password: " + strings.Join(names, ", ")
+	ascii := m.theme.IsASCII()
+	return m.theme.Yellow.Render(ClipRunes(SanitizeText(note, ascii), w, ascii))
+}
+
 func (m *PickerModel) syncScroll() {
 	bodyH := m.height - 8
 	if bodyH < 8 {
@@ -798,41 +820,6 @@ func (m PickerModel) View() string {
 	b.WriteString("\n")
 
 	// Sub-header selection & CTA rail + continuous hairline rail + 1 breathing row!
-	visN := len(m.filteredSteps())
-	var leftSub string
-	sep := m.theme.Subtle.Render(SanitizeText("  ·  ", ascii))
-	if m.searching {
-		matchTxt := fmt.Sprintf("(%d/%d shown)", visN, len(m.steps))
-		leftSub = m.theme.CyanBold.Render(m.searchIn.View()) + "  " + m.theme.Dim.Render(matchTxt)
-	} else {
-		subBits := []string{m.theme.Bold.Render(fmt.Sprintf("%d/%d selected", selN, len(m.steps)))}
-		if m.query != "" {
-			filtTxt := fmt.Sprintf("/ %s (%d/%d)", ClipRunes(SanitizeText(strings.TrimSpace(m.query), ascii), 18, ascii), visN, len(m.steps))
-			if m.theme.Mode == ModeColor {
-				subBits = append(subBits, m.theme.RenderPill(filtTxt, m.theme.PillInfo))
-			} else {
-				subBits = append(subBits, m.theme.Cyan.Render(filtTxt))
-			}
-		} else {
-			if estTxt := FormatEst(estSec); estTxt != "" {
-				subBits = append(subBits, m.theme.Dim.Render(IconPrefix(ic.Clock, estTxt+" est")))
-			}
-			if sudoN > 0 {
-				subBits = append(subBits, m.theme.Green.Render(IconPrefix(ic.TouchID, "Touch ID/sudo")))
-			} else if selN > 0 {
-				subBits = append(subBits, m.theme.Green.Render("no sudo"))
-			}
-			if preset := m.activePresetName(); preset != "" {
-				if m.theme.Mode == ModeColor {
-					subBits = append(subBits, m.theme.RenderPill(preset, m.theme.PillTag))
-				} else {
-					subBits = append(subBits, m.theme.Cyan.Render(preset))
-				}
-			}
-		}
-		leftSub = strings.Join(subBits, sep)
-	}
-
 	verb := "Run"
 	if m.dryRun {
 		verb = "Check"
@@ -846,8 +833,55 @@ func (m PickerModel) View() string {
 	default:
 		runPill = m.theme.RenderPill(fmt.Sprintf("Enter  %s %d %s", verb, selN, pluralWord(selN, "Step", "Steps")), m.theme.PillOK)
 	}
+	// The run button must stay whole, so the text beside it gives way.
+	room := w - lipgloss.Width(runPill) - 1
+	visN := len(m.filteredSteps())
+	var leftSub string
+	sep := m.theme.Subtle.Render(SanitizeText("  ·  ", ascii))
+	if m.searching {
+		matchTxt := fmt.Sprintf("(%d/%d shown)", visN, len(m.steps))
+		leftSub = m.theme.CyanBold.Render(m.searchIn.View())
+		if withCount := leftSub + "  " + m.theme.Dim.Render(matchTxt); lipgloss.Width(withCount) <= room {
+			leftSub = withCount
+		}
+	} else {
+		subBits := []string{m.theme.Bold.Render(fmt.Sprintf("%d/%d selected", selN, len(m.steps)))}
+		estIdx := -1
+		if m.query != "" {
+			filtTxt := fmt.Sprintf("/ %s (%d/%d)", ClipRunes(SanitizeText(strings.TrimSpace(m.query), ascii), 18, ascii), visN, len(m.steps))
+			if m.theme.Mode == ModeColor {
+				subBits = append(subBits, m.theme.RenderPill(filtTxt, m.theme.PillInfo))
+			} else {
+				subBits = append(subBits, m.theme.Cyan.Render(filtTxt))
+			}
+		} else {
+			if estTxt := FormatEst(estSec); estTxt != "" {
+				estIdx = len(subBits)
+				subBits = append(subBits, m.theme.Dim.Render(IconPrefix(ic.Clock, estTxt+" est")))
+			}
+			if sudoN > 0 {
+				subBits = append(subBits, m.theme.Green.Render(IconPrefix(ic.TouchID, "Touch ID/sudo")))
+			} else if selN > 0 && m.activePresetName() != "Fast no-sudo" {
+				subBits = append(subBits, m.theme.Green.Render("no sudo"))
+			}
+			if preset := m.activePresetName(); preset != "" {
+				if m.theme.Mode == ModeColor {
+					subBits = append(subBits, m.theme.RenderPill(preset, m.theme.PillTag))
+				} else {
+					subBits = append(subBits, m.theme.Cyan.Render(preset))
+				}
+			}
+		}
+		leftSub = strings.Join(subBits, sep)
+		if estIdx > 0 && lipgloss.Width(leftSub) > room {
+			leftSub = strings.Join(slices.Delete(subBits, estIdx, estIdx+1), sep)
+		}
+	}
+	if lipgloss.Width(leftSub) > room {
+		leftSub = TruncateStyled(leftSub, room, ascii)
+	}
 	b.WriteString(FitLineLeftRight(leftSub, runPill, w))
-	b.WriteString("\n" + RenderRule(m.theme, w) + "\n\n")
+	b.WriteString("\n" + RenderRule(m.theme, w) + "\n" + m.skippedSudoNote(w) + "\n")
 
 	bodyH := m.height - 8
 	if bodyH < 8 {
@@ -856,7 +890,6 @@ func (m PickerModel) View() string {
 	allLines, cursorLine, _, _ := m.renderGridLayout(w)
 	scroll := keepCursorVisible(cursorLine, m.scroll, maxInt(1, bodyH-1))
 	b.WriteString(sliceNeutralViewport(allLines, scroll, bodyH, m.theme))
-	b.WriteString("\n\n")
 
 	kh := func(k, l string) string { return m.theme.RenderKeyHint(k, l, false) }
 	kha := func(k, l string) string { return m.theme.RenderKeyHint(k, l, true) }
@@ -871,15 +904,38 @@ func (m PickerModel) View() string {
 			hints = append(hints, kh("Esc", "clear"))
 		}
 		hints = append(hints,
-			kh("↑/↓", "move"), kh("←/→", "lane"), kh("Space", "toggle"),
+			kh("↑/↓ ←/→", "move"), kh("Space", "toggle"),
 			kh("/", "filter"),
 			kh(fmt.Sprintf("1–%d", max1(laneMax)), "lane"),
-			kh("f", "no-sudo"), kh("b/t", "brew/tools"), kh("a/n", "all/none"), kh("q", "cancel"),
+			kh("f", "no-sudo"), kh("b/t", "brew/tools"), kh("a/n", "all/none"), kh("x", "invert"),
 		)
 	}
-	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
-	b.WriteString(RenderShellFooter(m.theme, left, right, w))
+	quit := ""
+	if !m.searching {
+		quit = kh("q", "cancel")
+	}
+	footer := m.footer(hints, quit, right, w)
+	if strings.Count(footer, "\n") == 1 {
+		b.WriteString("\n") // the breathing row above a one-row footer
+	}
+	b.WriteString("\n" + footer)
 	return ShellMargin(b.String(), m.width)
+}
+
+// footer takes a second row, in place of the blank one above it, for keys that
+// do not fit on one.
+func (m PickerModel) footer(hints []string, quit, right string, w int) string {
+	one := renderHintFooter(m.theme, hints, quit, []string{right}, w)
+	if len(hints) == 0 || strings.Contains(one, hints[len(hints)-1]) {
+		return one
+	}
+	first := FitKeyHints(hints, w, m.theme.IsASCII())
+	n := 0
+	for n < len(hints) && strings.Contains(first, hints[n]) {
+		n++
+	}
+	_, last, _ := strings.Cut(renderHintFooter(m.theme, hints[n:], quit, []string{right}, w), "\n")
+	return RenderRule(m.theme, w) + "\n" + first + "\n" + last
 }
 
 func sliceNeutralViewport(lines []string, scroll, height int, theme Theme) string {
@@ -890,7 +946,7 @@ func sliceNeutralViewport(lines []string, scroll, height int, theme Theme) strin
 	scroll = clampScroll(scroll, len(lines), height)
 	vis := append([]string(nil), lines[scroll:scroll+height]...)
 	if scroll < maxOff && len(vis) > 0 {
-		msg := fmt.Sprintf("  ↓ %d more lines (scroll with ↑/↓)", maxOff-scroll)
+		msg := "  ↓ " + pluralStr(maxOff-scroll, "more line", "more lines") + " (scroll with ↑/↓)"
 		vis[len(vis)-1] = theme.Subtle.Render(SanitizeText(msg, theme.IsASCII()))
 	}
 	return strings.Join(vis, "\n")

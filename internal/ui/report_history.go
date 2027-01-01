@@ -127,10 +127,7 @@ func (v *HistoryDiffView) ToggleSnapshot(loadFn func() (state.SnapshotDiff, bool
 // HandleKey processes navigation, baseline stepping, snapshot toggle, and exit inside Tab 7 diff view.
 func (v *HistoryDiffView) HandleKey(msg tea.KeyMsg, runs []*state.RunRecord, w, bodyH int, theme Theme, loadSnap func() (state.SnapshotDiff, bool)) (closed bool, cmd tea.Cmd) {
 	key := msg.String()
-	viewH := maxInt(4, bodyH-CardChromeRows(theme))
-	contentH := maxInt(1, viewH-2)
-	lines := v.bodyLines(runs, CardInnerWidth(w, theme), theme)
-	maxOff := maxInt(0, len(lines)-contentH)
+	maxOff, contentH := v.maxScroll(runs, w, bodyH, theme)
 
 	if scrollOffset(&v.Scroll, maxOff, maxInt(1, contentH-1), key) {
 		return false, nil
@@ -150,6 +147,17 @@ func (v *HistoryDiffView) HandleKey(msg tea.KeyMsg, runs []*state.RunRecord, w, 
 		return false, v.ToggleSnapshot(loadSnap)
 	}
 	return false, nil
+}
+
+// maxScroll returns how far the diff can scroll and how many lines it shows.
+func (v HistoryDiffView) maxScroll(runs []*state.RunRecord, w, bodyH int, theme Theme) (maxOff, contentH int) {
+	contentH = maxInt(1, maxInt(4, bodyH-CardChromeRows(theme))-2)
+	return maxInt(0, len(v.bodyLines(runs, CardInnerWidth(w, theme), theme))-contentH), contentH
+}
+
+func (v HistoryDiffView) scrolls(runs []*state.RunRecord, w, bodyH int, theme Theme) bool {
+	maxOff, _ := v.maxScroll(runs, w, bodyH, theme)
+	return maxOff > 0
 }
 
 func (v HistoryDiffView) bodyLines(runs []*state.RunRecord, iw int, theme Theme) []string {
@@ -202,7 +210,7 @@ func (v HistoryDiffView) Render(runs []*state.RunRecord, w, bodyH int, theme The
 		if diff.RunCount <= 1 {
 			title = IconPrefix(ic.TabChanges, fmt.Sprintf("macup diff · Run #%d", maxInt(1, diff.FromRun)))
 		} else {
-			title = IconPrefix(ic.TabChanges, fmt.Sprintf("macup diff · Runs #1..#%d (%d runs)", diff.ToRun, diff.RunCount))
+			title = IconPrefix(ic.TabChanges, fmt.Sprintf("macup diff · Runs #1..#%d (%s)", diff.ToRun, pluralStr(diff.RunCount, "run", "runs")))
 		}
 		metaParts := []string{pluralStr(diff.TotalUpdates, "update", "updates")}
 		if diff.NetDiskKiB >= 51200 {
@@ -313,9 +321,20 @@ func renderSnapshotDiffLines(d state.SnapshotDiff, loading, loaded, ok bool, iw 
 		d.OlderAt.Format("Mon 02 Jan 15:04"), d.NewerAt.Format("Mon 02 Jan 15:04"),
 		d.TotalAdded, d.TotalRemoved, d.TotalChanged)
 	lines = append(lines, theme.Dim.Render(ClipRunes(SanitizeText(winTxt, ascii), iw, ascii)), "")
+	if len(d.Skipped) > 0 {
+		note := "Not compared, one snapshot could not read: " + strings.Join(d.Skipped, ", ")
+		for _, ln := range wrapText(SanitizeText(note, ascii), maxInt(20, iw-2), ascii) {
+			lines = append(lines, "  "+theme.Yellow.Render(ln))
+		}
+		lines = append(lines, "")
+	}
 	if len(d.Sections) == 0 {
 		g, gs := theme.StatusGlyph(state.StatusOK)
-		lines = append(lines, "  "+gs.Render(g)+" "+theme.Green.Render("No changes outside macup between the latest two snapshots."))
+		msg := "No changes outside macup between the latest two snapshots."
+		if len(d.Skipped) > 0 {
+			msg = "No changes in the sections that could be compared."
+		}
+		lines = append(lines, "  "+gs.Render(g)+" "+theme.Green.Render(msg))
 		return lines
 	}
 	for si, sec := range d.Sections {
@@ -418,7 +437,7 @@ func (m *ReportModel) loadRunIntoReport(rec *state.RunRecord, isLatest bool, run
 	m.chgStepMap = make(map[string]string)
 	for _, st := range rec.Steps {
 		for _, ch := range st.Changes {
-			m.chgStepMap[ch.Group+"\x00"+ch.Display] = st.ID
+			m.chgStepMap[ch.Group+"\x00"+markedDisplay(ch)] = st.ID
 		}
 	}
 	m.rebuildChangeRows()

@@ -340,6 +340,9 @@ func TestTxManagerUpgradeCaskCoWContractTeamIDPersistOnDiskSkipAndGreedy(t *test
 		if !res.Upgraded {
 			t.Fatalf("expected upgrade to proceed when CoW unavailable & RequireCoWBackup=false, got %+v", res)
 		}
+		if !res.NoRecord {
+			t.Fatalf("a snapshot that was wanted and not taken must be reported: %+v", res)
+		}
 		if !slices.Contains(gotArgs, "--greedy") {
 			t.Fatalf("expected GreedyCasks=all to pass --greedy, got args=%v", gotArgs)
 		}
@@ -479,6 +482,7 @@ func TestTxManagerAdoptCaskCoWBackupAndSignatureRollback(t *testing.T) {
 		BrewPrefix:    brewPrefix,
 		BrewBin:       "/fake/brew",
 		RetentionDays: 7,
+		LookupCask:    func(string) (CaskMeta, bool) { return CaskMeta{Version: "2.0.0"}, true },
 	}
 
 	// SmartVersionMismatchRetry: --adopt hits bundle short version mismatch -> retries --force with CoW backup ->

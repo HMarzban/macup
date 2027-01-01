@@ -135,6 +135,9 @@ func (m TUIModel) renderLiveBaseFrame() string {
 	if m.dryRun {
 		extra = m.theme.RenderPill("DRY RUN", m.theme.PillDryTag)
 	}
+	if m.diskWarning != "" {
+		extra = m.theme.RenderPill(m.diskWarning, m.theme.PillWarn)
+	}
 
 	b.WriteString(RenderShellMasthead(m.theme, config.Version, statusPill, statusStyle, extra, strings.Join(metaParts, " · "), w))
 	b.WriteString("\n")
@@ -242,11 +245,11 @@ func (m TUIModel) renderLiveBaseFrame() string {
 			followMeta = m.theme.RenderPill("PAUSED · G follow", m.theme.PillSoftWarn)
 		}
 		title := IconPrefix(ic.Step(r.ID, r.Lane), fmt.Sprintf("Live Logs: %s", r.Name))
-		meta := fmt.Sprintf("%d lines", len(lines))
+		meta := pluralStr(len(lines), "line", "lines")
 		if m.theme.Mode == ModeColor {
 			meta = followMeta + "  " + m.theme.Dim.Render(meta)
 		} else {
-			meta = fmt.Sprintf("%d lines · %s", len(lines), SanitizeText(followMeta, ascii))
+			meta += " · " + SanitizeText(followMeta, ascii)
 		}
 		b.WriteString(RenderTitledCard(title, meta, logView, w, cardInnerH, m.theme.BorderFocus, m.theme.BorderFocusC, m.theme))
 		b.WriteString("\n\n" + m.footerBar(w))
@@ -772,9 +775,9 @@ func (m TUIModel) renderLiveInspectorCard(r *stepRowState, cardW, cardInnerH int
 		}
 	}
 	title := IconPrefix(ic.TabLogs, "Step Inspector")
-	meta := fmt.Sprintf("%d lines · Enter/l full", len(r.LogLines))
+	meta := pluralStr(len(r.LogLines), "line", "lines") + " · Enter/l full"
 	if m.theme.Mode == ModeColor {
-		meta = m.theme.RenderPill("FOLLOW", m.theme.PillSoftOK) + "  " + m.theme.Dim.Render(fmt.Sprintf("%d lines", len(r.LogLines)))
+		meta = m.theme.RenderPill("FOLLOW", m.theme.PillSoftOK) + "  " + m.theme.Dim.Render(pluralStr(len(r.LogLines), "line", "lines"))
 	}
 	return RenderTitledCard(title, meta, lines, cardW, cardInnerH, m.theme.Border, m.theme.BorderFg, m.theme)
 }
@@ -825,7 +828,6 @@ func (m TUIModel) footerBar(w int) string {
 	} else {
 		hints = append(hints, kh("Enter/l", "full-log"))
 	}
-	hints = append(hints, kh("f", "filter["+m.filter.label()+"]"), kh("q", "stop"))
-	left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
-	return RenderShellFooter(m.theme, left, right, w)
+	hints = append(hints, kh("f", "filter["+m.filter.label()+"]"))
+	return renderHintFooter(m.theme, hints, kh("q", "stop"), []string{right}, w)
 }

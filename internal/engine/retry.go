@@ -46,9 +46,13 @@ func (sc *StepContext) waitGate(ctx context.Context, probeOnMiss bool, nextAttem
 
 func networkAbortResult(captive bool) runner.Result {
 	if captive {
-		return runner.Result{ExitCode: 1, Output: "captive portal detected; sign in to network and retry"}
+		return runner.Result{ExitCode: 1, Output: "Error: not attempted: captive portal detected; sign in to the network and retry"}
 	}
-	return runner.Result{ExitCode: 1, Output: "network offline (route unavailable)"}
+	return runner.Result{ExitCode: 1, Output: "Error: not attempted: network offline"}
+}
+
+func isBrewUpdateLocked(output string) bool {
+	return strings.Contains(output, "Another `brew update` process is already running")
 }
 
 // RunSpecWithRetry executes spec with adaptive retries, jittered backoff, shared
@@ -91,6 +95,7 @@ func (sc *StepContext) RunSpecWithRetry(
 	}
 
 	var priorOutputs []string
+	var first runner.Result
 	stallRetries := 0
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
@@ -107,6 +112,13 @@ func (sc *StepContext) RunSpecWithRetry(
 		}
 		if ctx.Err() != nil {
 			return res
+		}
+		if attempt == 1 {
+			first = res
+		} else if isBrewUpdateLocked(res.Output) && !isBrewUpdateLocked(first.Output) {
+			// The retry only met the first attempt's lock; report why that one failed.
+			sc.setNetErr(state.IsNetworkError(first.Output, first.TimedOut))
+			return first
 		}
 		if state.HasHardDenyError(res.Output) {
 			sc.setNetErr(false)

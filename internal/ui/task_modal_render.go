@@ -196,6 +196,31 @@ func taskModalButtons(t *taskModalState, iw int, theme Theme) (string, []HitBox)
 	return footerLine, relHits
 }
 
+// retryWarning describes retried steps that did not end cleanly, or "". The
+// task itself ran, so it carries no error.
+func retryWarning(req TaskRequest, out *TaskOutcome) string {
+	if out == nil || out.Retry == nil {
+		return ""
+	}
+	var bad []state.StepRecord
+	for _, r := range out.Retry.Records {
+		if r.Status == state.StatusWarn || r.Status == state.StatusFail {
+			bad = append(bad, r)
+		}
+	}
+	switch {
+	case len(bad) == 0:
+		return ""
+	case len(out.Retry.Records) == 1:
+		verb := " retried: "
+		if req.DryRun {
+			verb = " re-checked: "
+		}
+		return fallbackStr(bad[0].ShortName, bad[0].ID) + verb + fallbackStr(bad[0].Summary, string(bad[0].Status))
+	}
+	return fmt.Sprintf("%d of %s finished with warnings", len(bad), pluralStr(len(out.Retry.Records), "step", "steps"))
+}
+
 // RenderTaskModal renders modalTask across Phase 0 (inline Auth), Phase 1 (live compact / expanded),
 // and Phase 2 (calm green success summary / amber cancel summary / auto-expanded red failure sheet).
 func RenderTaskModal(t *taskModalState, theme Theme, w, totalH int) (string, []HitBox) {
@@ -221,6 +246,8 @@ func RenderTaskModal(t *taskModalState, theme Theme, w, totalH int) (string, []H
 		bdrS, bdrC, titlePrefix = theme.BorderWarn, theme.BorderWarnC, ic.StatusWarn
 	case t.done != nil && (t.done.Err != nil || t.phase == PhaseFailed):
 		bdrS, bdrC, titlePrefix = theme.BorderDanger, theme.BorderDangC, ic.StatusFail
+	case retryWarning(t.req, t.done) != "":
+		bdrS, bdrC, titlePrefix = theme.BorderWarn, theme.BorderWarnC, ic.StatusWarn
 	case t.done != nil:
 		bdrS, bdrC, titlePrefix = theme.BorderOK, theme.BorderOKC, ic.StatusOK
 	case t.uninterruptible:
@@ -273,6 +300,9 @@ func RenderTaskModal(t *taskModalState, theme Theme, w, totalH int) (string, []H
 					body = append(body, "       "+theme.Red.Render(ln))
 				}
 			}
+		} else if note := retryWarning(t.req, t.done); note != "" {
+			g, gs := theme.StatusGlyph(state.StatusWarn)
+			body = append(body, gs.Render(g)+"  "+theme.YellowB.Render(ClipRunes(SanitizeText(note, ascii), maxInt(12, iw-3), ascii)))
 		} else if t.done != nil {
 			sum := fallbackStr(strings.TrimSpace(t.done.Summary), defaultTaskSummary(t.req))
 			g, gs := theme.StatusGlyph(state.StatusOK)
@@ -352,6 +382,9 @@ func RenderTaskModal(t *taskModalState, theme Theme, w, totalH int) (string, []H
 			errText = fallbackStr(errText, "Task failed")
 			g, gs := theme.StatusGlyph(state.StatusFail)
 			statusRow = gs.Render(g) + "  " + theme.RedBold.Render(ClipRunes(SanitizeText(errText, ascii), maxInt(12, iw-3), ascii))
+		} else if note := retryWarning(t.req, t.done); note != "" {
+			g, gs := theme.StatusGlyph(state.StatusWarn)
+			statusRow = gs.Render(g) + "  " + theme.YellowB.Render(ClipRunes(SanitizeText(note, ascii), maxInt(12, iw-3), ascii))
 		} else {
 			sum := fallbackStr(strings.TrimSpace(t.done.Summary), defaultTaskSummary(t.req))
 			g, gs := theme.StatusGlyph(state.StatusOK)
@@ -402,6 +435,10 @@ func RenderTaskModal(t *taskModalState, theme Theme, w, totalH int) (string, []H
 		body = []string{stepperLine, itemRow, statusRow, infoRow, "", "", RenderHairline(theme, iw), footerLine}
 		footerRowIdx = 7
 	}
+	if left := stoppedBatchRows(t, iw, theme); left != nil {
+		body = append(append([]string{stepperLine}, left...), RenderHairline(theme, iw), footerLine)
+		footerRowIdx = len(body) - 1
+	}
 	card := RenderTitledCard(IconPrefix(titlePrefix, title), meta, body, mw, len(body), bdrS, bdrC, theme)
 	return card, shiftTaskHits(relHits, padLeft, hdrRows+footerRowIdx)
 }
@@ -428,4 +465,30 @@ func maxFloat64(a, b float64) float64 {
 		return a
 	}
 	return b
+}
+
+// stoppedBatchRows replaces the status rows of a batch the user stopped with
+// what it did and did not do.
+func stoppedBatchRows(t *taskModalState, width int, theme Theme) []string {
+	if t.phase != PhaseCancelled || t.done == nil || t.done.BatchCached == nil {
+		return nil
+	}
+	bc, ascii := t.done.BatchCached, theme.IsASCII()
+	list := func(label string, names []string) string {
+		v := "none"
+		if len(names) > 0 {
+			v = strings.Join(names, ", ")
+		}
+		return ClipRunes(SanitizeText(label+": "+v, ascii), width, ascii)
+	}
+	var done []string
+	for _, u := range bc.Upgraded {
+		done = append(done, u.Name)
+	}
+	return []string{
+		theme.Bold.Render(list("Upgraded", done)),
+		theme.YellowB.Render(list("State unknown", bc.Unknown)),
+		list("Not started", bc.NotStarted),
+		theme.Cyan.Render(ClipRunes("Check first: macup rollback --list", width, ascii)),
+	}
 }

@@ -40,6 +40,7 @@ func ComputeRunDiff(runsNewestFirst []*RunRecord, fromIdx, toIdx int) RunDiff {
 	d := RunDiff{
 		FromRun: fromIdx,
 		ToRun:   toIdx,
+		Groups:  []string{}, // [] rather than null in --json
 		ByGroup: make(map[string][]PackageDiff),
 	}
 	if len(runsNewestFirst) == 0 {
@@ -74,7 +75,7 @@ func ComputeRunDiff(runsNewestFirst []*RunRecord, fromIdx, toIdx int) RunDiff {
 		name  string
 	}
 	byKey := make(map[key]*PackageDiff)
-	var groupOrder []string
+	groupOrder := []string{}
 	groupSeen := make(map[string]bool)
 	keyOrder := make(map[string][]key)
 
@@ -91,6 +92,9 @@ func ComputeRunDiff(runsNewestFirst []*RunRecord, fromIdx, toIdx int) RunDiff {
 
 		for _, st := range rec.Steps {
 			for _, ch := range st.Changes {
+				if ch.RolledBack {
+					continue
+				}
 				d.TotalUpdates++
 				grp := ch.Group
 				if grp == "" {
@@ -164,7 +168,7 @@ func ComputeRunDiffSince(runsNewestFirst []*RunRecord, since time.Duration, now 
 		}
 	}
 	if lastIdx == 0 {
-		return RunDiff{ByGroup: make(map[string][]PackageDiff)}
+		return RunDiff{Groups: []string{}, ByGroup: make(map[string][]PackageDiff)}
 	}
 	return ComputeRunDiff(runsNewestFirst, 1, lastIdx)
 }

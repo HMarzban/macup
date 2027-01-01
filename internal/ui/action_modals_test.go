@@ -196,7 +196,7 @@ func TestRenderPromptModalCoversAllConfirmKindsAndAuthBadge(t *testing.T) {
 				adoptAltKey: "u",
 				authBadge:   "Ticket warm",
 			},
-			wantSubs: []string{"Arc", "Slack", "Raycast", "Blender", "+ 2 more", "Ticket warm"},
+			wantSubs: []string{"Arc", "Slack", "Raycast", "Blender", "Zed", "Docker", "Ticket warm"},
 			wantIDs:  []string{"confirm:yes", "confirm:alt", "confirm:no"},
 		},
 		{
@@ -588,7 +588,7 @@ func TestPromptModalPolishWidthWrapTerminologyDryRunAndBatchOpen(t *testing.T) {
 	var descCols []int
 	for _, ln := range rLines {
 		pl := ansi.Strip(ln)
-		for _, desc := range []string{"Run full parallel", "Read-only check", "Choose steps"} {
+		for _, desc := range []string{"Update everything", "Read-only check", "Choose steps"} {
 			if idx := strings.Index(pl, desc); idx >= 0 {
 				descCols = append(descCols, lipgloss.Width(pl[:idx]))
 			}

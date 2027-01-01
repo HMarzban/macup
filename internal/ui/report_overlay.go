@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/HMarzban/macup/internal/config"
@@ -89,6 +90,9 @@ func (m ReportModel) renderOverlayFooter(w int) (string, bool) {
 		left := FitKeyHints(hints, maxInt(16, w-lipgloss.Width(right)-3))
 		return RenderShellFooter(m.theme, left, right, w), true
 	case overlayAutopilot:
+		if hints, asking := m.autopilotMod.questionHints(); asking {
+			return RenderShellFooter(m.theme, hints, "", w), true
+		}
 		right := kh("Esc", "close")
 		snap := m.autopilotMod.Snapshot()
 		pauseLbl := "pause"
@@ -96,14 +100,19 @@ func (m ReportModel) renderOverlayFooter(w int) (string, bool) {
 			pauseLbl = "resume"
 		}
 		hints := []string{kha("m/←→", "mode")}
-		if config.NormalizeScheduleMode(snap.Mode) != "off" {
+		if m.autopilotMod.modeCursor != "" {
+			hints = append(hints, kha("Enter", "apply"))
+		} else if m.autopilotMod.agentMissing() != "" && config.NormalizeScheduleMode(snap.Mode) != "off" {
+			hints = append(hints, kha("Enter", "install"))
+		}
+		if config.NormalizeScheduleMode(snap.Mode) != "off" && m.autopilotMod.agentMissing() == "" {
 			hints = append(hints, kh("p", pauseLbl))
 			if m.actions.Autopilot.RunNow != nil {
 				hints = append(hints, kh("r", "run now"))
 			}
 		}
 		hints = append(hints, kh("g", "guards"))
-		if m.batchReadyCount() > 0 {
+		if m.actions.StartTask != nil && len(m.collectCachedTargets()) > 0 {
 			hints = append(hints, kha("U", "apply"))
 		}
 		hints = append(hints, kh("S", "settings"))
@@ -118,8 +127,11 @@ func (m ReportModel) renderOverlayFooter(w int) (string, bool) {
 		right := kh("Esc", "close")
 		recs := m.filteredRollbacks()
 		var hints []string
+		if len(recs) > 1 {
+			hints = append(hints, kh("↑/↓", "select"))
+		}
 		if len(recs) > 0 {
-			hints = append(hints, kh("↑/↓", "select"), kha("Enter", "rollback"))
+			hints = append(hints, kha("Enter", "rollback"))
 			if m.actions.ClearQuarantine != nil && m.rollbackCur >= 0 && m.rollbackCur < len(recs) {
 				if _, isQ := m.isRollbackQuarantined(recs[m.rollbackCur]); isQ {
 					hints = append(hints, kh("u", "un-quarantine"))
@@ -137,7 +149,10 @@ func (m ReportModel) renderOverlayFooter(w int) (string, bool) {
 		return RenderShellFooter(m.theme, left, right, w), true
 	case overlayDoctor:
 		right := kh("Esc", "return")
-		hints := []string{kh("↑/↓", "scroll")}
+		var hints []string
+		if m.doctorMaxScroll() > 0 {
+			hints = append(hints, kh("↑/↓", "scroll"))
+		}
 		if m.actions.RunDoctor != nil {
 			hints = append(hints, kh("r", "re-run"))
 		}
@@ -153,7 +168,11 @@ func (m ReportModel) renderOverlayFooter(w int) (string, bool) {
 		return m.providersOv.RenderFooter(m.theme, w), true
 	case overlayHelp:
 		right := kh("Esc", "close")
-		left := FitKeyHints([]string{kh("↑/↓", "scroll"), kh("?", "toggle")}, w-lipgloss.Width(right)-3)
+		hints := []string{kh("?", "toggle")}
+		if m.helpMaxScroll() > 0 {
+			hints = append([]string{kh("↑/↓", "scroll")}, hints...)
+		}
+		left := FitKeyHints(hints, w-lipgloss.Width(right)-3)
 		return RenderShellFooter(m.theme, left, right, w), true
 	default:
 		return "", false
@@ -348,7 +367,7 @@ func (m ReportModel) activePromptRect(w int) ModalRect {
 		return ModalRect{}
 	}
 	totalH := m.frameHeight()
-	fg, hits := RenderPromptModal(m.confirm, m.theme, w)
+	fg, hits := RenderPromptModal(m.promptState(), m.theme, w)
 	fgLines := strings.Split(fg, "\n")
 	fgW := minInt(w, maxVisualWidth(fgLines))
 	fgH := minInt(totalH, len(fgLines))
@@ -378,7 +397,17 @@ func (m ReportModel) handlePromptMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd, bo
 		m.confirm = confirmState{}
 		return m, nil, true
 	}
+	if row, ok := strings.CutPrefix(id, "review:"); ok && row != "toggle" {
+		if n, err := strconv.Atoi(row); err == nil {
+			m.confirm.reviewCur = n
+			m.confirm.reviewKey("space")
+		}
+		return m, nil, true
+	}
 	switch id {
+	case "review:toggle":
+		m.confirm.reviewKey("space")
+		return m, nil, true
 	case "confirm:no":
 		m.confirm = confirmState{}
 		return m, nil, true
@@ -404,6 +433,14 @@ func (m ReportModel) handlePromptMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd, bo
 		return m, m.requestRelaunch(RelaunchCheck), true
 	case "run:picker":
 		return m, m.requestRelaunch(RelaunchPicker), true
+	case "policy:auto", "policy:manual", "policy:default":
+		for _, c := range policyChoices {
+			if c.opt.id == id {
+				mod, cmd := m.handlePolicyKey(m.confirm, c.opt.key)
+				return mod, cmd, true
+			}
+		}
+		return m, nil, true
 	case "snooze:7d":
 		mod, cmd := m.handleConfirmKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
 		return mod, cmd, true

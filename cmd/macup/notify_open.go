@@ -223,10 +223,11 @@ func cmdNotify(ctx context.Context, cfg *config.Config, store *state.Store, r ru
 
 	case "test":
 		n := automate.Notification{
-			Title:    "macup",
-			Subtitle: "Notifications ready",
-			Body:     "Test banner from macup",
-			DeepLink: "macup://report",
+			Title:     "macup",
+			Subtitle:  "Notifications ready",
+			Body:      "Test banner from macup",
+			DeepLink:  "macup://report",
+			Transient: true,
 		}
 		usedApp, err := automate.SendRichNotification(ctx, r, n, ncfg)
 		if err != nil {

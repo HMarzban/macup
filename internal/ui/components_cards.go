@@ -98,6 +98,12 @@ func RenderAutopilotPulseStrip(rec *state.RunRecord, snap *AutopilotSnapshot, ca
 		}
 	}
 
+	// A configured mode with no background agent is not doing anything.
+	unset := snap != nil && !snap.Installed && mode != "off"
+	if unset {
+		mode, paused, guardReason, nextRun = "not set up", false, "", ""
+	}
+
 	bdrSty, bdrCol := theme.Border, theme.BorderFg
 	leadIcon := ic.Autopilot
 	leadSty := theme.CyanBold
@@ -279,7 +285,8 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			if it.StepName != "" && !strings.HasPrefix(it.Title, it.StepName) {
 				stepTag = theme.Dim.Render(SanitizeText(it.StepName, ascii)) + "  "
 			}
-			head := gs.Render(g) + "  " + stepTag + ColorizeArrows(SanitizeText(it.Title, ascii), theme, theme.Bold)
+			lead := gs.Render(g) + "  " + stepTag
+			head := lead + ColorizeArrows(fitVersioned(it, leftW-lipgloss.Width(lead), ascii), theme, theme.Bold)
 			if lipgloss.Width(head) > leftW {
 				head = TruncateStyled(head, leftW, ascii)
 			}
@@ -320,8 +327,15 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 	var body []string
 	var retryIDs []string
 	for _, st := range d.AttentionSteps {
-		if st.ID != "macos-updates" && st.ID != "apps-audit" {
+		if st.ID != "macos-updates" && st.ID != "apps-audit" && !retryCannotHelp(st) && !onlySnoozed(st) && canRetryStep(st.ID) {
 			retryIDs = append(retryIDs, st.ID)
+		}
+	}
+	steps, beforeRestart := orderAttentionSteps(d)
+	restartAt := -1 // line the restart notice goes in front of
+	for i, st := range steps {
+		if i == beforeRestart {
+			restartAt = len(body)
 		}
 		for _, p := range st.Problems {
 			g, gs := theme.StatusGlyph(p.Severity)
@@ -456,38 +470,19 @@ func RenderAttentionCardEx(rec *state.RunRecord, d RunDigest, outerW int, maxLin
 			body = append(body, gs.Render(g)+" "+secPrefix+theme.Bold.Render("Deferred")+"  "+theme.Bold.Render(SanitizeText(lbl, ascii))+verTxt+"  "+theme.Dim.Render("("+SanitizeText(reason, ascii)+")"))
 		}
 		body = append(body, formatStaticSecurityLines(st, iw, theme)...)
-		if fixes := collectFixes(st); len(fixes) > 0 {
-			var cmdStr string
-			if theme.Mode == ModeColor {
-				var styled []string
-				for _, f := range fixes {
-					styled = append(styled, theme.Cyan.Render(SanitizeText(f, ascii)))
-				}
-				cmdStr = strings.Join(styled, theme.Subtle.Render("  ·  "))
-			} else {
-				var plain []string
-				for _, f := range fixes {
-					plain = append(plain, SanitizeText(f, ascii))
-				}
-				cmdStr = strings.Join(plain, " | ")
-			}
-			if lipgloss.Width("  fix  "+cmdStr) <= iw {
-				body = append(body, theme.Dim.Render("  fix  ")+cmdStr)
-			} else {
-				body = append(body, theme.Dim.Render("  fix  ")+theme.Cyan.Render(ClipRunes(SanitizeText(fixes[0], ascii), iw-7, ascii)))
-				for _, f := range fixes[1:] {
-					body = append(body, theme.Dim.Render("   or  ")+theme.Cyan.Render(ClipRunes(SanitizeText(f, ascii), iw-7, ascii)))
-				}
-			}
-		}
+		body = append(body, staticFixLines(st, iw, theme)...)
 	}
 	if rec.RebootNotice != "" {
 		g, gs := theme.StatusGlyph(state.StatusWarn)
 		lines := wrapText(rec.RebootNotice, iw-18, ascii)
-		body = append(body, gs.Render(g)+" "+theme.Bold.Render("Restart needed")+"  "+theme.Yellow.Render(lines[0]))
+		restart := []string{gs.Render(g) + " " + theme.Bold.Render("Restart needed") + "  " + theme.Yellow.Render(lines[0])}
 		for _, ex := range lines[1:] {
-			body = append(body, "                  "+theme.Yellow.Render(ex))
+			restart = append(restart, "                  "+theme.Yellow.Render(ex))
 		}
+		if restartAt < 0 {
+			restartAt = len(body)
+		}
+		body = slices.Insert(body, restartAt, restart...)
 	}
 	if len(d.NetFailStepIDs) > 0 {
 		body = append(body, formatNetDropCallout(d.NetFailStepIDs, iw, false, false, rec.DryRun, theme))

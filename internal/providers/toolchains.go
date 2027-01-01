@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -16,240 +15,29 @@ import (
 	"github.com/HMarzban/macup/internal/state"
 )
 
-func nvmStep() *engine.Step {
-	return &engine.Step{
-		ID:        "nvm",
-		Name:      "Node via nvm",
-		ShortName: "Node (nvm)",
-		Lane:      state.LaneToolchains,
-		Autonomy:  engine.AutonomyIdleOnly,
-		Run: func(ctx context.Context, sc *engine.StepContext) {
-			nvmSh := filepath.Join(sc.Config.NVMDir, "nvm.sh")
-			if _, err := os.Stat(nvmSh); err != nil {
-				sc.Note("nvm not found at " + sc.Config.NVMDir)
-				sc.SetHeadline("not installed")
-				return
-			}
-			safeNvmSh, okSafe := resolveSafeNVMScript(nvmSh, sc.Config.NVMDir)
-			if !okSafe {
-				sc.MarkIncomplete()
-				sc.Warn("Refused to source unsafe nvm.sh (must be user-owned regular file or Homebrew Cellar symlink): " + nvmSh)
-				sc.SetHeadline("unsafe nvm.sh")
-				return
-			}
-			nvmSh = safeNvmSh
+type rustupState int
 
-			nvmCmd := func(script string, timeout time.Duration, extraArgs ...string) runner.Result {
-				return sc.RunCmd(ctx, nvmCmdSpec(sc.Config.NVMDir, nvmSh, script, timeout, extraArgs...))
-			}
-			nvmNetCmd := func(script string, timeout time.Duration, extraArgs ...string) runner.Result {
-				spec := nvmCmdSpec(sc.Config.NVMDir, nvmSh, script, timeout, extraArgs...)
-				spec.DisableStall = true
-				return sc.RunCmdSmart(ctx, spec)
-			}
+const (
+	rustupUnknown rustupState = iota
+	rustupCurrent
+	rustupOutdated
+)
 
-			aliasTo := "lts/*"
-			remoteCmd := "nvm version-remote --lts"
-			if sc.Config.NodeChannel == "current" {
-				aliasTo = "node"
-				remoteCmd = "nvm version-remote node"
-			}
-
-			before := ResolveNVMDefaultVersion(sc.Config.NVMDir)
-			if aborted, captive := sc.NetworkAborted(); aborted {
-				reason := offlineReason(captive)
-				sc.MarkIncomplete()
-				sc.MarkNetworkError()
-				if before != "" {
-					sc.Warn(fmt.Sprintf("Skipped Node release check (%s); nvm left on %s", reason, before))
-					sc.SetHeadline(reason + ", on " + before)
-				} else {
-					sc.Warn(fmt.Sprintf("Skipped Node release check (%s); nvm left as is", reason))
-					sc.SetHeadline(reason)
-				}
-				return
-			}
-
-			// Fast path (~150ms HTTP + ETag): avoid spawning bash + sourcing nvm.sh just to check versions!
-			target, ok := FetchLatestNodeVersion(ctx, sc.Feeds, sc.Config.NodeChannel)
-			if !ok || target == "" {
-				spec := nvmCmdSpec(sc.Config.NVMDir, nvmSh, remoteCmd, 30*time.Second)
-				spec.SeparateStreams = true
-				res := sc.Runner.Run(ctx, spec)
-				target = lastNonEmptyLine(res.Stdout)
-				ok = probeSucceeded(res)
-			}
-			if !ok || !IsValidNodeVersion(target) {
-				sc.MarkIncomplete()
-				sc.Warn("Couldn't reach Node release list (offline?); nvm left as is")
-				sc.SetHeadline("release list unreachable")
-				return
-			}
-
-			if before == "" {
-				before = resolveNVMDefaultWithFallback(ctx, sc.Runner, sc.Config.NVMDir, nvmSh, 15*time.Second)
-			}
-
-			if sc.DryRun {
-				if before == target {
-					sc.OK(fmt.Sprintf("Node %s already default", target))
-					sc.SetHeadline(target + " (current)")
-				} else {
-					sc.AddPendingUpdates(1)
-					sc.OK(fmt.Sprintf("Node %s -> %s available", fallbackStr(before, "none"), target))
-					sc.SetHeadline(fmt.Sprintf("%s -> %s (dry-run)", fallbackStr(before, "none"), target))
-				}
-				return
-			}
-
-			hasTarget := NVMHasVersion(sc.Config.NVMDir, target)
-			if !hasTarget {
-				hasTarget = sc.Runner.Run(ctx, nvmCmdSpec(sc.Config.NVMDir, nvmSh, `nvm ls "$3"`, 15*time.Second, target)).ExitCode == 0
-			}
-
-			var hl string
-			installedOK := true
-			fastCurrent := false
-			if hasTarget && before == target {
-				localNPM := ReadLocalNPMVersion(sc.Config.NVMDir, target)
-				if ab, _ := sc.NetworkAborted(); !ab {
-					if latestNPM, npmOK := FetchLatestNPMVersion(ctx, sc.Feeds); npmOK && localNPM != "" && localNPM == latestNPM {
-						sc.OK(fmt.Sprintf("Node %s (default) and npm %s already latest", target, localNPM))
-						sc.AddCurrent("Node (nvm)", target)
-						sc.AddCurrent("npm (nvm)", localNPM)
-						hl = fmt.Sprintf("%s (%s, default) · npm %s", target, sc.Config.NodeChannel, localNPM)
-						fastCurrent = true
-					}
-				}
-			}
-
-			if !fastCurrent {
-				if hasTarget {
-					sc.OK(fmt.Sprintf("Node %s already installed", target))
-					sc.AddCurrent("Node (nvm)", target)
-					hl = fmt.Sprintf("%s (%s, default)", target, sc.Config.NodeChannel)
-				} else if sc.SafeMode && !sc.Config.Schedule.AutoApplyMajor && state.IsMajorBump(before, target) {
-					installedOK = false
-					sc.Note(fmt.Sprintf("Deferred major Node bump %s -> %s in safe-apply", before, target))
-					hl = fmt.Sprintf("%s -> %s deferred (major)", before, target)
-				} else {
-					res := nvmNetCmd(`nvm install "$3"`, 300*time.Second, target)
-					if res.ExitCode == 0 {
-						sc.OK("Installed Node " + target)
-						sc.AddChange(state.Change{Group: "Node (nvm)", Old: fallbackStr(before, "none"), New: target})
-						if before != "" {
-							hl = fmt.Sprintf("%s -> %s (%s, default)", before, target, sc.Config.NodeChannel)
-						} else {
-							hl = fmt.Sprintf("%s (%s, default)", target, sc.Config.NodeChannel)
-						}
-					} else {
-						installedOK = false
-						sc.Fail(fmt.Sprintf("nvm install %s failed", target))
-						sc.AddFix("nvm install " + target)
-						hl = fmt.Sprintf("nvm install %s failed", target)
-					}
-				}
-
-				// Only alias & update npm if the target version is actually installed (fixes v3.1 cascade bug).
-				if installedOK {
-					if before != target {
-						if res := nvmCmd(`nvm alias default "$3"`, 15*time.Second, aliasTo); res.ExitCode == 0 {
-							sc.OK("nvm default -> " + target)
-						} else {
-							sc.Fail("Couldn't set nvm default to " + aliasTo)
-						}
-					}
-
-					// Check npm version via fast HTTP before spawning `nvm install-latest-npm`.
-					localNPM := ReadLocalNPMVersion(sc.Config.NVMDir, target)
-					var latestNPM string
-					var npmOK bool
-					if ab, _ := sc.NetworkAborted(); !ab {
-						latestNPM, npmOK = FetchLatestNPMVersion(ctx, sc.Feeds)
-					}
-					if localNPM != "" && npmOK && localNPM == latestNPM {
-						sc.OK(fmt.Sprintf("npm for Node %s is %s (latest)", target, localNPM))
-						sc.AddCurrent("npm (nvm)", localNPM)
-						hl += " · npm " + localNPM
-					} else {
-						// Prepend target nvm Node bin dir to PATH so Homebrew's /opt/homebrew/bin/npm
-						// never shadows nvm's own npm during `nvm install-latest-npm`!
-						const npmScript = `nvm use "$3" >/dev/null && export PATH="$NVM_DIR/versions/node/$3/bin:$PATH" && hash -r && npm0=$(npm -v 2>/dev/null) && echo "MACUP_NPM0=$npm0" && nvm install-latest-npm && npm1=$(npm -v 2>/dev/null) && echo "MACUP_NPM1=$npm1"`
-						res := nvmNetCmd(npmScript, 180*time.Second, target)
-						npm0 := extractKV(res.Output, "MACUP_NPM0=")
-						npm1 := extractKV(res.Output, "MACUP_NPM1=")
-						if res.ExitCode == 0 && npm1 != "" {
-							sc.OK(fmt.Sprintf("npm for Node %s is %s", target, npm1))
-							if npm0 != "" && npm0 != npm1 {
-								sc.AddChange(state.Change{Group: "npm (nvm)", Old: npm0, New: npm1})
-								hl += fmt.Sprintf(" · npm %s -> %s", npm0, npm1)
-							} else {
-								sc.AddCurrent("npm (nvm)", npm1)
-								hl += " · npm " + npm1
-							}
-						} else {
-							sc.Warn("Couldn't update npm inside nvm's Node " + target)
-							sc.AddFix("nvm use " + target + " && nvm install-latest-npm")
-						}
-					}
-				}
-			}
-
-			// Detect (and optionally prune) superseded patch Node versions within same major.
-			pruneable := FindSupersededNvmVersions(sc.Config.NVMDir, target)
-			if len(pruneable) > 0 {
-				if sc.Config.NvmPruneOld {
-					pruned := 0
-					for _, ver := range pruneable {
-						if !IsValidNodeVersion(ver) {
-							continue
-						}
-						if r := nvmCmd(`nvm uninstall "$3"`, 30*time.Second, ver); r.ExitCode == 0 {
-							pruned++
-						}
-					}
-					if pruned > 0 {
-						sc.AddDetail(fmt.Sprintf("Pruned %d superseded nvm patch versions: %s", pruned, strings.Join(pruneable, ", ")))
-					}
-				} else {
-					sc.AddDetail(fmt.Sprintf("%d superseded nvm patch versions installed (%s); set nvm_prune_old = true in config.toml to auto-prune", len(pruneable), strings.Join(pruneable, ", ")))
-				}
-			}
-
-			sc.SetHeadline(hl)
-		},
+// checkRustup reads `rustup check`. 1.29 prints lower-case status words and
+// exits 100 when something is outdated; 1.28 capitalises them and exits 0.
+func checkRustup(res runner.Result) rustupState {
+	if res.TimedOut || res.Stalled || res.ExitCode != 0 && res.ExitCode != 100 {
+		return rustupUnknown
 	}
-}
-
-// FindSupersededNvmVersions returns older patch/minor installs within any major line
-// that already has a newer installed version (never returns the active version).
-func FindSupersededNvmVersions(nvmDir, keepVer string) []string {
-	entries, err := os.ReadDir(filepath.Join(nvmDir, "versions", "node"))
-	if err != nil {
-		return nil
+	out := strings.ToLower(res.Output)
+	switch {
+	case res.ExitCode == 100 || strings.Contains(out, "update available"):
+		return rustupOutdated
+	case strings.Contains(out, "cannot identify"):
+		return rustupUnknown
+	default:
+		return rustupCurrent
 	}
-	byMajor := make(map[string][]string)
-	for _, e := range entries {
-		if !e.IsDir() || !IsValidNodeVersion(e.Name()) {
-			continue
-		}
-		major := strings.SplitN(strings.TrimPrefix(e.Name(), "v"), ".", 2)[0]
-		byMajor[major] = append(byMajor[major], e.Name())
-	}
-	var old []string
-	for _, vers := range byMajor {
-		if len(vers) <= 1 {
-			continue
-		}
-		sort.Slice(vers, func(i, j int) bool { return CompareSemver(vers[i], vers[j]) < 0 })
-		for _, v := range vers[:len(vers)-1] {
-			if v != keepVer {
-				old = append(old, v)
-			}
-		}
-	}
-	sort.Strings(old)
-	return old
 }
 
 func rustStep() *engine.Step {
@@ -261,11 +49,13 @@ func rustStep() *engine.Step {
 		Autonomy:  engine.AutonomyIdleOnly,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateRust {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (update_rust = false)")
 				sc.SetHeadline("skipped")
 				return
 			}
 			if _, err := sc.Runner.LookPath("rustup"); err != nil {
+				sc.CheckedEmpty()
 				sc.Note("rustup not installed")
 				sc.SetHeadline("not installed")
 				return
@@ -284,13 +74,19 @@ func rustStep() *engine.Step {
 			before := rustcVer()
 			if sc.DryRun {
 				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "rustup", Args: []string{"check"}, Timeout: 30 * time.Second})
-				if strings.Contains(res.Output, "Update available") {
+				switch checkRustup(res) {
+				case rustupOutdated:
 					sc.AddPendingUpdates(1)
 					sc.OK("rustup update available (on " + fallbackStr(before, "?") + ")")
 					sc.SetHeadline("update available (dry-run)")
-				} else {
+				case rustupCurrent:
 					sc.OK("rustc " + fallbackStr(before, "?") + " up to date")
 					sc.SetHeadline("rustc " + fallbackStr(before, "?"))
+				default:
+					sc.MarkIncomplete()
+					sc.Warn("rustup check failed: " + firstErrorLine(res.Output, res.ExitCode))
+					sc.AddFix("rustup check")
+					sc.SetHeadline("not checked")
 				}
 				return
 			}
@@ -395,25 +191,41 @@ func uvStep() *engine.Step {
 		Autonomy:        engine.AutonomyIdleOnly,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateUVTools {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (update_uv_tools = false)")
 				sc.SetHeadline("skipped")
 				return
 			}
 			if _, err := sc.Runner.LookPath("uv"); err != nil {
+				sc.CheckedEmpty()
 				sc.Note("uv not installed")
 				sc.SetHeadline("not installed")
 				return
 			}
 			if sc.DryRun {
 				res := sc.RunCmd(ctx, runner.CmdSpec{Name: "uv", Args: []string{"tool", "list"}, Timeout: 15 * time.Second})
-				sc.OK("uv tools checked (dry-run)")
-				sc.SetHeadline(fmt.Sprintf("%d uv tools installed", countNonIndented(res.Output)))
+				if !probeSucceeded(res) {
+					sc.MarkIncomplete()
+					sc.Warn("Could not list the installed uv tools: " + firstErrorLine(res.Output, res.ExitCode))
+					sc.AddFix("uv tool list")
+					sc.SetHeadline("check failed (dry-run)")
+					return
+				}
+				sc.NotChecked()
+				sc.SetHeadline(plural(countNonIndented(res.Output), "uv tool", "uv tools") + " installed")
 				return
 			}
-			res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: "uv", Args: []string{"tool", "upgrade", "--all"}, Timeout: 300 * time.Second})
+			args := uvUpgradeArgs(ctx, sc)
+			if args == nil {
+				sc.SetHeadline("upgrades held")
+				return
+			}
+			res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: "uv", Args: args, Timeout: 300 * time.Second})
 			if res.ExitCode != 0 {
-				sc.Warn("uv tool upgrade --all failed: " + firstErrorLine(res.Output, res.ExitCode))
-				sc.AddFix("uv tool upgrade --all")
+				// A held major leaves a narrower command; do not suggest --all then.
+				command := "uv " + strings.Join(args, " ")
+				sc.Warn(command + " failed: " + firstErrorLine(res.Output, res.ExitCode))
+				sc.AddFix(command)
 				sc.SetHeadline("upgrade failed")
 				return
 			}
@@ -499,34 +311,57 @@ func pipxStep() *engine.Step {
 		Autonomy:        engine.AutonomyIdleOnly,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdatePipx {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (update_pipx = false)")
 				sc.SetHeadline("skipped")
 				return
 			}
 			if _, err := sc.Runner.LookPath("pipx"); err != nil {
+				sc.CheckedEmpty()
 				sc.Note("pipx not installed")
 				sc.SetHeadline("not installed")
 				return
 			}
-			before := pipxVersions(ctx, sc.Runner)
+			before, listed := pipxVersions(ctx, sc.Runner)
+			if !listed {
+				sc.MarkIncomplete()
+				sc.Warn("Could not list the installed pipx packages")
+				sc.AddFix("pipx list")
+				sc.SetHeadline("check failed")
+				return
+			}
 			if len(before) == 0 {
 				sc.OK("No pipx packages installed")
 				sc.SetHeadline("none installed")
 				return
 			}
 			if sc.DryRun {
-				sc.OK(fmt.Sprintf("%d pipx packages installed (dry-run)", len(before)))
+				sc.NotChecked()
 				sc.SetHeadline(fmt.Sprintf("%d installed (dry-run)", len(before)))
 				return
 			}
-			res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: "pipx", Args: []string{"upgrade-all"}, Timeout: 300 * time.Second})
-			if res.ExitCode != 0 {
-				sc.Warn("pipx upgrade-all failed: " + firstErrorLine(res.Output, res.ExitCode))
-				sc.AddFix("pipx upgrade-all")
-				sc.SetHeadline("upgrade failed")
+			cmds := pipxUpgradeCommands(ctx, sc)
+			if len(cmds) == 0 {
+				sc.SetHeadline("upgrades held")
 				return
 			}
-			after := pipxVersions(ctx, sc.Runner)
+			for _, args := range cmds {
+				res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: "pipx", Args: args, Timeout: 300 * time.Second})
+				if res.ExitCode != 0 {
+					sc.Warn("pipx " + strings.Join(args, " ") + " failed: " + firstErrorLine(res.Output, res.ExitCode))
+					sc.AddFix("pipx " + strings.Join(args, " "))
+					sc.SetHeadline("upgrade failed")
+					return
+				}
+			}
+			after, listed := pipxVersions(ctx, sc.Runner)
+			if !listed {
+				sc.MarkIncomplete()
+				sc.Warn("Could not verify the pipx package versions after the upgrade")
+				sc.AddFix("pipx list")
+				sc.SetHeadline("upgrade unverified")
+				return
+			}
 			var updated []string
 			for name, newV := range after {
 				oldV := before[name]
@@ -548,12 +383,13 @@ func pipxStep() *engine.Step {
 	}
 }
 
-func pipxVersions(ctx context.Context, r runner.Runner) map[string]string {
-	res := r.Run(ctx, runner.CmdSpec{Name: "pipx", Args: []string{"list", "--json"}, Timeout: 15 * time.Second})
-	out := make(map[string]string)
-	start := strings.IndexByte(res.Output, '{')
+// pipxVersions returns the installed packages; ok is false when pipx did not
+// say, which is not the same as having none.
+func pipxVersions(ctx context.Context, r runner.Runner) (map[string]string, bool) {
+	res := r.Run(ctx, runner.CmdSpec{Name: "pipx", Args: []string{"list", "--json"}, Timeout: 15 * time.Second, SeparateStreams: true})
+	start := strings.IndexByte(res.Stdout, '{')
 	if start < 0 {
-		return out
+		return nil, false
 	}
 	var parsed struct {
 		Venvs map[string]struct {
@@ -564,10 +400,13 @@ func pipxVersions(ctx context.Context, r runner.Runner) map[string]string {
 			} `json:"metadata"`
 		} `json:"venvs"`
 	}
-	if json.Unmarshal([]byte(res.Output[start:]), &parsed) == nil {
-		for k, v := range parsed.Venvs {
-			out[k] = v.Metadata.MainPackage.PackageVersion
-		}
+	if json.Unmarshal([]byte(res.Stdout[start:]), &parsed) != nil {
+		return nil, false
 	}
-	return out
+	out := make(map[string]string, len(parsed.Venvs))
+	for k, v := range parsed.Venvs {
+		out[k] = v.Metadata.MainPackage.PackageVersion
+	}
+	// pipx exits non-zero for a broken environment but still lists the rest.
+	return out, len(out) > 0 || probeSucceeded(res)
 }

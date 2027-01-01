@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,10 +14,13 @@ import (
 )
 
 var (
-	Version   = "6.4.0"
+	Version   = "6.5.0"
 	Commit    = "dev"
 	BuildDate = ""
 )
+
+// readBuildInfo is replaced in tests.
+var readBuildInfo = debug.ReadBuildInfo
 
 // BuildVersionString formats version with optional ldflags commit & date provenance.
 func BuildVersionString() string {
@@ -24,8 +30,18 @@ func BuildVersionString() string {
 	if Commit != "" && Commit != "dev" {
 		return fmt.Sprintf("%s (%s)", Version, Commit)
 	}
+	// Without ldflags (go install, go build), Version only names the last
+	// release; the module pseudo-version says which commit was really built.
+	if info, ok := readBuildInfo(); ok {
+		if m := pseudoVersion.FindStringSubmatch(info.Main.Version); m != nil {
+			return fmt.Sprintf("%s+unreleased (%s, %s-%s-%s)", Version, m[4], m[1], m[2], m[3])
+		}
+	}
 	return Version
 }
+
+// pseudoVersion matches the yyyymmddhhmmss-hash tail Go gives an untagged commit.
+var pseudoVersion = regexp.MustCompile(`[-.](\d{4})(\d{2})(\d{2})\d{6}-([0-9a-f]{12})(\+[\w.]+)?$`)
 
 // ScheduleConfig governs the autonomous macOS launchd background agent and notifications.
 type ScheduleConfig struct {
@@ -151,6 +167,9 @@ type Config struct {
 	IgnoreApps    []string     `toml:"ignore_apps"`
 	IgnoreMAS     []string     `toml:"ignore_mas"`
 	CustomSteps   []CustomStep `toml:"custom_steps"`
+
+	// Warnings lists settings in the file that will have no effect.
+	Warnings []Warning `toml:"-"`
 }
 
 func Default() *Config {
@@ -261,19 +280,10 @@ func Load() (*Config, error) {
 				return nil, fmt.Errorf("unknown [team] setting %q", key.String())
 			}
 		}
-		// TOML keys are case-sensitive, but the decoder matches struct fields
-		// case-insensitively. Two spellings would make the winning value random.
-		teamKeys := make(map[string]bool)
-		for _, key := range md.Keys() {
-			if len(key) == 0 || !strings.EqualFold(key[0], "team") {
-				continue
-			}
-			name := strings.ToUpper(strings.Join(key, "."))
-			if teamKeys[name] {
-				return nil, fmt.Errorf("ambiguous [team] setting %q", key.String())
-			}
-			teamKeys[name] = true
+		if err := checkSpelling(md); err != nil {
+			return nil, err
 		}
+		cfg.Warnings = append(unknownKeyWarnings(md), invalidValueWarnings(md, *cfg)...)
 		// Backwards compatibility: honor legacy `notify_on_updates = false` when
 		// `notify_policy` was not explicitly configured in [schedule].
 		if md.IsDefined("schedule", "notify_on_updates") && !md.IsDefined("schedule", "notify_policy") && !cfg.Schedule.NotifyOnUpdates {
@@ -297,11 +307,22 @@ func (c *Config) applyEnv() {
 		}
 	}
 	envBool := func(k string, dst *bool) {
-		v := strings.TrimSpace(strings.ToLower(os.Getenv(k)))
-		if v == "" {
-			return
+		switch v := os.Getenv(k); strings.TrimSpace(strings.ToLower(v)) {
+		case "":
+		case "1", "true", "yes", "y", "on":
+			*dst = true
+		case "0", "false", "no", "n", "off":
+			*dst = false
+		default:
+			c.Warnings = append(c.Warnings, Warning{
+				Setting: fmt.Sprintf("%s=%+q", k, v),
+				Problem: fmt.Sprintf("not a yes or no value, keeping %t. Use on or off.", *dst),
+				Env:     true,
+			})
 		}
-		*dst = v == "1" || v == "true" || v == "yes"
+	}
+	warnEnv := func(k, problem string) {
+		c.Warnings = append(c.Warnings, Warning{Setting: fmt.Sprintf("%s=%+q", k, os.Getenv(k)), Problem: problem, Env: true})
 	}
 	envInt := func(k string, dst *int, minVal int) {
 		v := strings.TrimSpace(os.Getenv(k))
@@ -311,6 +332,26 @@ func (c *Config) applyEnv() {
 		// Base 10 explicitly: avoids octal bug on leading zeros like "08".
 		if n, err := strconv.ParseInt(v, 10, 32); err == nil && int(n) >= minVal {
 			*dst = int(n)
+		} else {
+			warnEnv(k, fmt.Sprintf("not a whole number of %d or more, keeping %d", minVal, *dst))
+		}
+	}
+	envChoice := func(k string, dst *string, path string) {
+		switch v := strings.TrimSpace(strings.ToLower(os.Getenv(k))); {
+		case v == "":
+		case slices.Contains(settingChoices[path], v):
+			*dst = v
+		default:
+			warnEnv(k, fmt.Sprintf("not a valid value, keeping %+q", *dst))
+		}
+	}
+	// normalize replaces an unknown value of these, so name what it will use.
+	for _, e := range []struct{ name, path, fallback string }{
+		{"NODE_CHANNEL", "node_channel", "lts"},
+		{"GREEDY_CASKS", "greedy_casks", "auto-updates"},
+	} {
+		if v := strings.TrimSpace(strings.ToLower(os.Getenv(e.name))); v != "" && !slices.Contains(settingChoices[e.path], v) {
+			warnEnv(e.name, fmt.Sprintf("not a valid value, using %+q", e.fallback))
 		}
 	}
 
@@ -343,20 +384,14 @@ func (c *Config) applyEnv() {
 	envInt("MACUP_UV_PRUNE_SECS", &c.UVPruneTimeoutSec, 5)
 	envInt("MACUP_MAS_SECS", &c.MASTimeoutSec, 30)
 
-	if v := strings.TrimSpace(strings.ToLower(os.Getenv("MACUP_ICONS"))); isValidIconMode(v) {
-		c.Icons = v
-	}
-	if v := strings.TrimSpace(strings.ToLower(os.Getenv("MACUP_THEME"))); isValidTheme(v) {
-		c.Theme = v
-	}
-	if v := strings.TrimSpace(strings.ToLower(os.Getenv("MACUP_DENSITY"))); isValidDensity(v) {
-		c.UIDensity = v
-	}
-	if v := strings.TrimSpace(strings.ToLower(os.Getenv("MACUP_BRAND_ICON"))); isValidBrandIcon(v) {
-		c.BrandIcon = v
-	}
+	envChoice("MACUP_ICONS", &c.Icons, "icons")
+	envChoice("MACUP_THEME", &c.Theme, "theme")
+	envChoice("MACUP_DENSITY", &c.UIDensity, "ui_density")
+	envChoice("MACUP_BRAND_ICON", &c.BrandIcon, "brand_icon")
 	if v := strings.TrimSpace(strings.ToLower(os.Getenv("MACUP_SCHEDULE_MODE"))); IsValidScheduleMode(v) {
 		c.Schedule.Mode = NormalizeScheduleMode(v)
+	} else if v != "" {
+		warnEnv("MACUP_SCHEDULE_MODE", fmt.Sprintf("not a valid value, keeping %+q", NormalizeScheduleMode(c.Schedule.Mode)))
 	}
 	envInt("MACUP_MAX_WIDTH", &c.MaxWidth, 0)
 	envBool("MACUP_NOTIFY", &c.Notify)
@@ -404,19 +439,19 @@ func (c *Config) normalize() {
 		c.SparkleTimeoutS = 6
 	}
 	c.Icons = strings.TrimSpace(strings.ToLower(c.Icons))
-	if !isValidIconMode(c.Icons) {
+	if !slices.Contains(settingChoices["icons"], c.Icons) {
 		c.Icons = "auto"
 	}
 	c.Theme = strings.TrimSpace(strings.ToLower(c.Theme))
-	if !isValidTheme(c.Theme) {
+	if !slices.Contains(settingChoices["theme"], c.Theme) {
 		c.Theme = "cyberwarm"
 	}
 	c.UIDensity = strings.TrimSpace(strings.ToLower(c.UIDensity))
-	if !isValidDensity(c.UIDensity) {
+	if !slices.Contains(settingChoices["ui_density"], c.UIDensity) {
 		c.UIDensity = "comfortable"
 	}
 	c.BrandIcon = strings.TrimSpace(strings.ToLower(c.BrandIcon))
-	if !isValidBrandIcon(c.BrandIcon) {
+	if !slices.Contains(settingChoices["brand_icon"], c.BrandIcon) {
 		c.BrandIcon = "sparkle"
 	}
 	if c.MaxWidth < 0 {
@@ -426,6 +461,7 @@ func (c *Config) normalize() {
 	} else if c.MaxWidth > 220 {
 		c.MaxWidth = 220
 	}
+	c.NodeChannel = strings.TrimSpace(strings.ToLower(c.NodeChannel))
 	if c.NodeChannel != "current" {
 		c.NodeChannel = "lts"
 	}
@@ -499,14 +535,16 @@ func NormalizeWebhookFormat(raw string) string {
 }
 
 // NormalizeScheduleMode canonicalizes schedule mode values, mapping legacy "safe-apply" -> "smart-apply".
+// An unset mode is the default; an unrecognized one turns Autopilot off, because
+// the person who wrote it may have meant to stop it.
 func NormalizeScheduleMode(raw string) string {
 	switch strings.TrimSpace(strings.ToLower(raw)) {
-	case "off":
-		return "off"
+	case "", "prefetch":
+		return "prefetch"
 	case "smart-apply", "safe-apply":
 		return "smart-apply"
 	default:
-		return "prefetch"
+		return "off"
 	}
 }
 
@@ -534,16 +572,6 @@ func NormalizeNotifyPolicy(raw string) string {
 	}
 }
 
-// IsValidNotifyPolicy reports whether raw is an accepted notification policy tier.
-func IsValidNotifyPolicy(raw string) bool {
-	switch strings.TrimSpace(strings.ToLower(raw)) {
-	case "actionable", "critical", "security-only", "weekly", "off":
-		return true
-	default:
-		return false
-	}
-}
-
 // IsValidClockHHMM checks whether s is a valid 24-hour clock string "HH:MM" (00:00..23:59).
 func IsValidClockHHMM(s string) bool {
 	parts := strings.Split(strings.TrimSpace(s), ":")
@@ -553,42 +581,6 @@ func IsValidClockHHMM(s string) bool {
 	h, err1 := strconv.Atoi(parts[0])
 	m, err2 := strconv.Atoi(parts[1])
 	return err1 == nil && err2 == nil && h >= 0 && h <= 23 && m >= 0 && m <= 59
-}
-
-func isValidIconMode(v string) bool {
-	switch v {
-	case "auto", "nerd", "unicode", "ascii":
-		return true
-	default:
-		return false
-	}
-}
-
-func isValidTheme(v string) bool {
-	switch v {
-	case "cyberwarm", "midnight", "tokyo", "gruvbox", "catppuccin", "mono":
-		return true
-	default:
-		return false
-	}
-}
-
-func isValidDensity(v string) bool {
-	switch v {
-	case "compact", "comfortable", "spacious":
-		return true
-	default:
-		return false
-	}
-}
-
-func isValidBrandIcon(v string) bool {
-	switch v {
-	case "sparkle", "bolt", "rocket", "fire", "apple", "terminal":
-		return true
-	default:
-		return false
-	}
 }
 
 // EffectiveContainerFilter returns container_filter or the legacy supabase_filter alias.
@@ -604,6 +596,49 @@ func (c *Config) IsStepDisabled(id string) bool {
 		if strings.EqualFold(strings.TrimSpace(d), id) {
 			return true
 		}
+	}
+	return false
+}
+
+// SwitchedStepIDs lists the steps a config switch can turn off.
+var SwitchedStepIDs = []string{
+	"rust", "uv", "pipx", "bun", "go-tools", "shell-plugins", "editor-extensions",
+	"macos-updates", "mas", "apps-audit", "docker", "containers", "macports",
+}
+
+// StepOff reports that the config turns this step off, through disable_steps or
+// the step's own switch. The step registry and the cached status both ask it.
+func (c *Config) StepOff(id string) bool {
+	if c.IsStepDisabled(id) {
+		return true
+	}
+	switch id {
+	case "rust":
+		return !c.UpdateRust
+	case "uv":
+		return !c.UpdateUVTools
+	case "pipx":
+		return !c.UpdatePipx
+	case "bun":
+		return !c.UpdateBun
+	case "go-tools":
+		return !c.UpdateGoTools
+	case "shell-plugins":
+		return !c.UpdateOMZ
+	case "editor-extensions":
+		return !c.UpdateEditorExtensions
+	case "macos-updates":
+		return !c.ReportMacOS
+	case "mas":
+		return !c.UpdateMAS
+	case "apps-audit":
+		return !c.AuditUnmanagedApps
+	case "docker":
+		return c.SkipDocker || c.IsStepDisabled("orbstack")
+	case "containers":
+		return c.SkipDocker || c.IsStepDisabled("supabase-containers")
+	case "macports":
+		return !c.UpdateMacPorts
 	}
 	return false
 }

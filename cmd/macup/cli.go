@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -54,6 +55,7 @@ type cliFlags struct {
 	prune          bool
 	unquarantine   string
 	force          bool
+	yes            bool // answer a rollback --last question with yes
 	includeSnoozed bool
 	exitCode       bool
 	since          string
@@ -62,6 +64,7 @@ type cliFlags struct {
 	complete       bool
 	version        bool
 	help           bool
+	helpAll        bool // "macup help all"
 }
 
 var errCancelled = errors.New("cancelled")
@@ -79,6 +82,13 @@ func printJSON(v any) int {
 // persistRunRecord renders and saves the ASCII summary, full ASCII, and Markdown artifacts for rec.
 // Returns summaryASCII so callers can append it to the run log file without re-rendering.
 func persistRunRecord(store *state.Store, rec *state.RunRecord, saveToStore bool) string {
+	// Snapshots expire after a run even when nothing was upgraded, but only
+	// under the run lock: report actions save records without it.
+	if saveToStore && store.HoldsRunLock() {
+		if _, err := store.PruneRollbacks(time.Now(), false); err != nil {
+			rec.AddNotice("couldn't remove expired rollback snapshots: " + err.Error())
+		}
+	}
 	summaryASCII := ui.RenderReport(rec, ui.ReportOptions{Width: 100, Mode: ui.ModeASCII, Full: false, CardMode: "auto"})
 	if !saveToStore {
 		return summaryASCII
@@ -670,6 +680,9 @@ func parseFlags(args []string) (cliFlags, error) {
 			fl.cardMode = "compact"
 		case arg == "--full-card":
 			fl.cardMode = "full"
+		// As in brew, -v alone asks for the version.
+		case arg == "-v" && len(args) == 1:
+			fl.version = true
 		case arg == "-v" || arg == "--verbose":
 			fl.verbose = true
 		case arg == "--plain":
@@ -711,6 +724,8 @@ func parseFlags(args []string) (cliFlags, error) {
 				return fl, fmt.Errorf("--unquarantine requires a package name")
 			}
 			fl.unquarantine = strings.TrimSpace(val)
+		case arg == "--yes" || arg == "-y":
+			fl.yes = true
 		case arg == "--force":
 			fl.force = true
 		case arg == "--include-snoozed":
@@ -729,10 +744,20 @@ func parseFlags(args []string) (cliFlags, error) {
 			fl.version = true
 		case arg == "-h" || arg == "--help" || (arg == "help" && fl.subcmd == ""):
 			fl.help = true
+		case arg == "all" && fl.help && fl.subcmd == "":
+			fl.helpAll = true
 		default:
-			if subcmdsAcceptingArgs[fl.subcmd] {
+			name, _, hasValue := strings.Cut(arg, "=")
+			switch {
+			case hasValue && slices.Contains(switchFlags, name):
+				return fl, fmt.Errorf("%s takes no value. Nothing changed.", name)
+			case isFlagArg(arg) && !slices.Contains(subArgFlags[fl.subcmd], name):
+				return fl, unknownFlag(fl.subcmd, arg)
+			case subcmdsAcceptingArgs[fl.subcmd]:
 				fl.subArgs = append(fl.subArgs, arg)
-			} else {
+			case fl.subcmd == "":
+				return fl, unknownCommand(arg, knownSubcmds)
+			default:
 				return fl, fmt.Errorf("unknown option %q", arg)
 			}
 		}
@@ -795,6 +820,14 @@ func parseFlags(args []string) (cliFlags, error) {
 				}
 			}
 			return fl, fmt.Errorf("%s cannot be combined with %s", name, fl.subcmd)
+		}
+	}
+	if !fl.help {
+		if err := checkOperands(fl); err != nil {
+			return fl, err
+		}
+		if err := checkFlags(fl, args); err != nil {
+			return fl, err
 		}
 	}
 	return fl, nil

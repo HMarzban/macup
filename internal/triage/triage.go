@@ -94,6 +94,11 @@ type Item struct {
 	RiskTags        []state.RiskTag
 	DependentsCount int
 
+	Source     string    // update source that reported the item
+	SeenAt     time.Time // last scan that reported it
+	Failed     bool      // the last upgrade attempt did not work
+	FailReason string
+
 	ProblemSeverity state.Status
 	ProblemCategory string
 	TeamIDMismatch  bool
@@ -105,6 +110,7 @@ type Item struct {
 // Projection is the single source of truth for actionable/snoozed/blocked/diagnostic
 // triage across `check --exit-code`, `pending.json`, `status`, notifications, and reports.
 type Projection struct {
+	Stale                 bool // the cached check is older than the age limit
 	Incomplete            bool
 	SecurityChecksEnabled bool
 
@@ -113,20 +119,28 @@ type Projection struct {
 
 	PrefetchedCount int
 	DeprecatedCount int
+
+	// Sources says which update sources completed, failed or were not checked.
+	Sources map[string]state.SourceStatus
+
+	Unverified []UnverifiedAdvisory
 }
 
 // PendingBreakdown summarizes unsnoozed actionable counts for status cards and JSON/MD output.
 type PendingBreakdown struct {
-	Total       int
-	Formulae    int
-	Casks       int
-	Apps        int
-	MacOS       int
-	CLT         int
-	MAS         int
-	Deprecated  int
-	PinnedCVE   int
-	MacOSKEV    int
+	Total      int
+	Formulae   int
+	Casks      int
+	Apps       int
+	MacOS      int
+	CLT        int
+	MAS        int
+	Deprecated int
+	PinnedCVE  int
+	MacOSKEV   int
+	// Failed names the versions that did not install. They are pending but not
+	// ready, so no other count includes them.
+	Failed      []string
 	Other       int
 	Prefetched  int
 	MajorBumps  []string
@@ -190,14 +204,12 @@ func CheckRule(rules *state.RuleSet, keys []string, version string, now time.Tim
 		if policy == state.PolicyDefault {
 			policy = rules.PolicyFor(key)
 		}
-		if !snoozed && rules.IsSnoozed(key, version, now) {
+		if sr, ok := rules.ActiveSnooze(key, version, now); ok && !snoozed {
 			snoozed = true
-			if sr, ok := rules.Snoozes[key]; ok {
-				if sr.IgnoreVersion != "" {
-					note = state.ToASCIIPlain("snoozed until next version (ignoring " + sr.IgnoreVersion + ")")
-				} else if !sr.Until.IsZero() {
-					note = "snoozed until " + sr.Until.Format("Mon 02 Jan")
-				}
+			if sr.IgnoreVersion != "" {
+				note = state.ToASCIIPlain("snoozed until next version (ignoring " + sr.IgnoreVersion + ")")
+			} else {
+				note = "snoozed until " + sr.Until.Format("Mon 02 Jan")
 			}
 		}
 	}
@@ -219,7 +231,7 @@ func brewRestrictions(tags []state.RiskTag) (blocked, isMDM, isBundleMismatch bo
 		switch tag {
 		case state.TagMDMManaged:
 			isMDM = true
-		case state.TagMinMacOS, state.TagDisabled:
+		case state.TagMinMacOS, state.TagDisabled, state.TagRootOwned:
 			blocked = true
 		case state.TagBundleIDMismatch:
 			isBundleMismatch = true
@@ -376,15 +388,15 @@ func (p *Projection) UnsnoozedSecurity() *state.PendingSecurity {
 const securitySampleLimit = 20
 
 func (p *Projection) pendingSecurity(includeSnoozed bool) *state.PendingSecurity {
-	_, macosKEV, macosCVEs, highFormulae, kevIDs, macosLatest := p.securityCounts(includeSnoozed)
-	if len(highFormulae) == 0 && macosKEV == 0 && macosCVEs == 0 {
-		return nil
-	}
+	_, _, macosCVEs, highFormulae, kevIDs, macosLatest := p.securityCounts(includeSnoozed)
+	unverified := p.unverifiedNames(includeSnoozed)
 	ps := &state.PendingSecurity{
 		HighFormulae:  highFormulae[:min(len(highFormulae), securitySampleLimit)],
 		MacOSLatest:   macosLatest,
 		MacOSCVECount: macosCVEs,
 		MacOSKEVs:     kevIDs[:min(len(kevIDs), securitySampleLimit)],
+
+		UnverifiedFormulae: unverified,
 	}
 	if ps.IsEmpty() {
 		return nil
@@ -403,6 +415,10 @@ func (p *Projection) Breakdown() PendingBreakdown {
 	seenRun := make(map[string]bool)
 	for _, it := range p.Items {
 		if it.Disposition != DispActionable {
+			continue
+		}
+		if it.Failed {
+			b.Failed = append(b.Failed, failedLabel(it))
 			continue
 		}
 		b.Total++
@@ -451,9 +467,13 @@ func (p *Projection) Breakdown() PendingBreakdown {
 }
 
 // PromptBadge formats the <1ms shell prompt badge (↑N / ↑N! / ↑!, or ^N / ^N! / ^! in plain ASCII).
+// With nothing listed, a partial or old check shows "?" instead of reading as clear.
 func (p *Projection) PromptBadge(lastRollbackNote string, plain bool) string {
 	act := p.Actionable()
 	if len(act) == 0 && lastRollbackNote == "" {
+		if p != nil && (p.Incomplete || p.Stale) {
+			return "?"
+		}
 		return ""
 	}
 	arrow := "↑"

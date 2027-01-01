@@ -35,16 +35,20 @@
 
 ## Quickstart
 
+Requires macOS and [Homebrew](https://brew.sh). macup updates what Homebrew installed, and app updates and rollback depend on it.
+
 ```zsh
 # 1. Install the universal macOS cask + Zsh, Bash, and Fish completions
 brew install HMarzban/tap/macup
 
-# 2. Preview available updates (read-only — changes nothing)
+# 2. See what is outdated (installs nothing)
 macup check
 
-# 3. Run parallel updates and review the 7-tab report
+# 3. Update everything and review the report
 macup
 ```
+
+`macup check` does not run `brew update`, so its Homebrew list is as current as Homebrew's last index update. Bare `macup` updates without asking first; use `macup -i` to choose.
 
 Run `macup init` for guided first-run setup. Also available via [`aqua`](https://aquaproj.github.io/) / [`mise`](https://mise.jdx.dev/) (`aqua g -i HMarzban/macup` or `mise use -g aqua:HMarzban/macup`), or from source with Go 1.26+. `go install github.com/HMarzban/macup/cmd/macup@latest` is unpinned and may include development changes. See [Install & First Run](https://hmarzban.github.io/macup/docs/#quickstart) for all install methods, completions, and Touch ID `sudo`.
 
@@ -62,7 +66,7 @@ macup -i                        # Choose which steps to run
 
 Quick setup leaves existing settings, shell files, Touch ID, and scheduling alone. The guided wizard is still available with `macup init`.
 
-**Upgrading from v6.2 or v6.3.** Keep your existing configuration, schedule, snoozes, and quarantine records (`macup init --quick` preserves valid dotfile symlinks to regular config files). If upgrading from v6.2, run `macup check` once to refresh cached results before reviewing a plan or collecting a fleet report. Check `macup rollback --list` after an interrupted upgrade; a failed restore stays available for retry beyond the normal retention period, and macup flags any new Homebrew receipt found after restoring an app.
+**Upgrading from 6.4.** Read the behaviour changes in the [changelog](CHANGELOG.md) first: some updates now wait for review, failed Homebrew, App Store and npm upgrades exit `1`, and unknown flags exit `2`. Settings, schedules, snoozes and quarantine records carry over. If you installed with aqua or mise and use Autopilot, run `macup schedule install` again.
 
 **Update plan.** `macup plan` groups cached findings by security urgency, items to review, and routine updates. Each entry shows risk, impact, and what rollback would require. For example, a security fix that changes a major version still warrants a compatibility check. Run `macup rollback --list` to see actual backups. Snoozed and blocked items stay out of the plan. Use `macup plan --json` or the `recommendations` field in `macup status --json` for scripts. A full `macup check` refreshes the cache. A filtered check or `check --exit-code` leaves it alone.
 
@@ -87,18 +91,18 @@ macup fleet report lab-01 --json > lab-01.json
 cat lab-01.json lab-02.json | macup fleet summary --exit-code
 ```
 
-The summary applies the reviewing Mac's policy. Reports contain the alias, last check time, settings, counts, and review reasons. They omit the hostname, paths, and package names. No reports are uploaded. Missing, partial, stale, or future-dated checks, disabled or unconfirmed security checks, and policy violations require review. To confirm advisory coverage, keep `report_macos` and `check_security_advisories` enabled (without disabling `macos-updates` or `brew-upgrade`) before checking. Security counts include snoozed high or critical Homebrew formula fixes and actively exploited macOS issues. Counts cover cached findings only. Local settings and reports are editable and provide no device attestation.
+The summary applies the reviewing Mac's policy. Reports contain the alias, last check time, settings, counts, and review reasons. They omit the hostname, paths, and package names. No reports are uploaded. A check that did not complete is marked `security_check_incomplete`; a 6.4.0 reviewing Mac rejects such a report, so update that Mac first. Missing, partial, stale, or future-dated checks, disabled or unconfirmed security checks, and policy violations require review. To confirm advisory coverage, keep `report_macos` and `check_security_advisories` enabled (without disabling `macos-updates` or `brew-upgrade`) before checking. Security counts include snoozed high or critical Homebrew formula fixes and actively exploited macOS issues. Counts cover cached findings only. Local settings and reports are editable and provide no device attestation.
 
 Both fleet commands accept `--json` and `--exit-code`. With `--exit-code`, a review returns 10 and a pass returns 0. Invalid input returns 1 or 2. Summary accepts up to 10,000 uniquely labeled reports and 8 MiB total.
 
 ## Highlights
 
-- **Parallel updates across 65 providers:** Updates Homebrew/Workbrew, language toolchains, editor extensions, Mac App Store, and containers in parallel (**22 core + 43 auto-detected ecosystems**). — [Supported tools →](https://hmarzban.github.io/macup/docs/#ecosystems)
-- **Opt-in `launchd` Autopilot:** Scheduled background runs with no resident daemon and zero macOS privacy prompts; skips low battery, Low Power Mode, metered networks, active calls, or high CPU load using 3 autonomy tiers (`safe-anytime`, `idle-only`, `manual-only`). — [Autopilot guide →](https://hmarzban.github.io/macup/docs/#autopilot)
-- **Network drop recovery:** Handles Wi-Fi, Personal Hotspot, VPN, and captive-portal interruptions with shared offline waits, automatic retries, `net` badges, and one-key `R` retry from the report.
-- **Guarded upgrades & offline rollback:** Defers open GUI apps (with zero-popup verified quit & reopen when you approve from the report), verifies app bundle identity before adopting or upgrading, skips MDM/root-owned, disabled, and incompatible macOS casks, keeps 7-day Homebrew backups and APFS app snapshots for eligible pure-`.app` casks, and rolls back failed launch or code-signing checks automatically. — [Rollback guide →](https://hmarzban.github.io/macup/docs/#rollback)
-- **Corporate Mac support:** Uses Workbrew wrappers, trusts `SSL_CERT_FILE` corporate CAs and live macOS proxies, skips MDM-managed apps, classifies proxy/403/SHA-256 errors, and includes a 13-check `macup doctor`. — [Work Macs & Doctor →](https://hmarzban.github.io/macup/docs/#corporate)
-- **Interactive TUI, security triage, release notes & scriptable CLI:** 7-tab terminal report with 6 adaptive themes (`macup settings`), unified in-place popovers and live streaming task modals with inline Touch ID or password authentication, Attention `[f]` quick-fixes, security priority triage for Homebrew CVEs and macOS KEV advisories (Apple SOFA v2), on-demand release notes (`n`), clickable `macup.app` notifications (`macup notify --test`), plus `--json`, `--md`, `--plain`, `--exit-code`, prompt badges, and SwiftBar/SketchyBar/Raycast scripts. — [Integrations →](https://hmarzban.github.io/macup/docs/#integrations)
+- **Parallel updates:** Homebrew/Workbrew, language toolchains, editor extensions, Mac App Store and containers, from 65 providers (22 core, 43 detected when installed). They are not all tested to the same level: see [What It Updates](#what-it-updates).
+- **Opt-in Autopilot:** Scheduled `launchd` runs with no resident daemon. Skips low battery, Low Power Mode, metered networks, active calls and high CPU load, and does not read privacy-protected folders. — [Autopilot guide →](https://hmarzban.github.io/macup/docs/#autopilot)
+- **Network drop recovery:** Shared offline waits, automatic retries for temporary errors, `net` badges, and `R` to retry from the report.
+- **Checked upgrades and limited rollback:** Waits for open apps, checks app identity before adopting or upgrading, saves rollback data for Homebrew formulae and eligible apps, and rolls back failed launch or signing checks. — [Rollback guide →](https://hmarzban.github.io/macup/docs/#rollback)
+- **Work Macs:** Uses Workbrew wrappers, `SSL_CERT_FILE` certificates and the System Settings proxy, leaves apps that need an administrator out of adoption, and includes `macup doctor`. — [Work Macs →](https://hmarzban.github.io/macup/docs/#corporate)
+- **Terminal UI and scripts:** 7-tab report, 6 themes, security advisories, on-demand release notes, notifications, `--json` / `--md` / `--plain` / `--exit-code`, prompt badge and SwiftBar/SketchyBar/Raycast scripts. — [Integrations →](https://hmarzban.github.io/macup/docs/#integrations)
 
 ## Why `macup`?
 
@@ -106,14 +110,23 @@ Both fleet commands accept `--json` and `--exit-code`. With `--exit-code`, a rev
 |---|---|---|---|
 | **Scope** | macOS: Brew, toolchains, editors, Mac App Store, `/Applications`, services | Homebrew only | Cross-platform packages & tools |
 | **Execution** | 5-lane parallel DAG | Sequential upgrades | Sequential steps |
-| **Background mode** | Opt-in `launchd` Autopilot + privacy-prompt-free macOS guards | None built-in (external cron/`launchd`) | None built-in (external cron/`launchd`) |
-| **Rollback** | 7-day Homebrew backups + APFS app snapshots + launch/signature checks | Manual reinstall | None |
+| **Background mode** | Opt-in `launchd` Autopilot with battery, network and call checks | None built-in (external cron/`launchd`) | None built-in (external cron/`launchd`) |
+| **Rollback** | Homebrew formulae and eligible apps, up to 7 days | Manual reinstall | None |
 | **Running GUI apps** | Defers open casks; applies after quit | Can interrupt open apps | Delegates to `brew` |
 | **UI & scripting** | Interactive 7-tab TUI + `--json` / `--md` / `--plain` | Plain stdout | Plain stdout |
 
 ## What It Updates
 
-Covers **65 providers** (**22 core + 43 auto-detected**). Optional ecosystems stay dormant unless installed, standalone updaters skip Homebrew-managed tools and Apple system paths (`/usr/bin/gem`, `/usr/bin/python3`), and `macup providers` lists active/dormant status and autonomy tiers. See the [full provider list](https://hmarzban.github.io/macup/docs/#ecosystems).
+Covers **65 providers** (**22 core + 43 auto-detected**). Optional ecosystems stay dormant unless installed, standalone updaters skip Homebrew-managed tools and Apple system paths (`/usr/bin/gem`, `/usr/bin/python3`), and `macup providers` lists status and autonomy tiers. See the [full provider list](https://hmarzban.github.io/macup/docs/#ecosystems).
+
+**How far providers are tested:**
+
+- **Homebrew formulae and casks** have the most coverage. Upgrade, rollback and quarantine paths are tested against a stand-in `brew`, and some have also been run against real Homebrew in a sandbox.
+- **uv, pipx, rustup, Go tools and `brew vulns`** output parsers are also checked against output captured from the real tools.
+- **Everything else is best effort.** Automated tests use stand-in tools, some providers have no test of their update step, and CI does not run real package managers. A new release of a tool can break its step.
+- **Platforms:** CI runs on Apple Silicon. The Intel binary is built but not tested there.
+
+A check lists some tools as "not checked": macup only detects them and updates them in a live run.
 
 | Group | Auto-Detected Tools |
 |---|---|
@@ -129,15 +142,16 @@ Covers **65 providers** (**22 core + 43 auto-detected**). Optional ecosystems st
 
 ```zsh
 # Pick specific lanes, inspect active providers, or run selected steps / group aliases
+# (--only names must match a tool found on this Mac; `macup list` shows them)
 macup -i
 macup providers --active
-macup --only brew,python,go
+macup --only brew,apps
 
 # Configure scheduled Autopilot and inspect why packages are applied or held
 macup autopilot
 macup daemon --explain
 
-# Inspect rollback snapshots or restore the last upgrade offline
+# List rollback snapshots, or restore the newest single one (asks first)
 macup rollback --list
 macup rollback --last
 
@@ -149,6 +163,10 @@ macup diff --since 7d
 macup check --exit-code           # 0 = clean, 10 = updates available, 1 = error
 macup status --json               # stable JSON schema (schema_version: 2)
 ```
+
+A run exits `0` on success, `1` when a Homebrew, App Store or npm global update, a custom command or a `pre_run` hook failed, `2` for an unknown command or a flag the command does not read, and `130` when interrupted. Most other tool updates, such as gcloud, rustup, uv, pipx and gem, only warn when they fail and do not change the exit code.
+
+Run `macup` as your own user: it refuses `sudo` and root, and asks for your password when a step needs it.
 
 Browse all CLI commands, flags, and TUI shortcuts in the [CLI Reference](https://hmarzban.github.io/macup/docs/#cli) and [TUI Guide](https://hmarzban.github.io/macup/docs/#tui).
 
@@ -213,7 +231,7 @@ Full guides, searchable CLI tables, and `config.toml` examples live at **[hmarzb
 
 - **[Quickstart & Installation](https://hmarzban.github.io/macup/docs/#quickstart)** — Homebrew, aqua/mise, Go 1.26+, source builds, completions, and Touch ID `sudo`
 - **[Autopilot & Background Guards](https://hmarzban.github.io/macup/docs/#autopilot)** — `prefetch` vs `smart-apply`, quiet hours, and macOS guard thresholds
-- **[Offline Rollback & Quarantine](https://hmarzban.github.io/macup/docs/#rollback)** — Cellar kegs, APFS CoW `.app` restores, and health/signing gates
+- **[Offline Rollback & Quarantine](https://hmarzban.github.io/macup/docs/#rollback)** — Cellar kegs, APFS app restores, their limits, and health checks
 - **[Prompts, Menu Bar & Webhooks](https://hmarzban.github.io/macup/docs/#integrations)** — Starship, Zsh, [SwiftBar / SketchyBar / Raycast](docs/integrations/), and Slack/Discord/ntfy/Pushover
 - **[CLI Flags](https://hmarzban.github.io/macup/docs/#cli) & [`config.toml`](https://hmarzban.github.io/macup/docs/#config)** — Interactive command filter, starter config, and `[[custom_steps]]`
 - **[Work Macs & 13 Doctor Checks](https://hmarzban.github.io/macup/docs/#corporate)** — Workbrew, MDM protection, corporate proxies, and `$PATH` diagnostics
@@ -221,25 +239,26 @@ Full guides, searchable CLI tables, and `config.toml` examples live at **[hmarzb
 ## Safety, Verification & Uninstall
 
 - **Platform & Touch ID `sudo`:** Universal `arm64`/`x86_64` binary for macOS 14+. Opt-in `macup touchid --enable` works on local non-SSH sessions and keeps password fallback.
-- **No default background agent:** Installing `macup` creates no LaunchAgent. `~/Library/LaunchAgents/dev.macup.agent.plist` is created only when you enable Autopilot; its default `prefetch` mode is read-only and never runs `sudo`.
-- **Rollback scope:** Covers Homebrew formulae and eligible pure-`.app` casks only. Toolchains (`rustup`, `nvm`, `uv`, `sdkman`), `.pkg`/sudo installers, Mac App Store apps, and macOS updates do not create rollback snapshots.
-- **Autopilot tiers:** Steps default to manual-only (`safe-anytime`, `idle-only`, `manual-only`). `smart-apply` runs `safe-anytime` steps (plus `idle-only` when your Mac is idle/locked) and skips open GUI apps, `.pkg`/sudo/MDM/major-bump casks, MacPorts, and `[[custom_steps]]`.
-- **Privacy & security:** No CLI telemetry and no stored credentials. Uses an isolated owner-only working folder for subprocesses, owner-only symlink-safe state files, app developer-identity verification via `codesign`, `SSL_CERT_FILE` corporate CA trust with HTTPS clients that block local/private network redirects (`check_sparkle_updates = false` and `check_security_advisories = false` disable optional external feeds), automatic secret redaction in logs and webhooks, and CI security checks (`govulncheck`, CodeQL, OpenSSF Scorecard). See [SECURITY.md](SECURITY.md) for details.
-- **Gatekeeper / unsigned binary:** `macup` is not notarized with an Apple Developer ID, so the Homebrew cask removes `com.apple.quarantine` on install. To build the stable release from source, check out the `v6.4.0` tag and run `make test && make install`.
+- **No default background agent:** Installing `macup` creates no LaunchAgent. `~/Library/LaunchAgents/dev.macup.agent.plist` is created only when you enable Autopilot. The default `prefetch` mode checks and downloads; it installs nothing and never runs `sudo`.
+- **Rollback limits:** Homebrew formulae and eligible pure-`.app` casks only, one package at a time. Toolchains (`rustup`, `nvm`, `uv`, `sdkman`), `.pkg`/sudo installers, Mac App Store apps and macOS updates have no rollback. Snapshots expire after 7 days by default, and a formula snapshot is lost sooner if `brew cleanup` or a later upgrade removes the old version. `macup rollback <formula>` pins what it restores.
+- **CVE check limits:** Covers outdated formulae from Homebrew's core catalog, and reports HIGH and CRITICAL advisories. Casks, apps, tap formulae and formulae with no update waiting are not checked. Advisories whose fix cannot be confirmed are listed as "fix unverified". No finding does not mean no vulnerability.
+- **Autopilot tiers:** `macup providers` shows each step as `safe`, `idle-only` or `interactive`; new steps default to `interactive`. `smart-apply` runs `safe` steps (plus `idle-only` when your Mac is idle or locked) and skips open apps, `.pkg`/sudo/MDM/major casks, MacPorts and `[[custom_steps]]`. It holds major versions for Homebrew, Node, npm, Go tools, uv, pipx, mise, SDKMAN!, GitHub CLI extensions and Google Cloud SDK unless `auto_apply_major = true`. Other self-updaters and plugin managers install whatever their own updater offers.
+- **Privacy & security:** No CLI telemetry and no stored passwords. Uses an owner-only working folder for subprocesses, owner-only state files, developer-identity checks with `codesign`, HTTPS clients that block local and private network redirects (`check_sparkle_updates = false` and `check_security_advisories = false` disable optional feeds), secret redaction in logs and webhooks, and CI security checks (`govulncheck`, CodeQL, OpenSSF Scorecard). See [SECURITY.md](SECURITY.md) for the list of hosts contacted.
+- **Gatekeeper / unsigned binary:** `macup` is not notarized with an Apple Developer ID, so the Homebrew cask removes `com.apple.quarantine` on install. To build the release from source instead, check out the `v6.5.0` tag and run `make test && make install`.
 
 <details>
 <summary><strong>Verify release binaries &amp; uninstall</strong></summary>
 
 ### Verify Release Binaries
 
-Tagged releases are built in GitHub Actions with `CGO_ENABLED=0 -trimpath -buildid=` on the latest patched Go `1.26.x` toolchain and publish SHA-256 `checksums.txt` plus SLSA Build Provenance attestations (`v6.1.1+`):
+Tagged releases are built in GitHub Actions with `CGO_ENABLED=0 -trimpath -buildid=` on the latest patched Go `1.26.x` toolchain and publish SHA-256 `checksums.txt` plus build provenance attestations (`v6.1.1+`). This meets SLSA build level 2: GitHub signs where and how the files were built, but the build is not isolated in a reusable workflow, which level 3 requires.
 
 ```zsh
 # Verify tarball SHA-256 against checksums.txt
 shasum -a 256 -c checksums.txt --ignore-missing
 
-# Verify SLSA Build Provenance attestation
-gh attestation verify macup-v6.4.0-darwin-all.tar.gz --repo HMarzban/macup
+# Verify the build provenance attestation
+gh attestation verify macup-v6.5.0-darwin-all.tar.gz --repo HMarzban/macup
 
 # Inspect every compiled-in Go module directly from the installed binary
 go version -m "$(command -v macup)"
@@ -247,15 +266,31 @@ go version -m "$(command -v macup)"
 
 ### Uninstall
 
+Do these in order, while `macup` is still installed:
+
 ```zsh
-# 1. Remove optional Autopilot LaunchAgent and Touch ID sudo entry (safe no-ops if never enabled)
+# 1. Remove the background agent, if you enabled it
 macup schedule uninstall
+
+# 2. Only if you enabled Touch ID with macup
 macup touchid --disable
 
-# 2. Uninstall the cask, optional tap, and local config/state/logs
-brew uninstall --cask macup
+# 3. Release formulae that a rollback pinned
+macup rollback --list
+brew unpin <name>
+
+# 4. Remove the cask with its config, state, logs, rollback copies and completions
+brew uninstall --zap --cask macup
 brew untap HMarzban/tap
+```
+
+`macup touchid --disable` removes the `pam_tid.so` line from `/etc/pam.d/sudo_local` even if you added it yourself; skip step 2 in that case. If you ran `macup completion install` for zsh, remove the `# macup zsh completions` lines from `~/.zshrc`, and remove any `macup status` lines you added to your shell or menu bar.
+
+Installed with aqua, mise or Go? Run steps 1 to 3, remove the binary with that tool, then:
+
+```zsh
 rm -rf ~/.config/macup ~/.local/share/macup ~/Library/Logs/macup "$HOME/Library/Application Support/macup"
+rm -f ~/.zsh/completions/_macup ~/.local/share/bash-completion/completions/macup ~/.config/fish/completions/macup.fish
 ```
 
 </details>

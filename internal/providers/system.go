@@ -13,6 +13,7 @@ import (
 	"github.com/HMarzban/macup/internal/engine"
 	"github.com/HMarzban/macup/internal/runner"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 )
 
 var (
@@ -76,6 +77,51 @@ func usableMacOSCheck(res runner.Result, updates []state.MacOSUpdate) bool {
 	return !res.TimedOut && !res.Stalled && (strings.Contains(res.Output, "No new software available") || res.ExitCode == 0 && len(updates) > 0)
 }
 
+func macOSScanStatus(usable bool) *state.SourceStatus {
+	if usable {
+		return &state.SourceStatus{State: state.SourceOK}
+	}
+	return &state.SourceStatus{State: state.SourceFailed, Reason: "softwareupdate gave no usable answer"}
+}
+
+func advisoryStatus(unavailable bool) state.SourceStatus {
+	if unavailable {
+		return state.SourceStatus{State: state.SourceFailed, Reason: "the Apple security feed could not be read"}
+	}
+	return state.SourceStatus{State: state.SourceOK}
+}
+
+// reportNoMacOSUpdate words the result when softwareupdate offers nothing,
+// which alone does not mean the system is patched.
+func reportNoMacOSUpdate(sc *engine.StepContext, ver string, adv *state.MacOSSecurityAdvisory, unsupported, fromPlan bool) {
+	cached, note := "", ""
+	if fromPlan {
+		cached, note = " · cached", " (cached)"
+	}
+	sc.AddCurrent("macOS", fallbackStr(ver, "current"))
+	switch {
+	case unsupported:
+		sc.Warn("macOS " + ver + " no longer receives security updates from Apple; upgrade to a supported release")
+		sc.SetHeadline("macOS " + ver + " unsupported" + cached)
+	case adv.HasKEV():
+		sc.Warn(fmt.Sprintf("Apple SOFA reports macOS %s patches %d actively exploited CVE(s) (not yet offered by softwareupdate)", adv.LatestVersion, len(adv.ActivelyExploitedCVEs)))
+		sc.SetHeadline(fmt.Sprintf("KEV advisory (macOS %s)", adv.LatestVersion))
+	case adv != nil:
+		sc.OK(fmt.Sprintf("No update offered; macOS %s lists %s fixed since %s", adv.LatestVersion, plural(adv.UniqueCVECount, "CVE", "CVEs"), ver))
+		sc.SetHeadline(fmt.Sprintf("no update offered (%s lists %s)%s", adv.LatestVersion, plural(adv.UniqueCVECount, "CVE", "CVEs"), cached))
+	default:
+		sc.OK("macOS is up to date" + note)
+		if ver != "" {
+			sc.SetHeadline("up to date (macOS " + ver + cached + ")")
+		} else {
+			sc.SetHeadline("up to date" + cached)
+		}
+	}
+}
+
+// macOSVersion reads the running system's version.
+var macOSVersion = currentMacOSFullVersion
+
 func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 	return &engine.Step{
 		ID:        "macos-updates",
@@ -86,21 +132,25 @@ func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 		Autonomy:  engine.AutonomySafe,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.ReportMacOS {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (report_macos = false)")
 				sc.SetHeadline("skipped")
 				return
 			}
 
 			// Query Apple SOFA v2 once across all exit paths, including MDM-deferred 0-update exits.
+			unsupported := false
 			fetchSOFA := func(ver string) *state.MacOSSecurityAdvisory {
 				if !sc.Config.CheckSecurityAdvisories {
 					return nil
 				}
 				netAborted, _ := sc.NetworkAborted()
-				adv, unavailable := checkMacOSSecurityAdvisory(ctx, sc.Feeds, ver, netAborted)
+				adv, unavailable, eol := checkMacOSSecurityAdvisory(ctx, sc.Feeds, ver, netAborted)
+				unsupported = eol
 				if unavailable {
 					sc.MarkIncomplete()
 				}
+				sc.SetAdvisory(advisoryStatus(unavailable))
 				if adv != nil {
 					sc.SetMacOSAdvisory(adv)
 				}
@@ -112,35 +162,26 @@ func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 			if sc.Plan != nil && sc.Plan.IsMacOSFresh(time.Now(), 60*time.Minute) {
 				updates = append([]state.MacOSUpdate(nil), sc.Plan.MacOSUpdates...)
 				reusedPlan = true
+				sc.SetScan(*macOSScanStatus(true))
 				sc.Logf("   reused fresh prefetch macOS check (%d updates)", len(updates))
 			} else {
 				res := sc.RunCmdSmart(ctx, runner.CmdSpec{Name: "/usr/sbin/softwareupdate", Args: []string{"-l"}, Timeout: 120 * time.Second})
 				updates = ParseMacOSUpdates(res.Output)
-				if !usableMacOSCheck(res, updates) {
+				usable := usableMacOSCheck(res, updates)
+				sc.SetScan(*macOSScanStatus(usable))
+				if !usable {
 					sc.MarkIncomplete()
 				}
 				if !res.TimedOut && !res.Stalled && strings.Contains(res.Output, "No new software available") {
-					ver := currentMacOSFullVersion()
+					ver := macOSVersion()
 					if ver == "" {
 						ver = firstLine(sc.Runner.Run(ctx, runner.CmdSpec{Name: "/usr/bin/sw_vers", Args: []string{"-productVersion"}, Timeout: 5 * time.Second}).Output)
 					}
-					adv := fetchSOFA(ver)
-					sc.AddCurrent("macOS", fallbackStr(ver, "current"))
-					if adv.HasKEV() {
-						sc.Warn(fmt.Sprintf("Apple SOFA reports macOS %s patches %d actively exploited CVE(s) (not yet offered by softwareupdate)", adv.LatestVersion, len(adv.ActivelyExploitedCVEs)))
-						sc.SetHeadline(fmt.Sprintf("KEV advisory (macOS %s)", adv.LatestVersion))
-						return
-					}
-					sc.OK("macOS is up to date")
-					if ver != "" {
-						sc.SetHeadline("up to date (macOS " + ver + ")")
-					} else {
-						sc.SetHeadline("up to date")
-					}
+					reportNoMacOSUpdate(sc, ver, fetchSOFA(ver), unsupported, false)
 					return
 				}
 				if len(updates) == 0 {
-					_ = fetchSOFA(currentMacOSFullVersion())
+					_ = fetchSOFA(macOSVersion())
 					sc.Warn("softwareupdate gave no usable answer: " + fallbackStr(firstLine(res.Output), "no output"))
 					sc.AddFix("softwareupdate -l")
 					sc.AddFix("macup --only macos-updates")
@@ -150,24 +191,12 @@ func macOSStep(cfg *config.Config, safeMode bool) *engine.Step {
 			}
 
 			if len(updates) == 0 {
-				ver := currentMacOSFullVersion()
-				adv := fetchSOFA(ver)
-				sc.AddCurrent("macOS", fallbackStr(ver, "current"))
-				if adv.HasKEV() {
-					sc.Warn(fmt.Sprintf("Apple SOFA reports macOS %s patches %d actively exploited CVE(s) (not yet offered by softwareupdate)", adv.LatestVersion, len(adv.ActivelyExploitedCVEs)))
-					sc.SetHeadline(fmt.Sprintf("KEV advisory (macOS %s)", adv.LatestVersion))
-					return
-				}
-				sc.OK("macOS is up to date (cached)")
-				if ver != "" {
-					sc.SetHeadline("up to date (macOS " + ver + " · cached)")
-				} else {
-					sc.SetHeadline("up to date (cached)")
-				}
+				ver := macOSVersion()
+				reportNoMacOSUpdate(sc, ver, fetchSOFA(ver), unsupported, true)
 				return
 			}
 
-			sofaAdv := fetchSOFA(currentMacOSFullVersion())
+			sofaAdv := fetchSOFA(macOSVersion())
 
 			// Optional opt-in rebootless Xcode Command Line Tools installation (strictly interactive only,
 			// never BSI or OS updates, requires primed sudo).
@@ -359,11 +388,13 @@ func masStep() *engine.Step {
 		},
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.UpdateMAS {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (update_mas = false)")
 				sc.SetHeadline("skipped")
 				return
 			}
 			if _, err := sc.Runner.LookPath("mas"); err != nil {
+				sc.CheckedEmpty()
 				sc.Note("Install mas ('brew install mas') to manage App Store apps")
 				sc.SetHeadline("mas not installed")
 				return
@@ -416,7 +447,7 @@ func masStep() *engine.Step {
 				for _, a := range apps {
 					sc.AddDetail(fmt.Sprintf("%s (%s)", a.Name, fallbackStr(a.Version, "update")))
 				}
-				sc.OK(fmt.Sprintf("%d App Store updates available (dry-run)", len(apps)))
+				sc.OK(plural(len(apps), "App Store update", "App Store updates") + " available (dry-run)")
 				sc.SetHeadline(fmt.Sprintf("%d available (dry-run)", len(apps)))
 				return
 			}
@@ -459,6 +490,11 @@ func masStep() *engine.Step {
 				}
 				sc.Warn(msg)
 				failedApps = append(failedApps, a.Name)
+				if ctx.Err() == nil {
+					// Named as a check lists it, so the failure mark carries over.
+					label := fmt.Sprintf("%s (%s)", a.Name, fallbackStr(a.Version, "update"))
+					sc.AddFailedPackage(state.FailedPackage{Kind: triage.KindMAS, Name: label, Reason: why})
+				}
 			}
 
 			if doneN > 0 {
@@ -477,6 +513,8 @@ func masStep() *engine.Step {
 	}
 }
 
+var raycastAppPath = "/Applications/Raycast.app"
+
 func raycastStep() *engine.Step {
 	return &engine.Step{
 		ID:          "raycast",
@@ -486,11 +524,12 @@ func raycastStep() *engine.Step {
 		WaitForCask: "raycast",
 		Autonomy:    engine.AutonomyInteractiveOnly,
 		Detect: func(_ context.Context, _ runner.Runner, _ *config.Config) bool {
-			_, err := os.Stat("/Applications/Raycast.app")
+			_, err := os.Stat(raycastAppPath)
 			return err == nil
 		},
 		Run: func(ctx context.Context, sc *engine.StepContext) {
-			if _, err := os.Stat("/Applications/Raycast.app"); err != nil {
+			if _, err := os.Stat(raycastAppPath); err != nil {
+				sc.CheckedEmpty()
 				sc.Note("Raycast not installed")
 				sc.SetHeadline("not installed")
 				return
@@ -500,8 +539,9 @@ func raycastStep() *engine.Step {
 				sc.SetHeadline("running")
 				return
 			}
-			if sc.DryRun {
-				sc.Warn("Raycast is not running")
+			// Only put back what this run quit; an app the user closed stays closed.
+			if !sc.Shared.WasAppClosing("raycast") {
+				sc.Note("Raycast is not running")
 				sc.SetHeadline("not running")
 				return
 			}

@@ -101,7 +101,9 @@ func TestV61StatusJSONSchemaV2AndExitCodeCheck(t *testing.T) {
 			},
 		},
 	}
-	dp := triage.FromRun(dryBrewRec, nil, time.Now()).ToPendingStatus(triage.PendingOpts{Mode: "check"})
+	snoozes := state.NewRuleSet()
+	snoozes.SetSnooze(state.SnoozeRule{Key: state.RuleKey("cask", "snoozedapp"), Until: time.Now().Add(time.Hour)})
+	dp := triage.FromRun(dryBrewRec, snoozes, time.Now()).ToPendingStatus(triage.PendingOpts{Mode: "check"})
 	if dp.TotalPending != 2 || len(dp.OutdatedFormulae) != 1 || len(dp.OutdatedCasks) != 1 {
 		t.Fatalf("expected dry-run buildPendingFromRun to keep 1 formula + 1 cask and drop blocked/snoozed, got %+v", dp)
 	}
@@ -197,7 +199,12 @@ func TestV61DetectPathShadowsAndIsolatedSettingsSync(t *testing.T) {
 	if err := os.MkdirAll(agentsDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	existingPlist := automate.BuildLaunchdPlist("/opt/homebrew/bin/macup", cfg.LogDir, map[string]string{
+	// The agent's binary must exist on any machine: a broken agent is reinstalled.
+	agentBin := filepath.Join(dirA, "macup")
+	if err := os.WriteFile(agentBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	existingPlist := automate.BuildLaunchdPlist(agentBin, cfg.LogDir, map[string]string{
 		"HOMEBREW_API_DOMAIN": "https://mirror.corp.example/api",
 		"SSL_CERT_FILE":       filepath.Join(tmp, "corp-ca.pem"),
 	})

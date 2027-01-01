@@ -161,6 +161,9 @@ func MarkRollbackActive(store *state.Store, rec *state.RollbackRecord) error {
 	}
 	rec.Status = "active"
 	rec.Error = ""
+	if rec.Kind == "cask" && rec.AppDir != "" {
+		rec.Installed = bundleVersions(filepath.Join(rec.AppDir, rec.AppName))
+	}
 	return store.SaveRollback(rec)
 }
 
@@ -262,6 +265,7 @@ func BackupCaskCoW(ctx context.Context, r runner.Runner, store *state.Store, bre
 		OldVer:         oldVer,
 		NewVer:         newVer,
 		BackupPath:     backupDir,
+		BrewPrefix:     brewPrefix,
 		BundleIDBefore: bundleID,
 		Status:         "intent",
 		ExpiresAt:      now.Add(time.Duration(retentionDays) * 24 * time.Hour),
@@ -301,6 +305,30 @@ func backupCaskroom(ctx context.Context, r runner.Runner, brewPrefix, token, bac
 	return checkDirectoryCopy(res, dst)
 }
 
+// otherAppAt refuses to replace an app that is not the one the copy was taken
+// from. A missing or damaged app still needs to be recoverable.
+func otherAppAt(ctx context.Context, rec *state.RollbackRecord, copyPath, targetApp string) error {
+	info, err := os.Lstat(targetApp)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("refusing to replace a non-directory at %s", rec.AppName)
+	}
+	expected := rec.BundleIDBefore
+	if expected == "" {
+		expected = InspectAppSignature(ctx, nil, copyPath).BundleID
+	}
+	current := InspectAppSignature(ctx, nil, targetApp).BundleID
+	if expected != "" && current != "" && !strings.EqualFold(current, expected) && !strings.EqualFold(current, rec.BundleIDAfter) {
+		return fmt.Errorf("a different application now occupies %s", rec.AppName)
+	}
+	return nil
+}
+
 func checkCaskCopy(ctx context.Context, path, bundleID string) error {
 	if !IsAppBundleIntact(path) {
 		return errors.New("incomplete app bundle")
@@ -309,6 +337,19 @@ func checkCaskCopy(ctx context.Context, path, bundleID string) error {
 		return errors.New("app bundle identifier changed")
 	}
 	return nil
+}
+
+// RunningRefusal is why a cask cannot be restored while its app is open. The
+// preview and the restore both ask it.
+func RunningRefusal(ctx context.Context, r runner.Runner, rec *state.RollbackRecord, force bool) error {
+	if force || r == nil || rec.Kind != "cask" {
+		return nil
+	}
+	running, err := checkCaskRunning(ctx, r, rec.AppName)
+	if running {
+		return fmt.Errorf("%s is currently running; quit it before rolling back", rec.AppName)
+	}
+	return err
 }
 
 // RollbackCask atomically restores a pure-.app bundle and its Caskroom metadata from an APFS
@@ -332,16 +373,7 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 		return fmt.Errorf("CoW backup missing or invalid: %s", backupApp)
 	}
 
-	checkClosed := func() error {
-		if forceIfRunning || r == nil {
-			return nil
-		}
-		running, err := checkCaskRunning(ctx, r, rec.AppName)
-		if running {
-			return fmt.Errorf("%s is currently running; quit it before rolling back", rec.AppName)
-		}
-		return err
-	}
+	checkClosed := func() error { return RunningRefusal(ctx, r, rec, forceIfRunning) }
 	if err := checkClosed(); err != nil {
 		return err
 	}
@@ -362,9 +394,12 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 	}
 	targetApp := filepath.Join(absAppDir, rec.AppName)
 	if err := restoreCaskFiles(ctx, r, brewPrefix, rec, targetApp, checkClosed); err != nil {
-		rec.Status = "failed"
-		rec.Error = err.Error()
-		_ = store.SaveRollback(rec)
+		// A refusal or failure that leaves the app usable records nothing. A
+		// damaged app must keep this copy until a check or a rollback.
+		if !IsAppBundleIntact(targetApp) {
+			rec.Status, rec.Error = "failed", err.Error()
+			_ = store.SaveRollback(rec)
+		}
 		return err
 	}
 
@@ -373,6 +408,9 @@ func RollbackCask(ctx context.Context, r runner.Runner, store *state.Store, brew
 
 	rec.Status = "rolled_back"
 	rec.Error = ""
+	if rec.NewReceipt {
+		rec.Error = removeAdoptionReceipt(brewPrefix, rec)
+	}
 	return store.SaveRollback(rec)
 }
 
@@ -446,21 +484,8 @@ func restoreCaskFiles(ctx context.Context, r runner.Runner, brewPrefix string, r
 	}
 	// An old snapshot can outlive the original installation. Check the live
 	// identity after staging, even when --force bypasses the running-app check.
-	// A missing or damaged app still needs to be recoverable.
-	if info, statErr := os.Lstat(targetApp); statErr == nil {
-		if !info.IsDir() {
-			return fmt.Errorf("refusing to replace a non-directory at %s", rec.AppName)
-		}
-		expected := rec.BundleIDBefore
-		if expected == "" {
-			expected = InspectAppSignature(ctx, nil, paths[0].staged).BundleID
-		}
-		current := InspectAppSignature(ctx, nil, targetApp).BundleID
-		if expected != "" && current != "" && !strings.EqualFold(current, expected) && !strings.EqualFold(current, rec.BundleIDAfter) {
-			return fmt.Errorf("a different application now occupies %s", rec.AppName)
-		}
-	} else if !os.IsNotExist(statErr) {
-		return statErr
+	if err := otherAppAt(ctx, rec, paths[0].staged, targetApp); err != nil {
+		return err
 	}
 	for _, p := range paths {
 		if _, statErr := os.Lstat(p.target); statErr == nil {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -233,5 +234,21 @@ func TestIsCurrentRollbackNormalizesFilePathAndMonotonicTime(t *testing.T) {
 	}
 	if s.IsCurrentRollback(rec) {
 		t.Fatal("IsCurrentRollback accepted stale record after on-disk status change")
+	}
+}
+
+func TestPromoteFailedOperationsMatchesWholeNames(t *testing.T) {
+	rec := &RunRecord{Steps: []StepRecord{{
+		Problems: []Problem{{Severity: StatusFail, Message: "google-chrome (1.0 -> 2.0) rolled back: verification failed"}},
+		FailedPackages: []FailedPackage{
+			{Name: "r", Reason: "upgrade failed"},
+			{Name: "go", Reason: "upgrade failed"},
+			{Name: "google-chrome", Reason: "rolled back"},
+		},
+	}}}
+	rec.PromoteFailedOperations()
+	want := []string{"r: upgrade failed", "go: upgrade failed"}
+	if !slices.Equal(rec.Failures, want) {
+		t.Fatalf("Failures = %q, want %q", rec.Failures, want)
 	}
 }

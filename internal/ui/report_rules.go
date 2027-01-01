@@ -164,19 +164,6 @@ func (m *ReportModel) startSnoozeAction(kind, name, targetVer, label string) tea
 	return nil
 }
 
-// cyclePolicyAction cycles AutoPolicy (default -> always-auto -> manual-only -> default) in 1 keystroke [t].
-func (m *ReportModel) cyclePolicyAction(kind, name, label string) tea.Cmd {
-	if strings.TrimSpace(name) == "" {
-		return m.setToast("Auto-policy is available on packages and apps", true)
-	}
-	key := state.RuleKey(kind, name)
-	next := state.NextPolicy(m.ensureRules().PolicyFor(key))
-	if err := m.editRule(key, func(r *state.RuleSet) { r.SetPolicy(key, next) }); err != nil {
-		return m.setToast("Failed to save auto-policy: "+err.Error(), true)
-	}
-	return m.setToast(fmt.Sprintf("Auto-policy for %s -> %s", fallbackStr(label, name), next), false)
-}
-
 // startUnifiedPinPrompt opens the inline pin/ignore confirmation for formula, cask, or unmanaged app.
 func (m *ReportModel) startUnifiedPinPrompt(kind, group, name string) tea.Cmd {
 	if strings.TrimSpace(name) == "" {
@@ -202,8 +189,8 @@ func (m *ReportModel) startUnifiedPinPrompt(kind, group, name string) tea.Cmd {
 	return nil
 }
 
-// collectCachedTargets returns all unresolved, unsnoozed cached deferred updates
-// plus daemon-staged pure-.app casks ready for batch flush [U].
+// collectCachedTargets returns every downloaded update a batch apply may offer:
+// cached deferred updates plus daemon-staged casks, under the user's rules.
 func (m ReportModel) collectCachedTargets() []CachedUpgradeTarget {
 	var out []CachedUpgradeTarget
 	seen := make(map[string]bool)
@@ -214,36 +201,43 @@ func (m ReportModel) collectCachedTargets() []CachedUpgradeTarget {
 			seen[state.RuleKey(it.PackageKind, triage.NormalizeFormulaKey(it.PackageName))] = true
 		}
 	}
-	add := func(kind, name, app string) {
-		key := state.RuleKey(kind, triage.NormalizeFormulaKey(name))
-		if seen[key] || strings.TrimSpace(name) == "" {
+	add := func(t CachedUpgradeTarget) {
+		key := state.RuleKey(t.Kind, triage.NormalizeFormulaKey(t.Name))
+		if seen[key] || strings.TrimSpace(t.Name) == "" {
 			return
 		}
 		seen[key] = true
-		out = append(out, CachedUpgradeTarget{AppName: app, Name: name, Kind: kind})
+		out = append(out, t)
 	}
 	for _, it := range m.digest.AttentionItems {
 		if it.cachedReady() {
-			add(it.PackageKind, it.PackageName, it.AppName)
+			add(targetFromAttention(it))
 		}
 	}
 	if m.autopilotSnap != nil {
-		now := time.Now()
 		for _, sc := range m.autopilotSnap.Staged {
-			keys := triage.CanonicalRuleKeys("cask", sc.Token, "")
-			if snoozed, _, _ := triage.CheckRule(m.rules, keys, sc.NewVer, now); !snoozed {
-				add("cask", sc.Token, sc.AppName)
+			if quarantinedIn(m.autopilotSnap.Quarantined, "cask", sc.Token, sc.NewVer) {
+				continue
 			}
+			add(CachedUpgradeTarget{Kind: "cask", Name: sc.Token, AppName: sc.AppName, OldVer: sc.OldVer, NewVer: sc.NewVer})
 		}
 	}
-	return out
+	return ReviewTargets(out, m.rules, time.Now())
+}
+
+func quarantinedIn(entries []state.QuarantineEntry, kind, name, version string) bool {
+	ds := state.DaemonState{Quarantine: map[string]state.QuarantineEntry{}}
+	for _, e := range entries {
+		ds.Quarantine[strings.ToLower(e.Key)] = e
+	}
+	return ds.IsQuarantined(state.RuleKey(kind, name), version)
 }
 
 func (m ReportModel) batchReadyCount() int {
 	if m.actions.StartTask == nil {
 		return 0
 	}
-	return len(m.collectCachedTargets())
+	return len(includedTargets(m.collectCachedTargets()))
 }
 
 func (m *ReportModel) triggerBatchCachedConfirm() tea.Cmd {
@@ -257,7 +251,7 @@ func (m *ReportModel) triggerBatchCachedConfirm() tea.Cmd {
 	m.confirm = confirmState{
 		kind:          confirmBatchCached,
 		cachedTargets: targets,
-		prompt:        fmt.Sprintf("Apply all %d pre-fetched cached updates now?  [y] apply batch  [n/Esc] cancel", len(targets)),
+		prompt:        "Apply " + pluralStr(len(targets), "pre-fetched cached update", "pre-fetched cached updates") + " now?  [y] apply batch  [n/Esc] cancel",
 	}
 	return nil
 }
@@ -318,10 +312,6 @@ func (m *ReportModel) openRollbackInspector(filterPkg string) {
 	} else if m.autopilotSnap != nil {
 		m.rollbackList = m.autopilotSnap.Rollbacks
 		m.rollbackQuar = m.autopilotSnap.Quarantined
-	}
-	// If filtering for a package that has no direct snapshots, show all snapshots gracefully.
-	if m.rollbackFilter != "" && len(m.filteredRollbacks()) == 0 {
-		m.rollbackFilter = ""
 	}
 	m.setOverlay(overlayRollback)
 }
@@ -461,6 +451,7 @@ func (m ReportModel) handleRollbackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.closeOverlay()
 			m.confirm = confirmState{
+				securityFix: m.wasSecurityFix(rec),
 				kind:        confirmRollback,
 				rollbackRec: rec,
 				prompt:      SanitizeText(fmt.Sprintf("Roll back %s (%s -> %s)?  [y] restore offline  [n/Esc] cancel", rec.Name, rec.NewVer, rec.OldVer), m.theme.IsASCII()),
@@ -501,12 +492,17 @@ func (m ReportModel) renderRollbackOverlay(w, bodyH int) string {
 	}
 
 	var lines []string
-	if len(recs) == 0 {
+	if len(recs) == 0 && m.rollbackFilter != "" && len(m.rollbackList) > 0 {
+		lines = append(lines, "",
+			"  "+t.Bold.Render(ClipRunes(SanitizeText("No snapshot for "+m.rollbackFilter+".", ascii), iw-2, ascii)),
+			"  "+t.RenderKeyHint("a", "show the others", true), "")
+	} else if len(recs) == 0 {
 		lines = append(lines,
 			"",
 			"  "+t.Dim.Render("No reversible rollback snapshots available."),
 			"  "+t.Subtle.Render(ClipRunes("Covers Homebrew formulae (Cellar) & pure-.app casks (APFS snapshot) for 7d.", iw-2, ascii)),
 			"  "+t.Subtle.Render(ClipRunes("Language & toolchain ecosystems self-manage their own versions.", iw-2, ascii)),
+			"  "+t.Subtle.Render(ClipRunes("A formula snapshot is lost once brew removes the old version.", iw-2, ascii)),
 		)
 	} else {
 		narrow := iw < 80
@@ -602,4 +598,35 @@ func (m ReportModel) renderRollbackOverlay(w, bodyH int) string {
 		out = append(out, padLeft+cl)
 	}
 	return padToHeight(strings.Join(out, "\n"), bodyH)
+}
+
+// hasSnapshot reports whether macup can restore a previous version of name.
+func (m ReportModel) hasSnapshot(kind, name string) bool {
+	if m.actions.LoadRollbacks == nil {
+		return false
+	}
+	recs, _ := m.actions.LoadRollbacks()
+	for _, r := range recs {
+		if r.Kind == kind && strings.EqualFold(r.Name, name) && r.CanRestore() {
+			return true
+		}
+	}
+	return false
+}
+
+// wasSecurityFix reports whether restoring rec undoes an update that fixed one.
+func (m ReportModel) wasSecurityFix(rec *state.RollbackRecord) bool {
+	for _, run := range append([]*state.RunRecord{m.rec}, m.histRuns...) {
+		if run == nil {
+			continue
+		}
+		for _, st := range run.Steps {
+			for _, c := range st.Changes {
+				if c.SecurityFix && strings.EqualFold(c.Name, rec.Name) && c.New == rec.NewVer {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

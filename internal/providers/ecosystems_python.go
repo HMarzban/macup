@@ -235,6 +235,7 @@ func uvPythonStep(brew *BrewEnv) *engine.Step {
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			uvBin, ok := resolveUserToolBin(sc.Runner, "uv", ".local/bin/uv", ".cargo/bin/uv")
 			if !ok {
+				sc.CheckedEmpty()
 				sc.Note("uv not installed")
 				sc.SetHeadline("not installed")
 				return
@@ -259,7 +260,7 @@ func uvPythonStep(brew *BrewEnv) *engine.Step {
 					parts = append(parts, "managed Pythons present")
 				}
 				summary := strings.Join(parts, " · ")
-				sc.OK(summary + " (dry-run)")
+				sc.NotChecked()
 				sc.SetHeadline(summary + " (dry-run)")
 				return
 			}
@@ -370,6 +371,7 @@ func pixiStep(brew *BrewEnv) *engine.Step {
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			pixiBin, ok := resolveUserToolBin(sc.Runner, "pixi", ".pixi/bin/pixi")
 			if !ok {
+				sc.CheckedEmpty()
 				sc.Note("Pixi not installed")
 				sc.SetHeadline("not installed")
 				return
@@ -389,7 +391,7 @@ func pixiStep(brew *BrewEnv) *engine.Step {
 					parts = append(parts, "global envs present")
 				}
 				summary := strings.Join(parts, " · ")
-				sc.OK(summary + " (dry-run)")
+				sc.NotChecked()
 				sc.SetHeadline(summary + " (dry-run)")
 				return
 			}
@@ -568,6 +570,7 @@ func condaStep(brew *BrewEnv) *engine.Step {
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			inst, ok := detectCondaInstall(sc.Runner, brew, false)
 			if !ok {
+				sc.CheckedEmpty()
 				sc.Note("conda/mamba not found in a user-writable prefix")
 				sc.SetHeadline("not installed")
 				return
@@ -581,7 +584,7 @@ func condaStep(brew *BrewEnv) *engine.Step {
 			before := extractToolVersion(probeToolOutput(ctx, sc.Runner, inst.binPath, condaEnv, 15*time.Second, "--version"))
 			if sc.DryRun {
 				msg := fmt.Sprintf("%s %s (dry-run)", inst.tool, fallbackStr(before, "installed"))
-				sc.OK(msg)
+				sc.NotChecked()
 				sc.SetHeadline(msg)
 				return
 			}

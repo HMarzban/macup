@@ -213,7 +213,7 @@ func (m ReportModel) buildNarrowAttentionLines(items []AttentionItem, w int) (li
 			rowTag = ""
 			maxTitle = iw - 6
 		}
-		title := ClipRunes(SanitizeText(it.Title, ascii), maxTitle, ascii)
+		title := fitVersioned(it, maxTitle, ascii)
 		switch {
 		case it.Resolved || it.Snoozed:
 			title = m.theme.Dim.Render(title)
@@ -402,7 +402,7 @@ func (m ReportModel) renderAttentionListPane(items []AttentionItem, cur, leftW, 
 			maxTitle = lInner - 6
 		}
 
-		title := ClipRunes(SanitizeText(it.Title, ascii), maxTitle, ascii)
+		title := fitVersioned(it, maxTitle, ascii)
 		switch {
 		case it.Resolved || it.Snoozed:
 			title = m.theme.Dim.Render(title)
@@ -473,7 +473,9 @@ func (m ReportModel) renderAttentionDetailPane(selItem AttentionItem, rightW, vi
 	case selItem.Snoozed:
 		rightLines = append(rightLines, m.theme.Dim.Render(IconPrefix(ic.Snooze, fallbackStr(selItem.SnoozeNote, "SNOOZED"))), "")
 	}
-	rightLines = append(rightLines, m.theme.CardTitle.Render(ClipRunes(SanitizeText(selItem.Title, ascii), rInner, ascii)))
+	for _, line := range wrapText(selItem.Title, rInner, ascii) {
+		rightLines = append(rightLines, m.theme.CardTitle.Render(line))
+	}
 
 	stepLine := m.theme.Dim.Render("Step: " + SanitizeText(fallbackStr(selItem.StepName, "system"), ascii))
 	if selItem.PackageKind != "" {
@@ -553,9 +555,14 @@ func (m ReportModel) renderAttentionDetailPane(selItem AttentionItem, rightW, vi
 	if room >= 3 && len(selItem.FixCommands) > 0 {
 		fix := wrapText(selItem.FixCommands[0], rInner-4, ascii)
 		if len(fix)+2 <= room {
-			rightLines = append(rightLines, "", m.theme.LaneHdr.Render("FIX COMMAND"))
+			heading, prompt := "FIX COMMAND", "$ "
+			if !isShellCommand(selItem.FixCommands[0]) {
+				heading, prompt = "HOW TO FIX", ""
+			}
+			rightLines = append(rightLines, "", m.theme.LaneHdr.Render(heading))
 			for _, line := range fix {
-				rightLines = append(rightLines, "  "+m.theme.Cyan.Render("$ "+line))
+				rightLines = append(rightLines, "  "+m.theme.Cyan.Render(prompt+line))
+				prompt = strings.Repeat(" ", len(prompt))
 			}
 			room -= len(fix) + 2
 		}
@@ -660,10 +667,10 @@ func (m ReportModel) attentionActionLines(selItem AttentionItem) []string {
 		}
 		batchInserted = true
 		if n := m.batchReadyCount(); n >= 2 {
-			lines = append(lines, "  "+m.theme.RenderKeyHint("U", fmt.Sprintf("Apply all %d cached updates", n), false))
+			lines = append(lines, "  "+m.theme.RenderKeyHint("U", "Apply "+pluralWord(n, "", "all ")+pluralStr(n, "cached update", "cached updates"), false))
 		}
 		if len(m.digest.NetFailStepIDs) >= 2 && m.actions.StartTask != nil {
-			lines = append(lines, "  "+m.theme.RenderKeyHint("R", fmt.Sprintf("Retry all %d network-dropped steps", len(m.digest.NetFailStepIDs)), false))
+			lines = append(lines, "  "+m.theme.RenderKeyHint("R", "Retry "+pluralWord(len(m.digest.NetFailStepIDs), "", "all ")+pluralStr(len(m.digest.NetFailStepIDs), "network-dropped step", "network-dropped steps"), false))
 		}
 	}
 	for _, act := range plan.Enabled() {
@@ -672,7 +679,7 @@ func (m ReportModel) attentionActionLines(selItem AttentionItem) []string {
 			ruleRow = append(ruleRow, m.theme.RenderKeyHint(act.Key, act.DetailLabel, act.Primary))
 		case "y", "l":
 			lbl := act.DetailLabel
-			if act.Key == "l" && len(selItem.FixCommands) == 0 {
+			if act.Key == "l" && firstCommand(selItem.FixCommands) == "" {
 				lbl = "Inspect step logs"
 			}
 			utilRow = append(utilRow, m.theme.RenderKeyHint(act.Key, lbl, act.Primary))

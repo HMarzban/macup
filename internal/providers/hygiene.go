@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -56,7 +57,9 @@ type HygieneReport struct {
 	IntelBrewDetected  bool                 `json:"intel_brew_detected,omitempty"`
 	OrphanedLeaves     []string             `json:"orphaned_leaves,omitempty"`
 	StaleNvmVersions   []string             `json:"stale_nvm_versions,omitempty"`
-	DurationMs         int64                `json:"duration_ms"`
+	// CatalogUnavailable means deprecated/disabled packages were not checked.
+	CatalogUnavailable bool  `json:"catalog_unavailable,omitempty"`
+	DurationMs         int64 `json:"duration_ms"`
 }
 
 // TotalFindings counts actionable hygiene items across all sections.
@@ -100,6 +103,7 @@ func RunDeepHygieneAudit(ctx context.Context, r runner.Runner, cfg *config.Confi
 	go func() {
 		defer wg.Done()
 		rep.DeprecatedFormulae, rep.DeprecatedCasks = CheckDeprecatedBrew(brew)
+		rep.CatalogUnavailable = BrewCatalogUnavailable(brew)
 	}()
 	go func() {
 		defer wg.Done()
@@ -129,6 +133,12 @@ func RunDeepHygieneAudit(ctx context.Context, r runner.Runner, cfg *config.Confi
 
 	rep.DurationMs = time.Since(start).Milliseconds()
 	return rep
+}
+
+// BrewCatalogUnavailable reports that Homebrew is present but its local
+// package catalog is not, so catalog checks must not read as all clear.
+func BrewCatalogUnavailable(brew *BrewEnv) bool {
+	return brew != nil && LoadBrew7Catalog() == nil
 }
 
 // CheckDeprecatedBrew cross-checks installed Cellar formulae and Caskroom casks against
@@ -344,12 +354,17 @@ func ScanRosettaGoBinaries(ctx context.Context, r runner.Runner, cfg *config.Con
 	if gobin == "" {
 		return nil
 	}
-	tools, err := discoverGoBinaries(gobin, cfg)
+	tools, localBuilds, err := discoverGoBinaries(gobin, cfg)
 	if err != nil {
 		return nil
 	}
+	return rosettaBinaries(tools, localBuilds)
+}
+
+// rosettaBinaries names the Intel-only binaries among the discovered Go tools.
+func rosettaBinaries(tools, localBuilds []GoToolInfo) []string {
 	var found []string
-	for _, t := range tools {
+	for _, t := range slices.Concat(tools, localBuilds) {
 		if t.Arch == "amd64" || t.Arch == "x86_64" {
 			found = append(found, t.Binary)
 		}

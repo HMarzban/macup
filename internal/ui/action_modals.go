@@ -472,6 +472,16 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			target += " " + theme.Dim.Render("("+SanitizeText(cs.cask, ascii)+")")
 		}
 		body = append(body, TruncateStyled(target, iw, ascii))
+		if len(cs.targets) == 1 && adoptVersionText(cs.targets[0]) != "" {
+			for _, l := range wrapText(adoptVersionText(cs.targets[0]), iw, ascii) {
+				body = append(body, ColorizeArrows(l, theme, theme.Bold))
+			}
+		}
+		if cs.mayReplace {
+			for _, l := range wrapText("If Homebrew's version is newer, linking may replace the app, unless Homebrew marks it as self-updating.", iw, ascii) {
+				body = append(body, theme.Yellow.Render(l))
+			}
+		}
 		if cs.adoptPrimary.quitOpen {
 			bdrS, bdrC = theme.BorderWarn, theme.BorderWarnC
 			addOpenWarning(lbl + " is running and will be quit and reopened")
@@ -500,7 +510,7 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		case cs.adoptAltKey == "u":
 			priLbl = "Link safely"
 		}
-		btns = append(btns, modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: priLbl, accent: true})
+		btns = append(btns, modalBtnSpec{id: "confirm:yes", key: cs.yesKey(), label: priLbl, accent: true})
 		if cs.adoptAltKey == "u" {
 			btns = append(btns, modalBtnSpec{id: "confirm:alt", key: "u", label: "Quit+reinstall"})
 		} else if cs.adoptAltKey == "f" {
@@ -536,9 +546,25 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			}
 		}
 		hasOpenWarn := strings.TrimSpace(cs.openWarning) != ""
-		for i := 0; i < maxShow; i++ {
+		// Every app being approved is named; past four they share lines.
+		var packed []string
+		for i := 0; i < len(cs.targets); i++ {
 			t := cs.targets[i]
 			nm := fallbackStr(t.AppName, t.Cask)
+			ver := ""
+			if t.Outdated {
+				ver = SanitizeText(adoptVersionText(t), ascii)
+			}
+			if len(cs.targets) > maxShow {
+				if t.Outdated {
+					nm += strings.TrimRight(" [outdated] "+ver, " ")
+				}
+				if t.Open || (hasOpenWarn && !anyExplicitOpen && (cs.adoptPrimary.quitOpen || t.Outdated)) {
+					nm += " (open)"
+				}
+				packed = append(packed, SanitizeText(nm, ascii))
+				continue
+			}
 			row := "  " + theme.Subtle.Render(bullet) + theme.Bold.Render(SanitizeText(nm, ascii))
 			if t.Cask != "" && !strings.EqualFold(t.Cask, nm) {
 				row += " " + theme.Dim.Render("("+SanitizeText(t.Cask, ascii)+")")
@@ -549,10 +575,18 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			if t.Open || (hasOpenWarn && !anyExplicitOpen && (cs.adoptPrimary.quitOpen || t.Outdated)) {
 				row += " " + theme.Yellow.Render("(open)")
 			}
+			if ver != "" && lipgloss.Width(row)+1+lipgloss.Width(ver) <= iw {
+				row, ver = row+" "+theme.Dim.Render(ver), ""
+			}
 			body = append(body, TruncateStyled(row, iw, ascii))
+			if ver != "" {
+				for _, l := range wrapText(ver, iw-4, ascii) {
+					body = append(body, "    "+theme.Dim.Render(l))
+				}
+			}
 		}
-		if len(cs.targets) > maxShow {
-			body = append(body, "  "+theme.Subtle.Render(fmt.Sprintf("+ %d more", len(cs.targets)-maxShow)))
+		for _, ln := range packCSV(packed, iw-2, ascii) {
+			body = append(body, "  "+ln)
 		}
 		if cs.adoptPrimary.quitOpen {
 			bdrS, bdrC = theme.BorderWarn, theme.BorderWarnC
@@ -572,7 +606,7 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		if cs.adoptPrimary.quitOpen {
 			priLbl = "Quit & reopen"
 		}
-		btns = append(btns, modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: priLbl, accent: true})
+		btns = append(btns, modalBtnSpec{id: "confirm:yes", key: cs.yesKey(), label: priLbl, accent: true})
 		if cs.adoptAltKey == "u" {
 			btns = append(btns, modalBtnSpec{id: "confirm:alt", key: "u", label: "Quit & all"})
 		} else if cs.adoptAltKey == "f" {
@@ -590,6 +624,16 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			line += " " + theme.Dim.Render("("+SanitizeText(cs.cask, ascii)+")")
 		}
 		body = append(body, TruncateStyled(line, iw, ascii))
+		for _, t := range cs.cachedTargets {
+			if v := versionArrow(t); v != "" {
+				body = append(body, ColorizeArrows(ClipRunes(SanitizeText(v, ascii), iw, ascii), theme, theme.Bold))
+			}
+			if notes := changeNotes(t, false); len(notes) > 0 {
+				for _, l := range wrapText(strings.Join(notes, ", "), iw, ascii) {
+					body = append(body, theme.YellowB.Render(l))
+				}
+			}
+		}
 		addOpenWarning("")
 		cmd := "brew upgrade --cask " + cs.cask
 		if kind == "formula" {
@@ -598,34 +642,26 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		addCmdLine(cmd)
 		addAuthLine()
 		btns = append(btns,
-			modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: "Upgrade now", accent: true},
+			modalBtnSpec{id: "confirm:yes", key: cs.yesKey(), label: "Upgrade now", accent: true},
 			modalBtnSpec{id: "confirm:no", key: "Esc", label: "Cancel"},
 		)
 
 	case confirmBatchCached:
-		title = IconPrefix(ic.Cached, fmt.Sprintf("Apply %d Cached Updates", len(cs.cachedTargets)))
-		meta = "Batch Cached"
-		maxShow := minInt(4, len(cs.cachedTargets))
-		bullet := "• "
-		if ascii {
-			bullet = "- "
+		n := len(includedTargets(cs.cachedTargets))
+		title = IconPrefix(ic.Cached, "Apply "+pluralStr(n, "downloaded update", "downloaded updates"))
+		if n == 0 {
+			title = IconPrefix(ic.Cached, "Nothing selected")
 		}
-		for i := 0; i < maxShow; i++ {
-			ct := cs.cachedTargets[i]
-			nm := fallbackStr(ct.AppName, ct.Name)
-			row := "  " + theme.Subtle.Render(bullet) + theme.Bold.Render(SanitizeText(nm, ascii))
-			if ct.Kind != "" {
-				row += " " + theme.Dim.Render("("+SanitizeText(ct.Kind, ascii)+")")
-			}
-			body = append(body, TruncateStyled(row, iw, ascii))
+		rows, hits := reviewBody(cs, theme, iw)
+		for _, hb := range hits {
+			hb.X, hb.Y = padLeft, hdrRows+len(body)+hb.Y
+			rowHits = append(rowHits, hb)
 		}
-		if len(cs.cachedTargets) > maxShow {
-			body = append(body, "  "+theme.Subtle.Render(fmt.Sprintf("+ %d more", len(cs.cachedTargets)-maxShow)))
-		}
-		addCmdLine("")
+		body = append(body, rows...)
 		addAuthLine()
 		btns = append(btns,
-			modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: "Apply batch", accent: true},
+			modalBtnSpec{id: "confirm:yes", key: "y", label: fmt.Sprintf("Apply %d", n), accent: n > 0},
+			modalBtnSpec{id: "review:toggle", key: "space", label: "include/leave out"},
 			modalBtnSpec{id: "confirm:no", key: "Esc", label: "Cancel"},
 		)
 
@@ -637,7 +673,7 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		body = append(body, ColorizeArrows(ClipRunes(SanitizeText(delta, ascii), iw, ascii), theme, theme.Bold))
 		note := "Installs replacement first, then removes deprecated package."
 		if kind == "cask" {
-			note = "Backs up shared app, removes old cask, then installs replacement."
+			note = "Backs up the app, removes the old cask, installs the replacement. The backup is deleted when it succeeds."
 			bdrS, bdrC = theme.BorderWarn, theme.BorderWarnC
 		}
 		for _, ln := range wrapText(note, iw, ascii) {
@@ -646,7 +682,7 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		addCmdLine("")
 		addAuthLine()
 		btns = append(btns,
-			modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: "Migrate", accent: true},
+			modalBtnSpec{id: "confirm:yes", key: cs.yesKey(), label: "Migrate", accent: true},
 			modalBtnSpec{id: "confirm:no", key: "Esc", label: "Cancel"},
 		)
 
@@ -667,12 +703,24 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 				body = append(body, theme.Bold.Render(ln))
 			}
 		}
-		for _, ln := range wrapText("Restores offline snapshot safely without network access.", iw, ascii) {
+		for _, ln := range wrapText("Restores the saved copy. No download.", iw, ascii) {
 			body = append(body, theme.Dim.Render(ln))
+		}
+		if r := cs.rollbackRec; r != nil {
+			after := fmt.Sprintf("macup then skips %s until a newer version ships.", r.NewVer)
+			if r.Kind == "formula" {
+				after = fmt.Sprintf("%s stays pinned at %s and stops updating until you unpin it.", r.Name, r.OldVer)
+			}
+			if cs.securityFix {
+				after = "This removes a security fix. " + after
+			}
+			for _, ln := range wrapText(SanitizeText(after, ascii), iw, ascii) {
+				body = append(body, theme.Yellow.Render(ln))
+			}
 		}
 		addAuthLine()
 		btns = append(btns,
-			modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: "Restore", accent: true},
+			modalBtnSpec{id: "confirm:yes", key: cs.yesKey(), label: "Restore", accent: true},
 			modalBtnSpec{id: "confirm:no", key: "Esc", label: "Cancel"},
 		)
 
@@ -715,7 +763,7 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		if showTeamIDWarn {
 			priLbl = "Trust & retry"
 		}
-		btns = append(btns, modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: priLbl, accent: true})
+		btns = append(btns, modalBtnSpec{id: "confirm:yes", key: cs.yesKey(), label: priLbl, accent: true})
 		if cs.kind == confirmRetryAll && len(cs.altStepIDs) > 0 {
 			btns = append(btns, modalBtnSpec{id: "confirm:alt", key: "a", label: fmt.Sprintf("All %d", len(cs.altStepIDs))})
 		}
@@ -782,34 +830,41 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 		}
 		body = append(body, "")
 
-		type snzOpt struct {
-			id    string
-			key   string
-			label string
-			desc  string
-		}
-		opts := []snzOpt{
+		opts := []chooserOpt{
 			{id: "snooze:7d", key: "1", label: "7d", desc: "Snooze for 7 days (default)"},
 		}
 		if strings.TrimSpace(cs.snoozeVer) != "" {
-			opts = append(opts, snzOpt{
+			opts = append(opts, chooserOpt{
 				id: "snooze:next", key: "2", label: "next",
 				desc: "Until next version (ignore " + SanitizeText(cs.snoozeVer, ascii) + ")",
 			})
 		}
 		opts = append(opts,
-			snzOpt{id: "snooze:1d", key: "3", label: "1d", desc: "Snooze for 1 day"},
-			snzOpt{id: "snooze:30d", key: "4", label: "30d", desc: "Snooze for 30 days"},
+			chooserOpt{id: "snooze:1d", key: "3", label: "1d", desc: "Snooze for 1 day"},
+			chooserOpt{id: "snooze:30d", key: "4", label: "30d", desc: "Snooze for 30 days"},
 		)
-		for i, o := range opts {
-			rowIdx := len(body)
-			hintStr := theme.RenderKeyHint(o.key, PadRightRunes(o.label, 5, ascii), i == 0)
-			descW := maxInt(10, iw-2-lipgloss.Width(hintStr)-2)
-			line := "  " + hintStr + "  " + theme.Dim.Render(ClipRunes(o.desc, descW, ascii))
-			body = append(body, TruncateStyled(line, iw, ascii))
-			rowHits = append(rowHits, HitBox{ID: o.id, X: padLeft, Y: hdrRows + rowIdx, W: iw, H: 1})
-		}
+		var hits []HitBox
+		body, hits = chooserRows(opts, 0, body, padLeft, hdrRows, iw, theme)
+		rowHits = append(rowHits, hits...)
 		btns = append(btns, modalBtnSpec{id: "confirm:no", key: "Esc", label: "Cancel"})
+
+	case confirmPolicy:
+		title, meta = "Auto-policy", ClipRunes(SanitizeText(cs.snoozeLabel, ascii), 20, ascii)
+		var hits []HitBox
+		body, hits = policyChooserRows(cs, body, padLeft, hdrRows, iw, theme)
+		rowHits = append(rowHits, hits...)
+		btns = append(btns, modalBtnSpec{id: "confirm:no", key: "Esc", label: "Cancel"})
+
+	case confirmUpdateAll:
+		title = IconPrefix(ic.StatusRunning, "Update everything")
+		meta = "Makes changes"
+		for _, ln := range wrapText(SanitizeText(cs.prompt, ascii), iw, ascii) {
+			body = append(body, theme.Bold.Render(ln))
+		}
+		btns = append(btns,
+			modalBtnSpec{id: "confirm:yes", key: "y", label: "Update all", accent: true},
+			modalBtnSpec{id: "confirm:no", key: "Esc", label: "Cancel"},
+		)
 
 	case confirmRelaunch:
 		title = IconPrefix(ic.StatusRunning, "Run macup")
@@ -828,7 +883,7 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			pickLbl = "Pick Steps..."
 		}
 		items := []menuItem{
-			{id: "run:update", key: "u", label: "Full Update", desc: "Run full parallel macup update"},
+			{id: "run:update", key: "u", label: "Full Update", desc: "Update everything (asks first)"},
 			{id: "run:check", key: "c", label: "Dry-Run Check", desc: "Read-only check for available updates"},
 			{id: "run:picker", key: "i", label: pickLbl, desc: "Choose steps interactively (-i)"},
 		}
@@ -861,6 +916,22 @@ func RenderPromptModal(cs confirmState, theme Theme, w int) (string, []HitBox) {
 			modalBtnSpec{id: "confirm:yes", key: "Enter/y", label: "Confirm", accent: true},
 			modalBtnSpec{id: "confirm:no", key: "Esc", label: "Cancel"},
 		)
+	}
+
+	switch cs.kind {
+	case confirmRelaunch, confirmRetry, confirmRetryAll, confirmSnooze, confirmPolicy:
+	default:
+		// Appended last so the rows above keep their click positions.
+		if cs.olderRun != "" {
+			for _, ln := range wrapText("From an older run ("+cs.olderRun+"). It may be out of date.", iw, ascii) {
+				body = append(body, theme.Yellow.Render(ln))
+			}
+		}
+		if cs.checkNote {
+			for _, ln := range wrapText("This session was a check. Confirming changes your Mac now.", iw, ascii) {
+				body = append(body, theme.Yellow.Render(ln))
+			}
+		}
 	}
 
 	footerLine, btnRelHits := renderModalButtonBar(btns, iw, theme)

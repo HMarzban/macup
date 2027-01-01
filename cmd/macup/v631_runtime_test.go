@@ -543,9 +543,21 @@ exit 0
 	})
 }
 
+// addFakeMas makes the App Store step available. It needs sudo and, unlike
+// brew-upgrade, is primed before the run starts.
+func addFakeMas(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "mas"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 func TestRunInteractivePipelineSudoPrimeLockLifecycle(t *testing.T) {
 	t.Run("fast_fail_exit_3_on_initial_contention", func(t *testing.T) {
 		cfg, store, brew, _ := newIsolatedRuntimeFixture(t)
+		addFakeMas(t)
 		execRunner := runner.NewExecRunner(nil)
 		held, err := store.AcquireLock()
 		if err != nil {
@@ -560,7 +572,7 @@ func TestRunInteractivePipelineSudoPrimeLockLifecycle(t *testing.T) {
 			func(_ context.Context, _ *runner.SudoManager, _ io.Writer) { primeCalled = true },
 		)
 
-		fl := cliFlags{only: "brew-upgrade", force: true, plain: true, noStay: true}
+		fl := cliFlags{only: "mas", force: true, plain: true, noStay: true}
 		code, _ := runInteractivePipeline(context.Background(), cfg, store, execRunner, brew, fl)
 		if code != 3 || primeCalled {
 			t.Fatalf("code=%d primeCalled=%v, want exit 3 without calling Prime", code, primeCalled)
@@ -569,6 +581,7 @@ func TestRunInteractivePipelineSudoPrimeLockLifecycle(t *testing.T) {
 
 	t.Run("tty_warm_ticket_still_unlocks_around_prime_and_releases_on_exit", func(t *testing.T) {
 		cfg, store, brew, _ := newIsolatedRuntimeFixture(t)
+		addFakeMas(t)
 		execRunner := runner.NewExecRunner(nil)
 
 		primeCalled := false
@@ -585,7 +598,7 @@ func TestRunInteractivePipelineSudoPrimeLockLifecycle(t *testing.T) {
 			},
 		)
 
-		fl := cliFlags{only: "brew-upgrade", force: true, plain: true, noStay: true}
+		fl := cliFlags{only: "mas", force: true, plain: true, noStay: true}
 		code, _ := captureStdout(t, func() int {
 			c, _ := runInteractivePipeline(context.Background(), cfg, store, execRunner, brew, fl)
 			return c
@@ -598,6 +611,7 @@ func TestRunInteractivePipelineSudoPrimeLockLifecycle(t *testing.T) {
 
 	t.Run("non_tty_never_drops_lock_or_calls_prime", func(t *testing.T) {
 		cfg, store, brew, _ := newIsolatedRuntimeFixture(t)
+		addFakeMas(t)
 		execRunner := runner.NewExecRunner(nil)
 
 		primeCalled := false
@@ -607,7 +621,7 @@ func TestRunInteractivePipelineSudoPrimeLockLifecycle(t *testing.T) {
 			func(_ context.Context, _ *runner.SudoManager, _ io.Writer) { primeCalled = true },
 		)
 
-		fl := cliFlags{only: "brew-upgrade", force: true, plain: true, noStay: true}
+		fl := cliFlags{only: "mas", force: true, plain: true, noStay: true}
 		code, _ := captureStdout(t, func() int {
 			c, _ := runInteractivePipeline(context.Background(), cfg, store, execRunner, brew, fl)
 			return c
@@ -620,6 +634,7 @@ func TestRunInteractivePipelineSudoPrimeLockLifecycle(t *testing.T) {
 
 	t.Run("contention_on_reacquire_returns_exit_3", func(t *testing.T) {
 		cfg, store, brew, _ := newIsolatedRuntimeFixture(t)
+		addFakeMas(t)
 		execRunner := runner.NewExecRunner(nil)
 
 		var competitor *state.Lock
@@ -640,7 +655,7 @@ func TestRunInteractivePipelineSudoPrimeLockLifecycle(t *testing.T) {
 			},
 		)
 
-		fl := cliFlags{only: "brew-upgrade", force: true, plain: true, noStay: true}
+		fl := cliFlags{only: "mas", force: true, plain: true, noStay: true}
 		code, _ := runInteractivePipeline(context.Background(), cfg, store, execRunner, brew, fl)
 		if code != 3 {
 			t.Fatalf("runInteractivePipeline code = %d, want 3 on re-acquire contention", code)
@@ -652,6 +667,7 @@ func TestRunInteractivePipelineSudoPrimeLockLifecycle(t *testing.T) {
 
 	t.Run("ctx_cancelled_during_prime_returns_cleanly", func(t *testing.T) {
 		cfg, store, brew, _ := newIsolatedRuntimeFixture(t)
+		addFakeMas(t)
 		execRunner := runner.NewExecRunner(nil)
 
 		ctx, cancel := context.WithCancel(context.Background())
@@ -663,7 +679,7 @@ func TestRunInteractivePipelineSudoPrimeLockLifecycle(t *testing.T) {
 			func(_ context.Context, _ *runner.SudoManager, _ io.Writer) { cancel() },
 		)
 
-		fl := cliFlags{only: "brew-upgrade", force: true, plain: true, noStay: true}
+		fl := cliFlags{only: "mas", force: true, plain: true, noStay: true}
 		code, relaunch := runInteractivePipeline(ctx, cfg, store, execRunner, brew, fl)
 		if code != 130 || relaunch != ui.RelaunchNone {
 			t.Fatalf("runInteractivePipeline = (%d, %v), want (130, RelaunchNone)", code, relaunch)

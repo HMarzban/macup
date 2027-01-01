@@ -612,7 +612,7 @@ func TestClaudeCodeThreeWayPrecedence(t *testing.T) {
 			return runner.Result{Output: "2.0.1 (Claude Code)\n", Stdout: "2.0.1 (Claude Code)\n"}
 		})
 		drySR := execStep(t, st, dryR, true)
-		if drySR.Status != state.StatusOK || !strings.Contains(drySR.Summary, "2.0.1 (dry-run)") {
+		if !drySR.NotChecked || !strings.Contains(drySR.Summary, "not checked · 2.0.1") {
 			t.Fatalf("native claude dry-run failed: status=%s summary=%q", drySR.Status, drySR.Summary)
 		}
 

@@ -43,10 +43,27 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 		return RenderScrollbackReceipt(rec, d, w, theme) + "\n"
 	}
 
-	compact := !opts.Full && len(rec.Steps) > 0 && (opts.CardMode == "compact" ||
+	compact := !opts.Full && d.Check == nil && len(rec.Steps) > 0 && (opts.CardMode == "compact" ||
 		((opts.CardMode == "" || opts.CardMode == "auto") && d.TotalChanges == 0 && len(rec.Failures) == 0 && d.UnresolvedAttn == 0 && rec.Result != "interrupted" && rec.Result != "failed"))
 
 	var sections []string
+	if d.Check != nil && !opts.Full {
+		// A check is a list, not a dashboard: answer first, then the problems.
+		sections = append(sections, renderHero(rec, d, w, theme), renderCheckCard(d, w, theme))
+		if attn := RenderAttentionCard(rec, d, w, 3, theme); attn != "" {
+			sections = append(sections, attn)
+		}
+		sections = append(sections, RenderFooterRail(rec, w, false, theme))
+		return strings.Join(sections, "\n") + "\n"
+	}
+	if d.Stop != nil && !opts.Full {
+		sections = append(sections, renderHero(rec, d, w, theme), renderStopCard(d, w, theme))
+		if attn := RenderAttentionCard(rec, d, w, 3, theme); attn != "" {
+			sections = append(sections, attn)
+		}
+		sections = append(sections, RenderFooterRail(rec, w, false, theme))
+		return strings.Join(sections, "\n") + "\n"
+	}
 	sections = append(sections, RenderHeroAndKPI(rec, d, w, theme))
 
 	if compact {
@@ -64,7 +81,7 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 	}
 
 	// Band 2: Bento Row A — What changed (58%) | Health (42%), or stacked when narrow.
-	chgMeta := "0 applied"
+	chgTitle, chgMeta := d.changesCardTitle(), "0 applied"
 	if d.TotalChanges > 0 {
 		chgMeta = pluralStr(d.TotalChanges, "update", "updates")
 	} else if rec.DryRun {
@@ -81,12 +98,12 @@ func RenderReport(rec *state.RunRecord, opts ReportOptions) string {
 		lLines := BuildWhatChangedLines(rec, d, CardInnerWidth(leftW, theme), opts.Full, 12, theme)
 		rLines := BuildHealthLines(d, CardInnerWidth(rightW, theme), theme)
 		h := maxInt(len(lLines), len(rLines))
-		leftCard := RenderTitledCard(IconPrefix(theme.Icons.TabChanges, "What changed"), chgMeta, lLines, leftW, h, theme.Border, theme.BorderFg, theme)
+		leftCard := RenderTitledCard(IconPrefix(theme.Icons.TabChanges, chgTitle), chgMeta, lLines, leftW, h, theme.Border, theme.BorderFg, theme)
 		rightCard := RenderTitledCard(IconPrefix(theme.Icons.KPIHealth, "System health"), hlMeta, rLines, rightW, h, theme.Border, theme.BorderFg, theme)
 		sections = append(sections, lipgloss.JoinHorizontal(lipgloss.Top, leftCard, strings.Repeat(" ", BentoGap), rightCard))
 	} else {
 		lLines := BuildWhatChangedLines(rec, d, CardInnerWidth(w, theme), opts.Full, 12, theme)
-		sections = append(sections, RenderTitledCard(IconPrefix(theme.Icons.TabChanges, "What changed"), chgMeta, lLines, w, 0, theme.Border, theme.BorderFg, theme))
+		sections = append(sections, RenderTitledCard(IconPrefix(theme.Icons.TabChanges, chgTitle), chgMeta, lLines, w, 0, theme.Border, theme.BorderFg, theme))
 		if len(d.HealthRows) > 0 {
 			rLines := BuildHealthLines(d, CardInnerWidth(w, theme), theme)
 			sections = append(sections, RenderTitledCard(IconPrefix(theme.Icons.KPIHealth, "System health"), hlMeta, rLines, w, 0, theme.Border, theme.BorderFg, theme))
@@ -144,8 +161,15 @@ func renderMarkdown(rec *state.RunRecord, rules *state.RuleSet) string {
 	o = append(o, countsLine+"  ")
 	o = append(o, fmt.Sprintf("%s · macOS %s · log `%s`", EscapeMarkdown(rec.Host), EscapeMarkdown(rec.MacOS), EscapeMarkdown(rec.LogShort)), "")
 
-	o = append(o, fmt.Sprintf("## What changed (%d)", d.TotalChanges), "")
-	if d.TotalChanges == 0 {
+	if d.Stop != nil {
+		o = append(o, d.Stop.markdown()...)
+	}
+	if d.Check != nil && d.TotalChanges == 0 {
+		o = append(o, d.Check.markdown()...)
+	} else if d.Stop == nil || len(d.Groups) > 0 {
+		o = append(o, fmt.Sprintf("## What changed (%d)", d.TotalChanges), "")
+	}
+	if len(d.Groups) == 0 && d.Check == nil && d.Stop == nil {
 		o = append(o, emptyChangesText(rec.DryRun))
 	}
 	for _, g := range d.Groups {
@@ -202,7 +226,10 @@ func renderMarkdown(rec *state.RunRecord, rules *state.RuleSet) string {
 				for _, f := range fixes {
 					q = append(q, "`"+strings.ReplaceAll(StripTerminalControl(f), "`", "'")+"`")
 				}
-				o = append(o, "  - Fix: "+strings.Join(q, " or "))
+				if last := len(q) - 1; last > 0 && fixes[last] == retryCommand(st) {
+					q[last] = "then " + q[last]
+				}
+				o = append(o, "  - Fix: "+strings.Join(q, "; "))
 			}
 		}
 		if rec.RebootNotice != "" {
@@ -289,10 +316,24 @@ func splitTag(name string) (base, tag string) {
 	return name, ""
 }
 
+// retryCommand runs the step again, after whatever fix it needs.
+func retryCommand(st state.StepRecord) string {
+	switch {
+	case st.ID == "macos-updates":
+		return ""
+	case strings.HasPrefix(st.Summary, "interrupted"):
+		return "macup check" // see what is left before changing anything again
+	case st.ID == "pre-run":
+		return "macup config edit" // the hook is a setting, not a step
+	case retryCannotHelp(st) || onlySnoozed(st) || !canRetryStep(st.ID):
+		return ""
+	}
+	return "macup --only " + st.ID
+}
+
 func collectFixes(st state.StepRecord) []string {
 	fixes := append([]string(nil), st.FixHints...)
-	if st.ID != "macos-updates" {
-		retry := "macup --only " + st.ID
+	if retry := retryCommand(st); retry != "" {
 		found := false
 		for _, f := range fixes {
 			if f == retry {
@@ -314,9 +355,18 @@ func wrapText(s string, width int, ascii bool) []string {
 	}
 	var lines []string
 	r := []rune(s)
-	for len(r) > width {
-		cut := width
-		for i := width; i >= width/3; i-- {
+	for lipgloss.Width(string(r)) > width {
+		// Count columns, not characters: CJK and emoji are two wide.
+		fit, cols := 0, 0
+		for fit < len(r) {
+			cw := lipgloss.Width(string(r[fit]))
+			if cols+cw > width {
+				break
+			}
+			fit, cols = fit+1, cols+cw
+		}
+		cut := fit
+		for i := fit; i >= width/3 && i < len(r); i-- {
 			if r[i] == ' ' {
 				cut = i
 				break

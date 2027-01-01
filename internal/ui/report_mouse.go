@@ -102,7 +102,7 @@ func (m ReportModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	switch m.activeTab {
 	case tabChanges:
 		listViewH := m.changesListViewH(bodyH)
-		if m.digest.TotalChanges > 0 && len(m.chgRows) > 0 && contentY < listViewH {
+		if len(m.digest.Groups) > 0 && len(m.chgRows) > 0 && contentY < listViewH {
 			scroll := keepCursorVisible(m.chgCursor, m.chgScroll, maxInt(1, listViewH))
 			idx := scroll + contentY
 			if idx >= 0 && idx < len(m.chgRows) {

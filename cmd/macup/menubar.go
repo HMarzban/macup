@@ -15,6 +15,7 @@ import (
 	"github.com/HMarzban/macup/internal/automate"
 	"github.com/HMarzban/macup/internal/config"
 	"github.com/HMarzban/macup/internal/state"
+	"github.com/HMarzban/macup/internal/triage"
 )
 
 //go:embed menubar.js
@@ -23,13 +24,15 @@ var menuScript string
 // Only fixed labels, numbers and dates cross the AppKit bridge. Refreshes use the
 // same executable as the parent and never run a package manager.
 type menuSnapshot struct {
-	ChecksEnabled bool   `json:"security_checks_enabled"`
-	Badge         string `json:"badge"`
-	Headline      string `json:"headline"`
-	Checked       string `json:"checked"`
-	Mode          string `json:"mode"`
-	Security      int    `json:"security"`
-	Snoozed       int    `json:"snoozed"`
+	ChecksEnabled bool `json:"security_checks_enabled"`
+	// CheckIncomplete says the last security check failed or could not confirm a fix.
+	CheckIncomplete bool   `json:"security_check_incomplete"`
+	Badge           string `json:"badge"`
+	Headline        string `json:"headline"`
+	Checked         string `json:"checked"`
+	Mode            string `json:"mode"`
+	Security        int    `json:"security"`
+	Snoozed         int    `json:"snoozed"`
 }
 
 func menuStatus(cfg *config.Config, store *state.Store, now time.Time) (menuSnapshot, error) {
@@ -37,18 +40,24 @@ func menuStatus(cfg *config.Config, store *state.Store, now time.Time) (menuSnap
 	if err != nil {
 		return menuSnapshot{}, err
 	}
+	p.Alerts = currentAlerts(cfg, store)
 	high, kev, _, _, _, _ := proj.SecurityCounts()
 	n := len(proj.Actionable())
-	refresh := proj.Incomplete || cfg.Team.CheckAgeReason(p.CheckedAt, now) != ""
+	proj.Stale = cfg.Team.CheckAgeReason(p.CheckedAt, now) != ""
+	refresh := proj.Incomplete || proj.Stale
 	view := menuSnapshot{
-		ChecksEnabled: cfg.SecurityChecksEnabled() && p.SecurityChecksEnabled,
-		Mode:          cfg.Team.EffectiveMode(cfg.Schedule.Mode),
-		Security:      high + kev,
-		Snoozed:       len(proj.Snoozed()),
-		Badge:         proj.PromptBadge(p.LastRollbackNote, false),
-		Headline:      fmt.Sprintf("%d pending", n),
+		ChecksEnabled:   cfg.SecurityChecksEnabled() && p.SecurityChecksEnabled,
+		CheckIncomplete: proj.SecurityUnverified(),
+		Mode:            cfg.Team.EffectiveMode(cfg.Schedule.Mode),
+		Security:        high + kev,
+		Snoozed:         len(proj.Snoozed()),
+		Badge:           proj.PromptBadge(promptNote(p), false),
+		Headline:        fmt.Sprintf("%d pending", n),
 	}
+	broken, isBroken := criticalAlert(p.Alerts)
 	switch {
+	case isBroken:
+		view.Headline = broken.Line()
 	case p.LastRollbackNote != "":
 		view.Headline = "Automatic rollback recorded"
 	case p.CheckedAt.IsZero():
@@ -62,12 +71,9 @@ func menuStatus(cfg *config.Config, store *state.Store, now time.Time) (menuSnap
 	}
 	if !p.CheckedAt.IsZero() {
 		view.Checked = p.CheckedAt.Local().Format("Jan 2, 2006 15:04")
-		if refresh {
+		if refresh && (proj.Stale || !triage.OnlyUnconfirmed(proj.Sources)) {
 			view.Checked += " (refresh needed)"
 		}
-	}
-	if refresh && view.Badge == "" {
-		view.Badge = "?"
 	}
 	return view, nil
 }
@@ -104,7 +110,7 @@ func cmdMenuBar(cfg *config.Config, store *state.Store, fl cliFlags) int {
 			checked = " | Checked " + view.Checked
 		}
 		security := fmt.Sprintf("Security findings: %d", view.Security)
-		if !view.ChecksEnabled {
+		if !view.ChecksEnabled || view.CheckIncomplete {
 			security += " (checks unconfirmed)"
 		}
 		fmt.Printf("%s | %s | %s | %d snoozed | %s%s\n", strings.TrimSpace("macup "+view.Badge), view.Headline, security, view.Snoozed, view.Mode, checked)

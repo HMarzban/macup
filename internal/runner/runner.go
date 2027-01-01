@@ -182,6 +182,11 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 		cmd.Stdin = nil // os/exec connects to /dev/null
 	}
 
+	// brew can outlive a killed macup; it keeps the run lock until it is done.
+	if filepath.Base(cmdPath) == "brew" {
+		cmd.ExtraFiles = state.HeldLockFiles()
+	}
+
 	// Put child in its own process group unless attaching interactively to TTY.
 	if !spec.AttachTTY {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -242,7 +247,7 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 				timedOut = true
 				stalled = true
 				watchMu.Unlock()
-				killProcessGroup(cmd.Process.Pid, !spec.AttachTTY, doneCh)
+				killProcessGroup(cmd, !spec.AttachTTY, doneCh)
 				return
 			case <-runCtx.Done():
 				watchMu.Lock()
@@ -250,7 +255,7 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 					timedOut = true
 				}
 				watchMu.Unlock()
-				killProcessGroup(cmd.Process.Pid, !spec.AttachTTY, doneCh)
+				killProcessGroup(cmd, !spec.AttachTTY, doneCh)
 				return
 			}
 		}
@@ -274,7 +279,7 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 		}()
 	}
 
-	var buf bytes.Buffer
+	buf := cappedCapture{max: maxCapturedBytes}
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
@@ -290,16 +295,8 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 		sc.Split(scanCRorLF)
 		for sc.Scan() {
 			line := sc.Text()
-			if buf.Len() < maxCapturedBytes {
-				remain := maxCapturedBytes - buf.Len()
-				if len(line)+1 <= remain {
-					buf.WriteString(line)
-					buf.WriteByte('\n')
-				} else if remain > 1 {
-					buf.WriteString(line[:remain-1])
-					buf.WriteByte('\n')
-				}
-			}
+			_, _ = buf.Write([]byte(line))
+			_, _ = buf.Write([]byte{'\n'})
 			if lineCh != nil {
 				lineCh <- line
 			}
@@ -324,18 +321,7 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 	st := stalled
 	watchMu.Unlock()
 
-	code := 0
-	if waitErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(waitErr, &exitErr) {
-			code = exitErr.ExitCode()
-		} else {
-			code = 1
-		}
-	}
-	if to {
-		code = 124
-	}
+	code, waitErr := exitStatus(waitErr, to)
 	return Result{
 		Output:   buf.String(),
 		ExitCode: code,
@@ -345,14 +331,13 @@ func (r *ExecRunner) Run(ctx context.Context, spec CmdSpec) Result {
 	}
 }
 
-// cappedResetWriter captures raw bytes up to maxBytes while ALWAYS returning len(p), nil
-// so os/exec pipe copy goroutines can never block or deadlock when a subprocess overflows.
+// cappedResetWriter captures one stream, and the interleaved log, within their
+// caps while ALWAYS returning len(p), nil so os/exec pipe copy goroutines can
+// never block or deadlock when a subprocess overflows.
 type cappedResetWriter struct {
 	mu       *sync.Mutex
-	buf      bytes.Buffer
-	combined *bytes.Buffer
-	maxBytes int
-	maxComb  int
+	buf      cappedCapture
+	combined *cappedCapture
 	stallCh  chan struct{}
 }
 
@@ -366,24 +351,10 @@ func (w *cappedResetWriter) Write(p []byte) (int, error) {
 		default:
 		}
 	}
-	if w.buf.Len() < w.maxBytes {
-		rem := w.maxBytes - w.buf.Len()
-		if len(p) <= rem {
-			_, _ = w.buf.Write(p)
-		} else {
-			_, _ = w.buf.Write(p[:rem])
-		}
-	}
+	_, _ = w.buf.Write(p)
 	if w.combined != nil && w.mu != nil {
 		w.mu.Lock()
-		if w.combined.Len() < w.maxComb {
-			rem := w.maxComb - w.combined.Len()
-			if len(p) <= rem {
-				_, _ = w.combined.Write(p)
-			} else {
-				_, _ = w.combined.Write(p[:rem])
-			}
-		}
+		_, _ = w.combined.Write(p)
 		w.mu.Unlock()
 	}
 	return len(p), nil
@@ -398,9 +369,9 @@ func runSeparateStreams(runCtx context.Context, cmd *exec.Cmd, spec CmdSpec, max
 	}
 
 	var combMu sync.Mutex
-	var combined bytes.Buffer
-	outW := &cappedResetWriter{mu: &combMu, combined: &combined, maxBytes: maxStdout, maxComb: maxStdout, stallCh: stallCh}
-	errW := &cappedResetWriter{mu: &combMu, combined: &combined, maxBytes: maxStderr, maxComb: maxStdout, stallCh: stallCh}
+	combined := cappedCapture{max: maxStdout}
+	outW := &cappedResetWriter{mu: &combMu, combined: &combined, buf: cappedCapture{max: maxStdout}, stallCh: stallCh}
+	errW := &cappedResetWriter{mu: &combMu, combined: &combined, buf: cappedCapture{max: maxStderr}, stallCh: stallCh}
 	cmd.Stdout = outW
 	cmd.Stderr = errW
 
@@ -441,7 +412,7 @@ func runSeparateStreams(runCtx context.Context, cmd *exec.Cmd, spec CmdSpec, max
 				timedOut = true
 				stalled = true
 				watchMu.Unlock()
-				killProcessGroup(cmd.Process.Pid, !spec.AttachTTY, doneCh)
+				killProcessGroup(cmd, !spec.AttachTTY, doneCh)
 				return
 			case <-runCtx.Done():
 				watchMu.Lock()
@@ -449,7 +420,7 @@ func runSeparateStreams(runCtx context.Context, cmd *exec.Cmd, spec CmdSpec, max
 					timedOut = true
 				}
 				watchMu.Unlock()
-				killProcessGroup(cmd.Process.Pid, !spec.AttachTTY, doneCh)
+				killProcessGroup(cmd, !spec.AttachTTY, doneCh)
 				return
 			}
 		}
@@ -464,18 +435,7 @@ func runSeparateStreams(runCtx context.Context, cmd *exec.Cmd, spec CmdSpec, max
 	st := stalled
 	watchMu.Unlock()
 
-	code := 0
-	if waitErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(waitErr, &exitErr) {
-			code = exitErr.ExitCode()
-		} else {
-			code = 1
-		}
-	}
-	if to {
-		code = 124
-	}
+	code, waitErr := exitStatus(waitErr, to)
 	return Result{
 		Output:   combined.String(),
 		Stdout:   outW.buf.String(),
@@ -503,20 +463,63 @@ func (s *stallResetReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func killProcessGroup(pid int, isGroup bool, doneCh <-chan struct{}) {
-	target := pid
+// exitStatus maps cmd.Wait's error to an exit code. ErrWaitDelay means the
+// command succeeded but left a background process holding its pipes.
+func exitStatus(waitErr error, timedOut bool) (int, error) {
+	code := 0
+	var exitErr *exec.ExitError
+	switch {
+	case errors.Is(waitErr, exec.ErrWaitDelay):
+		waitErr = nil
+	case errors.As(waitErr, &exitErr):
+		code = exitErr.ExitCode()
+	case waitErr != nil:
+		code = 1
+	}
+	if timedOut {
+		code = 124
+	}
+	return code, waitErr
+}
+
+// killProcessGroup asks the child (or its whole group) to stop and forces it
+// after a grace period. A group can outlive its leader, so for a group the direct
+// child exiting is not enough. doneCh closes once the child has been reaped.
+func killProcessGroup(cmd *exec.Cmd, isGroup bool, doneCh <-chan struct{}) {
+	target := cmd.Process.Pid
 	if isGroup {
-		target = -pid
+		target = -target
 	}
-	_ = syscall.Kill(target, syscall.SIGTERM)
-	timer := time.NewTimer(3 * time.Second)
-	defer timer.Stop()
-	select {
-	case <-doneCh:
-		return
-	case <-timer.C:
-		_ = syscall.Kill(target, syscall.SIGKILL)
+	signals := []syscall.Signal{syscall.SIGTERM}
+	// brew runs helpers in their own process groups, out of reach of a group
+	// signal. On SIGINT it stops them itself.
+	if filepath.Base(cmd.Path) == "brew" {
+		signals = []syscall.Signal{syscall.SIGINT, syscall.SIGTERM}
 	}
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
+	reaped := false
+	for _, sig := range signals {
+		_ = syscall.Kill(target, sig)
+		grace := time.After(3 * time.Second)
+	wait:
+		for {
+			select {
+			case <-doneCh:
+				if !isGroup {
+					return
+				}
+				reaped, doneCh = true, nil
+			case <-poll.C:
+			case <-grace:
+				break wait
+			}
+			if reaped && errors.Is(syscall.Kill(target, 0), syscall.ESRCH) {
+				return
+			}
+		}
+	}
+	_ = syscall.Kill(target, syscall.SIGKILL)
 }
 
 func scanCRorLF(data []byte, atEOF bool) (advance int, token []byte, err error) {

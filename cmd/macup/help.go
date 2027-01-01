@@ -26,7 +26,7 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 		}
 	case "rollback":
 		title = "macup rollback"
-		usage = "macup rollback [pkg|--list|--last|--prune|--unquarantine <pkg>] [--dry-run] [--force] [--no-pin] [--json|--plain]"
+		usage = "macup rollback [pkg|--list|--last|--prune|--unquarantine <pkg>] [--dry-run] [--force] [--no-pin] [--yes] [--json|--plain]"
 		rows = []string{
 			"--list                  List reversible formula keg & APFS CoW cask snapshots + quarantined packages",
 			"<pkg>                   Restore the latest reversible snapshot for <pkg> offline",
@@ -34,10 +34,12 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 			"--prune                 Delete expired snapshots while keeping retryable failed restores",
 			"-n, --dry-run           Preview a restore, cleanup or quarantine change without applying it",
 			"--unquarantine <pkg>    Clear 3-strike quarantine so Autopilot retries <pkg> again",
-			"--force                 Allow cask rollback even if the target app is currently running",
+			"--force                 Cask rollback even if the app is running or was updated since",
 			"--no-pin                Do not pin restored formula after rollback",
+			"--yes                   With --last, restore without asking",
 			"",
 			"Scope: " + rollbackScopeHint,
+			"Limit: " + rollbackLimitHint,
 		}
 	case "status":
 		title = "macup status"
@@ -223,7 +225,36 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 			"macup://check           Run a fresh update check",
 			"macup://attention       Open the 7-tab report directly on Tab 3 Attention",
 			"macup://report          Open the latest 7-tab report (also changes, steps, logs, apps, history)",
-			"macup://rollback        Open offline rollback inspector (also autopilot, doctor, settings, status, run)",
+			"macup://rollback        Open offline rollback inspector (also autopilot, doctor, settings, status)",
+		}
+	case "report", "last":
+		title = "macup report"
+		usage = "macup report [N] [--tab NAME] [--full|--compact] [--md|--json|--plain]"
+		rows = []string{
+			"(default)               Open the report of the last run (1); N counts back from it",
+			"last [N]                The same, by another name",
+			"--tab NAME              overview, changes, attention, steps, logs, apps or history",
+		}
+	case "daemon":
+		title = "macup daemon"
+		usage = "macup daemon [--explain] [--mode off|prefetch|smart-apply] [--json|--plain]"
+		rows = []string{
+			"(default)               Run one background pass now, as the launchd agent does",
+			"--explain               Say what a pass would do for each package, without doing it",
+			"Turn background work on or off with: macup autopilot",
+		}
+	case "history":
+		title = "macup history"
+		usage = "macup history [--json|--plain]"
+		rows = []string{
+			"(default)               List recent runs; open one with: macup report N",
+		}
+	case "completion":
+		title = "macup completion"
+		usage = "macup completion [zsh|bash|fish|install]"
+		rows = []string{
+			"zsh | bash | fish       Print the completion script",
+			"install [shell]         Write it where your shell looks for it",
 		}
 	default:
 		return false
@@ -248,7 +279,8 @@ func printSubcmdUsage(sub string, theme ui.Theme) bool {
 	return true
 }
 
-func printUsage(mode ui.RenderMode, theme ui.Theme) {
+// printAllUsage lists every command and option.
+func printAllUsage(mode ui.RenderMode, theme ui.Theme) {
 	if mode == ui.ModeASCII {
 		fmt.Printf(`macup %s - fast, parallel, auto-discovering Mac update orchestrator
 
@@ -312,11 +344,13 @@ Options:
       --full-card         Force full Bento summary card
       --md / --json       Output GitHub-flavored Markdown or structured JSON
       --stay / --no-stay  Force interactive report open or auto-exit to static Bento card
-  -v, --verbose           Stream raw command output directly to terminal
+  -v, --verbose           Stream raw command output (-v on its own prints the version)
       --plain             Pure 7-bit ASCII, no color, no TUI animation
       --serial            Disable DAG parallelism
-      --version           Print version and exit
+  -V, --version           Print version and exit
   -h, --help              Show this help (also works per subcommand: macup autopilot --help)
+
+Exit status: 0 ok, 1 update/command/pre_run failed, 130 interrupted
 
 Config:  ~/.config/macup/config.toml  (add custom tools via [[custom_steps]])
 State:   ~/.local/share/macup/        (runs/*.json, rollbacks/, rules.json, snapshot.json)
@@ -391,8 +425,9 @@ Logs:    ~/Library/Logs/macup/
 		optRow("--json | --md | --plain", "Structured JSON, GitHub Markdown, or pure 7-bit ASCII output"),
 		optRow("--stay | --no-stay", "Keep interactive report open or auto-exit after live run"),
 		optRow("-v | --serial", "Stream raw command output or disable DAG parallelism"),
-		optRow("--version | -h, --help", "Print version or help"),
+		optRow("-v | --version | -h", "Print version (-v, --version) or help (-h, --help)"),
 		"",
+		theme.Dim.Render("  Exit status: 0 ok, 1 update/command/pre_run failed, 130 interrupted"),
 		theme.Dim.Render("  Config: ~/.config/macup/config.toml  ·  State: ~/.local/share/macup/  ·  Logs: ~/Library/Logs/macup/"),
 	}
 	fmt.Println(ui.ShellMargin(ui.RenderTitledCard(ui.IconPrefix(ic.Palette, "Options"), "v"+config.Version, opts, w, 0, theme.Border, theme.BorderFg, theme), termWidth()))

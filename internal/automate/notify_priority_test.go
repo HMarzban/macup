@@ -77,7 +77,7 @@ func TestNotificationPriorityChange(t *testing.T) {
 	}
 	input.ActionableItems[0].Critical = true
 	elevated := DecideNotification(input)
-	if !elevated.Send || elevated.Hash == oldHash || elevated.DeepLink != "macup://attention" {
+	if !elevated.Send || elevated.Hash == oldHash || elevated.DeepLink != "macup://plan" {
 		t.Fatal("new critical finding suppressed by ordinary notification")
 	}
 	input.LastHash = elevated.Hash

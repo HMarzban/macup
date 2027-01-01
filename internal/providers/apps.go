@@ -87,6 +87,23 @@ func ScanUnmanagedApps(ctx context.Context, r runner.Runner, cfg *config.Config,
 	return scanUnmanagedAppsWithFeeds(ctx, r, cfg, brew, checkSparkle, nil)
 }
 
+// isWebShortcut reports the .app launchers Google Drive and Chromium browsers
+// make for web pages ("Google Docs"). There is no app in them to update.
+func isWebShortcut(bundleID string) bool {
+	if strings.HasPrefix(bundleID, "com.google.drivefs.shortcuts.") {
+		return true
+	}
+	for _, browser := range []string{"com.google.Chrome.", "com.microsoft.edgemac.", "com.brave.Browser.", "com.vivaldi.Vivaldi.", "org.chromium.Chromium."} {
+		if rest, ok := strings.CutPrefix(bundleID, browser); ok && strings.Contains("."+rest, ".app.") {
+			return true
+		}
+	}
+	return false
+}
+
+// appNeedsAdmin reports a bundle only root can change.
+var appNeedsAdmin = automate.IsMDMOrRootOwnedApp
+
 func scanUnmanagedAppsWithFeeds(ctx context.Context, r runner.Runner, cfg *config.Config, brew *BrewEnv, checkSparkle bool, feeds *runner.FeedClient) []state.UnmanagedApp {
 	readOnlyCache := feeds != nil && feeds.ReadOnly()
 	dirs := []string{"/Applications"}
@@ -164,8 +181,8 @@ func scanUnmanagedAppsWithFeeds(ctx context.Context, r runner.Runner, cfg *confi
 			}
 			plistPath := filepath.Join(p, "Contents", "Info.plist")
 			meta := readPlistMeta(ctx, plistPath)
-			// Skip Apple first-party apps (Safari, Xcode, etc.).
-			if strings.HasPrefix(meta.BundleID, "com.apple.") {
+			// Skip Apple first-party apps (Safari, Xcode, etc.) and web shortcuts.
+			if strings.HasPrefix(meta.BundleID, "com.apple.") || isWebShortcut(meta.BundleID) {
 				return
 			}
 			base := filepath.Base(p)
@@ -178,7 +195,7 @@ func scanUnmanagedAppsWithFeeds(ctx context.Context, r runner.Runner, cfg *confi
 
 			caskToken := caskIdx.match(base, meta.BundleID)
 
-			isMDM := automate.IsMDMOrRootOwnedApp(p)
+			needsAdmin := appNeedsAdmin(p)
 			rosettaOnly := runtime.GOARCH == "arm64" && IsAppBundleRosettaOnly(p)
 			arm64Avail := false
 			if rosettaOnly && caskToken != "" && cat != nil {
@@ -195,17 +212,15 @@ func scanUnmanagedAppsWithFeeds(ctx context.Context, r runner.Runner, cfg *confi
 				HasSparkle:         hasSparkle,
 				FeedURL:            meta.SUFeedURL,
 				HomebrewCask:       caskToken,
-				MDMManaged:         isMDM,
+				NeedsAdmin:         needsAdmin,
 				RosettaOnly:        rosettaOnly,
 				ARM64CaskAvailable: arm64Avail,
 			}
 
-			// Guard corporate MDM/root-owned apps, DRM-bound Setapp bundles, and verified JetBrains
-			// Toolbox installs BEFORE Tiers 1-3 so they are never hijacked for Homebrew adoption.
+			// Guard DRM-bound Setapp bundles and verified JetBrains Toolbox installs
+			// BEFORE Tiers 1-3 so they are never hijacked for Homebrew adoption.
 			var guardedSource string
 			switch {
-			case isMDM:
-				guardedSource = "mdm"
 			case isSetappApp(p, meta.BundleID):
 				guardedSource = "setapp"
 			case isJetBrainsToolboxApp(p, meta.BundleID, home, toolboxInstalled):
@@ -222,6 +237,11 @@ func scanUnmanagedAppsWithFeeds(ctx context.Context, r runner.Runner, cfg *confi
 			}
 
 			populateUnmanagedAppLatest(ctx, feeds, noRedirectClient, feedCache, cat, p, macosVer, caskToken, checkSparkle, meta, hasSparkle, &u)
+			// Checked like any other app, but taking it over would need root.
+			if needsAdmin {
+				u.HomebrewCask = ""
+				u.ARM64CaskAvailable = false
+			}
 
 			mu.Lock()
 			apps = append(apps, u)
@@ -258,12 +278,13 @@ func populateUnmanagedAppLatest(
 		// Tier 1: Sparkle appcast (HTTPS-only SSRF-guarded, ETag cached + minimumSystemVersion).
 		if checkSparkle && meta.SUFeedURL != "" {
 			if parsedFeed, err := state.ValidateExternalURL(meta.SUFeedURL, false); err == nil {
-				if latest, dlURL, notesURL, ok := fetchSparkleLatestCached(ctx, feeds, feedCache, parsedFeed.String(), macosVer); ok && latest != "" {
-					u.Latest = latest
-					u.DownloadURL = dlURL
-					u.ReleaseNotesURL = notesURL
+				rel, ok, failed := fetchSparkleLatestCached(ctx, feeds, feedCache, parsedFeed.String(), macosVer)
+				u.CheckFailed = failed
+				if ok {
+					u.Latest, u.Outdated = sparkleUpdate(u.Version, meta.BuildVersion, rel)
+					u.DownloadURL = rel.DownloadURL
+					u.ReleaseNotesURL = rel.NotesURL
 					u.UpdateSource = "sparkle"
-					u.Outdated = CompareSemver(u.Version, latest) < 0
 					return
 				}
 			}
@@ -273,11 +294,13 @@ func populateUnmanagedAppLatest(
 		if checkSparkle {
 			if eu, ok := readElectronUpdateConfig(filepath.Join(appPath, "Contents", "Resources", "app-update.yml")); ok {
 				allowPre := isPrereleaseVersion(u.Version) || strings.Contains(strings.ToLower(u.Name), "beta")
-				if latest, dlURL, ok := fetchElectronLatest(ctx, feeds, noRedirectClient, feedCache, eu, allowPre); ok && latest != "" {
+				latest, dlURL, ok, failed := fetchElectronLatest(ctx, feeds, noRedirectClient, feedCache, eu, allowPre)
+				u.CheckFailed = u.CheckFailed || failed
+				if ok && latest != "" {
 					u.Latest = latest
 					u.DownloadURL = dlURL
 					u.UpdateSource = "electron"
-					u.Outdated = CompareSemver(u.Version, latest) < 0
+					u.Outdated = CompareSemver(u.Version, latest) < 0 && !isVersionPlusBuild(latest, u.Version, meta.BuildVersion)
 					return
 				}
 			}
@@ -290,7 +313,7 @@ func populateUnmanagedAppLatest(
 				if isSafeCatalogVersionCompare(u.Version, candVer) {
 					u.Latest = candVer
 					u.UpdateSource = "brew-catalog"
-					u.Outdated = CompareSemver(u.Version, candVer) < 0
+					u.Outdated = CompareSemver(u.Version, candVer) < 0 && !isVersionPlusBuild(candVer, u.Version, meta.BuildVersion)
 					return
 				}
 			}
@@ -358,7 +381,8 @@ func isJetBrainsToolboxApp(appPath, bundleID, home string, toolboxInstalled bool
 		return false
 	}
 	lowID := strings.ToLower(strings.TrimSpace(bundleID))
-	if !strings.HasPrefix(lowID, "com.jetbrains.") {
+	// Toolbox also manages Android Studio, which carries Google's bundle ID.
+	if !strings.HasPrefix(lowID, "com.jetbrains.") && !strings.HasPrefix(lowID, "com.google.android.studio") {
 		return false
 	}
 	cleanPath := strings.ToLower(filepath.Clean(appPath))
@@ -379,6 +403,13 @@ func classifyAppUpdateSource(appPath, bundleID string, hasSparkle bool) string {
 		return "squirrel"
 	}
 	return "untracked"
+}
+
+// isVersionPlusBuild reports that latest is just version with build appended,
+// so both name the installed release. Versions shorter than three parts are
+// left alone: their next part may be a real patch number.
+func isVersionPlusBuild(latest, version, build string) bool {
+	return build != "" && len(splitVersionNums(version)) >= 3 && CompareSemver(latest, version+"."+build) == 0
 }
 
 // isSafeCatalogVersionCompare guards offline Brew7 cask version comparisons against
@@ -613,6 +644,7 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 		WaitForAnyOutdatedCask: true,
 		Run: func(ctx context.Context, sc *engine.StepContext) {
 			if !sc.Config.AuditUnmanagedApps {
+				sc.CheckedEmpty()
 				sc.Note("Skipped (audit_unmanaged_apps = false)")
 				sc.SetHeadline("skipped")
 				return
@@ -626,7 +658,7 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 			if sc.Plan != nil && sc.Plan.IsAppsFresh(time.Now(), CurrentPlanFingerprint(sc.Config, brew), 60*time.Minute) {
 				apps = append([]state.UnmanagedApp(nil), sc.Plan.UnmanagedApps...)
 				reusedPlan = true
-				sc.Logf("   reused fresh prefetch apps audit (%d unmanaged apps)", len(apps))
+				sc.Logf("   reused fresh prefetch apps audit (%s)", plural(len(apps), "unmanaged app", "unmanaged apps"))
 			} else {
 				if checkSparkle {
 					sc.SetActivity("scanning /Applications & checking app feeds…")
@@ -638,14 +670,17 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 			sc.Shared.SetUnmanagedApps(apps)
 			skippedRemote := aborted && sc.Config.CheckSparkleUpdates && !reusedPlan
 			if skippedRemote {
+				// Without the feeds, a known app update would read as current.
+				sc.SetScan(state.SourceStatus{State: state.SourceFailed, Reason: "offline: app update feeds were not checked"})
 				sc.Note("Skipped remote Sparkle/Electron feed checks (" + offlineReason(captive) + ")")
 			}
 
 			outdated := 0
 			adoptable := 0
+			unchecked := 0
 			for _, a := range apps {
-				if a.MDMManaged {
-					continue
+				if a.CheckFailed {
+					unchecked++
 				}
 				if a.HomebrewCask != "" {
 					adoptable++
@@ -667,6 +702,10 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 				}
 			}
 
+			if unchecked > 0 {
+				sc.Note(plural(unchecked, "app update feed", "app update feeds") + " could not be checked; showing the last known results")
+			}
+
 			suffix := ""
 			if reusedPlan {
 				suffix = " (cached)"
@@ -675,16 +714,16 @@ func appsAuditStep(brew *BrewEnv) *engine.Step {
 			}
 			if outdated > 0 {
 				sc.AddPendingUpdates(outdated)
-				sc.Warn(fmt.Sprintf("%s outside Brew/MAS have updates available", plural(outdated, "app", "apps")))
+				sc.Warn(plural(outdated, "app outside Brew/MAS has", "apps outside Brew/MAS have") + " updates available")
 				if adoptable > 0 {
 					sc.AddFix("macup adopt")
 				}
 				sc.AddFix("macup audit")
 				sc.SetHeadline(fmt.Sprintf("%d outdated (%d unmanaged, %d adoptable)%s", outdated, len(apps), adoptable, suffix))
 			} else {
-				sc.OK(fmt.Sprintf("%d unmanaged apps scanned (%d adoptable via Homebrew)", len(apps), adoptable))
+				sc.OK(fmt.Sprintf("%s scanned (%d adoptable via Homebrew)", plural(len(apps), "unmanaged app", "unmanaged apps"), adoptable))
 				if adoptable > 0 {
-					sc.AddDetail(fmt.Sprintf("%d unmanaged apps have Homebrew casks — run 'macup adopt' to let macup update them automatically", adoptable))
+					sc.AddDetail(plural(adoptable, "unmanaged app has a Homebrew cask", "unmanaged apps have Homebrew casks") + " — run 'macup adopt' to let macup update them automatically")
 				}
 				sc.SetHeadline(fmt.Sprintf("%d unmanaged · %d adoptable%s", len(apps), adoptable, suffix))
 			}

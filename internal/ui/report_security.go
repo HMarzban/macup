@@ -73,7 +73,8 @@ func mergeSecurityAttention(
 			advStep = st
 		}
 		for _, fv := range st.FormulaVulns {
-			if !fv.HasHighOrCriticalFix() {
+			unverifiedOnly := !fv.FixAvailable && fv.UnverifiedHighOrCritical()
+			if !fv.HasHighOrCriticalFix() && !unverifiedOnly {
 				continue
 			}
 			key := triage.NormalizeFormulaKey(fv.Formula)
@@ -84,6 +85,12 @@ func mergeSecurityAttention(
 
 			cves := fv.CVEs()
 			advURL := safeFormulaAdvisoryURL(fv)
+			if unverifiedOnly {
+				if len(defIdxByFormula[key]) == 0 {
+					secFormulaItems = append(secFormulaItems, unverifiedAdvisoryItem(nextID("sec"), st, fv, cves, advURL))
+				}
+				continue
+			}
 			if idxs := defIdxByFormula[key]; len(idxs) > 0 {
 				for _, idx := range idxs {
 					enrichDeferredFormulaItem(&outDeferreds[idx], fv, cves, advURL)
@@ -199,6 +206,36 @@ func mergeSecurityAttention(
 	return outDeferreds, outMacOS, secFormulaItems
 }
 
+// unverifiedAdvisoryItem reports advisories the offered upgrade cannot be shown
+// to fix. It is a warning, never a "security fix".
+func unverifiedAdvisoryItem(id string, st state.StepRecord, fv state.FormulaVuln, cves []string, advURL string) AttentionItem {
+	sev := strings.ToUpper(string(fv.MaxSeverity))
+	shown := strings.Join(cves[:minInt(2, len(cves))], ", ")
+	if len(cves) > 2 {
+		shown += fmt.Sprintf(" +%d more", len(cves)-2)
+	}
+	return AttentionItem{
+		ID:               id,
+		Kind:             AttnSecurity,
+		Severity:         state.StatusWarn,
+		StepID:           st.ID,
+		StepName:         st.ShortName,
+		Title:            fmt.Sprintf("Security: %s %s (fix unverified)", fv.Formula, fv.InstalledVer),
+		Detail:           fmt.Sprintf("%s advisory (%s); upgrading to %s is not verified to fix it", sev, shown, fallbackStr(fv.FixedInVersion, "latest")),
+		PackageKind:      "formula",
+		PackageName:      fv.Formula,
+		RuleKey:          state.RuleKey("formula", fv.Formula),
+		OldVer:           fv.InstalledVer,
+		NewVer:           fv.FixedInVersion,
+		Pinned:           fv.Pinned,
+		HasHighCVE:       true,
+		SecuritySeverity: fv.MaxSeverity,
+		SecurityCVEs:     cves,
+		SecurityVulns:    append([]state.VulnEntry(nil), fv.Vulnerabilities...),
+		AdvisoryURL:      advURL,
+	}
+}
+
 func enrichDeferredFormulaItem(it *AttentionItem, fv state.FormulaVuln, cves []string, advURL string) {
 	it.HasHighCVE = true
 	it.SecuritySeverity = fv.MaxSeverity
@@ -250,8 +287,8 @@ func partitionSecurityItems(
 	})
 	total := len(secFails) + len(kevItems) + len(fails) + len(cveItems) + len(reboots) + len(warns) + len(normDeferreds) + len(normMacOS) + len(sparkles)
 	out := make([]AttentionItem, 0, total)
-	out = append(out, secFails...)
 	out = append(out, kevItems...)
+	out = append(out, secFails...)
 	out = append(out, fails...)
 	out = append(out, cveItems...)
 	out = append(out, reboots...)
@@ -346,6 +383,9 @@ func renderDetailSecuritySection(it AttentionItem, rInner, viewH int, theme Them
 			}
 			prefix := fmt.Sprintf("  [%s] ", sev)
 			lbl := fallbackStr(v.CVE, fallbackStr(v.ID, "advisory"))
+			if v.FixUnverified {
+				lbl += " (fix unverified)"
+			}
 			if v.Summary != "" {
 				lbl += " — " + v.Summary
 			}

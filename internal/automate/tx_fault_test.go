@@ -230,6 +230,8 @@ func newFaultCaskTx(t *testing.T) (*TxManager, string) {
 		BrewPrefix:  filepath.Join(tmp, "brew"),
 		DaemonState: state.NewDaemonState(),
 		Runner:      realCopyRunner(nil),
+		// Newer than the installed 1.0, so forced replacement is allowed.
+		LookupCask: func(string) (CaskMeta, bool) { return CaskMeta{Version: "2.0"}, true },
 	}, appPath
 }
 
@@ -448,7 +450,7 @@ func TestCaskroomFailuresKeepAppAndMetadataTogether(t *testing.T) {
 					t.Fatalf("expected app %s, got %q (%v)", want, data, err)
 				}
 			}
-			if err := RollbackCask(ctx, restoreRunner, tx.Store, tx.BrewPrefix, "", rec, true); err == nil || rec.Status != "failed" {
+			if err := RollbackCask(ctx, restoreRunner, tx.Store, tx.BrewPrefix, "", rec, true); err == nil || rec.Status != "intent" {
 				t.Fatalf("expected retryable failure, got %v status=%s", err, rec.Status)
 			}
 			checkVersions("2.0")
