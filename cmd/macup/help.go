@@ -344,10 +344,10 @@ Options:
       --full-card         Force full Bento summary card
       --md / --json       Output GitHub-flavored Markdown or structured JSON
       --stay / --no-stay  Force interactive report open or auto-exit to static Bento card
-  -v, --verbose           Stream raw command output directly to terminal
+  -v, --verbose           Stream raw command output (-v on its own prints the version)
       --plain             Pure 7-bit ASCII, no color, no TUI animation
       --serial            Disable DAG parallelism
-      --version           Print version and exit
+  -V, --version           Print version and exit
   -h, --help              Show this help (also works per subcommand: macup autopilot --help)
 
 Exit status: 0 ok, 1 update/command/pre_run failed, 130 interrupted
@@ -425,7 +425,7 @@ Logs:    ~/Library/Logs/macup/
 		optRow("--json | --md | --plain", "Structured JSON, GitHub Markdown, or pure 7-bit ASCII output"),
 		optRow("--stay | --no-stay", "Keep interactive report open or auto-exit after live run"),
 		optRow("-v | --serial", "Stream raw command output or disable DAG parallelism"),
-		optRow("--version | -h, --help", "Print version or help"),
+		optRow("-v | --version | -h", "Print version (-v, --version) or help (-h, --help)"),
 		"",
 		theme.Dim.Render("  Exit status: 0 ok, 1 update/command/pre_run failed, 130 interrupted"),
 		theme.Dim.Render("  Config: ~/.config/macup/config.toml  ·  State: ~/.local/share/macup/  ·  Logs: ~/Library/Logs/macup/"),

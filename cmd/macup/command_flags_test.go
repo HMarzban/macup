@@ -129,3 +129,24 @@ func TestSwitchFlagsRefuseAValue(t *testing.T) {
 		}
 	}
 }
+
+// `macup -v` once started a live upgrade with raw output.
+func TestShortVAloneAsksForTheVersion(t *testing.T) {
+	for _, c := range []struct {
+		args             []string
+		version, verbose bool
+	}{
+		{[]string{"-v"}, true, false},
+		{[]string{"run", "-v"}, false, true},
+		{[]string{"-v", "--plain"}, false, true},
+		{[]string{"--verbose"}, false, true},
+	} {
+		fl, err := parseFlags(c.args)
+		if err != nil {
+			t.Fatalf("%v: %v", c.args, err)
+		}
+		if fl.version != c.version || fl.verbose != c.verbose {
+			t.Errorf("%v: version=%v verbose=%v, want %v %v", c.args, fl.version, fl.verbose, c.version, c.verbose)
+		}
+	}
+}

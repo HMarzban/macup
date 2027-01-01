@@ -680,6 +680,9 @@ func parseFlags(args []string) (cliFlags, error) {
 			fl.cardMode = "compact"
 		case arg == "--full-card":
 			fl.cardMode = "full"
+		// As in brew, -v alone asks for the version.
+		case arg == "-v" && len(args) == 1:
+			fl.version = true
 		case arg == "-v" || arg == "--verbose":
 			fl.verbose = true
 		case arg == "--plain":
