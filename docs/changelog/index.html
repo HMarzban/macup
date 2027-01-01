@@ -188,9 +188,9 @@
         <div>
           <div class="cl-jump-menu__group">Filter by category</div>
           <div class="cl-filters" role="group" aria-label="Mobile category filter">
-            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">261</span></button>
+            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">263</span></button>
             <button type="button" class="cl-filter" data-category="added" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>Added</span><span class="cl-filter__count" data-count-for="added">108</span></button>
-            <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">70</span></button>
+            <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">72</span></button>
             <button type="button" class="cl-filter" data-category="security" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>Security</span><span class="cl-filter__count" data-count-for="security">25</span></button>
             <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">58</span></button>
           </div>
@@ -241,9 +241,9 @@
         <div class="cl-sidebar__group">
           <span class="cl-sidebar__label">Filter</span>
           <div class="cl-filters" role="group" aria-label="Filter by change category">
-            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">261</span></button>
+            <button type="button" class="cl-filter" data-category="all" aria-pressed="true"><span>All</span><span class="cl-filter__count" data-count-for="all">263</span></button>
             <button type="button" class="cl-filter" data-category="added" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>Added</span><span class="cl-filter__count" data-count-for="added">108</span></button>
-            <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">70</span></button>
+            <button type="button" class="cl-filter" data-category="changed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>Changed</span><span class="cl-filter__count" data-count-for="changed">72</span></button>
             <button type="button" class="cl-filter" data-category="security" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>Security</span><span class="cl-filter__count" data-count-for="security">25</span></button>
             <button type="button" class="cl-filter" data-category="fixed" aria-pressed="false"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>Fixed</span><span class="cl-filter__count" data-count-for="fixed">58</span></button>
           </div>
@@ -346,7 +346,7 @@
             </p>
             <div class="release__stats" aria-label="v6.5.0 change summary">
               <button type="button" class="release__stat" data-filter-cat="added"><span class="cl-filter__dot cl-filter__dot--added" aria-hidden="true"></span><span>8 Added</span></button>
-              <button type="button" class="release__stat" data-filter-cat="changed"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>44 Changed</span></button>
+              <button type="button" class="release__stat" data-filter-cat="changed"><span class="cl-filter__dot cl-filter__dot--changed" aria-hidden="true"></span><span>46 Changed</span></button>
               <button type="button" class="release__stat" data-filter-cat="security"><span class="cl-filter__dot cl-filter__dot--security" aria-hidden="true"></span><span>7 Security</span></button>
               <button type="button" class="release__stat" data-filter-cat="fixed"><span class="cl-filter__dot cl-filter__dot--fixed" aria-hidden="true"></span><span>19 Fixed</span></button>
             </div>
@@ -356,7 +356,7 @@
             <section class="cl-section" data-section="changed">
               <div class="cl-section__head">
                 <span class="cl-badge cl-badge--changed">Check when upgrading</span>
-                <span class="cl-section__count">18 items</span>
+                <span class="cl-section__count">20 items</span>
               </div>
               <ul class="cl-list">
                 <li class="cl-item"><strong>Held packages can delay other updates.</strong> A formula is now skipped when upgrading it would also move a formula that is deferred, manual-only, snoozed or quarantined.</li>
@@ -364,7 +364,9 @@
                 <li class="cl-item"><strong>Smart-apply holds more major upgrades:</strong> uv and pipx tools, mise tools, GitHub CLI extensions, npm itself and Google Cloud SDK, unless <code>auto_apply_major = true</code>. When a tool cannot say what is outdated, nothing in it is upgraded unattended.</li>
                 <li class="cl-item"><strong>A failed <code>pre_run</code> hook stops the run</strong> before anything is changed. It also stops a background change.</li>
                 <li class="cl-item"><strong>Failed Homebrew, App Store and npm global upgrades and custom commands exit <code>1</code></strong> and run <code>on_failure</code>. This includes failures while offline; npm global failures show as one item. Most other tool updates, such as gcloud, rustup, uv, pipx and gem, only warn when they fail and do not change the exit code.</li>
-                <li class="cl-item"><strong>Unknown commands, flags and extra arguments exit <code>2</code>.</strong> Before, a mistyped flag or a stray word was accepted, and <code>macup --plain -- name</code> ran a full upgrade. <code>macup</code>, <code>macup run</code> and <code>macup check</code> also refuse a flag that belongs to another command, such as <code>--explain</code>, and <code>-i</code> without an interactive terminal. A live run refuses <code>--exit-code</code>. Every other command also refuses a flag it does not read, such as <code>schedule install --explain</code> or <code>adopt --all --explain</code>, instead of ignoring it and making the change.</li>
+                <li class="cl-item"><strong>Unknown commands, flags and extra arguments exit <code>2</code>.</strong> Before, a mistyped flag or a stray word was accepted, and <code>macup --plain -- name</code> ran a full upgrade. <code>macup</code>, <code>macup run</code> and <code>macup check</code> also refuse a flag that belongs to another command, such as <code>--explain</code>, and <code>-i</code> without an interactive terminal. A live run refuses <code>--exit-code</code>. Every other command also refuses a flag it does not read, such as <code>schedule install --explain</code> or <code>adopt --all --explain</code>, instead of ignoring it and making the change. An on/off flag given a value, such as <code>audit --deep=true</code>, is refused too.</li>
+                <li class="cl-item"><strong><code>macup -v</code> on its own prints the version</strong>, as <code>brew -v</code> does. In 6.4.0 it started a full upgrade with raw output; use <code>macup run -v</code> for that.</li>
+                <li class="cl-item"><strong><code>autopilot pause</code> is refused while a background pass is running</strong>, as <code>schedule pause</code> is. In 6.4.0 it stopped the pass.</li>
                 <li class="cl-item"><strong><code>sudo macup</code> is refused.</strong> macup no longer runs as root, which left root-owned files in your home folder. It asks for the password itself when a step needs it. Help, version and printing a completion script still work.</li>
                 <li class="cl-item"><strong><code>run-now</code> really runs.</strong> <code>schedule run-now</code> and <code>autopilot run-now</code> start a scan even when one ran recently; in smart-apply that pass can apply low-risk updates. With Autopilot off they say so.</li>
                 <li class="cl-item"><strong>Older fleet collectors</strong> reject a report whose security check did not complete, because it carries the new <code>security_check_incomplete</code> field.</li>
